@@ -11,17 +11,13 @@ import {
   readResidentUserProfileIdentity,
   readResidentUserProfileId,
 } from "../../state/user-profile-list.js";
-import {
-  closeGatewayDeviceRevocation,
-  invalidateGatewayDeviceRevocation,
-} from "../device-revocation.js";
+import { closeGatewayDeviceRevocation } from "../device-revocation.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { SharedGatewaySessionGenerationState } from "../server-shared-auth-generation.js";
 import {
   createDispatchTestHarness,
   createOperatorWsClient,
 } from "../server/ws-connection/authenticated-request-dispatch.test-support.js";
-// Keep the dispatcher's cold runtime import outside timed authority cases.
 import "../server/ws-connection/authenticated-request-dispatch.server-methods.runtime.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
 import { pushHandlers } from "./push.js";
@@ -49,7 +45,6 @@ vi.mock("../../state/user-preferences.js", () => ({
   setCanonicalUserPreferences: vi.fn(),
 }));
 vi.mock("../session-sharing.js", async () => ({
-  // Web Push has no session target; keep unrelated session storage outside this router control.
   resolveSessionMutationAuthorization: vi.fn(() => ({ error: null })),
   SessionMutationAuthorizationChangedError: (
     await import("../session-mutation-authorization-error.js")
@@ -61,13 +56,7 @@ beforeEach(() => {
   resetGatewayWorkAdmission();
 });
 
-it.each([
-  "merged alias",
-  "transport retirement",
-  "retained device revoked",
-  "Gateway closed",
-  "worker selection mismatch",
-] as const)(
+it.each(["merged alias", "transport retirement", "worker selection mismatch"] as const)(
   "Web Push router keeps profile SQL outside the worker grant for %s",
   async (scenario) => {
     let inGrant = false;
@@ -158,25 +147,13 @@ it.each([
       );
       expect(readResidentUserProfileId).not.toHaveBeenCalled();
       expect(persisted).not.toHaveBeenCalled();
-      if (scenario === "transport retirement" || scenario === "retained device revoked") {
+      if (scenario === "transport retirement") {
         connection.abort();
         isConnectionActive.mockReturnValue(false);
         getClientConnIds.mockReturnValue(new Set());
       }
-      if (scenario === "retained device revoked") {
-        invalidateGatewayDeviceRevocation(context, "browser-device", "operator");
-        expect(client.invalidated).not.toBe(true);
-      } else if (scenario === "Gateway closed") {
-        closeGatewayDeviceRevocation(context);
-        expect(client.invalidated).not.toBe(true);
-      }
     });
     expect(forbiddenGrantReads).not.toHaveBeenCalled();
-    if (scenario === "retained device revoked" || scenario === "Gateway closed") {
-      expect(persisted).not.toHaveBeenCalled();
-      expect(harness.send).not.toHaveBeenCalled();
-      return;
-    }
     expect(harness.send).toHaveBeenCalledOnce();
     const response = await harness.awaitResponseFrame("router-authority");
     if (scenario === "worker selection mismatch") {

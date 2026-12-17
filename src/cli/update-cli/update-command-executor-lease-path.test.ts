@@ -41,7 +41,6 @@ it
   if (spelling === "current ordinary alias") {
     const ordinaryRealpath = fs.realpathSync;
     const aliasPath = path.join(aliasedDirectory, path.basename(databasePath));
-    // Windows ordinary resolution can retain an 8.3 spelling; Root expands it.
     vi.spyOn(fs, "realpathSync").mockImplementation((...args) => {
       const resolved = ordinaryRealpath(...args);
       return args[0] === aliasPath && typeof resolved === "string" ? aliasPath : resolved;

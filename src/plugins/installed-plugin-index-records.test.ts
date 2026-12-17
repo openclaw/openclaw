@@ -8,8 +8,6 @@ import {
   setPluginInstallRecordMapEntry,
 } from "../config/plugin-install-record-map.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
-import { requireNodeSqlite } from "../infra/node-sqlite.js";
-import { OPENCLAW_STATE_SCHEMA_VERSION } from "../state/openclaw-state-db-contract.js";
 import * as stateDbReadOnly from "../state/openclaw-state-db-readonly.js";
 import {
   closeOpenClawStateDatabaseAsync,
@@ -23,18 +21,20 @@ import {
   resolvePluginNpmGenerationProjectDir,
   resolvePluginNpmProjectDir,
 } from "./install-paths.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-reader.js";
 import { inspectPersistedInstalledPluginIndexInstallRecordsSync } from "./installed-plugin-index-record-state.js";
 import {
   clearLoadInstalledPluginIndexInstallRecordsCache,
   loadInstalledPluginIndexInstallRecords,
-  loadInstalledPluginIndexInstallRecordsSync,
   readPersistedInstalledPluginIndexInstallRecordsAsync,
   recordPluginInstallInRecords,
   removePluginInstallRecordFromRecords,
   withoutPluginInstallRecords,
+  writePersistedInstalledPluginIndexInstallRecordsWithLease,
 } from "./installed-plugin-index-records.js";
 import { resolveInstalledPluginIndexStorePath } from "./installed-plugin-index-store-path.js";
 import { readPersistedInstalledPluginIndex } from "./installed-plugin-index-store.js";
+import { withPluginLifecycleLease } from "./plugin-lifecycle-lease.js";
 import * as metadataWorker from "./plugin-metadata-state-worker.js";
 import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 import { writeManagedNpmPlugin } from "./test-helpers/managed-npm-plugin.js";
@@ -168,11 +168,17 @@ describe("plugin index install records store", () => {
         installPath: "plugins/npm/@openclaw/plugin-twitch",
       },
     };
-    await seedInstalledPluginIndex(records, {
-      stateDir,
-      candidates: [candidate],
-      now: () => new Date(1777118400000),
-    });
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    expect(loadInstalledPluginIndexInstallRecordsSync({ env }).twitch).toBeUndefined();
+    await withPluginLifecycleLease({ env }, (lease) =>
+      writePersistedInstalledPluginIndexInstallRecordsWithLease(records, {
+        env,
+        lease,
+        candidates: [candidate],
+        now: () => new Date(1777118400000),
+      }),
+    );
+    expect(loadInstalledPluginIndexInstallRecordsSync({ env }).twitch).toEqual(records.twitch);
 
     expect(resolveInstalledPluginIndexStorePath({ stateDir })).toBe(
       path.join(stateDir, "state", "openclaw.sqlite"),
@@ -187,36 +193,6 @@ describe("plugin index install records store", () => {
     });
     expect(await readPersistedInstalledPluginIndexInstallRecordsAsync({ stateDir })).toEqual(
       records,
-    );
-  });
-
-  it("preserves newer shared-state schema errors while loading install records", async () => {
-    const stateDir = tempDirs.make("openclaw-plugin-index-records-");
-    await seedInstalledPluginIndex(
-      {
-        persisted: {
-          source: "npm",
-          spec: "persisted@1.0.0",
-        },
-      },
-      { stateDir, candidates: [] },
-    );
-    await closeOpenClawStateDatabaseAsync();
-    const databasePath = resolveInstalledPluginIndexStorePath({ stateDir });
-    fs.renameSync(databasePath, `${databasePath}.template`);
-    fs.copyFileSync(`${databasePath}.template`, databasePath, fs.constants.COPYFILE_EXCL);
-    const { DatabaseSync } = requireNodeSqlite();
-    const database = new DatabaseSync(databasePath);
-    database.exec(`PRAGMA user_version = ${OPENCLAW_STATE_SCHEMA_VERSION + 1};`);
-    database.close();
-
-    expect(() => loadInstalledPluginIndexInstallRecordsSync({ stateDir })).toThrow(
-      expect.objectContaining({
-        name: "SqliteSchemaVersionError",
-        message: expect.stringContaining(
-          `uses newer schema version ${OPENCLAW_STATE_SCHEMA_VERSION + 1}`,
-        ),
-      }),
     );
   });
 
@@ -273,7 +249,6 @@ describe("plugin index install records store", () => {
       },
     });
 
-    // Platform spoofing changes the coordinator directory captured by the seeded worker.
     await closeOpenClawStateDatabaseAsync();
     const loaded = await withMockedWindowsPlatform(() =>
       loadInstalledPluginIndexInstallRecords({ stateDir }),

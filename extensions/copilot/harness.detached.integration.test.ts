@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { CopilotClient } from "@github/copilot-sdk";
+import type { CopilotClient } from "@microsoft/copilot-sdk";
 import type { AgentHarnessV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { SessionManager } from "openclaw/plugin-sdk/agent-sessions";
 import type { OpenKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
@@ -27,14 +27,12 @@ const transport = vi.hoisted(() => ({
   sessionId: undefined as string | undefined,
 }));
 
-// Only provider I/O is synthetic. The registered harness, pool, SDK stdio runtime,
-// native session files and worker-backed binding store are real.
 vi.mock("./src/sdk-loader.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./src/sdk-loader.js")>();
   return {
     ...actual,
     loadCopilotSdk: async () => {
-      const sdk = await import("@github/copilot-sdk");
+      const sdk = await import("@microsoft/copilot-sdk");
       class FixtureTransport extends sdk.CopilotRequestHandler {
         protected override async sendRequest(
           request: Request,
@@ -53,9 +51,8 @@ vi.mock("./src/sdk-loader.js", async (importOriginal) => {
           constructor(options: ConstructorParameters<typeof CopilotClient>[0]) {
             super({
               ...options,
-              connection: sdk.RuntimeConnection.forStdio(),
               mode: "empty",
-              requestHandler: new FixtureTransport(),
+              models: { requestHandler: new FixtureTransport() },
             });
             transport.clients.push(this);
           }

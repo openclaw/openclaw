@@ -53,6 +53,27 @@ describe("message tool activity", () => {
     },
   );
 
+  it.each([
+    { action: "send", status: "settled", partialDelivery: false, hidden: true },
+    { action: "send", status: "settled", partialDelivery: true, hidden: false },
+    { action: "send", status: "dryRun", partialDelivery: false, hidden: false },
+    { action: "poll", status: "settled", partialDelivery: false, hidden: false },
+  ])(
+    "uses complete external source-send receipts: %j",
+    ({ action, status, partialDelivery, hidden }) => {
+      const item = projectAgentActivityItem(messageCall("completed"), {
+        args: { ...send, action, final: false },
+        result: {
+          details: {
+            sourceReplyRoute: "current-source",
+            messageDelivery: { status, partialDelivery },
+          },
+        },
+      });
+      expect(item.hideFromChannelProgress === true).toBe(hidden);
+    },
+  );
+
   it("keeps failed tool calls visible", () => {
     expect(projectAgentActivityItem(messageCall("failed"), { args: send })).not.toHaveProperty(
       "hideFromChannelProgress",

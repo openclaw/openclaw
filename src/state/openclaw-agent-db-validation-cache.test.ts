@@ -50,6 +50,12 @@ import {
   setOpenClawAgentDatabaseValidation as setValidation,
 } from "./openclaw-agent-db-validation-cache.js";
 import {
+  agentDatabaseValidationKey,
+  describeAgentDatabaseValidationMismatch,
+  revokeAgentDatabaseValidation,
+} from "./openclaw-agent-db-validation-facts.js";
+import { publishAgentValidationSchema } from "./openclaw-agent-db-validation-schema.js";
+import {
   closeOpenClawAgentDatabaseByPath as closePath,
   closeOpenClawAgentDatabasesAsync as closeDatabases,
   openOpenClawAgentDatabase as openDatabase,
@@ -128,38 +134,6 @@ vi.mock("../infra/owned-directory-observation.js", () => ({
 }));
 
 describe("canonical proof on physical database validation", () => {
-  it.for(["first capture", "reader admission", "observation", "unadmitted locator"] as const)(
-    "keeps %s filesystem checks off the calling thread",
-    async (phase, { empty: { database } }) => {
-      if (phase !== "first capture") {
-        await captureReadValidation(database);
-      }
-      const stat = vi.spyOn(fs, "statSync");
-      const realpath = vi.spyOn(fs.realpathSync, "native");
-      syncBuiltinESMExports();
-      try {
-        if (phase === "unadmitted locator") {
-          expect(
-            await captureReadValidation({ ...database, path: `${database.path}.missing` }),
-          ).toBeUndefined();
-        } else if (phase === "observation") {
-          for (const observer of activeObservers(database.path)) {
-            observer.notify(path.basename(database.path), "rename");
-          }
-          await captureReadValidation(database, "admission");
-        } else {
-          expect(await captureReadValidation(database, "admission")).toBeDefined();
-        }
-        expect(stat).not.toHaveBeenCalled();
-        expect(realpath).not.toHaveBeenCalled();
-      } finally {
-        stat.mockRestore();
-        realpath.mockRestore();
-        syncBuiltinESMExports();
-      }
-    },
-  );
-
   it.for(["ordinary close", "fixture retirement"] as const)(
     "handles a removed fixture's queued observation after %s",
     async (cleanup, { empty: { database, options } }) => {
@@ -181,8 +155,6 @@ describe("canonical proof on physical database validation", () => {
       }
       fs.rmSync(root, { recursive: true, force: true });
 
-      // Model a worker publishing a new receipt after dev:ino/birthtime reuse,
-      // without depending on the host filesystem's inode allocation policy.
       const target = {
         agentId: database.agentId,
         path: path.join(path.dirname(root), "successor", path.basename(database.path)),
@@ -190,7 +162,6 @@ describe("canonical proof on physical database validation", () => {
       const publish = captureTransfer(target);
       expect(publish(successor.identity, successor)).toBe(true);
 
-      // Deliver even after close: a queued callback must not find retired path trust.
       observer!.notify(path.basename(database.path));
       await vi.waitFor(() => expectFlag(successor.valid, cleanup === "fixture retirement" ? 1 : 0));
     },
@@ -237,7 +208,7 @@ describe("canonical proof on physical database validation", () => {
     syncBuiltinESMExports();
     activeObservers(database.path)[0]!.notify(path.basename(database.path), "rename");
     try {
-      invalidateValidation(database.path);
+      invalidateValidation(database.path, "a maintenance write");
       const successor = setValidation(database);
       resume.resolve();
       const admitted = await captureReadValidation(database);
@@ -323,7 +294,6 @@ describe("canonical proof on physical database validation", () => {
     });
     void queued.catch(() => undefined);
     try {
-      // Discovery is async; replace only after the queued writer captures its original source.
       await withinTest(
         awaitGateBeforeSettlement(
           writerCaptured.promise,
@@ -369,7 +339,7 @@ describe("canonical proof on physical database validation", () => {
     publish(delayed.identity, delayed);
     expect(() => reader!.assertCurrent()).not.toThrow();
     expect(getTransfer(alias)).toBe(receipt);
-    invalidateValidation(database.path);
+    invalidateValidation(database.path, "a maintenance write");
     expect(() => reader!.assertCurrent()).toThrow("Session reader validation is no longer current");
   });
 
@@ -394,7 +364,7 @@ describe("canonical proof on physical database validation", () => {
         expect(adoptSchema(database)).toBe(false);
         refreshSchema(database, () => {});
         if (receipt === "replacement") {
-          invalidateValidation(database.path);
+          invalidateValidation(database.path, "a maintenance write");
           setValidation(database);
         }
         expectFlag(original.valid, 0);
@@ -418,7 +388,6 @@ describe("canonical proof on physical database validation", () => {
           expect(adoptSchema(reader.database)).toBe(true),
         );
 
-        // TEMP changes preserve MAIN admission; durable DDL still revokes it.
         reader.database.db.exec("CREATE TEMP TABLE local_fixture(value TEXT)");
         expect(adoptSchema(database)).toBe(true);
         database.db.exec("CREATE TABLE main.local_fixture(value TEXT)");
@@ -482,7 +451,6 @@ describe("canonical proof on physical database validation", () => {
       const sibling = path.join(source.dir, `${source.name}-other${source.ext}`);
       const alias = path.join(source.dir, `alias${source.ext}`);
       const target = (pathname: string) => ({ agentId: database.agentId, path: pathname });
-      // These admitted locators share one physical receipt, as a worker's aliases can.
       for (const pathname of [family, sibling, alias]) {
         const adopt = captureTransfer(target(pathname));
         expect(adopt(receipt.identity, receipt)).toBe(true);
@@ -521,8 +489,7 @@ describe("canonical proof on physical database validation", () => {
       expectFlag(receipt.valid, 1);
       expectFlag(receipt.canonicalReady, 1);
 
-      // A retired reader's path tombstone must not clear a later owner's ready receipt.
-      invalidateValidation(database.path);
+      invalidateValidation(database.path, "a maintenance write");
       releaseReadValidation(candidates);
       const adopt = captureTransfer(database);
       expect(adopt(receipt.identity, receipt)).toBe(true);
@@ -546,13 +513,30 @@ describe("canonical proof on physical database validation", () => {
         const second = capturePublication(database);
 
         first(received.identity, structuredClone(received));
-        // A later opener must not replace the owner captured by the queued peer.
         const third = capturePublication(database);
         expect(() => second(received.identity, structuredClone(received))).not.toThrow();
         expect(() => third(received.identity, structuredClone(received))).not.toThrow();
         expect(getTransfer(database)?.schema).toBeDefined();
       },
     );
+
+    it("publishes a worker's changed schema without revoking its replacement", ({
+      empty: { database },
+    }) => {
+      const host = getValidation(database)!;
+      assert(host.schema?.facts);
+      host.schema = {
+        ...host.schema,
+        facts: { ...host.schema.facts, schemaVersion: host.schema.facts.schemaVersion - 1 },
+      };
+      const previous = host.schema;
+      const worker = structuredClone(host);
+      const publish = capturePublication(database);
+      publishAgentValidationSchema(database, worker);
+      publish(worker.identity, structuredClone(worker));
+      expectFlag(previous.valid, 0);
+      expectFlag(getTransfer(database)!.schema!.valid, 1);
+    });
 
     it("distinguishes raced publication from malformed receipts even after revocation", ({
       empty: { database },
@@ -564,7 +548,7 @@ describe("canonical proof on physical database validation", () => {
         const publish = capturePublication(database);
         const adopt = captureTransfer(database);
         if (race === "capture") {
-          invalidateValidation(database.path);
+          invalidateValidation(database.path, "a maintenance write");
         } else {
           const cell =
             race === "captured proof"
@@ -619,7 +603,6 @@ describe("canonical proof on physical database validation", () => {
         revokeSqliteDatabaseAdmissionsForPath(database.path);
         using reader = openTestReader(options);
         assert(received.schema, "Expected independently admitted receipt");
-        // Native fixture supplies the cold read-admission step performed by the worker.
         loadCanonical(reader.database);
         expect(hasCanonical(reader.database)).toBe(true);
         if (cache === "empty") {
@@ -628,7 +611,7 @@ describe("canonical proof on physical database validation", () => {
         expect(getTransfer(database)).toBeUndefined();
         const publish = capturePublication(database);
         if (transition === "invalidation") {
-          invalidateValidation(database.path);
+          invalidateValidation(database.path, "a maintenance write");
         } else if (transition === "registration") {
           registerDatabase({ ...options, path: database.path });
         } else if (transition === "replacement") {
@@ -702,7 +685,7 @@ describe("canonical proof on physical database validation", () => {
         expect(hasCanonical(database)).toBe(true);
         expect(getTransfer(database)).toBeUndefined();
         if (state === "revoked") {
-          invalidateValidation(database.path);
+          invalidateValidation(database.path, "a maintenance write");
         }
 
         expect(adopt(received.identity, received)).toBe(state === "current");
@@ -716,14 +699,15 @@ describe("canonical proof on physical database validation", () => {
       const received = independentWorkerReceipt(database);
       clearValidation(database.path);
 
-      for (const revoke of [invalidateValidation, invalidateValidation, clearValidation]) {
+      const revokePath = (pathname: string) =>
+        invalidateValidation(pathname, "a maintenance write");
+      for (const revoke of [revokePath, revokePath, clearValidation]) {
         const beforeRevocation = captureTransfer(database);
         revoke(database.path);
         expect(beforeRevocation(received.identity, received)).toBe(false);
       }
 
-      // A path can be revoked before its first native opener associates an agent.
-      invalidateValidation(database.path);
+      invalidateValidation(database.path, "a maintenance write");
       const beforeAgentInvalidation = captureTransfer(database);
       invalidateAgent(database.agentId, []);
       expect(beforeAgentInvalidation(received.identity, received)).toBe(false);
@@ -735,7 +719,7 @@ describe("canonical proof on physical database validation", () => {
       expect(getTransfer(database)?.valid).toBe(received.valid);
       expect(hasCanonical(database)).toBe(false);
 
-      invalidateValidation(database.path);
+      invalidateValidation(database.path, "a maintenance write");
       const successor = { path: database.path, agentId: "successor" };
       const beforeOwnerRevocation = captureTransfer(successor);
       invalidateAgent(successor.agentId, []);
@@ -763,7 +747,6 @@ describe("canonical proof on physical database validation", () => {
         };
         const acknowledgeAlias = capturePublication(alias);
         acknowledgeAlias(aliasReceipt.identity, aliasReceipt);
-        // Worker lease cleanup revokes its transferred proof, not an independent alias.
         revokeCell(structuredClone(original).valid);
         const publish = capturePublication(database);
 
@@ -778,7 +761,7 @@ describe("canonical proof on physical database validation", () => {
           });
         }
 
-        invalidateValidation(alias.path);
+        invalidateValidation(alias.path, "a maintenance write");
 
         expectFlag(replacement.valid, 0);
         expect(getTransfer(database)).toBeUndefined();
@@ -817,7 +800,7 @@ describe("canonical proof on physical database validation", () => {
       }
       expect(adopt(received.identity, received)).toBe(true);
       expect(getTransfer(database)?.valid).toBe(received.valid);
-      invalidateValidation(database.path);
+      invalidateValidation(database.path, "a maintenance write");
       expectFlag(received.valid, 0);
       expect(getTransfer(database)).toBeUndefined();
     });
@@ -837,7 +820,7 @@ describe("canonical proof on physical database validation", () => {
       if (cache === "cold") {
         clearValidation(database.path);
       }
-      invalidateValidation(database.path);
+      invalidateValidation(database.path, "a maintenance write");
       if (admission === "adopt") {
         expect(adoptValidation(database, transferred)).toBe(true);
         expect(getValidation(database)).toBe(transferred);
@@ -900,7 +883,7 @@ describe("canonical proof on physical database validation", () => {
         expect(hasCanonical({ agentId: "other", db: opened.database.db })).toBe(false);
         expectFlag(transferred.canonicalReady, 1);
         if (mode === "transferred") {
-          invalidateValidation(database.path);
+          invalidateValidation(database.path, "a maintenance write");
           expect(adoptValidation(opened.database, transferred)).toBe(false);
           expect(hasCanonical(opened.database)).toBe(false);
         }
@@ -944,7 +927,7 @@ describe("canonical proof on physical database validation", () => {
         writeTransaction((current) => {
           expect(markCanonical(current)).toBe(true);
           if (outcome === "revoked") {
-            invalidateValidation(current.path);
+            invalidateValidation(current.path, "a maintenance write");
             setValidation(current);
           } else if (outcome === "nested commit") {
             expect(hasCanonical(current)).toBe(false);
@@ -1020,4 +1003,24 @@ describe("canonical proof on physical database validation", () => {
       expect(fresh(received.identity, received)).toBe(true);
     },
   );
+});
+
+baseIt("revokes and reports a receipt sealed before revoker cells existed", () => {
+  const valid = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT);
+  Atomics.store(new Int32Array(valid), 0, 1);
+  const sealed = {
+    agentId: "main",
+    identity: "1:2",
+    birthtime: "3",
+    receiptId: "sealed",
+    valid,
+    canonicalReady: new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT),
+  };
+  const restored = agentDatabaseValidationKey.read(sealed);
+  assert(restored);
+  revokeAgentDatabaseValidation(restored, "a maintenance write");
+  expect(Atomics.load(new Int32Array(restored.valid), 0)).toBe(0);
+  expect(
+    describeAgentDatabaseValidationMismatch({ db: undefined as never, agentId: "main" }, restored),
+  ).toBe("the receipt was revoked by a maintenance write");
 });

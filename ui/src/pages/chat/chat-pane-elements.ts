@@ -1,4 +1,5 @@
 import type { BoardFace } from "../../lib/board/settings.ts";
+import type { ChatWorkContext } from "./chat-work-context.ts";
 
 export type ChatPaneElement = HTMLElement & {
   active?: boolean;
@@ -16,12 +17,12 @@ export type ChatPaneElement = HTMLElement & {
   transcriptReady?: boolean;
   updateComplete?: Promise<unknown>;
   visuallyPresented?: boolean;
+  workContextAttachment?: ChatWorkContext;
 };
 
 const panes = new Set<ChatPaneElement>();
 const unboundPanes = new Set<HTMLElement>();
 
-/** Pane hosts span the retained page and assistant dock; each renderer owns its registration. */
 export function registerChatPane(pane: ChatPaneElement): () => void {
   panes.add(pane);
   return () => panes.delete(pane);

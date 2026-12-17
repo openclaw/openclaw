@@ -82,6 +82,29 @@ Human posts carrying message attachment cards, such as `slack_attachment` link
 previews, follow normal sender and bot admission checks and stay separate from
 batched text. Actual `system_*` posts are ignored.
 
+## Corrections in group history
+
+If someone edits a text post while a question is waiting, OpenClaw can use the
+correction in the history selected for that question. The edit must reach the
+running bot before it submits the question. An edit alone never starts a reply.
+This covers individual posts already in live history, excluding combined posts,
+attachments and history fetched after a restart.
+
+## Editing a waiting DM
+
+OpenClaw checks a waiting single-post DM again before starting a queued
+follow-up or sending it to an active reply in the built-in runtime. Edits
+made before that check reach both the model and the saved conversation.
+
+OpenClaw waits up to three seconds per delivery attempt. Messages sent
+together share that time. If a read fails or time runs out, OpenClaw uses
+the text it already has. The post must still have the same sender,
+conversation, thread and attachments.
+
+This does not restart a reply, change text already consumed by the model, run
+an edited message as a command, or refresh a combined batch of posts. Prepared
+attachments stay intact. Group-history edits are separate from this DM behavior.
+
 ## Native slash commands
 
 Native slash commands are opt-in. When enabled, OpenClaw registers `oc_*` slash commands on every team the bot is a member of and receives callback POSTs on the gateway HTTP server.
@@ -462,7 +485,7 @@ Presentation button fields:
   Display label (alias: `text`).
 </ParamField>
 <ParamField path="value" type="string">
-  Value sent back on click, used as the action ID (aliases: `callback_data`, `callbackData`). Required for a clickable button unless `url` is set.
+  Value sent back on click (aliases: `callback_data`, `callbackData`). Any text works, including spaces, punctuation and non-ASCII characters. Required for a clickable button unless `url` is set.
 </ParamField>
 <ParamField path="url" type="string">
   Link button; rendered as `label: url` text in the message body instead of an interactive button.
@@ -501,7 +524,7 @@ When a user clicks a button:
   <Accordion title="Implementation notes">
     - Button callbacks use HMAC-SHA256 verification (automatic, no config needed).
     - The whole attachment block is replaced on click, so all buttons are removed together - partial removal is not possible.
-    - Action IDs containing hyphens or underscores are sanitized automatically (Mattermost routing limitation).
+    - Mattermost only routes alphanumeric action IDs, so a button whose value is not alphanumeric gets a derived alphanumeric ID; the value itself reaches the agent unchanged.
     - Clicks whose `action_id` does not match an action on the original post are rejected with `403` ("Unknown action").
 
   </Accordion>
@@ -559,7 +582,7 @@ External scripts and webhooks can post buttons directly via the Mattermost REST 
 1. Attachments go in `props.attachments`, not top-level `attachments` (silently ignored).
 2. Every action needs `type: "button"` - without it, clicks are swallowed silently.
 3. Every action needs an `id` field - Mattermost ignores actions without IDs.
-4. Action `id` must be **alphanumeric only** (`[a-zA-Z0-9]`). Hyphens and underscores break Mattermost's server-side action routing (returns 404). Strip them before use.
+4. Action `id` must be **alphanumeric only** (`[a-zA-Z0-9]`). Any other character, including hyphens, underscores and non-ASCII text, breaks Mattermost's server-side action routing (returns 404). Keep the full value in `context` instead.
 5. `context.action_id` must match the button's `id`; the gateway rejects clicks whose `action_id` does not exist on the post.
 6. `context.action_id` is required - the interaction handler returns 400 without it.
 7. The callback source IP must be allowed (see `interactions.allowedSourceIps` above).
@@ -666,7 +689,7 @@ Account values override top-level fields; `channels.mattermost.defaultAccount` p
   <Accordion title="Buttons issues">
     - Buttons appear as white boxes or not at all: the button data is malformed. Each presentation button needs a `label` and a `value` (buttons missing either are dropped).
     - Buttons render but clicks do nothing: verify the gateway is reachable from the Mattermost server, the Mattermost server IP is included in `channels.mattermost.interactions.allowedSourceIps` (only loopback is accepted without it), and `ServiceSettings.AllowedUntrustedInternalConnections` includes the callback host for private targets.
-    - Buttons return 404 on click: the button `id` likely contains hyphens or underscores. Mattermost's action router breaks on non-alphanumeric IDs. Use `[a-zA-Z0-9]` only.
+    - Buttons return 404 ("Page not found") on click: the action `id` contains a character outside `[a-zA-Z0-9]`, so Mattermost's action router never reaches OpenClaw. Buttons sent through OpenClaw and `buildButtonAttachments` get valid IDs; raw JSON integrations must use `[a-zA-Z0-9]` only.
     - Gateway logs `rejected callback source`: the click came from an IP outside `interactions.allowedSourceIps`. Allowlist the Mattermost server or your ingress, and set `gateway.trustedProxies` behind a reverse proxy.
     - Gateway logs `invalid _token`: HMAC mismatch. Check that you sign all context fields (not a subset), use sorted keys, and use compact JSON (no spaces). See the HMAC section above.
     - Gateway logs `missing _token in context`: the `_token` field is not in the button's context. Include it when building the integration payload.

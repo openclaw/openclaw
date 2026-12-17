@@ -96,6 +96,19 @@ describe("telegram message cache", () => {
     cache = createTelegramMessageCache();
   });
 
+  it("keeps a same-second caption edit across restart and replay of the original", async () => {
+    const original = message(8, "Ada", { caption: "Old", photo: photo("photo-1") });
+    const edited = (caption: string) =>
+      message(8, "Ada", { caption, photo: photo("photo-1"), edit_date: original.date });
+    await store.register(key("8"), { version: 1, sourceMessage: original, historyEligible: true });
+    expect((await reloadGet("8"))?.body).toBe("Old");
+    await record(edited("New"), { editUpdateId: 12 });
+    reopen(true);
+    await record(edited("Earlier"), { editUpdateId: 11 });
+    await record(original);
+    expect((await get("8"))?.body).toBe("New");
+  });
+
   it("persists resolved media with its source message and drops it when the media changes", async () => {
     await record(message(9000, "Kesava", { photo: photo("photo-1") }));
     const media = {
@@ -176,6 +189,37 @@ describe("telegram message cache", () => {
     });
     const chain = await replyChain(reply(10, "Grace", reply(9, "Lin", foreign)));
     expect(chain.map((node) => node.messageId)).toEqual(["9"]);
+  });
+
+  it("treats the forum topic service link as no reply and stops ancestry before it", async () => {
+    const forum = { id: -1003, type: "supergroup", title: "Forum", is_forum: true };
+    const topicRoot = message(202, "Ada", {
+      chat: forum,
+      message_thread_id: 202,
+      forum_topic_created: { name: "Models", icon_color: 7_322_096 },
+    });
+    const inTopic = (id: number, fields: Record<string, unknown>) =>
+      message(id, "Ada", {
+        chat: forum,
+        message_thread_id: 202,
+        is_topic_message: true,
+        ...fields,
+      });
+    const earlier = botMessage(250, "Earlier answer", {
+      chat: forum,
+      message_thread_id: 202,
+      is_topic_message: true,
+      reply_to_message: topicRoot,
+    });
+
+    expect(
+      await replyChain(inTopic(300, { text: "Plain", reply_to_message: topicRoot }), forum.id),
+    ).toEqual([]);
+    const chain = await replyChain(
+      inTopic(301, { text: "About that", reply_to_message: earlier }),
+      forum.id,
+    );
+    expect(chain.map((node) => node.messageId)).toEqual(["250"]);
   });
 
   it("persists prompt-context projection provenance across cache restart", async () => {

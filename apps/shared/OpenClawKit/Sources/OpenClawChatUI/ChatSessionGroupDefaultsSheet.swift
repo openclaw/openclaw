@@ -288,7 +288,11 @@ public struct ChatSessionGroupDefaultsSheet: View {
                 }.disabled(self.model.submitting)
                 if self.model.browserVisible { self.browser }
                 if self.model.repository == .git {
-                    Toggle("Separate working copy", isOn: self.$model.worktree).disabled(self.model.submitting)
+                    Toggle("Separate working copy", isOn: self.$model.worktree)
+                        #if os(iOS)
+                            .tint(OpenClawChatTheme.switchOn)
+                        #endif
+                        .disabled(self.model.submitting)
                 } else if self.model.repository == nil {
                     ProgressView("Checking folder…")
                 } else if self.model.repository == .notGit {
@@ -319,6 +323,7 @@ public struct ChatSessionGroupDefaultsSheet: View {
         .frame(width: 460)
         #else
         .frame(maxWidth: .infinity, alignment: .leading)
+        .tint(.primary)
         #endif
         .font(OpenClawChatTypography.body)
         .interactiveDismissDisabled(self.model.submitting)

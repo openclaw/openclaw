@@ -21,13 +21,15 @@ import {
   invalidateGatewayDeviceRevocation,
 } from "../../gateway/device-revocation.js";
 import { errorShapeFromError } from "../../gateway/error-shape.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { captureOperatorToolGatewayContinuationContext } from "../../gateway/server-plugin-in-process-dispatch.js";
 import {
   createContext,
   createOperatorClient,
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { PluginInstance, type PluginReplacementOutcome } from "../../plugins/plugin-instance.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { withPluginRuntimeGatewayRequestScope } from "../../plugins/runtime/gateway-request-scope.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -43,6 +45,12 @@ import { captureRequesterOrigin } from "../requester-origin.js";
 import * as sandboxRuntime from "../sandbox/runtime-status.js";
 import { createSubagentRunRecord } from "../subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../subagents/registry/subagent-registry-memory.js";
+import { adoptSubagentRunForRequesterTurnInRuns } from "../subagents/registry/subagent-registry-requester-yield.js";
+import { settleUnreachableYieldedSubagentRun } from "../subagents/registry/subagent-registry-sweep-settle.js";
+import {
+  bindSubagentRunRuntimeKey,
+  copySubagentRunRuntimeOwner,
+} from "../subagents/registry/subagent-run-generation.js";
 import { isSubagentEnvelopeSession } from "../subagents/spawn/subagent-capabilities.js";
 import { isSubagentSessionFromEntry } from "../subagents/spawn/subagent-depth-policy.js";
 import * as capabilityStore from "../subagents/spawn/subagent-session-store.js";
@@ -55,7 +63,11 @@ import {
 } from "./gateway-caller-context.js";
 import * as gateway from "./in-process-gateway.js";
 import * as handoff from "./session-tool-handoff.js";
-import { createSelfHeldSendRetainer, stopRetainedSessionSends } from "./sessions-send-self-hold.js";
+import {
+  createSelfHeldSendRetainer,
+  hasRetainedSessionSendForSubagent,
+  stopRetainedSessionSends,
+} from "./sessions-send-self-hold.js";
 import * as delivery from "./sessions-send-tool.delivery.js";
 import * as input from "./sessions-send-tool.input.js";
 import { createSessionsSendTool } from "./sessions-send-tool.js";
@@ -72,7 +84,6 @@ async function refuseSelfHeldAdmission(cause: unknown) {
     await cleanupGate.promise;
     order.push("cleanup");
   });
-  // Receiver reservation only; the sender still owns its plugin hold until its turn ends.
   const releaseUnacceptedReservation = vi.fn(() => {
     order.push("release");
     return true;
@@ -107,14 +118,18 @@ async function refuseSelfHeldAdmission(cause: unknown) {
 }
 
 it.each([
-  [true, false, false],
-  [false, false, false],
-  [false, true, false],
-  [false, false, true],
+  [true, false, false, "live"],
+  [false, false, false, "live"],
+  [false, true, false, "live"],
+  [false, false, true, "live"],
+  [false, false, true, "cancelled"],
+  [false, false, true, "revoked"],
+  [false, false, true, "released"],
+  [false, false, true, "replaced"],
 ] as const)(
-  "classifies the real factory caller before retention (parent-owned=%s, unobserved async=%s, implicit resume=%s)",
-  async (parentOwned, unobserved, implicitResume) =>
-    withOpenClawTestState({ scenario: "minimal" }, async () => {
+  "classifies the real factory caller before retention (parent-owned=%s, unobserved async=%s, implicit resume=%s, handoff=%s)",
+  async (parentOwned, unobserved, implicitResume, handoffState) =>
+    withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
       const config: OpenClawConfig = {
         agents: { ownership: "explicit", entries: { main: {} } },
         tools: { sessions: { visibility: "all" } },
@@ -145,11 +160,11 @@ it.each([
         ...(implicitResume ? { spawnedBy: sourceKey, parentSessionId: sourceId } : {}),
       });
       if (implicitResume) {
-        // A paused registry row is fixture input; this test does not claim a registry write.
         subagentRuns.set(
           "paused-resume",
           createSubagentRunRecord({
             runId: "paused-resume",
+            requesterTurnRunId: "source-run",
             requesterAgentId: "main",
             requesterStorePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
             controllerStorePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
@@ -178,24 +193,65 @@ it.each([
       });
       const handle = createEmbeddedRunHandle({ runId: "source-run" });
       const operation = registerTestEmbeddedRun(sourceId, handle, sourceKey, undefined, "main");
+      const captureCompletion = () => {
+        const context = createContext();
+        context.resolveGatewayContext = () => context;
+        const client = createOperatorClient({ profileName: "sender", scopes: ["operator.write"] });
+        return withPluginRuntimeGatewayRequestScope(
+          { client, context, resolveGatewayContext: () => context, isWebchatConnect: () => false },
+          () => captureOperatorToolGatewayContinuationContext(),
+        );
+      };
+      if (implicitResume) {
+        const completion = await captureCompletion();
+        assert(completion);
+        const child = subagentRuns.get("paused-resume");
+        assert(child);
+        child.delivery = { status: "pending" };
+        child.waitForMessage = true;
+        subagentRuns.bindCompletionAuthority(child, completion);
+        expect(
+          await adoptSubagentRunForRequesterTurnInRuns({
+            expected: child,
+            requesterSessionKey: sourceKey,
+            requesterAgentId: "main",
+            requesterTurnRunId: "source-run",
+            requesterRunInstance: createOperationalRunInstanceRef("source-run"),
+            assertCurrent() {},
+            runs: subagentRuns,
+          }),
+        ).toMatchObject({ runId: "paused-resume" });
+      }
       const onYield = vi.fn();
+      const cancellation = new AbortController();
+      const assertHandoffCurrent = vi.fn(() => {});
+      let releaseWork: (() => void) | undefined;
       let work: Parameters<typeof handoff.handoffSessionTool>[0] | undefined;
       const timeout = vi.spyOn(input, "readSessionsSendTimeout");
       const handoffs = vi
         .spyOn(handoff, "handoffSessionTool")
         .mockImplementation(async (params) => {
           work = params;
+          releaseWork = params.retainWork?.({
+            signal: cancellation.signal,
+            assertCurrent: assertHandoffCurrent,
+          });
           await params.onYield?.("fixture handoff admitted");
           return jsonResult({ status: "started", async: true, message: "fixture handoff started" });
         });
       const effect = vi.fn();
-      // Real factory, store, communication gate and guard; transport/handoff are fixtures.
-      // Refusal runs the real factory with receiver cleanup/reservation fixture ports.
       const dispatch = vi
         .spyOn(delivery, "callSessionsSendGateway")
         .mockImplementation(async () => {
           try {
             assertPreparedModelRuntimeAdmissionCanWait();
+            if (implicitResume) {
+              const child = subagentRuns.get("paused-resume");
+              assert(child);
+              expect(hasRetainedSessionSendForSubagent(child)).toBe(true);
+              stopRetainedSessionSends({ agentId: "main", sessionKeys: ["other-chat"] }, "reset");
+              expect(hasRetainedSessionSendForSubagent(child)).toBe(true);
+            }
             effect();
             return { status: "accepted", runId: "resumed", taskRunId: "paused-resume" };
           } catch (error) {
@@ -261,6 +317,63 @@ it.each([
               }
             : { status: "started", retained: { acceptance: "not_accepted" } },
         );
+        if (implicitResume) {
+          subagentRuns.recordRequesterCompletion(sourceKey, "main", "source-run");
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey: sourceKey },
+            {
+              status: "done",
+              lastRunId: "source-run",
+            },
+          );
+          let child = subagentRuns.get("paused-resume");
+          assert(child);
+          expect(subagentRuns.getRequesterCompletion(child)).toEqual({
+            runId: "source-run",
+            ended: true,
+          });
+          expect(hasRetainedSessionSendForSubagent(child)).toBe(true);
+          expect(
+            hasRetainedSessionSendForSubagent(copySubagentRunRuntimeOwner(child, { ...child })),
+          ).toBe(true);
+          if (handoffState === "cancelled") {
+            cancellation.abort(new Error("Stopped"));
+          } else if (handoffState === "revoked") {
+            assertHandoffCurrent.mockImplementation(() => {
+              throw new Error("Requester authority revoked");
+            });
+          } else if (handoffState === "released") {
+            releaseWork?.();
+          } else if (handoffState === "replaced") {
+            const replacement = { ...child };
+            bindSubagentRunRuntimeKey(replacement, {});
+            subagentRuns.set(child.runId, replacement);
+            const completion = await captureCompletion();
+            assert(completion);
+            subagentRuns.bindCompletionAuthority(
+              replacement,
+              completion,
+              createOperationalRunInstanceRef("source-run"),
+              { runId: "source-run" },
+            );
+            subagentRuns.recordRequesterCompletion(sourceKey, "main", "source-run");
+            child = replacement;
+          }
+          expect(hasRetainedSessionSendForSubagent(child)).toBe(handoffState === "live");
+          const complete = vi.fn(async () => {});
+          expect(
+            await settleUnreachableYieldedSubagentRun({
+              runId: child.runId,
+              entry: child,
+              complete,
+            }),
+          ).toBe(handoffState !== "live");
+          expect(complete).toHaveBeenCalledTimes(handoffState === "live" ? 0 : 1);
+          if (handoffState !== "live") {
+            expect(effect).not.toHaveBeenCalled();
+            return;
+          }
+        }
         release();
         consumer.release();
         settled.resolve({ kind: "applied", committed: true, unavailablePluginIds: [] });
@@ -285,30 +398,32 @@ it.each([
             outcomes: [{ status: "accepted", mode: "resume", completion: "task" }],
           });
           expect(timeout.mock.calls.at(-1)).toEqual([
-            expect.objectContaining({ mode: "resume", timeoutSeconds: 0, watch: undefined }),
+            expect.objectContaining({ mode: "resume", timeoutSeconds: 0 }),
             "resume",
           ]);
           expect(effect).toHaveBeenCalledOnce();
           expect(dispatch).toHaveBeenCalledTimes(2);
-          for (const invalid of [{ timeoutSeconds: 1 }, { watch: true }]) {
-            await expect(
-              withGatewayToolCallerIdentity(caller, () =>
-                createSessionsSendTool({
-                  config,
-                  agentId: "main",
-                  agentSessionKey: sourceKey,
-                }).execute("invalid", {
-                  sessionKey: targetKey,
-                  message: "Continue",
-                  mode: "resume",
-                  ...invalid,
-                }),
-              ),
-            ).rejects.toThrow("admission only");
-          }
+          const child = subagentRuns.get("paused-resume");
+          assert(child);
+          expect(hasRetainedSessionSendForSubagent(child)).toBe(false);
+          await expect(
+            withGatewayToolCallerIdentity(caller, () =>
+              createSessionsSendTool({
+                config,
+                agentId: "main",
+                agentSessionKey: sourceKey,
+              }).execute("invalid", {
+                sessionKey: targetKey,
+                message: "Continue",
+                mode: "resume",
+                timeoutSeconds: 1,
+              }),
+            ),
+          ).rejects.toThrow("admission only");
           expect(dispatch).toHaveBeenCalledTimes(2);
         }
       } finally {
+        releaseWork?.();
         release();
         consumer.release();
         settled.resolve({ kind: "failed", committed: false, unavailablePluginIds: [] });
@@ -323,7 +438,6 @@ it.each([
     }),
 );
 
-// Handoff/opaque replay are ports here; the guard fact, batch and policy state machine are real.
 it.each([
   "uncertain",
   "policy-denied",
@@ -383,7 +497,6 @@ it.each([
       expect(getRuntimeConfig()).toBe(config);
       expect(loadSessionEntry(source)?.sandboxMode).toBeUndefined();
     };
-    // Call-through barriers mutate the real selected source; neither returns policy facts.
     const prepare = capabilityStore.prepareSessionCapabilityRead;
     const preparation = vi
       .spyOn(capabilityStore, "prepareSessionCapabilityRead")
@@ -568,7 +681,6 @@ it.each([
       assert(work?.run);
       const scope = { signal: new AbortController().signal, assertCurrent: () => {} };
       if (boundary === "target-reset") {
-        // Reset stops the held send by its chat key; nothing compares the target's revision.
         stopRetainedSessionSends({ agentId: "main", sessionKeys: ["agent:main:target"] }, "reset");
         expect(await work.run(scope)).toEqual({
           outcomes: [{ runId: "original-send", status: "not_delivered", stopCause: "reset" }],
@@ -659,7 +771,7 @@ it.each([false, true])(
             undefined,
             { isCurrent: () => true, subscribe: () => () => {} },
           );
-          const source = await captureGatewayOperatorRunAuthority({
+          const source = await prepareGatewayOperatorRunAuthority({
             client,
             context,
             hasCurrentClientAuthority: device.isCurrent,
@@ -766,21 +878,17 @@ it.each([false, true])(
         );
         expect(handoffs).toHaveBeenCalledOnce();
         invalidateGatewayDeviceRevocation(context, "bob", "operator");
-        expect(() => bob.source.authority.assertCurrent()).not.toThrow();
         await expect(
-          captureGatewayOperatorRunAuthority({
+          prepareGatewayOperatorRunAuthority({
             client: bob.client,
             context,
             hasCurrentClientAuthority: bob.device.isCurrent,
           }),
-        ).rejects.toThrow("Gateway caller authority is no longer active.");
-        expect(() => alice.source.authority.assertCurrent()).not.toThrow();
+        ).rejects.toThrow("Gateway request could not start. Reconnect and try again.");
         release();
         consumer.release();
         settled.resolve({ kind: "applied", committed: true, unavailablePluginIds: [] });
         assert(work?.run && selected);
-        // Handoff is a port here, not a full Gateway authorization proof. Replay
-        // retains the admitted participant rather than widening to another user.
         const replayResult = await work.run({
           signal: new AbortController().signal,
           assertCurrent: selected.assertCurrent,

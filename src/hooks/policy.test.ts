@@ -1,4 +1,3 @@
-// Hook policy tests cover allow/deny decisions from hook configuration.
 import { describe, expect, it } from "vitest";
 import { resolveHookEntries } from "./policy.js";
 import type { HookEntry, HookSource } from "./types.js";

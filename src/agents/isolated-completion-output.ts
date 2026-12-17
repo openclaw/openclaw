@@ -4,6 +4,7 @@ import {
   buildAssistantFailoverSignal,
   classifyAssistantFailoverReason,
 } from "./embedded-agent-helpers/assistant-message-failures.js";
+import { IsolatedCompletionError } from "./isolated-completion-error.js";
 import { recordModelFallbackStop } from "./model-fallback-stop.js";
 import type { UsageLike } from "./usage.js";
 
@@ -12,27 +13,9 @@ export type IsolatedCompletionResult = {
   provider: string;
   model: string;
   owner: { kind: "cli" | "harness"; id: string };
-  /** CLI runtimes may not report token usage; absence must not be projected as zero. */
   usage?: UsageLike;
-  /** Terminal cumulative CLI turn usage; diagnostics prefer it over `usage`. */
   diagnosticUsage?: UsageLike;
 };
-
-type IsolatedCompletionErrorCode =
-  | "unsupported"
-  | "runtime-unavailable"
-  | "input-rejected"
-  | "output-rejected";
-
-export class IsolatedCompletionError extends Error {
-  readonly code: IsolatedCompletionErrorCode;
-
-  constructor(code: IsolatedCompletionErrorCode, message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "IsolatedCompletionError";
-    this.code = code;
-  }
-}
 
 export function requireIsolatedAssistantText(assistant: AssistantMessage): string {
   if (assistant.stopReason !== "stop" && assistant.stopReason !== "length") {
@@ -67,7 +50,6 @@ export function requireIsolatedAssistantText(assistant: AssistantMessage): strin
   return textParts.join("").trim();
 }
 
-/** Account quota failures can rotate; terminal or tool-bearing output cannot be replayed. */
 export function isRetryableIsolatedQuotaFailure(assistant: AssistantMessage): boolean {
   const reason = classifyAssistantFailoverReason(assistant);
   return (

@@ -33,6 +33,7 @@ export function createChatFixture(
       response: ServerResponse,
     ) => Promise<string | undefined>;
     reset?: () => void;
+    caps?: string[];
     onEvent?: Parameters<typeof startGatewayWithClient>[0]["onEvent"];
   } = {},
 ) {
@@ -63,15 +64,18 @@ export function createChatFixture(
   });
   let home: Awaited<ReturnType<typeof setupGatewayTempHome>> | undefined;
   let gateway: Gateway | undefined;
-  let startup: Pick<
-    Parameters<typeof startGatewayWithClient>[0],
-    "cfg" | "configPath" | "token" | "clientDisplayName"
-  >;
+  let startup: {
+    cfg: OpenClawConfig;
+    configPath: string;
+    token: string;
+    clientDisplayName: string;
+  };
   const launch = async () => {
     const portClaim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
     gateway = await startGatewayWithClient({
       ...startup,
       onEvent: options.onEvent,
+      caps: options.caps,
       portClaim,
       clientName: GATEWAY_CLIENT_NAMES.CONTROL_UI,
       mode: GATEWAY_CLIENT_MODES.WEBCHAT,
@@ -89,6 +93,12 @@ export function createChatFixture(
         throw new Error("chat fixture has not started");
       }
       return gateway.client;
+    },
+    get connection() {
+      if (!gateway) {
+        throw new Error("chat fixture has not started");
+      }
+      return { url: `ws://127.0.0.1:${gateway.port}`, token: startup.token };
     },
     async start() {
       resetGatewayTestState();
@@ -121,12 +131,20 @@ export function createChatFixture(
       };
       await launch();
     },
-    async restart() {
+    async restart(channels?: OpenClawConfig["channels"]) {
       if (!gateway) {
         throw new Error("chat fixture has not started");
       }
       await disconnectGatewayClient(gateway.client);
       await gateway.server.close({ reason: "prompt-prefix restart proof" });
+      const [lifecycleRuntime, { prepareGatewayRestartIteration }] = await Promise.all([
+        import("../cli/gateway-cli/lifecycle.runtime.js"),
+        import("../cli/gateway-cli/run-loop-startup.js"),
+      ]);
+      await prepareGatewayRestartIteration(lifecycleRuntime, { warn: console.warn }, () => true);
+      if (channels) {
+        startup.cfg = { ...startup.cfg, channels };
+      }
       await launch();
     },
     async close() {

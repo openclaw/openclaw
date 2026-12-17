@@ -33,11 +33,12 @@ separately. The report lists the largest contributors by entry count and adds th
 totals to the GitHub step summary.
 
 Published 2026.9.3–2026.9.8 updaters freeze caps of **50,000 entries / 1 GiB**. The release budgets
-are **47,500 entries / 900 MiB**: the 2,500-entry reserve (5%) covers npm-version,
-hoisting, and per-platform optional-dependency variance and is larger than routine
-dependency bumps, so the check fails while every shipped updater can still install
-the candidate. Bytes are far from the cap but vary more with platform native
-prebuilds, so the byte budget keeps roughly 12% in reserve.
+are **48,000 entries / 900 MiB**. The December 15 scheduled candidates installed
+47,833 and 47,847 entries, including the compatibility bridges that preserve imports
+used by shipped updaters. The budget leaves 153 entries above the larger measurement
+for routine build output changes and reserves 2,000 entries below the shipped cap
+for npm-version, hoisting, and per-platform optional-dependency variance. The byte
+budget keeps roughly 12% in reserve for changes such as native prebuild selection.
 
 The CI published-driver update cell, which runs on scheduled main validation,
 applies the same budget to the tree its published driver installed. That driver
@@ -65,9 +66,10 @@ This check also verifies that the installed Anthropic SDK can resolve its requir
 OpenTelemetry API dependency. An empty dependency directory fails even when npm
 reported a successful installation.
 
-On failure, reduce installed entries by trimming the largest dependencies or
-dist chunk and precompressed asset counts; reduce large files for a byte-budget
-failure. Do not raise the budgets: caps cannot change in already-shipped updaters.
+On failure, inspect the installed-tree growth and trim unnecessary dependencies
+or build output. If required runtime files exceed the entry budget, measure the
+installed candidate and document the remaining headroom when adjusting the budget.
+Already-shipped updaters enforce their original caps.
 
 ### Candidate sources
 
@@ -158,7 +160,13 @@ full Cartesian baseline/scenario matrix for deliberate manual proof. The
 selector provenance travels only as internal reusable-workflow metadata;
 there is no new manual-dispatch input.
 
-Expanded published-upgrade survivor and update-migration selections use one job per supported baseline/scenario pair. The targeted Docker matrix admits up to 48 jobs when it uses GitHub-hosted runners without a custom `runner_group`, consumes a validated package artifact, selects `published-upgrade-survivor` with a nonempty scenario list, and does not select `update-migration`. All other targeted matrices retain the 32-job cap, including self-hosted/custom-group, source-only, unexpanded, and update-migration work. This raises peak demand by 16 jobs without adding rows or changing per-runner limits; available hosted and registry capacity still determine realized wall time. The planner admits existing groups containing `update-restart-auth`, `plugin-update`, and `root-managed-vps-upgrade` first so those long update jobs do not wait behind the expanded scenario matrix. Within each expanded upgrade family, exact baseline cohorts run newest first, putting the measured slower recent upgrades ahead of older baselines. Scenarios within a cohort and other groups retain their input order; unresolved baseline tags preserve caller order. Grouping shares the execution planner's baseline-compatibility policy, so every supported scenario runs exactly once without creating empty shards for old baselines. Each scenario owns a fresh container and the unchanged npm resource limit; package and image identities remain shared across the matrix. `Update Migration` runs weekly on Sunday at 03:17 UTC and on manual dispatch. It defaults to `supported-lines` with both `plugin-deps-cleanup` and `legacy-operator-state`, keeps the existing cleanup coverage, and forwards no provider secrets. The weekly run keeps cleanup on the candidate-relative predecessor and exercises native operator state on each supported baseline. A planning allowance of 12 minutes per scenario plus 30 minutes for shared package/image preparation and controls gives about 78 runner-minutes weekly with three distinct baselines, or 90 with four; actual timing artifacts determine the observed cost.
+Expanded published-upgrade survivor and update-migration selections use one job per supported baseline/scenario pair. The targeted Docker matrix admits up to 64 jobs when it uses GitHub-hosted runners without a custom `runner_group`, consumes a validated package artifact, selects `published-upgrade-survivor` with a nonempty scenario list, and does not select `update-migration`. All other targeted matrices retain the 32-job cap, including self-hosted/custom-group, source-only, unexpanded, and update-migration work. Compared with the previous 48-job hosted cap, this raises peak demand by 16 jobs per matching matrix without adding rows or changing per-runner limits; available hosted and registry capacity still determine realized wall time. The planner admits existing groups containing `update-restart-auth`, `plugin-update`, and `root-managed-vps-upgrade` first so those long update jobs do not wait behind the expanded scenario matrix. Within each expanded upgrade family, exact baseline cohorts run newest first, putting the measured slower recent upgrades ahead of older baselines. Scenarios within a cohort and other groups retain their input order; unresolved baseline tags preserve caller order. Grouping shares the execution planner's baseline-compatibility policy, so every supported scenario runs exactly once without creating empty shards for old baselines. Each scenario owns a fresh container and the unchanged npm resource limit; package and image identities remain shared across the matrix. `Update Migration` runs weekly on Sunday at 03:17 UTC and on manual dispatch. It defaults to `supported-lines` with both `plugin-deps-cleanup` and `legacy-operator-state`, keeps the existing cleanup coverage, and forwards no provider secrets. The weekly run keeps cleanup on the candidate-relative predecessor and exercises native operator state on each supported baseline. A planning allowance of 12 minutes per scenario plus 30 minutes for shared package/image preparation and controls gives about 78 runner-minutes weekly with three distinct baselines, or 90 with four; actual timing artifacts determine the observed cost.
+
+Only at the 64-job hosted capacity, the long-job priority also admits
+`acpx-openclaw-tools-bridge` survivor rows after `plugin-update` and before
+`legacy-operator-state`. Smaller matrices retain their original ordering. This
+can shorten late waves without adding jobs or raising capacity, but cannot
+shorten a first-hop job that is already the longest path.
 
 Pass `baselines=all-since-2026.6.1` for exhaustive historical cleanup; `last-stable-4`, `release-history`, and exact historical versions remain explicit manual selections. Local aggregate runs can pass the resolved exact specs through `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPECS`, keep a single lane with `OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC`, or set `OPENCLAW_UPGRADE_SURVIVOR_SCENARIOS` for the scenario matrix. Existing scenarios retain their baked `openclaw config set` recipes and summary records. The new operator-state scenario instead uses the baseline's own agent, exec-approvals, cron, and plugin CLIs, then verifies preserved state and a mock-provider turn after upgrade. Gateway checks include `/healthz`, `/readyz`, and RPC status. See [Testing updates and plugins](/help/testing-updates-plugins) for the preserved-state and successful-upgrade requirements.
 

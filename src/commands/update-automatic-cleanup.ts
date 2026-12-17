@@ -17,7 +17,6 @@ import { isUnchangedUpdate, isVerifiedSuccessfulUpdate } from "./update-capture-
 
 const RESOLVED_WARNING = "An earlier cleanup warning was resolved by a later cleanup.";
 
-/** Called only inside the selected state owner's lifetime, after durable completion. */
 export async function cleanupCompletedUpdateRecovery(
   runId: string,
   env: NodeJS.ProcessEnv,
@@ -30,7 +29,6 @@ export async function cleanupCompletedUpdateRecovery(
     if (!run || !canAutomaticallyCleanUpdateRecovery(run)) {
       return undefined;
     }
-    // After an activated failure, older backup sets go only once no recovery is pending.
     if (
       !isNeverActivatedFailedUpdate(run) &&
       (run.status === "failed" || run.status === "rolled-back") &&
@@ -56,8 +54,6 @@ export async function cleanupCompletedUpdateRecovery(
         ...(detail ? { diagnostics: [detail] } : {}),
       };
     }
-    // A failure that never activated, an already-current run, or a verified healthy success
-    // releases its own capture.
     const ownCaptureReleased =
       isNeverActivatedFailedUpdate(run) ||
       isUnchangedUpdate(run) ||
@@ -72,8 +68,6 @@ export async function cleanupCompletedUpdateRecovery(
         preview,
         readConfig,
         confirm: async (verified) => {
-          // Backward clock adjustments must not make this run its own successor. Only its
-          // own verified success releases its backups.
           if (
             verified.artifacts.some(
               (item) =>
@@ -81,7 +75,7 @@ export async function cleanupCompletedUpdateRecovery(
                 item.runs.includes(runId) &&
                 !(item.kind === "update-capture"
                   ? ownCaptureReleased
-                  : isVerifiedSuccessfulUpdate(run)),
+                  : item.kind !== "database-snapshot" && isVerifiedSuccessfulUpdate(run)),
             )
           ) {
             throw new Error(
@@ -96,14 +90,12 @@ export async function cleanupCompletedUpdateRecovery(
       { assertCurrent },
     );
     const { diagnostics, warning } = describeAutomaticCleanup(report.artifacts);
-    // A rerun replaces the earlier report; an earlier warning it no longer has is resolved.
     const resolved =
       !warning &&
       run.steps.some(
         (step) =>
           step.step === `warning:${AUTOMATIC_RECOVERY_CLEANUP_STEP}` && step.status === "completed",
       );
-    // A failed update's own result already names what it keeps; add only real effects.
     if (
       !ownCaptureReleased &&
       (run.status === "failed" || run.status === "rolled-back") &&
@@ -118,10 +110,8 @@ export async function cleanupCompletedUpdateRecovery(
       cwd: "",
       durationMs: Math.max(0, Date.now() - startedAt),
       exitCode: 0,
-      // An empty warning list settles an earlier warning; the note stays a diagnostic.
       diagnostics: resolved ? [...diagnostics, RESOLVED_WARNING] : diagnostics,
       ...(resolved ? { warnings: [] } : {}),
-      // Failed deletions and unverifiable state are warnings; policy keeps are diagnostics.
       ...(warning
         ? { advisory: { kind: "recoverable-maintenance" as const, message: warning } }
         : {}),

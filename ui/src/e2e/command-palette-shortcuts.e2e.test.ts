@@ -49,7 +49,6 @@ suite.define(() => {
           await expect
             .poll(() => input.evaluate((element) => document.activeElement === element))
             .toBe(true);
-          // The loading owner must consume the alias too, without waiting for the module.
           await page.keyboard.press(modifier + "+" + cold);
           expect(await prevented()).toBe(true);
           await input.waitFor({ state: "hidden" });

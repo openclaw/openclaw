@@ -7,8 +7,6 @@ import { parse } from "yaml";
 import { createCommandTest } from "../helpers/command-fixture.js";
 import { runCiGitStep } from "./ci-git-owner.test-support.js";
 
-// These admission jobs run on Ubuntu. The shared ci-platform-checkout suite
-// owns native Windows Job Object proof for the same pinned owner.
 const it = createCommandTest();
 const posixIt = it.skipIf(process.platform === "win32");
 const sha = "a".repeat(40);
@@ -218,8 +216,6 @@ const ancestry = (revision: string, branch = "origin/main") =>
   `merge-base --is-ancestor ${revision} ${branch}`;
 const shaRejection =
   "NPM placeholder publication requires ref to equal the exact main workflow SHA.";
-// Owner startup, cancellation and drain faults are covered by
-// ci-platform-checkout.test.ts; here retain each workflow's admission decisions.
 for (const mode of ["linux", "macos", "placeholder"] as const) {
   addFailure(mode, { fetchResults: [23] }, { code: 23, operation: "fetch" });
 }

@@ -11,10 +11,12 @@ import {
   readRawResponseToolCallId,
   updateActiveTurnItemIds,
 } from "./attempt-notifications.js";
+import { emitCodexAgentEvent } from "./event-projector-events.js";
 import type { CodexPreparedServerNotification } from "./protocol.js";
 import type { CodexAttemptLifecycleController } from "./run-attempt-lifecycle-controller.js";
 import type { StartedCodexAttemptResources } from "./run-attempt-start.js";
 import type { CodexAttemptTurnState } from "./run-attempt-turn-state.js";
+import { sandboxExecServerRegistry } from "./sandbox-exec-server-registry.js";
 import { projectCodexSessionWarning } from "./session-warnings.js";
 import { waitForPromiseOrAbort } from "./timeout.js";
 import { CODEX_APP_SERVER_NATIVE_TURN_WAIT_TIMEOUT_MS } from "./turn-router.js";
@@ -28,7 +30,8 @@ export function createCodexAttemptNotificationController(
   const { prompt, state: resourceState, projectorRef } = resources;
   const { context, turnState } = prompt;
   const { attemptTools, runtime } = context;
-  const { appServer, runAbortController } = runtime.connection;
+  const { appServer, runAbortController, sandbox } = runtime.connection;
+  let instructionReads: Set<string | null> | undefined;
   const { allocateCodexToolOutcomeOrdinal } = attemptTools;
   const {
     state,
@@ -50,8 +53,6 @@ export function createCodexAttemptNotificationController(
   const pendingNativeCommandItems = new Set<string>();
   let nativeItemsCompletion: ReturnType<typeof createDeferred<void>> | undefined;
   const waitForNativeTerminalItems = async (signal: AbortSignal) => {
-    // Exited commands disappear from native inventory before their final item arrives.
-    // Receipt-owned command facts exclude older turns and withheld dynamic replies.
     if (pendingNativeCommandItems.size === 0) {
       return;
     }
@@ -79,8 +80,6 @@ export function createCodexAttemptNotificationController(
       (state.timeout || state.localCompletionRequested) &&
       completedTurn?.status === "interrupted"
     ) {
-      // Cleanup's interrupt confirms stop; it cannot replace the result or
-      // usage already owned by an execution deadline or terminal tool.
       completeTurn();
       return;
     }
@@ -105,8 +104,6 @@ export function createCodexAttemptNotificationController(
               turnId,
               callId: item.id,
             });
-            // Codex emits these fields after accepting the response; decode failures
-            // instead complete with a replacement error. A pipe write is not acceptance.
             if (
               response &&
               !state.projectionClosed &&
@@ -120,8 +117,6 @@ export function createCodexAttemptNotificationController(
           }
           if (item?.type === "userMessage" && typeof item.clientId === "string") {
             if (steeringQueueRef.current?.confirmConsumed(item.clientId)) {
-              // A confirmed steer starts a new input's answer. Historical send
-              // receipts remain intact; only the current answer's suppression ends.
               attemptTools.toolBridge.telemetry.finalSourceReplyDelivered = undefined;
             }
           }
@@ -164,6 +159,16 @@ export function createCodexAttemptNotificationController(
       } else {
         await projector.handleNotification(notification);
       }
+      if (isCurrentTurn && state.workspaceSandboxWarning && !state.projectionClosed) {
+        const check = state.workspaceSandboxWarning(notification, projector.rawToolName);
+        const message = check && (await check);
+        if (message && !state.projectionClosed && !runAbortController.signal.aborted) {
+          emitCodexAgentEvent(runtime.connection.params, {
+            stream: "notice",
+            data: { phase: "warning", message },
+          });
+        }
+      }
       if (
         isCurrentTurn &&
         activeTurnItemIds.size === 0 &&
@@ -189,8 +194,6 @@ export function createCodexAttemptNotificationController(
         nativeItemsCompletion = undefined;
       }
       if (completedTurn) {
-        // App-server collapses abort reasons; the marker preserves explicit
-        // native user interruption without treating marker text as terminal.
         if (completedTurn.status === "interrupted" && state.sawCodexInterruptMarker) {
           projector.markAborted();
         }
@@ -236,18 +239,39 @@ export function createCodexAttemptNotificationController(
       deadlines.beginSettlement(receivedAtMs);
     }
     if (scope.turnId === turnId) {
-      // Admission observes receipts before queued projection or concurrent tool responses.
       recordModelResponseNotification(notification);
       const modelToolCallId = readRawResponseToolCallId(notification);
       if (modelToolCallId) {
         allocateCodexToolOutcomeOrdinal?.(modelToolCallId);
       }
       const nativeItem = readCodexNotificationItem(notification.params);
+      const resumeSources =
+        resourceState.sandboxExecEnvironment &&
+        resourceState.thread.lifecycle.resumeInstructionSources;
+      if (sandbox && resumeSources) {
+        const pending = sandboxExecServerRegistry.instructionReads;
+        if (notification.method === "turn/started") {
+          instructionReads = new Set();
+          pending.set(sandbox, instructionReads);
+        } else if (instructionReads && (notification.method === "item/started" || completedTurn)) {
+          if (pending.get(sandbox) === instructionReads) {
+            pending.delete(sandbox);
+            const [read] = instructionReads;
+            if (nativeItem?.type === "userMessage" && read !== undefined) {
+              resourceState.thread.preparedInstructionSources =
+                read && instructionReads.size === 1 && resumeSources.includes(read)
+                  ? { observedPaths: [read] }
+                  : [];
+              prompt.adoptThreadBaseInstructions(resourceState.thread);
+            }
+          }
+          instructionReads = undefined;
+        }
+      }
       if (notification.method === "item/started" && nativeItem?.type === "commandExecution") {
         pendingNativeCommandItems.add(nativeItem.id);
       }
       if (nativeItem?.type === "webSearch") {
-        // Native result provenance must survive an abandoned transcript projection.
         projector.settlement.turnTainted ||= notification.method === "item/completed";
         projector.recordNativeToolOutcome(nativeItem);
       }

@@ -1,27 +1,14 @@
-/**
- * Bounded Codex rollout reader: mixed 8 KiB / 512 KiB synthetic files, repeated
- * changed-file reads (unchanged fingerprints are skipped upstream). Fixture I/O,
- * module loading, and warmup are outside measurement. No Gateway/Team access.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-catalog-rollouts.ts --mode timing
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/codex-catalog-rollouts.ts --mode allocation
- * Add --module .local/base-rollouts.ts to load a git-show snapshot at its original
- * module URL, preserving relative imports. Alternate base/candidate launch order;
- * compare untraced timing separately from sampled allocation (including dead
- * objects). Defaults: 32 files x 32 passes = 1,024 reader calls per invocation.
- * --files and --passes bound run cost; --mode counts instruments one pass only.
- * This measures the reader owner, not whole-Gateway latency or throughput.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
 import { Session } from "node:inspector/promises";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
+import { createPerfSourceLoader } from "../lib/perf-source-loader.ts";
 
 const { values } = parseArgs({
   options: {
@@ -38,20 +25,14 @@ assert(Number.isSafeInteger(fileCount) && fileCount > 0);
 assert(Number.isSafeInteger(passes) && passes > 0);
 const ownerUrl = new URL("../../extensions/codex/src/session-catalog-rollouts.ts", import.meta.url);
 const source = readFileSync(values.module ?? ownerUrl, "utf8");
-let loaded = false;
+const sourceLoader = createPerfSourceLoader(ownerUrl, source);
 const hooks = registerHooks({
-  load(url, context, nextLoad) {
-    if (url !== ownerUrl.href) {
-      return nextLoad(url, context);
-    }
-    loaded = true;
-    return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
-  },
+  load: sourceLoader.load,
 });
 const { readCodexCatalogRollout } =
   await import("../../extensions/codex/src/session-catalog-rollouts.js");
 hooks.deregister();
-assert(loaded, "The selected owner must be loaded");
+assert(sourceLoader.loaded, "The selected owner must be loaded");
 
 const timestamp = "2026-10-01T00:00:00.000Z";
 const line = (type: string, payload: unknown) =>
@@ -105,12 +86,7 @@ try {
   }
   globalThis.gc?.();
   if (values.mode === "allocation") {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 32768,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 32768);
   }
   let parseCalls = 0;
   if (values.mode === "counts") {

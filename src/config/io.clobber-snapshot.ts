@@ -16,7 +16,6 @@ const CONFIG_CLOBBER_SNAPSHOT_LIMIT = 32;
 const CONFIG_CLOBBER_LOCK_STALE_MS = 30_000;
 const CONFIG_CLOBBER_LOCK_RETRY_MS = 10;
 const CONFIG_CLOBBER_LOCK_TIMEOUT_MS = 2_000;
-// Queue local writes first so filesystem-lock timeouts cover other processes, not sibling tasks.
 const clobberSnapshotQueue = new KeyedAsyncQueue();
 const clobberCapWarnedPaths = createDedupeCache({
   ttlMs: 0,

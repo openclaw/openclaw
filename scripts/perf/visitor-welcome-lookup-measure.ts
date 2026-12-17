@@ -1,10 +1,3 @@
-/**
- * Warm visitor welcome lookup, using the configured maximum of 500 synthetic grants.
- * Run on each revision: node --expose-gc --import ./scripts/tsx.mjs
- * scripts/perf/visitor-welcome-lookup-measure.ts
- * Five timing/CPU passes and a separate allocation pass, 3,000 lookups each.
- * No Gateway/Cloudflare calls: this isolates invitation lookup before sessions.describe.
- */
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Session } from "node:inspector/promises";
@@ -14,6 +7,7 @@ import type { PluginStateKeyedStore } from "../../extensions/visitor-access/api.
 import { VisitorPolicyClient } from "../../extensions/visitor-access/src/cloudflare.js";
 import type { VisitorGrant } from "../../extensions/visitor-access/src/grant-record.js";
 import { VisitorAccessService } from "../../extensions/visitor-access/src/visitors.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const iterations = 3000;
 const grants: VisitorGrant[] = Array.from({ length: 500 }, (_, index) => ({
@@ -54,6 +48,8 @@ const service = new VisitorAccessService(
   logger,
   unexpected,
   unexpected,
+  undefined,
+  unexpected,
 );
 await service.initialize();
 const selected = grants.at(-1)!;
@@ -86,12 +82,7 @@ try {
     });
   }
   const inspector = new Session();
-  inspector.connect();
-  await inspector.post("HeapProfiler.startSampling", {
-    samplingInterval: 128,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(inspector, 128);
   for (let i = 0; i < iterations; i++) {
     lookup();
   }

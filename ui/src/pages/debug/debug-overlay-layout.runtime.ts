@@ -2,6 +2,7 @@ import { listen } from "../../lib/reactive/listener.ts";
 import { getSafeLocalStorage } from "../../local-storage.ts";
 
 const POSITION_KEY = "openclaw.debug-overlay.position";
+const MARGIN = 8;
 type Position = { x: number; y: number };
 type Mode = "expanded" | "minimized";
 
@@ -20,9 +21,7 @@ function readPosition(): Position | undefined {
     ) {
       return { x: value.x, y: value.y };
     }
-  } catch {
-    // Browser storage may be unavailable; moving the panel still works for this mount.
-  }
+  } catch {}
   return undefined;
 }
 
@@ -38,7 +37,9 @@ export function createDebugOverlayLayout(element: HTMLElement) {
     | {
         id: number;
         start: Position;
-        bounds: DOMRect;
+        origin: Position;
+        anchor: Position;
+        limit: Position;
         previous?: Position;
         moved: boolean;
       }
@@ -53,15 +54,12 @@ export function createDebugOverlayLayout(element: HTMLElement) {
     if (frame) {
       return;
     }
-    // The mode memo precedes the class binding: capture the old box above, then
-    // coalesce loading/live updates without losing the pending transition.
     frame = requestAnimationFrame(() => {
       frame = 0;
       if (!element.isConnected) {
         return;
       }
       if (animation) {
-        // Body-size changes during the 160ms transition settle at its finish.
         return;
       }
       place();
@@ -97,32 +95,43 @@ export function createDebugOverlayLayout(element: HTMLElement) {
     };
   }
 
-  function clamp(candidate: Position): Position {
-    const margin = 8;
+  function placementLimit(): Position {
     return {
-      x: Math.max(margin, Math.min(candidate.x, window.innerWidth - element.offsetWidth - margin)),
-      y: Math.max(
-        margin,
-        Math.min(candidate.y, window.innerHeight - element.offsetHeight - margin),
-      ),
+      x: window.innerWidth - element.offsetWidth - MARGIN,
+      y: window.innerHeight - element.offsetHeight - MARGIN,
+    };
+  }
+
+  function clamp(candidate: Position, limit = placementLimit()): Position {
+    return {
+      x: Math.max(MARGIN, Math.min(candidate.x, limit.x)),
+      y: Math.max(MARGIN, Math.min(candidate.y, limit.y)),
     };
   }
 
   function place(): void {
+    if (drag) {
+      element.style.removeProperty("translate");
+      drag.limit = placementLimit();
+    }
     if (!position) {
       element.style.removeProperty("left");
       element.style.removeProperty("top");
       element.style.removeProperty("right");
       element.style.removeProperty("bottom");
+      if (drag) {
+        drag.anchor = element.getBoundingClientRect();
+      }
       return;
     }
-    // Clamping is presentation only: expanding or a smaller window must not erase
-    // the user's preferred compact position.
-    const clamped = clamp(position);
+    const clamped = clamp(position, drag?.limit);
     element.style.left = clamped.x + "px";
     element.style.top = clamped.y + "px";
     element.style.right = "auto";
     element.style.bottom = "auto";
+    if (drag) {
+      drag.anchor = clamped;
+    }
   }
 
   function save(): void {
@@ -131,9 +140,7 @@ export function createDebugOverlayLayout(element: HTMLElement) {
     }
     try {
       getSafeLocalStorage()?.setItem(POSITION_KEY, JSON.stringify(position));
-    } catch {
-      /* Storage is best-effort, as with other browser presentation preferences. */
-    }
+    } catch {}
   }
 
   function cancelAnimation(): void {
@@ -161,10 +168,13 @@ export function createDebugOverlayLayout(element: HTMLElement) {
     }
     cancelAnimation();
     element.setPointerCapture(event.pointerId);
+    const origin = element.getBoundingClientRect();
     drag = {
       id: event.pointerId,
       start: { x: event.clientX, y: event.clientY },
-      bounds: element.getBoundingClientRect(),
+      origin,
+      anchor: origin,
+      limit: placementLimit(),
       previous: position,
       moved: false,
     };
@@ -183,8 +193,13 @@ export function createDebugOverlayLayout(element: HTMLElement) {
       return;
     }
     currentDrag.moved = true;
-    position = clamp({ x: currentDrag.bounds.x + dx, y: currentDrag.bounds.y + dy });
-    place();
+    position = clamp(
+      { x: currentDrag.origin.x + dx, y: currentDrag.origin.y + dy },
+      animation ? placementLimit() : currentDrag.limit,
+    );
+    if (!animation) {
+      element.style.translate = `${position.x - currentDrag.anchor.x}px ${position.y - currentDrag.anchor.y}px`;
+    }
   };
 
   const pointerUp = (event: PointerEvent): void => {
@@ -210,16 +225,17 @@ export function createDebugOverlayLayout(element: HTMLElement) {
     }
     position = drag.previous;
     finishDrag();
-    place();
   };
 
   function finishDrag(): void {
     const currentDrag = drag;
     drag = undefined;
+    element.style.removeProperty("translate");
     element.classList.remove("debug-overlay--dragging");
     if (currentDrag && element.hasPointerCapture(currentDrag.id)) {
       element.releasePointerCapture(currentDrag.id);
     }
+    place();
   }
 
   const keyDown = (event: KeyboardEvent): void => {

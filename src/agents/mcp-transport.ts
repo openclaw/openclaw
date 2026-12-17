@@ -1,10 +1,8 @@
-/**
- * MCP client transport factory.
- *
- * This module turns normalized MCP server config into stdio, SSE, or
- * streamable-HTTP SDK transports with OpenClaw auth, redirect, and logging rules.
- */
-import type { SSEClientTransportOptions, FetchLike } from "@modelcontextprotocol/client";
+import type {
+  ClientCapabilities,
+  SSEClientTransportOptions,
+  FetchLike,
+} from "@modelcontextprotocol/client";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { logDebug } from "../logger.js";
 import type { SessionMcpRequesterScope } from "./agent-bundle-mcp-types.js";
@@ -16,6 +14,7 @@ import {
   withSameOriginMcpHttpHeaders,
 } from "./mcp-http-fetch.js";
 import {
+  createMcpHttpErrorRedactor,
   OpenClawSSEClientTransport,
   OpenClawStreamableHTTPClientTransport,
 } from "./mcp-http-transport.js";
@@ -42,11 +41,9 @@ function attachStderrLogging(serverName: string, transport: OpenClawStdioClientT
   const onData = () => {
     if (!reported) {
       reported = true;
-      // External server output can contain message text or tool arguments.
       logDebug(`bundle-mcp:${serverName}: stderr output omitted`);
     }
   };
-  // Keep consuming after the notice so stderr cannot block the server's shutdown.
   stderr.on("data", onData);
   return () => {
     stderr.off("data", onData);
@@ -62,9 +59,6 @@ function buildSseEventSourceFetch(
   baseFetch: FetchLike,
 ): SseEventSourceFetch {
   return (url: string | URL, init?: RequestInit) => {
-    // Header names are case-insensitive, but object spreads preserve case
-    // variants and can duplicate Authorization on the wire. Normalize before
-    // merging so operator headers override SDK headers as a single entry.
     const mergedHeaders: Record<string, string> = {};
     for (const [key, value] of new Headers(init?.headers)) {
       mergedHeaders[key.toLowerCase()] = value;
@@ -79,7 +73,6 @@ function buildSseEventSourceFetch(
   };
 }
 
-/** Resolves a configured MCP server into a live SDK transport instance. */
 export function resolveMcpTransport(
   serverName: string,
   rawServer: unknown,
@@ -88,9 +81,8 @@ export function resolveMcpTransport(
     agentDir?: string;
     prepareDataDir?: string;
     requesterScope?: SessionMcpRequesterScope;
-    /** Protocol-owned headers for a single stateless request, not credential overrides. */
     requestHeaders?: Record<string, string>;
-    /** Recheck the owning operation after asynchronous auth and before HTTP effects. */
+    modernClientCapabilities?: ClientCapabilities;
     beforeRequest?: () => void;
   },
 ): ResolvedMcpTransport | null {
@@ -130,20 +122,22 @@ export function resolveMcpTransport(
   } else {
     oauthIdentity = operatorMcpOAuthIdentity(serverName, resolved.url, options?.cfg);
   }
-  // The SDK reuses one fetch for OAuth and long-lived SSE/streamable bodies.
-  // Per-RPC deadlines belong to client calls, not this transport fetch.
-  const baseFetch = buildMcpHttpFetch({
+  const dynamicAuthorization = resolved.auth === "oauth" || Boolean(authProfileId);
+  const headers = dynamicAuthorization
+    ? withoutMcpAuthorizationHeader(resolved.headers)
+    : resolved.headers;
+  const endpoint = new URL(resolved.url);
+  const errorRedactor = createMcpHttpErrorRedactor(endpoint, headers);
+  const httpFetchOptions = {
     sslVerify: resolved.sslVerify,
     clientCert: resolved.clientCert,
     clientKey: resolved.clientKey,
     resourceUrl: resolved.url,
     requestTimeoutMs: resolved.requestTimeoutMs,
     beforeRequest: options?.beforeRequest,
-  });
-  const headers =
-    resolved.auth === "oauth" || authProfileId
-      ? withoutMcpAuthorizationHeader(resolved.headers)
-      : resolved.headers;
+    observeAuthorization: dynamicAuthorization ? errorRedactor.observeAuthorization : undefined,
+  };
+  const baseFetch = buildMcpHttpFetch(httpFetchOptions);
   const resourceFetch = withSameOriginMcpHttpHeaders({
     fetchFn: baseFetch,
     headers,
@@ -162,10 +156,6 @@ export function resolveMcpTransport(
     : resolved.auth === "oauth"
       ? withMcpOAuthBearer({
           fetchFn: resourceFetch,
-          // Protected-resource discovery lives at the resource origin and may
-          // require the same routing headers. Resource requests intentionally retain
-          // redirect-body replay for MCP compatibility, while credential-bearing
-          // auth redirects use the stricter fail-closed policy.
           authFetchFn: buildMcpOAuthHttpFetch({
             sslVerify: resolved.sslVerify,
             clientCert: resolved.clientCert,
@@ -190,24 +180,35 @@ export function resolveMcpTransport(
       requestInit = { headers: requestHeaders };
     }
     return {
-      transport: new OpenClawStreamableHTTPClientTransport(new URL(resolved.url), {
-        requestInit,
-        fetch: httpFetch,
-      }),
+      transport: new OpenClawStreamableHTTPClientTransport(
+        endpoint,
+        { requestInit, fetch: httpFetch },
+        options?.modernClientCapabilities,
+        errorRedactor.redact,
+      ),
       transportType: "streamable-http",
       ...metadata,
     };
   }
   const sseHeaders: Record<string, string> = { ...headers };
   const hasHeaders = Object.keys(sseHeaders).length > 0;
+  const sharedStream = !dynamicAuthorization && !requesterScope && !options?.beforeRequest;
+  const streamFetch = sharedStream
+    ? buildMcpHttpFetch({ ...httpFetchOptions, dedicatedConnection: true })
+    : httpFetch;
   return {
-    transport: new OpenClawSSEClientTransport(new URL(resolved.url), {
-      requestInit: resolved.auth === "oauth" || !hasHeaders ? undefined : { headers: sseHeaders },
-      fetch: httpFetch,
-      eventSourceInit: {
-        fetch: buildSseEventSourceFetch(resolved.auth === "oauth" ? {} : sseHeaders, httpFetch),
+    transport: new OpenClawSSEClientTransport(
+      endpoint,
+      {
+        requestInit: resolved.auth === "oauth" || !hasHeaders ? undefined : { headers: sseHeaders },
+        fetch: httpFetch,
+        eventSourceInit: {
+          fetch: buildSseEventSourceFetch(resolved.auth === "oauth" ? {} : sseHeaders, streamFetch),
+        },
       },
-    }),
+      errorRedactor.redact,
+      sharedStream,
+    ),
     transportType: "sse",
     ...metadata,
   };

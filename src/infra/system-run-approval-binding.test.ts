@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withTempDir } from "../test-utils/temp-dir.js";
 import { MAX_DISPATCH_WRAPPER_DEPTH } from "./dispatch-wrapper-resolution.js";
 import { planShellAuthorization } from "./exec-authorization-plan.js";
@@ -272,6 +272,11 @@ describe("matchSystemRunApprovalBinding", () => {
 });
 
 describe("mutable file operand binding", () => {
+  beforeEach(() => {
+    vi.stubEnv("BASH_ENV", undefined);
+    vi.stubEnv("ENV", undefined);
+  });
+
   afterEach(() => vi.restoreAllMocks());
   it("prepares and revalidates executable approval bindings without synchronous filesystem calls", async () => {
     await withTempDir("openclaw-approval-async-", async (cwd) => {
@@ -385,7 +390,6 @@ describe("mutable file operand binding", () => {
       const command = { kind: "shell" as const, text: "sh first.sh && python3 second.py" };
       const binding = await bind(command, cwd);
 
-      // Writable interpreter prefixes also bind executables; assert scripts by path.
       expect(scriptPaths(binding)).toEqual([first, second]);
       await expectRevalidation(binding, cwd);
 
@@ -393,6 +397,27 @@ describe("mutable file operand binding", () => {
       await expectRevalidation(binding, cwd, false);
     });
   });
+
+  it.runIf(process.platform !== "win32")(
+    "binds a plain script payload behind a login shell and leaves other payloads unbound",
+    async () => {
+      await withTempDir("openclaw-system-run-login-", async (rawCwd) => {
+        const cwd = fs.realpathSync(rawCwd);
+        const script = path.join(cwd, "report.sh");
+        fs.writeFileSync(script, "#!/bin/sh\necho report\n", { mode: 0o755 });
+        const binding = await bind({ kind: "shell", text: "/bin/bash -lc ./report.sh" }, cwd);
+        expect(scriptPaths(binding)).toEqual([script]);
+        await expectRevalidation(binding, cwd);
+        fs.writeFileSync(script, "#!/bin/sh\necho changed\n");
+        await expectRevalidation(binding, cwd, false);
+
+        for (const payload of ["rg x | head", "cd a && pnpm test", "pnpm test", "git status"]) {
+          const unbound = await bind({ kind: "shell", text: `/bin/bash -lc '${payload}'` }, cwd);
+          expect(scriptPaths(unbound), payload).toEqual([]);
+        }
+      });
+    },
+  );
 
   it.each([
     ["direct", "./direct.sh", "direct.sh", "direct.sh"],
@@ -505,6 +530,7 @@ describe("mutable file operand binding", () => {
           [["bash", "-c", "source loaded.sh"], null],
           [["bash", "-c", "echo ok; source loaded.sh"], null],
           [["env", "BASH_ENV=loaded.sh", "bash", "-c", "echo ok"], environment],
+          [["env", "-SBASH_ENV=loaded.sh", "bash", "-c", "echo ok"], environment],
           ["bash -c 'echo ok'", environment, true],
           [["node", "--env-file=approved.env", "app.js"], null],
           [["bash", "-c", "sh < payload.sh"], null],

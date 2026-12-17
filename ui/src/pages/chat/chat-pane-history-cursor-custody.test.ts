@@ -133,6 +133,7 @@ async function fixture() {
         data: { phase: "start", name: "read", toolCallId, args: { path: "README.md" } },
       } satisfies AgentEventPayload);
       const toolIdentity = buildToolStreamIdentity(runId, toolCallId);
+      await vi.dynamicImportSettled();
       await vi.waitFor(() => {
         expect(target.chatRunId).toBe(runId);
         expect(target.toolStreamById.has(toolIdentity)).toBe(true);
@@ -158,7 +159,6 @@ it.each(["previous-terminal", "identity-less"] as const)(
     expect(method).toBe("chat.history");
     expect(params).toHaveProperty("cursor", "cursor-custody-before");
     const live = await h.start("run-after-cursor-issuance");
-    // The Gateway samples run facts before awaiting its cursor worker.
     read.response.resolve(
       delta(
         sampled(

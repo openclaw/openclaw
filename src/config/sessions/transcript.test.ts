@@ -44,11 +44,6 @@ import {
 } from "./transcript-message.test-support.js";
 import { registerRecentTranscriptTextSnapshotTests } from "./transcript-recent-text.test-support.js";
 import {
-  bindOwnedSessionTranscriptWrites,
-  runWithOwnedSessionTranscriptWrite,
-  withOwnedSessionTranscriptWrites,
-} from "./transcript-write-context.js";
-import {
   appendAssistantMessageToSessionTranscript,
   appendExactAssistantMessageToSessionTranscript,
   readLatestAssistantTextFromSessionTranscript,
@@ -165,7 +160,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
       await gate.promise;
       return patch;
     });
-    // Return retirement ownership before waiting: a missing entry never calls the updater.
     return {
       started: awaitGateBeforeSettlement(
         started.promise,
@@ -441,51 +435,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
       }),
     );
   });
-
-  it.each(["file", "store", "agent", "bound"] as const)(
-    "keeps owned write tracking scoped to the matching %s target",
-    async (kind) => {
-      const ownerTarget = {
-        agentId: "main",
-        sessionKey: "global",
-        ...(kind === "store" ? { storePath: "/tmp/main.sqlite" } : {}),
-      };
-      const otherTarget = {
-        agentId: "worker",
-        sessionKey: "global",
-        ...(kind === "store" ? { storePath: "/tmp/worker.sqlite" } : {}),
-      };
-      const scoped = kind === "store" || kind === "agent";
-      const owner = scoped
-        ? { sessionFile: "global", sessionKey: "global", sessionTarget: ownerTarget }
-        : { sessionFile: transcriptFile("old-session"), sessionKey };
-      const request = scoped
-        ? { sessionFile: "global", sessionKey: "global", sessionTarget: otherTarget }
-        : {
-            sessionFile: kind === "bound" ? owner.sessionFile : transcriptFile("next-session"),
-            sessionKey,
-          };
-      const events: string[] = [];
-      const context = {
-        ...owner,
-        withTranscriptWrite: async <T>(run: () => T | Promise<T>) => {
-          events.push("owned-write");
-          return await run();
-        },
-      };
-      const write = () =>
-        runWithOwnedSessionTranscriptWrite(request, () => {
-          events.push("write");
-          return "ok";
-        });
-      const result =
-        kind === "bound"
-          ? await bindOwnedSessionTranscriptWrites(context, write)()
-          : await withOwnedSessionTranscriptWrites(context, write);
-      expect(result).toBe("ok");
-      expect(events).toEqual(kind === "bound" ? ["owned-write", "write"] : ["write"]);
-    },
-  );
 
   it("dedupes delivery mirrors against the active SQLite branch tail", async () => {
     await writeTranscriptStore();
@@ -900,7 +849,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
 
   describe("entry-change lifecycle", () => {
     let retire: (() => Promise<void>) | undefined;
-    // Vitest may start teardown before a cancelled body unwinds; join it before fixture drain.
     afterEach(async () => {
       const finish = retire;
       retire = undefined;
@@ -916,7 +864,6 @@ describe("appendAssistantMessageToSessionTranscript", () => {
           retirement ??= (async () => {
             void change?.finish();
             const [primary] = await Promise.allSettled([scenario]);
-            // Setup can finish after cancellation; retire any change it acquired before joining.
             const outcomes = [
               ...(await Promise.allSettled([change?.finish()])),
               ...(await Promise.all(appends)).flat(),

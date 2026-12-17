@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
+import { beginGatewayBootLifecycle } from "../../infra/gateway-boot-lifecycle.js";
 import { resolveGatewayLockPaths } from "../../infra/gateway-lock.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
@@ -19,17 +20,31 @@ const moduleUrl = (entry: Parameters<typeof resolveRuntimeWorkerUrl>[0]) =>
 const childScript = `
   import fs from "node:fs";
   import http from "node:http";
+  import { beginGatewayBootLifecycle, completeGatewayBootLifecycle } from ${moduleUrl(gatewayDirectStopEntrypoints.bootLifecycle)};
   import { runGatewayLoop } from ${moduleUrl(gatewayDirectStopEntrypoints.runLoop)};
   import { runCliWithExitFinalization } from ${moduleUrl(cliMessageExitEntrypoints.oneShotExit)};
   import { setGatewayRestartPolicy } from ${moduleUrl(gatewayDirectStopEntrypoints.restartPolicy)};
   import { PluginRuntimeCloseRetainedError } from ${JSON.stringify(new URL("../../plugins/runtime-close-error.ts", import.meta.url).href)};
-  const [faultPath, closeFailure] = process.argv.slice(1);
+  const [faultPath, closeFailure, persistMs, blockAfterCustody] = process.argv.slice(1);
   setGatewayRestartPolicy({ allowExternal: true });
   let starts = 0;
+  let bootId;
+  const recordBoot = closeFailure.startsWith("rejected");
   try {
     process.once("beforeExit", () => process.stdout.write("natural-exit\\n"));
     process.exitCode = await runGatewayLoop({
       ownsProcessLifecycle: true,
+      beginBoot: recordBoot ? async () => {
+        bootId = (await beginGatewayBootLifecycle()).id;
+      } : undefined,
+      completeBoot: recordBoot || persistMs ? async (completion) => {
+        if (recordBoot) return completeGatewayBootLifecycle(bootId, completion);
+        await new Promise(resolve => setTimeout(resolve, Number(persistMs)));
+        process.stdout.write("persisted\\n");
+      } : undefined,
+      onProcessResourcesSettled: () => {
+        if (blockAfterCustody) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+      },
       start: async () => {
         process.stdout.write("start:" + ++starts + "\\n");
         if (fs.existsSync(faultPath)) {
@@ -52,6 +67,7 @@ const childScript = `
             await new Promise((resolve, reject) => {
               server.close(error => error ? reject(error) : resolve());
             });
+            if (persistMs) setInterval(() => {}, 1000);
             if (closeFailure) {
               const error = new TypeError("fixture close owner failed");
               if (closeFailure === "retained" || closeFailure === "rejected-idle") setInterval(() => {}, 1000);
@@ -69,13 +85,18 @@ const childScript = `
   }
 `;
 
-function startFixture(initialFailure = false, closeFailure = "", executable = process.execPath) {
+function startFixture(
+  initialFailure = false,
+  closeFailure = "",
+  executable = process.execPath,
+  persistMs = "",
+  blockAfterCustody = "",
+) {
   const directory = fixtures.make("openclaw-restart-liveness-");
   const home = fs.mkdtempSync(path.join(directory, "home-"));
   const pendingClose = closeFailure === "pending" || closeFailure === "retained";
   const bin = pendingClose ? fs.mkdtempSync(path.join(directory, "bin-")) : "";
   if (pendingClose) {
-    // This fixture owns a short native deadline, independent of the service policy.
     fs.writeFileSync(
       path.join(bin, "launchctl"),
       `#!/bin/sh\nprintf '\\tstate = SIGTERMed\\n\\texit timeout = 10\\n\\tpid = %s\\n' "$(cat "$0.pid")"\n`,
@@ -93,7 +114,15 @@ function startFixture(initialFailure = false, closeFailure = "", executable = pr
   const moduleArgs = ["--import", "tsx", "--input-type=module", "--eval"];
   const child = spawn(
     executable,
-    ["--inspect-port=127.0.0.1:0", ...moduleArgs, childScript, faultPath, closeFailure],
+    [
+      "--inspect-port=127.0.0.1:0",
+      ...moduleArgs,
+      childScript,
+      faultPath,
+      closeFailure,
+      persistMs,
+      blockAfterCustody,
+    ],
     {
       env: {
         PATH: pendingClose ? `${bin}${path.delimiter}${process.env.PATH ?? ""}` : process.env.PATH,
@@ -112,7 +141,6 @@ function startFixture(initialFailure = false, closeFailure = "", executable = pr
   );
   const tracked = fixtures.ownChild(child);
   if (pendingClose) {
-    // Native queries may run through the spawn broker, so report the fixture's PID.
     fs.writeFileSync(path.join(bin, "launchctl.pid"), String(child.pid));
   }
   const output = () => tracked.output.stdout + tracked.output.stderr;
@@ -124,18 +152,14 @@ function startFixture(initialFailure = false, closeFailure = "", executable = pr
 async function expectRestartWaiting(fixture: ReturnType<typeof startFixture>, attempt: number) {
   expect(fixture.child.kill("SIGUSR2")).toBe(true);
   await fixture.waitForOutput(`waiting:${attempt}`);
-  // Only the parent observes an idle interval. A child timer or IPC channel
-  // would hide the lost-process regression after its real listener closes.
   expect(await Promise.race([fixture.closed, delay(750, "waiting")]), fixture.output()).toBe(
     "waiting",
   );
 }
 
-function readStabilityBundle(fixture: ReturnType<typeof startFixture>, reason?: string) {
+function readStabilityBundle(fixture: ReturnType<typeof startFixture>, reason: string) {
   const directory = path.join(fixture.stateDir, "logs", "stability");
-  const files = fs
-    .readdirSync(directory)
-    .filter((file) => !reason || file.endsWith(`-${reason}.json`));
+  const files = fs.readdirSync(directory).filter((file) => file.endsWith(`-${reason}.json`));
   expect(files).toHaveLength(1);
   return JSON.parse(fs.readFileSync(path.join(directory, files[0]!), "utf8"));
 }
@@ -189,7 +213,39 @@ describe("runGatewayLoop failed-restart process lifetime", { timeout: 60_000 }, 
       expect(fixture.output()).not.toContain("loop-returned:");
     } else {
       expect(bundle.evidence.shutdown.step).toBe("gateway-server-close");
+      const successor = await beginGatewayBootLifecycle({ OPENCLAW_STATE_DIR: fixture.stateDir });
+      expect(successor.restartResumeWindow).toBeDefined();
+      expect(successor.previousCrash?.reason).toBe(
+        `${stop ? "stop (SIGTERM)" : "restart (SIGUSR2)"}; ${reason}`,
+      );
     }
+  });
+
+  // 4s overruns the 3s persistence grace; 9s also outlasts the drain graces.
+  posixIt.each(["4000", "9000"])(
+    "exits with a leaked handle once %sms persistence releases state custody",
+    async (persistMs) => {
+      const fixture = startFixture(false, "", process.execPath, persistMs);
+      await fixture.waitForOutput("ready:1");
+      expect(fixture.child.kill("SIGTERM")).toBe(true);
+      await fixture.waitForOutput("persisted");
+      const exited = await Promise.race([fixture.closed, delay(4_000, "still alive")]);
+      expect(exited, fixture.output()).toEqual([null, "SIGTERM"]);
+      expect(fixture.output()).toContain(
+        "state custody release is waiting for restart.close.persistence",
+      );
+      expect(fixture.output()).not.toContain("successor cannot start");
+    },
+  );
+
+  // Bun is unverified: the field hang ran on a Bun canary.
+  posixIt("bounds a blocked main thread once state custody is released", async () => {
+    const fixture = startFixture(false, "", process.execPath, "", "block");
+    await fixture.waitForOutput("ready:1");
+    expect(fixture.child.kill("SIGTERM")).toBe(true);
+    const exited = await Promise.race([fixture.closed, delay(25_000, "still alive")]);
+    expect(exited, fixture.output()).toEqual([null, "SIGKILL"]);
+    expect(fixture.output()).toContain("hard-exit watchdog deadline reached");
   });
 
   posixIt.each([true, false])("holds failed-restart ownership: recovery=%s", async (recover) => {
@@ -208,6 +264,14 @@ describe("runGatewayLoop failed-restart process lifetime", { timeout: 60_000 }, 
     if (!recover) {
       expect(fixture.output()).not.toContain("start:3");
     }
+  });
+
+  posixIt("closes the serving Gateway on terminal hangup", async () => {
+    const fixture = startFixture();
+    await fixture.waitForOutput("ready:1");
+    expect(fixture.child.kill("SIGHUP")).toBe(true);
+    expect(await fixture.closed, fixture.output()).toEqual([0, null]);
+    expect(fixture.output()).toContain("natural-exit");
   });
 
   posixIt("releases process ownership when initial startup rejects", async () => {
@@ -244,7 +308,7 @@ const startupStopScript = `
 describe("gateway run stop before the run loop owns signals", { timeout: 60_000 }, () => {
   const posixIt = process.platform === "win32" ? it.skip : it;
 
-  posixIt.each(["SIGTERM", "SIGINT"] as const)(
+  posixIt.each(["SIGTERM", "SIGINT", "SIGHUP"] as const)(
     "releases startup custody and exits with the %s status",
     async (signal) => {
       const directory = fixtures.make("openclaw-startup-stop-");
@@ -268,7 +332,6 @@ describe("gateway run stop before the run loop owns signals", { timeout: 60_000 
       );
       const tracked = fixtures.ownChild(child);
       const output = () => tracked.output.stdout + tracked.output.stderr;
-      // Output listeners run after the tracker's, so each check sees the new chunk.
       const reached = (text: string) =>
         Promise.race([
           new Promise<void>((resolve) => {
@@ -289,12 +352,11 @@ describe("gateway run stop before the run loop owns signals", { timeout: 60_000 
       expect(heldLocks(), output()).toEqual([ownerLockPath, stateLockPath]);
       expect(child.kill(signal)).toBe(true);
       await reached(`Command interrupted by ${signal}.`);
-      // Without a startup owner the signal already ended the child; ignore its closed stdin.
       child.stdin.on("error", () => {});
       child.stdin.end("continue\n");
       const exit = await tracked.closed;
       expect({ exit, heldLocks: heldLocks() }, output()).toEqual({
-        exit: [signal === "SIGINT" ? 130 : 143, null],
+        exit: [{ SIGTERM: 143, SIGINT: 130, SIGHUP: 129 }[signal], null],
         heldLocks: [],
       });
       expect(output()).not.toContain("gateway startup continued after a stop");

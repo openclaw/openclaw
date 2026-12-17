@@ -1,27 +1,37 @@
+import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export const OPENAI_CODEX_RESPONSES_BASE_URL = "https://chatgpt.com/backend-api/codex";
 
-/**
- * ChatGPT model-list URL. The backend hides models whose `minimal_client_version` is above
- * `client_version`, so list as the OpenClaw version that Responses turns already send.
- * Live 2026-11-18: 2026.11.5, 0.169.0 and 99.0.0 listed the same models; 0.164.0 hid GPT-6.2
- * and 0.0.0 returned a frozen legacy list. Accepted: a Codex-harness binary older than a
- * listed model fails that turn with its update instructions.
- */
 export async function resolveOpenAICodexModelsEndpoint(): Promise<string> {
   const { resolveProviderRequestPolicy } = await import("openclaw/plugin-sdk/provider-http");
-  const version = resolveProviderRequestPolicy({
-    provider: "openai",
-    baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL,
-  }).attributionHeaders?.version;
-  // Send only the numeric release; placeholders such as "unknown" or "0.0.0-dev" would hide models.
-  const release = /^(\d{4})\.\d+\.\d+/u.exec(version ?? "");
-  const clientVersion = release && Number(release[1]) >= 2026 ? release[0] : "99.0.0";
+  const clientVersion =
+    resolveProviderRequestPolicy({ provider: "openai", baseUrl: OPENAI_CODEX_RESPONSES_BASE_URL })
+      .attributionHeaders?.version ?? "99.0.0";
   return `${OPENAI_CODEX_RESPONSES_BASE_URL}/models?client_version=${encodeURIComponent(clientVersion)}`;
 }
 
 export const OPENAI_API_BASE_URL = "https://api.openai.com/v1";
+
+export function resolveConfiguredOpenAIImageModel(cfg: OpenClawConfig | undefined, model?: string) {
+  const modelId = model?.trim().replace(/^openai\//u, "");
+  return modelId
+    ? cfg?.models?.providers?.openai?.models?.find(
+        (candidate) => candidate.id.trim().replace(/^openai\//u, "") === modelId,
+      )
+    : undefined;
+}
+
+export function resolveConfiguredOpenAIImageBaseUrl(
+  cfg: OpenClawConfig | undefined,
+  model?: string,
+) {
+  const provider = cfg?.models?.providers?.openai;
+  const entry = resolveConfiguredOpenAIImageModel(cfg, model);
+  const baseUrl =
+    entry?.baseUrl?.trim() || normalizeOptionalString(provider?.baseUrl) || OPENAI_API_BASE_URL;
+  return isOpenAIApiBaseUrl(baseUrl) ? OPENAI_API_BASE_URL : baseUrl;
+}
 
 type OpenAIEndpointKind = "unresolved" | "platform" | "chatgpt" | "custom" | "invalid";
 
@@ -39,7 +49,6 @@ const OPENAI_CHATGPT_PATHS = new Set([
   "/backend-api/codex/responses/",
 ]);
 
-/** Classifies exact native endpoints, valid custom URLs, and unsafe/invalid input. */
 export function classifyOpenAIBaseUrl(baseUrl: unknown): OpenAIEndpointKind {
   if (baseUrl === undefined || baseUrl === null || baseUrl === "") {
     return "unresolved";
@@ -64,8 +73,6 @@ export function classifyOpenAIBaseUrl(baseUrl: unknown): OpenAIEndpointKind {
     const rawHost = url.hostname.toLowerCase();
     const host = rawHost.endsWith(".") ? rawHost.slice(0, -1) : rawHost;
     if (host === "api.openai.com" || host === "chatgpt.com") {
-      // Official remote endpoints carry API keys or subscription bearers.
-      // Never reinterpret their plaintext form as an eligible native route.
       if (url.protocol !== "https:" || url.port || url.search || url.hash) {
         return "invalid";
       }

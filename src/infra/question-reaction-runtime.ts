@@ -2,8 +2,6 @@ import { readAskUserQuestionId, type ReplyPayload } from "../auto-reply/reply-pa
 import type { MessagePresentation } from "../interactive/payload.js";
 import { renderMessagePresentationFallbackText } from "../interactive/payload.js";
 import { registerQuestionChannelDelivery } from "./question-channel-runtime.js";
-// The pre-release named resolver exports were replaced wholesale by this
-// runtime object before any tagged release shipped them; no compat aliases.
 import {
   resolveQuestionOverGateway,
   type ResolveQuestionOverGatewayParams,
@@ -79,9 +77,6 @@ function prepareQuestionReactionPayloadForDelivery(params: {
     labels.push(button.label);
     optionValues.push(button.action.optionValue);
   }
-  // Keep only the leading question block: the second text block carries
-  // tap-oriented option guidance that is wrong for reaction channels, and the
-  // reaction hint below re-lists every option.
   const questionBlock = presentation.blocks.find((block) => block.type === "text");
   const textPresentation: MessagePresentation = {
     ...presentation,
@@ -116,7 +111,6 @@ async function resolveQuestionReactionOverGateway(
 
 const DEFAULT_QUESTION_REACTION_TARGET_TTL_MS = 24 * 60 * 60 * 1_000;
 
-/** Creates one channel-owned target store for numbered ask_user reactions. */
 export function createQuestionReactionTargetStore<TIdentity, TMetadata = undefined>(params: {
   channel: string;
   channelDisplayName: string;
@@ -178,7 +172,6 @@ export function createQuestionReactionTargetStore<TIdentity, TMetadata = undefin
       };
       target.cleanupTimer.unref?.();
       targets.set(key, target);
-      // Registration can synchronously finalize an already-terminal question.
       registerChannelDelivery({
         questionId: binding.questionId,
         deliveryId: `${params.channel}-reaction:${key}`,

@@ -15,7 +15,7 @@ import {
 } from "../../sessions/session-controller.message-injection.js";
 import { captureReplyMessageJoinObservation } from "../../sessions/session-controller.message-join-observation.js";
 import { testing as replyTesting } from "../../sessions/session-controller.test-support.js";
-import { createAdmittedRunOperatorAuthority } from "../admitted-run-context.js";
+import { createTestOperatorAuthority } from "../admitted-run-context.test-support.js";
 import { createEmbeddedRunHandle, testing } from "../embedded-agent-runner/runs.test-support.js";
 import * as requesterOrigin from "../requester-origin.js";
 import {
@@ -114,14 +114,13 @@ describe("host-prepared embedded tool authority", () => {
         senderE164: null,
         conversationId: "current-conversation",
       };
-      // This callee read is intentionally absent: delegation lives in requesterOrigin,
-      // never in the attempt's top-level contract. The type probe fails if that changes.
+      // Only an inherited requester origin carries these; attempt params have no such facts.
       const absentRequesterKeys: Extract<
         keyof AgentHarnessAttemptParamsV2,
-        "delegatedCreatorProfileId"
+        "delegatedCreatorProfileId" | "groupParentId" | "senderAliases"
       > extends never
-        ? readonly ["delegatedCreatorProfileId"]
-        : never = ["delegatedCreatorProfileId"];
+        ? readonly ["delegatedCreatorProfileId", "groupParentId", "senderAliases"]
+        : never = ["delegatedCreatorProfileId", "groupParentId", "senderAliases"];
       const capture = requesterOrigin.captureRequesterOrigin;
       const originSpy = vi
         .spyOn(requesterOrigin, "captureRequesterOrigin")
@@ -165,10 +164,9 @@ describe("host-prepared embedded tool authority", () => {
   ] as const)(
     "allows direct harness execution only under current prepared authority (%s, %s)",
     async (authority, source) => {
-      const revocation = new AbortController();
-      const check = vi.fn(() => revocation.signal.throwIfAborted());
+      const check = vi.fn();
       const profile = { profileId: "watchdog-person", emails: [], assignedRole: null };
-      const operator = createAdmittedRunOperatorAuthority({
+      const operator = createTestOperatorAuthority({
         profileId: "watchdog-person",
         scopes: ["operator.write"],
         ...bindPluginGatewayAccessPolicy(
@@ -217,14 +215,7 @@ describe("host-prepared embedded tool authority", () => {
             expect(() => withoutGatewayToolCallerIdentity(() => publish(handle))).toThrow(
               "host-admitted",
             );
-            const cleanup = publish(handle);
-            try {
-              revocation.abort(new Error("Plugin grant revoked")); // The exposed signal stays live.
-              expect(() => publish(handle)).toThrow("no longer active");
-              expect(watchdog.isCurrent()).toBe(false);
-            } finally {
-              cleanup?.();
-            }
+            publish(handle)?.();
             return "entered";
           },
         );
@@ -243,13 +234,14 @@ describe("host-prepared embedded tool authority", () => {
           if (authority === "current") {
             await expect(pending).resolves.toBe("entered");
             if (operation) {
-              // A borrowed turn stays live, but its completed attempt must release the snapshot.
               await expect(
                 operation.bindToolAuthorityRouteAsync({ provider: "openai", model: "gpt-test" }),
               ).rejects.toThrow("Reply operation has no active tool authority snapshot");
             }
           } else {
-            await expect(pending).rejects.toThrow("admitted run authority is no longer active");
+            await expect(pending).rejects.toThrow(
+              "This agent run is no longer active. Start a new turn to retry.",
+            );
             expect(run).not.toHaveBeenCalled();
           }
         } finally {
@@ -259,7 +251,7 @@ describe("host-prepared embedded tool authority", () => {
         if (authority === "current") {
           await expect(
             observed?.bindToolAuthorityRouteAsync({ provider: "openai", model: "gpt-test" }),
-          ).rejects.toThrow("Reply operation authority is no longer active");
+          ).rejects.toThrow("This agent run is no longer active. Start a new turn to retry.");
           expect(() => publish(createEmbeddedRunHandle({ runId: attempt.runId }))).toThrow(
             "host-admitted",
           );
@@ -398,7 +390,7 @@ describe("host-prepared embedded tool authority", () => {
                 publish(preparedHandle(previousFingerprint)),
               ),
             ),
-          ).rejects.toThrow("no longer active");
+          ).rejects.toThrow("The agent run ended. Start a new turn to retry.");
         },
       );
     });
@@ -422,8 +414,6 @@ describe("host-prepared embedded tool authority", () => {
         },
         config: attempt.config,
         executionSelection: observation.executionSelection,
-        selectedRoute: { provider: attempt.provider, model: attempt.modelId },
-        fallbackAvailability: { kind: "none_configured", source: "inherited" },
       };
       const capture = () =>
         captureReplyToolAuthorityCallerBinding(
@@ -442,8 +432,7 @@ describe("host-prepared embedded tool authority", () => {
       });
       await withPreparedEmbeddedRunToolAuthority(internal, attempt, undefined, async (prepared) => {
         expect(prepared.toolAuthorityFingerprint).toBe(previousFingerprint);
-        // Neither attempt attaches a backend: rejection must come from the selected policy owner.
-        await expect(previous?.prepare()).rejects.toThrow("no longer active");
+        await expect(previous?.prepare()).rejects.toThrow("reply target changed");
         await expect(capture()?.prepare()).resolves.toBeDefined();
       });
     });

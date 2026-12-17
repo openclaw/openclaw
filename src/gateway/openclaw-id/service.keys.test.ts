@@ -6,10 +6,11 @@ import {
   formatIrohEndpointKey,
   randomBytes,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
+import { resolveOpenClawIdLinkOrigin } from "./claw-origin.js";
 import { linkedClaw, serviceFor } from "./openclaw-id.test-support.js";
 
 // openclaw-aab: a linked claw's binding names K_gw. Without that key the Gateway keeps
-// running for local use, but remote access stays off and no key is created or used.
+
 const config = {
   enabled: true,
   relayUrl: "https://relay.example.test/",
@@ -32,7 +33,6 @@ async function startWithoutBoundKey(prepare?: (stateDir: string) => void) {
   prepare?.(stateDir);
   const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("no network in tests"));
   const claw = await linkedClaw();
-  // Registered at Discovery, so a working claw would publish at start.
   await claw.authority.recordDiscovery({ owner_account_id: "acct-owner" });
   const { service } = serviceFor(claw.authority, config, stateDir);
   cleanups.push(() => service.stop());
@@ -49,9 +49,9 @@ describe("OpenClaw ID with the bound Gateway key unavailable", () => {
       reason: "keys_missing",
     });
     expect(await service.publish()).toMatchObject({ state: "failed", code: "keys_missing" });
+    expect(resolveOpenClawIdLinkOrigin()).toBeUndefined();
     expect(fs.existsSync(gatewayKeyPath(stateDir))).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
-    // Local use goes on: the owner still manages People on this machine.
     const member = formatIrohEndpointKey(randomBytes(32));
     const added = await service.submitStatement(
       "local_operator",
@@ -64,7 +64,6 @@ describe("OpenClaw ID with the bound Gateway key unavailable", () => {
       }),
     );
     expect(added).toMatchObject({ ok: true });
-    // The change waits for publication under the claw's own keys (after a re-bind).
     await vi.waitFor(() => expect(claw.authority.current()?.discovery.publish_pending).toBe(true));
     expect(fetch).not.toHaveBeenCalled();
   });

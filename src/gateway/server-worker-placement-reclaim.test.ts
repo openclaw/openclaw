@@ -10,6 +10,7 @@ import { loadTranscriptEvents, replaceSessionEntry } from "../config/sessions/se
 import { runCommandWithTimeout } from "../process/exec.js";
 import { runSessionMutation } from "../sessions/session-controller.lifecycle.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
+import { armTestProducer } from "./server-methods/chat.abort.test-helpers.js";
 import { pendingChatSendDedupeKey } from "./server-shared.js";
 import { cancelGatewayWorkerSessionWork } from "./server-worker-placement-cancel.js";
 import { createGatewayWorkerDispatchAdmission } from "./server-worker-placement-dispatch-admission.js";
@@ -36,7 +37,7 @@ function expectPartial(events: unknown[], text: string, runId: string) {
     expect.objectContaining({
       message: expect.objectContaining({
         role: "assistant",
-        content: [expect.objectContaining({ type: "text", text })],
+        openclawDisplayContent: [expect.objectContaining({ type: "text", text })],
         openclawAbort: { aborted: true, origin: "rpc", runId },
       }),
     }),
@@ -59,7 +60,6 @@ async function scenario(
   const root = fixtures.makeRoot("worker-stop-");
   const worktreePath = path.join(root, "workspace");
   await fs.mkdir(worktreePath);
-  // Recovery reads real result refs, so this managed-worktree fixture owns its Git root.
   const initialized = await runCommandWithTimeout(["git", "-C", worktreePath, "init", "--quiet"], {
     timeoutMs: 10_000,
   });
@@ -112,8 +112,6 @@ async function scenario(
     },
   });
   if (staged) {
-    // Exercise the real staged-result producer and real Git ref settlement in this
-    // disposable workspace. No source repository or hand-written Git object is used.
     const originalStartTunnel = harness.environments.startTunnel;
     harness.environments.startTunnel = vi.fn(
       async (...args: Parameters<typeof originalStartTunnel>) => {
@@ -194,6 +192,13 @@ async function scenario(
   }
   if (pendingMove) {
     context.chatRunState.getOrCreate(name + "-running").buffer = "partial before queued Move Stop";
+    if (activeController) {
+      armTestProducer(
+        { ...context, getRuntimeConfig: () => ({ session: { store: storePath } }) } as never,
+        name + "-running",
+        activeController,
+      );
+    }
   }
   let cancellationRecovery: Promise<void> | undefined;
   const runningAborted = createDeferred();
@@ -202,7 +207,6 @@ async function scenario(
       releaseRunningClaim?.();
       releaseRunningClaim = undefined;
       if (cancellationNeedsRecovery) {
-        // Real worker failure completion joins placement recovery before releasing admission.
         cancellationRecovery = coordinated.reconcileActive().finally(() => {
           running.value.cleanupAdmittedRun();
         });
@@ -344,8 +348,6 @@ async function scenario(
   if (beforeStop) {
     const mutationEntered = createDeferred();
     const reservationReady = createDeferred();
-    // Only Stop borrows this mutation. Ingress starts outside its async context
-    // so it cannot borrow the owner that is meant to hold it pending.
     const mutation = runSessionMutation({
       scope: storePath,
       identities: [REQUEST.sessionKey, REQUEST.sessionId],
@@ -400,6 +402,7 @@ async function scenario(
   cleanupAdmission(freshRunId, freshResult);
   if (pendingMove) {
     expect(await moving).toMatchObject({ ok: false });
+    await activeController?.adapter.abortedPartialSave;
     expectPartial(
       (await loadTranscriptEvents({ storePath, ...REQUEST })).filter(
         (event) =>
@@ -539,6 +542,11 @@ it.each(["missing", "local"] as const)(
     const releaseControllerClaim = await claimRpcSourceForTest(controller);
     expect(admitted.value.activeRunAbort.markExecutionStarted()).toBe(true);
     context.chatRunState.getOrCreate(runId).buffer = "partial before queued dispatch Stop";
+    armTestProducer(
+      { ...context, getRuntimeConfig: () => ({ session: { store: storePath } }) } as never,
+      runId,
+      controller,
+    );
     const aborted = createDeferred();
     controller.input.abortSignal.addEventListener("abort", () => {
       releaseControllerClaim();
@@ -556,8 +564,6 @@ it.each(["missing", "local"] as const)(
     );
     const mutationEntered = createDeferred();
     const dispatchReady = createDeferred();
-    // Hold ingress with its session owner; unrelated inspection no longer fences dispatch.
-    // Stop borrows this prepare context before it waits for the active RPC to settle.
     const stopping = runSessionMutation({
       scope: storePath,
       identities: [REQUEST.sessionKey, REQUEST.sessionId],
@@ -614,6 +620,7 @@ it.each(["missing", "local"] as const)(
     expect(await dispatch).toBe("cancelled");
     expect(harness.environments.createWithRequest).not.toHaveBeenCalled();
     expect(harness.environments.destroy).not.toHaveBeenCalled();
+    await controller.adapter.abortedPartialSave;
     const transcript = await loadTranscriptEvents({ storePath, ...REQUEST });
     expectPartial(
       transcript.filter((event) => asRecord(event)?.type === "message"),

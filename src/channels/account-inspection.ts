@@ -68,8 +68,6 @@ export async function resolveInspectedChannelAccount(params: {
       : await inspectChannelAccount(params);
   const resolvedInspection = asNullableRecord(resolvedInspectedAccount);
   const sourceInspection = asNullableRecord(sourceInspectedAccount);
-  // When a source config says a credential exists but this process cannot resolve it, keep the
-  // unavailable source snapshot so status can distinguish "configured" from "missing".
   const useSourceUnavailableAccount = Boolean(
     sourceInspectedAccount &&
     hasConfiguredUnavailableCredentialStatus(sourceInspectedAccount) &&

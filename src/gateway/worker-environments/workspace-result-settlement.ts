@@ -16,6 +16,7 @@ import type { PlacementTurnClaimCurrentCheck } from "./placement-turn-claims.typ
 import type { WorkerWorkspacePendingResult } from "./placement-workspace-result.types.js";
 import { withSessionRepositoryCheckpoint } from "./session-repository-checkpoints.js";
 import { sessionWorkspaceRoot, type WorkerSessionWorkspace } from "./session-workspace.js";
+import type { WorkerWorkspaceQuiescence } from "./tunnel-contract.js";
 import { boundedWorkerError } from "./worker-error.js";
 import {
   projectWorkspaceResultConflict,
@@ -30,6 +31,20 @@ import {
 } from "./workspace-result-staging.js";
 
 const log = createSubsystemLogger("gateway/worker-placement");
+
+export async function resumeWorkspaceAfterResultFailure(
+  quiescence: WorkerWorkspaceQuiescence,
+  sessionId: string,
+): Promise<void> {
+  try {
+    await quiescence.resume();
+  } catch (error) {
+    log.warn("Cloud workspace resume failed after result reconciliation failed", {
+      sessionId: boundedWorkerError(sessionId, 128),
+      error: boundedWorkerError(error),
+    });
+  }
+}
 
 export async function adoptReclaimedWorkspaceHistory(
   params: Pick<PreparedWorkerWorkspaceRecovery, "workspace" | "assertCurrent" | "reportNote"> & {
@@ -81,8 +96,6 @@ export async function resolvePriorWorkspaceResultConflict(
     log.warn(
       `Cloud workspace conflict state unknown sessionId=${boundedWorkerError(placement.sessionId, 128)} reason=${lookup.reason}; preserving prior conflict state`,
     );
-    // Undefined means no prior knowledge to finalizeWorkspaceResultConflicts: it cannot
-    // clear the retained report or delete its unseen staged ref. The warning signals this.
   }
   return undefined;
 }
@@ -175,7 +188,6 @@ export async function finalizeWorkspaceResultConflicts(params: {
     supersededConflict &&
     supersededConflict.stagedResultRef !== params.stagedResultRef
   ) {
-    // Delete the inspectable result before replacing its last durable pointer.
     await deleteStagedWorkerWorkspaceResult({
       root: sessionWorkspaceRoot(params.workspace),
       stagedResultRef: supersededConflict.stagedResultRef,
@@ -236,7 +248,6 @@ export async function settleStagedWorkspaceResult(
       : undefined;
   params.assertCurrent();
   await params.beforeComplete();
-  // Explicit completion owns settlement after its final privileged effect commits.
   if (!params.complete) {
     params.assertCurrent();
   }
@@ -248,7 +259,6 @@ export async function settleStagedWorkspaceResult(
       );
   await params.afterComplete?.(completed);
   if (cleanupRef) {
-    // Cleanup refs remain discoverable after the SQLite fence disappears.
     await deleteStagedWorkerWorkspaceResult({
       root: sessionWorkspaceRoot(params.workspace),
       stagedResultRef: cleanupRef,
@@ -277,8 +287,6 @@ export async function resolvePendingResultWorkspace(
   ) {
     throw new Error("Pending repository checkpoint lost its exact session workspace owner");
   }
-  // An explicit Gateway move may already have bound a local worktree. The
-  // result's recorded source still owns its immutable artifact until settlement.
   return { kind: "repository", repository };
 }
 
@@ -336,7 +344,6 @@ export async function recoverRepositoryDiskResult(params: {
   };
   await deps.workspaceOperations.run(authority.environmentId, async () => {
     assertDiskCurrent();
-    // Join the existing native cleanup owner; never run input or mirror reconciliation.
     await environments.stopTunnel(placement.environmentId, placement.activeOwnerEpoch);
     assertDiskCurrent();
     await deps.prepareAcceptedWorkspacePublication?.(turnClaim);

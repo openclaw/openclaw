@@ -65,8 +65,6 @@ export function embedMemoryDocuments(
   );
 }
 
-// Retry attempts are host control state. Provider-thrown values stay opaque so
-// they cannot override the counter or break accounting when they are immutable.
 type MemoryBatchRetryResult =
   | { kind: "success"; value: number[][] | null }
   | { kind: "failure"; error: unknown; attempts: 1 | 2 };
@@ -154,11 +152,6 @@ const RETRYABLE_MEMORY_EMBEDDING_SERVICE_ERROR_RE = /\b5\d\d\b|cloudflare/i;
 const RETRYABLE_MEMORY_EMBEDDING_TRANSPORT_ERROR_RE =
   /(fetch failed|other side closed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|UND_ERR_|socket hang up|socket terminated|network error|read ECONN|timed out|connection (?:reset|refused|aborted|timed out)|EHOSTUNREACH|ENETUNREACH|ECONNABORTED|EAI_AGAIN)/i;
 
-// Zhipu's item cap is reported as `input array max 64` (English) or
-// `input数组最大不得超过64条` (Chinese). Require the whole count and
-// message boundary so per-item and token limits remain terminal. Mistral
-// rejects a batch by its aggregate token count and asks for more batches;
-// that exact phrase is splittable while a per-input token limit is not.
 const SPLITTABLE_MEMORY_EMBEDDING_BATCH_ERROR_RE =
   /(^memory embeddings batch timed out\b|too many tokens overall,?\s*split into more batches|request_headers_too_large|request header fields too large|other side closed|ECONNRESET|EPIPE|UND_ERR_SOCKET|socket hang up|socket terminated|read ECONN|connection (?:reset|aborted)|\bembeddings (?:api input limit exceeded:\s*max\s+\d+\s*,\s*got\s+\d+|max input length is\s+\d+)\b|\bbatch size is invalid,?\s+it should not be larger than\s+\d+\b|\binput array max\s+\d+(?=\s*(?:["'}]|$))|input\s*数组最大不得超过\s*\d+\s*条)/i;
 
@@ -204,15 +197,12 @@ function parseMemoryEmbeddingBatchItemLimit(message: string): number | undefined
 }
 
 function isInvalidEmbeddingResponse(error: unknown): boolean {
-  // Diagnostic counts and model names must not be mistaken for HTTP status or input limits.
   return asOptionalRecord(error)?.code === "INVALID_EMBEDDING_RESPONSE";
 }
 
 function embeddingRetryMessage(error: unknown): string {
   const fields = asOptionalRecord(error);
   const message = fields?.embeddingErrorMessage;
-  // Wrapped provider errors can put the item cap beyond the message preview.
-  // The bounded raw-body preview may still contain it.
   const errorBody = typeof fields?.errorBody === "string" ? fields.errorBody : undefined;
   return [typeof message === "string" ? message : formatErrorMessage(error), errorBody]
     .filter((part): part is string => Boolean(part))
@@ -228,7 +218,6 @@ function resolveMemoryEmbeddingRetryBudget(
   }
   const fields = asOptionalRecord(error);
   const message = embeddingRetryMessage(error);
-  // The watchdog exhausted this request's budget; let indexing try smaller batches.
   if (message.startsWith("memory embeddings batch timed out")) {
     return undefined;
   }
@@ -269,33 +258,35 @@ export async function runMemoryEmbeddingRetryLoop<T>(params: {
   profile: MemoryEmbeddingRetryProfileName;
   run: () => Promise<T>;
   waitForRetry: (delayMs: number) => Promise<void>;
-  /** Caller-owned cancellation; an aborted caller stops the retry loop. */
   signal?: AbortSignal;
 }): Promise<T> {
   const profile = MEMORY_EMBEDDING_RETRY_PROFILES[params.profile];
   let remainingWaitMs = profile.maxTotalWaitMs;
+  let retryBudget: MemoryEmbeddingRetryBudget | undefined;
   return await retryAsync(params.run, {
     attempts: profile.rateLimit.attempts,
     minDelayMs: profile.transient.baseDelayMs,
     maxDelayMs: profile.rateLimit.maxDelayMs,
     retryAfterMaxDelayMs: profile.rateLimit.maxDelayMs,
     jitter: 0.2,
-    // Caller cancellation wins even when its timeout resembles a retryable
-    // provider error; otherwise abandoned searches start another request.
     shouldRetry: (err, attempt) => {
       if (params.signal?.aborted) {
         return false;
       }
-      const retryBudget = resolveMemoryEmbeddingRetryBudget(profile, err);
-      return retryBudget !== undefined && attempt < retryBudget.attempts;
+      retryBudget = resolveMemoryEmbeddingRetryBudget(profile, err);
+      // A provider's minimum must fit the remaining budget, not just one retry's cap.
+      return (
+        retryBudget !== undefined &&
+        attempt < retryBudget.attempts &&
+        (retryBudget.retryAfterMs === undefined || retryBudget.retryAfterMs <= remainingWaitMs)
+      );
     },
-    delayMs: ({ attempt, err }) => {
-      const retryBudget = resolveMemoryEmbeddingRetryBudget(profile, err);
+    delayMs: ({ attempt }) => {
       return retryBudget
         ? Math.min(retryBudget.maxDelayMs, retryBudget.baseDelayMs * 2 ** (attempt - 1))
         : 0;
     },
-    retryAfterMs: (err) => resolveMemoryEmbeddingRetryBudget(profile, err)?.retryAfterMs,
+    retryAfterMs: () => retryBudget?.retryAfterMs,
     sleep: async (delayMs) => {
       const boundedDelayMs = Math.min(delayMs, remainingWaitMs);
       remainingWaitMs -= boundedDelayMs;
@@ -306,12 +297,14 @@ export async function runMemoryEmbeddingRetryLoop<T>(params: {
 
 export async function runMemoryEmbeddingBatchRetryWithSplit<TInput, TOutput>(params: {
   items: TInput[];
+  signal?: AbortSignal;
   maxInputsPerRequest?: number;
   run: (items: TInput[]) => Promise<TOutput[]>;
   onSuccess?: (items: TInput[], outputs: TOutput[]) => void | Promise<void>;
   waitForRetry: (delayMs: number) => Promise<void>;
   onSplit?: (info: { itemCount: number; splitAt: number; message: string }) => void;
 }): Promise<TOutput[]> {
+  params.signal?.throwIfAborted();
   const split = async (splitAt: number): Promise<TOutput[]> => {
     const results: TOutput[] = [];
     for (let start = 0; start < params.items.length; start += splitAt) {
@@ -333,10 +326,12 @@ export async function runMemoryEmbeddingBatchRetryWithSplit<TInput, TOutput>(par
   try {
     outputs = await runMemoryEmbeddingRetryLoop({
       profile: "index",
+      signal: params.signal,
       run: async () => await params.run(params.items),
       waitForRetry: params.waitForRetry,
     });
   } catch (err) {
+    params.signal?.throwIfAborted();
     const message = embeddingRetryMessage(err);
     if (
       isInvalidEmbeddingResponse(err) ||

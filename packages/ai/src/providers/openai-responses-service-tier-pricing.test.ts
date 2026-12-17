@@ -1,6 +1,3 @@
-// Service-tier pricing has exactly one owner. A transport-local copy of this
-// table previously drifted (flat 2x priority while gpt-5.5 priority is 2.5x),
-// silently understating UI cost for managed-transport turns.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Usage } from "../types.js";
 import { applyResponsesServiceTierPricing } from "./openai-responses-shared.js";
@@ -26,6 +23,15 @@ describe("applyResponsesServiceTierPricing", () => {
     ["priority is 2.5x for gpt-5.5", "priority", "gpt-5.5", 9.375],
     ["GPT-6.2 Astra Fast doubles cost", "priority", "gpt-6.2-astra", 7.5],
     ["GPT-6.2 Sol Fast doubles cost", "priority", "gpt-6.2-sol", 7.5],
+    ["served Fast doubles cost", "fast", "gpt-6.2-sol", 7.5],
+    ["served Fast keeps the GPT-5.5 rate", "fast", "gpt-5.5", 9.375],
+    [
+      "qualified Astra Ultrafast uses the standard premium",
+      "ultrafast",
+      "openai/gpt-6-astra",
+      22.5,
+    ],
+    ["dated Sol Ultrafast uses the standard premium", "ultrafast", "gpt-6.1-sol-2026-08-20", 22.5],
   ] as const)("%s", (_name, tier, modelId, expectedTotal) => {
     const value = usage();
     applyResponsesServiceTierPricing(value, tier, { id: modelId });

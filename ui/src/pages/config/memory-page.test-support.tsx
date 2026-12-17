@@ -92,6 +92,7 @@ export function createMemoryTestMutationResult(
 
 export function createMemoryPage(params: {
   configObject: Record<string, unknown>;
+  bootstrapConfig?: Record<string, unknown>;
   listCatalog?: (
     call: number,
   ) => Promise<{ plugins: readonly PluginCatalogItem[]; mutationAllowed?: boolean }>;
@@ -172,6 +173,7 @@ export function createMemoryPage(params: {
       configSaving: false,
       configApplying: false,
       configForm: params.configObject,
+      bootstrapConfig: params.bootstrapConfig,
       configSnapshot: null,
     },
     subscribe: (notify: () => void) => {
@@ -336,11 +338,10 @@ export function createMemoryPage(params: {
     () =>
       mountSolid(
         () => {
-          const state = createConfigPage(
-            completeConfigContext(context),
-            () => ({ pageId: "memory", routeData: (revision(), input.routeData) }),
-            () => element,
-          );
+          const state = createConfigPage(completeConfigContext(context), () => ({
+            pageId: "memory",
+            routeData: (revision(), input.routeData),
+          }));
           return (
             <MemorySettingsPage
               configObject={(revision(), input.configObject)}

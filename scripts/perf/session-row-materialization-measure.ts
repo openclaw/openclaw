@@ -1,4 +1,3 @@
-// Source Gateway diagnostics through ordinary RPCs; no projection invalidation hooks.
 import assert from "node:assert/strict";
 import { fork, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -98,7 +97,7 @@ async function measure() {
       ]),
     ),
   };
-  mkdirSync(root); // Never adopt existing state.
+  mkdirSync(root);
   mkdirSync(path.join(root, "tmp"));
   const config = {
     ...BASE_GATEWAY_BENCH_CONFIG,

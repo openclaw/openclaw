@@ -419,6 +419,21 @@ struct GatewayEndpointStoreTests {
         #expect(resolved == (isRemote ? "stale-environment-secret" : "configured-secret"))
     }
 
+    @Test(arguments: [true, false])
+    func `alternate local config uses its own auth fallback without borrowing service credentials`(
+        matchingPlist: Bool)
+    {
+        let local = ["OPENCLAW_CONFIG_PATH": "/fixture/postgres.json"]
+        let service = self.makeLaunchAgentSnapshot(env: matchingPlist ? local : [:], token: "service-token")
+        for fallback in [nil, "configured-token"] {
+            let remote = fallback.map { ["token": $0] } ?? [:]
+            let root: [String: Any] = ["gateway": ["auth": ["mode": "token"], "remote": remote]]
+            let credential = GatewayEndpointStore.resolveGatewayCredential(
+                .token, isRemote: false, root: root, env: local, launchdSnapshot: service)
+            #expect(credential == fallback)
+        }
+    }
+
     @Test func `resolve gateway token prefers env and falls back to launchd`() {
         let snapshot = self.makeLaunchAgentTokenSnapshot("launchd-token")
 

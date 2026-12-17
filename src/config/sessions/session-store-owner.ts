@@ -12,7 +12,6 @@ export type PersistedSessionStoreOwner =
   | { kind: "configured"; agentId: string }
   | { kind: "retired"; agentId: string };
 
-/** Preserves a retired fixed-store owner as an explicit unavailable state. */
 export function resolvePersistedSessionStoreOwner(
   config: OpenClawConfig,
 ): PersistedSessionStoreOwner {
@@ -31,7 +30,6 @@ export function resolvePersistedSessionStoreOwner(
     : { kind: "retired", agentId };
 }
 
-/** Applies fixed-store ownership only to keys without an agent-qualified namespace. */
 export function resolvePersistedSessionStoreOwnerForKey(
   config: OpenClawConfig,
   sessionKey: string | undefined,
@@ -41,7 +39,6 @@ export function resolvePersistedSessionStoreOwnerForKey(
     : { kind: "none" };
 }
 
-/** Applies fixed-store ownership only when the concrete write target is that configured store. */
 export function resolvePersistedSessionStoreOwnerForTarget(params: {
   config: OpenClawConfig;
   sessionKey: string | undefined;

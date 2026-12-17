@@ -1,13 +1,3 @@
-// Warm session-action dispatch with 44 loaded synthetic plugins and a 10,000-entry
-// session-identity pool. Each batch visits its first iterations/5 identities; each
-// response has a 40-row knowledge-style activity page.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/plugin-session-action-measure.ts timing 3000
-// Use allocation instead of timing for a separate 4 KiB sampled-allocation pass.
-// An optional third argument sets warmup calls (default 200).
-// Run unchanged on base/candidate in AB/BA order. Accept lower allocation without adverse CPU
-// with unchanged replies and JSON limits. This measures the actual RPC handler,
-// excluding router admission, transport and plugin storage (no worker requests).
-// It is an owner microbenchmark, not a live Gateway or a 10k-row database test.
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -18,6 +8,7 @@ import type { GatewayRequestHandlerOptions } from "../../src/gateway/server-meth
 import { createEmptyPluginRegistry } from "../../src/plugins/registry-empty.js";
 import { withPluginRuntimeGatewayRequestScope } from "../../src/plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../../src/plugins/status.test-helpers.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const [mode = "timing", rawIterations = "3000", rawWarmup = "200"] = process.argv.slice(2);
 const iterations = Number(rawIterations);
@@ -66,7 +57,6 @@ let responses = 0;
 const options = {
   req: { id: "synthetic", type: "req", method: "plugins.sessionAction" },
   params: { pluginId: "synthetic-plugin-43", actionId: "session_activity", payload: payloads[0] },
-  // Only these fields are consumed by this read-only action fixture.
   client: {
     connect: { role: "operator", scopes: ["operator.read"] },
   } as GatewayRequestHandlerOptions["client"],
@@ -104,12 +94,7 @@ await withPluginRuntimeGatewayRequestScope(
       }
     });
     if (mode === "allocation") {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 4096);
     } else {
       observer.observe({ entryTypes: ["gc"] });
     }

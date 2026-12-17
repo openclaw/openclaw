@@ -540,7 +540,7 @@ export const signalPlugin: ChannelPlugin<ResolvedSignalAccount, SignalProbe> =
             tableMode,
             chunkMode:
               ctx.formatting?.chunkMode ?? resolveChunkMode(ctx.cfg, "signal", ctx.accountId),
-          });
+          }).filter((chunk) => chunk.text.trim());
           if (chunks.length === 0 && ctx.text) {
             chunks = [{ text: ctx.text, styles: [] }];
           }

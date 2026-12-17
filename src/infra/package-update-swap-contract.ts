@@ -6,7 +6,6 @@ import type { ResolvedGlobalInstallTarget } from "./update-global.js";
 import type { NativePackageStage } from "./update-native-package-stage.js";
 import type { NpmGlobalPrefixLayout } from "./update-npm-prefix.js";
 import type { UpdateRecoveryFence } from "./update-run-recovery-types.js";
-import type { UpdateRunGitActivation } from "./update-run-schema.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
 export type PackageActivationOptions = {
@@ -17,16 +16,11 @@ export type PackageActivationOptions = {
   onWarning?: (message: string) => void;
 };
 
-/** The orchestrator owns schema safety and service verification before confirming or restoring. */
 export type PackageUpdateTransaction = {
   backupRoot: string;
-  /** Capture root outside journal retirement; cleared when snapshots must be retained. */
   databaseBackupRoot?: string;
-  /** Drops server-side captures; retirement calls it before removing the snapshot root. */
   discardDatabaseCaptures?: () => Promise<void>;
   assertRollbackSafe?: () => Promise<void>;
-  /** Set only by an in-place Git checkout activation: the commit and build it made live. */
-  readGitActivation?: () => Promise<UpdateRunGitActivation | undefined>;
   rollback: (
     assertCurrent: () => void,
   ) => Promise<
@@ -36,10 +30,9 @@ export type PackageUpdateTransaction = {
     outcome: { activationVerified: boolean },
     assertCurrent: () => void,
   ) => Promise<UpdateStepResult | void>;
+  afterVerifiedCommit?: () => Promise<void>;
 };
 
-// Service suspension and cancellation belong to the caller. Carry their exact
-// cause through package failure handling without reclassifying service safety.
 export class PackageUpdateActivationError extends Error {
   constructor(cause: unknown) {
     super("Package activation preparation failed", { cause });
@@ -53,9 +46,7 @@ export type StagedPackageInstall = {
   installTarget: ResolvedGlobalInstallTarget;
   native?: NativePackageStage;
   activationCustody?: boolean;
-  /** Set when the stage is a release behind the package link of this prefix. */
   release?: PackageReleaseTarget;
-  /** Why this update could not use the release layout; reported by the swap that replaces it. */
   releaseUnavailable?: string;
 };
 
@@ -73,7 +64,6 @@ export type StagedPackageSwapParams = {
   activation?: PackageActivationOptions;
   localOverrides?: { reapply: boolean; env?: NodeJS.ProcessEnv };
   onLocalOverrides?: (result: LocalPackageOverridesResult) => void;
-  /** Records the switch before the link changes. */
   onPackageRelease?: (release: PackageReleaseRecord) => void | Promise<void>;
 };
 

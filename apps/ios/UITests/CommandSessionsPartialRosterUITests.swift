@@ -1,16 +1,15 @@
 import UIKit
 import XCTest
 
-/// Consumer regression for the Sessions screen partial-roster repair (issue #193789):
+/// Consumer regression for the Sessions screen partial-roster repair:
 /// with the loopback Gateway fixture's later page failing (`/partial`), the retained
 /// sessions must stay listed beside an incomplete-result notice with a working
-/// in-screen Refresh, and `/complete` plus that Refresh must recover the full roster.
+/// in-screen Try again, and `/complete` plus that Try again must recover the full roster.
 /// The fixture, its setup code, and the `/partial` + `/complete` controls come from
-/// `scripts/test-ios-shell-gateway.mjs` (default 205-session roster); the flow was
-/// first executed in https://github.com/openclaw/openclaw/pull/193809#pullrequestreview-5794596195.
+/// `scripts/test-ios-shell-gateway.mjs` (default 205-session roster).
 @MainActor
 final class CommandSessionsPartialRosterUITests: XCTestCase {
-    func testPartialRosterNoticeRetainsRowsAndRefreshRecovers() async throws {
+    func testPartialRosterNoticeRetainsRowsAndTryAgainRecovers() async throws {
         self.continueAfterFailure = false
         let environment = ProcessInfo.processInfo.environment
         try XCTSkipUnless(
@@ -27,17 +26,8 @@ final class CommandSessionsPartialRosterUITests: XCTestCase {
             "-AppleLanguages", "(en)", "-AppleLocale", "en_US",
         ]
         app.launch()
-        XCTAssertTrue(app.buttons["Continue"].waitForExistence(timeout: 15))
-        app.buttons["Continue"].tap()
-        XCTAssertTrue(app.buttons["Connect Manually"].waitForExistence(timeout: 10))
-        app.buttons["Connect Manually"].tap()
-        let setup = app.textFields["Enter setup code"]
-        XCTAssertTrue(setup.waitForExistence(timeout: 5))
-        setup.tap()
-        setup.typeText(setupCode)
-        app.buttons["Apply"].tap()
-        XCTAssertTrue(app.staticTexts["You're connected"].waitForExistence(timeout: 60))
-        app.buttons["Go to Chat"].tap()
+        submitGatewaySetupLink(in: app) { $0.typeText(setupCode) }
+        XCTAssertTrue(app.buttons["RootTabs.Sidebar.Show"].wait(for: \.isHittable, toEqual: true, timeout: 60))
         app.terminate()
         try await self.setPartial(true, fixture: fixture)
         app.launchArguments.removeAll { $0 == "--openclaw-reset-onboarding" }
@@ -45,46 +35,67 @@ final class CommandSessionsPartialRosterUITests: XCTestCase {
         app.launchArguments[destination] = "sessions"
         app.launch()
 
-        // The leading sidebar can render the identical notice text, so every
-        // assertion is scoped to the Sessions screen's own scroll view.
-        let screen = app.scrollViews.containing(.staticText, identifier: "Recent sessions").firstMatch
-        XCTAssertTrue(screen.waitForExistence(timeout: 10))
-        let notice = screen.staticTexts["Showing 200 sessions; 205 total. Refresh to load the rest."]
-        let partialCount = screen.staticTexts["199 sessions"]
+        // The sidebar shows the same notice with its own retry, so every assertion
+        // uses the Sessions screen's identifiers.
+        let notice = app.staticTexts["Sessions.PartialLoad.Notice"]
         XCTAssertTrue(
-            partialCount.waitForExistence(timeout: 20),
-            "The main session is excluded from the visible row count")
-        self.capture("partial-roster", in: app)
-        XCTAssertTrue(
-            notice.waitForExistence(timeout: 10),
+            notice.waitForExistence(timeout: 20),
             "Retained rows need an incomplete-result notice")
-        XCTAssertTrue(
-            screen.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Synthetic session 1"))
-                .firstMatch
-                .exists)
-        let refresh = screen.buttons["Refresh"]
-        XCTAssertTrue(refresh.waitForExistence(timeout: 5))
-        XCTAssertTrue(refresh.isHittable)
+        XCTAssertEqual(notice.label, "Couldn’t load some sessions. Try again.")
+        // The first page (sessions 0–199) stays listed; the failing later page (200–204) is missing.
+        let retained = app.buttons["SessionDashboard.Session.agent:main:navigation-1"]
+        let laterPage = app.buttons["SessionDashboard.Session.agent:main:navigation-204"]
+        XCTAssertTrue(retained.exists, "Rows from the loaded page stay listed beside the notice")
+        self.capture("partial-roster", in: app)
+        let loadedTail = app.buttons["SessionDashboard.Session.agent:main:navigation-199"]
+        for _ in 0..<40 where !loadedTail.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(loadedTail.isHittable, "The complete retained page is still reachable")
+        app.swipeUp()
+        XCTAssertTrue(loadedTail.isHittable)
+        for index in 200...204 {
+            XCTAssertFalse(
+                app.buttons["SessionDashboard.Session.agent:main:navigation-\(index)"].exists,
+                "Every row from the rejected page must be absent at the loaded tail")
+        }
+        self.capture("partial-roster-tail", in: app)
+        let retry = app.buttons["Sessions.PartialLoad.Refresh"]
+        for _ in 0..<40 where !retry.isHittable {
+            app.swipeDown()
+        }
+        XCTAssertTrue(retry.waitForExistence(timeout: 5))
+        XCTAssertTrue(retry.isHittable)
+        XCTAssertEqual(retry.label, "Try again")
         // Capture the control's identity while it still exists; resolving it after
-        // recovery would fail (the banner is gone once the roster is complete).
-        let refreshIdentity = "label=\(refresh.label); identifier=\(refresh.identifier)"
+        // recovery would fail (the notice is gone once the roster is complete).
+        let retryIdentity = "label=\(retry.label); identifier=\(retry.identifier)"
 
         try await self.setPartial(false, fixture: fixture)
-        refresh.tap()
-        XCTAssertTrue(screen.staticTexts["204 sessions"].waitForExistence(timeout: 15))
-        XCTAssertTrue(notice.waitForNonExistence(timeout: 5))
-        XCTAssertFalse(refresh.exists)
-        self.capture("complete-roster", in: app)
+        retry.tap()
+        XCTAssertTrue(notice.waitForNonExistence(timeout: 15))
+        XCTAssertFalse(retry.exists)
+        XCTAssertTrue(retained.exists, "Recovery retains the first page")
+        for _ in 0..<40 where !laterPage.isHittable {
+            app.swipeUp()
+        }
+        XCTAssertTrue(laterPage.isHittable, "Try again reaches the end of the roster")
+        for index in 200...204 {
+            XCTAssertTrue(
+                app.buttons["SessionDashboard.Session.agent:main:navigation-\(index)"].exists,
+                "Try again restores every row from the rejected page")
+        }
+        self.capture("complete-roster-tail", in: app)
 
         let trace = XCTAttachment(
             string: """
-                launch arguments: \(app.launchArguments.joined(separator: " "))
-                fixture: \(fixture.absoluteString)
-                retained rows visible while final page failing: Synthetic session 1 … header "199 sessions"
-                notice: Showing 200 sessions; 205 total. Refresh to load the rest.
-                in-screen Refresh: \(refreshIdentity)
-                header count after recovery: 204 sessions
-                """)
+            launch arguments: \(app.launchArguments.joined(separator: " "))
+            fixture: \(fixture.absoluteString)
+            retained rows seen while partial: Synthetic sessions 1 and 199; sessions 200–204 absent at the loaded tail
+            notice: Couldn’t load some sessions. Try again.
+            in-screen Try again: \(retryIdentity)
+            after recovery: Synthetic sessions 200–204 listed, notice gone
+            """)
         trace.name = "sessions-partial-roster-trace"
         trace.lifetime = .keepAlways
         self.add(trace)

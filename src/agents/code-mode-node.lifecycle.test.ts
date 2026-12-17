@@ -181,7 +181,6 @@ it.each(["complete", "expire"] as const)(
     if (settlement === "complete") {
       expect(await resume(result.continuation)).toMatchObject({ status: "completed" });
     } else {
-      // The existing continuation TTL owner expires parked work through dispose().
       await result.continuation.dispose();
     }
     expect(pool.isClosed).toBe(true);

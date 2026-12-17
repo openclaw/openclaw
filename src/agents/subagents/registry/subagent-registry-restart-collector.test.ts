@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { captureRuntimeConfigAsyncReader } from "../../../config/config.js";
+import { resolvePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import { withOpenClawTestState } from "../../../test-utils/openclaw-test-state.js";
 import { createSubagentRunRecord } from "../../subagent-test-fixtures.test-helpers.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
@@ -50,6 +51,7 @@ it.each(["crash", "shutdown"] as const)(
             : {}),
         }),
       );
+      entries[0]!.requiresCompletionAuthority = true;
       const restore = () =>
         createSubagentRegistryRestorer({
           runs: subagentRuns,
@@ -85,14 +87,24 @@ it.each(["crash", "shutdown"] as const)(
             { runId: "captured", status: "done", result: "saved result" },
             ...entries.slice(1).map((entry) => ({
               runId: entry.runId,
-              status: restart === "shutdown" ? "killed" : "failed",
+              status: restart === "shutdown" ? "killed" : "interrupted",
               error: expect.stringMatching(/restart|Gateway stopped/),
             })),
           ],
           pending: [],
         };
         expect((await waiting).details).toMatchObject(expected);
-        // A late waiter must read the durable result without a new completion event.
+        const restoredParticipant = subagentRuns.get("captured")!;
+        expect(restoredParticipant.requiresCompletionAuthority).toBe(true);
+        const ownerEffect = () => {
+          throw new Error("Owner fallback executed");
+        };
+        expect(() =>
+          subagentRuns.runWithCompletionAuthority(restoredParticipant, ownerEffect),
+        ).toThrow("Constrained completion requires");
+        expect(() =>
+          subagentRuns.runWithCompletionBatchAuthority([restoredParticipant], ownerEffect),
+        ).toThrow("Constrained completion requires");
         expect((await tool.execute("late-wait", args, signal)).details).toMatchObject(expected);
         for (const entry of entries) {
           expect(subagentRuns.isCompletionAuthorityRetired(subagentRuns.get(entry.runId)!)).toBe(
@@ -142,6 +154,59 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
         },
       }),
     );
+    const storePath = resolvePhysicalSessionStorePath({ sessionKey: "global", agentId: "main" });
+    const globalChild = (runId: string, lifecycleRevision: string | undefined) =>
+      ({
+        runId,
+        childAgentId: "work",
+        childSessionKey: "global",
+        childSessionIdentity: { sessionId: runId, lifecycleRevision },
+        controllerSessionKey: "global",
+        requesterSessionKey: "global",
+        requesterDisplayKey: "global",
+        requesterAgentId: "main",
+        requesterStorePath: storePath,
+        controllerStorePath: storePath,
+        cleanup: "keep",
+        execution: {
+          status: "terminal",
+          startedAt: endedAt - 10,
+          endedAt,
+          outcome: { status: "ok" },
+        },
+      }) as const;
+    const globalWakeRows = [
+      { runId: "legacy-global-wake", lifecycleRevision: "legacy-global-wake" },
+      { runId: "unverified-global-wake", lifecycleRevision: undefined },
+    ].map(({ runId, lifecycleRevision }) =>
+      createSubagentRunRecord({
+        ...globalChild(runId, lifecycleRevision),
+        label: "plugin:memory-core",
+        spawnMode: "run",
+        expectsCompletionMessage: false,
+      }),
+    );
+    entries.push(
+      ...globalWakeRows,
+      createSubagentRunRecord({
+        ...globalChild("requester-bound-global", "requester-bound-global"),
+        label: "plugin:memory-core",
+        spawnMode: "run",
+        expectsCompletionMessage: true,
+        completion: { required: true, resultText: "done", capturedAt: endedAt },
+        delivery: { status: "delivered" },
+      }),
+      createSubagentRunRecord({
+        ...globalChild("acknowledged-bound-global", "acknowledged-bound-global"),
+        requesterTurnRunId: "turn-acknowledged",
+        completionTarget: "parent",
+        completionRequesterSessionId: "requester-session",
+        spawnMode: "session",
+        expectsCompletionMessage: false,
+        completion: { required: false, resultText: "inline reply", capturedAt: endedAt },
+        delivery: { status: "delivered", announcedAt: endedAt },
+      }),
+    );
     try {
       saveSubagentRegistryToSqlite(new Map(entries.map((entry) => [entry.runId, entry])));
       await createSubagentRegistryRestorer({
@@ -165,7 +230,34 @@ it("restores legacy shutdown outcomes without reviving explicit Stop or delivere
           killReconciliation: { killedAt: endedAt, suppressTaskDelivery: true },
         });
       }
-      // Restoring metadata grants no authority to deliver historical work.
+      const mainGlobalStore = resolvePhysicalSessionStorePath({
+        sessionKey: "global",
+        agentId: "main",
+      });
+      expect(stored.get("legacy-global-wake")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
+      });
+      expect(stored.get("unverified-global-wake")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
+      });
+      expect(stored.get("requester-bound-global")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
+        delivery: { status: "delivered" },
+      });
+      expect(stored.get("acknowledged-bound-global")).toMatchObject({
+        requesterAgentId: "main",
+        requesterStorePath: mainGlobalStore,
+        controllerStorePath: mainGlobalStore,
+        requesterTurnRunId: "turn-acknowledged",
+        completionTarget: "parent",
+        delivery: { status: "not_required" },
+      });
       for (const entry of subagentRuns.values()) {
         expect(subagentRuns.isCompletionAuthorityRetired(entry)).toBe(true);
       }

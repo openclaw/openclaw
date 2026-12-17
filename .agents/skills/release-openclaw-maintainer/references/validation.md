@@ -11,16 +11,19 @@ waived by success on another surface.
 packaging or publish gate: npm preflight, prepack, `release-check`, and
 `release:prep` never consult live npm dist-tags, so another release moving
 `latest` or `beta` cannot invalidate a validated candidate. Refresh it on
-`main` (stable closeout or a normal PR) from every release in the supported
+`main` (stable closeout or a normal PR) by appending missing releases in the supported
 upgrade window with `pnpm update:compat:gen --registry-release <version>`,
-repeating `--registry-release` for every supported version. This mode downloads
+repeating `--registry-release` only for missing versions. Keep recorded rows intact:
+regeneration can restore deliberately pruned aliases. The generator downloads
 the exact registry tarball URL, verifies its published `dist.integrity`, and
 unpacks it without npm installation or freshness policy. For an already
 downloaded and verified artifact, use
 `--release '<unpacked-dir>=<verified-integrity>'`; both input modes may be mixed.
-Generation replaces the recorded set:
-keep empty entries, drop expired versions and their historical corrections, and
-never hand-edit recorded origins. Build the candidate with `pnpm build`, then run
+Generation appends; omission never retires a release. Keep empty entries. When a
+version leaves the supported window, separately run `pnpm update:compat:gen
+--expire-release <version>` (repeat the flag for each expired version) and remove
+its obsolete recorder corrections. Never hand-edit surviving origins.
+Build the candidate with `pnpm build`, then run
 `pnpm update:compat:check`: it validates every recorded bridge against that
 checkout's `dist` without modifying build output, then reports npm
 `latest`/`beta`/`extended-stable` coverage. Repeat the generation arguments with
@@ -67,6 +70,9 @@ same commit when it contains final notes; the same successful full parent
 qualifies that source and its exact publication bytes. Only a later
 CHANGELOG-only descendant may reuse earlier product evidence through the
 changelog-only policy, while qualifying its changed package bytes.
+
+Core npm preflight blocks packaging if the full public Plugin SDK declaration
+graph exceeds its size budget. It reports the measured size, budget, and overage.
 
 `release:fast-pretag-check` protects package-root README, plugin-local runtime,
 and npm/ClawHub metadata contracts. Fix real packaging defects before tagging.
@@ -115,7 +121,7 @@ Anthropic keys; missing either blocks those lanes, never print their values.
 The bundled Chrome MCP artifact checker selects a trusted, exact patch-byte
 contract from the candidate's declared dependency pin and requires the bundled
 manifest to match it. The supported contracts are `1.8.0` (shipped in
-`v2026.9.6` at `eb377ac59e6c9fd6c7705028034812becf00271b`) and `1.9.0`.
+`v2026.9.6`) and `1.9.0`.
 Both retain their original runtime hashes, required assets, ESM manifest, and
 bundled CLI resolution checks. Ranges, unknown versions, mixed contracts, and
 artifact-supplied hash tables cannot authorize a payload. Retain the `1.8.0`
@@ -142,8 +148,8 @@ FRV `normalCi` Windows Node shards and all other unwaived hard-gate failures
 block. Only the exact checked-in operator grants may accept a failed job;
 preserve their explicit scope. Default new approved job waivers to the exact
 release version, child role, and job for all future FRV runs, attempts, and
-candidates of that release. Do not bind ordinary waivers to the diagnostic run
-or candidate. Attempt-specific waivers are only for exceptionally high-risk
+candidates of that release. Do not bind ordinary waivers to the run that surfaced
+the failure or to one candidate. Attempt-specific waivers are only for exceptionally high-risk
 cases with an explicitly limited approval; document the risk and honor any
 operator-requested narrower scope. Decide blocker or flake for every failure,
 rerun flakes on the same Release SHA at most twice, and file a fix-in-parallel
@@ -191,9 +197,13 @@ source, including soak and blocking performance. Beta confidence may inform
 diagnosis but cannot substitute for required stable evidence.
 
 Preserve the validation parent and successful children when continuation is
-eligible; parents that produced sealed candidate artifacts need a new parent
-with verified evidence reuse. Diagnose failures and retry only the affected
-surface within the controller's budget. Classify every selected test failure as
+eligible. If sealing/collection failed or same-parent continuation cannot restore
+the original plan, assess [receipt-backed aggregate recovery](../../release-openclaw-ci/SKILL.md#receipt-backed-aggregate-recovery)
+before starting a new full qualification. It can authenticate the original
+admission, C/Q, completed child receipts, and unchanged publication bytes under
+a reviewed trusted P; the original failed parent stays failed. Missing required
+evidence or invalid bytes still block recovery. Diagnose failures and retry only
+the affected surface within the controller's budget. Classify every selected test failure as
 a real blocker or a flake under the
 [shared release boundaries](../SKILL.md#shared-release-boundaries): flakes get
 bounded recorded reruns on the same Release SHA and a fix-in-parallel issue or
@@ -219,8 +229,30 @@ On timeout, inspect the affected lane instead of leaving it running. Serialize
 build/package mutations before VM packing so a concurrent build cannot remove
 `dist`; avoid load-induced noise.
 
-Fix related required failures at their owner and rerun affected evidence. For
-PR preparation/landing or observed hosted-runner stalls, use
+### Hand off a release fix
+
+Record the tested commit, the affected job or stage, the command or hosted job
+link, and its result. For npm source checks, follow the stage in
+[OpenClaw NPM Preflight](../../../../.github/workflows/openclaw-npm-preflight.yml)
+at the pinned Tooling SHA. Use the repaired source and its frozen dependencies.
+On targets with staged checks, rerun `lint-extensions` with its worker settings.
+
+```bash
+CI=true OPENCLAW_LOCAL_CHECK=0 OPENCLAW_OXLINT_SHARD_CONCURRENCY=1 \
+  node --import tsx scripts/run-oxlint-shards.mts --only=extensions
+```
+
+The `types` stage runs `pnpm check --include-test-types --include-architecture --stage typecheck`.
+On targets without `--stage` or `--only`, `guards` runs the complete
+`pnpm check --include-test-types --include-architecture`. Record that job's result.
+For declaration build errors, use the package producer's
+`OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm build:package`.
+Label local results as local. If you skipped the stage or used different settings
+or a different Git comparison base, mark it unverified and name its hosted job.
+For hosted proof, follow the [npm source and package build readback](../../../../docs/reference/full-release-validation/dispatch.md#check-the-hosted-npm-source-and-package-build)
+on the active FRV producer or an optional standalone diagnostic.
+
+For PR preparation/landing or observed hosted-runner stalls, use
 `$openclaw-pr-maintainer` / `$openclaw-ci-limits`; never synthesize prepare
 artifacts or replace canonical `scripts/pr` with PR-controlled scripts. Record
 unrelated main failures instead of adopting them into release scope.

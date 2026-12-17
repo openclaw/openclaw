@@ -1,10 +1,13 @@
+import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { applyToolAvailabilityDescriptions } from "../../agents/agent-tools.deferred-followup.js";
 import { resolveEffectiveToolPolicy } from "../../agents/agent-tools.policy.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import { resolveConversationQuestionInputMode } from "../../agents/conversation-capability-profile.js";
+import type { RequesterOrigin } from "../../agents/requester-origin.js";
 import { resolveRequesterToolPolicies } from "../../agents/requester-tool-policy.js";
 import { resolveSandboxRuntimeStatus } from "../../agents/sandbox/runtime-status.js";
 import { withPreparedSessionCapabilityRead } from "../../agents/subagents/spawn/subagent-session-store.js";
+import { resolveStoredSessionPermissionPolicy } from "../../agents/tool-fs-policy.js";
 import { buildDeclaredToolAllowlistContext } from "../../agents/tool-policy-declared-context.js";
 import {
   applyToolPolicyPipeline,
@@ -46,11 +49,6 @@ type SkillDispatchMessageContext = {
   memberRoleIds?: string[];
 };
 
-/**
- * Policy-enforcement seam for skill `command-dispatch: tool` invocations.
- * Keep this aligned with normal tool surfaces across sender, group, sandbox,
- * and subagent policy layers.
- */
 export async function resolveSkillDispatchTools(params: {
   message: SkillDispatchMessageContext;
   cfg: OpenClawConfig;
@@ -67,7 +65,7 @@ export async function resolveSkillDispatchTools(params: {
   skillCommand?: Pick<SkillCommandSpec, "name" | "skillFile" | "skillName" | "skillSource"> & {
     toolName?: string;
   };
-  groupId?: string;
+  requesterOrigin?: RequesterOrigin;
 }): Promise<AnyAgentTool[]> {
   const { createOpenClawToolsAsync } = await import("../../agents/openclaw-tools.js");
   const channel =
@@ -83,7 +81,7 @@ export async function resolveSkillDispatchTools(params: {
     providerProfile,
     profileAlsoAllow,
     providerProfileAlsoAllow,
-    gatewayConfigReadAllowed,
+    gatewayManagementActionsAllowed,
   } = resolveEffectiveToolPolicy({
     config: params.cfg,
     sessionKey: params.sessionKey,
@@ -98,7 +96,6 @@ export async function resolveSkillDispatchTools(params: {
     providerProfilePolicy,
     providerProfileAlsoAllow,
   );
-  const groupId = params.sessionEntry?.groupId ?? params.groupId;
   const requesterPolicies = await withPreparedSessionCapabilityRead(() =>
     resolveRequesterToolPolicies({
       config: params.cfg,
@@ -106,15 +103,7 @@ export async function resolveSkillDispatchTools(params: {
       subagentSessionKey: params.sessionKey,
       agentId: resolvedAgentId,
       spawnedBy: params.sessionEntry?.spawnedBy,
-      messageProvider: channel,
-      groupId,
-      groupChannel: params.sessionEntry?.groupChannel,
-      groupSpace: params.sessionEntry?.space,
-      accountId: params.message.accountId,
-      senderId: params.message.senderId ?? params.senderId,
-      senderName: params.message.senderName,
-      senderUsername: params.message.senderUsername,
-      senderE164: params.message.senderE164,
+      requesterOrigin: params.requesterOrigin,
     }),
   );
   const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
@@ -167,7 +156,7 @@ export async function resolveSkillDispatchTools(params: {
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;
     },
-    gatewayConfigReadAllowed,
+    gatewayManagementActionsAllowed,
     agentSessionKey: params.sessionKey,
     agentChannel: channel,
     questionInputMode: resolveConversationQuestionInputMode({
@@ -177,12 +166,16 @@ export async function resolveSkillDispatchTools(params: {
     agentTo: params.message.originatingTo ?? params.message.to,
     agentThreadId: params.message.messageThreadId,
     nativeChannelId: params.message.nativeChannelId,
-    agentGroupId: groupId,
-    agentGroupChannel: params.sessionEntry?.groupChannel,
-    agentGroupSpace: params.sessionEntry?.space,
+    agentGroupId: params.requesterOrigin?.groupId ?? undefined,
+    agentGroupChannel: params.requesterOrigin?.groupChannel ?? undefined,
+    agentGroupSpace: params.requesterOrigin?.groupSpace ?? undefined,
     agentMemberRoleIds: params.message.memberRoleIds,
     agentDir: params.agentDir,
     workspaceDir: params.workspaceDir,
+    sessionPermissionPolicy: resolveStoredSessionPermissionPolicy(
+      params.sessionEntry,
+      params.workspaceDir,
+    ),
     config: params.cfg,
     sessionConfigSource: "runtime",
     allowGatewaySubagentBinding: true,
@@ -233,12 +226,13 @@ export async function resolveSkillDispatchTools(params: {
       toolDenylist: explicitDenylist,
     }),
   });
+  const callableTools = policyFiltered.filter(isAgentToolExecutionAvailable);
   if (explicitPolicyList.some(hasRestrictiveAllowPolicy)) {
-    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, policyFiltered);
+    replaceWithEffectiveToolAllowlist(inheritedToolAllowlist, callableTools);
   }
   replaceWithEffectiveCronCreatorToolAllowlist(
     cronCreatorToolAllowlist,
-    policyFiltered,
+    callableTools,
     getPluginToolMeta,
   );
   return applyToolAvailabilityDescriptions(

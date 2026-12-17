@@ -2,6 +2,33 @@ import { describe, expect, it } from "vitest";
 import { AgentsSchema } from "./zod-schema.agents.js";
 import { OpenClawSchema } from "./zod-schema.js";
 
+describe("model profile selection", () => {
+  it.each(["auto", "openclaw/base", "vendor.example/profile-2.0"])(
+    "preserves %s at both config scopes",
+    (modelProfile) => {
+      const agents = { defaults: { modelProfile }, entries: { main: { modelProfile } } };
+      expect(AgentsSchema.parse(agents)).toEqual(agents);
+      expect(AgentsSchema.parse({ entries: { main: {} } })?.defaults).toBeUndefined();
+    },
+  );
+
+  it.each(["", "Auto", " base ", "openclaw", "/base", "openclaw/base/extra", "../base", false])(
+    "rejects noncanonical profile selection %j at either scope",
+    (modelProfile) => {
+      for (const agents of [
+        { defaults: { modelProfile }, entries: { main: {} } },
+        { entries: { main: { modelProfile } } },
+      ]) {
+        const result = AgentsSchema.safeParse(agents);
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.error.issues.map(({ path }) => path.at(-1))).toContain("modelProfile");
+        }
+      }
+    },
+  );
+});
+
 describe("agent recommended prompts", () => {
   it("shares plugin whitespace and Unicode limits", () => {
     const recommendedPrompts = ["  Brief\n me  ", "🦞".repeat(128)];
@@ -106,21 +133,35 @@ describe("agent roster ownership", () => {
     ).toBe(false);
   });
 
-  it("rejects entry keys that resolve to the same agent id", () => {
-    const result = AgentsSchema.safeParse({
-      ownership: "explicit",
-      entries: { Ops: {}, ops: {} },
-    });
+  const spellings = ["o", "O"].flatMap((o) =>
+    ["p", "P"].flatMap((p) => ["s", "S"].map((s) => o + p + s)),
+  );
+  it.each(spellings.flatMap((first) => spellings.map((second) => ({ first, second }))))(
+    "requires one canonical agent identity for $first and $second",
+    ({ first, second }) => {
+      const entries =
+        first === second ? { [first]: {} } : { [first]: {}, archive: {}, [second]: {} };
+      const result = AgentsSchema.safeParse({ ownership: "explicit", entries });
 
-    expect(result.success).toBe(false);
-    if (!result.success) {
-      expect(result.error.issues[0]).toMatchObject({
-        path: ["entries", "ops"],
-        message:
-          'agents.entries keys "Ops" and "ops" resolve to the same agent id "ops"; rename one key so each agent has a unique id',
-      });
-    }
-  });
+      if (first === second) {
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.data?.entries).toEqual(entries);
+        }
+      } else {
+        expect(result.success).toBe(false);
+        if (!result.success) {
+          expect(result.error.issues).toEqual([
+            {
+              code: "custom",
+              path: ["entries", second],
+              message: `agents.entries keys "${first}" and "${second}" resolve to the same agent id "ops"; rename one key so each agent has a unique id`,
+            },
+          ]);
+        }
+      }
+    },
+  );
 
   it("rejects a legacy marker with explicit ownership", () => {
     expect(

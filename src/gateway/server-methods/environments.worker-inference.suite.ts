@@ -4,6 +4,7 @@ import {
   openOpenClawStateDatabase,
 } from "../../state/openclaw-state-db.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
+import { gatewayHandlerRequest } from "../request-frame.test-support.js";
 import { createDeviceWorkerRuntime } from "../worker-environments/device-provider.js";
 import { createWorkerEnvironmentService } from "../worker-environments/service.js";
 import { createWorkerEnvironmentStore } from "../worker-environments/store.js";
@@ -27,7 +28,7 @@ export function registerWorkerInferenceEnvironmentTests(
     };
     const respond = vi.fn();
     await environmentsHandlers["environments.list"]?.({
-      params: { projection: "profiles" },
+      ...gatewayHandlerRequest("environments.list", { projection: "profiles" }),
       respond,
       context: {
         ...mockContext(workerService()),
@@ -81,7 +82,7 @@ export function registerWorkerInferenceEnvironmentTests(
       const context = { ...mockContext(service), getRuntimeConfig: () => config };
       const respond = vi.fn();
       await environmentsHandlers["environments.list"]?.({
-        params: { projection: "profiles" },
+        ...gatewayHandlerRequest("environments.list", { projection: "profiles" }),
         respond,
         context,
         // SAFETY: this fixture supplies every context member read by environments.list.

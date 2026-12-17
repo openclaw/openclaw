@@ -74,7 +74,6 @@ async function readCompletionProfile(
       encoding = "utf8bom";
     }
   }
-  // UTF-16 remains a supported PowerShell file encoding; UTF-8 rewrites are strict.
   const utf8 = encoding === "utf8" || encoding === "utf8bom";
   const content = utf8
     ? mode === "mutate"
@@ -111,7 +110,6 @@ function resolveShellBasename(shellPath: string): string {
   return normalizeLowercaseStringOrEmpty(basename.replace(/\.(?:exe|cmd|bat)$/i, ""));
 }
 
-/** Resolves the active shell from environment paths, using the platform's native default. */
 export function resolveShellFromEnv(): CompletionShell {
   const shellPath = normalizeOptionalString(process.env.SHELL) ?? "";
   const shellName = shellPath ? resolveShellBasename(shellPath) : "";
@@ -124,7 +122,6 @@ export function resolveShellFromEnv(): CompletionShell {
   return process.platform === "win32" ? "powershell" : "zsh";
 }
 
-/** Returns the per-shell cached completion script path for a sanitized CLI binary name. */
 export function resolveCompletionCachePath(
   shell: CompletionShell,
   binName: string,
@@ -150,7 +147,6 @@ function quoteCompletionPath(shell: CompletionShell, value: string): string {
   if (shell === "powershell") {
     return quotePowerShellArg(value);
   }
-  // Single quotes also keep pasted reload hints literal when interactive history expansion is on.
   const escaped =
     shell === "fish" ? value.replace(/[\\']/gu, "\\$&") : value.replaceAll("'", "'\\''");
   return `'${escaped}'`;
@@ -167,7 +163,6 @@ function formatCompletionSourceLine(shell: CompletionShell, cachePath: string): 
   return `[ -f ${quotedPath} ] && source ${quotedPath}`;
 }
 
-/** Formats a current-shell command to load a profile or cached completion script. */
 export function formatCompletionReloadCommand(shell: CompletionShell, scriptPath: string): string {
   if (shell === "powershell") {
     return `. ${quoteCompletionPath(shell, scriptPath)}`;
@@ -189,7 +184,6 @@ function isCompletionProfileLine(line: string, binName: string, cachePath: strin
 
 function cachedCompletionSourceLines(cachePath: string): string[] {
   return [
-    // Stable releases wrote these paths without escaping shell expansion characters.
     `source "${cachePath}"`,
     `[ -f "${cachePath}" ] && source "${cachePath}"`,
     `test -f "${cachePath}"; and source "${cachePath}"`,
@@ -212,7 +206,6 @@ function isPreviousCompletionSourceLine(
     return false;
   }
   const quoteShell = direct?.[1] === "." ? "powershell" : shell;
-  // Old guarded emitters repeated raw paths even when they contained quotes.
   const legacyPath = guarded
     ? /^"(.+)"$/u.exec(quotedPath)?.[1]
     : /^source\s+"([^"]+)"$/u.exec(trimmed)?.[1];
@@ -224,11 +217,8 @@ function isPreviousCompletionSourceLine(
       : quoteShell === "fish"
         ? escapedPath.replace(/\\([\\'])/gu, "$1")
         : escapedPath.replaceAll("'\\''", "'"));
-  // v2026.8.2 escaped only ASCII quotes in PowerShell profiles. Recognize those
-  // owned lines during replacement, while new writes use the complete literal rule.
   const matchesLegacyPowerShellLiteral =
     quoteShell === "powershell" && `'${sourcePath.replaceAll("'", "''")}'` === quotedPath;
-  // Only our complete literal operand is owned; never consume compound profile commands.
   if (
     !legacyPath &&
     !matchesLegacyPowerShellLiteral &&
@@ -246,15 +236,8 @@ function isPreviousCompletionSourceLine(
 
 const PORTABLE_HOOK_SHELLS: ReadonlySet<CompletionShell> = new Set(["bash", "zsh", "fish"]);
 
-/** Characters that would change meaning if a literal shell operand were expanded or globbed. */
 const PORTABLE_PATH_UNSAFE = /[\s"'`$\\|&;<>()*?[\]{}]/u;
 
-/**
- * Expands a guarded-source operand that is a portable `$HOME`-rooted path, or returns undefined
- * when the operand is not one of the supported safe forms. The operand may be double-quoted or
- * unquoted; single quotes prevent expansion and are never treated as portable. Expansion is
- * purely textual (`${HOME}`/`$HOME` token + literal suffix); nothing is evaluated.
- */
 function expandPortableHomeOperand(
   operand: string,
   homeDir: string,
@@ -266,7 +249,6 @@ function expandPortableHomeOperand(
     return undefined;
   }
   if (!doubleQuoted && PORTABLE_PATH_UNSAFE.test(homeDir)) {
-    // An unquoted ${HOME} prefix would be split or globbed for such homes.
     return undefined;
   }
   const token = shell === "fish" ? "$HOME" : inner.startsWith("${HOME}") ? "${HOME}" : "$HOME";
@@ -280,14 +262,6 @@ function expandPortableHomeOperand(
   return suffix.startsWith("/") ? `${homeDir}${suffix}` : undefined;
 }
 
-/**
- * Recognizes a user-managed portable completion hook such as
- * `[[ -f "${HOME}/.openclaw/completions/openclaw.bash" ]] && source "${HOME}/.openclaw/completions/openclaw.bash"`.
- * Dotfile managers own these lines, so recognition is kept separate from rewrite ownership:
- * portable hooks are never deleted or rewritten by the installer. The anchored parser only
- * accepts guarded forms whose guard and source operands both expand to the current cache path;
- * compound commands and mismatched paths are left alone.
- */
 function isPortableCompletionSourceLine(
   line: string,
   shell: CompletionShell,
@@ -306,7 +280,6 @@ function isPortableCompletionSourceLine(
     return false;
   }
   const trimmed = line.replace(/^[ \t]+|[ \t]+$/gu, "");
-  // Shell token separators are spaces and tabs, not JavaScript's Unicode whitespace.
   const hook =
     shell === "fish"
       ? /^test[ \t]+-f[ \t]+(.+?)[ \t]*;[ \t]*and[ \t]+source[ \t]+(.+)$/u.exec(trimmed)
@@ -336,14 +309,12 @@ function isOwnedCompletionInvocation(invocation: string, binName: string): boole
   );
 }
 
-/** Check if a line uses an owned slow dynamic completion pattern (source <(...)). */
 function isSlowDynamicCompletionLine(line: string, binName: string): boolean {
   const trimmed = line.trim();
   const dynamicMarker = `<(${binName} completion`;
   const markerIndex = trimmed.indexOf(dynamicMarker);
   if (markerIndex >= 0) {
     const expression = trimmed.slice(markerIndex);
-    // Compound profile statements are user-owned; deleting the entire line loses their commands.
     return (
       /^(?:(?:\[\s+-f\s+[^\]]+\]\s*&&\s*)?(?:source|\.))\s*$/u.test(
         trimmed.slice(0, markerIndex).trimEnd(),
@@ -371,7 +342,6 @@ function isSlowDynamicCompletionLine(line: string, binName: string): boolean {
   }
   const pipeline = trimmed.split("|").map((stage) => stage.trim());
   const terminal = pipeline.at(-1) ?? "";
-  // Only the documented optional Out-String stage is owned by completion migration.
   return (
     isOwnedCompletionInvocation(pipeline[0] ?? "", binName) &&
     /^(?:source|Invoke-Expression|iex)$/iu.test(terminal) &&
@@ -381,16 +351,16 @@ function isSlowDynamicCompletionLine(line: string, binName: string): boolean {
 
 async function resolveCompletionProfileWritePath(profilePath: string): Promise<string> {
   const { existingPath, unresolvedSegments } = resolvePathPrefixSync(profilePath);
-  // Keep unresolved `..` components until mkdir has created their physical parents.
   const targetPath = [existingPath, ...unresolvedSegments].join(path.sep);
   const targetDir = path.dirname(targetPath);
   await fs.mkdir(targetDir, { recursive: true });
   return path.join(await fs.realpath(targetDir), path.basename(targetPath));
 }
 
-/** Resolves the shell startup profile path that should contain the OpenClaw completion block. */
-export function resolveCompletionProfilePath(shell: CompletionShell): string {
-  const env = process.env;
+export function resolveCompletionProfilePath(
+  shell: CompletionShell,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
   const platform = process.platform;
   const pathApi = platform === "win32" ? path.win32 : path.posix;
   const home = env.HOME || os.homedir();
@@ -399,7 +369,6 @@ export function resolveCompletionProfilePath(shell: CompletionShell): string {
     return appendCompletionProfilePath(profileDirectory, pathApi, ".zshrc");
   }
   if (shell === "bash") {
-    // Installation, status, and repairs must inspect the same real Bash profile.
     const bashrc = appendCompletionProfilePath(home, pathApi, ".bashrc");
     return existsSync(bashrc)
       ? bashrc
@@ -429,17 +398,18 @@ export function resolveCompletionProfilePath(shell: CompletionShell): string {
   );
 }
 
-/** Remove only literal cache registrations owned by state being uninstalled. */
 export async function removeCompletionRegistrations(
   opts: {
     stateDirs: readonly string[];
     preservePaths: readonly string[];
+    env?: NodeJS.ProcessEnv;
   } & ({ dryRun: true } | { dryRun?: false; assertCurrent: () => void }),
 ): Promise<string[]> {
   const affected: string[] = [];
   const visited = new Set<string>();
   const pathApi = process.platform === "win32" ? path.win32 : path.posix;
-  const home = process.env.HOME || os.homedir();
+  const env = opts.env ?? process.env;
+  const home = env.HOME || os.homedir();
   const cachePaths = COMPLETION_SHELLS.flatMap((shell) =>
     opts.stateDirs.map((stateDir) => resolveCompletionCachePath(shell, "openclaw", stateDir)),
   ).filter((cachePath) => !opts.preservePaths.some((kept) => isPathInside(kept, cachePath)));
@@ -456,14 +426,14 @@ export async function removeCompletionRegistrations(
         : shell === "powershell" && process.platform === "win32"
           ? ["PowerShell", "WindowsPowerShell"].map((directory) =>
               appendCompletionProfilePath(
-                process.env.USERPROFILE || home,
+                env.USERPROFILE || home,
                 pathApi,
                 "Documents",
                 directory,
                 "Microsoft.PowerShell_profile.ps1",
               ),
             )
-          : [resolveCompletionProfilePath(shell)];
+          : [resolveCompletionProfilePath(shell, env)];
     for (const profilePath of profiles) {
       let profile: Awaited<ReturnType<typeof readCompletionProfile>>;
       try {
@@ -477,7 +447,6 @@ export async function removeCompletionRegistrations(
       if (visited.has(profile.filePath)) {
         continue;
       }
-      // UTF-8 cache commands can coexist with locale-encoded user bytes.
       const utf16 = profile.encoding === "utf16le" || profile.encoding === "utf16be";
       const content = utf16 ? profile.content : profile.buffer.toString("latin1");
       const pattern = sources
@@ -511,7 +480,6 @@ export async function removeCompletionRegistrations(
           syncTempFile: true,
           syncParentDir: true,
           assertBeforeMutation: () => {
-            // Editors do not share state ownership; retain their exact profile snapshot too.
             const filePath = realpathSync(profilePath);
             const current = readRegularFileSync({ filePath });
             if (
@@ -533,7 +501,6 @@ export async function removeCompletionRegistrations(
   return affected;
 }
 
-/** Formats the resolved startup profile relative to HOME when that preserves its actual location. */
 export function resolveCompletionProfileHint(shell: CompletionShell): string {
   const profilePath = resolveCompletionProfilePath(shell);
   if (shell === "powershell") {
@@ -545,13 +512,11 @@ export function resolveCompletionProfileHint(shell: CompletionShell): string {
       : `.${path.sep}${profilePath}`;
   }
   const home = process.env.HOME;
-  // Keep lexical parent components so reload follows the same symlink path as installation.
   return home && profilePath.startsWith(`${home}${path.sep}`)
     ? `~/${profilePath.slice(home.length + 1)}`
     : profilePath;
 }
 
-/** Returns whether a shell profile already contains an OpenClaw completion block or source line. */
 export async function isCompletionInstalled(
   shell: CompletionShell,
   binName = "openclaw",
@@ -565,8 +530,6 @@ export async function isCompletionInstalled(
   const homeDir = process.env.HOME || os.homedir();
   const { content } = await readCompletionProfile(profilePath, shell, "inspect");
   const lines = content.split("\n");
-  // A marker does not install completion; retain missing-cache source lines for doctor repair.
-  // Managed portable hooks for the same cache script count as installed but are never rewritten.
   return lines.some(
     (line) =>
       isCompletionProfileLine(line, binName, cachePath) ||
@@ -574,9 +537,6 @@ export async function isCompletionInstalled(
   );
 }
 
-/**
- * Returns true if profile has `source <(openclaw completion ...)` instead of cached file.
- */
 export async function usesSlowDynamicCompletion(
   shell: CompletionShell,
   binName = "openclaw",
@@ -614,7 +574,6 @@ export type OptionalCompletionInstallFailure =
   | { kind: "write"; error: NodeJS.ErrnoException }
   | { kind: "encoding"; message: string; profilePath: string };
 
-/** Optional setup/Doctor paths may skip install on write or encoding failures. */
 export function findOptionalCompletionInstallFailure(
   err: unknown,
 ): OptionalCompletionInstallFailure | undefined {
@@ -649,7 +608,6 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
     );
   }
 
-  // Reinstallation must also repair caches emitted by stable releases without losing plugin commands.
   if (shell === "powershell" && process.platform === "win32") {
     const { buffer } = await readRegularFile({ filePath: await fs.realpath(cachePath) });
     const hasBom = /^(efbbbf|fffe|feff)/u.test(buffer.subarray(0, 3).toString("hex"));
@@ -692,8 +650,6 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
       content = "";
     }
 
-    // Remove both cached and old dynamic blocks so installs converge to one fast source line,
-    // while preserving user-managed portable hooks byte-for-byte.
     const lines = content.split("\n");
     const filtered: string[] = [];
     let hadExisting = false;
@@ -708,7 +664,6 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
           continue;
         }
         hadExisting = true;
-        // An orphaned marker owns no following user line; remove only a recognized source line.
         if (
           isCompletionProfileLine(following, binName, cachePath) ||
           isPreviousCompletionSourceLine(following, cachePath, shell)
@@ -722,7 +677,6 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
         continue;
       }
       if (isPortableCompletionSourceLine(line, shell, cachePath, homeDir)) {
-        // A portable hook for the current cache counts as configured and stays untouched.
         hadExisting = true;
         portableCoversCurrent = true;
       }
@@ -737,7 +691,6 @@ export async function installCompletion(shell: string, yes: boolean, binName = "
       const block = `# OpenClaw Completion\n${formatCompletionSourceLine(shell, cachePath)}`;
       next = trimmed ? `${trimmed}\n\n${block}\n` : `${block}\n`;
     }
-    // Windows PowerShell treats BOM-less scripts as ANSI, including literal cache paths.
     const writeEncoding =
       shell === "powershell" &&
       process.platform === "win32" &&

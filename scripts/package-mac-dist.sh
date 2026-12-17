@@ -1,12 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
-# Build the mac app bundle, then create a zip (Sparkle) + styled DMG (humans).
-#
-# Output:
-# - dist/OpenClaw.app
-# - dist/OpenClaw-<version>.zip
-# - dist/OpenClaw-<version>.dmg
+
+
+
+
+
+
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 source "$ROOT_DIR/scripts/lib/plistbuddy.sh"
@@ -59,7 +59,7 @@ if [[ "$CHECKPOINT_ONLY" == "1" && "$BUILD_CONFIG" != "release" ]]; then
   exit 1
 fi
 
-# Default to universal binary for distribution builds (supports both Apple Silicon and Intel Macs)
+
 export BUILD_ARCHS="${BUILD_ARCHS:-all}"
 export BUILD_CONFIG
 export OPENCLAW_CONTROL_UI_RELEASE_BUILD=1
@@ -69,8 +69,8 @@ if [[ "$DSYM_ARCHS_VALUE" == "all" ]]; then
 fi
 IFS=' ' read -r -a DSYM_ARCHS <<< "$DSYM_ARCHS_VALUE"
 
-# Use release bundle ID (not .debug) so Sparkle auto-update works.
-# The .debug suffix in package-mac-app.sh blanks SUFeedURL intentionally for dev builds.
+
+
 export BUNDLE_ID="${BUNDLE_ID:-ai.openclaw.mac}"
 
 SPARKLE_BUILD_DEPS_RETRIED=0
@@ -147,8 +147,8 @@ correction_build_from_exact_tag() {
   fi
 }
 
-# Local fallback releases must not silently fall back to a git-rev-count build number.
-# For correction tags, pass a higher explicit APP_BUILD than the canonical floor.
+
+
 if [[ "$RESUME_NOTARIZATION" == "0" ]]; then
   require_swift_toolchain
 fi
@@ -177,8 +177,8 @@ if [[ "$RESUME_NOTARIZATION" == "1" ]]; then
     /usr/bin/codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"${EXPECTED_DEVELOPER_TEAM_ID}\"" "$APP"
   fi
 else
-  # A smoke request must be deterministic even on a host with release certificates.
-  # Preserve explicit identities so the signed-app notarization guard still applies.
+
+
   if [[ "${SKIP_NOTARIZE:-0}" == "1" && "${ALLOW_ADHOC_SIGNING:-0}" == "1" && -z "${SIGN_IDENTITY:-}" ]]; then
     SIGN_IDENTITY="-"
   fi
@@ -199,8 +199,8 @@ audit_app_async_frames() {
       python3 "$ROOT_DIR/apps/macos/scripts/audit-async-sleep-frames.py" "$executable"
       ;;
     *)
-      # The audit understands arm64 frames only. An explicitly x86_64-only build variant
-      # ships no arm64 slice, so there is nothing to audit; every other variant must carry one.
+
+
       if [[ "$BUILD_ARCHS" == "x86_64" ]]; then
         echo "Async frame audit not applicable: x86_64-only build has no arm64 slice ($executable)" >&2
         return 0
@@ -215,13 +215,17 @@ audit_retained_dmg_async_frames() (
   set -euo pipefail
   dmg="$1"
   mount_dir="$(mktemp -d "$ROOT_DIR/dist/.notary-dmg.XXXXXX")"
-  mounted=0
+  mount_dir="$(cd "$mount_dir" && pwd -P)"
+  attached=0
+  audit_device=""
   cleanup_audit_mount() {
     local result=$?
-    if [[ "$mounted" == "1" ]]; then
-      hdiutil detach "$mount_dir" >/dev/null || result=1
+    if [[ "$attached" == "1" ]]; then
+      if [[ -n "$audit_device" ]]; then
+        detach_disk_image "$dmg" "$audit_device" "$mount_dir" --force || result=1
+      fi
     else
-      # A failed attach can leave the DMG's devices attached without a mount.
+
       detach_disk_image "$dmg" || result=1
     fi
     rmdir "$mount_dir" || result=1
@@ -231,12 +235,17 @@ audit_retained_dmg_async_frames() (
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP
   hdiutil attach -readonly -nobrowse -mountpoint "$mount_dir" "$dmg" >/dev/null
-  mounted=1
+  attached=1
+  audit_device="$(disk_image_devices "$dmg" "" "$mount_dir")"
+  if [[ -z "$audit_device" ]]; then
+    echo "Error: retained DMG did not mount at the audit path: $mount_dir" >&2
+    exit 1
+  fi
   audit_app_async_frames "$mount_dir/OpenClaw.app"
 )
 
 if [[ "$BUILD_CONFIG" == "release" ]]; then
-  # Recovery must recheck the retained bytes, including checkpoints made before this gate existed.
+
   audit_app_async_frames "$APP"
 fi
 
@@ -269,7 +278,7 @@ if [[ "$SKIP_NOTARIZE" == "1" ]]; then
     echo "Error: SKIP_NOTARIZE=1 is only allowed for explicit ad-hoc smoke builds." >&2
     exit 1
   fi
-  # Drain codesign output so a match cannot cause SIGPIPE under pipefail.
+
   if ! /usr/bin/codesign --display --verbose=4 "$APP" 2>&1 | grep -Fx 'Signature=adhoc' >/dev/null; then
     echo "Error: skipping notarization requires an ad-hoc signed smoke app." >&2
     exit 1
@@ -296,7 +305,7 @@ if [[ "$BUILD_CONFIG" == "release" ]]; then
   fi
 
   if [[ "$RESUME_NOTARIZATION" == "1" ]]; then
-    # The exact source-bound bundle already passed this gate before retention.
+
     CANONICAL_APP_BUILD="$APP_BUILD"
   else
     CANONICAL_APP_BUILD="$(require_canonical_sparkle_build "$VERSION")"
@@ -318,8 +327,8 @@ elif [[ "$SKIP_DSYM" != "1" ]]; then
   DSYM_PATHS=()
   MISSING_DSYM_ARCHS=()
   for arch in "${DSYM_ARCHS[@]}"; do
-    # Use the same SwiftPM output link as package-mac-app.sh; Xcode builds
-    # place products under out/Products/Release rather than a lowercase directory.
+
+
     DSYM_FOR_ARCH="$BUILD_ROOT/$arch/$BUILD_CONFIG/$PRODUCT.dSYM"
     if [[ -d "$DSYM_FOR_ARCH" ]]; then
       DSYM_PATHS+=("$DSYM_FOR_ARCH")
@@ -373,7 +382,7 @@ RETAINED_DMG="$RECOVERY_DIR/app.dmg"
 if [[ "$SKIP_DMG" != "1" ]]; then
   echo "💿 DMG: $DMG"
   if [[ "$RESUME_NOTARIZATION" == "1" ]]; then
-    # Checkpoints are source-bound: older, partial checkpoints use their producer's script.
+
     /usr/bin/codesign --verify --strict "$RETAINED_DMG"
     if [[ "$NOTARIZE" == "1" && -n "${EXPECTED_DEVELOPER_TEAM_ID:-}" ]]; then
       /usr/bin/codesign --verify --strict -R="anchor apple generic and certificate leaf[subject.OU] = \"${EXPECTED_DEVELOPER_TEAM_ID}\"" "$RETAINED_DMG"
@@ -439,7 +448,7 @@ if [[ -n "$RESTORED_APP_DIR" ]]; then
 fi
 
 if [[ "$RECOVERY_READY" == "1" ]]; then
-  # Keep successful bytes available for workflow retention, then retire them
-  # only when the operator starts the next ordinary package build.
+
+
   python3 "$RECOVERY_HELPER" complete "$RECOVERY_DIR"
 fi
