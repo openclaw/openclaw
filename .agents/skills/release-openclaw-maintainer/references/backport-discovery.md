@@ -324,44 +324,9 @@ Every porting brief contains these steps for each pick, in order:
    pick. Time-box a pick to about 40 minutes and report it as blocked rather
    than continuing past that.
 
+Integrate worker results by exact commit SHA, not by moving branch tips.
+Report late corrections separately and recheck overlapping changes before
+integration.
+
 Reuse the lead checkout's dependencies instead of a fresh install per lane when
 the lockfile matches.
-
-### Seal each worker handoff before integration
-
-For each ready group, close the worker's lane report as a versioned manifest.
-Record the lane, exact starting SHA and result tip, then one ordered row per
-assignment: ledger ID, source SHA, signed result SHA (or blocked reason),
-adaptation and focused proof with its tested SHA. Include touched paths from
-**each** result, not just the net diff. Start a new report for further work.
-Send the lead the manifest digest alongside the handoff, not just a moving ref
-or a link to the report.
-
-```bash
-# Worker: include this inventory for each result, then seal the completed report.
-git diff-tree --root --no-commit-id -r --no-renames --name-only "$result_sha"
-shasum -a 256 "$manifest"
-```
-
-The lead retains a separate copy and the announced digest in release evidence.
-Before integrating, verify the copy and check every result against the assigned
-base, order, source, signature and approval. For a linear lane, compare the
-ordered result column to the entire range:
-
-```bash
-shasum -a 256 "$retained_manifest" # must match the announced digest
-git rev-list --reverse "$start_sha..$result_tip"
-git verify-commit "$result_sha" # repeat for every result
-```
-
-Compare IDs, source SHAs and regenerated paths with other ready and integrated
-lanes. Stop affected picks on drift, omissions or overlap. Reconcile duplicate
-work once, decide dependency order and repeat affected proof on the combined
-result. Integrate only the verified SHAs, never a worker branch tip by name.
-
-A late correction needs a new seal and an explicit delta against the previous
-digest: list added, removed and replaced rows, why they changed and which proof
-is stale. Keep both versions. Recheck the delta and overlaps before resuming;
-if already integrated, reconcile the actual destination and record any approved
-correction separately in the ledger. A seal never extends intake or replaces
-selection approval, immediate ledger updates or qualification.
