@@ -112,6 +112,7 @@ import { groupBy } from "./group-by.mts";
 import { isStripeEligibleTestFile, listTrackedTestFiles } from "./list-test-files.mts";
 import { isExclusiveCiTestConfig } from "./local-check-runtime.mts";
 import { readPositiveEnvInt } from "./numeric-options.mjs";
+import { WORKFLOW_PLANNING_TEST_FILES } from "./tooling-test-inventory.mts";
 import {
   listVitestRuntimeConsumerFiles,
   mergeVitestPretestBuildModes,
@@ -683,7 +684,6 @@ const STORAGE_MODULE_WORK_SECONDS = new Map<string, number>([
   ["src/agents/tools-effective-inventory.cold-provider.test.ts", 9.37],
   ["src/meeting-bot/participation.capacity-race.test.ts", 0.909],
   ["test/imessage-reply-alias.integration.test.ts", 6.901],
-  ["test/plugins/memory-dreaming-cron.test.ts", 2.991],
   ["src/config/sessions/session-accessor.sqlite-history-query-plan.test.ts", 5.374],
 ]);
 const STORAGE_WRAPPER_SECONDS = 20;
@@ -2719,7 +2719,7 @@ export function createVitestCacheWarmGroups(
         configs: ["test/vitest/vitest.tooling.config.ts"],
         includePatterns: [
           "test/scripts/ci-workflow-guards.test.ts",
-          "test/scripts/ci-workflow-planning.test.ts",
+          ...WORKFLOW_PLANNING_TEST_FILES,
           "test/scripts/ci-workflow-evidence.test.ts",
           "test/scripts/ci-run-node-test-shard.test.ts",
         ],

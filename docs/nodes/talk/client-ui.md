@@ -35,7 +35,7 @@ iOS and macOS play three device-local cues during Talk:
 Live calls are always listening, so they don't play **Ready for reply**.
 Use **Status chimes** in the device controls on **Settings → Talk** to change each cue.
 The cues default to on. An existing macOS **Phase sounds** opt-out keeps unset chime preferences off.
-On macOS, the new cues replace Submarine and Bottle. Pop no longer plays, and **Phase sounds** retains Tink.
+On macOS, **Phase sounds** keeps the Tink cue.
 
 ## Apple Watch UI
 

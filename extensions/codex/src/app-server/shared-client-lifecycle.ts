@@ -13,6 +13,7 @@ export type SharedCodexAppServerClientEntry = {
   activeLeases: number;
   anonymousLeases: number;
   pendingAcquires: number;
+  privateAcquireGuards?: Set<() => void>;
   closeWhenIdle: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
   hasOwnedThreads?: () => boolean;
@@ -275,7 +276,7 @@ export async function retainSharedCodexAppServerClientByInstanceId(
   clientId: string | undefined,
   options?: {
     signal?: AbortSignal;
-    waitForExit?: boolean | ((exit: Promise<void>) => Promise<void>);
+    waitForExit?: boolean | ((exit: Promise<void>, client: CodexAppServerClient) => Promise<void>);
   },
 ) {
   const id = clientId?.trim();
@@ -294,7 +295,7 @@ export async function retainSharedCodexAppServerClientByInstanceId(
       }
       const exit = waitForCodexAppServerClientExit(client);
       if (typeof options?.waitForExit === "function") {
-        await options.waitForExit(exit);
+        await options.waitForExit(exit, client);
       } else {
         await racePromiseWithAbortSignal(exit, options?.signal);
       }

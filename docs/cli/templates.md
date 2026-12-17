@@ -110,7 +110,7 @@ Choose **Create template** from an agent’s sidebar menu, or ask the agent to s
 
 The copy keeps the exact text of the agent’s startup instructions, its `scripts/` folder, and eligible workspace skills, including supporting files. Public templates list scripts separately under **Optional scripts**. Recipients review and turn on each script in Agent Files. It also includes exact published dependency versions and the full instructions of active, portable scheduled jobs. Conversations, memory, `USER.md`, hidden files and ordinary project files stay in the source workspace. The review flags omitted binary files. The agent’s portrait goes through the existing image review described below. Check the copied text for personal details before publishing.
 
-Portable MCP connection settings include the endpoint or command, arguments, tool filters and timeouts. Environment entries carry names for the recipient to fill in. Connections that require HTTP headers are skipped with a warning. OpenClaw warns when it skips a connection with an unsupported name or argument, a local script, a package without an exact version, or plain HTTP outside the local computer. Use a standalone command or an exact package version for a portable connection.
+Portable MCP connections keep their endpoint or command, arguments, tool filters and timeouts. Templates include only the names of environment variables and HTTP headers. Recipients supply the values. OpenClaw warns when it skips unsupported names or arguments, local scripts, packages without exact versions or remote HTTP connections. Use standalone commands, exact package versions and HTTPS for remote connections.
 
 **Create template** keeps portable active routines, including those added from a template. It skips `HEARTBEAT.md` because importing that file starts a new check. It warns when it leaves out delivery or can’t preserve a schedule, a run condition or a specific chat. For example, it skips routines with active hours, an idle-only requirement, an empty-scratch check, a per-job tool limit or a custom delay.
 
@@ -367,18 +367,16 @@ apply `delivery`. To post a summary to a channel, configure delivery in the
 automation's settings after Add. Previously added jobs keep their saved session
 target; change those in the automation's settings if needed.
 
-Environment values remain unresolved references; never package credentials.
+Use environment references such as `API_KEY: "${API_KEY}"`. For remote MCP servers, list required headers with `headerInputs: [Authorization]`. Older strict readers reject this optional field. Add leaves new headers blank. Fill them in under **Settings → MCP**.
 Shared plugins and MCP servers must match existing declarations exactly or Add
 reports the conflict without replacing them. An MCP server's `timeout` and
 `connectTimeout` are in seconds; Add stores and compares them as
 `requestTimeoutMs` and `connectionTimeoutMs` in milliseconds. Plugin and skill
 trust warnings require explicit consent. Automations are assigned to the new agent.
-If a declared plugin still needs setup, a referenced environment variable is
-missing, or an OAuth MCP server is not authorized, Add creates the declared
-automations disabled. Their schedules, prompts, and imported scratch stay intact.
-Connect the requirement through its ordinary plugin or MCP controls, then enable
-the jobs through the agent's automation controls; Add does not create substitute
-routines or automatically enable disabled jobs later.
+Automations start paused if a plugin needs setup or a required environment
+variable, HTTP header or MCP OAuth authorization is missing. Add preserves
+schedules, prompts and imported scratch without creating substitute routines.
+After setup, enable the jobs yourself in the agent's automation controls.
 
 A package may declare `agent.heartbeat` in `CLAW.md` or include
 `HEARTBEAT.md`. Add converts those inputs into ordinary interval automations

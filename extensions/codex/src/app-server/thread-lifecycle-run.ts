@@ -15,6 +15,7 @@ import {
   isCodexPluginThreadBindingStale,
   type CodexPluginThreadConfig,
 } from "./plugin-thread-config.js";
+import { isCodexResponsesOAuthRun } from "./responses-oauth.js";
 import {
   assertCodexBindingMayBeReplaced,
   type CodexAppServerPendingSupervisionBranch,
@@ -31,6 +32,7 @@ import { isContextEngineBindingCompatible } from "./thread-context-engine.js";
 import {
   areCodexDynamicToolFingerprintsCompatible,
   areUserMcpServersFingerprintsCompatible,
+  fingerprintJsonObject,
   shouldStartTransientNoToolThread,
 } from "./thread-fingerprints.js";
 import {
@@ -64,6 +66,7 @@ import { splitCodexExtraSystemPrompt } from "./thread-prompt.js";
 import { matchCodexRemoteResumeRuntimeFingerprint } from "./thread-remote-runtime.js";
 import { isTransientCodexRestrictedTurn } from "./thread-restricted-resume.js";
 import { materializePendingSupervisionBranch } from "./thread-supervision.js";
+import { resolveCodexWebSearchPlan } from "./web-search.js";
 
 export async function startOrResumeThread(
   input: CodexStartOrResumeThreadParams,
@@ -167,13 +170,18 @@ export async function startOrResumeThread(
           : joinPresentSections(input.developerInstructions, turnContext);
       return context;
     };
-    const releaseRetainedThread = (
+    const releaseRetainedThread = async (
       threadId: string,
       ownerClientId = initialBoundClientId,
       assertCurrent?: () => void,
       phase: "release" | "resume" | "after-write" = "release",
-    ) =>
-      releaseCodexBoundLiveThread({
+    ) => {
+      const wait =
+        phase !== "after-write" && ownerClientId && ownerClientId !== clientId
+          ? params.onPrewriteHandoffWait
+          : undefined;
+      wait?.(true);
+      const released = await releaseCodexBoundLiveThread({
         client: params.client,
         clientId,
         ownerClientId,
@@ -186,6 +194,9 @@ export async function startOrResumeThread(
         onHandoffCancelled: phase === "after-write" ? undefined : params.onPrewriteHandoffCancelled,
         resumeStart: phase === "resume" ? params.appServer.start : undefined,
       });
+      wait?.(false);
+      return released;
+    };
     if (binding?.pendingSupervisionBranch) {
       if (params.params.providerReviewAcknowledgment) {
         assertReplacementAllowed("branching the reviewed native thread");
@@ -473,14 +484,23 @@ export async function startOrResumeThread(
       }
       binding = undefined;
     }
+    const disabledWebSearchThreadConfigFingerprint = fingerprintJsonObject(
+      resolveCodexWebSearchPlan({ disableTools: true }).threadConfig,
+    );
     const deferLegacyWebSearchRotationToTransientNativeSurface =
       params.nativeCodeModeEnabled === false &&
       binding?.webSearchThreadConfigFingerprint === undefined &&
       !persistentWebSearchRestriction;
+    const deferLegacyTokenSharingWebSearchRotationToAttestation =
+      restrictedResumeCandidate &&
+      isCodexResponsesOAuthRun(params.params) &&
+      binding?.webSearchThreadConfigFingerprint === disabledWebSearchThreadConfigFingerprint &&
+      !transientWebSearchRestriction;
     if (
       binding?.threadId &&
       webSearchBindingChanged &&
-      !deferLegacyWebSearchRotationToTransientNativeSurface
+      !deferLegacyWebSearchRotationToTransientNativeSurface &&
+      !deferLegacyTokenSharingWebSearchRotationToAttestation
     ) {
       assertReplacementAllowed("changing web-search configuration");
       if (!ringZeroActive && transientWebSearchRestriction) {

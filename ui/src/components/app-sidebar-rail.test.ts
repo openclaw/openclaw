@@ -218,6 +218,7 @@ describe("personal navigation rail", () => {
       openSessionKey: null,
       openSession: vi.fn(),
       closeSession: vi.fn(),
+      openHomePage: vi.fn(),
     });
     await waitForSolid(() => expect(pressed()).toBe("true"));
     homeOpen = false;
