@@ -39,6 +39,7 @@ import {
   readToolAllowlistIntersection,
   toolPolicyRestrictsTools,
 } from "../agents/tool-policy.js";
+import { listsFixedToolSet } from "../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
 import { getInProcessGatewayToolContext } from "../agents/tools/in-process-gateway.js";
 import { hasSessionControlAuthority } from "../agents/tools/sessions-operator-authority.js";
@@ -403,7 +404,7 @@ async function constructMcpLoopbackTools(
   const permissionTools = scoped.permissionTools ?? scoped.tools;
   const allowedTools = resolveAllowedLoopbackHandles(permissionTools, toolsAllow, mode);
   const tools =
-    params.admittedRunContext && toolsAllow?.length
+    params.admittedRunContext && toolsAllow?.length && listsFixedToolSet(context.sessionKey)
       ? permissionTools.map((tool) => {
           const allowed = allowedTools.get(tool);
           if (allowed) {

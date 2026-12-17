@@ -76,6 +76,7 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
     const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
     expect(call).toBeDefined();
     expect(call.toolsAllow).toEqual(["cron"]);
+    expect(call.prompt).toContain("record_result");
     expect(call.scheduledToolPolicy).toBeUndefined();
   });
 
@@ -124,7 +125,9 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       message: command,
     });
     expect(result.status).toBe("ok");
-    expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.toolsAllow).toEqual(["*"]);
+    const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
+    expect(call.toolsAllow).toEqual(["*"]);
+    expect(call.prompt).toContain("record_result");
   });
 
   it.each([
@@ -181,6 +184,8 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
       expect(call.jobId).toBe("tools-allow");
       expect(call.toolsAllow).toEqual(toolsAllow);
+      expect(call.prompt).toContain("NO_REPLY");
+      expect(call.prompt).not.toContain("record_result");
       expect(call.scheduledToolPolicy).toEqual({
         ...policy,
         ownerOrigin: { kind: "external", channel: "whatsapp" },
