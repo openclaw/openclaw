@@ -426,7 +426,6 @@ it.skipIf(process.platform === "win32")(
             await send(key, markers.A);
             const aWait = wait(markers.A);
             await checkpoint(atQuiesce.promise);
-            expect(await aWait).toMatchObject({ status: "ok" });
             const settlement = readSettlement(gateway, key);
             const placed = settlement.placement!;
             expect(settlement).toMatchObject({
@@ -478,6 +477,7 @@ it.skipIf(process.platform === "win32")(
             await checkpoint(atResume.promise);
             finishReleased = true;
             continueResume.resolve();
+            expect(await aWait).toMatchObject({ status: "ok" });
             await checkpoint(changedClear.promise);
             if (timing === "after-agent-wait") {
               const settled = readSettlement(gateway, key);
