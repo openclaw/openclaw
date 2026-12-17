@@ -164,11 +164,16 @@ export class ChatAttachmentReadLifecycle {
     const oldReady = new Set(previous.filter((entry) => entry.state === "ready"));
     const positions = new Map(ordered.map((entry, index) => [entry, index]));
     const firstSurvivor = ordered.findIndex((entry) => oldReady.has(entry));
-    const slots: ChatAttachmentRead[][] = Array.from({ length: ordered.length + 1 }, () => []);
+    const slots = new Map<number, ChatAttachmentRead[]>();
     let slot = firstSurvivor < 0 ? ordered.length : firstSurvivor;
     for (const entry of previous) {
       if (entry.state !== "ready") {
-        slots[slot].push(entry);
+        const reserved = slots.get(slot);
+        if (reserved) {
+          reserved.push(entry);
+        } else {
+          slots.set(slot, [entry]);
+        }
       } else {
         const position = positions.get(entry);
         if (position !== undefined) {
@@ -177,8 +182,8 @@ export class ChatAttachmentReadLifecycle {
       }
     }
     this.entries = [
-      ...ordered.flatMap((entry, index) => [...slots[index], entry]),
-      ...slots[ordered.length],
+      ...ordered.flatMap((entry, index) => [...(slots.get(index) ?? []), entry]),
+      ...(slots.get(ordered.length) ?? []),
     ];
   }
 

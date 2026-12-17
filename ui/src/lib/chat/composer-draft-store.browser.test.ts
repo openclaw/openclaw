@@ -314,19 +314,32 @@ it.each(pendingRecoveryCases)(
         view.owner.attachmentInputProps(view.state),
       );
       const complete = await pendingFile.promise;
+      view.owner.attachmentInputProps(view.state).onAttachmentsChange([
+        ...view.state.chatAttachments,
+        {
+          id: "later",
+          mimeType: "text/plain",
+          origin: "paste",
+          dataUrl: `data:text/plain;base64,${btoa("later bytes")}`,
+        },
+      ]);
+      view.owner.attachmentReads.project(view.state.chatAttachments);
       release();
       await view.persistence.restoring;
       complete();
       await expect.poll(() => view.owner.attachmentReads.pendingReads).toBe(0);
       const preview = view.owner.attachmentReads.project(view.state.chatAttachments);
-      expect(
-        preview.map(({ attachment }) => readPastedText(attachment) ?? attachment.fileName),
-      ).toEqual(["original bytes", "added bytes", "pending.txt"]);
+      expect(preview.map(({ attachment }) => readPastedText(attachment))).toEqual([
+        "original bytes",
+        "added bytes",
+        "pending bytes",
+        "later bytes",
+      ]);
       await handleSendChat(view.state);
       expect(request).toHaveBeenCalledWith(
         "chat.send",
         expect.objectContaining({
-          message: "Original caption\n\noriginal bytes\n\nadded bytes",
+          message: "Original caption\n\noriginal bytes\n\nadded bytes\n\nlater bytes",
           attachments: [
             expect.objectContaining({ fileName: "pending.txt", content: btoa("pending bytes") }),
           ],
