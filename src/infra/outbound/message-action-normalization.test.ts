@@ -67,11 +67,13 @@ describe("normalizeMessageActionInput", () => {
     const deliveryThreadIds = { send: () => select, "channel-info": () => select };
     const resolveCurrentChannelId = () => "C1";
     const args = { target: "C1" };
-    expect(() => normalizeArgs({ action: "send", args, threading: { deliveryThreadIds } }))
-      .toThrow("requires a resolvable recipient");
+    expect(() => normalizeArgs({ action: "send", args, threading: { deliveryThreadIds } })).toThrow(
+      "requires a resolvable recipient",
+    );
     const threading = { deliveryThreadIds, resolveCurrentChannelId };
-    expect(() => normalizeArgs({ action: "channel-info", args, threading }))
-      .toThrow("requires a resolvable recipient");
+    expect(() => normalizeArgs({ action: "channel-info", args, threading })).toThrow(
+      "requires a resolvable recipient",
+    );
     const { threadRecipient } = normalizeMessageActionInput({ action: "send", args, threading });
     expect(threadRecipient?.selectAfterLookup).toBe(select);
     expect(select).not.toHaveBeenCalled();

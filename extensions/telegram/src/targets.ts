@@ -78,7 +78,9 @@ export function normalizeTelegramOutboundTarget(raw: string): string {
   const trimmed = raw.trim();
   // Numeric channel IDs are local. A positive suffix can mean a topic
   // on the username "channel", so only strip this prefix on negative IDs.
-  const numeric = /^(?:group:|channel:(?=-))(-?\d+(?::(?:direct-topic|topic):\d+|:\d+)?)$/i.exec(trimmed);
+  const numeric = /^(?:group:|channel:(?=-))(-?\d+(?::(?:direct-topic|topic):\d+|:\d+)?)$/i.exec(
+    trimmed,
+  );
   return numeric?.[1] ?? raw;
 }
 
