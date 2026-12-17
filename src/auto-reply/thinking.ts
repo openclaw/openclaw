@@ -14,6 +14,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveModelSizeClass } from "../agents/model-profile-size.js";
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
+import { THINKING_COMPAT_FIELDS } from "../agents/model-thinking-compat.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
 import {
@@ -29,7 +30,6 @@ import { indexFirstByKey } from "../shared/dedupe-by-key.js";
 import { modelKey as legacyModelKey } from "../shared/model-key.js";
 import {
   BASE_THINKING_LEVELS,
-  THINKING_COMPAT_FIELDS,
   isProviderThinkLevel,
   normalizeThinkLevel,
   THINKING_LEVEL_RANKS,

@@ -65,23 +65,6 @@ export type ThinkingCatalogEntry = {
   } | null;
 };
 
-// Catalog projection and runtime conversion must accept the same standalone
-// fields. A model can require thinking without declaring an effort ladder.
-export const THINKING_PROFILE_FIELDS = [
-  "defaultThinkingLevel",
-  "thinkingLevels",
-  "adaptiveThinking",
-  "thinkingRequired",
-  "thinkingLevelLabels",
-] as const;
-export const THINKING_COMPAT_FIELDS = [
-  ...THINKING_PROFILE_FIELDS,
-  "thinkingFormat",
-  "supportedReasoningEfforts",
-  "supportsReasoningEffort",
-  "reasoningEffortMap",
-] as const;
-
 export const THINKING_LEVELS_HELP = ALL_THINKING_LEVELS.join("|");
 export const BASE_THINKING_LEVELS: ThinkLevel[] = ["off", "minimal", "low", "medium", "high"];
 export const THINKING_LEVEL_RANKS: Record<ThinkLevel, number> = {
