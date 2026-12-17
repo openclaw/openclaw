@@ -180,7 +180,9 @@ describe("recordOutboundMessageForPromptContext", () => {
       );
       expect(Boolean(cached?.threadBinding?.confirmedDmTopic)).toBe(receipt === 77);
       const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
-      expect([...(await readTelegramTopicSnapshot("42", scope)).keys()]).toEqual(receipt === 77 ? [77] : []);
+      expect([...(await readTelegramTopicSnapshot("42", scope)).keys()]).toEqual(
+        receipt === 77 ? [77] : [],
+      );
     },
   );
 

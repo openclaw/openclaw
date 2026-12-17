@@ -633,7 +633,11 @@ it.each([
 ] as const)(
   "routes an unflagged callback after a %s reply with inbound topic evidence %s",
   async (mode, topic, expected) => {
-    const bot = await configuredBot({ ...openDm, streaming: { mode }, richMessages: false }, privateTopicRoutes(), true);
+    const bot = await configuredBot(
+      { ...openDm, streaming: { mode }, richMessages: false },
+      privateTopicRoutes(),
+      true,
+    );
     const messageId = nextTelegramTestMessageId();
     const text = "Choose which model to use for this conversation.";
     apiResponses.set("sendMessage", {
@@ -666,7 +670,9 @@ it.each([
       update_id: nextTelegramTestMessageId(),
       callback_query: { ...query, message: { ...query.message, message_thread_id: 77 } },
     });
-    expect(harness.buildModelsProviderData.mock.calls.map(([, agentId]) => agentId)).toEqual([expected]);
+    expect(harness.buildModelsProviderData.mock.calls.map(([, agentId]) => agentId)).toEqual([
+      expected,
+    ]);
   },
 );
 

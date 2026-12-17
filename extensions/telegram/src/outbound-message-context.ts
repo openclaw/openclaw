@@ -74,7 +74,8 @@ export async function recordOutboundMessageForPromptContext(params: {
       providerObservedThread?.scope === "dm" &&
       (params.message.is_topic_message === true ||
         params.successfulSendThread?.scope === "dm" ||
-        (params.inboundDmTopicId !== undefined && params.inboundDmTopicId === providerObservedThread.id));
+        (params.inboundDmTopicId !== undefined &&
+          params.inboundDmTopicId === providerObservedThread.id));
     if (sameChat && providerObservedThread) {
       await observeTelegramTopic({
         cfg: params.cfg,
