@@ -1,6 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { parseCompactionDetails } from "../../../packages/agent-core/src/harness/compaction/compaction-details.js";
-import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import { sanitizeTranscriptMessage } from "../../agents/transcript-sanitize.js";
 import {
@@ -18,7 +17,10 @@ import {
   withoutSqliteDatabaseWriteScope,
   withSqliteDatabaseWriteScope,
 } from "../../infra/sqlite-database-admission.js";
-import { readSessionTranscriptTerminalModelFromTail } from "../../sessions/transcript-terminal-model.js";
+import {
+  isSessionTranscriptModelArtifact,
+  readSessionTranscriptTerminalModelFromTail,
+} from "../../sessions/transcript-terminal-model.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readSessionTranscriptBoundedMessageTailPageFromProjection } from "./session-accessor.sqlite-active-events-read.js";
 import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
@@ -122,10 +124,7 @@ export function appendTranscriptEventInTransaction(
         isRecord(persistedEvent) &&
         persistedEvent.type === "custom_message" &&
         Boolean(previewMessage);
-      const isArtifact =
-        isRecord(previewMessage) &&
-        typeof previewMessage.provider === "string" &&
-        isTranscriptArtifactProvider(previewMessage.provider);
+      const isArtifact = isSessionTranscriptModelArtifact(previewMessage);
       const previousDisplay =
         isCompaction || isNotice || isArtifact
           ? (cursor.rowTranscript ??

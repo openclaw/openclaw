@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
+import { recordCommittedCommandExchange } from "../config/sessions/command-transcript.js";
 import { writeSessionEntry } from "../config/sessions/session-accessor.sqlite-entry-store.js";
 import { resolveSqliteTranscriptScope } from "../config/sessions/session-accessor.sqlite-scope.js";
 import { appendTranscriptEventsInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
@@ -22,6 +23,16 @@ it("finds the last run's reply behind delivery mirrors and command echoes", asyn
   const events = [
     { event: { message } },
     { event: { message: { ...message, provider: "openclaw", model: "delivery-mirror" } } },
+    {
+      event: {
+        message: {
+          role: "user",
+          content: [{ type: "text", text: "/status" }],
+          excludeFromContext: true,
+          __openclaw: { contextFreeCommand: true },
+        },
+      },
+    },
     { event: { message: { ...message, provider: "openclaw", model: "command" } } },
   ];
   expect(
@@ -54,7 +65,18 @@ it("finds the last run's reply behind delivery mirrors and command echoes", asyn
     ),
   ).toBeUndefined();
 
-  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+  const userMessage = {
+    role: "user",
+    content: [{ type: "text", text: "Next question" }],
+  };
+  expect(
+    selectSessionTerminalFallbackModel({ sessionId: "test", updatedAt: 0, lastRunId: "run-1" }, [
+      ...events,
+      { event: { message: userMessage } },
+    ]),
+  ).toBeUndefined();
+
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env, sessionsDir }) => {
     const database = openOpenClawAgentDatabase({ agentId: "main", env });
     const sessionKey = "agent:main:fallback-test";
     const sessionId = "fallback-test";
@@ -87,6 +109,18 @@ it("finds the last run's reply behind delivery mirrors and command echoes", asyn
         ),
       { agentId: "main", env },
     );
+    expect(
+      await recordCommittedCommandExchange({
+        agentId: "main",
+        sessionKey,
+        storePath: sessionsDir() + "/sessions.json",
+        commandText: "/status",
+        replyText: "Status reply",
+        commandId: "status-command",
+        replyId: "status-reply",
+        contextFreeCommand: true,
+      }),
+    ).toMatchObject({ ok: true });
     await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
     const readModel = () =>
       readSessionRowDatabaseFacts({
@@ -97,6 +131,16 @@ it("finds the last run's reply behind delivery mirrors and command echoes", asyn
         transcript: true,
       }).rows[0]?.transcriptTerminalModel;
     const expected = { runId: "run-1", modelProvider: "openai", model: "test-model" };
+    {
+      using peer = openNodeSqliteDatabase(database.path);
+      expect(
+        peer
+          .prepare(
+            "SELECT json_extract(row_transcript_json, '$.terminalModel.runId') AS runId, json_extract(row_transcript_json, '$.terminalModel.modelProvider') AS modelProvider, json_extract(row_transcript_json, '$.terminalModel.model') AS model FROM session_windows",
+          )
+          .get(),
+      ).toEqual(expected);
+    }
     expect(readModel()).toEqual(expected);
     {
       using peer = openNodeSqliteDatabase(database.path);
@@ -110,5 +154,16 @@ it("finds the last run's reply behind delivery mirrors and command echoes", asyn
       peer.exec("UPDATE session_windows SET row_transcript_json = NULL");
     }
     expect(readModel()).toEqual(expected);
+    runOpenClawAgentWriteTransaction(
+      (writer) =>
+        appendTranscriptEventsInTransaction(
+          writer,
+          resolveSqliteTranscriptScope({ agentId: "main", env, sessionKey, sessionId }),
+          [{ type: "message", id: "next-user", message: userMessage }],
+        ),
+      { agentId: "main", env },
+    );
+    await closeOpenClawAgentDatabaseByPathAsync(database.path, database.agentId);
+    expect(readModel()).toBeNull();
   });
 });
