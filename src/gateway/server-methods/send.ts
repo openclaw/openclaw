@@ -144,6 +144,7 @@ export const sendHandlers: GatewayRequestHandlers = {
       ? { ...trustedContext.messageActionAuthorization, toolContext: downstreamToolContext }
       : undefined;
     const sourceReplySessionKey = trustedContext.sourceReplySessionKey;
+    let actionParams = request.params;
     await withMessageOperationRoute({
       context,
       prefix: "message.action",
@@ -233,15 +234,14 @@ export const sendHandlers: GatewayRequestHandlers = {
         const selected = messageAuthority.routeAccountId ?? scopedRead?.requesterAccountId;
         const reserved = binding?.reservedRoute?.accountId;
         const { action } = request;
+        const accountIds = [selected, request.params.accountId, reserved];
+        const bindingAgent = selected || reserved || needsDefaultTarget ? undefined : sendAgentId;
         if (
-          selected ||
-          reserved ||
-          !sendAgentId ||
-          needsDefaultTarget ||
+          (action === "send" && !bindingAgent) ||
           (action !== "send" &&
             (conversationReadOrigin !== "direct-operator" || !isBoundThreadControl(action)))
         ) {
-          return [selected, request.params.accountId, reserved];
+          return accountIds;
         }
         const args = normalizeMessageActionInput({
           action,
@@ -251,10 +251,18 @@ export const sendHandlers: GatewayRequestHandlers = {
           threading: plugin.threading,
           targetAliasSpec: plugin.actions?.messageActionTargetAliases?.[action] ?? null,
         });
+        if (action !== "send") {
+          // Direct thread actions go straight to the adapter. Give it the same
+          // destination used for binding, even when the caller selected the account.
+          actionParams = args;
+        }
+        if (!bindingAgent) {
+          return accountIds;
+        }
         return [
           resolveMessageAgentBinding(
             cfg,
-            sendAgentId,
+            bindingAgent,
             channel,
             plugin,
             resolveActionContextTarget({ action, args, channel, plugin }),
@@ -291,14 +299,14 @@ export const sendHandlers: GatewayRequestHandlers = {
                 }
               }
               if (accountId) {
-                request.params.accountId = accountId;
+                actionParams.accountId = accountId;
               }
               if (needsDefaultTarget) {
                 const target = await resolveOutboundTarget({ channel, plugin, cfg, accountId });
                 if (!target.ok) {
                   throw target.error;
                 }
-                request.params.to = target.to;
+                actionParams.to = target.to;
               }
               const resolvedMediaAccess = resolveAgentScopedOutboundMediaAccess({
                 cfg,
@@ -327,7 +335,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                   cfg,
                   channel,
                   accountId,
-                  args: request.params,
+                  args: actionParams,
                   action: "send",
                   assertClientUploadAllowed,
                   mediaPolicy: resolveAttachmentMediaPolicy({
@@ -338,7 +346,7 @@ export const sendHandlers: GatewayRequestHandlers = {
               const sourceReplyMirror = {
                 action: request.action,
                 channel,
-                actionParams: request.params,
+                actionParams,
                 cfg,
                 accountId,
                 currentAccountId: trustedContext.requesterAccountId,
@@ -362,7 +370,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                 channel,
                 action: request.action as never,
                 cfg,
-                params: request.params,
+                params: actionParams,
                 abortSignal: signal,
                 reply: request.reply,
                 accountId,
@@ -404,7 +412,7 @@ export const sendHandlers: GatewayRequestHandlers = {
                       ? ("message-tool" as const)
                       : undefined,
                   params: {
-                    ...request.params,
+                    ...actionParams,
                     channel,
                     ...(accountId ? { accountId } : {}),
                     idempotencyKey: request.idempotencyKey,

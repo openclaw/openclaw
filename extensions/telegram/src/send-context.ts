@@ -274,6 +274,7 @@ export async function withTelegramApiContext<T>(
     assertPlatformSendAuthorized?: () => void;
   },
   operation: (context: TelegramApiContext) => Promise<T>,
+  preparedOwnerAgentId?: string,
 ): Promise<T> {
   const cfg = requireRuntimeConfig(opts.cfg, "Telegram API context");
   const account = resolveTelegramAccount({
@@ -283,7 +284,7 @@ export async function withTelegramApiContext<T>(
   const token = resolveToken(opts.token, account);
   let ownerAgentId: string;
   try {
-    ownerAgentId = resolveTelegramAccountOwnerAgentId({ cfg, accountId: account.accountId });
+    ownerAgentId = preparedOwnerAgentId ?? resolveTelegramAccountOwnerAgentId({ cfg, accountId: account.accountId });
   } catch (error) {
     throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
       cause: error,

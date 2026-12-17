@@ -1367,6 +1367,66 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(dm.resolve({ target: "12345:7" })).toMatchObject({ target: "12345:topic:7" });
   });
 
+  it.each(["-100123", "456"])(
+    "lists an explicitly owned topic without a channel-wide owner for %s",
+    async (parent) => {
+      cfg.agents = { ownership: "explicit", entries: { main: {}, invoices: {} } };
+      const accountId = "staff";
+      const agentId = "invoices";
+      const chat = { topics: { "7": { agentId } } };
+      cfg.channels!.telegram!.accounts = {
+        staff: { botToken: "654321:staff", groups: { "-100123": chat }, direct: { "456": chat } },
+      };
+      fixture.responseFor = (method) =>
+        method === "getChat" ? { id: -100123, type: "supergroup", is_forum: true } : undefined;
+      const scope = resolveTelegramAccountTopicCacheScope(
+        resolveStorePath(cfg.session?.store, { agentId }),
+        accountId,
+      );
+      await updateTopicMetadata(parent, 7, { name: "Invoices" }, scope, "edit", "observe");
+      const page = await prepareTelegramThreadListing({
+        cfg,
+        accountId,
+        agentId,
+        parent,
+        assertCurrent: () => {},
+      });
+      expect(page.entries).toEqual([
+        { id: `${parent}:topic:7`, kind: parent === "456" ? "user" : "group", name: "Invoices" },
+      ]);
+      expect(requests.map(({ method }) => method)).toEqual(parent === "456" ? [] : ["getChat"]);
+      if (parent === "456") {
+        const current = await invoke("thread-list", {}, {
+          ...trusted,
+          accountId,
+          requesterAccountId: accountId,
+          requesterSenderId: parent,
+          sessionKey: "agent:invoices:telegram:staff:direct:456:topic:7",
+          toolContext: {
+            currentChannelProvider: "telegram",
+            currentChannelId: "telegram:456:topic:7",
+            currentChatType: "direct",
+          },
+        });
+        expect(current.details).toMatchObject({threads: [{ target: "456:topic:7", label: "Invoices" }]});
+      }
+    },
+  );
+
+  it("keeps the account cache owner when a different agent lists its topic", async () => {
+    cfg.agents = { ownership: "explicit", entries: { main: {}, invoices: {} } };
+    cfg.bindings = [{ agentId: "main", match: { channel: "telegram", accountId: "default" } }];
+    cfg.channels!.telegram!.direct = { "456": { topics: { "7": { agentId: "invoices" } } } };
+    for (const agentId of ["main", "invoices"]) {
+      const scope = resolveTelegramAccountTopicCacheScope(resolveStorePath(cfg.session?.store, { agentId }), "default");
+      await updateTopicMetadata("456", 7, { name: agentId }, scope, "edit", "observe");
+    }
+    const page = await prepareTelegramThreadListing({
+      cfg, agentId: "invoices", accountId: "default", parent: "456", assertCurrent: () => {},
+    });
+    expect(page.entries.map(({ name }) => name)).toEqual(["main"]);
+  });
+
   it("keeps forum metadata separate when two accounts share a configured topic and store", async () => {
     cfg.channels!.telegram!.accounts = {
       alerts: { botToken: "654321:topic-list-fixture" },

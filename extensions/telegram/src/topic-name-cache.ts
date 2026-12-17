@@ -85,6 +85,7 @@ export function resolveTelegramTopicNameCacheScope(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
   ownerAgentId?: string;
+  defaultAgentId?: string;
   botUserId?: number;
 }): AccountTopicScope {
   const accountId = normalizeAccountId(
@@ -93,7 +94,7 @@ export function resolveTelegramTopicNameCacheScope(params: {
   const scope = resolveStorePath(params.cfg.session?.store, {
     agentId:
       params.ownerAgentId?.trim() ||
-      resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId }),
+      resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId, defaultAgentId: params.defaultAgentId }),
   });
   const accountScope = resolveTelegramAccountTopicCacheScope(scope, accountId);
   return {

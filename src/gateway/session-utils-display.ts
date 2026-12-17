@@ -49,21 +49,26 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     return groupTitle;
   }
   const origin = sessionDeliveryOrigin(entry);
-  const privateTelegramTopicTitle =
-    !isGroupSession &&
-    supportsPrivateThreadTitles(channel) &&
-    normalizeOptionalString(entry?.topicName) !== undefined &&
+  const topicName = isGroupSession ? undefined : normalizeOptionalString(entry?.topicName);
+  const privateTitle = supportsPrivateThreadTitles(channel);
+  if (
+    topicName !== undefined &&
+    privateTitle &&
     // SDK writes can supply a destination without inbound chat metadata. Once
     // the title has an owner, only that exact destination may display it.
     (entry?.topicNameRoute === undefined
       ? origin?.provider === channel && origin?.chatType === "direct" && origin.threadId != null
       : entry.topicNameRoute !== null &&
         entry.topicNameRoute === deliveryThreadTitleRoute(entry.delivery))
-      ? buildGroupDisplayTitle({ topicName: entry?.topicName })
-      : undefined;
-  if (privateTelegramTopicTitle !== undefined) {
-    return privateTelegramTopicTitle;
+  ) {
+    return topicName;
   }
+  // Reply initialization also copies ThreadLabel to displayName. Falling back
+  // to this mirror would reveal a title we just rejected for this destination.
+  const rejectedMirror =
+    topicName !== undefined &&
+    (privateTitle || entry?.topicNameRoute !== undefined) &&
+    normalizeOptionalString(entry?.displayName) === topicName;
   const id = parsed?.id;
   const compactGroupFallback =
     isGroupSession && channel
@@ -78,9 +83,10 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
         })
       : undefined;
   const storedDisplayName =
-    (channel === "imessage" || channel === "x") &&
-    isGroupSession &&
-    entry?.displayName === compactGroupFallback
+    rejectedMirror ||
+    ((channel === "imessage" || channel === "x") &&
+      isGroupSession &&
+      entry?.displayName === compactGroupFallback)
       ? undefined
       : entry?.displayName;
   const displayName =

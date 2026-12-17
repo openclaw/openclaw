@@ -2,6 +2,7 @@ import type { ChannelDirectoryAdapter } from "openclaw/plugin-sdk/channel-contra
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import {
   configuredTopicIds,
   resolveTelegramDirectoryConfig,
@@ -56,12 +57,13 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
     throw new Error("This Telegram conversation is disabled for the selected account.");
   }
-  const kind = direct ? "dm" : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId);
+  const ownerAgentId = resolveTelegramAccountOwnerAgentId({ cfg, accountId, defaultAgentId: agentId });
+  const kind = direct ? "dm" : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId, ownerAgentId);
   if (!kind) {
     throw new Error("Select a Telegram forum or a private chat with topics.");
   }
   const inbox = kind === "direct-messages";
-  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
   const progress = openTelegramTopicProgress(assertCurrent);
   const deleted = inbox
     ? new Set<number>()

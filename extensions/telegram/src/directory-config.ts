@@ -127,11 +127,13 @@ export async function listTelegramDirectoryGroupsLive(params: DirectoryConfigPar
 export async function resolveTelegramGroupThreadKind(
   params: Pick<DirectoryConfigParams, "cfg" | "accountId">,
   chatId: string,
+  ownerAgentId?: string,
 ) {
   const { withTelegramApiContext } = await import("./send-context.js");
   const chat = await withTelegramApiContext(
     { cfg: params.cfg, accountId: params.accountId ?? undefined },
     ({ api }) => api.getChat(chatId),
+    ownerAgentId,
   );
   if (
     String(chat.id) !== chatId ||

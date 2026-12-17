@@ -122,6 +122,25 @@ describe("runMessageAction plugin dispatch", () => {
     expect(await select("channel:" + parent, thread)).toBe("topic");
     expect(await select("channel:" + parent, other)).toBe("team");
     expect(await select("channel:" + other, "100000000000000004")).toBe("shared");
+    for (const extra of [{}, { verbose: true }]) {
+      for (const [threadId, accountId] of [
+        [thread, "topic"],
+        [other, "team"],
+      ] as const) {
+        const reply = await prepareMessageRoute({
+          input: { cfg, action: "thread-reply", params: {}, dryRun: true },
+          agentId: "alpha",
+          actionParams: {
+            channel: "discord",
+            target: "channel:" + parent,
+            threadId,
+            message: "Ready",
+            ...extra,
+          },
+        });
+        expect.soft(reply.accountId).toBe(accountId);
+      }
+    }
     const { bindDashboardDiscordRead } = await import("../../cron/discord-read-account.js");
     const accountFor = bindDashboardDiscordRead(cfg, "alpha", {
       version: 1,
@@ -289,6 +308,8 @@ describe("runMessageAction plugin dispatch", () => {
       expect.soft(await select("send", "-1001:direct-topic:77")).toBe("parent");
       expect(await select("send", "-1001:topic:77", 88)).toBe("releases");
       expect(await select("thread-close", "-1001", 88)).toBe("releases");
+      expect.soft(await select("thread-close", "", { to: -1001, threadId: 88 })).toBe("releases");
+      expect.soft(await select("thread-reopen", "", { chat_id: -1001, threadId: 77 })).toBe("builds");
       expect(await select("sticker", "-1001:topic:88", 77)).toBe("builds");
       expect(await select("send", "-1001", 99)).toBe("parent");
       expect(await select("send", "-1001:topic:88")).toBe("releases");

@@ -8,6 +8,7 @@ import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-co
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { captureChannelReadAuthority } from "openclaw/plugin-sdk/fetch-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { parseAgentSessionKey } from "openclaw/plugin-sdk/routing";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
@@ -215,6 +216,7 @@ export async function readTelegramHistoryAction(
     const cacheScope = resolveTelegramTopicNameCacheScope({
       cfg: currentConfig,
       accountId: scope.accountId,
+      defaultAgentId: parseAgentSessionKey(scope.sessionKey)?.agentId,
     });
     const topic =
       scope.threadId === undefined || scope.inbox

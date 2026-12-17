@@ -571,6 +571,50 @@ describe("gateway send conversation ownership", () => {
     expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
   });
 
+  it.for([
+    { action: "topic-create", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "thread-create", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "topic-edit", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "topic-edit", destination: { to: "-1001", channelId: -1002 } },
+    { action: "topic-edit", destination: { to: -1002 } },
+  ] as const)(
+    "uses the native channel destination for direct $action $destination and its replay",
+    async ({action,destination}) => {
+      const context = topicRoutingContext();
+      mocks.getChannelPlugin.mockReturnValue({
+        ...routePlugin("telegram"),
+        messaging: { inferTargetChatType: () => "group" },
+      });
+      for (const accountId of [undefined, "default"]) {
+        const send = () =>
+          runMessageActionRequest(
+            {
+              channel: "telegram",
+              action,
+              conversationReadOrigin: "direct-operator",
+              agentId: "qa",
+              idempotencyKey: `native-destination-${accountId ?? "bound"}`,
+              ...(accountId ? { accountId } : {}),
+              params: {
+                ...destination,
+                name: "Builds",
+                ...(action === "topic-edit" ? { threadId: "77" } : {}),
+              },
+            },
+            directCliClient(),
+            context,
+          );
+        expect(firstRespondCall((await send()).respond)[0]).toBe(true);
+        expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+          accountId: accountId ?? "builds",
+          params: { to: "-1002" },
+        });
+        expect(firstRespondCall((await send()).respond)[3]?.cached).toBe(true);
+      }
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.for(["topic-edit", "topic-create", "thread-create"] as const)(
     "reserves the bound account for a direct %s before recording the retry key",
     async (action) => {
@@ -623,7 +667,11 @@ describe("gateway send conversation ownership", () => {
       expect(firstRespondCall(first.respond)[0]).toBe(true);
       expect(lastDispatchChannelMessageActionCall()).toMatchObject({
         accountId: "builds",
-        params: { accountId: "builds" },
+        params: {
+          accountId: "builds",
+          to: action === "topic-edit" ? "-1003" : "-1002",
+          ...(action === "topic-edit" ? { chatId: "-1001", threadId: "77" } : {}),
+        },
       });
       const replay = await send("builds");
       expect(firstRespondCall(replay.respond)[3]?.cached).toBe(true);
@@ -659,13 +707,16 @@ describe("gateway send conversation ownership", () => {
     expect(firstRespondCall(first.respond)[0]).toBe(true);
     expect(lastDispatchChannelMessageActionCall()).toMatchObject({
       accountId: "builds",
-      params: { accountId: "builds" },
+      params: { accountId: "builds", to: "-1001", threadId: "77" },
     });
     const replay = await send("bound", { to: "-1001:topic:77" }, "builds");
     expect(firstRespondCall(replay.respond)[3]?.cached).toBe(true);
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
     await send("explicit", { target: "-1001:topic:77" }, "default");
-    expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
+    expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+      accountId: "default",
+      params: { to: "-1001:topic:77", accountId: "default" },
+    });
     await send("inline", { to: "-1001:topic:77" });
     expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("builds");
     await runMessageActionRequest(

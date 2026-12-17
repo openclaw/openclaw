@@ -165,7 +165,10 @@ export function resolveActionContextTarget(params: ActionTargetContext, currentT
     // Creation starts a sibling under the parent. Use the same parent for
     // binding and policy even when the caller supplied a qualified thread.
     if (to && threadTarget === "parent") {
-      return plugin?.conversationBindings?.resolveConversationRef?.({ conversationId: to })?.parentConversationId ?? to;
+      return (
+        plugin?.conversationBindings?.resolveConversationRef?.({ conversationId: to })
+          ?.parentConversationId ?? to
+      );
     }
     return to && (threadTarget === "delivery" || threadTarget === "explicit")
       ? (resolveThreadContextTarget(to, args.threadId, threading) ?? to)
@@ -173,10 +176,14 @@ export function resolveActionContextTarget(params: ActionTargetContext, currentT
   };
   const to = native ?? requested ?? currentTarget;
   const target = project(to);
+  const additionalTarget = native && requested !== native ? project(requested) : undefined;
+  // Some adapters expose the selected thread itself as a delivery alias.
+  // Its matching parent still participates in account selection.
+  const parent = additionalTarget && additionalTarget === target ? requested : to;
   return {
     target,
-    parentTarget: threadTarget !== "parent" && target !== to ? to : undefined,
-    additionalTarget: native && requested !== native ? project(requested) : undefined,
+    parentTarget: threadTarget !== "parent" && target !== parent ? parent : undefined,
+    additionalTarget,
   };
 }
 

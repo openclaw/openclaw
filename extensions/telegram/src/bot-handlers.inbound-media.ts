@@ -205,6 +205,7 @@ export function createTelegramInboundMedia({
       const topicScope = resolveTelegramTopicNameCacheScope({
         cfg: authorization.authorizationCfg,
         accountId,
+        defaultAgentId: sessionState.agentId,
       });
       ({ creatorUserId } = await resolveTelegramForumTopicMetadata({
         msg,

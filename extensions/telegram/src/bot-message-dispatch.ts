@@ -342,6 +342,7 @@ export const dispatchTelegramMessage = async (
         topicNameScope = resolveTelegramTopicNameCacheScope({
           cfg,
           accountId: dispatchContext.accountId,
+          defaultAgentId: dispatchContext.route.agentId,
         });
         const topicNameBeforeLabel = dispatchContext.ctxPayload.ThreadLabel ?? entry?.topicName;
         const incoming = dispatchContext.ctxPayload.ThreadLabelSource;

@@ -1,5 +1,8 @@
 import type { SessionAccessScope } from "../config/sessions/session-accessor.js";
-import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
+import {
+  projectPublicSessionEntry,
+  projectPublicSessionEntryPatch,
+} from "../config/sessions/session-entry-projection.js";
 import {
   readSessionEntryByIdReadOnlyInWorker,
   readSessionEntryReadOnlyInWorker,
@@ -10,7 +13,19 @@ import {
   sessionThreadTitleRoute,
   type DirectThreadTitleOwner,
 } from "../config/sessions/thread-title.js";
-import type { InternalSessionEntry, SessionEntry } from "../config/sessions/types.js";
+import type {
+  InternalSessionEntry,
+  SessionEntry as PublicSessionEntry,
+} from "../config/sessions/types.js";
+
+export interface SessionEntry extends PublicSessionEntry {
+  /** SDK read metadata. A spread edit can be distinguished from an unchanged title replay. */
+  readonly topicNameSnapshot?: Readonly<{
+    name?: string;
+    source?: PublicSessionEntry["topicNameSource"];
+    requestedRoute?: string | null;
+  }>;
+}
 
 export type SessionStoreReadParams = {
   agentId?: string;
@@ -35,28 +50,7 @@ export async function getSessionEntryAsync(
   if (!entry) {
     return undefined;
   }
-  const result = structuredClone(projectPluginSessionEntry(entry));
-  if (params.threadTitleFor) {
-    const route = directThreadTitleRef(params.threadTitleFor);
-    if (result.topicName && (!route || route !== sessionThreadTitleRoute(result))) {
-      if (result.displayName === result.topicName) {
-        delete result.displayName;
-      }
-      if (result.delivery) {
-        result.delivery = deliveryWithoutMirroredTitle(result);
-      }
-      delete result.topicName;
-      delete result.topicNameSource;
-      delete result.topicNameRoute;
-    }
-    const saved = route ? entry.otherThreadTitles?.[route] : undefined;
-    if (saved && !result.topicName) {
-      result.topicName = saved.topicName;
-      result.topicNameSource = saved.topicNameSource;
-      result.topicNameRoute = route;
-    }
-  }
-  return result;
+  return structuredClone(projectPluginSessionEntry(entry, params.threadTitleFor));
 }
 
 export async function getSessionEntryByIdAsync(
@@ -88,30 +82,59 @@ export function toSessionAccessScope(params: SessionStoreReadParams): SessionAcc
   };
 }
 
-export function projectPluginSessionEntry(entry: InternalSessionEntry): SessionEntry {
-  const projected = projectPublicSessionEntry(entry);
-  if (!projected.topicName) {
-    // An omitted title is a read result. An own undefined on a patch requests a clear.
-    delete projected.topicName;
-    return projected;
-  }
+export function projectPluginSessionEntry(
+  entry: InternalSessionEntry,
+  threadTitleFor?: DirectThreadTitleOwner,
+): SessionEntry {
+  const result = projectPublicSessionEntry(entry);
   const kind =
     entry.chatType ??
     (entry.delivery?.kind === "external" ? entry.delivery.origin.chatType : undefined);
-  if (
-    projected.topicNameRoute === undefined &&
-    (kind === "direct" || (!kind && sessionThreadTitleRoute({ delivery: entry.delivery })))
-  ) {
-    // Older topic rows mirrored their name into the origin label. Resolve ownership
-    // before exposing a copy so a later echo can never assign it to the current bot.
-    const owner = sessionThreadTitleRoute(entry);
+  if (!result.topicName) {
+    // An omitted title is a read result. An own undefined on a patch requests a clear.
+    delete result.topicName;
+  } else if (result.topicNameRoute === undefined && (!kind || kind === "direct")) {
+    // Match projectSessionDeliveryChange. A legacy title without delivery
+    // has an unknown owner, even when a copy supplies its first route.
     const delivery = deliveryWithoutMirroredTitle(entry);
     if (delivery !== entry.delivery) {
-      projected.delivery = delivery;
+      result.delivery = delivery;
     }
-    projected.topicNameRoute = owner ?? null;
+    result.topicNameRoute = sessionThreadTitleRoute(entry) ?? null;
   }
-  return projected;
+  const route = threadTitleFor ? directThreadTitleRef(threadTitleFor) : undefined;
+  if (threadTitleFor) {
+    if (result.topicName && (!route || route !== sessionThreadTitleRoute(result))) {
+      if (result.displayName === result.topicName) {
+        delete result.displayName;
+      }
+      if (result.delivery) {
+        result.delivery = deliveryWithoutMirroredTitle(result);
+      }
+      delete result.topicName;
+      delete result.topicNameSource;
+      delete result.topicNameRoute;
+    }
+    const saved = route ? entry.otherThreadTitles?.[route] : undefined;
+    if (saved && !result.topicName) {
+      result.topicName = saved.topicName;
+      result.topicNameSource = saved.topicNameSource;
+      result.topicNameRoute = route;
+    }
+  }
+  if (threadTitleFor || (result.topicName && result.topicNameRoute !== undefined)) {
+    // Even a blank view belongs to the requested route. A subsequent spread
+    // must not edit the active bot's title just because this bot has none.
+    return {
+      ...result,
+      topicNameSnapshot: {
+        name: result.topicName,
+        source: result.topicNameSource,
+        ...(threadTitleFor ? { requestedRoute: route ?? null } : {}),
+      },
+    };
+  }
+  return result;
 }
 
 export function copyMutableSessionEntry(entry: InternalSessionEntry): SessionEntry;
@@ -137,4 +160,38 @@ export function copyMutableSessionEntry(entry: InternalSessionEntry | null): Ses
   return copied;
 }
 
-export { projectPublicSessionEntryPatch as projectPluginSessionEntryPatch } from "../config/sessions/session-entry-projection.js";
+export function projectPluginSessionEntryPatch(input: SessionEntry): PublicSessionEntry;
+export function projectPluginSessionEntryPatch(
+  input: Partial<SessionEntry>,
+): Partial<PublicSessionEntry>;
+export function projectPluginSessionEntryPatch(
+  input: Partial<SessionEntry>,
+): Partial<PublicSessionEntry> {
+  const { topicNameSnapshot: snapshot, ...fields } = input;
+  const patch = projectPublicSessionEntryPatch(fields);
+  if (
+    !snapshot ||
+    !Object.hasOwn(patch, "topicName") ||
+    (snapshot.name !== undefined &&
+      patch.topicName === snapshot.name &&
+      patch.topicNameSource === snapshot.source)
+  ) {
+    return patch;
+  }
+  if (
+    snapshot.requestedRoute !== undefined &&
+    snapshot.requestedRoute !== sessionThreadTitleRoute({ delivery: patch.delivery })
+  ) {
+    throw new Error("Select the requested topic in delivery before editing its saved title.");
+  }
+  // A changed value (including an explicit clear) is a write. Drop copied
+  // attribution and presentation so the destination owns the new title.
+  delete patch.topicNameRoute;
+  if (patch.topicNameSource === snapshot.source) {
+    delete patch.topicNameSource;
+  }
+  if (snapshot.name !== undefined && patch.displayName === snapshot.name) {
+    delete patch.displayName;
+  }
+  return patch;
+}
