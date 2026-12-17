@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { intersectSessionEventToolsAllow } from "../../auto-reply/reply/session-event-target.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { exactToolGrant, type ToolGrant } from "../../shared/tool-grant.js";
 import { createClaudeMcpCliBackend } from "../cli-backends.test-support.js";
 import { cliRuntimeExecutionMetadata } from "../cli-runtime-execution.js";
 import { resolveAgentHarnessSessionExecutionRestriction } from "../harness/execution-environment.js";
@@ -238,6 +239,17 @@ it("leaves node-placed Claude turns on their unmediated native surface", async (
     withManagedNative({ params: { sessionEntry: { ...session, execHost: "node" } } }),
     undefined,
   );
+});
+
+it("offers a CLI run only the names of an exact cap", async () => {
+  const offered = async (toolsAllow: ToolGrant) =>
+    (
+      await resolveCliRuntimeToolPolicy(
+        makeInput({ params: { sessionEntry: undefined, toolsAllow } }),
+      )
+    ).params.cliToolAvailability?.openClaw;
+  expect(await offered(["write"])).toEqual(["write", "apply_patch"]);
+  expect(await offered(exactToolGrant(["write"]))).toEqual(["write"]);
 });
 
 const sandboxConfig: OpenClawConfig = {

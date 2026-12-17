@@ -819,10 +819,20 @@ export function resolveSessionSystemPromptSeries(params: SessionPromptSeriesInpu
   return { series, historyId, restart, seriesStatus };
 }
 
+export function composeSessionPermissionNotice(
+  systemPrompt: string,
+  permissionNotice?: string,
+): string {
+  return permissionNotice && !systemPrompt.endsWith(`\n\n${permissionNotice}`)
+    ? `${systemPrompt}\n\n${permissionNotice}`
+    : systemPrompt;
+}
+
 export function prepareSessionSystemPrompt(
   params: SessionPromptSeriesInput & { systemPrompt: string; permissionNotice?: string },
 ) {
-  const { permissionNotice, systemPrompt } = params;
+  const { permissionNotice } = params;
+  const systemPrompt = composeSessionPermissionNotice(params.systemPrompt, permissionNotice);
   const resolved = resolveSessionSystemPromptSeries(params);
   const { series, historyId } = resolved;
   const changed =
