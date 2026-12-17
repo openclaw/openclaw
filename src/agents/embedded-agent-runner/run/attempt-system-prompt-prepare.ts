@@ -113,6 +113,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   modelToolsEnabled: boolean;
   skillsPrompt: string;
   codeModeActive?: boolean;
+  codeModeShellAvailable?: () => boolean;
   getUsageRanking?: () => ToolUsageRankingSnapshot | undefined;
   webSearchUnconfigured?: () => boolean;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
@@ -322,7 +323,8 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     if (
       !params.codeModeActive ||
       !names.has("exec") ||
-      hasCallableCodeModeShell(params.toolSearchCatalogRef?.current?.entries)
+      (params.codeModeShellAvailable?.() ??
+        hasCallableCodeModeShell(params.toolSearchCatalogRef?.current?.entries))
     ) {
       return names;
     }

@@ -181,7 +181,7 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
       });
       expect(direct).not.toContain("functions.exec");
       expect(direct).toContain("Use exec or SSH");
-      expect(direct.match(/verify the target is not this Gateway/gu)).toHaveLength(1);
+      expect(direct?.match(/verify the target is not this Gateway/gu)).toHaveLength(1);
     },
   );
 
