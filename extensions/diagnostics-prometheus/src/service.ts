@@ -10,6 +10,7 @@ import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import type {
   DiagnosticEventMetadata,
   DiagnosticEventPayload,
+  InternalDiagnosticEventPayload,
   OpenClawPluginHttpRouteHandler,
   OpenClawPluginService,
   OpenClawPluginServiceContext,
@@ -21,6 +22,7 @@ import {
   createPrometheusMetricStore,
   type PrometheusMetricStore,
 } from "./prometheus-metric-store.js";
+import { recordAuditHealth } from "./service-audit.js";
 import {
   createGatewayWsMetricsRecorder,
   recordGatewayWsConnections,
@@ -62,7 +64,7 @@ function webhookLabels(
 
 function recordDiagnosticEvent(
   store: PrometheusMetricStore,
-  evt: DiagnosticEventPayload,
+  evt: InternalDiagnosticEventPayload,
   metadata: DiagnosticEventMetadata,
 ): void {
   if (!metadata.trusted && !isInternalDiagnosticEventMetadata(metadata)) {
@@ -70,6 +72,11 @@ function recordDiagnosticEvent(
   }
 
   switch (evt.type) {
+    case "audit.health":
+      if (isInternalDiagnosticEventMetadata(metadata)) {
+        recordAuditHealth(store, evt);
+      }
+      return;
     case "gateway.ws.connections":
       if (metadata.trusted) {
         recordGatewayWsConnections(store, evt.operators);

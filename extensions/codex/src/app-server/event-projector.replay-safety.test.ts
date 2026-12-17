@@ -14,7 +14,7 @@ import {
   flushDiagnosticEvents,
   findAgentEvent,
   forCurrentTurn,
-  type DiagnosticEventPayload,
+  type InternalDiagnosticEventPayload,
   type EmbeddedRunAttemptParams,
 } from "./event-projector.test-harness.js";
 
@@ -185,7 +185,7 @@ describe("CodexAppServerEventProjector replay safety and progress projection", (
       onAgentEvent,
       onToolResult,
     });
-    const diagnosticEvents: DiagnosticEventPayload[] = [];
+    const diagnosticEvents: InternalDiagnosticEventPayload[] = [];
     const unsubscribe = onInternalDiagnosticEvent((event) => diagnosticEvents.push(event));
 
     const item = {

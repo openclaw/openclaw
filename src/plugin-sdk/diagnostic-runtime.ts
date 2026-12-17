@@ -32,7 +32,7 @@ export { createSubsystemLogger } from "../logging/subsystem.js";
 export { isDiagnosticFlagEnabled } from "../infra/diagnostic-flags.js";
 export type {
   DiagnosticEventMetadata,
-  DiagnosticEventPayload,
+  PublicDiagnosticEventPayload as DiagnosticEventPayload,
   DiagnosticEventPrivateData,
   DiagnosticModelCallContent,
 } from "../infra/diagnostic-events.js";

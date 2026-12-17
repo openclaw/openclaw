@@ -8,10 +8,7 @@ import {
   nativeHookRelayTesting,
   type NativeHookRelayRegistrationHandle,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import {
-  onInternalDiagnosticEvent,
-  type DiagnosticEventPayload,
-} from "openclaw/plugin-sdk/diagnostic-runtime";
+import { onInternalDiagnosticEvent } from "openclaw/plugin-sdk/diagnostic-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { initializeGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import {
@@ -42,6 +39,10 @@ import {
   createCodexTestModel,
   waitForHarnessRequest,
 } from "./test-support.js";
+
+type InternalDiagnosticEventPayload = Parameters<
+  Parameters<typeof onInternalDiagnosticEvent>[0]
+>[0];
 
 const {
   codexHookCommand,
@@ -227,7 +228,7 @@ function elicitationRequest(id: string) {
 }
 
 function captureDiagnostics() {
-  const events: DiagnosticEventPayload[] = [];
+  const events: InternalDiagnosticEventPayload[] = [];
   const stop = onInternalDiagnosticEvent((event) => events.push(event));
   return { events, stop };
 }

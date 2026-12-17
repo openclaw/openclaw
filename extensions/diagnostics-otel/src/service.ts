@@ -34,6 +34,7 @@ import {
 import { createDiagnosticsLogExporter } from "./service-logs.js";
 import { createDiagnosticsMetrics } from "./service-metrics.js";
 import { registerOwnedSdkRuntime } from "./service-propagation.js";
+import { createAuditHealthRecorders } from "./service-recorders-audit.js";
 import { createHarnessRecorders } from "./service-recorders-harness.js";
 import { createModelRecorders } from "./service-recorders-model.js";
 import { createOperationsRecorders } from "./service-recorders-operations.js";
@@ -530,6 +531,7 @@ export function createDiagnosticsOtelService(): OpenClawPluginService {
       };
       const recordLogEvent = diagnosticsLogs.recordLogEvent;
       const recorders = {
+        ...createAuditHealthRecorders(recorderRuntime),
         ...createUsageRecorders(recorderRuntime),
         ...createOperationsRecorders(recorderRuntime),
         ...createHarnessRecorders(recorderRuntime),

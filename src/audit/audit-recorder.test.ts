@@ -5,6 +5,7 @@ import { createAgentEventAuditRecorder } from "./agent-event-audit.js";
 import type { AuditEventInput } from "./audit-event-types.js";
 import type { AuditEventWriter } from "./audit-event-writer.js";
 import { messageEvent } from "./audit-event-writer.test-support.js";
+import { observeAuditHealth } from "./audit-health.test-support.js";
 import { createAuditEventRecorder } from "./audit-recorder.js";
 
 let inputs: AuditEventInput[];
@@ -73,6 +74,7 @@ it.each([
 
 describe("buffered agent audit starts", () => {
   it("retains the original start when a rejected pair settles after capacity returns", async () => {
+    const health = observeAuditHealth();
     let accepting = false;
     agentRecorder({
       writer: {
@@ -83,6 +85,10 @@ describe("buffered agent audit starts", () => {
     recorder.record(runEvent("rejected"));
     recorder.record(runEvent("rejected", 2, "end"));
     expect(inputs).toEqual([]);
+    const buffered = await health.waitFor((event) => event.bufferedRunStarts === 1);
+    expect(buffered.pendingRows).toBe(0);
+    expect(buffered.oldestBufferedStartMs).toBeGreaterThanOrEqual(0);
+    expect(JSON.stringify(buffered)).not.toContain('"rejected"');
     accepting = true;
     recorder.record(runEvent("rejected", 3, "end"));
     recorder.record(runEvent("rejected", 4, "end"));
@@ -91,6 +97,8 @@ describe("buffered agent audit starts", () => {
       ["agent.run.started", 1],
       ["agent.run.finished", 3],
     ]);
+    await health.waitFor((event) => event.bufferedRunStarts === 0);
+    health.stop();
   });
 
   it("flushes the oldest bounded start without duplicating it on retry, then drains unmatched starts", async () => {

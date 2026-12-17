@@ -6,7 +6,7 @@ import { expect } from "vitest";
 import { listenOnLoopback } from "../../test-support/hanging-loopback-server.js";
 import type {
   DiagnosticEventMetadata,
-  DiagnosticEventPayload,
+  InternalDiagnosticEventPayload,
   OpenClawPluginHttpRouteHandler,
   OpenClawPluginServiceContext,
 } from "../api.js";
@@ -27,7 +27,7 @@ export function expectMetrics(actual: string | readonly string[]) {
 export function expectExcludes(actual: string, ...samples: string[]) {
   samples.forEach((sample) => expect(actual).not.toContain(sample));
 }
-type EventInput<T = DiagnosticEventPayload> = T extends DiagnosticEventPayload
+type EventInput<T = InternalDiagnosticEventPayload> = T extends InternalDiagnosticEventPayload
   ? Omit<T, "seq" | "ts">
   : never;
 export type ExporterHealthReport = {
@@ -42,7 +42,7 @@ export type TrustedExporterInternalDiagnostics = NonNullable<
   reportExporterHealth?: (update: ExporterHealthReport) => void;
 };
 
-export function baseEvent(): Pick<DiagnosticEventPayload, "seq" | "ts"> {
+export function baseEvent(): Pick<InternalDiagnosticEventPayload, "seq" | "ts"> {
   return { seq: 1, ts: 1700000000000 };
 }
 
@@ -69,7 +69,7 @@ export function createMetricsHarness(
   const exporter = createDiagnosticsPrometheusExporter();
   let listener:
     | ((
-        event: DiagnosticEventPayload,
+        event: InternalDiagnosticEventPayload,
         metadata: DiagnosticEventMetadata,
         privateData: DiagnosticEventPrivateData,
       ) => void)

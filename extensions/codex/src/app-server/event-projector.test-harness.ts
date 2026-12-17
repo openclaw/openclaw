@@ -35,6 +35,10 @@ import {
   createCodexTestToolTerminalObserver,
 } from "./test-support.js";
 
+type InternalDiagnosticEventPayload = Parameters<
+  Parameters<typeof onInternalDiagnosticEvent>[0]
+>[0];
+
 export { readAttemptTerminal } from "./attempt-terminal.test-helper.js";
 
 export {
@@ -54,7 +58,7 @@ export {
   SessionManager,
   vi,
 };
-export type { EmbeddedRunAttemptParams, DiagnosticEventPayload };
+export type { EmbeddedRunAttemptParams, DiagnosticEventPayload, InternalDiagnosticEventPayload };
 
 export const THREAD_ID = "thread-1";
 export const TURN_ID = "turn-1";

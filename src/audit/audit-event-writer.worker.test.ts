@@ -30,6 +30,7 @@ import {
 } from "./audit-event-writer.test-support.js";
 import type { AuditWriterRequest } from "./audit-event-writer.types.js";
 import { auditOperations } from "./audit-event-writer.worker.js";
+import { observeAuditHealth } from "./audit-health.test-support.js";
 import { createAuditEventRecorder } from "./audit-recorder.js";
 import {
   pageExecutionDecisionFactsForContextInDatabase,
@@ -276,6 +277,7 @@ describe("audit writer shared worker", () => {
     "worker death before batch commit",
     "worker death after batch commit",
   ] as const)("flushes the %s audit FIFO without host SQLite", async (mode) => {
+    const health = observeAuditHealth();
     const database = databaseFixture();
     if (mode === "existing shared actor") {
       await listAuditEvents({ database, limit: 1 });
@@ -290,6 +292,7 @@ describe("audit writer shared worker", () => {
     let restoreLostReply: (() => Promise<void>) | undefined;
     try {
       await writer.ready;
+      await health.waitFor((event) => event.pendingRows === 0);
       if (mode === "worker death before batch commit") {
         pruneFault.enable(1);
       } else if (mode === "worker death after batch commit") {
@@ -337,6 +340,24 @@ describe("audit writer shared worker", () => {
       counters.expectIdle();
     }
 
+    const before = health.events[0]!;
+    try {
+      const after = await health.waitFor(
+        (event) =>
+          event.rows.acknowledged - before.rows.acknowledged === 7 && event.pendingRows === 0,
+      );
+      expect(after.rows.accepted - before.rows.accepted).toBe(7);
+      expect(after.rows.unconfirmed - before.rows.unconfirmed).toBe(0);
+      expect(after.rows.failed - before.rows.failed).toBe(0);
+      expect(after.unknownOutcomes - before.unknownOutcomes).toBe(
+        mode.startsWith("worker death") ? 1 : 0,
+      );
+      expect(after.retrySchedules - before.retrySchedules).toBe(
+        mode.startsWith("worker death") ? 1 : 0,
+      );
+    } finally {
+      health.stop();
+    }
     const owner = openOpenClawStateDatabase(database).db;
     expect(
       rowCounts(owner, [
@@ -369,6 +390,7 @@ describe("audit writer shared worker", () => {
   });
 
   it("drops a repeatedly crashing batch and persists work queued after its first failure", async () => {
+    const health = observeAuditHealth();
     const newerQueued = createDeferred();
     const { writer, errors, database } = writerFixture(undefined, (count) => {
       pruneFault.enable(2);
@@ -380,6 +402,7 @@ describe("audit writer shared worker", () => {
     const recorder = messageRecorder(writer);
     try {
       await writer.ready;
+      const before = await health.waitFor((event) => event.pendingRows === 0);
       pruneFault.enable(2);
       expect(writer.record({ ...input(), sourceId: "poison" })).toBe(true);
       await newerQueued.promise;
@@ -388,7 +411,17 @@ describe("audit writer shared worker", () => {
       const owner = openOpenClawStateDatabase(database).db;
       expect(rowCounts(owner, ["audit_events", "outbound_message_progress"])).toEqual([0, 1]);
       expect(errors).toHaveBeenCalledTimes(3);
+      const after = await health.waitFor(
+        (event) =>
+          event.rows.unconfirmed - before.rows.unconfirmed === 1 && event.pendingRows === 0,
+      );
+      expect(after.rows.accepted - before.rows.accepted).toBe(2);
+      expect(after.rows.acknowledged - before.rows.acknowledged).toBe(1);
+      expect(after.rows.failed - before.rows.failed).toBe(0);
+      expect(after.unknownOutcomes - before.unknownOutcomes).toBe(3);
+      expect(after.retrySchedules - before.retrySchedules).toBe(2);
     } finally {
+      health.stop();
       await recorder.stop();
     }
   });
