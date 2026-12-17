@@ -90,9 +90,12 @@ describe("topic-name-cache", () => {
     { chatId: 42, messageId: 8, implicit: false },
     { chatId: 42, messageId: 8, implicit: true },
     { chatId: 43, messageId: 7, implicit: false },
+    { chatId: 43, messageId: 8, replyThreadId: 7, implicit: false },
+    { chatId: 42, messageId: 7, replyThreadId: 8, implicit: false },
+    { chatId: 42, messageId: 7, replyThreadId: 8, implicit: true },
   ])(
-    "ignores a foreign creation reply ($chatId, $messageId, implicit $implicit)",
-    async ({ chatId, messageId, implicit }) => {
+    "ignores a foreign creation reply ($chatId, $messageId, thread $replyThreadId, implicit $implicit)",
+    async ({ chatId, messageId, replyThreadId, implicit }) => {
       const chat = { id: 42, type: "private" as const, first_name: "User" };
       const scope = "current";
       await updateTopicMetadata(chat.id, 7, { closed: true, iconCustomEmojiId: "456" }, scope);
@@ -106,6 +109,7 @@ describe("topic-name-cache", () => {
           text: "Continue",
           reply_to_message: {
             message_id: messageId,
+            message_thread_id: replyThreadId,
             date: 1,
             chat: { ...chat, id: chatId },
             from: { id: 55, is_bot: false, first_name: "Other" },
@@ -131,28 +135,34 @@ describe("topic-name-cache", () => {
     },
   );
 
-  it("does not revive an old automatic DM name from a creation reply after eviction", async () => {
-    const chat = { id: 42, type: "private" as const, first_name: "User" };
-    const recovered = await resolveTelegramForumTopicMetadata({
-      msg: {
-        message_id: 9,
-        date: 2,
-        chat,
-        text: "follow up",
-        reply_to_message: {
-          message_id: 7,
-          date: 1,
+  it.each([
+    { message_id: 7 },
+    { message_id: 8, message_thread_id: 7, is_topic_message: true as const },
+  ])(
+    "does not revive an old automatic DM name from creation message $message_id after eviction",
+    async (service) => {
+      const chat = { id: 42, type: "private" as const, first_name: "User" };
+      const recovered = await resolveTelegramForumTopicMetadata({
+        msg: {
+          message_id: 9,
+          date: 2,
           chat,
-          forum_topic_created: { name: "Old draft", icon_color: 7322096, is_name_implicit: true },
+          text: "follow up",
+          reply_to_message: {
+            ...service,
+            date: 1,
+            chat,
+            forum_topic_created: { name: "Old draft", icon_color: 7322096, is_name_implicit: true },
+          },
         },
-      },
-      scope: "expired",
-      threadId: 7,
-    });
-    expect(recovered.topicName).toBeUndefined();
-    expect(recovered.nameSource).toBe("quoted");
-    expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
-  });
+        scope: "expired",
+        threadId: 7,
+      });
+      expect(recovered.topicName).toBeUndefined();
+      expect(recovered.nameSource).toBe("quoted");
+      expect(await getTopicMetadata(42, 7, "expired")).toBeUndefined();
+    },
+  );
 
   it("records General visibility and closure independently from Telegram service events", async () => {
     const chat = { id: -1001, type: "supergroup" as const, title: "Build" };
