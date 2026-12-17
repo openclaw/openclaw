@@ -82,6 +82,7 @@ vi.mock("../plugins/public-surface-loader.js", () => ({
   loadBundledPluginPublicArtifactModuleSync: mocks.loadBundledPluginPublicArtifactModuleSync,
 }));
 
+// mock-isolation: Exercise scheduling and cancellation without loading reply or media runtimes.
 vi.mock("../auto-reply/reply/get-reply-run-helpers.js", () => ({
   prewarmMediaUnderstandingRuntime: mocks.prewarmMediaUnderstandingRuntime,
 }));

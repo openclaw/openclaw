@@ -5,6 +5,7 @@ import { updateAmbientTranscriptWatermark } from "../../config/sessions/ambient-
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImageMediaFact, type MediaFact } from "../../media/media-facts.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
+import { settlesWithin } from "../../shared/settle-within.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { CommandAuthorization } from "../command-auth.js";
 import type { MsgContext, TemplateContext } from "../templating.js";
@@ -170,53 +171,22 @@ const mediaUnderstandingProviderRegistryLoader = createLazyImportLoader(
   () => import("../../media-understanding/provider-registry.js"),
 );
 
-async function settleWithPrewarmTimeout<T>(
-  promise: Promise<T>,
-  timeoutMs: number,
-): Promise<T | undefined> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), timeoutMs);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
-}
-
 export async function prewarmMediaUnderstandingRuntime(options?: {
   config?: OpenClawConfig;
   isCancelled?: () => boolean;
-  timeoutMs?: number;
-  loadApplyRuntime?: () => Promise<unknown>;
-  loadProviderRegistry?: () => Promise<{
-    buildMediaUnderstandingRegistry: (overrides?: undefined, cfg?: OpenClawConfig) => unknown;
-  }>;
 }): Promise<void> {
-  const timeoutMs = options?.timeoutMs ?? MEDIA_UNDERSTANDING_PREWARM_TIMEOUT_MS;
-  const loadApply = options?.loadApplyRuntime ?? mediaUnderstandingApplyRuntimeLoader.load;
-  const loadRegistry =
-    options?.loadProviderRegistry ?? mediaUnderstandingProviderRegistryLoader.load;
   const isCancelled = options?.isCancelled ?? (() => false);
   try {
-    await settleWithPrewarmTimeout(
-      (async () => {
-        await Promise.allSettled([
-          loadApply(),
-          loadRegistry().then((mod) => {
-            if (!isCancelled()) {
-              mod.buildMediaUnderstandingRegistry(undefined, options?.config);
-            }
-          }),
-        ]);
-      })(),
-      timeoutMs,
+    await settlesWithin(
+      Promise.allSettled([
+        mediaUnderstandingApplyRuntimeLoader.load(),
+        mediaUnderstandingProviderRegistryLoader.load().then((mod) => {
+          if (!isCancelled()) {
+            mod.buildMediaUnderstandingRegistry(undefined, options?.config);
+          }
+        }),
+      ]),
+      MEDIA_UNDERSTANDING_PREWARM_TIMEOUT_MS,
     );
   } catch {
     // Best-effort warmup; the first media turn still loads lazily if prewarm fails.
