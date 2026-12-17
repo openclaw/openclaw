@@ -1,4 +1,12 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.15",
+      "childRole": "productPerformance",
+      "jobName": "Kova mock provider performance",
+      "step": "Run Kova",
+      "reason": "Approved Kova performance thresholds only; preserve raw measurements and all non-performance gates."
+    }
+  ]
 }
