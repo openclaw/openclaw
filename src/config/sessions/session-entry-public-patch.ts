@@ -1,34 +1,19 @@
+import { projectSessionDeliveryChange } from "./metadata-projection.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
-import { sessionThreadTitleRoute } from "./thread-title.js";
+import { deliveryWithoutMirroredTitle } from "./thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
-function generationValidPrivateFieldsForSameSession(
-  existingEntry: SessionEntryWithForkRequesterInput | undefined,
-  nextSessionId: string | undefined,
-  nextLifecycleRevision: string | undefined,
-): Partial<InternalSessionEntry> | undefined {
-  if (
-    !existingEntry ||
-    existingEntry.sessionId !== nextSessionId ||
-    existingEntry.lifecycleRevision !== nextLifecycleRevision
-  ) {
-    return undefined;
-  }
-  const state: Partial<SessionEntryWithForkRequesterInput> = {
+function sameSessionPrivateFields(
+  existingEntry: SessionEntryWithForkRequesterInput,
+): Partial<InternalSessionEntry> {
+  return {
     ...(existingEntry.forkRequesterUserEntryId
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
-    ...(existingEntry.topicNameRoute !== undefined ||
-    existingEntry.otherThreadTitles ||
-    (existingEntry.topicName && sessionThreadTitleRoute(existingEntry))
-      ? {
-          topicName: existingEntry.topicName,
-          topicNameSource: existingEntry.topicNameSource,
-          topicNameRoute: existingEntry.topicNameRoute,
-          otherThreadTitles: existingEntry.otherThreadTitles,
-        }
+    ...(existingEntry.otherThreadTitles
+      ? { otherThreadTitles: existingEntry.otherThreadTitles }
       : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
@@ -62,47 +47,45 @@ function generationValidPrivateFieldsForSameSession(
       ? { resumeAfterRestart: existingEntry.resumeAfterRestart }
       : {}),
   };
-  return Object.keys(state).length > 0 ? state : undefined;
-}
-
-function clearGenerationPrivateFieldsForRotatedSessionPatch(
-  existingEntry: InternalSessionEntry,
-  publicPatch: Partial<SessionEntry>,
-): Partial<InternalSessionEntry> {
-  return (Object.hasOwn(publicPatch, "sessionId") &&
-    publicPatch.sessionId !== existingEntry.sessionId) ||
-    (Object.hasOwn(publicPatch, "lifecycleRevision") &&
-      publicPatch.lifecycleRevision !== existingEntry.lifecycleRevision)
-    ? {
-        ...publicPatch,
-        ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH,
-      }
-    : publicPatch;
 }
 
 export function preserveGenerationPrivateFields(
   persistedEntry: InternalSessionEntry,
   publicPatch: Partial<SessionEntry>,
 ): Partial<InternalSessionEntry> {
-  const nextSessionId = Object.hasOwn(publicPatch, "sessionId")
-    ? publicPatch.sessionId
-    : persistedEntry.sessionId;
-  const nextLifecycleRevision = Object.hasOwn(publicPatch, "lifecycleRevision")
-    ? publicPatch.lifecycleRevision
-    : persistedEntry.lifecycleRevision;
-  const privateFields = generationValidPrivateFieldsForSameSession(
-    persistedEntry,
-    nextSessionId,
-    nextLifecycleRevision,
+  if (
+    (Object.hasOwn(publicPatch, "sessionId") &&
+      publicPatch.sessionId !== persistedEntry.sessionId) ||
+    (Object.hasOwn(publicPatch, "lifecycleRevision") &&
+      publicPatch.lifecycleRevision !== persistedEntry.lifecycleRevision)
+  ) {
+    return { ...publicPatch, ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH };
+  }
+  const { topicName, topicNameRoute, topicNameSource, otherThreadTitles } = persistedEntry;
+  const writesDelivery = Object.hasOwn(publicPatch, "delivery");
+  const scopedSnapshot = Boolean(
+    (writesDelivery && (topicNameRoute !== undefined || otherThreadTitles)) ||
+    (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute]),
   );
-  return privateFields
-    ? {
-        ...publicPatch,
-        ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
-        persistedEntry.lifecycleRevision !== undefined
-          ? { lifecycleRevision: persistedEntry.lifecycleRevision }
-          : {}),
-        ...privateFields,
-      }
-    : clearGenerationPrivateFieldsForRotatedSessionPatch(persistedEntry, publicPatch);
+  const keepTitle =
+    scopedSnapshot ||
+    (!Object.hasOwn(publicPatch, "topicName") && (topicName || topicNameRoute !== undefined));
+  return {
+    ...publicPatch,
+    ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
+    persistedEntry.lifecycleRevision !== undefined
+      ? { lifecycleRevision: persistedEntry.lifecycleRevision }
+      : {}),
+    ...sameSessionPrivateFields(persistedEntry),
+    ...(keepTitle ? { topicName, topicNameRoute, topicNameSource } : {}),
+    ...(scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName
+      ? { displayName: persistedEntry.displayName }
+      : {}),
+    ...(writesDelivery
+      ? projectSessionDeliveryChange(
+          persistedEntry,
+          scopedSnapshot ? deliveryWithoutMirroredTitle(publicPatch) : publicPatch.delivery,
+        )
+      : {}),
+  };
 }

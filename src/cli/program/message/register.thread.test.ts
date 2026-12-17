@@ -130,6 +130,7 @@ describe("registerMessageThreadCommands", () => {
   );
 
   it.each([
+    [["--target", "room-1", "--guild-id", "guild"], /Choose either --target or --guild-id/],
     [["--guild-id", "guild", "--page-token", "opaque"], /--page-token with --target/],
     [["--target", "room-1", "--channel-id", "chan"], /with --guild-id/],
     [["--target", "room-1", "--include-archived"], /with --guild-id/],
