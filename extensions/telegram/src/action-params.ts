@@ -68,7 +68,8 @@ export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
   const target = readTelegramChatId(params);
   if (
     (target && parseTelegramTarget(target).directMessagesTopicId !== undefined) ||
-    params.directMessagesTopicId !== undefined || params.direct_messages_topic_id !== undefined
+    params.directMessagesTopicId !== undefined ||
+    params.direct_messages_topic_id !== undefined
   ) {
     throw new Error("Telegram topic edits require a forum or private topic, not a channel inbox.");
   }

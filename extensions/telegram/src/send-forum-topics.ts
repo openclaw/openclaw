@@ -28,7 +28,11 @@ import { prepareTelegramOutbound, withTelegramMessageAction } from "./send-outbo
 import { resolveTelegramTargetChatType } from "./targets.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
-import { openTelegramTopicProgress, telegramTopicDeletionKey, type TelegramTopicCleanup } from "./topic-discovery-state.js";
+import {
+  openTelegramTopicProgress,
+  telegramTopicDeletionKey,
+  type TelegramTopicCleanup,
+} from "./topic-discovery-state.js";
 import {
   forgetTelegramTopic,
   observeTelegramTopicForDeletion,
@@ -321,11 +325,17 @@ export async function deleteForumTopicTelegram(
           );
         }
       }
-      cleanup = { cache: await observeTelegramTopicForDeletion(chatId, threadId, topicScope(context)) };
+      cleanup = {
+        cache: await observeTelegramTopicForDeletion(chatId, threadId, topicScope(context)),
+      };
       if (direct) {
         // Another bot can reuse the same private topic address on this account.
         const { observeTelegramTopicBindings } = await import("./thread-bindings.js");
-        cleanup.bindings = await observeTelegramTopicBindings(account.accountId, conversationId, userId);
+        cleanup.bindings = await observeTelegramTopicBindings(
+          account.accountId,
+          conversationId,
+          userId,
+        );
       }
       const request = createTelegramNonIdempotentRequestWithDiag({
         cfg: context.cfg,
