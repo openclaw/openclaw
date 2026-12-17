@@ -7,7 +7,7 @@ read_when:
 ---
 
 Use these recipes for the fixture you are changing. Follow the
-[test authoring contract](/help/testing/writing-tests) for behavior and cost.
+[test authoring contract](writing-tests.md) for behavior and cost.
 
 ## Test Temp Directories
 
@@ -65,7 +65,7 @@ We already have a few CI-safe tests that behave like "agent reliability evals":
 - Agent admission, run-ID responses, and abort requests through the real Gateway with a mock OpenAI provider (`src/gateway/gateway.test.ts`).
 - End-to-end wizard flows that validate session wiring and config effects (`src/gateway/gateway.test.ts`).
 
-What's still missing for skills (see [Skills](/tools/skills)):
+What's still missing for skills (see [Skills](https://docs.openclaw.ai/tools/skills)):
 
 - **Decisioning:** when skills are listed in the prompt, does the agent pick the right skill (or avoid irrelevant ones)?
 - **Compliance:** does the agent read `SKILL.md` before use and follow required steps/args?

@@ -1698,7 +1698,7 @@ describe("qa mock openai server", () => {
         "Continue.",
       ),
     );
-    expectIncludes(text, "Worked:", "repo/docs/help/testing.md", "Follow-up:");
+    expectIncludes(text, "Worked:", "repo/contributing/help/testing.md", "Follow-up:");
     expect(text).not.toContain("Delegated task");
   });
 
@@ -2591,7 +2591,7 @@ describe("qa mock openai server", () => {
     for (const prompt of [sourcePrompt, handoffPrompt, fanoutPrompt]) {
       for (const [provider, modelId, location, path] of [
         ["openai", "gpt-5.6-luna", "workspace", "repo/qa/scenarios/index.yaml"],
-        ["anthropic", "claude-opus-4-8", "docs fixture", "repo/docs/help/testing.md"],
+        ["anthropic", "claude-opus-4-8", "docs fixture", "repo/contributing/help/testing.md"],
       ]) {
         const response = await respond(await startMockServer(), userInputs(prompt), {
           model: prompt === handoffPrompt ? modelId : `${provider}/${modelId}`,

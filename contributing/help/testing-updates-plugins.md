@@ -12,8 +12,8 @@ Checklist for update and plugin validation: prove the installable package can
 update real user state, repair stale legacy state through `doctor`, and still
 install, load, update, and uninstall plugins from every supported source.
 
-For the broader test runner map, see [Testing](/help/testing). For live provider
-keys and network-touching suites, see [Testing live](/help/testing-live).
+For the broader test runner map, see [Testing](testing.md). For live provider
+keys and network-touching suites, see [Testing live](testing-live.md).
 
 ## On this page
 
@@ -128,7 +128,7 @@ it to create a fresh temporary directory. The scenario retains `observations.jso
 and per-process logs there and stops its child processes on completion or failure.
 Collect the proof before stopping the remote lease. This scenario proves Linux
 behavior; it does not establish Windows or macOS activation coverage. See
-[Node auto-updates](/cli/node#automatic-updates) for the operator contract.
+[Node auto-updates](https://docs.openclaw.ai/cli/node#automatic-updates) for the operator contract.
 
 ## Saved system-event account upgrade proof
 
@@ -438,7 +438,7 @@ can lag completed migrations by the legacy updater's five-minute
 terminal grace period; requiring the published number immediately would reject a
 healthy upgrade. Agent schemas still use their published version. The observer
 opens databases read-only and never triggers migrations or publication. See
-[Schema bumps and older updaters](/reference/database-schemas#schema-bumps-and-older-updaters).
+[Schema bumps and older updaters](https://docs.openclaw.ai/reference/database-schemas#schema-bumps-and-older-updaters).
 
 The before snapshot also records the baseline's configured agent roster and
 agent-scoped legacy specimens, including session rows, transcript and trajectory
@@ -449,7 +449,7 @@ a store at the candidate agent schema. The observer verifies imported session
 identities and transcript events, completed archive receipts and retained source
 bytes, and unchanged prompt blobs. An unused agent with no legacy history may
 still create its store lazily. These checks follow the [Doctor session SQLite
-migration contract](/cli/doctor#session-sqlite-migration); the observer never
+migration contract](https://docs.openclaw.ai/cli/doctor#session-sqlite-migration); the observer never
 imports files or opens a writable database.
 
 Every supported baseline, including `2026.9.2`, must complete the update and
@@ -484,7 +484,7 @@ sampled conversations through Gateway RPC, reruns Doctor to check that it makes 
 repeats the history and preservation checks after a Gateway restart.
 
 This is a package-update test inside Docker. It does not prove container image
-replacement or background update campaigns; see [Updating](/install/updating)
+replacement or background update campaigns; see [Updating](https://docs.openclaw.ai/install/updating)
 for those separate entry points. A required plugin capability consent remains
 an explicit recovery step and is recorded in the survivor summary.
 
@@ -492,7 +492,7 @@ The `2026.9.2` to `2026.9.3` survivor transition exercises the installed updater
 Shared-state migration content can be current while the published schema version
 remains at 15 until the old updater clears its publication grace period. Schema
 proof records both values and requires current content; it does not wait for or
-force publication. See [older updater schema handling](/reference/database-schemas#schema-bumps-and-older-updaters).
+force publication. See [older updater schema handling](https://docs.openclaw.ai/reference/database-schemas#schema-bumps-and-older-updaters).
 
 `test:docker:release-upgrade-user-journey` separately covers the explicit external
 package-manager and fresh Doctor procedure, with an owner-stopped Gateway,
@@ -606,7 +606,7 @@ separate npm overrides retain the candidate-relative predecessor and previous
 scenario set. Published qualification does not prepare the registry required
 by the new operator-state scenario. Historical soak keeps every preexisting reported-issue
 fixture; it does not automatically enable frozen-target scenario omissions.
-See [release qualification](/ci/release-validation#suite-profiles) for the exact
+See [release qualification](https://docs.openclaw.ai/ci/release-validation#suite-profiles) for the exact
 boundary. The candidate remains the selected package-under-test tarball. The per-PR
 `docker-seed-e2e` tripwire stays limited to `latest` and `legacy-operator-state`
 and also runs on every upstream `main` push that runs CI. Docs-only pushes
@@ -618,7 +618,7 @@ npm-published releases. Exact versions, `all-since-2026.6.1`, and
 Current tooling executes baselines from `2026.6.1` onward. `release-history`
 selects the six most recent supported stable releases without adding older
 March or April anchors. To replay pre-June upgrades, select matching historical
-tooling; for an old installation, [upgrade through `2026.9.5`](/install/updating#upgrading-very-old-versions)
+tooling; for an old installation, [upgrade through `2026.9.5`](https://docs.openclaw.ai/install/updating#upgrading-very-old-versions)
 before installing the latest release.
 Use those overrides when replaying migrations outside the bounded supported
 baseline set.
@@ -675,7 +675,7 @@ historical candidates requires their historical `workflow_ref` tooling.
 For retained upgrade contracts, keep migrations in Doctor and prove changes with
 `upgrade-survivor`, `published-upgrade-survivor`, or `update-restart-auth` when the
 update command owns the restart. Pre-June task and flow sidecar imports are
-retired; use the [intermediate upgrade procedure](/install/updating) to preserve
+retired; use the [intermediate upgrade procedure](https://docs.openclaw.ai/install/updating) to preserve
 those records.
 
 ## Adding coverage
@@ -737,6 +737,6 @@ rerunning the whole release umbrella.
 
 ## Related
 
-- [Tests](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test.md) - index of the testing reference, one page per reader job
-- [Testing](/help/testing) - the full testing kit: suites, live lanes, and Docker runners
-- [Release policy](/reference/RELEASING) - the release process this checklist gates
+- [Tests](../reference/test.md) - index of the testing reference, one page per reader job
+- [Testing](testing.md) - the full testing kit: suites, live lanes, and Docker runners
+- [Release policy](https://docs.openclaw.ai/reference/RELEASING) - the release process this checklist gates

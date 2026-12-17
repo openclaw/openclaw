@@ -132,6 +132,7 @@ export type SessionMcpRuntimeManager = {
     messageChannel?: string | null;
     toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
     toolDenylist?: string[];
+    includeServerNames?: ReadonlySet<string>;
     scribeReaders?: unknown;
   }) => Promise<SessionMcpRuntimeLease>;
   acquireRequesterScoped: (
