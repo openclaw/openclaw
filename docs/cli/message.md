@@ -288,7 +288,8 @@ Use `--page-token` with the same `--target` to continue a known thread listing. 
 To [preview missing Telegram topics](/channels/telegram/threads-and-sessions#import-missing-topics),
 use `message thread import` with the same channel, account and parent chat.
 Supply `--topic <id-or-link>` once per topic or `--snapshot <file>`.
-Use `--apply` after reviewing the resolved addresses.
+The command previews resolved addresses by default. Omit `--dry-run`.
+Add `--apply` only after reviewing the preview.
 
 Create a topic with the parent chat ID. Use the returned topic ID in the reply target.
 For example, if Telegram returns topic ID `23`, run the second command as shown.

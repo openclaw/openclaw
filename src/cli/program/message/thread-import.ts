@@ -48,7 +48,7 @@ export function resolveThreadImport(options: Record<string, unknown>): Record<st
   ) {
     throw new Error("Specify --channel, --account and the parent --target for a thread import.");
   }
-  if (apply && rest.dryRun) {
+  if (rest.dryRun) {
     throw new Error("Omit both --apply and --dry-run to preview a thread import.");
   }
   const topics = Array.isArray(topic) ? topic : [];
