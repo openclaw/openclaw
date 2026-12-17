@@ -687,7 +687,6 @@ extension TalkModeRuntime {
 
     private func resumeListeningAfterSendFailure(generation: Int) async {
         await self.resumeListeningIfNeeded()
-        // Report after resuming, which resets the presentation for the next turn.
         guard self.isCurrent(generation), !self.isPaused else { return }
         await MainActor.run {
             self.controller()?.showFailure(String(

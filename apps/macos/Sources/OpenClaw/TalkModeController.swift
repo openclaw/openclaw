@@ -60,7 +60,6 @@ final class TalkModeController {
     private(set) var isPaused: Bool = false
     private(set) var level: Double = 0
     private(set) var partialTranscript: String = ""
-    /// Why the last start or send failed; shown on the orb until Talk makes progress.
     private(set) var failureMessage: String?
     private(set) var recentTranscripts: [String] = []
     @ObservationIgnored private var transitionID = UUID()
@@ -182,7 +181,6 @@ final class TalkModeController {
         }
     }
 
-    /// Publishes a failure to both the chat Talk control and the orb.
     func showFailure(_ message: String) {
         self.partialTranscript = message
         self.failureMessage = message
