@@ -664,9 +664,10 @@ turn was already interrupted. It doesn't interrupt a finished turn again.
 
 Stop cancels a pending handoff without waiting for the old process to exit.
 Before resuming, the next turn still needs confirmation that the old process
-exited or the thread unloaded. It waits up to ten seconds for confirmation,
-less if startup times out first. If that happens, retry in the same chat after
-a few seconds. Other sessions can keep using the healthy replacement client.
+exited or the thread unloaded. If it misses the shutdown notice, it checks the
+old thread again without interrupting other chats. It waits up to ten seconds
+for confirmation, less if startup times out first. If it times out, retry in the
+same chat after a few seconds. Other sessions can keep using the replacement client.
 
 Session-wide Stop preserves the caller's request ownership, protected-run, and
 side-run restrictions. Native descendants retain host-captured request custody
