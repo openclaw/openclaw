@@ -151,18 +151,13 @@ export async function publishStateUpgradeRestore(
   const databasePaths = new Set(
     plan.targets.filter((target) => target.engine !== "file").map((target) => target.path),
   );
-  const retirePrepared = async (files: readonly RestoreFile[]) => {
+  const retirePrepared = async () => {
     try {
       await discardPreparedPostgresRecovery({
         releaseRoot,
         runId: restore.runId,
         config: plan.config,
-        activeAnchors: [
-          ...databasePaths,
-          ...files.flatMap((file) =>
-            file.preimage && databasePaths.has(file.live) ? [file.preimage] : [],
-          ),
-        ],
+        requireRestoreManifest: true,
       });
     } catch {
       log.warn("Unused prepared PostgreSQL recovery images were retained for inspection.");
@@ -213,7 +208,7 @@ export async function publishStateUpgradeRestore(
       writeLegacyAdditions(restore, refreshed.files);
       writeRestoreManifest(restore, refreshed);
     }
-    await retirePrepared(restore.existing.files);
+    await retirePrepared();
     return completeProspectiveFiles(restore, restore.existing, prospective);
   }
   const files: RestoreFile[] = [];
@@ -291,7 +286,7 @@ export async function publishStateUpgradeRestore(
     writeLegacyAdditions(restore, files);
   }
   writeRestoreManifest(restore, manifest);
-  await retirePrepared(manifest.files);
+  await retirePrepared();
   return completeProspectiveFiles(restore, manifest, prospective);
 }
 

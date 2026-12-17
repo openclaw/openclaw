@@ -81,6 +81,20 @@ function readCaptures(releaseRoot: string, runId: string): Capture[] {
   });
 }
 
+async function readOptionalFingerprint<T>(
+  read: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T | undefined> {
+  try {
+    const result = await read();
+    signal?.throwIfAborted();
+    return result;
+  } catch {
+    signal?.throwIfAborted();
+    return undefined;
+  }
+}
+
 export async function preparePostgresRecovery(params: {
   releaseRoot: string;
   runId: string;
@@ -120,32 +134,48 @@ export async function preparePostgresRecovery(params: {
     params.signal?.throwIfAborted();
     const name = anchorName(sourcePath);
     const anchor = path.join(root, name);
-    const before = await fingerprintPostgresUpdate(sourcePath, params.config, params.signal);
-    let copied = false;
+    const before = await readOptionalFingerprint(
+      () => fingerprintPostgresUpdate(sourcePath, params.config, params.signal),
+      params.signal,
+    );
+    if (!before) {
+      changed++;
+      continue;
+    }
+    let needsCleanup = false;
     try {
       await clonePostgresUpgrade(sourcePath, anchor, params.config, params.signal);
-      copied = true;
+      needsCleanup = true;
       params.signal?.throwIfAborted();
-      const after = await fingerprintPostgresUpdate(sourcePath, params.config, params.signal);
-      const captured = await fingerprintPostgresUpdate(anchor, params.config, params.signal);
+      const after = await readOptionalFingerprint(
+        () => fingerprintPostgresUpdate(sourcePath, params.config, params.signal),
+        params.signal,
+      );
+      const captured =
+        after &&
+        (await readOptionalFingerprint(
+          () => fingerprintPostgresUpdate(anchor, params.config, params.signal),
+          params.signal,
+        ));
       if (
+        !after ||
+        !captured ||
         before.generation !== after.generation ||
         before.refreshMetadata !== after.refreshMetadata ||
         captured.refreshMetadata !== after.refreshMetadata ||
         captured.contents !== after.contents
       ) {
         changed++;
-        await retirePostgresUpgrade(anchor, params.config, sourcePaths);
-        copied = false;
-        fs.unlinkSync(anchor);
         continue;
       }
-      const image = await fingerprintPostgresBackup(
-        anchor,
-        params.config,
-        undefined,
+      const image = await readOptionalFingerprint(
+        () => fingerprintPostgresBackup(anchor, params.config, undefined, params.signal),
         params.signal,
       );
+      if (!image) {
+        changed++;
+        continue;
+      }
       params.signal?.throwIfAborted();
       save.run(
         params.runId,
@@ -156,13 +186,13 @@ export async function preparePostgresRecovery(params: {
         sha256FileSync(anchor),
         after.refreshMetadata ? 1 : 0,
       );
+      needsCleanup = false;
       prepared++;
-    } catch (error) {
-      if (copied) {
+    } finally {
+      if (needsCleanup) {
         await retirePostgresUpgrade(anchor, params.config, sourcePaths);
         fs.unlinkSync(anchor);
       }
-      throw error;
     }
   }
   return { prepared, changed };
@@ -229,6 +259,19 @@ export async function reusePreparedPostgresRecovery(params: {
     if (!refreshed) {
       return false;
     }
+    const image = await fingerprintPostgresBackup(anchor, params.config);
+    assertCurrent();
+    using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
+    db.exec("PRAGMA synchronous = FULL");
+    const updated = db
+      .prepare(
+        `UPDATE prepared_postgres_recovery SET image_generation = ?
+         WHERE run_id = ? AND source_path = ? AND image_generation = ?`,
+      )
+      .run(image, params.runId, params.sourcePath, capture.image_generation);
+    if (updated.changes !== 1) {
+      throw new Error("Prepared PostgreSQL recovery receipt changed during metadata refresh");
+    }
   }
   await publishFileNoClobber(anchor, params.targetPath, {
     strategy: "link-or-copy",
@@ -246,6 +289,7 @@ export async function discardPreparedPostgresRecovery(params: {
   runId: string;
   config: OpenClawConfig;
   activeAnchors?: readonly string[];
+  requireRestoreManifest?: boolean;
 }): Promise<void> {
   const root = directory(params.releaseRoot);
   if (!fs.existsSync(root)) {
@@ -256,7 +300,28 @@ export async function discardPreparedPostgresRecovery(params: {
   if (fs.readdirSync(root).some((name) => !expected.has(name))) {
     throw new Error("Incomplete prepared PostgreSQL recovery is retained for inspection");
   }
-  const active = [...captures.map((entry) => entry.source_path), ...(params.activeAnchors ?? [])];
+  const manifest = readStateUpgradeRestoreManifest(
+    path.join(path.dirname(params.releaseRoot), ".restore"),
+  );
+  if (
+    (manifest && manifest.runId !== params.runId) ||
+    (params.requireRestoreManifest && !manifest)
+  ) {
+    throw new Error(
+      "Prepared PostgreSQL recovery disposition is unknown; preserve it for inspection",
+    );
+  }
+  const sources = new Set(captures.map((capture) => capture.source_path));
+  const protectedAnchors =
+    manifest?.files.flatMap((file) =>
+      sources.has(file.live)
+        ? [file.live, ...(file.preimage ? [file.preimage] : [])].filter((anchor) =>
+            fs.existsSync(anchor),
+          )
+        : [],
+    ) ?? [];
+  const preservedAnchors = [...(params.activeAnchors ?? []), ...protectedAnchors];
+  const active = [...sources, ...preservedAnchors];
   for (const capture of captures) {
     const anchor = path.join(directory(params.releaseRoot), capture.anchor_name);
     if (!fs.existsSync(anchor)) {
@@ -265,7 +330,7 @@ export async function discardPreparedPostgresRecovery(params: {
     if (sha256FileSync(anchor) !== capture.anchor_sha256) {
       throw new Error("Prepared PostgreSQL recovery anchor changed; preserve it for inspection");
     }
-    const preserved = params.activeAnchors?.some(
+    const preserved = preservedAnchors.some(
       (file) =>
         !isPathStrictlyInside(root, file) &&
         fs.existsSync(file) &&
@@ -335,30 +400,10 @@ export async function discardUpdatePostgresRecovery(params: {
   if (!fs.existsSync(directory(params.releaseRoot))) {
     return;
   }
-  const manifest = readStateUpgradeRestoreManifest(
-    path.join(path.dirname(params.releaseRoot), ".restore"),
-  );
-  if (
-    (manifest && manifest.runId !== params.runId) ||
-    (params.requireRestoreManifest && !manifest)
-  ) {
-    throw new Error(
-      "Prepared PostgreSQL recovery disposition is unknown; preserve it for inspection",
-    );
-  }
-  const captures = readCaptures(params.releaseRoot, params.runId);
-  const sources = new Set(captures.map((capture) => capture.source_path));
-  const activeAnchors = manifest?.files.flatMap((file) =>
-    sources.has(file.live)
-      ? [file.live, ...(file.preimage ? [file.preimage] : [])].filter((anchor) =>
-          fs.existsSync(anchor),
-        )
-      : [],
-  );
   await withRecoveryConfig(params.env, async (config) => {
     const selection = await resolveDatabaseEngineSelection(config, params.env);
     return withDatabaseEngineSelection(selection, () =>
-      discardPreparedPostgresRecovery({ ...params, config, activeAnchors }),
+      discardPreparedPostgresRecovery({ ...params, config }),
     );
   });
 }

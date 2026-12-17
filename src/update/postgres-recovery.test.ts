@@ -192,6 +192,83 @@ it("does not retain a copy when the source changes during its capture", async ()
   expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(1);
 });
 
+it.each([1, 2, 3])(
+  "recaptures when optional online fingerprint call %s is unavailable",
+  async (failedCall) => {
+    const f = fixture();
+    const fingerprintUpdate = vi.mocked(backup.fingerprintPostgresUpdate).getMockImplementation()!;
+    let calls = 0;
+    vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (...args) => {
+      if (++calls === failedCall) {
+        throw new Error("online fingerprint unavailable");
+      }
+      return fingerprintUpdate(...args);
+    });
+    expect(await f.prepare()).toEqual({ prepared: 0, changed: 1 });
+    await f.publish();
+    expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+    expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(failedCall === 1 ? 1 : 2);
+  },
+);
+
+it("recaptures when the optional full-image fingerprint is unavailable", async () => {
+  const f = fixture();
+  vi.mocked(backup.fingerprintPostgresBackup).mockRejectedValueOnce(
+    new Error("online image fingerprint unavailable"),
+  );
+  expect(await f.prepare()).toEqual({ prepared: 0, changed: 1 });
+  expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(1);
+  await f.publish();
+  expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(2);
+  expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+});
+
+it("preserves the capture and reports cleanup failure after an optional scan fails", async () => {
+  const f = fixture();
+  vi.mocked(backup.fingerprintPostgresBackup).mockRejectedValueOnce(
+    new Error("online image fingerprint unavailable"),
+  );
+  vi.mocked(backup.retirePostgresUpgrade).mockRejectedValueOnce(new Error("retirement failed"));
+  await expect(f.prepare()).rejects.toThrow("retirement failed");
+  const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+  expect(fs.readdirSync(root).filter((name) => /^[a-f0-9]{64}\.sqlite$/u.test(name))).toHaveLength(
+    1,
+  );
+  expect(fs.existsSync(f.sourcePath)).toBe(true);
+});
+
+it("cleans up the copied image and propagates cancellation during its fingerprint", async () => {
+  const f = fixture();
+  const controller = new AbortController();
+  vi.mocked(backup.fingerprintPostgresBackup).mockImplementationOnce(async () => {
+    controller.abort(new Error("cancelled image scan"));
+    throw new Error("image fingerprint unavailable");
+  });
+  await expect(
+    preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath], signal: controller.signal }),
+  ).rejects.toThrow("cancelled image scan");
+  expect(backup.retirePostgresUpgrade).toHaveBeenCalledTimes(1);
+  const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+  expect(fs.readdirSync(root).filter((name) => /^[a-f0-9]{64}\.sqlite$/u.test(name))).toHaveLength(
+    0,
+  );
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+});
+
+it("propagates cancellation during an optional online fingerprint", async () => {
+  const f = fixture();
+  const controller = new AbortController();
+  vi.mocked(backup.fingerprintPostgresUpdate).mockImplementationOnce(async () => {
+    controller.abort(new Error("cancelled online scan"));
+    throw new Error("fingerprint unavailable");
+  });
+  await expect(
+    preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath], signal: controller.signal }),
+  ).rejects.toThrow("cancelled online scan");
+  expect(backup.clonePostgresUpgrade).not.toHaveBeenCalled();
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+});
+
 it("falls back if the cutover generation cannot be read", async () => {
   const f = fixture();
   await f.prepare();
@@ -370,6 +447,27 @@ it.each(["refused", "failed"] as const)(
     expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
   },
 );
+
+it("does not publish a refreshed image if its receipt cannot be persisted", async () => {
+  const f = fixture();
+  vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
+    generation: fingerprint(file),
+    contents: fingerprint(file),
+    refreshMetadata: true,
+  }));
+  await f.prepare();
+  const file = path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite");
+  {
+    using db = new DatabaseSync(file);
+    db.exec(`CREATE TRIGGER reject_refresh BEFORE UPDATE ON prepared_postgres_recovery
+             BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`);
+  }
+  const before = fingerprint(file);
+  await expect(f.scope.run(f.reuse)).rejects.toThrow("receipt unavailable");
+  expect(backup.refreshPostgresUpdateRecovery).toHaveBeenCalledTimes(1);
+  expect(fingerprint(file)).toBe(before);
+  expect(fs.existsSync(f.targetPath)).toBe(false);
+});
 
 it("refuses a changed metadata policy even when a recorded source digest matches", async () => {
   const f = fixture();
