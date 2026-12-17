@@ -70,7 +70,7 @@ export async function reconcileGatewayServiceDefinition(params: {
       env: params.env,
       command,
       assertCurrent,
-      inspect: async () => {
+      inspect: async (definitionEnv) => {
         const current = await resolveGatewayService().readCommand(params.env, {
           requireEffective: true,
         });
@@ -118,7 +118,7 @@ export async function reconcileGatewayServiceDefinition(params: {
           }
         }
         const audit = await auditGatewayServiceConfig({
-          env: params.env,
+          env: definitionEnv,
           command,
           expectedCommand: params.expectedCommand,
         });

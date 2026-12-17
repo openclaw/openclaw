@@ -307,9 +307,18 @@ it("corrects only the selected claim with the current user's verified statement 
   const f = await foundation();
   const original = await f.service.create_claim(f.claim(), f.owner);
   const sibling = await f.service.create_claim(f.claim({ body: "Keep the other hold." }), f.owner);
-  const userExcerpt = "I lift the hold for project A.";
+  const userExcerpt = "the hold for project A is lifted.";
   const input = correction(f, original, { replacement: { kind: "claim", userExcerpt } });
   const current = withUserMessage(f.owner, `Correction: ${userExcerpt}`);
+  await expect(
+    f.service.correct(
+      {
+        ...input,
+        replacement: { kind: "claim", userExcerpt: "The hold for project A is lifted." },
+      },
+      current,
+    ),
+  ).rejects.toThrow(/exact first letter.*lowercase.*same verified target.*second claim/);
   await expect(f.service.correct(input, f.owner)).rejects.toThrow(/current user's message/);
   await expect(
     f.service.correct(input, withUserMessage(f.owner, "Keep the hold.")),
