@@ -134,15 +134,16 @@ when available. Search does not discover repositories or search private content.
 
 - The reader is public-only and read-only. Use **Open on GitHub** for private
   repositories, posting comments, or merging pull requests.
-- Previews, reader documents and agent tools use the selected agent's
-  OpenClaw-managed GitHub account (its own or the shared agent account). If the
+- On github.com, public previews, reader documents, and agent tools use the selected
+  agent's OpenClaw-managed GitHub account (its own or the shared agent account). If the
   agent has no managed account, they use `gateway.controlUi.github.token` when
   set, then the Gateway's native GitHub identity (`GH_TOKEN`/`GITHUB_TOKEN`,
   then its GitHub CLI login). Without a credential, they use GitHub's anonymous
   quota of 60 requests per hour per IP. Authenticated reads still return only
   public repositories. Delivery of fresh and cached results requires current
   access and identity. Agent tools also require current invocation authority.
-  Attachment images remain anonymous.
+  When `gateway.github.host` selects an Enterprise host, public github.com reads
+  and searches use the anonymous quota. Attachment images remain anonymous.
 - Each comment collection is limited to 20 entries; PR discussion and inline
   review comments have separate limits. Up to 30 changed files are shown.
 - PR checks show up to 100 results. Incomplete or unavailable checks keep a link
