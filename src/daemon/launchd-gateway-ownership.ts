@@ -4,9 +4,20 @@ import path from "node:path";
 import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
+import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
+import { resolveStateDir } from "../config/paths.js";
+import { resolveConfigDir } from "../infra/config-dir.js";
+import { loadParsedDotEnvFiles, readDotEnvFileAsyncCore } from "../infra/dotenv-global-core.js";
+import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { ignoreMissingPath } from "../infra/errno.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { GIT_RELEASE_LAUNCHER } from "../infra/git-release-paths.js";
+import {
+  resolveFilesystemPath,
+  resolveRequiredHomeDir,
+  resolveUserPath,
+  withUserPathBaseDirectory,
+} from "../infra/home-dir.js";
 import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { GATEWAY_SERVICE_KIND } from "./constants.js";
 import { hasGatewayServiceMarker } from "./inspect-markers.js";
@@ -24,7 +35,7 @@ import {
   resolveLaunchAgentEnvironmentReadOptions,
   resolveLaunchAgentPlistPath,
 } from "./launchd-service-files.js";
-import { resolveRuntimeScriptPosition } from "./runtime-binary.js";
+import { isBunRuntime, resolveRuntimeScriptPosition } from "./runtime-binary.js";
 import { resolveGatewayServiceInstallationIdentity } from "./service-installation-identity.js";
 import { resolveServiceRuntimeArguments } from "./service-layout.js";
 import type { GatewayServiceEnv } from "./service-types.js";
@@ -82,12 +93,30 @@ export async function readLaunchAgentGatewayForRemoval(
     const selected = { ...inheritedEnvironment, ...command.environment };
     const standalone =
       !configuredWrapper && selected.BUN_BE_BUN !== "1" && isStandaloneRuntimeExecutable(args[0]);
-    const { position } =
-      standalone || configuredWrapper ? { position: 0 } : resolveRuntimeScriptPosition(args);
-    if (typeof position !== "number" && position.kind !== "not-runtime") {
+    const { position, runtimeCwd } =
+      standalone || configuredWrapper
+        ? { position: 0, runtimeCwd: undefined }
+        : resolveRuntimeScriptPosition(args);
+    if (
+      (typeof position !== "number" && position.kind !== "not-runtime") ||
+      runtimeCwd === null ||
+      runtimeCwd === ""
+    ) {
       throw new Error(failure);
     }
+    const initialDirectory = await fs.realpath(command.workingDirectory ?? "/");
+    const workingDirectory =
+      runtimeCwd === undefined
+        ? initialDirectory
+        : await fs.realpath(
+            withUserPathBaseDirectory(initialDirectory, () => resolveFilesystemPath(runtimeCwd)),
+          );
     const entry = typeof position === "number" ? position : 0;
+    const operand = args[entry] ?? "";
+    args[entry] =
+      entry === 0 || isBunRuntime(args[0] ?? "")
+        ? withUserPathBaseDirectory(workingDirectory, () => resolveFilesystemPath(operand))
+        : path.resolve(workingDirectory, operand);
     const profile = parseCliProfileArgs(["node", ...args.slice(entry)]);
     if (
       !profile.ok ||
@@ -97,7 +126,7 @@ export async function readLaunchAgentGatewayForRemoval(
         !configuredWrapper &&
         classifyOpenClawArgv(resolveServiceRuntimeArguments(args), {
           command: "gateway",
-          cwd: command.workingDirectory,
+          cwd: workingDirectory,
           requirePackageIdentity: true,
         }).kind !== "openclaw")
     ) {
@@ -107,18 +136,23 @@ export async function readLaunchAgentGatewayForRemoval(
     if (kind && kind !== GATEWAY_SERVICE_KIND) {
       throw new Error(failure);
     }
-    for (const key of [
-      "HOME",
-      "USERPROFILE",
-      "OPENCLAW_HOME",
-      "OPENCLAW_STATE_DIR",
-      "OPENCLAW_CONFIG_PATH",
-    ]) {
-      const value = selected[key]?.trim();
-      if (value && !path.isAbsolute(value) && !/^~(?:$|\/)/u.test(value)) {
-        selected[key] = path.resolve(command.workingDirectory ?? "/", value);
+    const normalizePaths = () => {
+      for (const key of [
+        "HOME",
+        "USERPROFILE",
+        "OPENCLAW_HOME",
+        "OPENCLAW_STATE_DIR",
+        "OPENCLAW_CONFIG_PATH",
+      ]) {
+        const value = selected[key]?.trim();
+        if (value && !path.isAbsolute(value) && !/^~(?:$|\/)/u.test(value)) {
+          selected[key] = withUserPathBaseDirectory(workingDirectory, () =>
+            resolveUserPath(value, selected, () => os.userInfo().homedir),
+          );
+        }
       }
-    }
+    };
+    normalizePaths();
     if (profile.profile) {
       applyCliProfileEnv({
         profile: profile.profile,
@@ -138,6 +172,54 @@ export async function readLaunchAgentGatewayForRemoval(
           OPENCLAW_STATE_DIR: path.dirname(path.dirname(args[entry]!)),
         }))
       ) {
+        throw new Error(failure);
+      }
+    }
+    const accountHome = () => os.userInfo().homedir;
+    const resolveTrustedEnvPaths = (environment: GatewayServiceEnv) => {
+      const stateEnvPath = path.join(resolveStateDir(environment, accountHome), ".env");
+      return [
+        stateEnvPath,
+        path.join(resolveConfigDir(environment, accountHome), ".env"),
+        resolveGatewayDotEnvPath(stateEnvPath, resolveRequiredHomeDir(environment, accountHome)),
+      ] as const;
+    };
+    const trustedEnvPaths = resolveTrustedEnvPaths(selected);
+    const sourcePlan = JSON.stringify(trustedEnvPaths);
+    const beforeDotenv = { ...selected };
+    const files: Array<NonNullable<Awaited<ReturnType<typeof readDotEnvFileAsyncCore>>>> = [];
+    for (const filePath of new Set(trustedEnvPaths)) {
+      if (!filePath || !(await fs.lstat(filePath).catch(ignoreMissingPath))) {
+        continue;
+      }
+      const parsed = await readDotEnvFileAsyncCore({
+        filePath,
+        entryFilter: (key) => GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()),
+      });
+      if (!parsed) {
+        throw new Error(failure);
+      }
+      files.push(parsed);
+    }
+    const appliedKeys = loadParsedDotEnvFiles(files, selected);
+    normalizePaths();
+    if (JSON.stringify(resolveTrustedEnvPaths(selected)) !== sourcePlan) {
+      throw new Error(failure);
+    }
+    const [stateEnvPath, configEnvPath, fallbackEnvPath] = trustedEnvPaths;
+    if (
+      fallbackEnvPath &&
+      [stateEnvPath, configEnvPath].some((filePath) => appliedKeys.get(filePath)?.length)
+    ) {
+      const withoutFallback = { ...selected };
+      for (const key of appliedKeys.get(fallbackEnvPath) ?? []) {
+        if (beforeDotenv[key] === undefined) {
+          delete withoutFallback[key];
+        } else {
+          withoutFallback[key] = beforeDotenv[key];
+        }
+      }
+      if (JSON.stringify(resolveTrustedEnvPaths(withoutFallback)) !== sourcePlan) {
         throw new Error(failure);
       }
     }
