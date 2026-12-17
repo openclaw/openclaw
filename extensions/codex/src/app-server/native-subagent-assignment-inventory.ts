@@ -191,10 +191,7 @@ function recoveryConflict(
   ) {
     return "order";
   }
-  const active = recovery.observedPendingTurns.find((turn) => turn.state === "active");
-  return active && unordered.some((other) => other.nativeTurnId === active.turnId)
-    ? "assignment"
-    : "worker";
+  return "assignment";
 }
 
 function findPendingAssignment(
@@ -247,6 +244,7 @@ export class CodexNativeSubagentAssignmentInventory {
         assignment: CodexNativeSubagentPendingAssignment,
         recovery: ThreadRecovery,
         custody: AgentHarnessCompletionCustody,
+        pending: readonly Pending[],
         existing?: ChildState,
       ) => Promise<void>;
       onSettled: (state: ParentState) => void;
@@ -631,7 +629,7 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           if (recovery.awaitingTurn) {
-            defer(assignment, recovery.awaitingTurn === "history");
+            defer(assignment, false);
             continue;
           }
           const surviving = findPendingAssignment(pending, assignment, recovery);
@@ -687,6 +685,7 @@ export class CodexNativeSubagentAssignmentInventory {
               surviving,
               recovery,
               custody,
+              pending,
               registered.get(surviving.runId),
             );
             await this.drain(state);

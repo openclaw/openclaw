@@ -405,7 +405,7 @@ class Monitor {
         }
         return registered;
       },
-      restore: async (state, assignment, recovery, custody, existing) => {
+      restore: async (state, assignment, recovery, custody, pending, existing) => {
         if (existing) {
           const original = this.parentStates.get(existing.parentThreadId);
           if (
@@ -430,9 +430,14 @@ class Monitor {
         const current = this.knownChildren.get(assignment.childThreadId)?.assignment;
         const order = state.restoredRunIds ?? [];
         const currentIndex = current ? order.indexOf(current.runId) : -1;
+        const replacesRecorded =
+          current?.terminal &&
+          recovery.nativeTurnState === "active" &&
+          recovery.nativeTurnId === assignment.nativeTurnId &&
+          pending.some((row) => row.runId === current.runId && row.recordedCompletion);
         const historical =
           current &&
-          (currentIndex > order.indexOf(assignment.runId) ||
+          ((currentIndex > order.indexOf(assignment.runId) && !replacesRecorded) ||
             ((currentIndex < 0 ||
               (assignment.recordedCompletion &&
                 this.childStates.get(current.runId)?.nativeTurnState === "active")) &&

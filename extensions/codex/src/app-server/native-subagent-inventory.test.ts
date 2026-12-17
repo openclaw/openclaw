@@ -2193,6 +2193,11 @@ describe("native pending assignment inventory through registered monitor admissi
   it.each([
     "active",
     "active before retry",
+    "active partial retry",
+    "active partial retry ordered",
+    "active missing submitted",
+    "active missing submitted ordered",
+    "active missing submitted same ordered",
     "active missing",
     "active missing ordered",
     "active missing same",
@@ -2209,6 +2214,8 @@ describe("native pending assignment inventory through registered monitor admissi
       const f = await fixture();
       const { recorded, second } = initialAndRecorded(f);
       const missing = scenario.includes("missing");
+      const submitted = scenario.includes("submitted");
+      const partial = scenario.includes("partial retry");
       const same = scenario.includes("same");
       const waited = same || scenario.includes("distinct");
       const earlier = {
@@ -2216,6 +2223,18 @@ describe("native pending assignment inventory through registered monitor admissi
         recordedCompletion: missing ? undefined : recorded.recordedCompletion,
         runId: "codex-thread:child-thread:turn:first-turn",
         nativeTurnId: "first-turn",
+        ...(submitted
+          ? {
+              submission: {
+                parentTurnId: "parent-turn",
+                callId: "earlier-input",
+                childThreadId: second.childThreadId,
+                submissionId: "first-turn",
+                predecessorRunId: "codex-thread:child-thread:turn:prior-turn",
+                predecessorNativeTurnId: "prior-turn",
+              },
+            }
+          : {}),
       };
       const active = scenario.startsWith("active");
       const later = active
@@ -2236,6 +2255,9 @@ describe("native pending assignment inventory through registered monitor admissi
         earlier.nativeTurnId,
         same ? "Worker notification" : recorded.recordedCompletion.result,
       );
+      if (submitted) {
+        prependHistory(first, finalHistory("prior-turn", "Prior result"));
+      }
       const last = () =>
         threadRead({
           turnId: later.nativeTurnId,
@@ -2246,7 +2268,13 @@ describe("native pending assignment inventory through registered monitor admissi
       const full = prependHistory(last(), first);
       client.setThreadRead(
         "child-thread",
-        active ? last() : scenario === "failed first read" ? full : first,
+        partial
+          ? emptyHistory()
+          : active
+            ? last()
+            : scenario === "failed first read"
+              ? full
+              : first,
       );
       const parent = await f.register(client);
       onTestFinished(() => closeAssignment(parent, client));
@@ -2272,7 +2300,7 @@ describe("native pending assignment inventory through registered monitor admissi
             assertCurrent: vi.fn(),
           })
           ?.children.map((child) => [child.id, child.status]);
-      client.setThreadRead("child-thread", full);
+      client.setThreadRead("child-thread", partial ? last() : full);
       if (!missing && scenario !== "active before retry" && scenario !== "failed first read") {
         await vi.advanceTimersByTimeAsync(2_000);
       }
