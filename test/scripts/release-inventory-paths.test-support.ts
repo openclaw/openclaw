@@ -18,20 +18,16 @@ export const PUBLICATION_TRANSPORT_PATHS = collectRuntimeImportClosure(process.c
   "scripts/lib/npm-core-release-packages.json",
 ]);
 
-export const SOURCE_ADMISSION_PATHS = [
-  ...new Set([
+export const SOURCE_ADMISSION_PATHS = collectRuntimeImportClosure(
+  process.cwd(),
+  [
     ...publicationSourceToolingPaths,
-    ...collectRuntimeImportClosure(
-      process.cwd(),
-      [
-        "scripts/preflight-frozen-target-contracts.mjs",
-        "scripts/full-release-validation-state.mjs",
-        "scripts/lib/trusted-native-typescript.mjs",
-        "scripts/lib/native-typescript.mts",
-        "scripts/lib/release-qualification-coverage.json",
-        "scripts/lib/frozen-target-compat.sh",
-      ],
-      { includeDynamicImports: true },
-    ),
-  ]),
-];
+    "scripts/preflight-frozen-target-contracts.mjs",
+    "scripts/full-release-validation-state.mjs",
+    "scripts/lib/trusted-native-typescript.mjs",
+    "scripts/lib/native-typescript.mts",
+    "scripts/lib/release-qualification-coverage.json",
+    "scripts/lib/frozen-target-compat.sh",
+  ],
+  { includeDynamicImports: true },
+);

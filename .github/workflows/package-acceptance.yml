@@ -1553,13 +1553,7 @@ jobs:
   summary:
     name: Verify package acceptance
     needs:
-      [
-        resolve_package,
-        package_integrity,
-        npm_12_install_sh,
-        docker_acceptance,
-        package_telegram,
-      ]
+      [resolve_package, package_integrity, npm_12_install_sh, docker_acceptance, package_telegram]
     if: always()
     runs-on: *linux_runner_ubuntu
     timeout-minutes: 5
