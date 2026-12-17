@@ -2,7 +2,12 @@ import { projectLegacyRuntimeContextMessage } from "@openclaw/ai/internal/shared
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
-import { hasRuntimeContextMarker } from "../../llm/types.js";
+import {
+  hasRuntimeContextMarker,
+  labelRuntimeContextContent,
+  RUNTIME_CONTEXT_FOOTER,
+  RUNTIME_CONTEXT_HEADER,
+} from "../../llm/types.js";
 import { readSessionForkSource } from "../../sessions/input-provenance.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { projectRecordedModelPrompt } from "../../sessions/user-turn-transcript.message.js";
@@ -337,13 +342,32 @@ export function validateGeminiTurns(messages: AgentMessage[]): AgentMessage[] {
   return validateGeminiTurnsWithAdapter(messages, agentMessageReplayTurnAdapter);
 }
 
+function projectUserTurnForMerge(turn: PersistedUserTurnMessage) {
+  const message = projectRecordedModelPrompt(turn);
+  if (!message.operatorMessage || hasRuntimeContextMarker(message)) {
+    return projectLegacyRuntimeContextMessage(message);
+  }
+  // Merging removes the operator role, so frame just the update before combining blocks.
+  const { content } = message;
+  if (typeof content !== "string" && !content.every((block) => block.type === "text")) {
+    return message;
+  }
+  const text = typeof content === "string" ? content : content.map((block) => block.text).join("");
+  if (
+    text.startsWith(`${RUNTIME_CONTEXT_HEADER}\n`) &&
+    text.endsWith(`\n${RUNTIME_CONTEXT_FOOTER}`)
+  ) {
+    return message;
+  }
+  return { ...message, content: labelRuntimeContextContent(content) };
+}
+
 function mergeConsecutiveUserTurns(
   previous: PersistedUserTurnMessage,
   current: PersistedUserTurnMessage,
 ): Extract<AgentMessage, { role: "user" }> {
-  const previousMessage = projectLegacyRuntimeContextMessage(projectRecordedModelPrompt(previous));
-  const { operatorMessage: _operatorMessage, ...currentMessage } =
-    projectLegacyRuntimeContextMessage(projectRecordedModelPrompt(current));
+  const previousMessage = projectUserTurnForMerge(previous);
+  const { operatorMessage: _operatorMessage, ...currentMessage } = projectUserTurnForMerge(current);
   const mergedContent = [
     ...normalizeUserContentForMerge(previousMessage.content),
     ...normalizeUserContentForMerge(currentMessage.content),
