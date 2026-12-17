@@ -29,19 +29,19 @@ require the `node` role.
 
 ## Scope levels
 
-| Scope                     | Grants                                                                                                                                            | Also satisfies                                                         |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `operator.read`           | Read-only status, lists, catalog, logs, session reads, retained audit and execution-identity diagnostics, and other non-mutating calls.           | `operator.sessions.read`                                               |
-| `operator.sessions.read`  | Read visible sessions, history, and session metadata without general Gateway read access.                                                         | none                                                                   |
-| `operator.sessions.write` | Read visible sessions, organize owned sessions, and start or continue the authenticated person's own work.                                        | `operator.sessions.read`                                               |
-| `operator.write`          | Mutating operator actions: sending messages, invoking tools, updating talk/voice settings, node command relay.                                    | `operator.read`, both session scopes, `operator.cron`, `operator.talk` |
-| `operator.cron` | Conversation-scoped automation access through an authenticated agent turn. Not direct human mutation or global administration. | none |
-| `operator.admin`          | Administrative access: config mutation, updates, native hooks, reserved namespaces, and high-risk approvals.                                      | every `operator.*` scope                                               |
-| `operator.pairing`        | Device and node pairing management: list, approve, reject, remove, rotate, revoke.                                                                | none                                                                   |
-| `operator.approvals`      | Approval APIs, with an own-request restriction for invited session access.                                                                        | none                                                                   |
-| `operator.questions`      | Listing, reading, answering, and resolving interactive questions.                                                                                 | none                                                                   |
-| `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access.                                                               | none                                                                   |
-| `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                                 | none                                                                   |
+| Scope                     | Grants                                                                                                                                  | Also satisfies                                                         |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `operator.read`           | Read-only status, lists, catalog, logs, session reads, retained audit and execution-identity diagnostics, and other non-mutating calls. | `operator.sessions.read`                                               |
+| `operator.sessions.read`  | Read visible sessions, history, and session metadata without general Gateway read access.                                               | none                                                                   |
+| `operator.sessions.write` | Read visible sessions, organize owned sessions, and start or continue the authenticated person's own work.                              | `operator.sessions.read`                                               |
+| `operator.write`          | Mutating operator actions: sending messages, invoking tools, updating talk/voice settings, node command relay.                          | `operator.read`, both session scopes, `operator.cron`, `operator.talk` |
+| `operator.cron`           | Conversation-scoped automation access through an authenticated agent turn. Not direct human mutation or global administration.          | none                                                                   |
+| `operator.admin`          | Administrative access: config mutation, updates, native hooks, reserved namespaces, and high-risk approvals.                            | every `operator.*` scope                                               |
+| `operator.pairing`        | Device and node pairing management: list, approve, reject, remove, rotate, revoke.                                                      | none                                                                   |
+| `operator.approvals`      | Approval APIs, with an own-request restriction for invited session access.                                                              | none                                                                   |
+| `operator.questions`      | Listing, reading, answering, and resolving interactive questions.                                                                       | none                                                                   |
+| `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access.                                                     | none                                                                   |
+| `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                       | none                                                                   |
 
 Unknown future `operator.*` scopes require an exact match unless the caller
 holds `operator.admin`. Session scopes do not grant general diagnostics,
