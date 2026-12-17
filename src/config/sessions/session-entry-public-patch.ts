@@ -152,10 +152,19 @@ export function preserveGenerationPrivateFields(
   if (!editTitle) {
     // A delivery change may have restored a saved title. Compare the read
     // identity to that selection so a stale copy cannot relabel a newer title.
-    const matchesSelection = editCopiedTitleSource &&
+    const matchesSelection =
+      editCopiedTitleSource &&
       patch.topicName === publicPatch.topicName &&
-      sessionThreadTitleRoute({ topicName: patch.topicName, topicNameRoute: patch.topicNameRoute, delivery: nextDelivery }) === (publicPatch.topicNameRoute ?? undefined);
-    if (patch.topicName && Object.hasOwn(publicPatch, "topicNameSource") && (!scopedSnapshot || matchesSelection)) {
+      sessionThreadTitleRoute({
+        topicName: patch.topicName,
+        topicNameRoute: patch.topicNameRoute,
+        delivery: nextDelivery,
+      }) === (publicPatch.topicNameRoute ?? undefined);
+    if (
+      patch.topicName &&
+      Object.hasOwn(publicPatch, "topicNameSource") &&
+      (!scopedSnapshot || matchesSelection)
+    ) {
       patch.topicNameSource = publicPatch.topicNameSource;
     }
     return patch;
