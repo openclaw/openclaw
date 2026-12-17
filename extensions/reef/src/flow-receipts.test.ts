@@ -294,6 +294,24 @@ describe("ReefMessageFlow delivery receipts", () => {
     expect(await eventCount(audit, "confirm_delivery")).toBe(1);
   });
 
+  it("settles a send as rejected when the peer could not open it", async () => {
+    const { flow, trusted, audit, peerKeys: alice } = await createFlow();
+    const id = await flow.send("alice", "expected body");
+    const receipt = signedReceipt(alice, id, "expected body", {
+      category: "undeliverable",
+      bodyHash: "c".repeat(64),
+    });
+
+    await expect(flow.processEntries([receiptEntry(receipt)])).resolves.toMatchObject([
+      { id, peer: "alice", category: "undeliverable" },
+    ]);
+    expect(await eventCount(audit, "confirm_delivery")).toBe(1);
+    expect(await eventCount(audit, "invalid_delivery_receipt")).toBe(0);
+    expect((await trusted.readOutboundDelivery("alice", id))?.delivery.rejection).toMatchObject({
+      category: "undeliverable",
+    });
+  });
+
   it("quarantines peer-signed receipt conflicts without consuming outbound state", async () => {
     const { flow, trusted, audit, peerKeys: alice } = await createFlow();
     const id = await flow.send("alice", "expected body");
