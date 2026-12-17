@@ -28,6 +28,8 @@ shell’s Node is unsupported. Uninstall follows the manager’s unit path, rega
 of the shell’s configuration directory. For named profiles,
 `openclaw-gateway-<profile>.service` takes precedence over legacy
 `openclaw-<profile>.service` in the shell’s directory.
+For the default profile, reinstall also refreshes a verified existing
+`openclaw.service` in place when `OPENCLAW_SYSTEMD_UNIT` is unset.
 
 On macOS, uninstall verifies the selected profile’s saved and loaded LaunchAgent
 before stopping or removal. Unrelated or unverifiable jobs remain unchanged. Bun

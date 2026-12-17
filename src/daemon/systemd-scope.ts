@@ -780,7 +780,9 @@ export async function resolveLegacySystemdUninstallTarget(
 export async function resolveLegacySystemdInstallUnit(
   env: GatewayServiceEnv,
 ): Promise<SystemdServiceReadTarget | undefined> {
-  const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
+  const legacy =
+    resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE) ??
+    (!isNamedProfile(env) && !env.OPENCLAW_SYSTEMD_UNIT?.trim() ? "openclaw.service" : undefined);
   if (!legacy || isNodeSystemdEnvironment(env)) {
     return undefined;
   }

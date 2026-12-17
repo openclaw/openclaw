@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { resolveStateDir } from "../config/paths.js";
+import { isNamedProfile, resolveStateDir } from "../config/paths.js";
 import {
   isUnresolvedShellReference,
   readStateDirDotEnvFromStateDir,
@@ -222,7 +222,7 @@ async function withSystemdInstall<T>(
     async () => {
       await assertSystemdAvailable(args.env);
       const legacy = await resolveLegacySystemdInstallUnit(args.env);
-      if (!legacy) {
+      if (!legacy || !isNamedProfile(args.env)) {
         await assertSystemdInstallAllowed(args.env);
       }
       return legacy;

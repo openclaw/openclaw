@@ -82,13 +82,17 @@ async function createInstallFixture() {
   return { env, unit, environment, originals, installArgs };
 }
 
-async function legacyProfile() {
+async function legacyProfile(profileName = "work") {
   const { unit, installArgs, environment } = await createInstallFixture();
-  const name = "openclaw-work.service";
+  const name = profileName ? `openclaw-${profileName}.service` : "openclaw.service";
   const legacy = path.join(path.dirname(unit), name);
   await fs.rename(unit, legacy);
   const { HOME, OPENCLAW_STATE_DIR } = installArgs.env;
-  const profile = { HOME, OPENCLAW_STATE_DIR, OPENCLAW_PROFILE: "work" };
+  const profile = {
+    HOME,
+    OPENCLAW_STATE_DIR,
+    ...(profileName ? { OPENCLAW_PROFILE: profileName } : {}),
+  };
   const programArguments = [process.execPath, path.join(process.cwd(), "openclaw.mjs"), "gateway"];
   const stage = () => {
     native.read.mockResolvedValue({ programArguments, environment: profile, sourcePath: legacy });
@@ -264,10 +268,18 @@ it("refuses an unknown legacy launcher without suggesting a service override", a
   await expect(stage()).rejects.toThrow("Check the service command");
 });
 
-it.each([false, true])(
-  "reinstalls a legacy profile twice without changing its saved override (saved=%s)",
-  async (hasOverride) => {
-    const { unit, installArgs, name, legacy, profile, programArguments } = await legacyProfile();
+it.each([
+  ["work", false],
+  ["work", true],
+  ["", true],
+] as const)(
+  "reinstalls a legacy profile %s twice without changing its saved override (saved=%s)",
+  async (profileName, hasOverride) => {
+    const { unit, installArgs, name, legacy, profile, programArguments } =
+      await legacyProfile(profileName);
+    const canonicalName = profileName
+      ? `openclaw-gateway-${profileName}.service`
+      : "openclaw-gateway.service";
     native.active.mockResolvedValue({ ok: true, value: true });
     native.exec.mockImplementation(async (_, args) =>
       nativeExit(args[0] === "is-enabled" ? "enabled" : ""),
@@ -281,26 +293,30 @@ it.each([false, true])(
         programArguments,
         environment: savedEnv,
         sourcePath: legacy,
+        definitionPaths: [legacy],
       });
       const before = await fs.readFile(legacy, "utf8");
       const result = await installSystemdService({
         ...installArgs,
         env: profile,
-        environment: { ...profile, OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-work.service" },
+        environment: {
+          ...profile,
+          OPENCLAW_SYSTEMD_UNIT: canonicalName,
+        },
         programArguments,
       });
       expect(result.unitPath).toBe(legacy);
       expect(await fs.readFile(`${legacy}.bak`, "utf8")).toBe(before);
       const saved = parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8"));
-      expect(saved.OPENCLAW_PROFILE).toBe("work");
+      expect(saved.OPENCLAW_PROFILE).toBe(profileName || undefined);
       expect(saved.OPENCLAW_SYSTEMD_UNIT).toBe(override);
       savedEnv = { ...profile, ...saved };
     }
     const restarts = native.exec.mock.calls.filter(([, args]) => args[0] === "restart");
     expect(restarts.map(([, args]) => args[1])).toEqual([name, name]);
-    await expect(
-      fs.stat(path.join(path.dirname(unit), "openclaw-gateway-work.service")),
-    ).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(fs.stat(path.join(path.dirname(unit), canonicalName))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   },
 );
 
