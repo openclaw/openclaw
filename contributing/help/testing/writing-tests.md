@@ -21,7 +21,7 @@ consolidating coverage. Use synthetic content and keep credentials out of captur
 Apply the [test value gate](https://github.com/openclaw/openclaw/blob/main/.agents/skills/test-audit/SKILL.md)
 and [proof policy](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-testing/SKILL.md#proof-policy).
 For requests, paid calls, recovery, defaults, or performance claims, read the
-[scenario contracts](/help/testing/boundary-scenarios#scenario-contracts) before
+[scenario contracts](boundary-scenarios.md#scenario-contracts) before
 changing code or proof. Too many private controls suggest fragmented ownership,
 not a need for test-only exports.
 
@@ -39,7 +39,7 @@ PRs state both.
   in `scripts/lib/ci-node-test-plan.mts`. Weigh PR risk against release detection;
   keep coverage without duplicate release tests. Preserve assigned configs and
   process/timer policies; product E2E/live stays separate. See
-  [maintainer-tooling routing](/ci/scope-and-routing/node-test-lanes).
+  [maintainer-tooling routing](https://docs.openclaw.ai/ci/scope-and-routing/node-test-lanes).
 - Inject clocks; do not add real timers, sleeps, or polling. Claim ports through
   `src/test-utils/port-claims.ts`, isolate each file's state, and reuse suite-level
   Gateway/process fixtures; never boot one per test when a suite-level fixture
@@ -47,34 +47,34 @@ PRs state both.
   serial configs or worker pins.
 - Async E2E waits: produced state, never action return.
 - For compiled subprocesses and legacy timeout helpers, follow the
-  [collection/preload and timeout migration recipes](/help/testing/fixtures#compiled-subprocesses-and-timeout-helpers).
+  [collection/preload and timeout migration recipes](fixtures.md#compiled-subprocesses-and-timeout-helpers).
 
 ## Test Temp Directories
 
-Use [temporary directory and executable fixture recipes](/help/testing/fixtures#test-temp-directories)
+Use [temporary directory and executable fixture recipes](fixtures.md#test-temp-directories)
 for shared cleanup, bare-directory exceptions, and close-on-exec copies.
 
 ## Agent reliability evals (skills)
 
 For skill selection, compliance, and multi-turn workflow evals, use the
-[fixture guide](/help/testing/fixtures#agent-reliability-evals-skills).
+[fixture guide](fixtures.md#agent-reliability-evals-skills).
 
 ## Module mocks and export completeness
 
-Follow the [mock recipe](/help/testing/fixtures#module-mocks-and-export-completeness)
+Follow the [mock recipe](fixtures.md#module-mocks-and-export-completeness)
 for export preservation, state-isolating mocks, annotations, and the shrinking baseline.
 
 ## Raw SQLite state access
 
 Before raw database reads or file snapshots, follow the
-[async close contract](/help/testing/fixtures#raw-sqlite-state-access).
+[async close contract](fixtures.md#raw-sqlite-state-access).
 
 <a id="skills-watchers" />
 
 ## Skills discovery
 
 Close the background worker and isolate passive refresh as described in
-[discovery cleanup](/help/testing/fixtures#skills-discovery).
+[discovery cleanup](fixtures.md#skills-discovery).
 
 ## Flake triage
 

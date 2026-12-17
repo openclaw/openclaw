@@ -22,7 +22,7 @@ Use the commands below for the suite you need:
 - Linux VM QA: `pnpm openclaw qa suite --runner multipass --scenario channel-chat-baseline`
 
 The QA site requires Docker and source (the npm tarball omits QA Lab); the VM
-runner requires Multipass. See [QA runners](/help/testing/qa-runners).
+runner requires Multipass. See [QA runners](qa-runners.md).
 
 PR CI owns broad proof. After CI fails, run `pnpm test:ci-failed <pr>` and read
 the pre-existing/new/unknown classification. Fix new failures and investigate
@@ -40,7 +40,7 @@ stable Gateway. The independent Stable Release Source Compatibility workflow
 reverses that direction using a frozen stable repository release for native
 client rebuilds, the candidate checkout for the Gateway, and the reviewed
 qualification checkout for harness code. This is not exact store-binary coverage. See
-[released app compatibility](/help/testing/released-app-compatibility) for inputs,
+[released app compatibility](released-app-compatibility.md) for inputs,
 proof boundaries, and remaining native runtime validation.
 
 ## Runner exit status
@@ -75,7 +75,7 @@ maintainer leaves in mixed fast configs: product-only PRs and main omit it,
 tooling-owner PRs select their affected files (with full-family fallback for unresolved owners), and manual CI and Full Release Validation
 retain it. Keep tests in their assigned configs, with their process and timer
 policies, so new files inherit the same owner routing. Dedicated product E2E
-and live tests remain outside this tier. See [Node test lanes](/ci/scope-and-routing/node-test-lanes).
+and live tests remain outside this tier. See [Node test lanes](https://docs.openclaw.ai/ci/scope-and-routing/node-test-lanes).
 
 ### PostgreSQL conformance
 
@@ -299,7 +299,7 @@ Native dependency policy:
       reserves 25% of RAM even for two heavy test processes. Interactive local
       sizing is unchanged; explicit worker overrides, load backoff, process
       memory constraints, free-memory pressure limits, and the 16-worker cap
-      still apply. See [CI worker sizing](/ci/capacity#vitest-worker-sizing)
+      still apply. See [CI worker sizing](https://docs.openclaw.ai/ci/capacity#vitest-worker-sizing)
       for the measurements and workflow limits.
     - The base Vitest config marks the projects/config files as
       `forceRerunTriggers` so changed-mode reruns stay correct when test
@@ -359,7 +359,7 @@ Native dependency policy:
     - `pnpm test:perf:profile:runner` writes runner CPU+heap profiles for
       the unit suite with file parallelism disabled. Profiles span each worker's
       files and finish before teardown acknowledgement, including failed runs.
-      Both commands print their output directory; see [Test performance tooling](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/performance.md#test-performance-tooling)
+      Both commands print their output directory; see [Test performance tooling](../../reference/test/performance.md#test-performance-tooling)
       for output selection, capture boundaries, and supported runners.
 
   </Accordion>
@@ -393,7 +393,7 @@ Native dependency policy:
 
 The node-worker process group runs on owner-changing PRs and hourly main CI.
 Its explicit inventory, selection, and capacity policy are documented in
-[Node test lanes](/ci/scope-and-routing/node-test-lanes).
+[Node test lanes](https://docs.openclaw.ai/ci/scope-and-routing/node-test-lanes).
 
 - Command: `pnpm test:e2e:gateway`
 - Config: `test/vitest/vitest.e2e.config.ts`
@@ -431,7 +431,7 @@ Its explicit inventory, selection, and capacity policy are documented in
   - On Linux, install missing Chromium system libraries as root: `pnpm --dir ui exec playwright install-deps chromium`
   - The workboard native-bundle suite also needs WebKit with system dependencies (`pnpm --dir ui exec playwright install --with-deps webkit`); Crabbox Linux hydration installs both browser prerequisites
 
-The dedicated real-Gateway CI lane uses `test/vitest/vitest.ui-e2e-prebuilt.config.ts` after `OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm build` completes in each clean checkout. The separate artifact job retains SDK declaration validation. The planner balances existing serial files and selected standalone companions in one row, with the remaining audited parallel files in another. The companions share the existing two-worker phase after serial execution without an extra bundled preview. The real node/SSH desktop resize tour is release-only: when its file is selected by full manual/release validation or a direct spec edit, the first row runs `node --import tsx scripts/test-desktop-resize-real.mts` once for both carriers. The bootstrap remains required; invoking the desktop spec without its real fixture is not equivalent proof. Frequent resize, revocation, view-only filtering, takeover, and UI sizing tests remain in ordinary CI. Placement consumes the parallel-eligibility allowlist from `vitest.ui-paths.mjs` without changing Vitest scheduling. Each selected file has one CI owner; the desktop bootstrap executes each carrier once. Full manual and release selection retain the complete inventory. Prebuilt previews borrow the validated standard Control UI assets without rebuilding or deleting them; default mocked Gateway hellos use the same artifact identity, and explicit mock identity overrides still apply. Ordinary local runs retain their private builds. Keep source and built outputs unchanged until all workers and children finish. Fixtures retain their private HOME, state, ports, cleanup, and existing worker limits. Readiness failures stop without rebuilding or falling back. The ordinary local config keeps real-Gateway files serial; frozen targets and older planners retain one complete CI row and their own config/command. See [CI](/ci) for the resource policy and timing evidence.
+The dedicated real-Gateway CI lane uses `test/vitest/vitest.ui-e2e-prebuilt.config.ts` after `OPENCLAW_BUILD_PRIVATE_QA=1 OPENCLAW_RUN_NODE_SKIP_DTS_BUILD=1 pnpm build` completes in each clean checkout. The separate artifact job retains SDK declaration validation. The planner balances existing serial files and selected standalone companions in one row, with the remaining audited parallel files in another. The companions share the existing two-worker phase after serial execution without an extra bundled preview. The real node/SSH desktop resize tour is release-only: when its file is selected by full manual/release validation or a direct spec edit, the first row runs `node --import tsx scripts/test-desktop-resize-real.mts` once for both carriers. The bootstrap remains required; invoking the desktop spec without its real fixture is not equivalent proof. Frequent resize, revocation, view-only filtering, takeover, and UI sizing tests remain in ordinary CI. Placement consumes the parallel-eligibility allowlist from `vitest.ui-paths.mjs` without changing Vitest scheduling. Each selected file has one CI owner; the desktop bootstrap executes each carrier once. Full manual and release selection retain the complete inventory. Prebuilt previews borrow the validated standard Control UI assets without rebuilding or deleting them; default mocked Gateway hellos use the same artifact identity, and explicit mock identity overrides still apply. Ordinary local runs retain their private builds. Keep source and built outputs unchanged until all workers and children finish. Fixtures retain their private HOME, state, ports, cleanup, and existing worker limits. Readiness failures stop without rebuilding or falling back. The ordinary local config keeps real-Gateway files serial; frozen targets and older planners retain one complete CI row and their own config/command. See [CI](https://docs.openclaw.ai/ci) for the resource policy and timing evidence.
 
 ### Network-isolated local E2E
 
@@ -443,7 +443,7 @@ optional missing-browser skips remain unchanged. If later Gateway readiness
 expires, its error also retains the last completed HTTP failure so a final
 deadline-edge timeout does not hide useful status and error-category evidence.
 
-Gateway-hosted exec can inherit the [secret egress proxy](/gateway/secrets/secret-store-and-egress#secret-egress-proxy). Loopback HTTP is still subject to proxy authentication. A successful Node preflight does not prove that WebKit can reach the same preview.
+Gateway-hosted exec can inherit the [secret egress proxy](https://docs.openclaw.ai/gateway/secrets/secret-store-and-egress#secret-egress-proxy). Loopback HTTP is still subject to proxy authentication. A successful Node preflight does not prove that WebKit can reach the same preview.
 
 On Linux with the Gateway’s credentialed HTTP proxy, ordinary `pnpm test:ui:e2e` runs (including full-suite and sharded runs) automatically put the browser and fixture on private loopback using the rootless Podman launcher below. Calling `scripts/run-vitest.mjs run` with the standard UI E2E config selects the same route. Prepare the pinned Playwright image locally first. Missing prerequisites fail rather than falling back to the proxy. Host-only scenario settings and artifact exports are rejected rather than silently dropped. Full-suite and shard discovery stop if a matching test would be left out of the snapshot. Stage a new source test, or move it outside excluded private paths. Watch on a keyless host: the isolated snapshot cannot observe subsequent edits. Unproxied watch and CI retain their normal browser preparation.
 
@@ -612,7 +612,7 @@ The transport check uses a synthetic conversation; the live agent scenario adds
 persisted prompt-projection rehydration. The separate
 `pnpm test:docker:live-anthropic-cache` lane checks the installed candidate
 package's Anthropic builders in the stable/full Docker `core` chunk. See
-[Docker cache proof](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/docker.md#anthropic-runtime-context-cache-regression)
+[Docker cache proof](../../reference/test/docker.md#anthropic-runtime-context-cache-regression)
 for that package boundary.
 
 ### Advisory Bun release checks
@@ -672,9 +672,9 @@ For the live model matrix, CLI backend smokes, ACP smokes, Codex app-server
 harness, and all media-provider live tests (Deepgram, BytePlus, ComfyUI,
 image, music, video, media harness) - plus credential handling for live runs
 
-- see [Testing live suites](/help/testing-live). For the dedicated update and
+- see [Testing live suites](../testing-live.md). For the dedicated update and
   plugin validation checklist, see
-  [Testing updates and plugins](/help/testing-updates-plugins).
+  [Testing updates and plugins](../testing-updates-plugins.md).
 
 ## Docs sanity
 

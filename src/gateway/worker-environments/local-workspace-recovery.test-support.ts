@@ -187,7 +187,10 @@ async function prepareOversizedArtifact(fixture: WorkspaceRecoveryFixture) {
   return { ...sandbox, first, projection, artifact, readProjection };
 }
 
-export async function proveOversizedWorkspaceOmission(fixture: WorkspaceRecoveryFixture) {
+export async function proveOversizedWorkspaceOmission(
+  fixture: WorkspaceRecoveryFixture,
+  signal: AbortSignal,
+) {
   const { owner, canonical } = fixture;
   const { cfg, prepareSandbox, readNotice, first, projection, artifact, readProjection } =
     await prepareOversizedArtifact(fixture);
@@ -195,17 +198,35 @@ export async function proveOversizedWorkspaceOmission(fixture: WorkspaceRecovery
   const eligible = path.join(projection, "exact-limit.bin");
   await fs.writeFile(eligible, "at the limit");
   await fs.truncate(eligible, oversizedBytes - 1);
-  await first!.checkpoint();
+  const sessions = await import("../../config/sessions/session-accessor.js");
+  const append = sessions.appendSessionTranscriptReport;
+  async function checkpointWithNotice(workspace: NonNullable<typeof first>) {
+    const written = createDeferred<ReturnType<typeof append>>();
+    using _ = vi.spyOn(sessions, "appendSessionTranscriptReport").mockImplementation((...args) => {
+      const result = append(...args);
+      const [target, report] = args;
+      if (
+        target.sessionId === owner.sessionId &&
+        report.kind === "custom" &&
+        report.customTypes.includes(WORKSPACE_HISTORY_NOTE_TRANSCRIPT_TYPE)
+      ) {
+        written.resolve(result);
+      }
+      return result;
+    });
+    await workspace.checkpoint();
+    await withinTest(written.promise, signal);
+  }
+  await checkpointWithNotice(first!);
   expect(await readProjection()).toMatchObject({ pending_ref: null, pending_target: null });
   expect(await fileDigest(path.join(canonical, "exact-limit.bin"))).toBe(
     await fileDigest(eligible),
   );
-  const expectNotice = (detail: string) =>
-    vi.waitFor(async () => {
-      const notice = await readNotice();
-      expect(notice.ok && notice.value?.content).toContain(artifactPath);
-      expect(notice.ok && notice.value?.content).toContain(detail);
-    });
+  const expectNotice = async (detail: string) => {
+    const notice = await readNotice();
+    expect(notice.ok && notice.value?.content).toContain(artifactPath);
+    expect(notice.ok && notice.value?.content).toContain(detail);
+  };
   await expectNotice("64 MiB");
   const quiescence = await import("../../agents/sandbox/local-workspace-quiescence.js");
   using pause = vi.spyOn(quiescence, "quiesceLocalWorkspace");
@@ -256,7 +277,7 @@ export async function proveOversizedWorkspaceOmission(fixture: WorkspaceRecovery
   await fs.truncate(source, oversizedBytes);
   const sourceHash = await fileDigest(source);
   await writeText(projection, "next.txt", "next command\n");
-  await resumed!.checkpoint();
+  await checkpointWithNotice(resumed!);
   await expectText(canonical, "source.txt", guestSourceText);
   await expectText(canonical, "next.txt", "next command\n");
   expect(await fileDigest(source)).toBe(sourceHash);
