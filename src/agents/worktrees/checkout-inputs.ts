@@ -98,9 +98,9 @@ export async function prepareWorktreePromptFiles(
     checkoutOptions: GitCommandOptions;
     onMaterializationStart?: () => void;
   },
-): Promise<boolean> {
+): Promise<string[] | undefined> {
   if (!(await resolveWorktreeCheckoutKey(options, "prompt"))) {
-    return false;
+    return undefined;
   }
   options.onMaterializationStart?.();
   await options.git.require(
@@ -109,11 +109,8 @@ export async function prepareWorktreePromptFiles(
     options.checkoutOptions,
   );
   const paths = await promptPaths(options);
-  if (!paths) {
-    return false;
-  }
-  if (!paths.length) {
-    return true;
+  if (!paths?.length) {
+    return paths;
   }
   const attributes = await options.git.worker.buffered(
     options.destination,
@@ -131,7 +128,7 @@ export async function prepareWorktreePromptFiles(
         /^(?:text|eol|diff|merge|linguist-[a-z-]+)$/u.test(field.toString("utf8")),
     );
   if (!safeAttributes) {
-    return false;
+    return undefined;
   }
   const attributeFiles = paths
     .filter((name) => path.posix.basename(name) === ".gitattributes")
@@ -149,5 +146,5 @@ export async function prepareWorktreePromptFiles(
       );
     }
   }
-  return true;
+  return paths;
 }

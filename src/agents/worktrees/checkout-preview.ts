@@ -13,7 +13,34 @@ import { retainWorktreePreview } from "./orphan-paths.js";
 import type { ResolvedRepository } from "./repository-paths.js";
 import { prepareWorktreeDestination, readWorktreeGitInventory } from "./service-preparation.js";
 
+type PreviewFiles = { file: string; content: Buffer; mode: number }[];
+
+export type CheckoutPreviewInputs = {
+  repository: ResolvedRepository;
+  commit: string;
+  recordRef?: string;
+  id: string;
+  name: string;
+  worktreePath: string;
+  files: PreviewFiles;
+  listing?: { relative: string; entries: { name: string; isDirectory: boolean; mode: string }[] };
+};
+
+async function captureInputs(directory: string, paths: string[], index: string) {
+  if (paths.length > 128 || (await fs.stat(index)).size > 8 * 1024 ** 2) {
+    return;
+  }
+  return await Promise.all(
+    [...paths.map((file) => path.join(directory, file)), index].map(async (file) => ({
+      file,
+      mode: (await fs.stat(file)).mode,
+      content: await fs.readFile(file),
+    })),
+  );
+}
+
 export async function prepareCheckoutPreview(params: {
+  cached?: CheckoutPreviewInputs;
   repository: ResolvedRepository;
   commit?: string;
   configuredRoot?: string;
@@ -21,36 +48,36 @@ export async function prepareCheckoutPreview(params: {
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }) {
-  const { repository } = params;
+  const { repository, cached } = params;
   if (
     (await worktreePathExists(path.join(repository.sourceRoot, ".worktreeinclude"))) ||
     (await worktreePathExists(path.join(repository.sourceRoot, ".openclaw", "worktree-setup.sh")))
   ) {
     return;
   }
-  const { commit, recordRef } = params.commit
-    ? { commit: params.commit, recordRef: undefined }
-    : await resolveWorktreeBase(
-        repository.repoRoot,
-        undefined,
-        params.signal,
-        params.assertCurrent,
-      );
-  const id = randomUUID();
-  const {
-    root,
-    name,
-    worktreePath: directory,
-  } = await prepareWorktreeDestination({
-    env: process.env,
-    configuredRoot: params.configuredRoot,
-    repository,
-    gitInventory: await readWorktreeGitInventory(repository.repoRoot),
-    suggestedName: params.suggestedName ?? createCrustaceanSlug(),
-    worktreeId: id,
-  });
+  const { commit, recordRef } =
+    cached ??
+    (params.commit
+      ? { commit: params.commit, recordRef: undefined }
+      : await resolveWorktreeBase(
+          repository.repoRoot,
+          undefined,
+          params.signal,
+          params.assertCurrent,
+        ));
+  const id = cached?.id ?? randomUUID();
+  const { name, worktreePath: directory } =
+    cached ??
+    (await prepareWorktreeDestination({
+      env: process.env,
+      configuredRoot: params.configuredRoot,
+      repository,
+      gitInventory: await readWorktreeGitInventory(repository.repoRoot),
+      suggestedName: params.suggestedName ?? createCrustaceanSlug(),
+      worktreeId: id,
+    }));
   params.assertCurrent?.();
-  await fs.mkdir(root, { recursive: true });
+  await fs.mkdir(path.dirname(directory), { recursive: true });
   await using cleanup = new AsyncDisposableStack();
   cleanup.use(retainWorktreePreview(directory));
   await fs.mkdir(directory, { mode: 0o700 });
@@ -65,18 +92,62 @@ export async function prepareCheckoutPreview(params: {
       GIT_NO_LAZY_FETCH: "1",
     },
   };
-  const prepared = await withWorktreeGitConfig(directory, false, options, (git) =>
-    prepareWorktreePromptFiles({
-      ...repository,
-      destination: directory,
-      commit,
-      git,
-      gitOptions: options,
-      checkoutOptions: options,
-    }),
-  );
-  if (!prepared) {
-    return;
+  let inputs = cached;
+  if (cached) {
+    await Promise.all(
+      cached.files.map(async ({ file, content, mode }) => {
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, content, { mode, flag: "wx" });
+      }),
+    );
+  } else {
+    const prepared = await withWorktreeGitConfig(directory, false, options, (git) =>
+      prepareWorktreePromptFiles({
+        ...repository,
+        destination: directory,
+        commit,
+        git,
+        gitOptions: options,
+        checkoutOptions: options,
+      }),
+    );
+    if (!prepared) {
+      return;
+    }
+    const captured = await captureInputs(directory, prepared, options.env.GIT_INDEX_FILE);
+    if (captured) {
+      inputs = {
+        repository,
+        commit,
+        recordRef,
+        id,
+        name,
+        worktreePath: directory,
+        files: captured,
+      };
+    }
+  }
+  async function list(relative: string) {
+    if (inputs?.listing?.relative === relative) {
+      return inputs.listing.entries;
+    }
+    const result = await runGitBuffered(
+      directory,
+      ["ls-tree", "-z", `${commit}:${relative}`],
+      options,
+    );
+    if (result.code !== 0 || result.termination !== "exit") {
+      throw commandError("git ls-tree", result);
+    }
+    const entries = parseGitTreePaths(result.stdout).map((entry) => ({
+      name: entry.path.toString("utf8"),
+      mode: entry.mode,
+      isDirectory: entry.mode === "040000",
+    }));
+    if (inputs && result.stdout.byteLength <= 256 * 1024) {
+      inputs.listing = { relative, entries };
+    }
+    return entries;
   }
   const readers = new Set<Promise<void>>();
   cleanup.defer(async () => {
@@ -84,6 +155,7 @@ export async function prepareCheckoutPreview(params: {
   });
   const files = cleanup.move();
   return {
+    inputs,
     id,
     directory,
     name,
@@ -111,16 +183,16 @@ export async function prepareCheckoutPreview(params: {
       if (relative === ".git" || relative.startsWith(".git/")) {
         return false;
       }
-      const entry = await runGit(
-        directory,
-        ["--literal-pathspecs", "ls-tree", "-z", commit, "--", relative],
-        options,
+      const parent = path.posix.dirname(relative);
+      const basename = path.posix.basename(relative);
+      const entry = (await list(parent === "." ? "" : parent)).find(
+        (item) => item.name === basename,
       );
-      if (entry.code !== 0 || (entry.stdout && !entry.stdout.startsWith("100"))) {
-        return false;
-      }
-      if (!entry.stdout) {
+      if (!entry) {
         return true;
+      }
+      if (!entry.mode.startsWith("100")) {
+        return false;
       }
       const result = await runGit(
         directory,
@@ -133,19 +205,7 @@ export async function prepareCheckoutPreview(params: {
       if (!isPathInside(directory, file)) {
         return;
       }
-      const relative = path.relative(directory, file).split(path.sep).join("/");
-      const result = await runGitBuffered(
-        directory,
-        ["ls-tree", "-z", `${commit}:${relative}`],
-        options,
-      );
-      if (result.code !== 0 || result.termination !== "exit") {
-        throw commandError("git ls-tree", result);
-      }
-      return parseGitTreePaths(result.stdout).map((entry) => ({
-        name: entry.path.toString("utf8"),
-        isDirectory: entry.mode === "040000",
-      }));
+      return list(path.relative(directory, file).split(path.sep).join("/"));
     },
   };
 }

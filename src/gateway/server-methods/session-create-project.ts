@@ -10,7 +10,12 @@ import {
 import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
-import type { CheckoutPreview } from "../../agents/worktrees/checkout-preview.js";
+import type {
+  CheckoutPreview,
+  CheckoutPreviewInputs,
+} from "../../agents/worktrees/checkout-preview.js";
+import { worktreePathExists } from "../../agents/worktrees/git.js";
+import { resolveManagedWorktreeRoot } from "../../agents/worktrees/storage-root.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -25,6 +30,8 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { assertAgentRunLifecycleGenerationCurrent } from "../../infra/agent-events.js";
 import { emitAgentRunStatusEvent } from "../../infra/agent-run-status-events.js";
 import { toErrorObject } from "../../infra/errors.js";
+import { readGitMetadataDirectories } from "../../infra/git-root.js";
+import { LruCache } from "../../infra/lru-cache.js";
 import { KeyedAsyncQueue } from "../../plugin-sdk/keyed-async-queue.js";
 import {
   materializeProjectClone,
@@ -67,6 +74,10 @@ import type { GatewayRequestHandlerOptions } from "./types.js";
 const SESSION_PROJECT_OWNERSHIP_ERROR =
   "Session changed while preparing its project; retry the task.";
 const workspacePreparations = new KeyedAsyncQueue();
+const previewInputs = new LruCache<CheckoutPreviewInputs>(64, {
+  maxBytes: 32 * 1024 ** 2,
+  sizeOf: (input) => input.files.reduce((sum, file) => sum + file.content.byteLength, 0),
+});
 
 type RepositorySource = NonNullable<SessionsCreateParams["repository"]>;
 
@@ -470,6 +481,24 @@ export async function prepareSessionWorkspaceForRun(params: {
         !saved.spawnedBy
           ? params.onPreview
           : undefined;
+      const previewKey = JSON.stringify([
+        storePath,
+        agentId,
+        sessionKey,
+        saved.sessionId,
+        saved.lifecycleRevision,
+        saved.projectId,
+        pending,
+        resolveManagedWorktreeRoot(process.env, cfg.worktreeRoot),
+      ]);
+      const previous = onPreview && !project ? previewInputs.peek(previewKey) : undefined;
+      previewInputs.delete(previewKey);
+      const cached =
+        previous &&
+        readGitMetadataDirectories(directory)?.commonDir === previous.repository.commonDir &&
+        !(await worktreePathExists(previous.worktreePath))
+          ? previous
+          : undefined;
       pending ??= { titleSource: "" };
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
       if (!pending.baseCommit && project?.source === "cloned") {
@@ -488,7 +517,13 @@ export async function prepareSessionWorkspaceForRun(params: {
           : await prepareDefault();
         acceptedBase = base && { baseRef: base.recordRef, baseCommit: base.commit };
       }
-      if (pending.baseRef && !pending.baseCommit && !acceptedBase && (!params.promote || project)) {
+      if (
+        pending.baseRef &&
+        !pending.baseCommit &&
+        !acceptedBase &&
+        !cached &&
+        (!params.promote || project)
+      ) {
         if (await namesRemoteDefault(directory, pending.baseRef, signal)) {
           status("preparing_worktree_base");
         }
@@ -540,7 +575,15 @@ export async function prepareSessionWorkspaceForRun(params: {
         },
         workspace: directory,
         name: pending.name,
-        onPreview,
+        cached,
+        onPreview: onPreview
+          ? (view) => {
+              if (view.inputs && !project) {
+                previewInputs.set(previewKey, view.inputs);
+              }
+              onPreview(view);
+            }
+          : undefined,
         beforeCheckout,
         promote: params.promote,
         baseRef: acceptedBase?.baseRef ?? pending.baseRef,

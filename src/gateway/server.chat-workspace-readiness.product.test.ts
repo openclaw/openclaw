@@ -14,6 +14,7 @@ import {
 } from "../../test/helpers/promise.js";
 import "../agents/embedded-agent.js";
 import * as workspaceReadiness from "../agents/workspace-readiness.js";
+import * as checkoutInputs from "../agents/worktrees/checkout-inputs.js";
 import { gitIdentity } from "../agents/worktrees/git-fixture.test-support.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { readRegistryWorktrees } from "../agents/worktrees/registry-read.js";
@@ -283,7 +284,7 @@ it(
         channels: { "readiness-chat": { enabled: true } },
         tools: {
           profile: "full",
-          allow: ["read", "write", "message"],
+          allow: ["read", "ls", "write", "message"],
           codeMode: false,
           toolSearch: false,
         },
@@ -513,19 +514,22 @@ it(
       await requireGit(repo, ["remote", "set-head", "origin", "main"]);
       await fs.writeFile(path.join(repo, "src/remaining.txt"), "uncommitted edit");
       nextCall = createDeferred<ProviderCall>();
-      const deferred = await createWorktree<{ key: string; runId: string }>("readiness-lazy", {
-        worktreeName: undefined,
-        worktreeBaseRef: "main",
-        message: userMessage,
-      });
+      using preparations = vi.spyOn(checkoutInputs, "prepareWorktreePromptFiles");
+      const openReader = (name: string) =>
+        createWorktree<{ key: string; runId: string }>(name, {
+          worktreeName: undefined,
+          worktreeBaseRef: "main",
+          message: userMessage,
+        });
+      const deferred = await openReader("readiness-lazy");
       const owned = async () =>
         (await readRegistryWorktrees(process.env)).filter((row) => row.ownerId === deferred.key);
       const runTool = async (runId: string, name: string, args: Record<string, string>) => {
         const request = await wait(nextCall.promise);
         expect(await owned()).toHaveLength(0);
-        if (name === "read") {
+        if (runId === deferred.runId) {
           await new ManagedWorktreeService().gc();
-        } else {
+        } else if (name === "write") {
           await fs.writeFile(path.join(upstream, "new-on-main.txt"), "new tip");
           await requireGit(upstream, ["add", "new-on-main.txt"]);
           await requireGit(upstream, [...gitIdentity, "commit", "-qm", "advance main"]);
@@ -544,12 +548,23 @@ it(
       expect(await owned()).toHaveLength(0);
 
       nextCall = createDeferred<ProviderCall>();
-      const followup = await client.request<{ runId: string }>("chat.send", {
-        sessionKey: deferred.key,
-        message: "Write the marker to result.txt.",
-        idempotencyKey: "readiness-lazy-write",
+      const other = await openReader("readiness-other");
+      await runTool(other.runId, "read", { path: "src/remaining.txt" });
+      const followup = async (name: string, message: string, args: Record<string, string>) => {
+        nextCall = createDeferred<ProviderCall>();
+        const turn = await client.request<{ runId: string }>("chat.send", {
+          sessionKey: deferred.key,
+          message,
+          idempotencyKey: `readiness-lazy-${name}`,
+        });
+        return runTool(turn.runId, name, args);
+      };
+      expect(await followup("ls", "List src.", { path: "src" })).toContain("remaining.txt");
+      expect(preparations).toHaveBeenCalledTimes(2);
+      await followup("write", "Write the marker to result.txt.", {
+        path: "result.txt",
+        content: fileContents,
       });
-      await runTool(followup.runId, "write", { path: "result.txt", content: fileContents });
       const checkouts = await owned();
       expect(checkouts).toHaveLength(1);
       const checkout = expectDefined(checkouts[0], "private checkout");

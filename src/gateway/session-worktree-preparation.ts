@@ -27,6 +27,7 @@ import { isSandboxWritableWorktreeSource } from "../agents/worktrees/checkout-po
 import {
   prepareCheckoutPreview,
   type CheckoutPreview,
+  type CheckoutPreviewInputs,
 } from "../agents/worktrees/checkout-preview.js";
 import {
   SessionWorktreeSourceChangedError,
@@ -156,6 +157,7 @@ export async function prepareSessionWorktree(params: {
   onProgress?: CreateManagedWorktreeParams["onProgress"];
   prepareCheckout?: CreateManagedWorktreeParams["prepareCheckout"];
   promote?: CheckoutPreview;
+  cached?: CheckoutPreviewInputs;
   onPreview?: (view: CheckoutPreview) => void;
   beforeCheckout?: () => Promise<void>;
   onPromptReady?: (prepared: PreparedGatewaySessionLifecycle) => Promise<void>;
@@ -284,7 +286,9 @@ export async function prepareSessionWorktree(params: {
     const existing = await readSessionWorktreeBinding(context, boundId, target.key);
     commitGuard?.();
     const previewSource =
-      workspace && params.onPreview && !existing ? await resolveRepository(workspace) : undefined;
+      workspace && params.onPreview && !existing
+        ? (params.cached?.repository ?? (await resolveRepository(workspace)))
+        : undefined;
     const repository =
       workspace && !previewSource && (existing || params.onPromptReady)
         ? await resolveRepositoryPaths(workspace)
@@ -331,6 +335,7 @@ export async function prepareSessionWorktree(params: {
     ) {
       const view = await prepareCheckoutPreview({
         repository: previewSource,
+        cached: params.cached,
         commit: params.checkoutCommit,
         configuredRoot: params.cfg.worktreeRoot,
         suggestedName,
