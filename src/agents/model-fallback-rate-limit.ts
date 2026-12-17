@@ -205,7 +205,7 @@ function readFallbackCandidateRateLimit(params: FallbackAuthContext): CandidateR
   try {
     const auth = prepareFallbackCandidateAuth(params, true);
     if (auth?.preparation.kind === "unusable") {
-      return { eligible: false };
+      return { eligible: authStore === null };
     }
     if (!auth?.model) {
       return { eligible: true };
