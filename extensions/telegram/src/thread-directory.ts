@@ -57,8 +57,14 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
     throw new Error("This Telegram conversation is disabled for the selected account.");
   }
-  const ownerAgentId = resolveTelegramAccountOwnerAgentId({ cfg, accountId, defaultAgentId: agentId });
-  const kind = direct ? "dm" : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId, ownerAgentId);
+  const ownerAgentId = resolveTelegramAccountOwnerAgentId({
+    cfg,
+    accountId,
+    defaultAgentId: agentId,
+  });
+  const kind = direct
+    ? "dm"
+    : await resolveTelegramGroupThreadKind({ cfg, accountId }, chatId, ownerAgentId);
   if (!kind) {
     throw new Error("Select a Telegram forum or a private chat with topics.");
   }

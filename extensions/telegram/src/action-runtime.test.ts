@@ -715,19 +715,25 @@ describe("Telegram registered action authority and input contracts", () => {
       ]);
       expect(requests.map(({ method }) => method)).toEqual(parent === "456" ? [] : ["getChat"]);
       if (parent === "456") {
-        const current = await invoke("thread-list", {}, {
-          ...trusted,
-          accountId,
-          requesterAccountId: accountId,
-          requesterSenderId: parent,
-          sessionKey: "agent:invoices:telegram:staff:direct:456:topic:7",
-          toolContext: {
-            currentChannelProvider: "telegram",
-            currentChannelId: "telegram:456:topic:7",
-            currentChatType: "direct",
+        const current = await invoke(
+          "thread-list",
+          {},
+          {
+            ...trusted,
+            accountId,
+            requesterAccountId: accountId,
+            requesterSenderId: parent,
+            sessionKey: "agent:invoices:telegram:staff:direct:456:topic:7",
+            toolContext: {
+              currentChannelProvider: "telegram",
+              currentChannelId: "telegram:456:topic:7",
+              currentChatType: "direct",
+            },
           },
+        );
+        expect(current.details).toMatchObject({
+          threads: [{ target: "456:topic:7", label: "Invoices" }],
         });
-        expect(current.details).toMatchObject({threads: [{ target: "456:topic:7", label: "Invoices" }]});
       }
     },
   );
@@ -737,11 +743,18 @@ describe("Telegram registered action authority and input contracts", () => {
     cfg.bindings = [{ agentId: "main", match: { channel: "telegram", accountId: "default" } }];
     cfg.channels!.telegram!.direct = { "456": { topics: { "7": { agentId: "invoices" } } } };
     for (const agentId of ["main", "invoices"]) {
-      const scope = resolveTelegramAccountTopicCacheScope(resolveStorePath(cfg.session?.store, { agentId }), "default");
+      const scope = resolveTelegramAccountTopicCacheScope(
+        resolveStorePath(cfg.session?.store, { agentId }),
+        "default",
+      );
       await updateTopicMetadata("456", 7, { name: agentId }, scope, "edit", "observe");
     }
     const page = await prepareTelegramThreadListing({
-      cfg, agentId: "invoices", accountId: "default", parent: "456", assertCurrent: () => {},
+      cfg,
+      agentId: "invoices",
+      accountId: "default",
+      parent: "456",
+      assertCurrent: () => {},
     });
     expect(page.entries.map(({ name }) => name)).toEqual(["main"]);
   });

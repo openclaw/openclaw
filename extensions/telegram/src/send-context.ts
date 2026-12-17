@@ -282,7 +282,9 @@ export async function withTelegramApiContext<T>(
   const token = resolveToken(opts.token, account);
   let ownerAgentId: string;
   try {
-    ownerAgentId = preparedOwnerAgentId ?? resolveTelegramAccountOwnerAgentId({ cfg, accountId: account.accountId });
+    ownerAgentId =
+      preparedOwnerAgentId ??
+      resolveTelegramAccountOwnerAgentId({ cfg, accountId: account.accountId });
   } catch (error) {
     throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
       cause: error,

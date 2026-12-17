@@ -9,5 +9,10 @@ export function resolveTelegramAccountOwnerAgentId(params: {
   const { cfg, accountId } = params;
   // Account bindings own the shared cache. A selected topic can also be the only
   // route in a multi-agent account, so use that agent only for an unbound account.
-  return resolveAgentRoute({ cfg, channel: "telegram", accountId, defaultAgentId: params.defaultAgentId }).agentId;
+  return resolveAgentRoute({
+    cfg,
+    channel: "telegram",
+    accountId,
+    defaultAgentId: params.defaultAgentId,
+  }).agentId;
 }
