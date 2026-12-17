@@ -312,7 +312,7 @@ export const sessionDispatchHandlers: GatewayRequestHandlers = {
         const inferenceError =
           devicePlacement?.sandboxExec && target.deviceId === undefined
             ? (workerInferenceProfileError(cfg, target.profileId) ??
-              context.workerEnvironmentService?.sandboxExecTargetError(
+              context.workerEnvironmentService?.sandboxExecTargetError?.(
                 target.profileId,
                 target.machineClass,
                 target.os,

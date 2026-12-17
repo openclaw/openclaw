@@ -179,6 +179,11 @@ export type WorkerEnvironmentServiceContract = {
     | undefined;
   machineShapeVersion(): number;
   supportsExecutionMode(profileId: string, mode: WorkerPlacementExecutionMode): boolean;
+  sandboxExecTargetError?(
+    profileId: string,
+    machineClass?: string,
+    os?: string,
+  ): string | undefined;
   readProviderDisplayId(profileId: string): string | undefined;
   listMachineOptions(profileId: string): Promise<readonly WorkerMachineOption[] | undefined>;
   listOperatingSystems(profileId: string): Promise<readonly WorkerOperatingSystem[] | undefined>;
