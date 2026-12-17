@@ -14,7 +14,7 @@ import {
   writeSidebarRouteDragData,
 } from "../lib/sessions/drag.ts";
 import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
-import { expectedSessionPlacement, isSessionDeferredPatch } from "../lib/sessions/patch.ts";
+import { isSessionDeferredPatch } from "../lib/sessions/patch.ts";
 import {
   areUiSessionKeysEquivalent,
   resolveUiSessionPlacementParentKey,
@@ -235,11 +235,7 @@ export class SessionOrganizer {
     }
     if (drop) {
       if (allowed && readSessionDragData(data) === source.key) {
-        void this.patchSession(
-          source,
-          { ...expectedSessionPlacement(source), sidebarParentKey: target.key },
-          { sessionScope: true },
-        );
+        void this.patchSession(source, { sidebarParentKey: target.key }, { sessionScope: true });
       }
       this.finishSessionDrag();
     } else if (
