@@ -261,7 +261,8 @@ export async function migrateSharedWorkspaceFiles(params: {
               hasErrnoCode(error, "already-exists") ||
               hasErrnoCode(error, "EEXIST") ||
               hasErrnoCode(error, "hardlink") ||
-              hasErrnoCode(error, "EXDEV")
+              hasErrnoCode(error, "EXDEV") ||
+              hasErrnoCode(error, "EBUSY")
             ) {
               skipped.push(relative);
               continue;
