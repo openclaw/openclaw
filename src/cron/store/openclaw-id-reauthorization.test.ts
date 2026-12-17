@@ -46,6 +46,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
   const jobs: CronStoredJob[] = [
     original,
     { ...original, id: "changed" },
+    { ...original, id: "event", schedule: { kind: "event", source: "mcp-events", options: {} } },
     { ...original, id: "running", state: { runningAtMs: 3 } },
     {
       ...original,
@@ -82,7 +83,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
   const plan = planCronJobMutation(
     { version: 1, jobs: current },
     { kind: "reauthorize-openclaw-id", jobs: reviewed },
-    { nowMs: 10, defaultAgentId: "main" },
+    { nowMs: 10, defaultAgentId: "main", cronConfig: { triggers: { enabled: false } } },
   );
   expect(plan.reauthorization).toEqual({
     restored: [
@@ -91,6 +92,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
     ],
     skipped: [
       { id: "changed", reason: "changed" },
+      { id: "event", reason: "approval-required" },
       { id: "running", reason: "running" },
       { id: "different", reason: "unavailable" },
       { id: "sandbox", reason: "approval-required" },
