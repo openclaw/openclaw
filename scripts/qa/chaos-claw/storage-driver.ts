@@ -46,6 +46,70 @@ import {
 
 class DriverIssue extends Error {}
 const hash = (v: string | Buffer) => createHash("sha256").update(v).digest("hex");
+
+export type StorageOffer =
+  | Readonly<{ op: "read"; alias: string; shape: "keyed" }>
+  | Readonly<{ op: "append"; alias: string; shape: "tip" | "away" }>
+  | Readonly<{ op: "navigate"; alias: string; shape: "ancestor" | "other-branch" }>;
+type StorageActor = "store";
+type StorageOperand = Pick<StorageOffer, "op" | "alias">;
+type PriorChoice = { actor: StorageActor; from: string; chosen: StorageOffer };
+
+// Only past choices and currently legal operands affect scheduling.
+export function selectStorageChoice(
+  seed: string,
+  step: number,
+  from: "tip" | "away",
+  offers: readonly StorageOffer[],
+  history: readonly PriorChoice[],
+  replay?: StorageOperand,
+) {
+  const key = (x: StorageOperand) => JSON.stringify([x.op, x.alias]);
+  if (
+    !Number.isSafeInteger(step) ||
+    step < 0 ||
+    step >= 24 ||
+    history.length !== step ||
+    !offers.length ||
+    offers.length > 16 ||
+    new Set(offers.map(key)).size !== offers.length
+  )
+    throw new DriverIssue("Invalid store decision");
+  const ranks = offers
+    .map((offer) => {
+      const previous = history.filter(
+        (x) =>
+          x.actor === "store" &&
+          x.from === from &&
+          x.chosen.op === offer.op &&
+          x.chosen.shape === offer.shape,
+      );
+      return {
+        offer,
+        classTries: previous.length,
+        operandTries: previous.filter((x) => x.chosen.alias === offer.alias).length,
+        tie: hash(JSON.stringify([seed, step, from, key(offer)])),
+      };
+    })
+    .sort(
+      (a, b) =>
+        a.classTries - b.classTries ||
+        a.operandTries - b.operandTries ||
+        (a.tie < b.tie
+          ? -1
+          : a.tie > b.tie
+            ? 1
+            : key(a.offer) < key(b.offer)
+              ? -1
+              : key(a.offer) > key(b.offer)
+                ? 1
+                : 0),
+    );
+  const selected = replay ? ranks.find((x) => key(x.offer) === key(replay)) : ranks[0];
+  if (!selected) throw new DriverIssue("Replay operand is not currently offered");
+  return { actor: "store" as const, step, from, ranks, chosen: selected.offer };
+}
+
 const turns = ["C", "F", "R"] as const;
 type Turn = (typeof turns)[number];
 type Cut = keyof StorageWindow["reads"];

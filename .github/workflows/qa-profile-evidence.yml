@@ -195,7 +195,31 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: 3
+
+      - name: Verify discovery revisions and input files before setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/chaos-checks"
+          qa=scripts/qa/chaos-claw
+          testFile="$qa/storage-exploration.test.ts"
+          reader="$qa/storage-fresh-reader.ts"
+          prior="$qa/.storage-reader-c70016fa.ts"
+          legacy=c70016fa44798879dfa0b5d086f74a1afeb162cb
+          fixed=ed45b377bdc698c0f68d846b7c0b831cc45b7291
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" && "$(git rev-parse HEAD^)" == "$fixed" ]]
+          [[ "$(git rev-parse HEAD^^)" == "$legacy" && "$(git diff --name-only "$legacy" "$fixed")" == "$reader" ]]
+          printf '%s\n' .github/workflows/qa-profile-evidence.yml "$qa/storage-driver.ts" "$testFile" > "$out/expected-paths"
+          git diff --name-only "$fixed" "$GITHUB_SHA" > "$out/paths"
+          cmp "$out/expected-paths" "$out/paths"
+          [[ ! -e "$prior" && ! -L "$prior" ]]
+          git show "$legacy:$reader" > "$prior"
+          printf '%s  %s\n' c752c0629645f690133c5e68aeaa7c705a97e9d5cf5b997014c2926d8afaf902 "$prior" \
+            763c91b61d432c45b8b903bd85e36d80bcc08c00f615c1b5862e333c5cc9466a "$reader" | sha256sum -c -
+          sha256sum "$prior" "$reader" "$testFile" "$qa/storage-driver.ts" pnpm-lock.yaml > "$out/inputs.sha256"
+          jq -nc --arg file "$testFile" '[$file]' > "$out/files.json"
+          printf '%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" > "$out/run"
 
       - name: Setup Node environment
         uses: ./.github/actions/setup-node-env
@@ -205,85 +229,56 @@ jobs:
           cache-mode: "off"
           install-bun: "false"
 
-      - name: Run isolated Chaos Claw compatibility suites
-        timeout-minutes: 15
+      - name: Run the isolated SQLite discovery and replay
+        timeout-minutes: 5
         shell: bash
         run: |
           set -euo pipefail
-          root="$RUNNER_TEMP/chaos-checks"
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          export CI=true
-          run_group() {
-            local group="$1" counts="$2"
-            shift 2
-            local out="$root/$group" status=0 verify=0
-            local -a opts=() extra=()
-            mkdir "$out"
-            printf '%s\n' "$@" | jq -Rs 'split("\n") | map(select(length > 0))' > "$out/files.json"
-            chmod 0444 "$out/files.json"
-            sha256sum "$@" pnpm-lock.yaml > "$out/inputs.sha256"
-            if [[ "$group" == tooling ]]; then
-              extra=(OPENCLAW_VITEST_INCLUDE_FILE="$out/files.json")
-              opts=(--config test/vitest/vitest.tooling-isolated.config.ts)
-            fi
-            env -i HOME="$HOME" PATH="$PATH" CI=true "${extra[@]}" \
-              node scripts/run-vitest.mjs run "${opts[@]}" "$@" \
-                --configLoader=runner --maxWorkers=1 --no-file-parallelism --reporter=verbose \
-                --reporter=json --outputFile.json="$out/report.json" \
-                > "$out/stdout.log" 2> "$out/stderr.log" || status=$?
-            printf '%s\n' "$status" > "$out/exit"
-            node --input-type=module - "$out/report.json" "$counts" "$@" <<'NODE' || verify=$?
-          import assert from 'node:assert/strict';
-          import { readFileSync } from 'node:fs';
-          import { relative } from 'node:path';
-          const [, , file, csv, ...wanted] = process.argv;
-          const counts = csv.split(',').map(Number);
-          const report = JSON.parse(readFileSync(file, 'utf8'));
-          const rows = report.testResults;
-          assert.equal(counts.length, wanted.length);
-          const total = counts.reduce((a, b) => a + b, 0);
-          assert.equal(report.numTotalTests, total);
-          assert.equal(report.numPassedTests, total);
-          assert.deepEqual(rows.map(r => relative(process.cwd(), r.name)).sort(), [...wanted].sort());
-          for (const row of rows) {
-            const name = relative(process.cwd(), row.name);
-            assert.equal(row.status, 'passed');
-            assert.equal(row.assertionResults.length, counts[wanted.indexOf(name)]);
-            for (const test of row.assertionResults) assert.equal(test.status, 'passed');
-            console.log(name, row.assertionResults.length, 'passed');
-          }
-          assert.equal(report.success, true);
-          NODE
-            printf '%s\n' "$verify" > "$out/verifier-exit"
-            echo "$group runner=$status verifier=$verify"
-            if (( status != 0 || verify != 0 )); then failed=1; fi
-          }
-          failed=0
-          run_group tooling 20,16,7,26,6,11,47,24,18,13,4 \
-            scripts/qa/chaos-claw/original-post-transport.test.ts \
-            scripts/qa/chaos-claw/storage-answer-commits.test.ts \
-            scripts/qa/chaos-claw/storage-control-evidence.test.ts \
-            scripts/qa/chaos-claw/storage-driver.test.ts \
-            scripts/qa/chaos-claw/storage-fresh-reader.test.ts \
-            scripts/qa/chaos-claw/storage-gateway-link.test.ts \
-            scripts/qa/chaos-claw/storage-input-binding.test.ts \
-            scripts/qa/chaos-claw/storage-io-native.test.ts \
-            scripts/qa/chaos-claw/storage-records.test.ts \
-            scripts/qa/chaos-claw/writer-witness-actor.test.ts \
-            scripts/qa/chaos-claw/writer-witness-sink.test.ts
-          run_group owner1 20 extensions/qa-channel/src/bus-client.test.ts
-          run_group owner2 35 extensions/qa-lab/src/lab-server.test.ts
-          run_group owner3 6 extensions/qa-lab/src/storage-reply-hold.test.ts
-          run_group owner4 10 src/infra/sqlite-append-witness.test.ts
-          run_group owner5 14 test/qa-channel-message-tool-delivery.test.ts
-          exit "$failed"
+          out="$RUNNER_TEMP/chaos-checks"
+          qa=scripts/qa/chaos-claw
+          testFile="$qa/storage-exploration.test.ts"
+          reader="$qa/storage-fresh-reader.ts"
+          sha256sum -c "$out/inputs.sha256"
+          status=0
+          env -i PATH="$PATH" HOME="$HOME" CI=true RUNNER_TEMP="$RUNNER_TEMP" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" \
+            GITHUB_ACTIONS="$GITHUB_ACTIONS" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_RUN_ID="$GITHUB_RUN_ID" GITHUB_RUN_ATTEMPT="$GITHUB_RUN_ATTEMPT" \
+            OPENCLAW_VITEST_INCLUDE_FILE="$out/files.json" \
+            timeout --kill-after=15s 180s node scripts/run-vitest.mjs run \
+              --config test/vitest/vitest.tooling-isolated.config.ts "$testFile" \
+              --configLoader=runner --maxWorkers=1 --no-file-parallelism --reporter=verbose \
+              --reporter=json --outputFile.json="$out/report.json" \
+              > "$out/stdout.log" 2> "$out/stderr.log" || status=$?
+          printf '%s\n' "$status" > "$out/exit"
+          trap 'printf "%s\n" "$?" > "$out/verifier-exit"' EXIT
+          sha256sum -c "$out/inputs.sha256"
+          test "$status" -eq 0
+          jq -e --arg file "$PWD/$testFile" --argjson names '["explores witnessed branch membership and replays retained choices on fresh stores","does not qualify reversed arms, a missing value, a wrong value or agreement","deletes a redundant read without demanding its old ranking or replacing its operand"]' '
+            .success == true and .numTotalTests == 3 and .numTotalTests == .numPassedTests and
+            (.testResults | length) == 1 and .testResults[0].name == $file and
+            .testResults[0].status == "passed" and
+            (.testResults[0].assertionResults | length) == .numTotalTests and
+            ([.testResults[0].assertionResults[].title] | sort) == ($names | sort) and
+            all(.testResults[0].assertionResults[]; .status == "passed")
+          ' "$out/report.json" >/dev/null
+          test -s "$RUNNER_TEMP/chaos-storage-exploration/decisions.jsonl"
+          jq -se --arg head "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '
+            .[0].kind == "profile" and .[0].value.harness == $head and .[0].value.run == $run and
+            .[0].value.seed == "CC-BRANCH-01" and
+            ([.[] | select(.kind == "prefix-replay") | .value.sameFirstAndFinal] == [true]) and
+            ([.[] | select(.kind == "terminal")] | length) == 1 and
+            .[-1].kind == "terminal" and .[-1].value.status == "rediscovered" and .[-1].value.closedFixtures == true
+          ' "$RUNNER_TEMP/chaos-storage-exploration/decisions.jsonl" >/dev/null
 
       - name: Retain check evidence
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: chaos-checks-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/chaos-checks/
+          name: chaos-discovery-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/chaos-checks/
+            ${{ runner.temp }}/chaos-storage-exploration/decisions.jsonl
           if-no-files-found: error
           retention-days: 7
 
