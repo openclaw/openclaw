@@ -368,7 +368,7 @@ describe("embedded lifecycle", () => {
         phase: "error",
         error:
           "Couldn't connect to the AI service. Check your connection, then try again. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow`.",
-        errorObservation: expect.objectContaining({ providerRuntimeFailureKind: "timeout" }),
+        errorObservation: expect.objectContaining({ providerRuntimeFailureKind: "connection" }),
         livenessState: "blocked",
       });
     },

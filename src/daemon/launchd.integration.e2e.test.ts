@@ -61,7 +61,7 @@ describeLaunchdIntegration("launchd integration", () => {
 
   afterAll(async () => {
     if (env) {
-      await uninstallLaunchAgent({ env, stdout }).catch(() => {});
+      await uninstallLaunchAgent({ env, stdout }, "node").catch(() => {});
     }
     if (homeDir) {
       await fs.rm(homeDir, { recursive: true, force: true });

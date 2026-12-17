@@ -203,6 +203,12 @@ Platform fallback for browser and Gateway-owned WebRTC, including Android Talk
 and Discord. Public GPT-Live, direct backend sockets, and unlisted GPT-Live routes remain
 Platform-key-only.
 
+For Gateway-backed Talk speech, a model supplied with the request takes precedence
+over the Talk provider's model setting, then its TTS model setting. When neither
+setting pins a model, Talk uses the first supported model for that provider in
+`agents.defaults.voiceModel` before falling back to the provider's default.
+The resolved `talk.config` response uses the same selection.
+
 | Key                                      | Default                                     | Notes                                                                                                                                                                                                                                                          |
 | ---------------------------------------- | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `agentId`                                | configured default agent                    | Owns Talk sessions created without an explicit agent-scoped session key.                                                                                                                                                                                       |

@@ -449,7 +449,7 @@ the report labels that revision as operator-supplied and unverified.
 <Accordion title="Gateway concurrency (scripts/bench-gateway-concurrency.ts)">
 
 For connected clients and fixed-duration closed-loop requests, see
-[Control UI protocol load](https://docs.openclaw.ai/help/testing/control-ui-load). That mode has separate
+[Control UI protocol load](../../help/testing/control-ui-load.md). That mode has separate
 client counts, coordinated driver processes, reply correlation, and Linux resource accounting.
 
 Runs synthetic streaming agent turns in parallel sessions on one isolated
