@@ -3,6 +3,7 @@ import fsSync from "node:fs";
 import path from "node:path";
 import { getFileLockProcessStartTime, isPidDefinitelyDead } from "../shared/pid-alive.js";
 import { ignoreMissingPath } from "./errno.js";
+import { resolveOpenClawPackageRootSync } from "./openclaw-root.js";
 import {
   PACKAGE_RELEASES_DIR,
   packageReleasePrefixOfRoot,
@@ -59,6 +60,15 @@ function acquirePackageReleaseLease(runningRoot: string): () => void {
   fsSync.mkdirSync(dir, { recursive: true });
   fsSync.writeFileSync(lease, "");
   return () => fsSync.rmSync(lease, { force: true });
+}
+
+export function holdPackageReleaseLeaseForModule(moduleUrl: string): void {
+  try {
+    const root = resolveOpenClawPackageRootSync({ moduleUrl });
+    if (root) {
+      holdPackageReleaseLease(root);
+    }
+  } catch {}
 }
 
 // Every process that loads code from a release holds its lease until exit; a dead holder's lease is stale.
