@@ -36,7 +36,12 @@ describe("topic-name-cache", () => {
   });
 
   it("keeps the creator when reading cold observations fails and retries on the next message", async () => {
-    const chat = { id: -100123, type: "supergroup" as const, title: "Chat", is_forum: true as const };
+    const chat = {
+      id: -100123,
+      type: "supergroup" as const,
+      title: "Chat",
+      is_forum: true as const,
+    };
     const scope = resolveTelegramAccountTopicCacheScope("ops", "work");
     await updateTopicMetadata(chat.id, 42, { creatorUserId: 9 }, "ops");
     await updateTopicMetadata(chat.id, 42, { name: "Builds" }, scope);
@@ -62,7 +67,9 @@ describe("topic-name-cache", () => {
       failNextRead();
       await expect(inbound()).resolves.toMatchObject({ creatorUserId: 9, topicName: undefined });
       await expect(inbound()).resolves.toMatchObject({ creatorUserId: 9, topicName: "Builds" });
-      expect((await readTelegramTopicSnapshot(String(chat.id), scope)).get(42)?.observedAt).toBeGreaterThan(0);
+      expect(
+        (await readTelegramTopicSnapshot(String(chat.id), scope)).get(42)?.observedAt,
+      ).toBeGreaterThan(0);
       resetTelegramTopicNameCacheForTest();
       await readTelegramTopicSnapshot(String(chat.id), scope);
       failNextRead();

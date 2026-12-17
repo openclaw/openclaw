@@ -280,7 +280,10 @@ export async function getTopicMetadata(
       return undefined;
     }
     const cached = state.store.get(key);
-    if ((kind === "creator" && cached?.creatorUserId === undefined) || (kind === "known" && !cached)) {
+    if (
+      (kind === "creator" && cached?.creatorUserId === undefined) ||
+      (kind === "known" && !cached)
+    ) {
       return undefined;
     }
     try {
