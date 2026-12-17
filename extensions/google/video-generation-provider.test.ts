@@ -1,10 +1,13 @@
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { createCapturedPluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import * as providerAuthRuntime from "openclaw/plugin-sdk/provider-auth-runtime";
 import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
 import { mockPinnedHostnameResolution } from "openclaw/plugin-sdk/test-env";
 import { oversizedJsonResponse } from "openclaw/plugin-sdk/test-fixtures";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
+import { generateVideo as generateRuntimeVideo } from "openclaw/plugin-sdk/video-generation-runtime";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
+import googlePlugin from "./index.js";
 import { googleVideoGenerationProvider } from "./video-generation-provider.js";
 
 const API_ROOT = "https://generativelanguage.googleapis.com/v1beta";
@@ -116,6 +119,49 @@ describe("google video generation provider", () => {
 
   it("requires an explicit choice before sending a stored interaction", async () => {
     await expect(generateVideo({ model: " " })).rejects.toThrow("Select Google video explicitly");
+  });
+
+  it("only submits stored interactions for configured Omni models and supported roles", async () => {
+    const captured = createCapturedPluginRegistration({ id: "google" });
+    googlePlugin.register(captured.api);
+    const google = captured.videoGenerationProviders.find((provider) => provider.id === "google");
+    assert(google);
+    const provider = { ...google, isConfiguredAsync: async () => true };
+    const deps = {
+      getProvider: (id: string | undefined) => (id === provider.id ? provider : undefined),
+      listProviders: () => [provider],
+      getProviderEnvVars: () => [],
+      log: { debug: vi.fn(), warn: vi.fn() },
+    };
+    mockGoogleApiKeyAuth();
+    const calls = stubGoogleHttp();
+    const omni = "google/gemini-omni-1.2-flash";
+    const prompt = "Animate the garden";
+    const run = (primary: string, role: string, fallbacks: string[] = []) =>
+      generateRuntimeVideo(
+        {
+          cfg: { agents: { defaults: { mediaModels: { video: { primary, fallbacks } } } } },
+          prompt,
+          inputImages: [{ buffer: Buffer.from("image"), role }],
+        },
+        deps,
+      );
+
+    await expect(generateRuntimeVideo({ cfg: {}, prompt }, deps)).rejects.toThrow(
+      "No video-generation model configured",
+    );
+    await expect(run("other/video", "first_frame")).rejects.toThrow(
+      "No video-generation provider registered for other",
+    );
+    await expect(run(omni, "last_frame")).rejects.toThrow("does not support image role last_frame");
+    expect(calls).toEqual([]);
+
+    await expect(run(omni, "first_frame")).resolves.toMatchObject({ provider: "google" });
+    await expect(run("other/video", "reference_image", [omni])).resolves.toMatchObject({
+      provider: "google",
+      attempts: [expect.objectContaining({ provider: "other" })],
+    });
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(2);
   });
 
   it("lists Omni without making it an automatic fallback", () => {
