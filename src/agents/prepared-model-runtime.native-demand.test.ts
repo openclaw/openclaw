@@ -914,7 +914,7 @@ it("keeps refresh responses passive while native discovery completes", async ({ 
   const initial = nativeModel("acp-vibe", "native-model", "acp-vibe", "Initial model");
   const refreshed = { ...initial, name: "Refreshed model" };
   const started = createDeferredCore();
-  const publish = createDeferredCore();
+  const publishUpdate = createDeferredCore();
   const published = createDeferredCore();
   const release = createDeferredCore();
   const loadNative = vi.fn<NonNullable<AgentHarness["loadModelCatalog"]>>(async () => [initial]);
@@ -930,7 +930,7 @@ it("keeps refresh responses passive while native discovery completes", async ({ 
   await pick();
   loadNative.mockImplementationOnce(async ({ onSnapshot }) => {
     started.resolve();
-    await publish.promise;
+    await publishUpdate.promise;
     await onSnapshot?.([refreshed]);
     published.resolve();
     await release.promise;
@@ -954,7 +954,7 @@ it("keeps refresh responses passive while native discovery completes", async ({ 
       [{ provider: initial.provider, id: initial.id, name: initial.name }],
       { pendingProviders: expect.arrayContaining([initial.provider]) },
     );
-    publish.resolve();
+    publishUpdate.resolve();
     await withinTest(published.promise, signal);
     const coalesced = pick(true);
     calls.push(coalesced);
@@ -983,7 +983,7 @@ it("keeps refresh responses passive while native discovery completes", async ({ 
       expect.objectContaining(refreshed),
     );
   } finally {
-    publish.resolve();
+    publishUpdate.resolve();
     release.resolve();
     vi.useRealTimers();
     await Promise.allSettled(calls);
@@ -1148,6 +1148,8 @@ it("live owner continues discovery after the selecting lease closes", async ({ s
     release.resolve();
     await lease[Symbol.asyncDispose]();
     await Promise.allSettled(calls);
-    if (owner.isCurrent()) await owner.loadFullModelCatalog!({ wait: true });
+    if (owner.isCurrent()) {
+      await owner.loadFullModelCatalog!({ wait: true });
+    }
   }
 });
