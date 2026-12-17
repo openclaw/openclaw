@@ -30,8 +30,12 @@ struct OpenClawIDV2Route: Sendable {
             }
         }
         try self.init(
-            binding: binding, bindingDigest: bindingDigest, context: context, hostname: hostname,
-            text: text, predecessor: previous?.checkpoint ?? .null)
+            binding: binding,
+            bindingDigest: bindingDigest,
+            context: context,
+            hostname: hostname,
+            text: text,
+            predecessor: previous?.checkpoint ?? .null)
     }
 
     var checkpoint: OpenClawIDCanonicalJSON {
@@ -50,7 +54,10 @@ struct OpenClawIDV2Route: Sendable {
         predecessor: OpenClawIDCanonicalJSON) throws
     {
         let gateway = try Self.verifyBinding(
-            binding, bindingDigest: bindingDigest, context: context, hostname: hostname)
+            binding,
+            bindingDigest: bindingDigest,
+            context: context,
+            hostname: hostname)
         let revision: Int64
         let prior: JSON
         if predecessor == .null {
@@ -58,7 +65,8 @@ struct OpenClawIDV2Route: Sendable {
             prior = .null
         } else {
             let fields = try predecessor.fields(["bindingDigest", "routeDigest", "revision"])
-            guard fields["bindingDigest"] == .string(bindingDigest) else { throw OpenClawIDNodeEnrollmentError.rollback }
+            guard fields["bindingDigest"] == .string(bindingDigest)
+            else { throw OpenClawIDNodeEnrollmentError.rollback }
             revision = try fields["revision"]!.number() + 1
             guard revision <= 9_007_199_254_740_991 else { throw OpenClawIDNodeEnrollmentError.malformed }
             prior = fields["routeDigest"]!
@@ -111,7 +119,7 @@ struct OpenClawIDV2Route: Sendable {
               ownerKey != gatewayKey,
               [ownerID, context.accountID, context.clawID, context.generation]
                   .allSatisfy(OpenClawIDClientRecoveryContext.validField),
-              ownerID.utf8.elementsEqual(context.accountID.utf8) == (context.role == .owner)
+                  ownerID.utf8.elementsEqual(context.accountID.utf8) == (context.role == .owner)
         else { throw OpenClawIDNodeEnrollmentError.malformed }
         _ = try Identity.decodeBase64URL(grantDigest, count: 32)
         let profile = JSON.string(OpenClawIDOwnershipChallenge.profile)

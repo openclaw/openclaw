@@ -72,7 +72,10 @@ struct OpenClawIDV2ChannelTests {
             let endpoint = ChannelEndpoint([peer])
             let clock = OpenClawIDNodeClock(sleep: { _ in try await peer.waitForRead() })
             let tunnel = OpenClawIDNodeTunnel(
-                endpoint: endpoint, channel: fixture.channel, relayURL: fixture.relay, clock: cancel ? .init() : clock)
+                endpoint: endpoint,
+                channel: fixture.channel,
+                relayURL: fixture.relay,
+                clock: cancel ? .init() : clock)
             let attempt = Task { try await tunnel.authenticate() }
             if cancel {
                 try await openClawIDNodeDeadline(.seconds(5), clock: .init()) { try await peer.waitForRead() }
@@ -105,7 +108,11 @@ private struct ChannelFixture: Sendable {
               case let .string(digest) = checkpoint["bindingDigest"]
         else { throw OpenClawIDNodeEnrollmentError.malformed }
         let context = OpenClawIDClientRecoveryContext(
-            role: .owner, clawID: "test-claw", generation: "g1", rootPin: pin, accountID: "test-owner")
+            role: .owner,
+            clawID: "test-claw",
+            generation: "g1",
+            rootPin: pin,
+            accountID: "test-owner")
         let gateway = try MLDSA87.PrivateKey(seedRepresentation: Data(repeating: 1, count: 32), publicKey: nil)
         var route: [String: ChannelJSON] = [
             "v": .integer(2), "kind": .string("discovery-route"), "profile": .string("ML-DSA-87"),
@@ -115,13 +122,19 @@ private struct ChannelFixture: Sendable {
         let message = Data("openclaw/discovery-route/v2\0".utf8) + ChannelJSON.object(route).encoded
         route["signature"] = try .string(ChannelIdentity.base64URL(gateway.signature(for: message)))
         let verified = try OpenClawIDV2Route(
-            binding: .object(binding), bindingDigest: digest, context: context, hostname: "claw.example.test",
-            text: ChannelJSON.object(route).canonical, previous: nil)
+            binding: .object(binding),
+            bindingDigest: digest,
+            context: context,
+            hostname: "claw.example.test",
+            text: ChannelJSON.object(route).canonical,
+            previous: nil)
         self.relay = try #require(URL(string: "https://relay.invalid"))
         self.gateway = gateway
         self.channel = try OpenClawIDV2Channel(
             device: OpenClawIDV2Device(edSeed: Data(repeating: 2, count: 32), mlSeed: Data(repeating: 3, count: 32)),
-            context: context, route: verified, grantID: "owner-1",
+            context: context,
+            route: verified,
+            grantID: "owner-1",
             scopeDigest: ChannelIdentity.base64URL(Data(repeating: 4, count: 32)),
             clientKey: "iroh:" + String(repeating: "cd", count: 32))
     }
@@ -147,7 +160,10 @@ private actor ChannelEndpoint: OpenClawIDNodeEndpoint {
         return peer
     }
 
-    func relayStatus() -> [OpenClawIDNodeRelayStatus] { [] }
+    func relayStatus() -> [OpenClawIDNodeRelayStatus] {
+        []
+    }
+
     func shutdown() {}
 }
 
@@ -196,10 +212,15 @@ private actor ChannelPeer: OpenClawIDNodeChannelConnection, OpenClawIDNodeStream
         return .init(code: nil, kind: .timedOut)
     }
 
-    func close(code: Int64) { self.didClose = true }
+    func close(code: Int64) {
+        self.didClose = true
+    }
+
     func stop(code: Int64) {}
     func reset(code: Int64) {}
-    func finish() { self.finished = true }
+    func finish() {
+        self.finished = true
+    }
 
     func waitForRead() async throws {
         if !self.reading {

@@ -31,7 +31,9 @@ struct OnboardingOpenClawIDSignInTests {
             throw MacOpenClawIDSignInError.refused
         }
         let service = OnboardingOpenClawIDSignInService(
-            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
             environment: environment)
         await #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
             try await service.perform(.importV2Approval)
@@ -44,8 +46,12 @@ struct OnboardingOpenClawIDSignInTests {
     @Test func `reopening interrupted v2 enrollment offers admission check instead of duplicate submission`() async throws {
         let environment = Self.environment(http: Discovery())
         let pending = MacOpenClawIDDevice(
-            hostname: "studio.example.test", clawID: "studio", discoveryOrigin: Self.configuration.discoveryOrigin,
-            deviceEnrollmentID: UUID(), nodeEnrollmentID: nil, approvedWith: .recoveryV2)
+            hostname: "studio.example.test",
+            clawID: "studio",
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: nil,
+            approvedWith: .recoveryV2)
         try environment.store.stageRecovery(pending)
         defer {
             environment.store.save(pending)
@@ -53,7 +59,9 @@ struct OnboardingOpenClawIDSignInTests {
             environment.store.save(nil)
         }
         let service = OnboardingOpenClawIDSignInService(
-            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            configuration: Self.configuration,
+            databaseURL: Self.database(),
+            nodeInvitations: Self.nodeInvitations(),
             environment: environment)
         #expect(try await service.start(.connect) == .pendingV2(claw: pending.hostname))
         #expect(environment.store.load() == nil)
@@ -64,8 +72,12 @@ struct OnboardingOpenClawIDSignInTests {
     @Test func `saved v2 claw never supplies a v1 node target or device key`() async throws {
         let store = Self.environment(http: Discovery()).store
         let device = MacOpenClawIDDevice(
-            hostname: "studio.example.test", clawID: "studio", discoveryOrigin: Self.configuration.discoveryOrigin,
-            deviceEnrollmentID: UUID(), nodeEnrollmentID: UUID(), approvedWith: .recoveryV2)
+            hostname: "studio.example.test",
+            clawID: "studio",
+            discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(),
+            nodeEnrollmentID: UUID(),
+            approvedWith: .recoveryV2)
         store.save(device)
         defer { store.save(nil) }
         #expect(store.requiresV2(hostname: device.hostname, clawID: "other"))

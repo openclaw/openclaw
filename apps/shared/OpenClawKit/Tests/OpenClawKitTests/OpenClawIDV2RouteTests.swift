@@ -76,8 +76,12 @@ struct OpenClawIDV2RouteTests {
             digest: String? = nil) throws -> OpenClawIDV2Route
         {
             try OpenClawIDV2Route(
-                binding: .object(self.binding), bindingDigest: digest ?? self.bindingDigest,
-                context: context ?? self.context, hostname: hostname, text: text, previous: previous)
+                binding: .object(self.binding),
+                bindingDigest: digest ?? self.bindingDigest,
+                context: context ?? self.context,
+                hostname: hostname,
+                text: text,
+                previous: previous)
         }
     }
 
@@ -163,8 +167,8 @@ struct OpenClawIDV2RouteTests {
         let target = try Target()
         let replacement = try MLDSA87.PrivateKey(seedRepresentation: Data(repeating: 3, count: 32), publicKey: nil)
         let otherKey = JSON.string(Identity.base64URL(replacement.publicKey.rawRepresentation))
-        let changes: [[String: JSON]] = [
-            ["ownerKey": otherKey], ["gatewayKey": otherKey], ["ownerKey": target.binding["gatewayKey"]!],
+        let changes: [[String: JSON]] = try [
+            ["ownerKey": otherKey], ["gatewayKey": otherKey], ["ownerKey": #require(target.binding["gatewayKey"])],
             ["revision": .integer(1)], ["keyRevision": .integer(1)],
             ["predecessorDigest": .string(target.bindingDigest)],
             ["extra": .null], ["role": .string("member")], ["grantDigest": .string("bad")],
@@ -173,10 +177,13 @@ struct OpenClawIDV2RouteTests {
         for change in changes {
             let binding = target.binding.merging(change) { _, new in new }
             let digest = Self.digest(Self.message("claw-binding", binding))
-            let hostname = try binding["hostname"]!.text()
+            let hostname = try #require(binding["hostname"]?.text())
             #expect(throws: Failure.self) {
                 try OpenClawIDV2Route.verifyBinding(
-                    .object(binding), bindingDigest: digest, context: target.context, hostname: hostname)
+                    .object(binding),
+                    bindingDigest: digest,
+                    context: target.context,
+                    hostname: hostname)
             }
         }
     }
@@ -190,16 +197,19 @@ struct OpenClawIDV2RouteTests {
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     @Test func `CryptoKit verifies both setup signatures then the grant and lost host unlink vectors`() throws {
         let vector = try Self.fixture("grant-publication").fields(["request", "receipt", "publication", "checkpoint"])
-        let request = try vector["request"]!.fields([
+        let request = try #require(vector["request"]?.fields([
             "kind", "initial", "ownerKey", "gatewayKey", "grantDigest", "audience", "challenge",
-        ])
+        ]))
         try #require(request["kind"] == .string("setup"))
-        let initial = try request["initial"]!.fields([
+        let initial = try #require(request["initial"]?.fields([
             "accountId", "clawId", "generation", "role", "rootPin", "hostname",
-        ])
+        ]))
         let context = try Context(
-            role: .owner, clawID: initial["clawId"]!.text(), generation: initial["generation"]!.text(),
-            rootPin: initial["rootPin"]!.text(), accountID: initial["accountId"]!.text())
+            role: .owner,
+            clawID: #require(initial["clawId"]?.text()),
+            generation: #require(initial["generation"]?.text()),
+            rootPin: #require(initial["rootPin"]?.text()),
+            accountID: #require(initial["accountId"]?.text()))
         var binding = initial
         binding["v"] = .integer(2)
         binding["profile"] = .string("ML-DSA-87")
@@ -210,42 +220,47 @@ struct OpenClawIDV2RouteTests {
         binding["revision"] = .integer(0)
         binding["keyRevision"] = .integer(0)
         binding["predecessorDigest"] = .null
-        let checkpoint = try vector["checkpoint"]!.fields([
+        let checkpoint = try #require(vector["checkpoint"]?.fields([
             "bindingDigest", "grantDigest", "issuedAtMs", "membershipRevision", "publicationDigest",
-        ])
-        let bindingDigest = try checkpoint["bindingDigest"]!.text()
+        ]))
+        let bindingDigest = try #require(checkpoint["bindingDigest"]?.text())
         let gateway = try OpenClawIDV2Route.verifyBinding(
-            .object(binding), bindingDigest: bindingDigest, context: context, hostname: initial["hostname"]!.text())
-        let receiptText = try vector["receipt"]!.text()
+            .object(binding),
+            bindingDigest: bindingDigest,
+            context: context,
+            hostname: #require(initial["hostname"]?.text()))
+        let receiptText = try #require(vector["receipt"]?.text())
         let receipt = try JSON.parse(Data(receiptText.utf8)).fields(["binding", "owner", "gateway"])
         try #require(receipt["binding"] == .object(binding))
         try #require(JSON.object(receipt).canonical == receiptText)
         let owner = try MLDSA87.PublicKey(rawRepresentation: Identity.decodeBase64URL(
-            request["ownerKey"]!.text(), count: 2592))
+            #require(request["ownerKey"]?.text()), count: 2592))
         let ownerID = OpenClawIDOwnershipChallenge.keyID(owner, purpose: .ownership)
-        var setup: [String: JSON] = [
+        var setup: [String: JSON] = try [
             "v": .integer(2), "profile": .string("ML-DSA-87"), "intent": .string("establish-binding"),
             "bindingDigest": .string(bindingDigest),
-            "audience": request["audience"]!, "challenge": request["challenge"]!,
+            "audience": #require(request["audience"]), "challenge": #require(request["challenge"]),
             "role": .string("gateway"),
         ]
-        let gatewayProof = try Identity.decodeBase64URL(receipt["gateway"]!.text(), count: 4627)
+        let gatewayProof = try Identity.decodeBase64URL(#require(receipt["gateway"]?.text()), count: 4627)
         try #require(gateway.isValidSignature(gatewayProof, for: Self.message("gateway-binding", setup)))
         setup.merge(context.subject) { _, value in value }
         setup["role"] = .string("owner")
         setup["rootPin"] = .string(context.rootPin)
         setup["ownerKeyId"] = .string(ownerID)
         setup["keyRevision"] = .integer(0)
-        let ownerProof = try Identity.decodeBase64URL(receipt["owner"]!.text(), count: 4627)
+        let ownerProof = try Identity.decodeBase64URL(#require(receipt["owner"]?.text()), count: 4627)
         try #require(owner.isValidSignature(ownerProof, for: Self.message("ownership-proof", setup)))
 
-        let publication = try vector["publication"]!.text()
+        let publication = try #require(vector["publication"]?.text())
         var body = try JSON.parse(Data(publication.utf8)).fields([
             "v", "profile", "kind", "bindingDigest", "grantDigest", "issuedAtMs", "membershipRevision",
             "predecessorDigest", "signature",
         ])
         #expect(JSON.object(body).canonical == publication)
-        let proof = try Identity.decodeBase64URL(body.removeValue(forKey: "signature")!.text(), count: 4627)
+        let proof = try Identity.decodeBase64URL(
+            #require(body.removeValue(forKey: "signature")?.text()),
+            count: 4627)
         let message = Self.message("grant-publication", body)
         #expect(gateway.isValidSignature(proof, for: message))
         #expect(checkpoint["publicationDigest"] == .string(Self.digest(message)))
@@ -262,9 +277,13 @@ struct OpenClawIDV2RouteTests {
             "audience", "challenge", "signature", "transcriptSha256",
         ])
         let transcript = try OpenClawIDOwnershipChallenge(
-            ownerKeyID: ownerID, keyRevision: 0, bindingDigest: bindingDigest, audience: unlink["audience"]!.text(),
-            challenge: unlink["challenge"]!.text(), intent: .unlinkLostHost).message(for: context)
-        let signature = try Identity.decodeBase64URL(unlink["signature"]!.text(), count: 4627)
+            ownerKeyID: ownerID,
+            keyRevision: 0,
+            bindingDigest: bindingDigest,
+            audience: #require(unlink["audience"]?.text()),
+            challenge: #require(unlink["challenge"]?.text()),
+            intent: .unlinkLostHost).message(for: context)
+        let signature = try Identity.decodeBase64URL(#require(unlink["signature"]?.text()), count: 4627)
         #expect(unlink["transcriptSha256"] == .string(Self.digest(transcript)))
         #expect(owner.isValidSignature(signature, for: transcript))
         #expect(!gateway.isValidSignature(signature, for: transcript))

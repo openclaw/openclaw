@@ -28,23 +28,34 @@ struct OpenClawIDV2Target: Sendable {
             throw OpenClawIDNodeEnrollmentError.notAdmitted
         }
         let context = try OpenClawIDClientRecoveryContext(
-            role: .owner, clawID: grant["clawId"]!.text(), generation: grant["generation"]!.text(),
-            rootPin: grant["rootPin"]!.text(), accountID: grant["accountId"]!.text())
+            role: .owner,
+            clawID: grant["clawId"]!.text(),
+            generation: grant["generation"]!.text(),
+            rootPin: grant["rootPin"]!.text(),
+            accountID: grant["accountId"]!.text())
         let bindingDigest = try grant["bindingDigest"]!.text()
         var previous: OpenClawIDV2Route?
         if let saved = fields["previousRoute"], saved != .null {
             let prior = try saved.fields(["text", "checkpoint", "serverKey", "predecessor"])
             let verified = try OpenClawIDV2Route(
-                binding: binding, bindingDigest: bindingDigest, context: context, hostname: hostname,
-                text: prior["text"]!.text(), predecessor: prior["predecessor"]!)
+                binding: binding,
+                bindingDigest: bindingDigest,
+                context: context,
+                hostname: hostname,
+                text: prior["text"]!.text(),
+                predecessor: prior["predecessor"]!)
             guard prior["checkpoint"] == verified.checkpoint, prior["serverKey"] == .string(verified.serverKey) else {
                 throw OpenClawIDNodeEnrollmentError.rollback
             }
             previous = verified
         }
         self.route = try OpenClawIDV2Route(
-            binding: binding, bindingDigest: bindingDigest, context: context,
-            hostname: hostname, text: fields["routeText"]!.text(), previous: previous)
+            binding: binding,
+            bindingDigest: bindingDigest,
+            context: context,
+            hostname: hostname,
+            text: fields["routeText"]!.text(),
+            previous: previous)
         self.relayURL = try OpenClawIDNodeEnrollmentLink.routingURL(fields["relayUrl"]!.text(), originOnly: true)
         self.recoveryKey = try grant["recoveryKey"]!.text()
         _ = try OpenClawIDNodeIdentity.decodeBase64URL(self.recoveryKey, count: 2592)
@@ -82,8 +93,12 @@ struct OpenClawIDV2Target: Sendable {
     func verifiedRoute(_ text: String) throws -> OpenClawIDV2Route {
         if text.utf8.elementsEqual(self.route.text.utf8) { return self.route }
         return try OpenClawIDV2Route(
-            binding: self.binding, bindingDigest: self.route.bindingDigest, context: self.context,
-            hostname: self.hostname, text: text, previous: self.route)
+            binding: self.binding,
+            bindingDigest: self.route.bindingDigest,
+            context: self.context,
+            hostname: self.hostname,
+            text: text,
+            previous: self.route)
     }
 }
 
@@ -95,12 +110,20 @@ public struct OpenClawIDV2Enrollment: Sendable {
     let peer: OpenClawIDNodeIdentity
     let secret: SymmetricKey
 
-    public var hostname: String { self.target.hostname }
-    public var clawID: String { self.target.context.clawID }
-    public var peerKey: String { self.peer.peerKey }
+    public var hostname: String {
+        self.target.hostname
+    }
+
+    public var clawID: String {
+        self.target.context.clawID
+    }
+
+    public var peerKey: String {
+        self.peer.peerKey
+    }
 
     public init(approval: Data) throws {
-        guard approval.count <= 262144 else { throw OpenClawIDNodeEnrollmentError.responseTooLarge }
+        guard approval.count <= 262_144 else { throw OpenClawIDNodeEnrollmentError.responseTooLarge }
         try self.init(approval: .parse(approval), secret: SymmetricKey(size: .init(bitCount: 768)))
     }
 
@@ -115,7 +138,10 @@ public struct OpenClawIDV2Enrollment: Sendable {
     }
 
     func enroll(
-        kit: String, session: OpenClawIDDiscoverySession, idToken: String, discovery: OpenClawIDDiscoveryAccount,
+        kit: String,
+        session: OpenClawIDDiscoverySession,
+        idToken: String,
+        discovery: OpenClawIDDiscoveryAccount,
         now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
         wait: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1)) },
         stage: @Sendable (JSON) async throws -> Void) async throws -> JSON
@@ -171,15 +197,22 @@ private struct OpenClawIDV2Relay: Sendable {
     func start(clawID: String, keys: JSON, idToken: String) async throws -> String {
         let path = try "/v2/claws/\(Self.segment(clawID))/enroll-requests"
         let data = try await self.discovery.call(
-            "POST", path, body: JSON.object(["keys": keys]).encoded, bearer: idToken, expectedStatus: 201)
+            "POST",
+            path,
+            body: JSON.object(["keys": keys]).encoded,
+            bearer: idToken,
+            expectedStatus: 201)
         let result = try JSON.parse(data).fields(["requestId"])
         return try path + "/" + Self.segment(result["requestId"]!.text())
     }
 
     func submit(path: String, proof: JSON) async throws {
         _ = try await self.discovery.call(
-            "POST", path + "/proof", body: JSON.object(["proof": proof]).encoded,
-            bearer: self.session.token, expectedStatus: 204)
+            "POST",
+            path + "/proof",
+            body: JSON.object(["proof": proof]).encoded,
+            bearer: self.session.token,
+            expectedStatus: 204)
     }
 
     func poll(path: String, deadline: Int64, expected: JSON?) async throws -> JSON {

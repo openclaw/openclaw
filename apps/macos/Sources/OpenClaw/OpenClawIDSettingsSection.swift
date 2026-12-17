@@ -164,16 +164,24 @@ final class OpenClawIDSettingsModel {
                   let data = try await OnboardingOpenClawIDSignInService.chooseV2File(.route),
                   let text = String(bytes: data, encoding: .utf8) else { return }
             let id = try await OpenClawIDV2Credential.updateRoute(
-                text, enrollmentID: device.deviceEnrollmentID, hostname: device.hostname,
-                clawID: device.clawID, discoveryOrigin: device.discoveryOrigin, databaseURL: self.store.databaseURL)
+                text,
+                enrollmentID: device.deviceEnrollmentID,
+                hostname: device.hostname,
+                clawID: device.clawID,
+                discoveryOrigin: device.discoveryOrigin,
+                databaseURL: self.store.databaseURL)
             guard id != device.deviceEnrollmentID else { return }
             guard self.store.load() == device, !Task.isCancelled else {
                 OpenClawIDV2Credential.forget(enrollmentID: id)
                 throw CancellationError()
             }
             self.store.save(.init(
-                hostname: device.hostname, clawID: device.clawID, discoveryOrigin: device.discoveryOrigin,
-                deviceEnrollmentID: id, nodeEnrollmentID: nil, approvedWith: .recoveryV2))
+                hostname: device.hostname,
+                clawID: device.clawID,
+                discoveryOrigin: device.discoveryOrigin,
+                deviceEnrollmentID: id,
+                nodeEnrollmentID: nil,
+                approvedWith: .recoveryV2))
             MacOpenClawIDOperatorRoute.shared.stop()
             OpenClawIDV2Credential.forget(enrollmentID: device.deviceEnrollmentID)
             await GatewayEndpointStore.shared.refresh()

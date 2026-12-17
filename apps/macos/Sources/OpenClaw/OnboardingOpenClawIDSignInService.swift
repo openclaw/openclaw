@@ -273,12 +273,20 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         guard let kit = String(bytes: data, encoding: .utf8) else { throw OpenClawIDNodeEnrollmentError.malformed }
         let store = self.environment.store
         let id = try await recovery.recover(
-            kit: kit, session: session, idToken: token, discovery: discovery, databaseURL: self.databaseURL,
+            kit: kit,
+            session: session,
+            idToken: token,
+            discovery: discovery,
+            databaseURL: self.databaseURL,
             onStaged: { id in
                 try Task.checkCancellation()
                 try store.stageRecovery(.init(
-                    hostname: recovery.hostname, clawID: recovery.clawID, discoveryOrigin: configuration.discoveryOrigin,
-                    deviceEnrollmentID: id, nodeEnrollmentID: nil, approvedWith: .recoveryV2))
+                    hostname: recovery.hostname,
+                    clawID: recovery.clawID,
+                    discoveryOrigin: configuration.discoveryOrigin,
+                    deviceEnrollmentID: id,
+                    nodeEnrollmentID: nil,
+                    approvedWith: .recoveryV2))
             })
         guard self.recovery?.peerKey == recovery.peerKey else { throw CancellationError() }
         self.recovery = nil
@@ -292,10 +300,15 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         let token = try await self.environment.signIn(true)
         let session = try await self.discovery(configuration).createSession(idToken: token)
         let store = OpenClawIDNodeNativeTrustStore(
-            databaseURL: self.databaseURL, enrollmentID: device.deviceEnrollmentID, assertCurrent: {})
+            databaseURL: self.databaseURL,
+            enrollmentID: device.deviceEnrollmentID,
+            assertCurrent: {})
         let saved = try await OpenClawIDV2Credential.restore(
-            enrollmentID: device.deviceEnrollmentID, hostname: device.hostname, clawID: device.clawID,
-            discoveryOrigin: device.discoveryOrigin, store: store)
+            enrollmentID: device.deviceEnrollmentID,
+            hostname: device.hostname,
+            clawID: device.clawID,
+            discoveryOrigin: device.discoveryOrigin,
+            store: store)
         await store.close()
         try await saved.confirmAdmission(accountID: session.accountID)
         return try self.installRecovery(device.deviceEnrollmentID, session: session)
@@ -716,7 +729,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         guard response == .OK, let url = panel.url else { return nil }
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
-        let limit = kind == .approval ? 262144 : 32768
+        let limit = kind == .approval ? 262_144 : 32768
         guard let data = try file.read(upToCount: limit + 1), data.count <= limit else {
             throw OpenClawIDNodeEnrollmentError.malformed
         }

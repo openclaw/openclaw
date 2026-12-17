@@ -108,7 +108,7 @@ final class MacOpenClawIDDeviceStore {
     }
 
     func requiresV2(hostname: String, clawID: String) -> Bool {
-        [self.load(), self.pendingRecovery()].compactMap { $0 }.contains {
+        [self.load(), self.pendingRecovery()].compactMap(\.self).contains {
             $0.approvedWith == .recoveryV2 && ($0.hostname == hostname || $0.clawID == clawID)
         }
     }
@@ -252,14 +252,21 @@ final class MacOpenClawIDDeviceStore {
         return .init(id: device.deviceEnrollmentID, hostname: device.hostname) {
             if device.approvedWith == .recoveryV2 {
                 let store = OpenClawIDNodeNativeTrustStore(
-                    databaseURL: databaseURL, enrollmentID: device.deviceEnrollmentID, assertCurrent: {})
+                    databaseURL: databaseURL,
+                    enrollmentID: device.deviceEnrollmentID,
+                    assertCurrent: {})
                 let saved = try await OpenClawIDV2Credential.restore(
-                    enrollmentID: device.deviceEnrollmentID, hostname: device.hostname, clawID: device.clawID,
-                    discoveryOrigin: device.discoveryOrigin, store: store)
+                    enrollmentID: device.deviceEnrollmentID,
+                    hostname: device.hostname,
+                    clawID: device.clawID,
+                    discoveryOrigin: device.discoveryOrigin,
+                    store: store)
                 await store.close()
                 return MacOpenClawIDOperatorCredential(
-                    identity: saved.identity, verifiedTarget: { (saved.serverKey, saved.relayURL) },
-                    close: {}, channel: saved.channel)
+                    identity: saved.identity,
+                    verifiedTarget: { (saved.serverKey, saved.relayURL) },
+                    close: {},
+                    channel: saved.channel)
             }
             let peer = try await OpenClawIDNodeIdentity.loadOrCreate(store: OpenClawIDNodeIdentityKeychainStore(
                 enrollmentID: device.deviceEnrollmentID, purpose: .devicePeer))

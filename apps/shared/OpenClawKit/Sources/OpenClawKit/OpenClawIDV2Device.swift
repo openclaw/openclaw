@@ -41,7 +41,10 @@ struct OpenClawIDV2Device: Sendable {
             throw OpenClawIDNodeEnrollmentError.malformed
         }
         let payload = try self.enrollmentPayload(
-            context: context, request: request, recoveryKey: recoveryKey, nowMs: nowMs)
+            context: context,
+            request: request,
+            recoveryKey: recoveryKey,
+            nowMs: nowMs)
         let device = try self.message(context: context, purpose: "enroll", payload: payload)
         let recovery = try signer.signature(for: Data("openclaw/client-recovery/enroll/v2\0".utf8) + device)
         let signatures = try self.signatures(for: device)

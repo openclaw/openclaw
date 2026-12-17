@@ -87,15 +87,17 @@ struct OpenClawIDV2DeviceTests {
         let vector = try JSON.parse(Data(contentsOf: url)).fields([
             "expected", "keys", "proof", "deviceSha256", "recoverySha256",
         ])
-        var expected = try vector["expected"]!.fields([
+        var expected = try #require(vector["expected"]?.fields([
             "accountId", "clawId", "generation", "role", "rootPin", "challenge", "recoveryKey", "requestDigest",
-        ])
+        ]))
         let enrollment = Enrollment(synthetic: true)
         let device = try OpenClawIDV2Device(edSeed: self.edSeed, mlSeed: self.mlSeed)
         let key = try OpenClawIDV2Device.recoveryKey(kit: enrollment.kit, context: enrollment.context)
         #expect(device.keys == vector["keys"])
         #expect(expected["recoveryKey"] == .string(key))
-        for name in ["clawId", "generation", "role"] { expected[name] = nil }
+        for name in ["clawId", "generation", "role"] {
+            expected[name] = nil
+        }
         expected["kind"] = .string("client-recovery-enrollment")
         expected["profile"] = .string("ML-DSA-87")
         let payload = JSON.object(expected).encoded
@@ -104,10 +106,17 @@ struct OpenClawIDV2DeviceTests {
         #expect(vector["deviceSha256"] == .string(Identity.base64URL(Data(SHA256.hash(data: message)))))
         #expect(vector["recoverySha256"] == .string(Identity.base64URL(Data(SHA256.hash(data: recovery)))))
         try self.verify(
-            proof: vector["proof"]!, keys: device.keys, recoveryKey: key, message: message, recoveryMessage: recovery)
+            proof: #require(vector["proof"]),
+            keys: device.keys,
+            recoveryKey: key,
+            message: message,
+            recoveryMessage: recovery)
         let signature = try device.sign(context: enrollment.context, purpose: "enroll", payload: payload)
-        let fields = try vector["proof"]!.fields(["device", "recovery"])["device"]!.fields(["ed25519", "mlDsa87"])
-        let expectedEd = try fields["ed25519"]!.text()
+        let fields = try #require(vector["proof"]?.fields(["device", "recovery"])["device"]?.fields([
+            "ed25519",
+            "mlDsa87",
+        ]))
+        let expectedEd = try #require(fields["ed25519"]?.text())
         #expect(Identity.base64URL(signature.prefix(64)) == expectedEd)
         let request = enrollment.request(keys: device.keys, recoveryKey: key)
         #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
@@ -122,7 +131,10 @@ struct OpenClawIDV2DeviceTests {
         let key = try OpenClawIDV2Device.recoveryKey(kit: enrollment.kit, context: enrollment.context)
         let request = enrollment.request(keys: device.keys, recoveryKey: key)
         let proof = try device.proof(
-            kit: enrollment.kit, context: enrollment.context, request: .object(request), nowMs: 1)
+            kit: enrollment.kit,
+            context: enrollment.context,
+            request: .object(request),
+            nowMs: 1)
         let payload = JSON.object([
             "accountId": .string("acct-a"), "challenge": .string(Self.digest(4)),
             "kind": .string("client-recovery-enrollment"), "profile": .string("ML-DSA-87"),
@@ -131,7 +143,10 @@ struct OpenClawIDV2DeviceTests {
         ]).encoded
         let message = self.message(keys: device.keys, purpose: "enroll", payload: payload)
         try self.verify(
-            proof: proof, keys: device.keys, recoveryKey: key, message: message,
+            proof: proof,
+            keys: device.keys,
+            recoveryKey: key,
+            message: message,
             recoveryMessage: Data("openclaw/client-recovery/enroll/v2\0".utf8) + message)
     }
 
@@ -172,11 +187,11 @@ struct OpenClawIDV2DeviceTests {
         let key = try OpenClawIDV2Device.recoveryKey(kit: enrollment.kit, context: context)
         let request = enrollment.request(keys: device.keys, recoveryKey: key)
         let pair = try device.keys.fields(["ed25519", "mlDsa87"])
-        let changes: [(String, JSON?)] = [
+        let changes: [(String, JSON?)] = try [
             ("accountId", .string("acct-b")), ("clawId", .string("claw-b")), ("generation", .string("g2")),
             ("role", .string("owner")), ("rootPin", .string(Self.digest(9))), ("recoveryKey", pair["mlDsa87"]),
-            ("keys", .object(["ed25519": .string(Self.digest(9)), "mlDsa87": pair["mlDsa87"]!])),
-            ("keys", .object(["ed25519": pair["ed25519"]!, "mlDsa87": .string(key)])),
+            ("keys", .object(["ed25519": .string(Self.digest(9)), "mlDsa87": #require(pair["mlDsa87"])])),
+            ("keys", .object(["ed25519": #require(pair["ed25519"]), "mlDsa87": .string(key)])),
             ("keys", .object(pair.merging(["extra": .null]) { _, value in value })),
             ("bindingDigest", .string("bad")), ("scopeDigest", .string(Self.digest(7) + "=")),
             ("predecessorDigest", .string(String(repeating: "B", count: 43))), ("challenge", .null),
@@ -192,11 +207,14 @@ struct OpenClawIDV2DeviceTests {
                 try device.proof(kit: enrollment.kit, context: context, request: .object(changed), nowMs: 1)
             }
         }
-        var unsafe = request
-        unsafe["expiresAtMs"] = .integer(9_007_199_254_740_992)
+        var unsafeExpiry = request
+        unsafeExpiry["expiresAtMs"] = .integer(9_007_199_254_740_992)
         #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
             try device.proof(
-                kit: enrollment.kit, context: context, request: .object(unsafe), nowMs: 9_007_199_254_740_991)
+                kit: enrollment.kit,
+                context: context,
+                request: .object(unsafeExpiry),
+                nowMs: 9_007_199_254_740_991)
         }
         for kit in [enrollment.kit + "\n", Enrollment(synthetic: true).kit] {
             #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {

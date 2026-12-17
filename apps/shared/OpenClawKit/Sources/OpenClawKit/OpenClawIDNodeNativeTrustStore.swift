@@ -125,10 +125,16 @@ public actor OpenClawIDNodeNativeTrustStore: OpenClawIDNodeTrustStore {
             try OpenClawIDNodeTrust.validateCommit(target.state, replacing: current)
             let merged = try OpenClawIDNodeTrust.mergeObservation(target.state, with: current)
             try Self.write(hostname: target.hostname, state: merged, database: database)
-            try self.saveEvidence(.init(
-                enrollmentID: self.enrollmentID, discoveryOrigin: target.discoveryOrigin, relayURL: target.relayURL,
-                serverKey: target.serverKey, peerKey: target.peerKey, evidence: target.evidence),
-                hostname: target.hostname, database: database)
+            try self.saveEvidence(
+                .init(
+                    enrollmentID: self.enrollmentID,
+                    discoveryOrigin: target.discoveryOrigin,
+                    relayURL: target.relayURL,
+                    serverKey: target.serverKey,
+                    peerKey: target.peerKey,
+                    evidence: target.evidence),
+                hostname: target.hostname,
+                database: database)
             try self.checkAuthority()
         }
     }

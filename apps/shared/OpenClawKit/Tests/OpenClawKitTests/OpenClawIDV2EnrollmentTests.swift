@@ -127,9 +127,13 @@ struct OpenClawIDV2EnrollmentTests {
     private func enroll(_ relay: Relay, kit: String, account: String = "owner") async throws -> JSON {
         let origin = try #require(URL(string: "https://discovery.example.test"))
         return try await relay.enrollment.enroll(
-            kit: kit, session: .init(token: "ds_session", accountID: account, email: nil, expiresAt: 300),
-            idToken: "fresh", discovery: .init(origin: origin, http: relay), now: { 1000 },
-            wait: { throw Failure.timeout }, stage: { await relay.stage($0) })
+            kit: kit,
+            session: .init(token: "ds_session", accountID: account, email: nil, expiresAt: 300),
+            idToken: "fresh",
+            discovery: .init(origin: origin, http: relay),
+            now: { 1000 },
+            wait: { throw Failure.timeout },
+            stage: { await relay.stage($0) })
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
@@ -140,14 +144,19 @@ struct OpenClawIDV2EnrollmentTests {
         #expect(await relay.calls == 4)
         #expect(await relay.staged == result)
         let restored = try OpenClawIDV2Credential.restore(
-            evidence: result.encoded, secret: enrollment.secret, hostname: enrollment.hostname, clawID: enrollment.clawID)
+            evidence: result.encoded,
+            secret: enrollment.secret,
+            hostname: enrollment.hostname,
+            clawID: enrollment.clawID)
         #expect(restored.identity.peerKey == enrollment.peerKey)
         #expect(restored.channel.device.keys == enrollment.device.keys)
         #expect(restored.serverKey == enrollment.target.route.serverKey)
         #expect(throws: Failure.invalidIdentity) {
             try OpenClawIDV2Credential.restore(
-                evidence: result.encoded, secret: SymmetricKey(size: .init(bitCount: 768)),
-                hostname: enrollment.hostname, clawID: enrollment.clawID)
+                evidence: result.encoded,
+                secret: SymmetricKey(size: .init(bitCount: 768)),
+                hostname: enrollment.hostname,
+                clawID: enrollment.clawID)
         }
     }
 
@@ -161,7 +170,10 @@ struct OpenClawIDV2EnrollmentTests {
         guard case let .object(fields) = record else { throw Failure.malformed }
         #expect(fields["operationId"] == .string("operation"))
         let restored = try OpenClawIDV2Credential.restore(
-            evidence: record.encoded, secret: enrollment.secret, hostname: enrollment.hostname, clawID: enrollment.clawID)
+            evidence: record.encoded,
+            secret: enrollment.secret,
+            hostname: enrollment.hostname,
+            clawID: enrollment.clawID)
         #expect(restored.channel.device.keys == enrollment.device.keys)
         #expect(restored.identity.peerKey == enrollment.peerKey)
         #expect(await relay.calls == 4)
@@ -175,7 +187,10 @@ struct OpenClawIDV2EnrollmentTests {
         let signing = try OpenClawIDV2RouteTests.Target()
         func restore(_ data: Data) throws -> OpenClawIDV2Credential {
             try OpenClawIDV2Credential.restore(
-                evidence: data, secret: enrollment.secret, hostname: enrollment.hostname, clawID: enrollment.clawID)
+                evidence: data,
+                secret: enrollment.secret,
+                hostname: enrollment.hostname,
+                clawID: enrollment.clawID)
         }
         var credential = try restore(evidence)
         for revision in 1...3 {

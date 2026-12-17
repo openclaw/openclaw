@@ -11,25 +11,34 @@ public struct OpenClawIDV2Credential: Sendable {
     private static let service = "ai.openclaw.openclaw-id-v2"
 
     public static func forget(enrollmentID: UUID) {
-        GenericPasswordKeychainStore.delete(service: Self.service, account: enrollmentID.uuidString)
+        GenericPasswordKeychainStore.delete(service: self.service, account: enrollmentID.uuidString)
     }
 
     public static func restore(
-        enrollmentID: UUID, hostname: String, clawID: String, discoveryOrigin: URL,
+        enrollmentID: UUID,
+        hostname: String,
+        clawID: String,
+        discoveryOrigin: URL,
         store: OpenClawIDNodeNativeTrustStore) async throws -> Self
     {
-        try await Self.load(
-            enrollmentID: enrollmentID, hostname: hostname, clawID: clawID, discoveryOrigin: discoveryOrigin,
+        try await self.load(
+            enrollmentID: enrollmentID,
+            hostname: hostname,
+            clawID: clawID,
+            discoveryOrigin: discoveryOrigin,
             store: store).credential
     }
 
     private static func load(
-        enrollmentID: UUID, hostname: String, clawID: String, discoveryOrigin: URL,
+        enrollmentID: UUID,
+        hostname: String,
+        clawID: String,
+        discoveryOrigin: URL,
         store: OpenClawIDNodeNativeTrustStore) async throws -> (credential: Self, secret: SymmetricKey, evidence: Data)
     {
         guard let record = try await store.savedEnrollment(hostname: hostname),
               record.enrollmentID == enrollmentID, record.discoveryOrigin == discoveryOrigin,
-              let encoded = GenericPasswordKeychainStore.loadString(service: Self.service, account: enrollmentID.uuidString)
+              let encoded = GenericPasswordKeychainStore.loadString(service: service, account: enrollmentID.uuidString)
         else { throw OpenClawIDNodeEnrollmentError.invalidIdentity }
         var bytes = try OpenClawIDNodeIdentity.decodeBase64URL(encoded, count: 128)
         defer { bytes.resetBytes(in: 0..<bytes.count) }
@@ -37,29 +46,48 @@ public struct OpenClawIDV2Credential: Sendable {
             throw OpenClawIDNodeEnrollmentError.invalidIdentity
         }
         let credential = try self.restore(
-            evidence: record.evidence, secret: SymmetricKey(data: bytes.prefix(96)), hostname: hostname, clawID: clawID)
+            evidence: record.evidence,
+            secret: SymmetricKey(data: bytes.prefix(96)),
+            hostname: hostname,
+            clawID: clawID)
         guard credential.identity.peerKey == record.peerKey, credential.serverKey == record.serverKey,
               credential.relayURL == record.relayURL else { throw OpenClawIDNodeEnrollmentError.invalidIdentity }
         return (credential, SymmetricKey(data: bytes.prefix(96)), record.evidence)
     }
 
     public static func updateRoute(
-        _ text: String, enrollmentID: UUID, hostname: String, clawID: String, discoveryOrigin: URL,
+        _ text: String,
+        enrollmentID: UUID,
+        hostname: String,
+        clawID: String,
+        discoveryOrigin: URL,
         databaseURL: URL) async throws -> UUID
     {
         let source = OpenClawIDNodeNativeTrustStore(
-            databaseURL: databaseURL, enrollmentID: enrollmentID, assertCurrent: {})
+            databaseURL: databaseURL,
+            enrollmentID: enrollmentID,
+            assertCurrent: {})
         let current = try await Self.load(
-            enrollmentID: enrollmentID, hostname: hostname, clawID: clawID, discoveryOrigin: discoveryOrigin, store: source)
+            enrollmentID: enrollmentID,
+            hostname: hostname,
+            clawID: clawID,
+            discoveryOrigin: discoveryOrigin,
+            store: source)
         await source.close()
         let next = try current.credential.updatingRoute(text, evidence: current.evidence)
         if next == current.evidence { return enrollmentID }
         let id = UUID()
         let updated = OpenClawIDNodeNativeTrustStore(databaseURL: databaseURL, enrollmentID: id, assertCurrent: {})
         let credential = try self.restore(evidence: next, secret: current.secret, hostname: hostname, clawID: clawID)
-        try await updated.saveV2Evidence(.init(
-            enrollmentID: id, discoveryOrigin: discoveryOrigin, relayURL: credential.relayURL,
-            serverKey: credential.serverKey, peerKey: credential.identity.peerKey, evidence: next), hostname: hostname)
+        try await updated.saveV2Evidence(
+            .init(
+                enrollmentID: id,
+                discoveryOrigin: discoveryOrigin,
+                relayURL: credential.relayURL,
+                serverKey: credential.serverKey,
+                peerKey: credential.identity.peerKey,
+                evidence: next),
+            hostname: hostname)
         await updated.close()
         try Self.retain(secret: current.secret, evidence: next, enrollmentID: id)
         return id
@@ -72,8 +100,12 @@ public struct OpenClawIDV2Credential: Sendable {
         let target = try OpenClawIDV2Target(approval)
         let current = self.channel.route
         let route = try OpenClawIDV2Route(
-            binding: target.binding, bindingDigest: current.bindingDigest, context: target.context,
-            hostname: target.hostname, text: text, previous: current)
+            binding: target.binding,
+            bindingDigest: current.bindingDigest,
+            context: target.context,
+            hostname: target.hostname,
+            text: text,
+            previous: current)
         if route.revision == current.revision { return evidence }
         fields["previousRoute"] = .object([
             "serverKey": .string(route.serverKey), "checkpoint": route.checkpoint,
@@ -101,9 +133,14 @@ public struct OpenClawIDV2Credential: Sendable {
         return Self(
             identity: enrollment.peer,
             channel: OpenClawIDV2Channel(
-                device: enrollment.device, context: enrollment.target.context, route: route,
-                grantID: id, scopeDigest: scope, clientKey: enrollment.peerKey),
-            serverKey: route.serverKey, relayURL: enrollment.target.relayURL)
+                device: enrollment.device,
+                context: enrollment.target.context,
+                route: route,
+                grantID: id,
+                scopeDigest: scope,
+                clientKey: enrollment.peerKey),
+            serverKey: route.serverKey,
+            relayURL: enrollment.target.relayURL)
     }
 
     #if os(macOS) || os(iOS)
@@ -135,23 +172,39 @@ public struct OpenClawIDV2Credential: Sendable {
 @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
 extension OpenClawIDV2Enrollment {
     public func recover(
-        kit: String, session: OpenClawIDDiscoverySession, idToken: String, discovery: OpenClawIDDiscoveryAccount,
-        databaseURL: URL, onStaged: @escaping @MainActor @Sendable (UUID) throws -> Void) async throws -> UUID
+        kit: String,
+        session: OpenClawIDDiscoverySession,
+        idToken: String,
+        discovery: OpenClawIDDiscoveryAccount,
+        databaseURL: URL,
+        onStaged: @escaping @MainActor @Sendable (UUID) throws -> Void) async throws -> UUID
     {
         let id = UUID()
         let store = OpenClawIDNodeNativeTrustStore(databaseURL: databaseURL, enrollmentID: id, assertCurrent: {})
         let save: @Sendable (JSON) async throws -> Void = { record in
             let evidence = record.encoded
             let credential = try OpenClawIDV2Credential.restore(
-                evidence: evidence, secret: self.secret, hostname: self.hostname, clawID: self.clawID)
-            try await store.saveV2Evidence(.init(
-                enrollmentID: id, discoveryOrigin: discovery.origin, relayURL: credential.relayURL,
-                serverKey: credential.serverKey, peerKey: self.peerKey, evidence: evidence), hostname: self.hostname)
+                evidence: evidence,
+                secret: self.secret,
+                hostname: self.hostname,
+                clawID: self.clawID)
+            try await store.saveV2Evidence(
+                .init(
+                    enrollmentID: id,
+                    discoveryOrigin: discovery.origin,
+                    relayURL: credential.relayURL,
+                    serverKey: credential.serverKey,
+                    peerKey: self.peerKey,
+                    evidence: evidence),
+                hostname: self.hostname)
             try OpenClawIDV2Credential.retain(secret: self.secret, evidence: evidence, enrollmentID: id)
         }
         do {
             let record = try await self.enroll(
-                kit: kit, session: session, idToken: idToken, discovery: discovery,
+                kit: kit,
+                session: session,
+                idToken: idToken,
+                discovery: discovery,
                 stage: { record in
                     try await save(record)
                     do {
