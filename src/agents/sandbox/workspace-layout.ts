@@ -29,6 +29,7 @@ import {
   migrateSharedWorkspaceFiles,
   protectSharedWorkspaceFiles,
   sharedWorkspaceFilesReady,
+  sharedWorkspaceFilesRecoveryWarning,
 } from "./shared-workspace-files.js";
 import {
   assertLegacySharedWorkspaceRetired,
@@ -154,7 +155,6 @@ async function prepareSharedWorkspaceRepairs(
   const candidates = new Map<string, SharedWorkspaceRepair>();
   for (const { cfg, rootDir } of agents) {
     if (
-      !agentWorkspaces.has(rootDir) &&
       cfg.mode !== "off" &&
       cfg.scope === "shared" &&
       cfg.workspaceAccess !== "rw" &&
@@ -241,6 +241,19 @@ export async function inspectSharedSandboxWorkspaceRepair(
   config: OpenClawConfig,
 ): Promise<string[]> {
   return (await prepareSharedWorkspaceRepairs(config)).repairs.map(({ rootDir }) => rootDir);
+}
+
+export async function inspectSharedSandboxWorkspaceFileRecovery(
+  config: OpenClawConfig,
+): Promise<string[]> {
+  const roots = new Map(
+    listAgentIds(config).map((agentId) => {
+      const repair = sharedWorkspaceRepair(resolveSandboxConfigForAgent(config, agentId));
+      return [resolveSandboxHostPathViaExistingAncestor(repair.rootDir), repair] as const;
+    }),
+  );
+  const warnings = await Promise.all([...roots.values()].map(sharedWorkspaceFilesRecoveryWarning));
+  return warnings.filter((warning): warning is string => warning !== undefined);
 }
 
 export async function runSharedSandboxWorkspaceRepair(params: {

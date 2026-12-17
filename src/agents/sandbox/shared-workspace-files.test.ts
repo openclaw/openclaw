@@ -10,11 +10,43 @@ import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.
 import {
   migrateSharedWorkspaceFiles,
   sharedWorkspaceFilesReady,
+  sharedWorkspaceFilesRecoveryWarning,
 } from "./shared-workspace-files.js";
 
 const state = useSandboxRegistryState("shared-workspace-files-");
 
 afterEach(() => __setFsSafeTestHooksForTest(undefined));
+
+it("records the whole configured checkout as retained without moving or copying its contents", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "checkout");
+  const workspaceDir = path.join(rootDir, "shared-a4d26868");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.writeFile(path.join(rootDir, "README.md"), "checkout");
+  const original = await fs.stat(path.join(rootDir, "README.md"));
+  const config = { agents: { defaults: { workspace: rootDir } } };
+  const params = { rootDir, workspaceDir, config, assertCurrent: owner.assertCurrent };
+  await migrateSharedWorkspaceFiles(params);
+  expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+  expect(await fs.readdir(workspaceDir)).toEqual([]);
+  expect(await fs.stat(path.join(rootDir, "README.md"))).toMatchObject({
+    dev: original.dev,
+    ino: original.ino,
+  });
+  const key =
+    "sandbox-shared-files-v1:" +
+    createHash("sha256")
+      .update(JSON.stringify([await fs.realpath(rootDir), await fs.realpath(workspaceDir)]))
+      .digest("hex");
+  const receipt = readLegacyMigrationReceiptFromDatabase(openOpenClawStateDatabase().db, key);
+  expect(JSON.parse(receipt!.reportJson)).toMatchObject({ skipped: ["."] });
+  expect(await sharedWorkspaceFilesRecoveryWarning(params)).toBe(
+    `Shared workspace files remain in configured agent checkout ${await fs.realpath(rootDir)}. Recover any files needed by shared sandboxes into ${await fs.realpath(workspaceDir)}; the checkout was not moved.`,
+  );
+  await migrateSharedWorkspaceFiles({ ...params, config: {} });
+  expect(await fs.readFile(path.join(rootDir, "README.md"), "utf8")).toBe("checkout");
+  expect(await fs.readdir(workspaceDir)).toEqual([]);
+});
 
 it("moves ordinary shared files once without copying or exposing private workspaces", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);

@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
+import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { withFileLock } from "../../infra/file-lock.js";
@@ -38,6 +39,10 @@ function migrationKey(rootDir: string, workspaceDir: string): string {
   );
 }
 
+function retainedCheckoutWarning(rootDir: string, workspaceDir: string): string {
+  return `Shared workspace files remain in configured agent checkout ${rootDir}. Recover any files needed by shared sandboxes into ${workspaceDir}; the checkout was not moved.`;
+}
+
 export async function sharedWorkspaceFilesReady(params: {
   rootDir: string;
   workspaceDir: string;
@@ -48,6 +53,21 @@ export async function sharedWorkspaceFilesReady(params: {
       resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
     ),
   );
+}
+
+export async function sharedWorkspaceFilesRecoveryWarning(params: {
+  rootDir: string;
+  workspaceDir: string;
+}): Promise<string | undefined> {
+  const migration = await readSharedWorkspaceFilesMigration(
+    migrationKey(
+      resolveSandboxHostPathViaExistingAncestor(params.rootDir),
+      resolveSandboxHostPathViaExistingAncestor(params.workspaceDir),
+    ),
+  );
+  return migration && migration.phase !== "pending" && migration.skipped.includes(".")
+    ? retainedCheckoutWarning(migration.rootDir, migration.workspaceDir)
+    : undefined;
 }
 
 export async function protectSharedWorkspaceFiles(params: {
@@ -133,6 +153,29 @@ export async function migrateSharedWorkspaceFiles(params: {
     async () => {
       assertCurrent();
       if (await sharedWorkspaceFilesMigrated(key)) {
+        return;
+      }
+      const config = params.config ?? getRuntimeConfig();
+      const sourceRoot = resolveSandboxHostPathViaExistingAncestor(source.rootReal);
+      if (
+        listAgentIds(config).some(
+          (agentId) =>
+            resolveSandboxHostPathViaExistingAncestor(resolveAgentWorkspaceDir(config, agentId)) ===
+            sourceRoot,
+        )
+      ) {
+        assertCurrent();
+        await writeSharedWorkspaceFilesMigration(
+          {
+            key,
+            phase: "completed",
+            rootDir: source.rootReal,
+            workspaceDir: destination.rootReal,
+            skipped: ["."],
+          },
+          params.guard,
+        );
+        log.warn(retainedCheckoutWarning(source.rootReal, destination.rootReal));
         return;
       }
       const [containers, browsers, prior] = await Promise.all([

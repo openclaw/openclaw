@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import { execContainer } from "../../agents/sandbox/container-engine.js";
 import { acquireSandboxGatewayOwner } from "../../agents/sandbox/registry.test-support.js";
+import { inspectSharedSandboxWorkspaceFileRecovery } from "../../agents/sandbox/workspace-layout.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
@@ -155,6 +156,73 @@ it.each(["list", "get", "reveal", "app", "upload"] as const)(
       expect(
         vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps"),
       ).toHaveLength(1);
+    });
+  },
+);
+
+it.each(["none", "ro"] as const)(
+  "preserves a configured checkout when shared Files first opens (%s)",
+  async (workspaceAccess) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      using owner = acquireSandboxGatewayOwner(state.stateDir);
+      owner.assertCurrent();
+      mockSharedUpgradeEngine();
+      const workspaceRoot = state.path("agent-checkout");
+      const secureWorkspace = path.join(workspaceRoot, "shared-a4d26868");
+      await fs.mkdir(workspaceRoot);
+      await fs.writeFile(path.join(workspaceRoot, "notes.txt"), "checkout work");
+      const original = await fs.stat(path.join(workspaceRoot, "notes.txt"));
+      const cfg: OpenClawConfig = {
+        agents: {
+          defaults: {
+            workspace: workspaceRoot,
+            skipBootstrap: true,
+            sandbox: { mode: "all", scope: "shared", workspaceAccess, workspaceRoot },
+          },
+        },
+      };
+      setRuntimeConfigSnapshot(cfg);
+      const sessionKey = "agent:main:shared-checkout-upgrade";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey },
+        { sessionId: "shared-checkout-upgrade", updatedAt: 1 },
+      );
+      const respond = vi.fn();
+      await handleGatewayRequest({
+        req: {
+          type: "req",
+          id: "checkout-files",
+          method: "sessions.files.list",
+          params: { sessionKey },
+        },
+        client: null,
+        context: createDirectChatContext({ getRuntimeConfig: () => cfg }),
+        respond,
+        isWebchatConnect: () => false,
+        extraHandlers: sessionsFilesHandlers,
+      });
+      expect(respond).toHaveBeenCalledOnce();
+      expect(respond.mock.calls[0]?.[0]).toBe(true);
+      expect(respond.mock.calls[0]?.[2]).toBeUndefined();
+      expect(respond.mock.calls[0]?.[1]).toMatchObject({
+        root: secureWorkspace,
+        browser: { entries: [] },
+      });
+      expect(await fs.stat(path.join(workspaceRoot, "notes.txt"))).toMatchObject({
+        dev: original.dev,
+        ino: original.ino,
+      });
+      expect(await fs.readFile(path.join(workspaceRoot, "notes.txt"), "utf8")).toBe(
+        "checkout work",
+      );
+      await expect(fs.stat(path.join(secureWorkspace, "notes.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      expect(await inspectSharedSandboxWorkspaceFileRecovery(cfg)).toEqual([
+        expect.stringContaining(
+          `Recover any files needed by shared sandboxes into ${await fs.realpath(secureWorkspace)}`,
+        ),
+      ]);
     });
   },
 );

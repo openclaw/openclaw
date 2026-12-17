@@ -18,6 +18,7 @@ import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 import {
   ensureSandboxWorkspaceLayout,
+  inspectSharedSandboxWorkspaceFileRecovery,
   inspectSharedSandboxWorkspaceRepair,
   runSharedSandboxWorkspaceRepair,
 } from "./workspace-layout.js";
@@ -326,6 +327,57 @@ it("keeps an explicitly shared agent checkout out of eager file migration", asyn
   expect(mocks.retire).not.toHaveBeenCalled();
   expect(await fs.readFile(path.join(workspaceDir, "README.md"), "utf8")).toBe("checkout");
 });
+
+it.each([
+  { entrypoint: "eager", workspaceAccess: "none" },
+  { entrypoint: "runtime", workspaceAccess: "none" },
+  { entrypoint: "runtime", workspaceAccess: "ro" },
+] as const)(
+  "keeps a configured checkout in place during shared $entrypoint admission ($workspaceAccess)",
+  async ({ entrypoint, workspaceAccess }) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "checkout");
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    await fs.mkdir(rootDir);
+    await fs.writeFile(path.join(rootDir, "README.md"), "checkout");
+    const original = await fs.stat(path.join(rootDir, "README.md"));
+    const config: OpenClawConfig = {
+      agents: {
+        defaults: {
+          workspace: rootDir,
+          skipBootstrap: true,
+          sandbox: { ...shared(rootDir), workspaceAccess },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(config);
+    expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([rootDir]);
+    if (entrypoint === "eager") {
+      expect(
+        await runSharedSandboxWorkspaceRepair({ config, assertCurrent: owner.assertCurrent }),
+      ).toMatchObject({ repaired: 1, warnings: [] });
+    } else {
+      const params = { config, workspaceDir: rootDir, assertCurrent: owner.assertCurrent };
+      const selected = await selectSandbox(config);
+      expect(
+        await ensureSandboxWorkspaceLayout(params, selected, { assertHost: owner.assertCurrent }),
+      ).toMatchObject({ workspaceDir });
+    }
+    expect((await fs.stat(workspaceDir)).isDirectory()).toBe(true);
+    expect(await fs.stat(path.join(rootDir, "README.md"))).toMatchObject({
+      dev: original.dev,
+      ino: original.ino,
+    });
+    expect(await fs.readFile(path.join(rootDir, "README.md"), "utf8")).toBe("checkout");
+    await expect(fs.stat(path.join(workspaceDir, "README.md"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+    expect(await inspectSharedSandboxWorkspaceRepair(config)).toEqual([]);
+    expect(await inspectSharedSandboxWorkspaceFileRecovery(config)).toEqual([
+      expect.stringContaining(`configured agent checkout ${await fs.realpath(rootDir)}`),
+    ]);
+  },
+);
 
 it.each([false, true])(
   "does not infer a shared file source from a retained checkout (configured root: %s)",
