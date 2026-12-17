@@ -45,6 +45,7 @@ import {
 import { racePromiseWithAbortSignal } from "./abort-signal.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "./kysely-sync.js";
 import { refreshCostUsageCacheForAgent } from "./session-cost-usage-aggregation.js";
+import { loadUsageOverviewSqlFromCache } from "./session-cost-usage-cache-runtime.js";
 import { readSessionCostUsageRollupRows as readRollups } from "./session-cost-usage-cache.test-support.js";
 import {
   listUsageCountedTranscriptStats as listTranscripts,
@@ -53,6 +54,7 @@ import {
 import { readForkRecountCompleteInDatabase } from "./session-cost-usage-fork-recount.worker.js";
 import { usageCostPartitionKey } from "./session-cost-usage-partitions.js";
 import { resolveUsageCostPricingFingerprint } from "./session-cost-usage-pricing-context.js";
+import { QUARTER_MS } from "./session-cost-usage-quarters.js";
 import { decodeUsageCostRollupFacts } from "./session-cost-usage-rollup-codec.js";
 import {
   discoverAllSessions,
@@ -836,6 +838,16 @@ describe("usage archive identity", () => {
     const { manager, sessionId, sessionFile } = await archiveFixture();
     const lookup = { ...usageLookup(sessionFile), sessionId };
     expect(await sessionSummary(lookup)).toMatchObject({ totalTokens: 17 });
+    const overview = () =>
+      loadUsageOverviewSqlFromCache({
+        ...main,
+        startMs: archiveTime,
+        endMs: archiveTime + QUARTER_MS - 1,
+        dayBucket: { mode: "utc-offset", utcOffsetMinutes: 0 },
+        grouping: "instance",
+        page: { size: 50, sort: "recent", ascending: false, selected: [] },
+      });
+    expect(await overview()).toMatchObject({ staleSessionFiles: [] });
     const original = expectDefined(await resolveTranscript(sessionFile), "original archive");
     expect(readRollups("main").map((row) => row.key)).toEqual([original.filePath]);
 
@@ -848,7 +860,11 @@ describe("usage archive identity", () => {
     expect(await discoverAllSessions({ agentId: "main" })).toEqual([
       expect.objectContaining({ sessionId, sessionFile, mtime: archiveTime + 2000 }),
     ]);
-    expect(await refreshCostUsageCacheForAgent(main)).toBe("refreshed");
+    expect(await overview()).toMatchObject({ staleSessionFiles: [sessionFile] });
+    expect(await refreshCostUsageCacheForAgent({ ...main, waitForRefresh: true })).toBe(
+      "refreshed",
+    );
+    expect(await overview()).toMatchObject({ staleSessionFiles: [] });
     expect(await sessionSummary(lookup)).toMatchObject({ sessionFile, totalTokens: 46 });
     await expectFreshTotal(
       loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),

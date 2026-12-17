@@ -45,6 +45,7 @@ import {
 } from "./session-cost-usage-overview-batch.js";
 import {
   readSessionUsageGroupedRowsInDatabase,
+  readSessionUsageSourceCheckpointsInDatabase,
   type SessionUsageGroupedRows,
   type SessionUsageSourceSelection,
 } from "./session-cost-usage-partitions.worker.js";
@@ -54,13 +55,17 @@ import {
   QUARTER_MS,
   type UsageQuarterRange,
 } from "./session-cost-usage-quarters.js";
-import { USAGE_COST_ROLLUP_FACTS_PREFIXES } from "./session-cost-usage-rollup-codec.js";
+import {
+  decodeUsageCostRollupFacts,
+  matchesUsageJsonlCheckpoint,
+  USAGE_COST_ROLLUP_FACTS_PREFIXES,
+} from "./session-cost-usage-rollup-codec.js";
 import {
   TOTAL_COLUMNS,
   UNTIMESTAMPED_USAGE_QUARTER,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
-import type { UsageDailyBucket } from "./session-cost-usage.types.js";
+import type { UsageCostTranscriptFile, UsageDailyBucket } from "./session-cost-usage.types.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
 
@@ -78,6 +83,7 @@ export type UsageOverviewSqlFile = {
   sessionFile: string;
   sessionId?: string;
   mtimeMs: number;
+  observed?: UsageCostTranscriptFile;
 };
 
 export type UsageOverviewSqlViewer = {
@@ -387,6 +393,35 @@ function overviewOwnerKeys(
   return { current, historical };
 }
 
+function changedUsageFileKeys(
+  db: EngineConnection,
+  files: readonly UsageCostTranscriptFile[],
+): string[] {
+  if (files.length === 0) {
+    return [];
+  }
+  const checkpoints = readSessionUsageSourceCheckpointsInDatabase(
+    db,
+    files.map((file) => file.filePath),
+  );
+  const changed: string[] = [];
+  for (const file of files) {
+    const row = checkpoints?.get(file.filePath);
+    if (!row) {
+      continue;
+    }
+    const checkpoint = decodeUsageCostRollupFacts(
+      row.rollupFacts,
+      row.updatedAt,
+      row.pricingFingerprint,
+    )?.checkpoint;
+    if (checkpoint?.kind !== "jsonl" || !matchesUsageJsonlCheckpoint(checkpoint, file)) {
+      changed.push(file.filePath);
+    }
+  }
+  return changed;
+}
+
 function readUsageOverviewSqlInDatabase(
   db: EngineConnection,
   params: {
@@ -619,6 +654,7 @@ function readUsageOverviewSqlInDatabase(
     }
   }
   const fileMembers: string[] = [];
+  const observedFiles: UsageCostTranscriptFile[] = [];
   for (const [index, file] of files.entries()) {
     const rowId =
       fileRows[index] === undefined
@@ -628,9 +664,13 @@ function readUsageOverviewSqlInDatabase(
       memberRowIds?.add(rowId);
       if (!dropped.has(rowId)) {
         fileMembers.push(`${rowId}:${Math.trunc(file.mtimeMs)}:${index}:${file.rollupKey}`);
+        if (file.observed) {
+          observedFiles.push(file.observed);
+        }
       }
     }
   }
+  const changedFiles = changedUsageFileKeys(db, observedFiles);
   const options = new Map<number, { sessions: number; latest: number }>();
   for (const rowId of memberRowIds ?? []) {
     const creatorId = rowCreators[rowId]!;
@@ -931,7 +971,9 @@ pop AS MATERIALIZED (
   FROM kmem k JOIN session_usage_sources s ON s.source_id = k.source_id
   UNION ALL
   SELECT f.row_id, NULL, f.mtime_ms, s.source_id,
-    CASE WHEN s.source_id IS NULL OR NOT ${COUNTED_RULES} THEN 2 ELSE 0 END,
+    CASE WHEN s.source_id IS NULL OR NOT ${COUNTED_RULES} THEN 2
+      ${changedFiles.length ? sql`WHEN f.rollup_key IN ${sqliteStringSet(changedFiles)} THEN 1` : sql``}
+      ELSE 0 END,
     coalesce(s.scanned_at, 0), f.file_idx
   FROM fmem f LEFT JOIN session_usage_sources s ON s.rollup_key = f.rollup_key
 ),

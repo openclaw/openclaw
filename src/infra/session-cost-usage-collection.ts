@@ -234,17 +234,29 @@ export function resolveUsageCostTranscriptSourcePath(
 export async function listUsageCountedTranscriptFiles(
   agentId: string,
   params: { minMtimeMs: number; storePath: string } & UsageCostCollectionAccess,
-): Promise<Array<{ rollupKey: string; sessionFile: string; sessionId?: string; mtimeMs: number }>> {
+): Promise<
+  Array<{
+    rollupKey: string;
+    sessionFile: string;
+    sessionId?: string;
+    mtimeMs: number;
+    observed: UsageCostTranscriptFile;
+  }>
+> {
   const files = await listUsageCountedTranscriptFileSources(normalizeAgentId(agentId), {
     ...params,
     sessionsDir: resolveSessionArtifactDirectory(params.storePath),
   });
-  return files.map((file) => ({
-    rollupKey: resolveUsageCostTranscriptSourcePath(file),
-    sessionFile: file.sourcePath,
-    sessionId: file.sessionId,
-    mtimeMs: file.mtimeMs,
-  }));
+  return files.map((file) => {
+    const observed = usageCostTranscriptSourceFile(file);
+    return {
+      rollupKey: observed.filePath,
+      sessionFile: observed.sourcePath,
+      sessionId: observed.sessionId,
+      mtimeMs: observed.mtimeMs,
+      observed,
+    };
+  });
 }
 
 export async function listUsageCountedTranscriptSources(

@@ -705,7 +705,7 @@ async function scanJsonlLatencyFrom(
   offset: number | undefined,
 ): Promise<boolean> {
   const anchorHash =
-    offset === undefined ? undefined : await readJsonlAnchorHash(params.file.filePath, offset);
+    offset === undefined ? undefined : await readJsonlAnchorHash(params.file.sourcePath, offset);
   if (offset === undefined || !anchorHash) {
     return false;
   }
@@ -757,7 +757,7 @@ export async function rescanJsonlQuarterLatency(
 ): Promise<boolean> {
   const find = (role: "user" | undefined) =>
     findJsonlLineBefore(
-      params.file.filePath,
+      params.file.sourcePath,
       params.endOffset,
       params.quarterStartMs,
       role,
