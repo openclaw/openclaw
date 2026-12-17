@@ -21,7 +21,13 @@ openclaw message thread list --channel telegram --account work --target=456 --js
 
 The Gateway checks the selected account and agent before returning a page. It combines explicit topic settings, account-specific peer bindings, active bindings, saved conversations and topics the bot has observed. A wildcard binding does not add topic addresses. A title or status learned by one bot stays with that account. Older group cache entries without an account cannot supply a title. A saved address can still appear with no title. Use the returned target to reply.
 
-Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If a topic is missing, send a command there, [import its ID](#import-missing-topics), or add its ID under the chat's `topics` configuration. Forums also accept topic links. In a channel inbox, check that the bot received a message in the conversation. Inboxes do not support topic imports.
+Choosing `--account` selects the bot. The CLI still lists topics for the current agent. If a topic is bound to another agent, an operator can list that agent's topics without changing the binding. For example, to check the `ops` agent on the `work` bot, run
+
+```bash
+openclaw gateway call conversations.list --params '{"agentId":"ops","channel":"telegram","threads":{"accountId":"work","parent":"-1001"}}' --json
+```
+
+Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If the right agent and bot have never seen a topic, send a command there, [import its ID](#import-missing-topics), or add its ID under the chat's `topics` configuration. Forums also accept topic links. In a channel inbox, check that the bot received a message in the conversation. Inboxes do not support topic imports.
 
 The terminal shows a reminder once per operator, account and chat. Concurrent terminal requests share the same reminder. If the first request stops before the terminal acknowledges it, the reminder becomes available again after one minute. JSON output and dry runs leave it unread. If the terminal cannot save the acknowledgement, it keeps the results and warns that the reminder may appear again. No reminder goes to Telegram.
 
@@ -170,7 +176,7 @@ First check the account and full topic address. Without confirmation, the comman
 openclaw message thread delete --channel telegram --account work --target=-1001:topic:23
 ```
 
-To proceed, repeat the command with `--confirm-delete work:-1001:topic:23`. The confirmation must match the account, chat and topic exactly.
+To proceed, repeat the command with `--confirm-delete work:-1001:topic:23`. The confirmation must match the account, chat and topic exactly. For a private topic, use the value the Gateway shows, such as `--confirm-delete work:bot:123456:456:topic:77`. The number after `bot` identifies the bot, even if you rotate its token. Replacing the bot requires a new confirmation.
 
 After Telegram confirms deletion, OpenClaw removes the topic from thread lists, saved destinations and search results for that account. It also releases the active thread binding. Local session history stays available. For private topics the deletion record belongs to the bot. Rotating its token preserves the record. Replacing the bot starts a separate record.
 

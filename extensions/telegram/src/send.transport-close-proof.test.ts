@@ -45,11 +45,13 @@ describe("Telegram request contracts through real clients", () => {
   });
 
   it.each([
-    { method: "createForumTopic", chatId: "-1001" },
-    { method: "deleteForumTopic", chatId: "123" },
+    { method: "createForumTopic", chatId: "-1001", reason: "account retirement" },
+    { method: "deleteForumTopic", chatId: "123", reason: "account retirement" },
+    { method: "createForumTopic", chatId: "-1001", reason: "permission revocation" },
+    { method: "deleteForumTopic", chatId: "123", reason: "permission revocation" },
   ])(
-    "retains a definite refusal for queued $method on account retirement",
-    async ({ method, chatId }) => {
+    "retains a definite refusal for queued $method on $reason",
+    async ({ method, chatId, reason }) => {
       await withOpenClawTestState({ prefix: "telegram-retired-topic-" }, async () => {
         setTelegramPluginStateRuntimeForTests();
         const bot = limitedClient();
@@ -69,7 +71,17 @@ describe("Telegram request contracts through real clients", () => {
           return pending;
         });
         try {
-          const opts = { cfg, api: bot.api };
+          const denial = new Error("Permission revoked");
+          let revoked = false;
+          const opts = {
+            cfg,
+            api: bot.api,
+            assertPlatformSendAuthorized() {
+              if (revoked) {
+                throw denial;
+              }
+            },
+          };
           const action =
             method === "createForumTopic"
               ? createForumTopicTelegram(chatId, "Planning", opts)
@@ -77,13 +89,22 @@ describe("Telegram request contracts through real clients", () => {
           const rejected = expect(action).rejects.toMatchObject({
             name: "PlatformMessageNotDispatchedError",
             retryable: false,
+            ...(reason === "permission revocation"
+              ? { cause: denial, message: denial.message }
+              : {}),
           });
           await queued.promise;
-          const releasing = releaseAccountThrottler(cfg.channels.telegram.botToken);
-          await rejected;
-          held.release.resolve();
+          if (reason === "permission revocation") {
+            revoked = true;
+            held.release.resolve();
+            await rejected;
+          } else {
+            const releasing = releaseAccountThrottler(cfg.channels.telegram.botToken);
+            await rejected;
+            held.release.resolve();
+            await releasing;
+          }
           await blocker;
-          await releasing;
           expect(requests.map((r) => r.method)).toEqual(
             method === "createForumTopic" ? ["sendMessage"] : ["getChat", "sendMessage"],
           );

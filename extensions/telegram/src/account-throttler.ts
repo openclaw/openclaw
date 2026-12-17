@@ -125,6 +125,16 @@ function skippedFloodResponse(waitMs: number, reason: string, replaceable: boole
   return response;
 }
 
+function refuseBeforeDispatch(error: unknown): never {
+  if (error instanceof PlatformMessageNotDispatchedError) {
+    throw error;
+  }
+  throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
+    cause: error,
+    retryable: false,
+  });
+}
+
 function admitAtNetwork(
   gate: TelegramFloodGate,
   scope: TelegramRequestScope | undefined,
@@ -137,7 +147,14 @@ function admitAtNetwork(
       if (waitMs > 0) {
         return skippedFloodResponse(waitMs, "flood wait active", scope?.replaceable === true);
       }
-      scope?.assertCurrent?.();
+      try {
+        scope?.assertCurrent?.();
+      } catch (error) {
+        if (method === "createForumTopic" || method === "deleteForumTopic") {
+          refuseBeforeDispatch(error);
+        }
+        throw error;
+      }
       return prev(method, payload, signal);
     });
 }
@@ -779,11 +796,8 @@ function createTelegramAccountThrottler(
         return result;
       },
       (error: unknown) => {
-        if (retired && !networkEntered && !(error instanceof PlatformMessageNotDispatchedError)) {
-          throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
-            cause: error,
-            retryable: false,
-          });
+        if (retired && !networkEntered) {
+          refuseBeforeDispatch(error);
         }
         throw error;
       },

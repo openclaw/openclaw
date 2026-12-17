@@ -54,9 +54,9 @@ describe("topic-name-cache", () => {
         threadId: 42,
         observation: "observe",
       });
-    const state = getTelegramRuntime().state;
-    const original = state.openKeyedStoreV2.bind(state);
-    const open = vi.spyOn(state, "openKeyedStoreV2");
+    const pluginState = getTelegramRuntime().state;
+    const original = pluginState.openKeyedStoreV2.bind(pluginState);
+    const open = vi.spyOn(pluginState, "openKeyedStoreV2");
     const failNextRead = () =>
       open.mockImplementationOnce((options) => {
         const store = original(options);

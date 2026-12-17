@@ -262,7 +262,7 @@ execution environment needs a task admitted for that scope.
   tool names used for session reuse stay unchanged; its next turn uses the updated
   tool definitions.
 - An upgrade that restores native search can start one fresh Claude Code session
-  for an existing optional-sandbox chat. For example, if the chat advertised
+  for an existing optional-sandbox or workspace-only chat. For example, if the chat advertised
   managed `web_search` through an automatically detected provider such as Brave,
   with no `tools.web.search.provider` pin, selecting native `WebSearch` removes
   that MCP tool. This changes the tool names used for session reuse. If the other
@@ -275,8 +275,8 @@ execution environment needs a task admitted for that scope.
   commands, Chrome, and Claude-only MCP servers remain excluded, and scheduled
   wake-ups, cron creation, background shell commands, and monitors stay blocked.
 - Restricted senders, delegated execution, turns with an explicit tool cap,
-  guarded permissions, node-command routing, and `tools.fs.workspaceOnly` still
-  receive no native execution tools. Optional sandboxed Claude turns can retain
+  guarded permissions, and node-command routing still receive no native execution
+  tools. Workspace-only and optional sandboxed Claude turns can retain
   only the server-side `WebSearch`, subject to the search policy below; native
   file, shell, and orchestration tools remain excluded. Required sandboxes still
   cannot launch a host CLI. Read-only
@@ -640,7 +640,7 @@ This handoff applies only to an actual resume of the same native session, includ
 opaque native logins. It never accompanies a fresh recovery attempt. A Claude CLI
 conversation fork stays pinned to the parent's recorded checkpoint. If that checkpoint
 is present in the copied chat history and the history account boundary permits replay,
-the fork also receives stopped replies after it and their matching chat prompts.
+the fork also receives stopped replies after it, their matching chat prompts, and every accepted correction for those stopped turns. Each stopped exchange stays together within the replay budget.
 If Claude rejects the checkpoint or cannot find the parent conversation on the child's
 opening turn, a fresh retry can still receive the spawning request's saved images.
 If a Claude child forks again during its opening turn, the next child receives the

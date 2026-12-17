@@ -551,6 +551,7 @@ export function createCodexSessionCatalogControl(params: {
   ): CodexSessionCatalogControl => {
     const withPinnedConnection: CodexSessionCatalogControl["withPinnedConnection"] = async (
       run,
+      options,
     ) => {
       const pluginConfig = readCodexPluginConfig(params.getPluginConfig());
       const runtime = source?.appServer ?? resolveRuntimeOptions({ pluginConfig });
@@ -576,18 +577,30 @@ export function createCodexSessionCatalogControl(params: {
           runtime.requestTimeoutMs,
       });
       try {
+        const deadline = options?.shareRequestTimeout
+          ? performance.now() + runtime.requestTimeoutMs
+          : undefined;
         const requests = createCodexCatalogRequestSnapshot(
           runtime.requestTimeoutMs,
-          async (method, requestParams, timeoutMs, assertCurrent, observation) =>
-            await requestCodexAppServerClientJson<CodexAppServerRequestResult<typeof method>>({
+          async (method, requestParams, timeoutMs, assertCurrent, observation) => {
+            const response = await requestCodexAppServerClientJson<
+              CodexAppServerRequestResult<typeof method>
+            >({
               client,
               method,
               requestParams,
               config: runtimeConfig,
-              timeoutMs: timeoutMs ?? runtime.requestTimeoutMs,
+              timeoutMs: Math.min(
+                timeoutMs ?? runtime.requestTimeoutMs,
+                remainingCodexRequestTime(method, undefined, deadline) ?? runtime.requestTimeoutMs,
+              ),
               assertCurrent,
               ...(observation ? { controlObservation: observation } : {}),
-            }),
+            });
+            // A decoded response can beat the timer after Continue's deadline has passed.
+            remainingCodexRequestTime(method, undefined, deadline);
+            return response;
+          },
           () => (catalogIndex ??= residentFor(agentId, source)),
           (request) =>
             sourceBackoff.begin(runtimeConfig ?? noConfig, agentId, source?.sourceHomeId, request),

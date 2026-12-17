@@ -443,9 +443,21 @@ export async function runGatewayConversationList(params: {
   if (threads && listing) {
     assertScopeCurrent();
     const result = projectThreadPage(eligible, listing, params.limit, threads.pageToken);
+    const reportFailure = (message: string, error: unknown) => {
+      assertMutationCurrent();
+      log.warn(message, {
+        channel: discoveryChannel,
+        accountId: threads.accountId,
+        error: formatErrorMessage(error),
+      });
+    };
     const visible = new Set(eligible.map((row) => row.conversationRef));
-    if (discovery.routesComplete && [...discovery.refs].every((ref) => visible.has(ref))) {
-      await listing.onRegistered?.();
+    if (listing.onRegistered && discovery.routesComplete && [...discovery.refs].every((ref) => visible.has(ref))) {
+      try {
+        await listing.onRegistered();
+      } catch (error) {
+        reportFailure("Failed to save thread directory progress", error);
+      }
     }
     if (threads.notice === "show" && params.operatorId && listing.notice && result.threads) {
       try {
@@ -454,12 +466,7 @@ export async function runGatewayConversationList(params: {
           result.threads.notice = notice;
         }
       } catch (error) {
-        assertMutationCurrent();
-        log.warn("Failed to claim thread directory notice", {
-          channel: discoveryChannel,
-          accountId: threads.accountId,
-          error: formatErrorMessage(error),
-        });
+        reportFailure("Failed to claim thread directory notice", error);
       }
     }
     assertScopeCurrent();

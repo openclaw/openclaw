@@ -216,6 +216,18 @@ describe("telegram session route", () => {
   });
 
   it.each([
+    ["-100:topic:42", "-100:topic:77", 77],
+    ["-100:direct-topic:42", "-100:direct-topic:42", 42],
+  ] as const)("routes an explicit send thread for %s", async (target, destination, threadId) => {
+    expect(await resolveRoute(target, { threadId: "77" })).toMatchObject({
+      sessionKey: `agent:main:telegram:group:${destination}`,
+      from: `telegram:group:${destination}`,
+      to: `telegram:${destination}`,
+      threadId,
+    });
+  });
+
+  it.each([
     ["-1001:Topic:77", "77", "-1001:topic:77"],
     ["-1001:direct-topic:77", "direct-topic:77", "-1001:direct-topic:77"],
   ])("round-trips registered session topic %s", (rawId, expectedThread, target) => {
@@ -366,6 +378,85 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect(await inspect("456:topic:78")).toBeNull();
     expect(await inspect("987:topic:77")).toBeNull();
   });
+
+  it.each(["456:topic:77", "tg:staff:456:77"])(
+    "routes an exact private topic before its parent through %s",
+    async (id) => {
+      const binding = (agentId: string, peer: string) => ({
+        agentId,
+        match: {
+          channel: "telegram",
+          accountId: "staff",
+          peer: { kind: "direct" as const, id: peer },
+        },
+      });
+      const cfg = config(
+        { accounts: { staff: { ...tokenConfig } } },
+        {
+          agents: { ownership: "explicit", entries: { main: {}, invoices: {}, finance: {} } },
+          bindings: [
+            binding("main", "456"),
+            { ...binding("invoices", id), session: { dmScope: "per-account-channel-peer" } },
+            binding("invoices", "tg:other:456:78"),
+            binding("invoices", "456:direct-topic:79"),
+          ],
+        },
+      );
+      const chat = { cfg, accountId: "staff", chatId: 456, isGroup: false };
+      const topic = { ...chat, threadSpec: { scope: "dm" as const, id: 77 } };
+      const inspect = (target: string) =>
+        inspectTelegramConversationRouteOwner({
+          cfg,
+          accountId: "staff",
+          conversation: { kind: "direct", peerId: "456", target },
+        });
+      const inbound = await resolveTelegramConversationRoute({ ...topic, senderId: 456 });
+      expect(inbound.route).toMatchObject({ agentId: "invoices", matchedBy: "binding.peer" });
+      const baseSessionKey = "agent:invoices:telegram:staff:direct:456";
+      const sessionKey = `${baseSessionKey}:thread:456:77`;
+      expect(
+        resolveTelegramTargetSession({
+          ...chat,
+          ...inbound,
+          dmThreadId: 77,
+          botHasTopicsEnabled: true,
+        }),
+      ).toBe(sessionKey);
+      const outbound = { cfg, accountId: "staff", agentId: "invoices" };
+      expect(await resolveRoute("456", { ...outbound, threadId: 77 })).toMatchObject({
+        baseSessionKey,
+        sessionKey,
+        threadId: 77,
+      });
+      expect(await inspect("456:topic:77")).toEqual({ kind: "agent", agentId: "invoices" });
+      for (const sibling of [78, 79]) {
+        const parent = await resolveTelegramConversationRoute({
+          ...chat,
+          threadSpec: { scope: "dm", id: sibling },
+        });
+        expect(parent.route).toMatchObject({ agentId: "main", matchedBy: "binding.peer.parent" });
+        expect(await inspect(`456:topic:${sibling}`)).toEqual(mainOwner);
+      }
+      const bare = await resolveTelegramConversationRoute({ ...chat, threadSpec: { scope: "dm" } });
+      expect(bare.route).toMatchObject({ agentId: "main", matchedBy: "binding.peer" });
+      const override = config(
+        {
+          accounts: {
+            staff: {
+              ...tokenConfig,
+              direct: { "456": { topics: { "77": { agentId: "finance" } } } },
+            },
+          },
+        },
+        { agents: cfg.agents, bindings: cfg.bindings },
+      );
+      expect(
+        await resolveRoute("456:topic:77", { ...outbound, cfg: override, agentId: "finance" }),
+      ).toMatchObject({
+        sessionKey: "agent:finance:telegram:staff:direct:456:thread:456:77",
+      });
+    },
+  );
 
   it("matches the configured topic alias before the parent for inbound and saved routes", async () => {
     const binding = (agentId: string, id: string, accountId = "staff") => ({
