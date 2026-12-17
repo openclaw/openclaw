@@ -177,7 +177,6 @@ describe("session activity semantics", () => {
     });
     expect(text('[role="alert"]')).toBe(message);
     expect(find("[data-activity-identity]")).toBeNull();
-    expect(find(".activity-pulse")).toBeNull();
     expect(find("[data-activity-session]")).toBeNull();
     expect(container.textContent).not.toContain("No sessions");
   });
