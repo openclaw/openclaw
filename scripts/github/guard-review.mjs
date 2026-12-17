@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import {
   collectDependencyManifestChanges,
-  collectDependencyPatchRemovals,
+  collectDependencyWorkspaceChanges,
 } from "./dependency-manifests.mjs";
 import {
   GitHubDiffDataError,
@@ -459,15 +459,16 @@ async function approverRole(guard, user, { author = false } = {}) {
         loadSecurityReviewPolicy();
       // Native merge admission has no workflow analysis; use the same pinned diff.
       const files = guard.files ?? (await readGuardFileSnapshot(guard)).files;
-      guard.dependencyPatchRemovals ??= await collectDependencyPatchRemovals(guard.api, {
-        owner: guard.owner,
-        repo: guard.repo,
-        pullRequest: guard.pullRequest,
-        files,
-      });
-      const patchRemovalPaths = new Set(
-        guard.dependencyPatchRemovals.length > 0
-          ? ["pnpm-workspace.yaml", ...guard.dependencyPatchRemovals.map(({ path }) => path)]
+      const workspaceChanges = (guard.dependencyWorkspaceChanges ??=
+        await collectDependencyWorkspaceChanges(guard.api, {
+          owner: guard.owner,
+          repo: guard.repo,
+          pullRequest: guard.pullRequest,
+          files,
+        }));
+      const workspaceUpdatePaths = new Set(
+        workspaceChanges
+          ? ["pnpm-workspace.yaml", ...workspaceChanges.patchRemovals.map(({ path }) => path)]
           : [],
       );
       if (
@@ -476,7 +477,7 @@ async function approverRole(guard, user, { author = false } = {}) {
             (path) =>
               typeof path === "string" &&
               ((isDependencyFile(path) &&
-                !patchRemovalPaths.has(path) &&
+                !workspaceUpdatePaths.has(path) &&
                 (!isPackageLockfile(path) || file.previous_filename)) ||
                 // Metadata-only manifests can be absent from the protected-field diff.
                 (isDependencyManifest(path) &&
@@ -491,10 +492,9 @@ async function approverRole(guard, user, { author = false } = {}) {
           files,
         });
         if (
-          (guard.dependencyManifestChanges.length > 0 ||
-            guard.dependencyPatchRemovals.length > 0) &&
+          (guard.dependencyManifestChanges.length > 0 || workspaceChanges) &&
           guard.dependencyManifestChanges.every((change) => change.maintainerUpdateOnly) &&
-          (guard.dependencyPatchRemovals.length > 0 ||
+          (workspaceChanges ||
             !files.some((file) => isPackageLockfile(file.filename)) ||
             guard.dependencyManifestChanges.some((change) =>
               change.fields.some((field) => field !== "version"),
