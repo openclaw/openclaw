@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { resolveSystemdUserUnitDir } from "../../systemd-unit-path.mjs";
+import { resolveSystemdUserUnitDir } from "../../node-runtime-env.mjs";
 import { resolveStateDir } from "../config/paths.js";
 import {
   GATEWAY_SERVICE_SELECTOR_ENV_KEYS,

@@ -75,7 +75,6 @@ COPY runtime-process-bootstrap.generated.mjs ./
 COPY runtime-process-scripts.generated.mjs ./
 COPY node-runtime-update.mjs ./
 COPY node-runtime-recovery.mjs ./
-COPY systemd-unit-path.mjs ./
 COPY cli-parent-lifetime.mjs ./
 COPY node-runtime-env.mjs ./
 COPY cli-invocation.mjs ./
@@ -332,7 +331,6 @@ COPY --from=selected-runtime-assets --chown=node:node /app/runtime-process-boots
 COPY --from=selected-runtime-assets --chown=node:node /app/runtime-process-scripts.generated.mjs .
 COPY --from=selected-runtime-assets --chown=node:node /app/node-runtime-update.mjs .
 COPY --from=selected-runtime-assets --chown=node:node /app/node-runtime-recovery.mjs .
-COPY --from=selected-runtime-assets --chown=node:node /app/systemd-unit-path.mjs .
 COPY --from=selected-runtime-assets --chown=node:node /app/cli-parent-lifetime.mjs .
 COPY --from=selected-runtime-assets --chown=node:node /app/node-runtime-env.mjs .
 COPY --from=selected-runtime-assets --chown=node:node /app/cli-invocation.mjs .

@@ -20,7 +20,6 @@ COPY node-sqlite.mjs ./
 COPY node-sqlite-capabilities.mjs runtime-process-bootstrap.generated.mjs runtime-process-scripts.generated.mjs ./
 COPY node-runtime-update.mjs ./
 COPY node-runtime-recovery.mjs ./
-COPY systemd-unit-path.mjs ./
 COPY cli-parent-lifetime.mjs ./
 COPY node-runtime-env.mjs ./
 COPY node-compile-cache.mjs ./

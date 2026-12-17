@@ -14,11 +14,14 @@ import {
   RESPAWN_SIGNAL_FORCE_KILL_GRACE_MS,
   resolveLauncherStopTimeoutMs,
 } from "./gateway-shutdown-budget.mjs";
-import { nodeRuntimePathEntries, withNodeRuntimePath } from "./node-runtime-env.mjs";
+import {
+  nodeRuntimePathEntries,
+  resolveSystemdUserUnitDir,
+  withNodeRuntimePath,
+} from "./node-runtime-env.mjs";
 import { detectCurrentSqliteCapabilities, nodeRuntimeFailure } from "./node-sqlite.mjs";
 import { formatNodeSecurityWarning } from "./node-version.mjs";
 import { createRuntimeProcessScriptFile } from "./runtime-process-scripts.generated.mjs";
-import { resolveSystemdUserUnitDir } from "./systemd-unit-path.mjs";
 
 export { consumeLauncherRootOptionToken };
 
