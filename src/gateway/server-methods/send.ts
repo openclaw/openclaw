@@ -246,6 +246,7 @@ export const sendHandlers: GatewayRequestHandlers = {
         const args = normalizeMessageActionInput({
           action,
           args: { ...request.params, channel },
+          directAdapter: true,
           toolContext: downstreamToolContext,
           route: { cfg },
           threading: plugin.threading,
