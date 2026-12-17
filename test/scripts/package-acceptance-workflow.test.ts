@@ -11050,7 +11050,7 @@ describe("package artifact reuse", () => {
     }
     const planner = workflowJob(LIVE_E2E_WORKFLOW, "plan_release_workflow_matrices");
     expect(workflowStep(planner, "Plan live suite scenarios")).toMatchObject({
-      if: "inputs.include_live_suites || inputs.live_suite_filter != ''",
+      if: "inputs.include_live_suites || inputs.include_repo_e2e || inputs.live_suite_filter != ''",
       env: { LIVE_SUITE_FILTER: "${{ inputs.live_suite_filter }}" },
       run: "node --import tsx scripts/plan-live-suites.mts",
     });

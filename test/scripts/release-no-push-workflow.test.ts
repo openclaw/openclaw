@@ -1452,7 +1452,7 @@ describe("release validation no-push transport", () => {
         .filter((candidate) => candidate.name?.startsWith("Checkout trusted "))
         .map((candidate) => ({ candidate, jobName })),
     );
-    expect(trustedCheckouts).toHaveLength(9);
+    expect(trustedCheckouts).toHaveLength(10);
     const binderCheckout = trustedCheckouts.find(
       ({ jobName }) => jobName === "bind_full_release_candidate_evidence",
     );
@@ -1478,7 +1478,7 @@ describe("release validation no-push transport", () => {
     const exactRevisionCheckouts = trustedCheckouts.filter(
       ({ jobName }) => jobName !== "bind_full_release_candidate_evidence",
     );
-    expect(exactRevisionCheckouts).toHaveLength(8);
+    expect(exactRevisionCheckouts).toHaveLength(9);
     for (const { candidate, jobName } of exactRevisionCheckouts) {
       expect(candidate.with, jobName).toMatchObject({
         repository: "${{ needs.validate_selected_ref.outputs.workflow_repository }}",

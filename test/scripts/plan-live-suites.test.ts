@@ -42,7 +42,12 @@ describe("live suite plan", () => {
 
   it("selects nothing when live suites do not execute", () => {
     for (const overrides of [{ includeLiveSuites: false }, { prepareOnly: true }]) {
-      expect(plan(overrides)).toEqual({ native: [], media: [], docker: [] });
+      expect(plan({ includeRepoE2e: false, ...overrides })).toEqual({
+        native: [],
+        media: [],
+        docker: [],
+        openshell: [],
+      });
     }
   });
 
@@ -102,6 +107,16 @@ describe("live suite plan", () => {
       native: [],
       media: [],
       docker: [],
+      openshell: [expect.objectContaining({ suite_id: "openshell-e2e", timeout_minutes: 60 })],
+    });
+    expect(
+      plan({ includeLiveSuites: false, includeRepoE2e: true }).openshell.map((row) => row.suite_id),
+    ).toEqual(["openshell-e2e"]);
+    expect(plan({ includeRepoE2e: false }).openshell).toEqual([]);
+    expect(liveSuiteOptions("openshell-e2e")).toMatchObject({
+      script: "scripts/e2e/openshell-e2e.sh",
+      providerMode: "mock-openai",
+      env: { OPENCLAW_E2E_WORKERS: "1", OPENCLAW_VITEST_MAX_WORKERS: "1" },
     });
   });
 

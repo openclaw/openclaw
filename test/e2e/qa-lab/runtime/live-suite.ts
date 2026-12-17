@@ -12,6 +12,7 @@ const MAX_LOG_BYTES = 8 * 1024 * 1024;
 type LiveSuiteOptions = {
   artifactBase: string;
   env: Record<string, string>;
+  providerMode: "live-frontier" | "mock-openai";
   requiredCredentials: string[][];
   scenarioId: string;
   script?: string;
@@ -35,6 +36,7 @@ export function parseLiveSuiteOptions(
     options: {
       "artifact-base": { type: "string" },
       env: { type: "string", multiple: true, default: [] },
+      "provider-mode": { type: "string", default: "live-frontier" },
       "require-any": { type: "string", multiple: true, default: [] },
       scenario: { type: "string" },
       script: { type: "string" },
@@ -44,6 +46,10 @@ export function parseLiveSuiteOptions(
   const { "artifact-base": artifactBase, scenario: scenarioId, script, shard } = values;
   if (!artifactBase || !scenarioId || Boolean(script) === Boolean(shard)) {
     throw new Error("--scenario, --artifact-base and one of --shard or --script are required");
+  }
+  const providerMode = values["provider-mode"];
+  if (providerMode !== "live-frontier" && providerMode !== "mock-openai") {
+    throw new Error(`unsupported --provider-mode: ${providerMode}`);
   }
   return {
     artifactBase: path.resolve(artifactBase),
@@ -57,6 +63,7 @@ export function parseLiveSuiteOptions(
       }),
     ),
     requiredCredentials: values["require-any"].map((names) => names.split(",")),
+    providerMode,
     scenarioId,
     script,
     shard,
@@ -88,8 +95,8 @@ async function main(argv: string[]) {
     artifactBase: options.artifactBase,
     logFileName: "live-suite.log",
     maxLogBytes: MAX_LOG_BYTES,
-    primaryModel: `live/${options.scenarioId}`,
-    providerMode: "live-frontier",
+    primaryModel: `${options.providerMode === "live-frontier" ? "live" : options.providerMode}/${options.scenarioId}`,
+    providerMode: options.providerMode,
     repoRoot: process.cwd(),
     target: {
       codeRefs: scenario.codeRefs,

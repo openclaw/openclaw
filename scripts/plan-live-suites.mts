@@ -11,7 +11,7 @@ const PROVIDER_ALIASES: Record<string, string> = {
 };
 
 const liveSuiteConfigSchema = z.object({
-  liveRunner: z.enum(["native", "media", "docker"]),
+  liveRunner: z.enum(["native", "media", "docker", "openshell"]),
   provider: z.string().min(1).optional(),
   releaseProfiles: z.array(z.enum(["beta", "minimum", "stable", "full"])).min(1),
   suiteGroup: z.string().min(1).optional(),
@@ -72,7 +72,9 @@ function requestedProviders(raw: string, known: Set<string>) {
 
 export function createLiveSuitePlan(options: LiveSuiteOptions) {
   const { liveSuiteFilter: filter, releaseProfile } = options;
-  const suites = options.includeLiveSuites ? liveSuites() : [];
+  const suites = liveSuites().filter((suite) =>
+    suite.liveRunner === "openshell" ? options.includeRepoE2e : options.includeLiveSuites,
+  );
   const providers = requestedProviders(
     options.includeLiveSuites ? options.liveModelProviders : "",
     new Set(suites.flatMap((suite) => suite.provider ?? [])),
@@ -82,22 +84,23 @@ export function createLiveSuitePlan(options: LiveSuiteOptions) {
       return providers.has(suite.provider);
     }
     return (
-      (suite.provider !== undefined || !options.liveModelsOnly) &&
+      (suite.provider !== undefined ||
+        suite.liveRunner === "openshell" ||
+        !options.liveModelsOnly) &&
       suite.releaseProfiles.some((profile) => profile === releaseProfile)
     );
   });
   if (filter) {
-    const ids = new Set([
-      ...(options.includeRepoE2e ? ["openshell-e2e"] : []),
-      ...runnable.flatMap((suite) => [suite.row.suite_id, suite.suiteGroup ?? []].flat()),
-    ]);
+    const ids = new Set(
+      runnable.flatMap((suite) => [suite.row.suite_id, suite.suiteGroup ?? []].flat()),
+    );
     if (!ids.has(filter)) {
       throw new Error(
         `live_suite_filter '${filter}' does not match any runnable suite for release_test_profile='${releaseProfile}' and the selected include flags. Runnable suites: ${[...ids].join(" ") || "none"}`,
       );
     }
   }
-  const select = (runner: "native" | "media" | "docker") =>
+  const select = (runner: "native" | "media" | "docker" | "openshell") =>
     runnable
       .filter(
         (suite) =>
@@ -106,7 +109,12 @@ export function createLiveSuitePlan(options: LiveSuiteOptions) {
           (!filter || suite.row.suite_id === filter || suite.suiteGroup === filter),
       )
       .map((suite) => suite.row);
-  return { native: select("native"), media: select("media"), docker: select("docker") };
+  return {
+    native: select("native"),
+    media: select("media"),
+    docker: select("docker"),
+    openshell: select("openshell"),
+  };
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
