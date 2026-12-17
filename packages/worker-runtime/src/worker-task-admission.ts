@@ -11,7 +11,6 @@ type ClassedTask = {
   options: { pointRead?: true; onRequest?: unknown; onRequestSync?: unknown };
 };
 
-/** Class 0 (point reads) keeps its own arrival order ahead of every queued bulk task. */
 export function enqueueWorkerTask<T extends Pick<ClassedTask, "options">>(queue: T[], task: T) {
   const firstBulk = task.options.pointRead
     ? queue.findIndex((queued) => !queued.options.pointRead)
@@ -19,7 +18,6 @@ export function enqueueWorkerTask<T extends Pick<ClassedTask, "options">>(queue:
   queue.splice(firstBulk === -1 ? queue.length : firstBulk, 0, task);
 }
 
-/** Owns a pool's admitted inputs and notifies rejected callers when their budget can fit. */
 export class WorkerTaskAdmission {
   private taskCount = 0;
   private byteCount = 0;
@@ -47,7 +45,6 @@ export class WorkerTaskAdmission {
     return this.byteCount;
   }
 
-  /** Class 0 skips the pending caps; it carries every fact it needs, so it cannot call the host. */
   admitTask(task: ClassedTask, describeTask: () => string | undefined): Error | undefined {
     const { pointRead, onRequest, onRequestSync } = task.options;
     if (pointRead) {
@@ -60,7 +57,6 @@ export class WorkerTaskAdmission {
     return refusal;
   }
 
-  /** Formats diagnostics only on refusal; successful admission returns undefined. */
   admit(inputBytes: number, describeTask: () => string | undefined): WorkerTaskError | undefined {
     let detail: string;
     if (this.taskCount >= this.maxPendingTasks) {

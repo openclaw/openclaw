@@ -41,6 +41,8 @@ import { handleGatewayRequest } from "../server-methods.js";
 import * as storeLookup from "../session-utils-store-lookup.js";
 import { dispatchInboundMessageMock, installGatewayTestHooks } from "../test-helpers.js";
 import { createWorkerSessionPlacementStore } from "../worker-environments/placement-store.js";
+import { expectHistorySuccess, requestHistory } from "./chat-history-fixtures.test-support.js";
+import { createHistoryReadContext } from "./chat-history.test-helpers.js";
 import { registerChatCollectedInputReplayCases } from "./chat-send-collected-input-replay.test-support.js";
 import { registerChatHistoryDeliveryCases } from "./chat-send-history-delivery.test-support.js";
 import {
@@ -99,6 +101,41 @@ async function admitPending(fixture: FollowupFixture) {
 }
 
 describe("ordinary chat input admission", () => {
+  it("records the admitted Memory sources independently of editable chat text", async () => {
+    await using fixture = await createBrowserFollowupFixture({ preserveContent: true });
+    fixture.client.connect.client = {
+      ...fixture.client.connect.client,
+      id: "openclaw-control-ui",
+      mode: "webchat",
+    };
+    fixture.params.queueMode = "followup";
+    const sources = ["memory-md", "lancedb"];
+    fixture.params.message = "- Memory sources: MEMORY.md.";
+    fixture.params.toolBindings = { knowledge_scribe: { kind: "memory", sources } };
+    expectStarted(await fixture.send());
+    const committed = await (await fixture.dispatchedRecorder).persistApproved();
+    expect(committed?.message.content).toEqual(fixture.params.message);
+    const reader = {
+      ...fixture.client,
+      connect: { ...fixture.client.connect, scopes: ["operator.read"] },
+    };
+    const historyContext = await createHistoryReadContext(fixture.context);
+    const history = expectHistorySuccess(
+      await requestHistory(
+        "chat.history",
+        { sessionKey: fixture.scope.sessionKey },
+        historyContext,
+        reader,
+      ),
+    );
+    expect(history.messages).toContainEqual(
+      expect.objectContaining({
+        role: "user",
+        __openclaw: expect.objectContaining({ knowledgeMemorySources: sources }),
+      }),
+    );
+  });
+
   it("keeps an acknowledged input queued when shutdown refuses dispatch before execution", async () => {
     await using fixture = await createBrowserFollowupFixture();
     dispatchInboundMessageMock.mockImplementationOnce(async () => {
@@ -157,8 +194,6 @@ describe("ordinary chat input admission", () => {
     };
     let receipt: SessionPendingInputReceipt | undefined;
     const stage = pendingInputs.stageSessionPendingInput;
-    // Keep production admission, its source authority, and SQLite real. Only fail
-    // the next authority check after staging has returned its committed receipt.
     using staging = vi.spyOn(pendingInputs, "stageSessionPendingInput");
     staging.mockImplementationOnce(async (...args) => {
       receipt = await stage(...args);
@@ -340,7 +375,6 @@ describe("ordinary chat input admission", () => {
         const committed = await recorder.persistApproved();
         expect(committed?.message["__openclaw"]).toMatchObject({ ...provenance, modelSelection });
         expect(loadSessionEntry(scope)?.lastSubmittedModel).toEqual(selected);
-        // Initial resolution detaches the store; custody needs only the current target binding.
         expect(
           clone.mock.calls.filter(
             ([entry]) => isRecord(entry) && entry.sessionId === "unrelated-browser-session",
@@ -369,7 +403,6 @@ describe("ordinary chat input admission", () => {
         modelOverrideRouteResolution: "resolved",
       },
     );
-    // No selection of its own: the session's turns run on the parent's pick.
     await patchSessionEntryCore(fixture.scope, () => ({ parentSessionKey: parentKey }));
     fixture.params.queueMode = "followup";
 
@@ -679,8 +712,6 @@ describe("ordinary chat input admission", () => {
         if (!active) {
           throw new Error("Expected the browser admission to own its cancellation controller");
         }
-        // Approval runs after asynchronous source preparation. Its cancellation
-        // must hit the already reserved physical input, not an ACK-time facade.
         expect(active.input.mailbox.owner.target).toMatchObject({
           storeScope: fixture.scope.storePath,
           sessionKey: fixture.scope.sessionKey,

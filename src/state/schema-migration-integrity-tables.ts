@@ -14,8 +14,6 @@ type SchemaMigration = {
 
 const indexStatistics = ["sqlite_stat1", "sqlite_stat4"];
 
-// Historical convergence can install these projections alongside a version step.
-// This is an integrity scope, not permission to back up only these tables.
 export const SCHEMA_MIGRATION_HISTORICAL_REPAIR_TABLES: Readonly<
   Record<SchemaMigration["kind"], readonly string[]>
 > = {
@@ -58,14 +56,11 @@ export const SCHEMA_MIGRATION_HISTORICAL_REPAIR_TABLES: Readonly<
   ],
 };
 
-// Source tables remain listed when a migration consumes and then drops them.
-// Preflight can check them; the finalizer skips tables absent after the cutover.
 const migrationTables: Readonly<
   Record<SchemaMigration["kind"], Readonly<Partial<Record<number, readonly string[]>>>>
 > = {
   agent: {
     ...SCHEMA_MIGRATION_BACKUP_TABLES.agent,
-    // Only the stored CHECK definition widens; no transcript rows or indexes change.
     39: [],
     10: ["session_transcript_active_events", "session_transcript_index_state"],
     11: ["sessions", "conversations", "session_conversations"],
@@ -182,17 +177,13 @@ const migrationTables: Readonly<
       ...indexStatistics,
     ],
     24: ["task_runs", ...indexStatistics],
-    // v25 only advances the version fence; it has no row or table migration.
     25: [],
   },
 };
 
-/** Cumulative mutation scope; STRICT and index-repair owners check their actual rebuilds. */
 export function resolveSchemaMigrationIntegrityTables(
   migration: SchemaMigration,
 ): readonly string[] {
-  // These crossings only widen a stored CHECK or add an empty receipt table/index.
-  // No existing payloads, indexes, or foreign keys are rewritten.
   if (
     migration.kind === "agent" &&
     migration.foundVersion >= 38 &&

@@ -24,7 +24,6 @@ function userInput(text: string) {
   return { role: "user", content: [{ type: "input_text", text }] } as const;
 }
 
-// Mirror the runtime-owned projection, not a helper shared with the mock oracle.
 function projectedInput(history: string, current = childTask) {
   return userInput(
     `OpenClaw assembled context for this turn:\n<conversation_context>\n${history}\n</conversation_context>\n\nCurrent user request:\n${current}`,
@@ -212,8 +211,6 @@ async function runForkEvidence(
           cursor: 12,
           prompt: parentPrompt,
           toolOutputCallId: receiptWire === "unmatched-catalog-call" ? "other-call" : "spawn-call",
-          // Captured dispatch_action wire contract: target identity plus unchanged
-          // AgentToolResult content/details, rather than a flat spawn receipt.
           toolOutput: JSON.stringify(
             receiptWire === "direct"
               ? accepted
@@ -250,8 +247,6 @@ async function runForkEvidence(
         const child = {
           cursor: 13,
           prompt: currentTask,
-          // Deliberately leave this summary code-bearing even in negative cases:
-          // the oracle must inspect roles and boundaries in the raw request body.
           allInputText: `${parentPrompt}\n${currentTask}`,
           body: {
             input,
@@ -262,7 +257,6 @@ async function runForkEvidence(
           cursor: 14,
           sessionId:
             evidence === "settled-wrong-parent" ? "another-parent-session" : "parent-session",
-          // Current OpenClaw settled batches omit the model-facing source header.
           prompt: settledBatch
             ? settledInput(childResult)
                 .content[0].text.split("\n")
@@ -300,13 +294,11 @@ describe("subagent forked-context evidence", () => {
     { name: "catalog dispatcher alone", tools: ["dispatch_action"], delivery: undefined },
     ...(["system", "developer", "instructions"] as const).map((carrier) => ({
       name: `ordinary message prose in ${carrier}`,
-      // Reduced from the failed maintained canary: shell exec plus catalog
-      // controls, with no named message definition. The prose is not a tool list.
       tools: ["exec", "dispatch_action", "tool_describe", "tool_search", "sessions_yield"],
       instructions:
         "Keep internal details private, and continue the request without waiting for another message.\n" +
-        "## Messaging\n- Current-session final text normally routes to source.\n" +
-        "- Cross-session: `sessions_send(sessionKey, message)`.\n" +
+        "## Messaging\n- Final text normally goes to the source conversation.\n" +
+        "- Message another session with `sessions_send(sessionKey, message)`.\n" +
         "## Tools\n- message: a local note does not grant availability.",
       carrier,
       delivery: undefined,
@@ -327,7 +319,7 @@ describe("subagent forked-context evidence", () => {
       name: "policy-filtered message list",
       tools: ["dispatch_action"],
       instructions:
-        "## Tooling\nTools policy-filtered. Names case-sensitive; call exact.\n- message: Message/channel actions\n## Safety\nFollow tool policy.",
+        "## Tooling\nTools allowed by policy. Call each by its exact name.\n- message: Message/channel actions\n## Safety\nFollow tool policy.",
       delivery: "dispatch_action",
     },
     {

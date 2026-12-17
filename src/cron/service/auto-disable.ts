@@ -1,10 +1,8 @@
-/** Shared state and owner notification for a cron job whose schedule cannot produce a next run. */
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { CronJob } from "../types.js";
 import { cronNotificationJob } from "./notification-intents.js";
 import type { DeferredCronNotifications } from "./state.js";
 
-/** Records one canonical auto-disable fact and queues its owning-agent notification. */
 export function autoDisableCronJob(params: {
   job: CronJob;
   atMs: number;

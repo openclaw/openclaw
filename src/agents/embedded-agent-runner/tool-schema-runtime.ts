@@ -45,10 +45,6 @@ function buildProviderToolSchemaParams<TSchemaType extends TSchema = TSchema, TR
   };
 }
 
-/**
- * Runs provider-owned tool-schema normalization without encoding provider
- * families in the embedded runner.
- */
 export function normalizeProviderToolSchemas<
   TSchemaType extends TSchema = TSchema,
   TResult = unknown,

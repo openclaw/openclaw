@@ -1,4 +1,3 @@
-// Canonical process-local registry state; callers retain the existing singleton identity.
 import { randomUUID } from "node:crypto";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -27,24 +26,94 @@ export function getAgentRunRegistryState(): AgentRunRegistryState {
   return registryState;
 }
 
+export function collectAgentRunRegistryMetrics() {
+  const metrics = (registryState.metrics ??= {
+    subscribers: 0,
+    startedAt: performance.now(),
+    installs: 0,
+    replacements: 0,
+    clears: 0,
+    sweeps: 0,
+  });
+  metrics.subscribers++;
+  let stopped = false;
+  return {
+    read: () => {
+      if (stopped) {
+        return undefined;
+      }
+      const { contexts, owners, queuedRunContextLeases } = registryState;
+      let claims = 0;
+      let deferred = 0;
+      let queuedLeases = 0;
+      const now = performance.now();
+      let oldest = now;
+      for (const [runId, owner] of owners) {
+        claims += owner.claimIds.size;
+        if (
+          owner.clearRequested &&
+          owner.claimIds.size &&
+          contexts.get(runId)?.lifecycleGeneration === owner.lifecycleGeneration
+        ) {
+          deferred++;
+          oldest = Math.min(
+            oldest,
+            Math.max(metrics.startedAt, owner.clearRequestedAt ?? metrics.startedAt),
+          );
+        }
+      }
+      if (queuedRunContextLeases) {
+        for (const context of contexts.values()) {
+          queuedLeases += queuedRunContextLeases.get(context) ?? 0;
+        }
+      }
+      return {
+        contexts: contexts.size,
+        claims,
+        queuedLeases,
+        deferred,
+        oldestDeferredSeconds: (now - oldest) / 1000,
+        installs: metrics.installs,
+        replacements: metrics.replacements,
+        clears: metrics.clears,
+        sweeps: metrics.sweeps,
+      };
+    },
+    stop: () => {
+      if (!stopped) {
+        stopped = true;
+        if (--metrics.subscribers === 0) {
+          registryState.metrics = undefined;
+        }
+      }
+    },
+  };
+}
+
 export function storeRunContext(
   runId: string,
   context: AgentRunContext,
   predecessor?: AgentRunContext,
 ) {
-  // Scheduler leases and observed activity never transfer to a fresh registration.
   context.capacityWaits = undefined;
   context.executionActivity = undefined;
   context.localModelWait = undefined;
   context.eventState = { seq: 0 };
   context.modelCallSequence = { value: 0 };
+  context.projectMemoryBudget = undefined;
   context.transcriptContinuation = undefined;
+  context.reactivelyRefreshedAccounts = undefined;
   context.registeredAt ??= Date.now();
   registryState.contexts.set(runId, context);
+  if (registryState.metrics) {
+    registryState.metrics.installs++;
+    if (predecessor) {
+      registryState.metrics.replacements++;
+    }
+  }
   recordAgentEventRouting(runId, context, predecessor);
 }
 
-/** Reads the process-local version of the active-run projection inputs. */
 export function readAgentRunIndexVersion(): number {
   return registryState.version;
 }
@@ -53,7 +122,6 @@ export function getAgentRunLifecycleGeneration(): string {
   return registryState.lifecycleGeneration;
 }
 
-/** Read attribution from the exact root or subordinate lease without reasserting authority. */
 export function getAgentRunApprovalSessionId(
   authority: AgentRunDelegatedAuthority,
   sessionKey: string,
@@ -71,7 +139,6 @@ export function getAgentRunApprovalSessionId(
     : undefined;
 }
 
-/** Lists registered runs bound to one current session identity, or to the key alone. */
 export function listAgentRunsForSession(params: {
   sessionKey: string;
   sessionId?: string;

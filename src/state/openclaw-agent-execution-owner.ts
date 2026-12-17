@@ -3,7 +3,7 @@ import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { materializeErrorStack } from "../infra/error-graph-internal.js";
-import { formatErrorMessage } from "../infra/errors.js";
+import { formatErrorMessageWithCode } from "../infra/errors.js";
 import { captureGatewayStateOwnerAsync } from "../infra/gateway-state-owner.js";
 import { isSqliteLockError } from "../infra/sqlite-error-diagnostics.js";
 import { resolveAgentDatabaseIdleHandleTtlMs } from "../infra/sqlite-handle-lifecycle.js";
@@ -38,6 +38,7 @@ import {
   closeDrainedAgentCheckpointWorker,
   drainAgentDatabaseResources,
   discardAgentShutdownCheckpoint,
+  hasOpenClawAgentDatabaseAsyncResources,
   trackAgentShutdownCheckpoint,
   registerOpenClawAgentDatabaseAsyncResource,
 } from "./openclaw-agent-db-resources.js";
@@ -53,7 +54,6 @@ import type {
   OpenClawAgentDatabaseExecution,
 } from "./openclaw-agent-execution-contract.js";
 import { createAgentDatabaseNativeGeneration } from "./openclaw-agent-execution-native.js";
-import { captureAgentDatabasePreparedIntegrity } from "./openclaw-agent-execution-preparation.js";
 import {
   type AgentDatabaseExecutionPreparedTarget,
   captureBorrowedAgentDatabaseFile,
@@ -77,7 +77,6 @@ import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-conte
 const log = createSubsystemLogger("state/agent-db");
 const MAX_IDLE_EXECUTORS = 4;
 
-/** Private existing-file execution. The root close fence never publishes this worker to borrowers. */
 async function finishDrainedAgentCheckpoint(
   agentId: string,
   env: NodeJS.ProcessEnv,
@@ -103,7 +102,7 @@ async function finishDrainedAgentCheckpoint(
     state.birthtime !== shared.birthtime ||
     context.admission.identity.key !== shared.key
   ) {
-    return; // The receipt describes the retired file, not its replacement.
+    return;
   }
   const assertCurrent = () => {
     if (
@@ -150,8 +149,6 @@ async function finishDrainedAgentCheckpoint(
       lifetime.retire();
       return closeDrainedAgentCheckpointWorker(agentId, pathname, () => native.close());
     });
-    // Opening admits the existing writable file. The ordinary native close owns TRUNCATE,
-    // verification, seal publication and the new lease's settlement.
     await native.run(
       createSessionWorkerExecutionSource(assertCurrent, "Shutdown checkpoint expired"),
       async () => undefined,
@@ -168,7 +165,6 @@ export function createAgentDatabaseExecution(
   const { agentId, pathname, identity, initialIdentity, expectedCreationIdentity } = prepared;
   const context = captureOpenClawStateWorkerContext({ env: options.env });
   const executionOptions = { agentId, path: pathname, env: context.environment };
-  const observePreparedIntegrity = captureAgentDatabasePreparedIntegrity(executionOptions);
   const deletionCleanup = getAgentDeletionDatabaseCleanup(executionOptions);
   const cleanupOwner = deletionCleanup?.ownsDatabase ? deletionCleanup : undefined;
   const creationClaim = creationClaims.captureAgentCreationClaim(options);
@@ -203,12 +199,11 @@ export function createAgentDatabaseExecution(
     idleTimer = undefined;
   };
   const reportCleanupFailure = (error: unknown) => {
-    // Diagnostic failures cannot turn a committed command into a replayable failure.
     try {
-      log.warn(`Agent database cleanup failed: ${formatErrorMessage(error)}`);
-    } catch {
-      // The resource owner still retains the cleanup failure.
-    }
+      log.warn(
+        `Agent database cleanup failed for ${agentId}: ${formatErrorMessageWithCode(error)}`,
+      );
+    } catch {}
   };
   const finishRetirement = () => {
     lifetime.retire();
@@ -266,7 +261,6 @@ export function createAgentDatabaseExecution(
           if (generation === captured) {
             generation = undefined;
             cleanupFailure = undefined;
-            executionState.idle.delete(owner);
           }
         },
         (error: unknown) => {
@@ -277,19 +271,21 @@ export function createAgentDatabaseExecution(
       )
       .finally(() => {
         if (nativeClosing === result) {
+          executionState.idle.delete(owner);
           nativeClosing = undefined;
         }
       });
     nativeClosing = result;
     return result;
   };
-  // Persistent generation callbacks must not capture a request's source or operation frame.
   function createGeneration(
     processOwner: Awaited<ReturnType<typeof captureGatewayStateOwnerAsync>>,
     expectedIdentity?: AgentDatabaseExecutionFileIdentity,
     creatingTarget?: DatabasePathIdentity,
   ): AgentDatabaseNativeGeneration {
     discardAgentShutdownCheckpoint({ path: identity.canonicalPath });
+    const ownsGeneration = (): boolean =>
+      executions.get(pathname) === owner && generation === created;
     const created = createAgentDatabaseNativeGeneration(
       agentId,
       identity.canonicalPath,
@@ -298,13 +294,20 @@ export function createAgentDatabaseExecution(
       lifetime.state,
       assertCurrent,
       () => {
-        if (executions.get(pathname) !== owner || generation !== created || !nativeClosing) {
+        if (!ownsGeneration() || !nativeClosing) {
           throw new Error("Agent cleanup no longer owns its original execution reference");
         }
       },
       expectedIdentity ?? fileIdentity ?? toAgentExecutionConstraints(identity).expectedIdentity,
       acceptFileIdentity,
-      acceptedWork.reportTerminal,
+      (error) => {
+        acceptedWork.reportTerminal(error);
+        // Losing a shared SQLite worker invalidates its idle peers too. Drain their
+        // leases through the usual close path, leaving revoked owners to the drainer.
+        if (ownsGeneration() && lifetime.open && !nativeClosing && executionState.idle.has(owner)) {
+          void owner.closeIdle();
+        }
+      },
       fileIdentity ? undefined : (creationIdentity ?? creatingTarget),
       creationClaim?.witness,
       retainAgentDatabaseStartupWorker(agentId, { env: context.environment }, () =>
@@ -312,7 +315,6 @@ export function createAgentDatabaseExecution(
       )
         ? "startup"
         : undefined,
-      observePreparedIntegrity,
       identity,
     );
     return created;
@@ -349,7 +351,6 @@ export function createAgentDatabaseExecution(
       await nativeClosing;
       assertCallerCurrent();
     }
-    // Retire a failed or refused native generation before admitting replacement work.
     if (cleanupFailure || generation?.failure()) {
       await closeNative();
       assertCurrent();
@@ -378,8 +379,6 @@ export function createAgentDatabaseExecution(
         createIfMissing,
         signal,
       );
-      // A peer's intentional native close can finish while this admitted operation settles.
-      // Completed absent reads have no native file to retain for the next creator.
       if (
         generation === current &&
         !nativeClosing &&
@@ -397,8 +396,6 @@ export function createAgentDatabaseExecution(
             acceptedWork.reportTerminal(error);
             await owner.close();
           } else {
-            // A lost carrier invalidates native claims, not other chats' logical borrowers.
-            // The failed operation stays failed; only later work can open a fresh generation.
             await closeNative(current);
           }
         } catch (cleanupError) {
@@ -414,7 +411,6 @@ export function createAgentDatabaseExecution(
           const failure = Object.assign(new Error(primary.message, { cause }), {
             name: primary.name,
           });
-          // Cleanup failures preserve the primary presentation without granting a retry.
           throw isSqliteWorkerError(error, "outcome-unknown")
             ? retainSqliteWorkerErrorCode(failure, error)
             : failure;
@@ -453,7 +449,6 @@ export function createAgentDatabaseExecution(
       throw error;
     }
   }
-  // Captures retain logical custody while asynchronously observing physical identity.
   const releaseBorrower = async (creatingTarget?: DatabasePathIdentity) => {
     if (
       creatingTarget &&
@@ -462,7 +457,6 @@ export function createAgentDatabaseExecution(
       !nativeClosing &&
       !cleanupFailure
     ) {
-      // Source refusal can leave an unaccepted generation allocated before native open.
       await closeNative(generation).catch(reportCleanupFailure);
       if (!creationBorrowers && !generation && !nativeClosing && !cleanupFailure) {
         creationIdentity = undefined;
@@ -470,27 +464,26 @@ export function createAgentDatabaseExecution(
     }
 
     borrowers -= 1;
-    if (borrowers !== 0 || !lifetime.open || cleanupFailure || cleanupOwner) {
+    const canRelease = () =>
+      borrowers === 0 && lifetime.open && !cleanupFailure && !executionState.idle.has(owner);
+    if (cleanupOwner || !canRelease()) {
       return;
     }
     const cleanupSignal = getGatewayShutdownCleanupSignal();
-    // An absent read has no admitted file to keep warm and must release creation.
-    const canRetain = () => generation && fileIdentity && !nativeClosing && !cleanupSignal.aborted;
-    try {
-      for (const idle of executionState.idle) {
-        if (!canRetain() || executionState.idle.size < MAX_IDLE_EXECUTORS) {
-          break;
-        }
-        if (borrowers !== 0 || !lifetime.open || executionState.idle.has(owner)) {
-          return;
-        }
-        await idle.closeIdle();
+    const canRetain = () =>
+      generation &&
+      fileIdentity &&
+      !nativeClosing &&
+      !cleanupSignal.aborted &&
+      !generation.failure();
+    for (const idle of executionState.idle) {
+      if (!canRetain() || executionState.idle.size < MAX_IDLE_EXECUTORS) {
+        break;
       }
-    } catch (error) {
-      reportCleanupFailure(error);
-    }
-    if (borrowers !== 0 || !lifetime.open || executionState.idle.has(owner)) {
-      return;
+      await idle.closeIdle();
+      if (!canRelease()) {
+        return;
+      }
     }
     if (canRetain() && executionState.idle.size < MAX_IDLE_EXECUTORS) {
       executionState.idle.add(owner);
@@ -499,32 +492,39 @@ export function createAgentDatabaseExecution(
           if (idleTimer !== timer || !executionState.idle.has(owner)) {
             return;
           }
-          void owner.closeIdle().catch(reportCleanupFailure);
+          void owner.closeIdle();
         }, resolveAgentDatabaseIdleHandleTtlMs()),
       );
       idleTimer = timer;
       timer.unref();
       return;
     }
-    // The completed command stays acknowledged; the resource owner retains cleanup.
-    await closeIdle(cleanupSignal.aborted).catch(reportCleanupFailure);
+    await closeIdle(cleanupSignal.aborted);
   };
   async function closeIdle(shutdownRelease = false) {
-    // Shutdown drains retained idle owners after readers; active borrowers still join close.
-    if (getGatewayShutdownCleanupSignal().aborted && executionState.idle.has(owner)) {
-      return;
-    }
-    await closeNative(undefined, shutdownRelease);
-    // A reborrow may have retained the owner or started its next native generation.
-    if (borrowers === 0 && !generation) {
-      finishRetirement();
+    try {
+      if (
+        getGatewayShutdownCleanupSignal().aborted &&
+        (executionState.idle.has(owner) ||
+          [...aliases.keys()].some((alias) =>
+            hasOpenClawAgentDatabaseAsyncResources({ path: alias }, { beforeIdleWriter: true }),
+          ))
+      ) {
+        return;
+      }
+      await closeNative(undefined, shutdownRelease);
+      if (borrowers === 0 && !generation) {
+        finishRetirement();
+      }
+    } catch (error) {
+      reportCleanupFailure(error);
     }
   }
   const retainBorrower = (creatingTarget?: DatabasePathIdentity) => {
     assertCurrent();
     borrowers += 1;
     clearIdleTimer();
-    if (!nativeClosing && !cleanupFailure) {
+    if (!nativeClosing) {
       executionState.idle.delete(owner);
     }
     if (creatingTarget) {
@@ -625,7 +625,6 @@ export function createAgentDatabaseExecution(
               identity.canonicalPath,
               assertBorrowed,
             );
-            // A refused prepare can retain an unopened generation with the old absence witness.
             if (generation && !fileIdentity) {
               await closeNative(generation);
               native.assertCurrent();
@@ -714,7 +713,6 @@ export function createAgentDatabaseExecution(
           } catch (error) {
             let retireNative = runOptions?.retireNativeOnFailure === true;
             if (capturedGeneration && generation === capturedGeneration && fileIdentity) {
-              // A caller refusal preserves co-users; loss of our own physical file cannot.
               retireNative ||= !(await fileReference.isPhysicalFileCurrent());
             }
             if (retireNative && capturedGeneration) {
@@ -749,7 +747,6 @@ export function createAgentDatabaseExecution(
     closeIdle,
     async retireForCleanup() {
       if (!cleanupOwner) {
-        // Accepted writes keep their original owner through publication and settlement.
         while (acceptedWork.pending.size > 0) {
           await Promise.allSettled(acceptedWork.pending.keys());
         }
@@ -764,7 +761,6 @@ export function createAgentDatabaseExecution(
         finishRetirement();
       })().catch((error: unknown) => {
         closing = undefined;
-        // Failed cleanup retains its lease; explicit revocation still prevents new work.
         lifetime.reopen();
         throw error;
       });
@@ -792,7 +788,6 @@ export function createAgentDatabaseExecution(
     if (aliases.has(alias)) {
       return;
     }
-    // Cleanup keeps captured locators even if a symlink is later removed or retargeted.
     const register = () =>
       registerOpenClawAgentDatabaseAsyncResource(
         {
@@ -804,7 +799,6 @@ export function createAgentDatabaseExecution(
         },
         options,
       );
-    // One claim owns the executor; later aliases only select that owner for cleanup.
     const unregister =
       aliases.size === 0 ? register() : runOutsideOpenClawDatabaseMaintenanceScope(register);
     aliases.set(alias, unregister);
@@ -816,8 +810,6 @@ export function createAgentDatabaseExecution(
     registerAgentDeletionExecutionCleanup(owner, executionOptions, () =>
       drainAgentDatabaseResources({ path: pathname, agentId }, async () => {}, cleanupOwner),
     );
-    // Config changes do not drain captured executors; unused stores expire normally.
-    // Callers resolve new routing, while accepted work keeps its original physical store.
     unregisterShared = registerOpenClawStateDatabaseAsyncResource({
       admission: context.admission,
       close: async () => {

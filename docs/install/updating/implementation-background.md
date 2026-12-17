@@ -1123,13 +1123,23 @@ verified digest while the file's device, inode, size, and nanosecond birth,
 modification, and change times remain identical. Each family observation still
 checks the database, WAL, and rollback journal; private-copy verification and
 WAL commit checks remain in place. Changed or unavailable identities require
-hashing again. Reuse ends with that observation and does not cross Doctor
-invocations. Reuse also requires nanosecond bigint stat fields and modification
+hashing again. Reuse also requires nanosecond bigint stat fields and modification
 and change times more than two seconds older than the start of hashing. Recent
 writes can share a coarse filesystem timestamp even when nanosecond fields are
 available, so their digests are recomputed. Millisecond-only stats never enable
 reuse. The runtime performing the observation must contain this change;
 a newer candidate cannot change an older installed updater's own reads.
+
+During a shipped updater's migrated-finalize step, one Doctor database write
+capture can also reuse its own verified digest on later paired worker reads.
+This applies only to an unchanged database with **no rollback journal or WAL**;
+even an empty WAL forces fresh hashing. The first observation and each new
+capture start without a digest. Only same-runtime workers exchange these facts
+over stdin and bounded stdout. If the reply would exceed the stdout limit, the
+worker discards the optional digests and returns just the required generations
+through its normal private result file. Nothing is retained for a later Doctor
+invocation. This does not change the release updater, activation snapshots,
+receipt verification, or restore checks.
 
 Update snapshots and database backups accept a database whose only integrity
 findings are `malformed inverted index` reports on canonical, schema-validated
@@ -1476,29 +1486,20 @@ involved.
 
 ### Migration integrity checks
 
-Cold update-history bookkeeping verifies shared-state integrity before acquiring
-the SQLite writer. The full check still runs, but a serving Gateway can continue
-writing while it scans. Ledger changes and current ownership/schema checks remain
-transactional; explicit maintenance and orphan recovery retain their existing
-transaction-local verification.
+Automatic paths (Gateway startup, systemd activation, update admission, and the
+Doctor pass inside `openclaw update`) never run `integrity_check` or
+`quick_check` on live databases. A migration verifies only what it touches with
+targeted foreign-key checks, and an orphaned `session_windows` row is saved to
+the migration backup and removed instead of refusing the update. A store that is
+already recorded as damaged still gets its repair check.
 
-SQLite upgrades default to a whole-database `quick_check`, a full
-`integrity_check` of the tables the migration rewrites or re-indexes, and the
-existing foreign-key checks. This avoids checking every unrelated index against
-its table during a routine upgrade. An agent database version step checks only the
-schema catalog and the tables it declares, so upgrade downtime does not grow with
-unrelated agent history. A committed version step keeps an earlier full
-verification of the same file, for example from a clean-close seal, so restarts
-after the update do not rescan it; see
-[version migrations keep full verification](/reference/database-schemas/integrity-and-recovery#version-migrations-keep-full-verification).
-Otherwise the next Gateway start checks the whole database in the background. Other structural
-corruption and corruption in the migration's affected tables still refuse the
-migration; quarantine and rollback behavior are unchanged.
-Historical upgrades use the same default even when recovery requires a full-file
-backup. Automatic original-state captures and disposable update rehearsals also
-honor the requested check, including same-version Doctor repairs. Automatic rollback
-images, restore validation, explicit Doctor recovery, and legacy transformed recovery
-archives retain full integrity checks.
+Explicit `openclaw doctor` checks live databases: `quick_check` by default, a
+full `integrity_check` with `--full-integrity-check`. `openclaw update
+--full-integrity-check` applies only to copies.
+
+Copies are always verified: migration backups, rollback images, update
+snapshots, restore validation, and legacy recovery archives. See
+[integrity and recovery](/reference/database-schemas/integrity-and-recovery).
 
 To request full integrity checking across every table and index during migration:
 
@@ -1521,11 +1522,10 @@ databases. A successful quick check is never recorded as a full verification.
 Ordinary post-migration Doctor/update opens with no seal use bounded admission
 when the agent schema is current and there is no corruption evidence. They retain
 that file-bound admission across same-process reopens, including an incomplete
-checkpoint, without claiming a full verification or publishing a seal. The next
-Gateway startup runs full integrity and foreign-key verification in the
-background; readiness does not wait for it. Proven corruption revokes admission.
-Required index repairs, rejected proof, crash recovery, revoked validation, and
-explicit FULL policy retain their required checks. Whole-file checks required by
+checkpoint, without claiming a full verification or publishing a seal. Gateway
+startup and runtime opens run no integrity or foreign-key scan; SQLite reports
+corruption when it reads a damaged page. Explicit FULL policy retains its
+required checks. Whole-file checks required by
 synchronous agent openers run in the integrity child. Pending migrations still
 require their scoped pre-mutation checks, and update canaries retain foreground
 verification.

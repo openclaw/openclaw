@@ -6,6 +6,7 @@ import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
 import type { SqliteWorkerReply, SqliteWorkerRequest } from "../../infra/sqlite-worker-contract.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { createCronServiceWithStateForTest, createNoopLogger } from "../service.test-harness.js";
+import type { CronSchedulerResult } from "../store/scheduler-actor.types.js";
 import { waitForCronRunQueue } from "./run-queue.js";
 
 const fixtures = setupCronRegressionFixtures({ prefix: "cron-native-loss-" });
@@ -15,6 +16,7 @@ for (const loseReplacement of [false, true]) {
     signal,
   }) => {
     vi.useRealTimers();
+    let startupNowMs: number | undefined = Date.now();
     const { storePath } = fixtures.makeStorePath();
     const scheduler = createTestGatewayScheduler("fake-timers");
     const delivered = createDeferred();
@@ -47,6 +49,7 @@ for (const loseReplacement of [false, true]) {
     });
     const { cron, state } = createCronServiceWithStateForTest({
       scheduler,
+      nowMs: () => startupNowMs ?? Date.now(),
       storePath,
       cronEnabled: true,
       defaultAgentId: "main",
@@ -56,9 +59,9 @@ for (const loseReplacement of [false, true]) {
       runIsolatedAgentJob: vi.fn(),
     });
     const workers: Worker[] = [];
+    const armed = new Map<Worker, number | undefined>();
     const observed = new Map<Worker, { id: number; pending: Map<number, string> }>();
     const removeListeners: (() => void)[] = [];
-    // Observe and interrupt the real transport, retaining the scheduler and database owners.
     // oxlint-disable-next-line typescript/unbound-method -- Preserve the real Worker receiver.
     const postMessage = Worker.prototype.postMessage;
     const capture = vi.spyOn(Worker.prototype, "postMessage").mockImplementation(function (
@@ -79,6 +82,10 @@ for (const loseReplacement of [false, true]) {
             const phase = pending.get(result.id);
             if (phase) {
               pending.delete(result.id);
+              if (phase === "schedulerStart" && result.ok && !result.transfer) {
+                const started = deserialize(result.value) as CronSchedulerResult;
+                armed.set(this, started.nextWakeAtMs);
+              }
               record(phase + ".reply", id, result.ok);
             }
           };
@@ -109,27 +116,29 @@ for (const loseReplacement of [false, true]) {
       }
     });
     try {
-      await cron.start();
+      const dueAtMs = startupNowMs + 2_000;
       const job = await cron.add({
         name: "native-loss-once",
         enabled: true,
         deleteAfterRun: true,
-        schedule: { kind: "at", at: new Date(Date.now() + 2_000).toISOString() },
+        schedule: { kind: "at", at: new Date(dueAtMs).toISOString() },
         sessionTarget: "main",
         wakeMode: "now",
         payload: { kind: "systemEvent", text: "synthetic recovery" },
       });
+      await cron.start();
       const original = workers[0];
       expect(original).toBeInstanceOf(Worker);
+      expect(armed.get(original!)).toBe(dueAtMs);
+      expect(runSessionEvent).not.toHaveBeenCalled();
+      startupNowMs = undefined;
       await original!.terminate();
       expect(original!.threadId).toBe(-1);
       record("recovery.wait");
       try {
-        // Native startup shares the test deadline; a separate probe timeout rejects healthy recovery.
         await withinTest(requiredStarts.promise, signal);
         expect(workers).toHaveLength(expectedStarts);
       } catch (error) {
-        // Transport replies do not prove lease admission; native exits do not prove callback delivery.
         console.error(
           "[cron-native-loss]",
           JSON.stringify({

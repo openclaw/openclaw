@@ -1,10 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
-import { expectDefined } from "@openclaw/normalization-core";
-import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import { encodeMemoryEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
@@ -145,7 +142,6 @@ describe("memory forget", () => {
       source: "memory",
       text: "Keep this memory.\0🚀",
     });
-    // Six slots: all/iterate calibration, rows, UTF-8 bytes, tasks, completed replies.
     const counters = new Int32Array(new SharedArrayBuffer(6 * Int32Array.BYTES_PER_ELEMENT));
     const runtime = await import("./memory/manager-cpu-worker-runtime.js");
     const plan = runtime.runMemoryForgetIndexPlan;
@@ -168,7 +164,6 @@ describe("memory forget", () => {
       );
     });
     try {
-      // Warm the worker, then measure only preview and apply.
       for (let pass = 0; pass < 2; pass++) {
         await forget("target", true);
       }
@@ -229,7 +224,12 @@ describe("memory forget", () => {
     await h.append("archived", {
       role: "assistant",
       timestamp: 2_000,
-      content: [{ type: "toolCall", id: "curated", name: "write", arguments: { path: "USER.md" } }],
+      content: ["USER.md", "users/alice/USER.md", "memory.md"].map((filePath, index) => ({
+        type: "toolCall",
+        id: `curated-${index}`,
+        name: "write",
+        arguments: { path: filePath },
+      })),
     });
     await expect(h.archive("archived")).resolves.toBe(true);
     const preview = await forget(selector, true);
@@ -239,7 +239,12 @@ describe("memory forget", () => {
         { sessionId: "archived", sessionKey: "agent:main:archived", source: "archived" },
       ],
       entryKeys: ["archived-entry"],
-      curatedWrites: [{ relativePath: "USER.md", observedAt: expect.any(Number) }],
+      curatedWrites: expect.arrayContaining(
+        ["USER.md", "users/alice/USER.md", "memory.md"].map((relativePath) => ({
+          relativePath,
+          observedAt: expect.any(Number),
+        })),
+      ),
       artifacts: { memoryEntries: 1, sessionCorpusLines: 1, originRows: 1 },
     });
     expect(tombstones()).toEqual([]);
@@ -264,8 +269,6 @@ describe("memory forget", () => {
     await fs.writeFile(memoryPath, originalContent);
     await h.archive("archived");
 
-    // Exercise both the old direct write and the replacement temp write so this
-    // regression fails against the original boundary for the observed data loss.
     const writeFile = fs.writeFile.bind(fs);
     const directWriteFault = vi.spyOn(fs, "writeFile").mockImplementation(async (...args) => {
       if (args[0] === memoryPath) {
@@ -294,7 +297,6 @@ describe("memory forget", () => {
     }
     expect(await readText(memoryPath)).toBe(originalContent);
 
-    // A retry with the fault cleared still completes the purge.
     const report = await forget("archived");
     expect(report.entryKeys).toEqual(["archived-entry"]);
     expect(await readText(memoryPath)).not.toContain("Archived secret");
@@ -357,16 +359,7 @@ describe("memory forget", () => {
     const content = `${retainedMemory}- Candidate: ${quotation}\r\n`;
     const retainedCorpus = "[main/sessions/main/survivor#L1] User: Keep this unrelated fact.\n";
     await fs.mkdir(corpusDir, { recursive: true });
-    const write = createOpenClawCodingTools({
-      workspaceDir: h.workspaceDir,
-      config: h.cfg,
-      senderIsOwner: true,
-      isTurnTainted: () => true,
-    }).find((tool) => tool.name === "write");
-    await expectDefined(write, "write tool").execute("tainted-write", {
-      path: "MEMORY.md",
-      content,
-    });
+    await fs.writeFile(memoryPath, content);
     await fs.writeFile(
       corpusPath,
       `[main/sessions/main/target#L1] ${quotation}\r\n${retainedCorpus}`,
@@ -385,10 +378,6 @@ describe("memory forget", () => {
     const report = await forget("target");
     expect(report).toEqual({ ...preview, dryRun: false });
     expect(await readText(memoryPath)).toBe(retainedMemory);
-    // The scrub publishes new bytes but must not lift MEMORY.md quarantine.
-    await expect(
-      readMemoryArtifactProvenance({ workspaceDir: h.workspaceDir, relativePath: "MEMORY.md" }),
-    ).resolves.toMatchObject({ originClass: "untrusted" });
     expect(await readText(corpusPath)).toBe(retainedCorpus);
     expect(await h.readEntries(DREAMING_MEMORY_BACKUP_NAMESPACE)).toEqual([backup(retainedMemory)]);
   });

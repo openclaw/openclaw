@@ -36,7 +36,23 @@ export type FsSafeStoreOperation = { rootDir: string } & (
   | { type: "remove-store-file"; relativePath: string }
   | { type: "prune-store"; options: FileStorePruneOptions }
 );
-export type FsSafeStoreCommand = FsSafeStoreOperation & { nativeMode: FsSafeNativeMode };
+export type FsSafeStoreCommand = (
+  | FsSafeStoreOperation
+  | {
+      type: "create-host-file-exclusive";
+      filePath: string;
+      content: string;
+      mode: number;
+      decision: SharedArrayBuffer;
+    }
+  | {
+      type: "publish-guarded-media-buffer";
+      dir: string;
+      id: string;
+      bytes: Uint8Array;
+      decision: SharedArrayBuffer;
+    }
+) & { nativeMode: FsSafeNativeMode };
 
 export type FsSafeExecCommand = {
   type: "exec-scratch";
@@ -148,6 +164,7 @@ export type FsSafeCopyReply =
       message: string;
       code?: string;
       fsSafeCode?: FsSafeErrorCode;
+      details?: Readonly<Record<string, unknown>>;
       cause?: NativeWorkerFailure;
       copyDetails?: ProvisionCopyDetails;
     };

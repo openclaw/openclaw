@@ -90,6 +90,13 @@ it.each<[string, OpenClawConfig["tools"], string[], { apiKey: string }?]>([
   ["globally off", { web: { search: { enabled: false } } }, ["Agent"]],
   ["on a pinned provider", { web: { search: { provider: "brave" } } }, ["Agent"]],
   ["over an auto-detected provider", {}, ["Agent", "WebSearch"], { apiKey: "test-key" }],
+  ["workspace-only", { fs: { workspaceOnly: true } }, ["WebSearch"]],
+  ["workspace-only and denied", { fs: { workspaceOnly: true }, deny: ["group:web"] }, []],
+  [
+    "workspace-only with a pinned provider",
+    { fs: { workspaceOnly: true }, web: { search: { provider: "brave" } } },
+    [],
+  ],
 ])(
   "keeps managed native WebSearch only when %s, on both turn kinds",
   async (_name, tools, kept, braveWebSearch) => {
@@ -132,13 +139,18 @@ it.each<[string, OpenClawConfig["tools"], string[], { apiKey: string }?]>([
       natives.push(context.params.cliToolAvailability?.native);
       await context.preparedBackend.cleanup?.();
     }
-    // One list on both turn kinds keeps the cached prefix; completions refuse the call instead.
     expect(natives).toEqual([kept, kept]);
   },
 );
 
-it.each<[string, Pick<OpenClawConfig, "plugins">, string[]]>([
+it.each<[string, OpenClawConfig, string[]]>([
   ["by default", {}, ["WebSearch"]],
+  ["with workspace-only files", { tools: { fs: { workspaceOnly: true } } }, ["WebSearch"]],
+  [
+    "with an agent workspace-only override",
+    { agents: { entries: { main: { tools: { fs: { workspaceOnly: true } } } } } },
+    ["WebSearch"],
+  ],
   [
     "not after an explicit opt-out",
     { plugins: { entries: { anthropic: { config: { managedNativeTools: { default: [] } } } } } },

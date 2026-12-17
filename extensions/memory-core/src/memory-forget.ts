@@ -12,7 +12,7 @@ import {
   isFileMissingError,
   type MemoryEntryOrigin,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { listMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import { listHistoricalMemoryArtifactWrites } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-paths";
 import {
   captureOpenClawAgentDatabaseExecution,
@@ -45,8 +45,8 @@ import { collectTranscriptWrites } from "./memory-forget-curated-writes.js";
 import { planMemoryIndex } from "./memory-forget-index-sources.js";
 import { summarizeParticipantMatches, type MemoryForgetReport } from "./memory-forget-report.js";
 import { withMemoryForgetWorker } from "./memory-forget-worker.js";
-import { commitMemoryRewrite } from "./memory-rewrite.js";
 import {
+  inspectWorkspaceFile,
   listWorkspaceDirectory,
   listWorkspaceMemoryFiles,
   readWorkspaceText,
@@ -54,7 +54,7 @@ import {
 import { withMemoryWorkspaceLock } from "./memory-workspace-lock.js";
 import { isMemorySessionIndexable } from "./memory/manager-session-sync-state.js";
 import { SESSION_CORPUS_RELATIVE_DIR } from "./session-ingestion.js";
-import { hashMemoryContent } from "./short-term-promotion-memory-write.js";
+import { commitMemoryContent, hashMemoryContent } from "./short-term-promotion-memory-write.js";
 import { readPhaseSignalStore, writePhaseSignalStore } from "./short-term-promotion-store.js";
 import type { ShortTermRecallEntry } from "./short-term-promotion-types.js";
 
@@ -110,7 +110,6 @@ export async function forgetMemoryEntries(params: MemoryForgetParams): Promise<M
       await context.database?.release();
     }
   };
-  // Replanning retains this workspace owner and, once acquired, its exact database borrow.
   return params.dryRun ? run() : withMemoryWorkspaceLock(workspaceDir, run);
 }
 
@@ -174,8 +173,6 @@ async function forgetWorkspaceMemory(
         return true;
       }
       const snippet = /^\[[^\]]+#L\d+\]\s*(.+)$/u.exec(line.trimEnd())?.[1]?.trim();
-      // Ingestion only admits snippets of at least 12 characters; shorter
-      // malformed corpus rows must never trigger broad substring deletion.
       if (snippet && snippet.length >= 12) {
         corpusSnippets.add(snippet);
       }
@@ -191,6 +188,7 @@ async function forgetWorkspaceMemory(
   }
 
   const memoryRewrites: MemoryRewrite[] = [];
+  const curatedWrites = new Map<string, { relativePath: string; observedAt: number }>();
   const scrub = (content: string) =>
     scrubMemoryContent({ content, entryKeys, sessionIds, corpusSnippets, agentId: params.agentId });
   let removedMemoryEntries = 0;
@@ -200,14 +198,22 @@ async function forgetWorkspaceMemory(
     DREAMS_FILENAMES.map((name) => path.join(workspaceDir, name)),
     undefined,
     undefined,
-    false, // Search hides generated reports; forgetting must scrub them.
+    false,
   );
   for (const absolutePath of memoryFiles) {
-    // Corpus evidence must survive until every dependent artifact is clean.
     if (path.dirname(absolutePath) === corpusDir) {
       continue;
     }
     const content = await readWorkspaceText(workspaceDir, absolutePath);
+    const capturedSessionId =
+      /^# Session: [^\r\n]+\r?\n\r?\n- \*\*Session Key\*\*: [^\r\n]+\r?\n- \*\*Session ID\*\*: ([^\s]+)\r?\n- \*\*(?:Reason|Source)\*\*:/u.exec(
+        content,
+      )?.[1];
+    if (capturedSessionId && sessionIds.has(capturedSessionId)) {
+      const relativePath = path.relative(workspaceDir, absolutePath).replaceAll("\\", "/");
+      const { mtimeMs: observedAt } = await inspectWorkspaceFile(workspaceDir, absolutePath);
+      curatedWrites.set(relativePath, { relativePath, observedAt });
+    }
     for (const line of content.split(/\r?\n/u)) {
       const key = PROMOTION_MARKER.exec(line)?.[1]?.trim();
       if (key && !allOriginKeys.has(key)) {
@@ -243,7 +249,7 @@ async function forgetWorkspaceMemory(
     readPhaseSignalStore(workspaceDir, nowIso),
     readSessionIngestionState(workspaceDir),
     readMemoryPreimages(workspaceDir),
-    listMemoryArtifactProvenance({ workspaceDir }),
+    listHistoricalMemoryArtifactWrites({ workspaceDir }),
     listSessionTranscriptCorpusEntriesForAgent(params.agentId, {
       config: params.cfg,
       readOnly: true,
@@ -251,18 +257,15 @@ async function forgetWorkspaceMemory(
     }),
   ]);
   const sessionKeys = new Set(targets.map((target) => target.sessionKey));
-  const curatedWrites = new Map(
-    artifactProvenance
-      .filter(({ provenance }) =>
-        provenance.sessionId
-          ? sessionIds.has(provenance.sessionId)
-          : Boolean(provenance.sessionKey && sessionKeys.has(provenance.sessionKey)),
-      )
-      .map(({ relativePath, provenance }) => [
-        relativePath,
-        { relativePath, observedAt: provenance.observedAt },
-      ]),
-  );
+  for (const { relativePath, provenance } of artifactProvenance) {
+    if (
+      provenance.sessionId
+        ? sessionIds.has(provenance.sessionId)
+        : Boolean(provenance.sessionKey && sessionKeys.has(provenance.sessionKey))
+    ) {
+      curatedWrites.set(relativePath, { relativePath, observedAt: provenance.observedAt });
+    }
+  }
   const retainedShortTerm = shortTermEntries.filter(
     ({ key, value }) =>
       !entryKeys.has(key) &&
@@ -319,7 +322,6 @@ async function forgetWorkspaceMemory(
       (entry.artifactKind === "archive-artifact" &&
         (!entry.sessionKind || entry.sessionKind === "unknown"))
     ) {
-      // Summaries carry provenance and observe messages without retaining the export.
       const parsed = await streamSessionEntry(entry.sessionFile, {
         generatedByDreamingNarrative: entry.generatedByDreamingNarrative === true,
         generatedByCronRun: entry.generatedByCronRun === true,
@@ -410,7 +412,6 @@ async function forgetWorkspaceMemory(
     if (lineage.current) {
       return true;
     }
-    // Keep observed selected keys even if another workspace later removes their rows.
     context.origins = lineage.origins;
     return false;
   };
@@ -437,7 +438,6 @@ async function forgetWorkspaceMemory(
         }
         context.tombstoned = true;
       }
-      // The marker has committed. A purge failure must leave it durable for retry.
       return acceptLineage(
         await scope.execute({
           type: "forget.purge",
@@ -459,8 +459,6 @@ async function forgetWorkspaceMemory(
       delete phaseSignals.entries[key];
     }
     phaseSignals.updatedAt = nowIso;
-    // Phase signals are derived from recall rows. Remove them first so a
-    // later failure leaves the authoritative recall evidence for a retry.
     await writePhaseSignalStore(workspaceDir, phaseSignals);
   }
   if (retainedShortTerm.length !== shortTermEntries.length) {
@@ -488,10 +486,9 @@ async function forgetWorkspaceMemory(
     });
   }
   for (const rewrite of [...memoryRewrites, ...corpusRewrites]) {
-    await commitMemoryRewrite({
+    await commitMemoryContent({
       workspaceDir,
       filePath: rewrite.absolutePath,
-      relativePath: rewrite.relativePath,
       tempPrefix: `${path.basename(rewrite.absolutePath)}.forget`,
       expectedHash: hashMemoryContent(rewrite.expectedContent),
       expectedContent: rewrite.expectedContent,

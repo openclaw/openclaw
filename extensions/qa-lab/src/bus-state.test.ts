@@ -76,7 +76,6 @@ describe("qa-bus state", () => {
 
     state.reset();
     inbound({});
-    // A write started before reset may arrive after it; it cannot complete new input.
     state.recordPollReceipts({ completedEventCursors: [1, 2, 3, 4] });
     expect(
       [1, 2, 3, 4, 5].map((cursor) => state.hasCompletedInboundEvent("default", cursor)),
@@ -484,7 +483,6 @@ describe("qa-bus state", () => {
     });
 
     const readback = read(message.id);
-    // Payload text stays intact; secret masking belongs to diagnostic output.
     expect(readback.toolCalls).toEqual([{ name: "exec", arguments: args }]);
     expect(searchIds({ query: "exec" })).toContain(message.id);
 

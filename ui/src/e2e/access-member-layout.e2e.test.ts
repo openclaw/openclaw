@@ -11,7 +11,6 @@ const longName = "Mira Example — integration review";
 const names = [longName, "Bo", "Mira" + "LongIdentity".repeat(8)];
 
 async function seedAccessOwnerDevice(page: Page) {
-  // Fresh non-extractable fixture key exercises owner readiness, never signing or removal.
   return page.evaluate(async () => {
     const pair = await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"]);
     const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
@@ -46,7 +45,6 @@ async function expectContained(surface: Locator) {
       .filter((element) => {
         const style = getComputedStyle(element);
         const box = element.getBoundingClientRect();
-        // On phones the shell shows the title; the clipped heading remains for assistive tech.
         const clippedTitle =
           element.classList.contains("plugin-page-title") && style.clipPath === "inset(50%)";
         return (
@@ -187,7 +185,6 @@ suite.define(() => {
         await expect
           .poll(() => member.getByRole("button", { name: "Remove", exact: true }).isEnabled())
           .toBe(true);
-        // The owner's join-request prompt opens over the page; leave the request for this page.
         await page
           .locator("openclaw-modal-dialog .exec-approval-card")
           .getByRole("button", { name: "Later" })
@@ -252,7 +249,6 @@ suite.define(() => {
         const node = page.locator('[aria-labelledby="ocid-nodes"] .ocid-access__row').first();
         for (const width of [390, 820, 1400]) {
           await page.setViewportSize({ width, height: width === 390 ? 480 : 844 });
-          // Resize events update the shell's navigation layout before the next animation frame.
           await page.evaluate(() => new Promise(requestAnimationFrame));
           await expectContained(surface);
           await node.getByRole("button", { name: "Remove node", exact: true }).click();
@@ -271,7 +267,6 @@ suite.define(() => {
               frame.png,
             );
           }
-          // Containment alone passes with a two-pixel warning column.
           expect((await node.getByRole("note").boundingBox())!.width).toBeGreaterThanOrEqual(200);
           expect(
             (await node.locator(".ocid-access__title").boundingBox())!.width,

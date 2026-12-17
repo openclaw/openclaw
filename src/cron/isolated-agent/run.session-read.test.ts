@@ -90,7 +90,6 @@ describe("cron session preparation", () => {
       harness.loadSessionEntryMock.mockImplementation(
         async (...args: Parameters<typeof actualSession.loadCronSessionEntryLatest>) => {
           const current = await actualSession.loadCronSessionEntryLatest(...args);
-          // Published snapshots can include absent fields that SQL-backed rows omit.
           return (
             current && {
               ...current,
@@ -222,7 +221,6 @@ describe("cron session preparation", () => {
     const preparedBoundary = new Error("cron session preparation complete");
     harness.resolveCronSessionMock.mockImplementation(async (params) => {
       prepared = await actualSession.prepareCronSession(params);
-      // Later lifecycle admission and writes have their own boundary coverage.
       throw preparedBoundary;
     });
     const host = observeHostDataSql();

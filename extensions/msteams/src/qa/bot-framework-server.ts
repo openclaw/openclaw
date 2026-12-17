@@ -67,8 +67,6 @@ export async function startMSTeamsQaBotFrameworkServer(options: ServerOptions) {
         conversationId: route.conversationId,
         ...(route.threadId ? { threadId: route.threadId } : {}),
       });
-      // This fixture records the accepted activity before returning 504, modeling a gateway
-      // timeout whose upstream side effect cannot safely be replayed by the Teams adapter.
       const acceptedButTimedOut =
         activity.type === "message" &&
         typeof activity.text === "string" &&

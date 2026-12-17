@@ -250,7 +250,6 @@ it.each(["none", "archived", "conflicting-archives", "live", "missing-index"] as
               (history === "archived" || history === "conflicting-archives") &&
               move.kind === "transcript"
             ) {
-              // An older import retained primary history as a protected archive.
               move.kind = "unreferenced-jsonl";
               move.artifact!.classification = "protected";
               move.artifact!.reason = "unreferenced-history";
@@ -353,7 +352,12 @@ it.each(["none", "archived", "conflicting-archives", "live", "missing-index"] as
           );
         };
         await expect(editConfig()).rejects.toThrow("Cannot edit retained config");
-        await noteSessionTranscriptHealth({ cfg, env: state.env, shouldRepair: true });
+        await noteSessionTranscriptHealth({
+          cfg,
+          env: state.env,
+          shouldRepair: true,
+          integrityCheck: "quick",
+        });
         expect(readDeferredPluginMigrations({ env: state.env })).toEqual([]);
         const row = stateRows(
           state.env,
@@ -434,7 +438,6 @@ it("reads each archive manifest once when verifying 32 retained transcripts", as
     expect(archived.totals.importedEntries).toBe(0);
     expect(archived.totals.archivedTranscriptFiles).toBe(32);
     expectMissing(storePath);
-    // Older releases left this receipt active even after its originals were archived.
     writeState(state.env, [
       "UPDATE migration_sources SET removed_source = 0 WHERE migration_kind = 'deferred-plugin-session-import'",
     ]);
@@ -464,7 +467,6 @@ it("reads each archive manifest once when verifying 32 retained transcripts", as
       expect(readPaths.length).toBeGreaterThan(0);
       expect(readPaths.length).toBe(new Set(readPaths).size);
     }
-    // A retained index can coexist with archived transcripts after interrupted archival.
     const moves = manifest.targets.flatMap((target) => target.plannedMoves);
     const indexMove = moves.find((move) => move.sourcePath === storePath)!;
     const transcriptArchives = moves
@@ -484,7 +486,6 @@ it("reads each archive manifest once when verifying 32 retained transcripts", as
       expect(verifiedArchives.toSorted()).toEqual(transcriptArchives.toSorted());
       const readPaths = manifestsRead();
       expect(readPaths.length).toBeGreaterThan(0);
-      // History discovery and receipt verification each read one copy per run.
       for (const file of manifestPaths) {
         expect(readPaths.filter((readPath) => readPath === file)).toHaveLength(2);
       }
@@ -553,6 +554,7 @@ function sessionDoctor(cfg: OpenClawConfig, env: NodeJS.ProcessEnv, store?: stri
       cfg,
       env,
       mode,
+      integrityCheck: "quick",
       ...(mode === "import" ? { allAgents: true } : { store }),
     });
 }

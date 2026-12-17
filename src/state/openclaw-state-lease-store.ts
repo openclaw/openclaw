@@ -27,7 +27,6 @@ export function stateLeaseWriteScope(
   return JSON.stringify(["state-lease", identity.scope, identity.key]);
 }
 
-/** Publish owner facts in the caller's transaction without renewing or replacing its lease. */
 export function patchOpenClawStateLeasePayloadInTransaction(
   db: EngineConnection,
   identity: OpenClawStateLeaseIdentity,
@@ -52,7 +51,6 @@ export function patchOpenClawStateLeasePayloadInTransaction(
   });
 }
 
-/** The caller owns the write transaction; only absent or expired leases can be acquired. */
 export function acquireOpenClawStateLeaseInTransaction(
   db: EngineConnection,
   identity: OpenClawStateLeaseIdentity,
@@ -64,8 +62,6 @@ export function acquireOpenClawStateLeaseInTransaction(
     db,
     [stateLeaseWriteScope(identity)],
     (): OpenClawStateLeaseAcquisition => {
-      // Unless the caller owns a captured clock, sample after transaction admission:
-      // BEGIN IMMEDIATE may wait long enough to exhaust a lease sampled beforehand.
       const now = nowMs ?? Date.now();
       const kysely = getNodeSqliteKysely<LeaseDatabase>(db);
       executeSqliteQuerySync(
@@ -100,7 +96,6 @@ export function acquireOpenClawStateLeaseInTransaction(
       if (!held) {
         throw new Error("Conflicting state lease disappeared inside its acquisition transaction");
       }
-      // The owner token and recorded creation time identify this lease's grant, not liveness.
       return {
         kind: "held",
         holder: { owner: held.owner, epoch: held.createdAt, expiresAt: held.expiresAt },
@@ -129,7 +124,6 @@ export function readOpenClawStateLease(
   );
 }
 
-/** Observe only after authority has failed; diagnostics must never replace that failure. */
 export function readOpenClawStateLeaseLoss(
   db: EngineConnection,
   identity: OpenClawStateLeaseIdentity,
@@ -155,7 +149,6 @@ export function readOpenClawStateLeaseLoss(
   }
 }
 
-/** Reclaim only a same-host owner whose process identity is provably gone. */
 export function reclaimDeadOpenClawStateLeaseInTransaction(
   db: EngineConnection,
   identity: Pick<OpenClawStateLeaseIdentity, "scope" | "key">,
@@ -218,7 +211,6 @@ function repairMissingProcessStartTime(
   });
 }
 
-/** The caller owns the write transaction; expired or replaced owners cannot renew. */
 export function renewOpenClawStateLeaseInTransaction(
   db: EngineConnection,
   identity: OpenClawStateLeaseIdentity,
@@ -249,7 +241,6 @@ export function renewOpenClawStateLeaseInTransaction(
   });
 }
 
-/** Renew an unchanged grant while its owner excludes takeover with SQLite's writer lock. */
 export function renewOpenClawStateLeaseUnderWriteFence(
   db: EngineConnection,
   identity: OpenClawStateLeaseIdentity,
@@ -259,8 +250,6 @@ export function renewOpenClawStateLeaseUnderWriteFence(
   return withSqliteDatabaseWriteScope(db, [stateLeaseWriteScope(identity)], () => {
     const now = Date.now();
     const expiresAt = now + leaseMs;
-    // Only the owner retaining SQLite's writer across a native COMMIT may renew
-    // past expiry. Both the owner token and the original grant must still match.
     const result = executeSqliteQuerySync(
       db,
       getNodeSqliteKysely<LeaseDatabase>(db)
@@ -275,7 +264,6 @@ export function renewOpenClawStateLeaseUnderWriteFence(
   });
 }
 
-/** The caller owns write admission; a replaced owner cannot release its successor. */
 export function releaseOpenClawStateLeaseInTransaction(
   db: EngineConnection,
   identity: OpenClawStateLeaseIdentity,

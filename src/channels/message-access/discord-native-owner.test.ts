@@ -135,7 +135,6 @@ it.each([
               expect(after).toEqual(before);
               return;
             }
-            // Delivered /status replies are transcript activity, not ACP ownership changes.
             expect({
               ...after,
               entry: { ...current, updatedAt: previous.updatedAt },

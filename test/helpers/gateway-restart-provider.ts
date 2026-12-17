@@ -127,8 +127,6 @@ export async function startGatewayRestartProvider(
     }
     if (index < expected.execs && outputs.length === 0 && !issuedExecs.has(index)) {
       issuedExecs.add(index);
-      // Replace the shell so the returned PID also owns the long-lived fixture process.
-      // pty keeps the service ordinary; a durable one would survive the restart.
       const args = JSON.stringify({ command: "exec sleep 3600", background: true, pty: true });
       const item = {
         type: "function_call",
@@ -162,7 +160,6 @@ export async function startGatewayRestartProvider(
     if (held.size === expected.held && processes.size === expected.execs) {
       ready.resolve();
     }
-    // Keep only the selected execution calls unanswered; housekeeping must still settle.
   }
 
   const reservation = await reserveTestPortListener({

@@ -297,7 +297,6 @@ it.each(["doctor-fix", "detect"] as const)(
         ]);
         return;
       }
-      // Doctor and worker comparison share the same streaming generation reader.
       expect(transcriptReads.length).toBeGreaterThan(0);
       expect(new Set(transcriptReads.flatMap((read) => read.parameters))).toEqual(
         new Set(["agent:main:two", "agent:ops:two"]),
@@ -395,7 +394,6 @@ it("reports legacy session repairs without rewriting stored claims at startup", 
     expect(log.warn).toHaveBeenCalledWith(expect.stringContaining("openclaw doctor --fix"));
     expect(captureReader).toHaveBeenCalled();
 
-    // Deferred preparation owns one agent; the boot pass already reported legacy history.
     captureReader.mockClear();
     handoffDatabase.mockClear();
     await runSessionStartupMigration({

@@ -19,8 +19,6 @@ export function resolveFeishuSendTarget(params: {
   if (!receiveId) {
     throw new Error(`Invalid Feishu target: ${params.to}`);
   }
-  // Preserve explicit routing prefixes (chat/group/user/dm/open_id) when present.
-  // normalizeFeishuTarget strips these prefixes, so infer type from the raw target first.
   const withoutProviderPrefix = target.replace(/^(feishu|lark):/i, "");
   return {
     client,

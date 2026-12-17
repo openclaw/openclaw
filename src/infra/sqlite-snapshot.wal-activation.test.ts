@@ -39,7 +39,6 @@ it.each(["reader", "writer"] as const)(
         if (root !== directory || connection) {
           return;
         }
-        // The raw copy has already classified the source as an inactive WAL family.
         connection = new sqlite.DatabaseSync(sourcePath, { readOnly: activity === "reader" });
         if (activity === "writer") {
           connection.exec("UPDATE update_runs SET updated_at_ms = 2;");
@@ -58,7 +57,6 @@ it.each(["reader", "writer"] as const)(
         sourceAcquisition: { mode: "isolated-process", stagingRoot: directory },
       });
       expect(connection).toBeDefined();
-      // The writer's commit lives only in WAL; publishing the first raw copy loses it.
       expect(fs.readFileSync(sourcePath)).toEqual(original);
       const snapshot = new sqlite.DatabaseSync(targetPath, { readOnly: true });
       try {

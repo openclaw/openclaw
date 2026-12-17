@@ -53,7 +53,6 @@ test("invalidates selected-session history when a transcript publication rejects
   expect(invalidation.payload).toMatchObject({ sessionKey: target.sessionKey, phase: "message" });
   expect(invalidation.payload).not.toHaveProperty("messageSeq");
 
-  // The refetch the invalidation asks for recovers the committed message.
   const history = await rpcReq<{ messages: unknown[] }>(ws, "chat.history", {
     sessionKey: target.sessionKey,
   });
@@ -90,7 +89,6 @@ test.for(["by-id", "count"] as const)(
     void cleanup;
     const subscribeRes = await rpcReq(ws, "sessions.messages.subscribe", { key: "main" });
     expect(subscribeRes).toMatchObject({ ok: true, payload: { key: target.sessionKey } });
-    // Overload recovery shares the test deadline; a separate probe timeout rejects slow delivery.
     const waitForEvent = (event: string) =>
       waitForSessionEvent(ws, event, { sessionKey: target.sessionKey }, signal);
     const update = {
@@ -171,7 +169,6 @@ test("delivers a count-path session update when the store topology changes", asy
     { sessionKey: target.sessionKey },
     signal,
   );
-  // Pending store discovery must not cost the sequence-less update its live delivery.
   sessionChanges.emit({ all: true, scope: "stores" });
   emitSessionTranscriptUpdate({ target, message });
 

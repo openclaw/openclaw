@@ -18,6 +18,7 @@ import {
 } from "../../daemon/service-update-authority.js";
 import { mockSystemAccountHome } from "../../daemon/service.test-helpers.js";
 import { StateDatabaseOfflineMaintenanceError } from "../../infra/gateway-state-owner-errors.js";
+import * as hostMemory from "../../infra/host-memory.js";
 import { ExitError } from "../../runtime.js";
 import { addGatewayServiceCommands } from "./register-service-commands.js";
 import { createDaemonActionContext } from "./response.js";
@@ -175,8 +176,11 @@ beforeEach(async () => {
     vi.stubEnv(key, value);
   }
   await fs.mkdir(state);
-  // Keep migration pending, but create private files before emulating another platform.
   withDaemonRuntimePinStore(process.env, true, () => undefined);
+  vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
+    limitBytes: 0,
+    availableBytes: undefined,
+  });
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   mockSystemAccountHome();
   clearConfigCache();
@@ -190,7 +194,6 @@ beforeEach(async () => {
     path.join(state, "openclaw.json"),
     JSON.stringify({ gateway: { mode: "local", bind: "loopback", auth: { mode: "none" } } }),
   );
-  // Model an installed package, not an unowned dist-like path.
   await fs.writeFile(path.join(home, "package.json"), JSON.stringify({ name: "openclaw" }));
   entrypoint = path.join(home, "dist", "index.js");
   await fs.mkdir(path.dirname(entrypoint));

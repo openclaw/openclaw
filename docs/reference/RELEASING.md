@@ -47,7 +47,8 @@ and live-authority gates.
   Shared publication verifies signatures before checkout/evidence download,
   including recovery/republishing; lightweight, unsigned, and unverified tags
   are ineligible. Recover historical unsigned releases with a new signed version.
-- Never replace published npm versions or tags; fixes get new versions.
+- Never replace published versions or their tags; fixes get new versions.
+  Before publication, a release owner may authorize moving a tag or recreating one a human deleted.
   Retired alpha-only versions do not advance regular numbering.
 
 ## Release cadence
@@ -84,12 +85,12 @@ Normal releases follow these validation requirements.
   selected app, UI, Telegram, QA, and live-provider checks. Inspect recorded
   profile/OS coverage; skipped or deferred is not passed.
 - Blocking `live-cache`: stable/full by default; beta with repo/live coverage.
-  [Prompt-cache regression coverage](/help/testing/suites#prompt-cache-regression-coverage)
+  [Prompt-cache regression coverage](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#prompt-cache-regression-coverage)
   defines serialized-prefix/cache-reuse checks for Anthropic Messages, OpenAI
   Responses, and credential-available OpenRouter. Live agents exercise instruction
   refresh, activated hooks, and persisted projection rehydration with full-history
   cold-transport requests—not Gateway process restart or retained HTTP continuation.
-  [Offline proof](/help/testing/suites#offline-regression-ci-safe) separately compares
+  [Offline proof](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing/suites.md#offline-regression-ci-safe) separately compares
   authenticated chat, child completion, in-process server stop/start, and subsequent
   same-session chat (not OS-process restart). Focus: `rerun_group=live-e2e`,
   `live_suite_filter=live-cache`; `provider`/`mode` do not narrow it.
@@ -112,7 +113,7 @@ and evidence interpretation.
 
 Repository write, organization membership, branch-policy reads, CI bypass,
 environment approval, and production deployment are separate authorities.
-Unavailable [prior-CI exceptions](/reference/scripts/prior-ci) neither block all
+Unavailable [prior-CI exceptions](https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/prior-ci.md) neither block all
 release work nor imply unavailable environment approval; MAINTAIN/CI bypass
 does not authorize approval/deployment.
 
@@ -191,7 +192,9 @@ derives protected tooling tag/SHA from the parent. Both correlate npm/ClawHub
 children by exact parent run, attempt, and tooling identity. They stop for pending
 parent/child approvals or failed runs/jobs (including `continue-on-error` Windows
 notification); otherwise wait for tree success. GitHub reads only: no approval,
-rerun, cancel, dispatch, or publication. Rate limits trigger extended backoff.
+rerun, cancel, dispatch, or publication. A pending gate prints the next action:
+approve it now, except a fast-track run's initial `npm-release` gate, which a
+human release manager approves. Rate limits trigger extended backoff.
 
 | Exit | Meaning                                                                  |
 | ---- | ------------------------------------------------------------------------ |

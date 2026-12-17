@@ -4,7 +4,6 @@ import { registerChatWelcomeEnglish } from "./en-chat-welcome.ts";
 import { registerSessionOrganizationSharedEnglish } from "./en-session-organization-shared.ts";
 import { en } from "./en.ts";
 
-// Discovery copy loads with the palette, not the shell or Sessions page.
 const enCommandPalette = {
   commandPalette: {
     newSessionSettings: "New session settings",

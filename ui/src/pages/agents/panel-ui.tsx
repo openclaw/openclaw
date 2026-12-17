@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { For } from "solid-js";
 import { t } from "../../lib/reactive/i18n.ts";
 
-/** What a config-editing panel reads; edits save themselves through the config owner. */
 export type AgentConfigState = {
   configLoading: boolean;
   configSaving: boolean;

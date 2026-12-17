@@ -1,4 +1,3 @@
-// Install transport mocks before the native tool loads publication owners.
 // oxfmt-ignore
 import {
   SESSION_ID,
@@ -17,7 +16,6 @@ import { callGatewayTool } from "../agents/tools/gateway.js";
 import { createGitHubPublishTool } from "../agents/tools/github-publish-tool.js";
 import { withPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
 import {
   createGitHubPublicationRequesterFixture,
   createRequesterPublicationFixture,
@@ -31,7 +29,6 @@ import { createContext } from "./server-plugin-in-process-dispatch.test-support.
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
 
 const mocks = githubPublicationTestMocks();
-// Inert fixture only. No workflow is sent to GitHub or executed.
 const workflow = "name: synthetic\non: workflow_dispatch\njobs: {}\n";
 const cases = ["add", "modify", "delete", "mode", "committed"] as const;
 const createRequesters = async () => {
@@ -327,7 +324,7 @@ it.each(["first", "existing"] as const)(
     expect(await f.publish("source-owned-workflow")).toMatchObject({
       status: "failed",
       code: "workflow_changes_forbidden",
-      nextAction: expect.stringContaining("I did not publish these GitHub workflow changes"),
+      nextAction: expect.stringContaining("OpenClaw did not publish these GitHub workflow changes"),
     });
     expect(f.externalWrites).toHaveLength(writesBefore);
   },
@@ -451,7 +448,7 @@ it("rejects target inheritance with multiple best common ancestors", async () =>
   expect(workspace.effects.filter((effect) => effect === "push")).toHaveLength(1);
 });
 
-it("checks the accepted tree while leaving later workflow edits unpublished", async () => {
+it("checks workflow edits made while the request is prepared", async () => {
   const f = await createRequesters();
   const workspace = f.local;
   const file = workspace.file(".github/workflows/later.yml");
@@ -460,10 +457,13 @@ it("checks the accepted tree while leaving later workflow edits unpublished", as
     await writeWorkflow(workspace, "later.yml");
     return await resolveRepository();
   });
-  expect(await f.publish("immutable-workflows")).toMatchObject({ status: "published" });
+  expect(await f.publish("immutable-workflows")).toMatchObject({
+    status: "failed",
+    code: "workflow_changes_forbidden",
+  });
   expect(await workspace.git("ls-tree", "HEAD", ".github/workflows")).toBe("");
   expect(await fs.readFile(file, "utf8")).toBe(workflow);
-  expect(workspace.effects).toEqual(["push", "pull_request"]);
+  expect(workspace.effects).toEqual([]);
 });
 
 it.each(["before local CAS", "before push"] as const)(
@@ -503,7 +503,7 @@ it.each(["before local CAS", "before push"] as const)(
   },
 );
 
-it("cannot reintroduce a workflow after a remote reset following the last observation", async () => {
+it("cannot reintroduce a workflow after the remote branch is reset during the push", async () => {
   const f = await createRequesters();
   const workspace = f.local;
   const original = await workspace.git("rev-parse", "HEAD");
@@ -539,18 +539,17 @@ it("cannot reintroduce a workflow after a remote reset following the last observ
     }
     return await transport(args, options);
   });
-  const request = f.request("reset-after-observation", f.guest);
-  await expect(f.coordinator.requestForSessionV2(request)).rejects.toThrow(
-    GitHubPublicationRecoveryPendingError,
-  );
-  const recovered = await f.coordinator.requestForSessionV2(request);
-  expect(recovered).toMatchObject({
+  expect(
+    await f.coordinator.requestForSessionV2(f.request("reset-during-push", f.guest)),
+  ).toMatchObject({ status: "failed", code: "push_rejected" });
+  const retried = await f.coordinator.requestForSessionV2(f.request("retry-after-reset", f.guest));
+  expect(retried).toMatchObject({
     status: "failed",
     code: "workflow_changes_forbidden",
     nextAction: expect.stringMatching(/does not allow it.*saved changes are intact/u),
   });
-  assert(recovered.status === "failed");
-  expect(recovered.nextAction).not.toMatch(/nothing was sent to GitHub/iu);
+  assert(retried.status === "failed");
+  expect(retried.nextAction).not.toMatch(/nothing was sent to GitHub/iu);
   expect(pushes).toBe(1);
   expect(await workspace.git("--git-dir", remote, "rev-parse", `refs/heads/${BRANCH}`)).toBe(
     original,
