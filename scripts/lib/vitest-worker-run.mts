@@ -2,7 +2,7 @@ import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { isObservationDependencyPath, isObservationPath } from "./ci-test-observations.mjs";
+import { isObservationDependencyPath, isObservationPath } from "./ci-test-observation-paths.mts";
 import { runManagedCommand } from "./managed-child-process.mts";
 import { acquireManagedCleanup } from "./managed-cleanup-handoff.mts";
 import { createVitestResourceOwner } from "./vitest-resource-ownership.mts";

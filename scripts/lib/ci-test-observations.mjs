@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { stripVTControlCharacters } from "node:util";
+import { isObservationDependencyPath, isObservationPath } from "./ci-test-observation-paths.mts";
+
+export { isObservationDependencyPath, isObservationPath };
 
 const auditCliConfig = "test/vitest/vitest.cli-process.config.ts";
 const auditMethodsConfig = "test/vitest/vitest.gateway-methods.config.ts";
@@ -32,17 +35,6 @@ const digest = /^[a-f0-9]{64}$/iu;
 export const maxDependencyEdges = 8 * 1024 * 1024;
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 export const observationFileId = ({ project, pool, file }) => JSON.stringify([project, pool, file]);
-export const isObservationPath = (value) =>
-  typeof value === "string" &&
-  value.length > 0 &&
-  !value.includes("\\") &&
-  !value.startsWith("/") &&
-  !/^[A-Za-z]:/u.test(value) &&
-  value.split("/").every((part) => part !== "" && part !== "." && part !== "..");
-
-export const isObservationDependencyPath = (value) =>
-  isObservationPath(value) && !value.startsWith(".artifacts/vitest-workers/");
-
 export const dependencyUnavailableReasons = Object.freeze([
   "record-unavailable",
   "project-unavailable",
