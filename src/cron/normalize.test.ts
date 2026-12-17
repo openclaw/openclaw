@@ -340,6 +340,27 @@ it("defaults command jobs while retaining argv bytes and normalizing execution o
   expect(validateCronAddParams(normalized)).toBe(true);
 });
 
+it.each([[], ["printf", "new", ""], "echo hi", null].map((argv) => ({ argv })))(
+  "rejects invalid command argv $argv on create and update",
+  ({ argv }) => {
+    const job = { ...AGENT_JOB, name: "edited", payload: { kind: "command", argv } };
+    expect(() => normalizeCronJobPatch(job)).toThrow(/argv/);
+    expect(() => normalizeCronJobCreate(job)).toThrow(/argv/);
+  },
+);
+
+it("allows partial command patches without argv and strips stale argv on non-command payloads", () => {
+  const payload = { kind: "command", cwd: "/repo" };
+  expect(normalizeCronJobPatch({ payload })?.payload).toEqual(payload);
+  expect(
+    normalizeCronJobPatch({ payload: { ...payload, argv: undefined } })?.payload,
+  ).toStrictEqual(payload);
+  for (const kind of ["agentTurn", "systemEvent", "script"] as const) {
+    const cleaned = normalizeCronJobPatch({ payload: { kind, argv: [] } })?.payload;
+    expect(cleaned).not.toHaveProperty("argv");
+  }
+});
+
 it("normalizes negative agentTurn timeouts without inventing no-timeout", () => {
   expect(createDefaulted({ ...AGENT_TURN, timeoutSeconds: -5 }).payload).not.toHaveProperty(
     "timeoutSeconds",
