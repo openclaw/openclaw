@@ -192,6 +192,36 @@ describe("runMessageAction core send routing", () => {
     });
   });
 
+  it.each(["first", "all"] as const)(
+    "keeps the original reply target when only the delivery address is normalized (%s)",
+    async (replyToMode) => {
+      const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "room"));
+      registerTestChatPlugin(
+        { deliveryMode: "direct", sendText },
+        {
+          messaging: {
+            normalizeTarget: (value) => value.replace(/^testchat:group:/, ""),
+            targetResolver: { looksLikeId: (value) => value.endsWith("room") },
+          },
+        },
+      );
+      const target = "testchat:group:room";
+      const hasRepliedRef = { value: false };
+      await runMessageAction({
+        params: { target, message: "Update" },
+        toolContext: {
+          currentChannelProvider: "testchat",
+          currentChannelId: target,
+          currentMessageId: "123",
+          replyToMode,
+          hasRepliedRef,
+        },
+      });
+      expect(mockFirstRecordArg(sendText, "send text")).toMatchObject({ to: "room", replyToId: "123" });
+      expect(hasRepliedRef.value).toBe(replyToMode === "first");
+    },
+  );
+
   it.each([
     ["room:topic:77", 88, true],
     ["room:topic:88", 77, false],
