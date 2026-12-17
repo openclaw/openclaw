@@ -252,15 +252,20 @@ export function mutatePendingInput(
           }
           const absorbed = input.absorbedIdempotencyKeys ?? [];
           if (absorbed.length > 0) {
-            executeSqliteQuerySync(
+            const removed = executeSqliteQuerySync(
               current.db,
               getSessionKysely(current.db)
                 .deleteFrom("session_pending_inputs")
                 .where("session_id", "=", input.sessionId)
+                .where("session_key", "=", input.sessionKey)
                 .where("idempotency_key", "in", [...absorbed])
+                .where("idempotency_key", "!=", input.idempotencyKey)
                 .where("state", "=", "queued")
                 .where("consumed_event_id", "is", null),
             );
+            if (removed.numAffectedRows !== BigInt(absorbed.length)) {
+              throw new SessionPendingInputCustodyError("Shared exec result is no longer queued");
+            }
             if (actor) {
               actor.pendingInputs = writableSessionActorMap(actor.pendingInputs);
               for (const key of absorbed) {
