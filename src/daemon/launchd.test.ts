@@ -527,8 +527,20 @@ describe("launchd uninstall", () => {
     "unreadable",
     "reselected",
     "restored fallback",
+    "bun automatic selector",
+    "bun automatic pinned",
+    "bun automatic unrelated",
+    "bun automatic profile",
+    "bun automatic home",
+    "bun automatic disabled",
+    "bun automatic flag value",
+    "bun automatic local",
+    "bun automatic mode",
+    "bun automatic options",
   ] as const)("respects trusted dotenv selection before removal (%s)", async (kind) => {
     const home = state.fsRoot;
+    const bun = kind.startsWith("bun automatic");
+    const workingDirectory = nodePath.join(home, "package");
     const profile = kind === "fallback" || kind === "restored fallback" ? "default" : "work";
     const initialStateDir = nodePath.join(
       home,
@@ -546,7 +558,13 @@ describe("launchd uninstall", () => {
       ...(kind === "reselected" || kind === "restored fallback"
         ? {}
         : { OPENCLAW_STATE_DIR: stateDir }),
-      ...(kind === "pinned" ? { OPENCLAW_CONFIG_PATH: canonicalConfig } : {}),
+      ...(["pinned", "bun automatic pinned", "bun automatic home"].includes(kind)
+        ? { OPENCLAW_CONFIG_PATH: canonicalConfig }
+        : {}),
+      ...(kind === "bun automatic mode" ? { NODE_ENV: "production" } : {}),
+      ...(kind === "bun automatic options"
+        ? { BUN_OPTIONS: `--cwd ${nodePath.join(home, "other-runtime")}` }
+        : {}),
     };
     const env = {
       ...environment,
@@ -555,10 +573,48 @@ describe("launchd uninstall", () => {
     };
     const label = profile === "default" ? "ai.openclaw.gateway" : "ai.openclaw.work";
     const plistPath = resolveLaunchAgentPlistPath(env);
-    const plist = setRemovalLaunchAgent(env, label, undefined, environment);
+    let plist = setRemovalLaunchAgent(
+      env,
+      label,
+      bun
+        ? [
+            "/usr/bin/bun",
+            ...(kind === "bun automatic disabled"
+              ? ["--cwd", workingDirectory, "--no-env-file"]
+              : kind === "bun automatic flag value"
+                ? ["--title", "--no-env-file"]
+                : []),
+            nodePath.join(workingDirectory, "openclaw.mjs"),
+            ...(kind === "bun automatic profile" ? ["--profile", "work"] : []),
+            "gateway",
+          ]
+        : undefined,
+      environment,
+    );
+    if (bun) {
+      plist = plist.replace(
+        "<key>ProgramArguments</key>",
+        `<key>WorkingDirectory</key><string>${workingDirectory}</string><key>ProgramArguments</key>`,
+      );
+      state.files.set(plistPath, plist);
+      state.printOutput += `\nworking directory = ${workingDirectory}`;
+    }
     const stateEnvPath = nodePath.join(initialStateDir, ".env");
     const fallbackEnvPath = nodePath.join(home, ".config", "openclaw", "gateway.env");
-    const filePath = kind === "fallback" ? fallbackEnvPath : stateEnvPath;
+    const filePath = bun
+      ? nodePath.join(
+          kind === "bun automatic options"
+            ? nodePath.join(home, "other-runtime")
+            : workingDirectory,
+          kind === "bun automatic local"
+            ? ".env.local"
+            : kind === "bun automatic mode"
+              ? ".env.production.local"
+              : ".env",
+        )
+      : kind === "fallback"
+        ? fallbackEnvPath
+        : stateEnvPath;
     const writeDotenv = (pathname: string, contents: string) => {
       fsSync.mkdirSync(nodePath.dirname(pathname), { recursive: true });
       fsSync.writeFileSync(pathname, contents);
@@ -570,11 +626,15 @@ describe("launchd uninstall", () => {
     } else {
       writeDotenv(
         filePath,
-        kind === "reselected"
-          ? "OPENCLAW_STATE_DIR=" + stateDir + "\n"
-          : "OPENCLAW_CONFIG_PATH=" +
-              (custom ? customConfig : kind === "matching" ? canonicalConfig : otherConfig) +
-              "\n",
+        kind === "bun automatic unrelated"
+          ? "TEST_UNRELATED=fixture\nhome=ignored\nPREFIX=/ordinary/prefix\n"
+          : kind === "bun automatic home"
+            ? "OPENCLAW_HOME=" + nodePath.join(home, "other-home") + "\n"
+            : kind === "reselected"
+              ? "OPENCLAW_STATE_DIR=" + stateDir + "\n"
+              : "OPENCLAW_CONFIG_PATH=" +
+                (custom ? customConfig : kind === "matching" ? canonicalConfig : otherConfig) +
+                "\n",
       );
     }
     if (kind === "reselected") {
@@ -617,7 +677,16 @@ describe("launchd uninstall", () => {
     );
 
     const removal = uninstallLaunchAgent(launchAgentControlFixture(env));
-    if (["pinned", "matching", "matching custom"].includes(kind)) {
+    if (
+      [
+        "pinned",
+        "matching",
+        "matching custom",
+        "bun automatic pinned",
+        "bun automatic unrelated",
+        "bun automatic disabled",
+      ].includes(kind)
+    ) {
       await removal;
       expect(state.serviceLoaded).toBe(false);
       expect(state.files.has(plistPath)).toBe(false);

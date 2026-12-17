@@ -1,11 +1,13 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { normalizeHomeDirValue } from "@openclaw/normalization-core/home-dir";
 import { isStandaloneRuntimeExecutable } from "../../cli-invocation.mjs";
 import { isForegroundGatewayRunArgv } from "../../gateway-run-argv.mjs";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../cli/profile.js";
 import { GATEWAY_CONFIG_SELECTION_ENV_KEYS } from "../config/gateway-env-selection.js";
 import { resolveStateDir } from "../config/paths.js";
+import { stateDirectoryEnvironmentKeys } from "../config/state-dir.js";
 import { resolveConfigDir } from "../infra/config-dir.js";
 import { loadParsedDotEnvFiles, readDotEnvFileAsyncCore } from "../infra/dotenv-global-core.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
@@ -48,6 +50,19 @@ export async function readLaunchAgentGatewayForRemoval(
   const failure =
     "The LaunchAgent was left unchanged because it could not be verified as this profile’s Gateway. Check the selected profile and service settings before retrying uninstall.";
   const expected = await resolveGatewayServiceInstallationIdentity(env);
+  const readSelectors = async (filePath: string | undefined, keys: ReadonlySet<string>) => {
+    if (!filePath || !(await fs.lstat(filePath).catch(ignoreMissingPath))) {
+      return null;
+    }
+    const parsed = await readDotEnvFileAsyncCore({
+      filePath,
+      entryFilter: (key) => keys.has(key.toUpperCase()),
+    });
+    if (!parsed) {
+      throw new Error(failure);
+    }
+    return parsed;
+  };
   const verify = async (
     plist: Record<string, unknown>,
     sourcePath: string,
@@ -93,9 +108,9 @@ export async function readLaunchAgentGatewayForRemoval(
     const selected = { ...inheritedEnvironment, ...command.environment };
     const standalone =
       !configuredWrapper && selected.BUN_BE_BUN !== "1" && isStandaloneRuntimeExecutable(args[0]);
-    const { position, runtimeCwd } =
+    const { position, runtimeCwd, runtimeDotEnvDisabled } =
       standalone || configuredWrapper
-        ? { position: 0, runtimeCwd: undefined }
+        ? { position: 0, runtimeCwd: undefined, runtimeDotEnvDisabled: undefined }
         : resolveRuntimeScriptPosition(args);
     if (
       (typeof position !== "number" && position.kind !== "not-runtime") ||
@@ -135,6 +150,32 @@ export async function readLaunchAgentGatewayForRemoval(
     const kind = selected.OPENCLAW_SERVICE_KIND?.trim();
     if (kind && kind !== GATEWAY_SERVICE_KIND) {
       throw new Error(failure);
+    }
+    if (!standalone && isBunRuntime(args[0] ?? "")) {
+      if (selected.BUN_OPTIONS?.trim()) {
+        throw new Error(failure);
+      }
+      if (!runtimeDotEnvDisabled) {
+        const identityKeys = new Set([...stateDirectoryEnvironmentKeys, "OPENCLAW_CONFIG_PATH"]);
+        if (normalizeHomeDirValue(selected.HOME) || normalizeHomeDirValue(selected.USERPROFILE)) {
+          identityKeys.delete("PREFIX");
+          identityKeys.delete("ANDROID_DATA");
+        }
+        const filenames = [
+          ".env",
+          ".env.local",
+          ...["development", "production", "test"].flatMap((mode) => [
+            `.env.${mode}`,
+            `.env.${mode}.local`,
+          ]),
+        ];
+        for (const filename of filenames) {
+          const parsed = await readSelectors(path.join(workingDirectory, filename), identityKeys);
+          if (parsed?.entries.some(({ key }) => identityKeys.has(key) && !selected[key]?.trim())) {
+            throw new Error(failure);
+          }
+        }
+      }
     }
     const normalizePaths = () => {
       for (const key of [
@@ -189,17 +230,10 @@ export async function readLaunchAgentGatewayForRemoval(
     const beforeDotenv = { ...selected };
     const files: Array<NonNullable<Awaited<ReturnType<typeof readDotEnvFileAsyncCore>>>> = [];
     for (const filePath of new Set(trustedEnvPaths)) {
-      if (!filePath || !(await fs.lstat(filePath).catch(ignoreMissingPath))) {
-        continue;
+      const parsed = await readSelectors(filePath, GATEWAY_CONFIG_SELECTION_ENV_KEYS);
+      if (parsed) {
+        files.push(parsed);
       }
-      const parsed = await readDotEnvFileAsyncCore({
-        filePath,
-        entryFilter: (key) => GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()),
-      });
-      if (!parsed) {
-        throw new Error(failure);
-      }
-      files.push(parsed);
     }
     const appliedKeys = loadParsedDotEnvFiles(files, selected);
     normalizePaths();
