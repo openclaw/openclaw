@@ -593,6 +593,49 @@ describe("update repair ledger recovery", () => {
     expect(handoff.rows()).toEqual(family);
   });
 
+  it("acknowledges a recently abandoned update after a dry run without maintenance", async () => {
+    const run = seedRun({ phase: "staging" });
+    vi.mocked(Date.now).mockReturnValue(now - 60_000);
+    finishUpdateRun(run.runId, { status: "failed", reason: "abandoned" });
+    vi.mocked(Date.now).mockReturnValue(now);
+    const preview = createUpdateRun({ trigger: "cli" });
+    recordUpdateRunPhase(preview.runId, "staging");
+    finishUpdateRun(preview.runId, { status: "skipped", reason: "dry-run" });
+    const recorded = getUpdateRun(preview.runId);
+
+    await updateRepairCommand({});
+
+    expect(mocks.finalize).not.toHaveBeenCalled();
+    expect(getUpdateRun(run.runId)?.steps).toContainEqual(
+      expect.objectContaining({ step: "reconcile:acknowledged", status: "completed" }),
+    );
+    expect(getUpdateRun(preview.runId)).toEqual(recorded);
+  });
+
+  it.each([
+    ["skipped", "already-current"],
+    ["failed", "dry-run"],
+  ] as const)("does not look past a %s/%s run preceding a preview", async (status, reason) => {
+    const run = seedRun({ phase: "staging", ageMs: 90_000 });
+    vi.mocked(Date.now).mockReturnValue(now - 60_000);
+    finishUpdateRun(run.runId, { status: "failed", reason: "abandoned" });
+    vi.mocked(Date.now).mockReturnValue(now - 30_000);
+    const intervening = createUpdateRun({ trigger: "cli" });
+    recordUpdateRunPhase(intervening.runId, "staging");
+    finishUpdateRun(intervening.runId, { status, reason });
+    vi.mocked(Date.now).mockReturnValue(now);
+    const preview = createUpdateRun({ trigger: "cli" });
+    recordUpdateRunPhase(preview.runId, "staging");
+    finishUpdateRun(preview.runId, { status: "skipped", reason: "dry-run" });
+    const readRuns = () => [run, intervening, preview].map((item) => getUpdateRun(item.runId));
+    const recorded = readRuns();
+
+    await updateRepairCommand({});
+
+    expect(mocks.finalize).toHaveBeenCalledOnce();
+    expect(readRuns()).toEqual(recorded);
+  });
+
   it.each([0, 1])(
     "keeps the lightweight repair window separate from acknowledgment (%sms)",
     async (offset) => {

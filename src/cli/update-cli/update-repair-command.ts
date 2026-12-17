@@ -292,10 +292,13 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
       }
     }
   }
+  const lastNonPreview = recentRuns.find(
+    (run) => run.status !== "skipped" || run.reason !== "dry-run",
+  );
   const recoveryRuns = activeRuns.length
     ? activeRuns
-    : lastRun && isFreshUnacknowledgedAbandonedUpdateRun(lastRun)
-      ? [lastRun]
+    : lastNonPreview && isFreshUnacknowledgedAbandonedUpdateRun(lastNonPreview)
+      ? [lastNonPreview]
       : [];
   const recoverySinceMs = recoveryRuns.length
     ? Math.min(...recoveryRuns.map((run) => run.createdAtMs))
