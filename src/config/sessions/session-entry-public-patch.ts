@@ -7,6 +7,7 @@ function generationValidPrivateFieldsForSameSession(
   existingEntry: SessionEntryWithForkRequesterInput | undefined,
   nextSessionId: string | undefined,
   nextLifecycleRevision: string | undefined,
+  publicPatch: Partial<SessionEntry>,
 ): Partial<InternalSessionEntry> | undefined {
   if (
     !existingEntry ||
@@ -20,14 +21,18 @@ function generationValidPrivateFieldsForSameSession(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
-    ...(existingEntry.topicName ||
-    existingEntry.topicNameRoute !== undefined ||
-    existingEntry.otherThreadTitles
+    ...(existingEntry.otherThreadTitles
+      ? { otherThreadTitles: existingEntry.otherThreadTitles }
+      : {}),
+    ...((existingEntry.topicName ||
+      existingEntry.topicNameRoute !== undefined ||
+      existingEntry.otherThreadTitles) &&
+    (!Object.hasOwn(publicPatch, "topicName") ||
+      (publicPatch.topicNameRoute && existingEntry.otherThreadTitles?.[publicPatch.topicNameRoute]))
       ? {
           topicName: existingEntry.topicName,
           topicNameSource: existingEntry.topicNameSource,
           topicNameRoute: existingEntry.topicNameRoute,
-          otherThreadTitles: existingEntry.otherThreadTitles,
         }
       : {}),
     ...(existingEntry.localWorkspaceHandoff
@@ -94,6 +99,7 @@ export function preserveGenerationPrivateFields(
     persistedEntry,
     nextSessionId,
     nextLifecycleRevision,
+    publicPatch,
   );
   return privateFields
     ? {
