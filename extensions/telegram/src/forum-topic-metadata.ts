@@ -1,5 +1,6 @@
 import type { Message } from "grammy/types";
 import {
+  type TelegramTopicCacheScope,
   getTopicMetadata,
   recordTopicCreation,
   topicControlMetadata,
@@ -25,7 +26,7 @@ function resolveTopicControl(msg: Message) {
 export async function resolveTelegramForumTopicMetadata(params: {
   msg: Message;
   threadId: number;
-  scope: string;
+  scope: TelegramTopicCacheScope;
   observation?: "observe";
 }) {
   const { msg, threadId, scope } = params;

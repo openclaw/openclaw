@@ -328,7 +328,7 @@ export const dispatchTelegramMessage = async (
   };
 
   let shouldLabelTopic = false;
-  let topicNameScope: string | undefined;
+  let topicNameScope: ReturnType<typeof resolveTelegramTopicNameCacheScope> | undefined;
   let turnDispatched: boolean | undefined;
   const isDmTopic =
     !dispatchContext.isGroup &&

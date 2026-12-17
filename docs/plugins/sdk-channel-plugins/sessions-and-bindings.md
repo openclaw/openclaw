@@ -66,9 +66,13 @@ applies to the selected account even when both accounts have the same title.
 A private title is explicit unless you supply a different `topicNameSource`.
 This keeps a chosen name such as `New Thread` safe from automatic naming.
 
-A complete session snapshot can carry a different bot's view, so saving it
-preserves the stored private titles. Use `recordSessionMetaFromInbound` with
-the conversation owner for native title updates.
+The SDK includes `topicNameRoute` with a private title, or `null` when its
+owner is unknown. Saving that view preserves the stored private titles.
+For an intentional edit, send a patch with `topicName` and omit the read-only
+`topicNameRoute`. You can include `sessionId`, `updatedAt` and `delivery` in
+the same patch. The same rule applies to `upsertSessionEntry`. To clear a
+title, include `topicName: undefined` and omit `topicNameRoute`. Use
+`recordSessionMetaFromInbound` with the conversation owner for native title updates.
 
 ## Conversation route ownership
 
@@ -194,8 +198,9 @@ session copy, history cut, visible three-message recap, and literal outbound
 delivery. Reuse the session fork service; do not create a second transcript-copy
 engine or treat the child as an ACP session or subagent.
 
-The plugin qualifies the native source before the copy, then returns a
-create(targetSessionKey) operation. Create the sibling in the same parent
+The plugin qualifies the native source before the copy. Use `params.channelContext`
+for channel-owned facts when a reply ID alone does not establish a thread.
+Return a `create(targetSessionKey)` operation. Create the sibling in the same parent
 audience, bind its observed identity to that ordinary session through the
 existing binding service, and return the committed binding. The optional
 url is a continuation link, not an invitation; notice explains an explicit

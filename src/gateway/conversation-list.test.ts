@@ -221,6 +221,99 @@ describe("runGatewayConversationList", () => {
     },
   );
 
+  it.each([false, true])(
+    "preserves session addresses during import with a second alias present %s",
+    async (withAlias) => {
+      const fixture = directoryFixture(
+        "reef",
+        {
+          prepareThreadListing: async ({ parent }) => ({
+            parent,
+            entries: [],
+            resolveImport: async (entries) =>
+              entries.map(({ id, name }) => ({ kind: "user", id: parent + "/" + id, name })),
+            resolve: ({ target, threadId }) => {
+              const id = target === parent ? threadId : target.split("/")[1];
+              return id && (target === parent || target === parent + "/" + id)
+                ? { target: parent + "/" + id, threadId: id }
+                : undefined;
+            },
+          }),
+        },
+        async ({ target }) => outboundRoute("reef", target),
+        "project",
+      );
+      const saved = {
+        channel: "reef",
+        accountId: "default",
+        kind: "direct" as const,
+        peerId: "chat",
+        target: "chat",
+        conversationRef: "conv_" + "1".repeat(32),
+        threadId: "77",
+        label: "Invoices",
+        observedFromSession: true as const,
+        firstSeenAt: 10,
+        lastSeenAt: 20,
+      };
+      const alias = {
+        ...saved,
+        conversationRef: "conv_" + "2".repeat(32),
+        target: "chat/77",
+        peerId: "chat/77",
+        observedFromSession: undefined,
+        label: undefined,
+        lastSeenAt: 100,
+      };
+      const other = { ...saved, accountId: "other", threadId: "78", conversationRef: "conv_" + "3".repeat(32) };
+      vi.mocked(listConversations).mockResolvedValue(withAlias ? [alias, saved, other] : [saved, other]);
+      const threads = { accountId: "default", parent: "chat" };
+      const entries = [{ id: "77", name: "Override" }, { id: "78" }];
+      for (const apply of [false, true]) {
+        expect(await fixture.run({ threads: { ...threads, import: { entries, apply } } })).toMatchObject({
+          threads: { import: { targets: ["chat/77", "chat/78"], alreadyKnown: 1, applied: apply } },
+        });
+      }
+      expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(1);
+      expect(fixture.discovered).toMatchObject([{ deliveryTarget: "chat/78" }]);
+      expect((await fixture.run({ threads })).conversations).toMatchObject([
+        { conversationRef: saved.conversationRef, target: "chat/77", label: "Invoices" },
+      ]);
+    },
+  );
+
+  it("counts prepared topics before ordinary discovery without importing their labels", async () => {
+    const fixture = directoryFixture(
+      "reef",
+      {
+        prepareThreadListing: async ({ parent }) => ({
+          parent,
+          entries: [{ kind: "user", id: "chat/23" }, { kind: "user", id: "chat/24" }],
+          resolveImport: async (entries) =>
+            entries.map(({ id, name }) => ({ kind: "user", id: parent + "/" + id, name })),
+          resolve: ({ target }) =>
+            target.startsWith("chat/") ? { target, threadId: target.slice(5) } : undefined,
+        }),
+      },
+      async ({ target }) => outboundRoute("reef", target),
+      "project",
+    );
+    const threads = { accountId: "default", parent: "chat" };
+    const entries = [{ id: "23", name: "Unverified" }];
+    for (const alreadyListed of [false, true]) {
+      if (alreadyListed) {
+        await fixture.run({ threads });
+      }
+      for (const apply of [false, true]) {
+        expect(await fixture.run({ threads: { ...threads, import: { entries, apply } } })).toMatchObject({
+          threads: { import: { targets: ["chat/23"], alreadyKnown: 1, applied: apply } },
+        });
+      }
+      expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(alreadyListed ? 1 : 0);
+      expect(fixture.discovered.some((entry) => entry.label === "Unverified")).toBe(false);
+    }
+  });
+
   it("previews scoped imports without registration and checks every address before applying", async () => {
     const onRegistered = vi.fn(async () => {});
     const fixture = directoryFixture(
@@ -296,7 +389,7 @@ describe("runGatewayConversationList", () => {
             entries: [],
             resolve: ({ target, threadId }) =>
               (target === parent && threadId === "77") || target === parent + "/77"
-                ? { target: parent + "/77", threadId: "77" }
+                ? { target: parent + "/77", threadId: "77", observedAt: sessionFirst ? 15 : 25 }
                 : undefined,
           }),
         },
@@ -334,7 +427,7 @@ describe("runGatewayConversationList", () => {
           target: "chat/77",
           label: "Invoices",
           lastSeenAt: 20,
-          thread: { source: "session", observedAt: 20 },
+          thread: { source: "session", observedAt: sessionFirst ? 20 : 25 },
         },
       ]);
     },
@@ -441,68 +534,74 @@ describe("runGatewayConversationList", () => {
   it.for(["reminder claim", "registration checkpoint"] as const)(
     "keeps the authorized thread page when a %s fails and retries on the next listing",
     async (stage) => {
-    const onRegistered = vi.fn(async () => {});
-    const config = {};
-    let current = config;
-    let revoked = false;
-    const notice = vi.fn(async () => "Partial catalogue");
-    const acknowledgeThreadNotice = vi.fn(async () => {});
-    const fixture = directoryFixture(
-      "reef",
-      {
-        acknowledgeThreadNotice,
-        prepareThreadListing: async ({ parent }) => ({
-          parent,
-          entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
-          resolve: ({ target }) => ({ target, threadId: target.split("/")[1]! }),
-          onRegistered,
-          notice,
-        }),
-      },
-      async ({ target }) => outboundRoute("reef", target),
-      "project",
-    );
-    const show = () =>
-      fixture.run({
-        config,
-        readCurrentConfig: () => current,
-        assertMutationCurrent: () => {
-          if (revoked) {
-            throw new Error("Request revoked");
-          }
+      const onRegistered = vi.fn(async () => {});
+      const config = {};
+      let current = config;
+      let revoked = false;
+      const notice = vi.fn(async () => "Partial catalogue");
+      const acknowledgeThreadNotice = vi.fn(async () => {});
+      const fixture = directoryFixture(
+        "reef",
+        {
+          acknowledgeThreadNotice,
+          prepareThreadListing: async ({ parent }) => ({
+            parent,
+            entries: ["chat/11", "chat/22"].map((id) => ({ kind: "user", id })),
+            resolve: ({ target }) => ({ target, threadId: target.split("/")[1]! }),
+            onRegistered,
+            notice,
+          }),
         },
-        operatorId: "op",
-        limit: 1,
-        threads: { parent: "chat", accountId: "default", notice: "show" },
+        async ({ target }) => outboundRoute("reef", target),
+        "project",
+      );
+      const show = () =>
+        fixture.run({
+          config,
+          readCurrentConfig: () => current,
+          assertMutationCurrent: () => {
+            if (revoked) {
+              throw new Error("Request revoked");
+            }
+          },
+          operatorId: "op",
+          limit: 1,
+          threads: { parent: "chat", accountId: "default", notice: "show" },
+        });
+      const write = stage === "reminder claim" ? notice : onRegistered;
+      const failure = new Error("Directory write unavailable");
+      write.mockRejectedValueOnce(failure);
+      const first = await show();
+      expect(first.conversations).toMatchObject([{ target: "chat/11" }]);
+      expect(first.threads).toMatchObject({
+        partial: true,
+        hasMore: true,
+        nextPageToken: expect.any(String),
       });
-    const write = stage === "reminder claim" ? notice : onRegistered;
-    const failure = new Error("Directory write unavailable");
-    write.mockRejectedValueOnce(failure);
-    const first = await show();
-    expect(first.conversations).toMatchObject([{ target: "chat/11" }]);
-    expect(first.threads).toMatchObject({
-      partial: true,
-      hasMore: true,
-      nextPageToken: expect.any(String),
-    });
-    expect(first.threads?.notice).toBe(stage === "reminder claim" ? undefined : "Partial catalogue");
-    expect(write).toHaveBeenCalledOnce();
-    const retry = await show();
-    expect(retry).toEqual({ ...first, threads: { ...first.threads, notice: "Partial catalogue" } });
-    expect(write).toHaveBeenCalledTimes(2);
-    expect(acknowledgeThreadNotice).not.toHaveBeenCalled();
-    write.mockImplementationOnce(async () => {
-      current = {};
-      throw failure;
-    });
-    await expect(show()).rejects.toThrow(/directory changed/);
-    current = config;
-    write.mockImplementationOnce(async () => {
-      revoked = true;
-      throw failure;
-    });
-    await expect(show()).rejects.toThrow("Request revoked");
-  });
+      expect(first.threads?.notice).toBe(
+        stage === "reminder claim" ? undefined : "Partial catalogue",
+      );
+      expect(write).toHaveBeenCalledOnce();
+      const retry = await show();
+      expect(retry).toEqual({
+        ...first,
+        threads: { ...first.threads, notice: "Partial catalogue" },
+      });
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(acknowledgeThreadNotice).not.toHaveBeenCalled();
+      write.mockImplementationOnce(async () => {
+        current = {};
+        throw failure;
+      });
+      await expect(show()).rejects.toThrow(/directory changed/);
+      current = config;
+      write.mockImplementationOnce(async () => {
+        revoked = true;
+        throw failure;
+      });
+      await expect(show()).rejects.toThrow("Request revoked");
+    },
+  );
 
   it("returns a committed notice acknowledgement across a config change and checks before writing", async () => {
     const config = {};

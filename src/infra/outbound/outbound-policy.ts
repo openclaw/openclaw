@@ -141,7 +141,7 @@ export function resolveThreadContextTarget(
 
 type ActionTargetContext = {
   channel: ChannelId;
-  plugin?: Pick<ChannelPlugin, "threading" | "actions">;
+  plugin?: Pick<ChannelPlugin, "threading" | "actions" | "conversationBindings">;
   action: ChannelMessageActionName;
   args: Record<string, unknown>;
 };
@@ -161,24 +161,32 @@ export function resolveActionContextTarget(params: ActionTargetContext, currentT
     native = resolveActionDeliveryTargetAlias(action, aliases, { channel, aliasSpec });
   }
   const threadTarget = resolveActionThreadTarget(action, threading);
-  const project = (to?: string) =>
-    to && (threadTarget === "delivery" || threadTarget === "explicit")
+  const project = (to?: string) => {
+    // Creation starts a sibling under the parent. Use the same parent for
+    // binding and policy even when the caller supplied a qualified thread.
+    if (to && threadTarget === "parent") {
+      return plugin?.conversationBindings?.resolveConversationRef?.({ conversationId: to })?.parentConversationId ?? to;
+    }
+    return to && (threadTarget === "delivery" || threadTarget === "explicit")
       ? (resolveThreadContextTarget(to, args.threadId, threading) ?? to)
       : to;
+  };
   const to = native ?? requested ?? currentTarget;
   const target = project(to);
   return {
     target,
-    parentTarget: target !== to ? to : undefined,
+    parentTarget: threadTarget !== "parent" && target !== to ? to : undefined,
     additionalTarget: native && requested !== native ? project(requested) : undefined,
   };
 }
 
-export function enforceCrossContextPolicy(params: ActionTargetContext & {
-  toolContext?: ChannelThreadingToolContext;
-  cfg: OpenClawConfig;
-  agentId?: string | null;
-}): void {
+export function enforceCrossContextPolicy(
+  params: ActionTargetContext & {
+    toolContext?: ChannelThreadingToolContext;
+    cfg: OpenClawConfig;
+    agentId?: string | null;
+  },
+): void {
   const facts = resolveChannelMessageActionFacts(params.action);
   if (!facts?.crossContext) {
     return;
@@ -213,7 +221,10 @@ export function enforceCrossContextPolicy(params: ActionTargetContext & {
 
   const plugin = params.plugin ?? getChannelPlugin(params.channel);
   const threading = plugin?.threading;
-  const { target, additionalTarget } = resolveActionContextTarget({ ...params, plugin }, currentTarget);
+  const { target, additionalTarget } = resolveActionContextTarget(
+    { ...params, plugin },
+    currentTarget,
+  );
   const deniedTarget = [target, additionalTarget].find(
     (candidate): candidate is string =>
       candidate !== undefined &&

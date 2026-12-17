@@ -75,9 +75,12 @@ describe("Telegram conversation fork", () => {
     const input = {
       ...params(),
       isGroup: false,
+      channelContext: { chat: { topicId: 7 } },
       source: { conversationId: "42:topic:7", parentConversationId: "42", threadId: "7" },
     };
     for (const invalid of [
+      { ...input, channelContext: undefined },
+      { ...input, channelContext: { chat: { topicId: 8 } } },
       { ...input, senderId: "43" },
       { ...input, source: { ...input.source, parentConversationId: "43" } },
       { ...input, source: { ...input.source, threadId: "43:topic:7" } },
@@ -126,7 +129,7 @@ describe("Telegram conversation fork", () => {
     });
     expect(disabled).toMatchObject({
       ok: false,
-      reason: expect.stringContaining("createForumTopic"),
+      reason: expect.stringMatching(/bot administrator.*actions\.createForumTopic/),
     });
     const prepared = await prepareTelegramConversationFork(request);
     if (!prepared.ok) {
@@ -149,7 +152,10 @@ describe("Telegram conversation fork", () => {
       (await prepareTelegramConversationFork({ ...params(), title: "x".repeat(129) })).ok,
     ).toBe(false);
     mocks.capabilities.mockReturnValue({ bindSupported: false, placements: [] });
-    expect((await prepareTelegramConversationFork(params())).ok).toBe(false);
+    expect(await prepareTelegramConversationFork(params())).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/bot administrator.*threadBindings\.enabled/),
+    });
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.bind).not.toHaveBeenCalled();
   });

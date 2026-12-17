@@ -353,7 +353,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
   );
 
   const tokenConfig = { botToken: "123456:synthetic", threadBindings: unbound };
-  const binding = (agentId: string) => [
+  const accountBindings = (agentId: string) => [
     { agentId, match: { channel: "telegram", accountId: "bot-main" } },
   ];
   const mainOwner = { kind: "agent", agentId: "main" } as const;
@@ -522,6 +522,20 @@ describe("inspectTelegramConversationRouteOwner", () => {
       .soft(await inspect("tg:staff:group:-100123:7"))
       .toEqual({ kind: "agent", agentId: "invoices" });
     expect(await inspect("telegram:other:-100123:topic:7")).toBeNull();
+    const inbound = (threadId: number, topicAgentId?: string) =>
+      resolveTelegramConversationRoute({
+        cfg,
+        accountId: "staff",
+        chatId: "-100123",
+        isGroup: true,
+        threadSpec: { scope: "forum", id: threadId },
+        topicAgentId,
+      });
+    expect((await inbound(7, "invoices")).route).toMatchObject({
+      agentId: "invoices",
+      sessionKey: "agent:invoices:telegram:group:-100123:topic:7",
+    });
+    await expect(inbound(8)).rejects.toThrow("no explicit owner");
   });
 
   const privateRoute = (cfg: OpenClawConfig) => ({
@@ -634,7 +648,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
       "binding-created account with inherited credentials",
       config(tokenConfig, {
         agents: { ownership: "explicit", entries: { main: {}, specialist: {} } },
-        bindings: binding("specialist"),
+        bindings: accountBindings("specialist"),
       }),
       { kind: "agent", agentId: "specialist" },
       "bot-main",
@@ -642,7 +656,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
     ["removed account with remaining credentials", config(tokenConfig), null, "retired", false],
     [
       "binding-only account in explicit multi-account config",
-      config({ ...tokenConfig, accounts: defaultAccounts }, { bindings: binding("main") }),
+      config({ ...tokenConfig, accounts: defaultAccounts }, { bindings: accountBindings("main") }),
       null,
       "bot-main",
     ],

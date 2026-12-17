@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { normalizeAccountId } from "openclaw/plugin-sdk/account-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
@@ -10,6 +10,7 @@ import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import type { TelegramThreadControl } from "./action-names.js";
 import { getTelegramRuntime } from "./runtime.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
 const STORE_NAMESPACE_PREFIX = "telegram.topic-name-cache";
@@ -27,12 +28,27 @@ type TopicEntry = {
   closed?: boolean;
   hidden?: boolean;
   observedAt?: number;
+  botUserId?: number;
+  contentRevision?: string;
   updatedAt: number;
 };
 
 type TopicNameStore = Map<string, TopicEntry>;
 
+type AccountTopicScope = { cacheId: string; owner: string; botUserId?: number };
+export type TelegramTopicCacheScope = string | AccountTopicScope;
+
+export type TelegramTopicCacheObservation = {
+  cacheId: string;
+  privateTopic?: { stored: string | null; memory: string | null };
+};
+
+function contentRevision(entry?: TopicEntry) {
+  return entry ? entry.contentRevision ?? String(entry.updatedAt) : null;
+}
+
 type TopicNameStoreState = {
+  cacheId: string;
   lastUpdatedAt: number;
   store: TopicNameStore;
   writes: Map<string, StoreWriterQueue>;
@@ -54,9 +70,12 @@ export function resolveTelegramAccountTopicCacheScope(scope: string, accountId: 
   return scope + ACCOUNT_SCOPE_SEPARATOR + accountId;
 }
 
-function telegramForumCreatorScope(chatId: number | string, scope?: string) {
+function telegramForumCreatorScope(chatId: number | string, scope?: TelegramTopicCacheScope) {
   if (!scope || !String(chatId).startsWith("-")) {
     return undefined;
+  }
+  if (typeof scope !== "string") {
+    return scope.owner;
   }
   const split = scope.indexOf(ACCOUNT_SCOPE_SEPARATOR);
   return split > 0 ? scope.slice(0, split) : undefined;
@@ -66,7 +85,8 @@ export function resolveTelegramTopicNameCacheScope(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;
   ownerAgentId?: string;
-}): string {
+  botUserId?: number;
+}): AccountTopicScope {
   const accountId = normalizeAccountId(
     params.accountId ?? resolveDefaultTelegramAccountId(params.cfg),
   );
@@ -75,12 +95,17 @@ export function resolveTelegramTopicNameCacheScope(params: {
       params.ownerAgentId?.trim() ||
       resolveTelegramAccountOwnerAgentId({ cfg: params.cfg, accountId }),
   });
-  return resolveTelegramAccountTopicCacheScope(scope, accountId);
+  return {
+    cacheId: topicCacheId(resolveTelegramAccountTopicCacheScope(scope, accountId)),
+    owner: scope,
+    botUserId: "botUserId" in params ? params.botUserId : resolveTelegramAccountBotId(params.cfg, accountId),
+  };
 }
 
-function resolveTopicNameCacheNamespace(scope: string): string {
-  const hash = createHash("sha256").update(scope).digest("hex").slice(0, 16);
-  return `${STORE_NAMESPACE_PREFIX}.${hash}`;
+function topicCacheId(scope: string | TelegramTopicCacheObservation): string {
+  return typeof scope === "string"
+    ? createHash("sha256").update(scope).digest("hex").slice(0, 16)
+    : scope.cacheId;
 }
 
 function evictOldest(store: TopicNameStore): string | undefined {
@@ -123,26 +148,28 @@ function isTopicEntry(value: unknown): value is TopicEntry {
   );
 }
 
-function getTopicStoreState(scope?: string): TopicNameStoreState {
+function getTopicStoreState(scope?: string | TelegramTopicCacheObservation): TopicNameStoreState {
   const state = resolveGlobalSingleton<TopicNameCacheState>(TOPIC_NAME_CACHE_STATE_KEY, () => ({
     stores: new Map(),
   }));
-  const stateKey = scope ?? DEFAULT_TOPIC_NAME_CACHE_SCOPE;
-  const existing = state.stores.get(stateKey);
+  // Key both the writer queue and retries by the same namespace. A bot may move
+  // to a different agent's store while a deletion is awaiting cleanup.
+  const cacheId = topicCacheId(scope ?? DEFAULT_TOPIC_NAME_CACHE_SCOPE);
+  const existing = state.stores.get(cacheId);
   if (existing) {
     return existing;
   }
-  const namespace = resolveTopicNameCacheNamespace(stateKey);
   const next: TopicNameStoreState = {
+    cacheId,
     lastUpdatedAt: 0,
     store: new Map(),
     writes: new Map(),
     persistentStore: getTelegramRuntime().state.openKeyedStoreV2<TopicEntry>({
-      namespace,
+      namespace: `${STORE_NAMESPACE_PREFIX}.${cacheId}`,
       maxEntries: TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES,
     }),
   };
-  state.stores.set(stateKey, next);
+  state.stores.set(cacheId, next);
   return next;
 }
 
@@ -166,13 +193,13 @@ function hydrateTopicStoreState(state: TopicNameStoreState): Promise<void> {
 }
 
 function writeTopicStore<T>(
-  scope: string | undefined,
+  scope: string | TelegramTopicCacheObservation | undefined,
   write: (state: TopicNameStoreState) => Promise<T>,
 ) {
   const state = getTopicStoreState(scope);
   return runQueuedStoreWrite({
     queues: state.writes,
-    storePath: scope ?? DEFAULT_TOPIC_NAME_CACHE_SCOPE,
+    storePath: state.cacheId,
     label: "telegram topic metadata",
     fn: async () => {
       await hydrateTopicStoreState(state);
@@ -190,14 +217,23 @@ function nextUpdatedAt(state: TopicNameStoreState): number {
 export async function updateTopicMetadata(
   chatId: number | string,
   threadId: number | string,
-  patch: Partial<Omit<TopicEntry, "updatedAt">>,
-  scope?: string,
+  patch: Partial<Omit<TopicEntry, "updatedAt" | "contentRevision" | "botUserId">>,
+  scope?: TelegramTopicCacheScope,
   source: "edit" | "creation" = "edit",
   observation?: "observe",
 ): Promise<Readonly<TopicEntry> | undefined> {
   return writeTopicStore(scope, async (state) => {
     const key = cacheKey(chatId, threadId);
-    const existing = state.store.get(key);
+    const direct = !String(chatId).startsWith("-");
+    const botUserId = direct && typeof scope === "object" ? scope.botUserId : undefined;
+    const previous = state.store.get(key);
+    const otherBot = botUserId && previous?.botUserId && previous.botUserId !== botUserId;
+    const writesDetails = Object.keys(patch).length > 0;
+    // A read or rediscovery must never claim the previous bot's saved details.
+    if (otherBot && !writesDetails) {
+      return undefined;
+    }
+    const existing = otherBot ? undefined : previous;
     const applyTitle =
       patch.name !== undefined &&
       (source !== "creation" ||
@@ -223,6 +259,16 @@ export async function updateTopicMetadata(
         : {}),
       updatedAt: nextUpdatedAt(state),
     };
+    // Reads refresh the eviction timestamp. A pending private delete must survive
+    // those touches, but never clear a later observation at the same address.
+    if (direct) {
+      if (botUserId && (!existing || applyTitle || (writesDetails && !existing.name))) {
+        merged.botUserId = botUserId;
+      }
+      merged.contentRevision = existing && !observation && !writesDetails
+        ? existing.contentRevision ?? String(existing.updatedAt)
+        : randomUUID();
+    }
     if (!isTopicEntry(merged)) {
       return undefined;
     }
@@ -251,13 +297,13 @@ export async function updateTopicMetadata(
   });
 }
 
-export async function readTelegramTopicSnapshot(chatId: string, scope: string) {
+export async function readTelegramTopicSnapshot(chatId: string, scope: TelegramTopicCacheScope) {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const prefix = `${chatId}:`;
   const entries = new Map<number, Readonly<TopicEntry>>();
   for (const [key, entry] of state.store) {
-    if (!key.startsWith(prefix)) {
+    if (!key.startsWith(prefix) || (typeof scope === "object" && entry.botUserId && scope.botUserId && entry.botUserId !== scope.botUserId)) {
       continue;
     }
     const topicId = Number(key.slice(prefix.length));
@@ -281,13 +327,58 @@ export async function observeTelegramTopic(params: {
   await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
 }
 
-export async function forgetTelegramTopic(chatId: string, threadId: number, scope: string) {
-  const key = cacheKey(chatId, threadId);
+export async function observeTelegramTopicForDeletion(
+  chatId: string, threadId: number, scope: AccountTopicScope,
+): Promise<TelegramTopicCacheObservation[]> {
+  // A forum stores the name per account and the creator per store. Capture both
+  // namespaces before dispatch so recovery never follows a moved session store.
   const owner = telegramForumCreatorScope(chatId, scope);
-  for (const namespace of owner ? [scope, owner] : [scope]) {
-    await writeTopicStore(namespace, async (state) => {
+  if (owner) {
+    return [scope, owner].map((target) => ({ cacheId: topicCacheId(target) }));
+  }
+  const observation = await writeTopicStore(scope, async (state) => {
+    const key = cacheKey(chatId, threadId);
+    const saved = await state.persistentStore.observe(key);
+    // A failed write can leave newer details in memory. Snapshot each copy
+    // independently and never use the current token to claim an unowned row.
+    const owned = (entry?: TopicEntry) =>
+      scope.botUserId && entry?.botUserId === scope.botUserId ? contentRevision(entry) : null;
+    return { cacheId: state.cacheId, privateTopic: { stored: owned(saved.value), memory: owned(state.store.get(key)) } };
+  });
+  return [observation];
+}
+
+export async function forgetTelegramTopic(
+  chatId: string, threadId: number, observations: readonly TelegramTopicCacheObservation[],
+) {
+  const key = cacheKey(chatId, threadId);
+  for (const saved of observations) {
+    await writeTopicStore(saved, async (state) => {
+      if (saved.privateTopic) {
+        const { stored, memory } = saved.privateTopic;
+        if (stored !== null) {
+          const current = await state.persistentStore.observe(key);
+          if (contentRevision(current.value) === stored) {
+            const removed = await state.persistentStore.compareAndApply(key, current.comparison, {
+              operation: "delete",
+              action: "delete",
+            });
+            if (removed.status === "conflict") {
+              throw new Error("Telegram topic metadata changed during cleanup.");
+            }
+          }
+        }
+        // A restart may have rehydrated the stored version into memory.
+        const revision = contentRevision(state.store.get(key));
+        if (revision !== memory && revision !== stored) {
+          return;
+        }
+      } else if (chatId.startsWith("-")) {
+        await state.persistentStore.delete(key);
+      } else {
+        throw new Error("Missing private Telegram topic ownership.");
+      }
       state.store.delete(key);
-      await state.persistentStore.delete(key);
     });
   }
 }
@@ -295,12 +386,12 @@ export async function forgetTelegramTopic(chatId: string, threadId: number, scop
 export async function getTopicMetadata(
   chatId: number | string,
   threadId: number | string,
-  scope?: string,
+  scope?: TelegramTopicCacheScope,
   observation?: "observe",
 ): Promise<Readonly<TopicEntry> | undefined> {
   const key = cacheKey(chatId, threadId);
   const owner = telegramForumCreatorScope(chatId, scope);
-  const read = async (keyScope: string | undefined, kind: "creator" | "observe" | "known") => {
+  const read = async (keyScope: TelegramTopicCacheScope | undefined, kind: "creator" | "observe" | "known") => {
     let state: TopicNameStoreState;
     try {
       state = getTopicStoreState(keyScope);
@@ -350,8 +441,8 @@ export const topicControlMetadata = {
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Omit<TopicEntry, "updatedAt" | "closed">,
-  scope: string | undefined,
+  creation: Omit<TopicEntry, "updatedAt" | "contentRevision" | "botUserId" | "closed">,
+  scope: TelegramTopicCacheScope | undefined,
   origin: "inbound" | "outbound",
 ): Promise<void> {
   const owner = telegramForumCreatorScope(chatId, scope);
@@ -368,7 +459,11 @@ export async function recordTopicCreation(
   if (owner && creatorUserId !== undefined) {
     const creator = updateTopicMetadata(chatId, threadId, { creatorUserId }, owner, "creation");
     if (origin === "outbound") {
-      await creator.finally(recordDetails);
+      try {
+        await creator;
+      } finally {
+        await recordDetails();
+      }
       return;
     }
     await creator;

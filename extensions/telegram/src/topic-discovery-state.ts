@@ -2,9 +2,17 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { getTelegramRuntime } from "./runtime.js";
 import { resolveTelegramAccountBotId } from "./token.js";
+import type { TelegramTopicCacheObservation } from "./topic-name-cache.js";
+
+export type TelegramTopicCleanup = {
+  cache: TelegramTopicCacheObservation[];
+  bindings?: string[];
+};
+
+type TopicProgress = true | { displayUntil: number } | { cleanup: TelegramTopicCleanup };
 
 export function openTelegramTopicProgress(assertCurrent?: () => void) {
-  return getTelegramRuntime().state.openKeyedStoreV2<true | { displayUntil: number }>(
+  return getTelegramRuntime().state.openKeyedStoreV2<TopicProgress>(
     {
       namespace: "telegram.topic-discovery",
       retention: "retained",
@@ -44,7 +52,7 @@ export async function readTelegramTopicDeletions(keys: readonly string[]) {
       if (!row.ok) {
         throw row.error;
       }
-      if (row.value === true) {
+      if (row.value === true || (row.value && "cleanup" in row.value)) {
         deleted.add(batch[index]!);
       }
     }
