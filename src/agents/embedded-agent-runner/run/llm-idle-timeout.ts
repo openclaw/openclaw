@@ -273,8 +273,11 @@ export function streamWithIdleTimeout(
     };
     const unsubscribeCreationActivity = onLlmRequestActivity(
       streamAbortController.signal,
-      (_progress, reportedProgressTimeoutMs) => {
+      (_progress, reportedProgressTimeoutMs, kind) => {
         recordActivity(reportedProgressTimeoutMs);
+        if (awaitingFirstEvent && kind === "sse-comment") {
+          return;
+        }
         awaitingFirstEvent = false;
         finishCreation();
       },

@@ -468,9 +468,14 @@ describe("embedded provider stream activity", () => {
         });
         const requestSignal = requestSignals[turn];
         expect(requestSignal).toBeDefined();
-        notifyLlmRequestActivity(requestSignal, turn === 1, 900_000);
+        const kind = turn === 0 ? "sse-comment" : undefined;
+        notifyLlmRequestActivity(requestSignal, turn === 1, 900_000, kind);
         expect(onCallerActivity).toHaveBeenCalledTimes(turn + 1);
-        expect(onCallerActivity).toHaveBeenLastCalledWith(turn === 1, 900_000);
+        if (kind) {
+          expect(onCallerActivity).toHaveBeenLastCalledWith(false, 900_000, kind);
+        } else {
+          expect(onCallerActivity).toHaveBeenLastCalledWith(true, 900_000);
+        }
 
         const events = [];
         for await (const event of stream) {

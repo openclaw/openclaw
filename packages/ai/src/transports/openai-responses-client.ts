@@ -197,7 +197,12 @@ function createResponsesTransportExecutor(config: {
             stream: config.streamRequest,
             lifecycle: requestLifecycle,
             onSseComment: () =>
-              notifyLlmRequestActivity(options?.signal, false, RESPONSES_BOOKKEEPING_TIMEOUT_MS),
+              notifyLlmRequestActivity(
+                options?.signal,
+                false,
+                RESPONSES_BOOKKEEPING_TIMEOUT_MS,
+                "sse-comment",
+              ),
           }),
           options?.onResponse,
           model,
