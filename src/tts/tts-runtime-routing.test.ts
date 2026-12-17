@@ -105,15 +105,24 @@ describe("TTS runtime native voice-note routing", () => {
 
   afterEach(resetTtsRuntime);
 
-  it("tries voice models in configured order when a fallback returns to the primary provider", async () => {
+  it("tries eligible normalized voice models in configured order when a fallback returns to the primary provider", async () => {
     installSpeechProviders([
       createMockSpeechProvider("mock", { models: ["primary", "last"] }),
-      createMockSpeechProvider("other", { models: ["next"] }),
+      createMockSpeechProvider("other", {
+        models: ["next"],
+        parseDirectiveToken: ({ value }) => ({
+          handled: true,
+          overrides: { modelId: value === "retired-next" ? "next" : value },
+        }),
+      }),
     ]);
     synthesizeMock
       .mockRejectedValueOnce(new Error("Primary failed"))
       .mockRejectedValueOnce(new Error("Next failed"));
-    const voiceModel = { primary: "mock/primary", fallbacks: ["other/next", "mock/last"] };
+    const voiceModel = {
+      primary: "mock/primary",
+      fallbacks: ["other/transcription-only", "other/retired-next", "mock/last"],
+    };
     const result = await synthesizeSpeech({
       text: "Use the next model.",
       cfg: { agents: { defaults: { voiceModel } } },
@@ -124,6 +133,11 @@ describe("TTS runtime native voice-note routing", () => {
       providerModel: "last",
       attemptedProviders: ["mock", "other", "mock"],
     });
+    expect(synthesizeMock.mock.calls.map(([request]) => request.providerConfig.modelId)).toEqual([
+      "primary",
+      "next",
+      "last",
+    ]);
   });
 
   it.each(["primary", "fallback"])(
