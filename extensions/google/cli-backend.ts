@@ -86,7 +86,9 @@ function resolveGeminiCliExecutionArgs(
   // Gemini intersects file-based allowlists, where an empty intersection means
   // unrestricted. The argv override bypasses that merge and prevents MCP startup.
   const allowedServer = ctx.toolAvailability.openClaw.length > 0 ? "openclaw" : crypto.randomUUID();
-  return [...args, GEMINI_ALLOWED_MCP_SERVERS_ARG, allowedServer, ...positionalArgs];
+  // Trust from argv applies after settings load, so workspace settings stay unloaded.
+  const trustArgs = args.includes("--skip-trust") ? [] : ["--skip-trust"];
+  return [...args, ...trustArgs, GEMINI_ALLOWED_MCP_SERVERS_ARG, allowedServer, ...positionalArgs];
 }
 
 export function buildGoogleGeminiCliBackend(): CliBackendPlugin {

@@ -45,6 +45,7 @@ import { NODE_CLAUDE_FORWARD_ENV_KEYS, resolveNodeClaudeAuthEnv } from "./execut
 import { stripGatewayLocalClaudeArgs } from "./execute-node-claude.js";
 import { executeCliProcess } from "./execute-process.js";
 import { createCliToolTracking } from "./execute-tool-tracking.js";
+import { stageCliUserSettings } from "./execute-user-settings.js";
 import { resolveCliChildEnv } from "./execution-env.js";
 import { createCliRunCurrentAssertion } from "./execution-target.js";
 import { readCliStreamRefusalOutput, recordCliStreamRefusalToolEffects } from "./exit-error.js";
@@ -321,7 +322,7 @@ export async function executePreparedCliRun(
             config: params.config,
           })
         : undefined;
-    let cleanupMcpCaptureAttempt: (() => Promise<void>) | undefined;
+    let cleanupCapture: (() => Promise<void>) | undefined;
     let runOutput: CliOutput | undefined;
     let runError: unknown;
     let runFailed = false;
@@ -340,15 +341,15 @@ export async function executePreparedCliRun(
     try {
       const logOutputText = isTruthyEnvValue(process.env[CLI_BACKEND_LOG_OUTPUT_ENV]);
       const outputMode = useResume ? (backend.resumeOutput ?? backend.output) : backend.output;
-      const initialGatewayCaptureKey =
+      const captureKey =
         nodePlacement || !context.mcpDeliveryCapture ? undefined : crypto.randomUUID();
       const mcpCaptureAttempt = nodePlacement
         ? { env: {}, cleanup: undefined }
         : await prepareCliBundleMcpCaptureAttempt({
             preparedBackend: context.preparedBackend,
-            captureKey: initialGatewayCaptureKey,
+            captureKey,
           });
-      cleanupMcpCaptureAttempt = mcpCaptureAttempt.cleanup;
+      cleanupCapture = mcpCaptureAttempt.cleanup;
       const preparedBackendEnv = context.preparedBackend.env ?? {};
       const { env, selectedClaudeClearEnv } = resolveCliChildEnv(
         context.preparedBackend,
@@ -360,36 +361,8 @@ export async function executePreparedCliRun(
             )
           : undefined,
       );
-      const prepareUserSettingsAttempt = context.preparedBackend.prepareUserSettingsAttempt;
-      if (
-        prepareUserSettingsAttempt &&
-        !nodePlacement &&
-        params.cliToolAvailability === undefined &&
-        params.isolatedCompletion !== true
-      ) {
-        const userSettingsAttempt = await prepareUserSettingsAttempt({
-          backendPreparedEnv: context.preparedBackend.backendPreparedEnv,
-          resolvePackageVersion: async () => {
-            const identity = await resolveCliExecutableIdentity({
-              command: backend.command,
-              cwd: context.cwd ?? context.workspaceDir,
-              env,
-              ...(context.backendResolved.runtimeArtifact
-                ? { runtimeArtifact: context.backendResolved.runtimeArtifact }
-                : {}),
-            });
-            const artifact = identity?.runtimeArtifact;
-            return artifact?.kind === "package-tree" ? artifact.packageVersion : undefined;
-          },
-          ...(initialGatewayCaptureKey ? { captureKey: initialGatewayCaptureKey } : {}),
-        });
-        if (userSettingsAttempt) {
-          const cleanupCaptureFiles = cleanupMcpCaptureAttempt;
-          cleanupMcpCaptureAttempt = async () => {
-            await Promise.all([cleanupCaptureFiles?.(), userSettingsAttempt.cleanup()]);
-          };
-          Object.assign(env, userSettingsAttempt.env);
-        }
+      if (!nodePlacement) {
+        cleanupCapture = await stageCliUserSettings(context, env, captureKey, cleanupCapture);
       }
       const nodeEnvEntries = Object.entries(preparedBackendEnv).filter(([key]) =>
         NODE_CLAUDE_FORWARD_ENV_KEYS.has(key),
@@ -585,7 +558,7 @@ export async function executePreparedCliRun(
         nodeEnv: nodeEnv && Object.keys(nodeEnv).length > 0 ? nodeEnv : undefined,
         nodeClearEnv: nodeClearEnv.length > 0 ? nodeClearEnv : undefined,
         useManagedClaudeLiveSession,
-        initialGatewayCaptureKey,
+        initialGatewayCaptureKey: captureKey,
         useResume,
         cliSessionIdToUse,
         resolvedSessionId,
@@ -629,9 +602,7 @@ export async function executePreparedCliRun(
       });
       toolTracking.finalizeCapture(events.finalizeParsedTools);
       try {
-        await runCliCleanup(params, "cli-mcp-capture", async () => {
-          await cleanupMcpCaptureAttempt?.();
-        });
+        await runCliCleanup(params, "cli-mcp-capture", async () => cleanupCapture?.());
       } catch (error) {
         recordRunError(error);
       }
