@@ -91,6 +91,7 @@ export function finalizeCronRunsInWorker(
               !completed.request &&
               receipt !== undefined &&
               storedJob !== undefined &&
+              (remainingTimeoutMs === undefined || remainingTimeoutMs > 0) &&
               receipt.configRevision === resolveCronJobConfigRevision(storedJob) &&
               !hasCronRunDeliveryStartedInDatabase(db, receipt);
             if (
@@ -110,7 +111,6 @@ export function finalizeCronRunsInWorker(
               !completed.activeJobMarker?.scheduleMutated &&
               isDetachedCronSessionTarget(storedJob.sessionTarget) &&
               completed.sessionId &&
-              (remainingTimeoutMs === undefined || remainingTimeoutMs > 0) &&
               resolveCronRestartRetryAtMs(storedJob, completed.startedAt, completed.endedAt) !==
                 undefined
             ) {

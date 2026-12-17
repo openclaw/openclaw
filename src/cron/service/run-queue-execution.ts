@@ -186,6 +186,9 @@ export async function launchCronRun(
     admittedJob.enabled = false;
   }
   const executionJob = structuredClone(admittedJob);
+  if (executionJob.state.restartResume) {
+    executionJob.agentId = entry.runReceipt.agentId;
+  }
   if (manual) {
     delete executionJob.state.restartResume;
   }

@@ -114,12 +114,16 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     "resumes and settles cleanup (restart again: %s, after prompt: %s)",
     async (restartAgain, afterPrompt) => {
       const actualSession = await vi.importActual<typeof import("./session.js")>("./session.js");
+      dispatchCronDeliveryMock.mockImplementation(
+        (await vi.importActual<typeof import("./delivery-dispatch.js")>("./delivery-dispatch.js"))
+          .dispatchCronDelivery,
+      );
       resolveCronSessionMock.mockImplementation(actualSession.prepareCronSession);
       loadSessionEntryMock.mockImplementation(actualSession.loadCronSessionEntryLatest);
       const storePath = path.join(sessionDirs.make(), "openclaw-agent.sqlite");
       const jobId = "restart-resume";
       const baseKey = `agent:main:cron:${jobId}`;
-      const run = (state?: Record<string, unknown>, manualRun?: boolean) =>
+      const run = (state?: Record<string, unknown>, manualRun?: boolean, deleteAfterRun = true) =>
         runCronIsolatedAgentTurn(
           makeIsolatedAgentParamsFixture({
             agentId: "main",
@@ -129,7 +133,7 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
             manualRun,
             job: makeIsolatedAgentJobFixture({
               id: jobId,
-              deleteAfterRun: true,
+              deleteAfterRun,
               delivery: { mode: "none" },
               ...(state ? { state: state as never } : {}),
             }),
@@ -159,9 +163,16 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
         expect.objectContaining({ method: "sessions.delete" }),
       );
 
-      const manual = await run({ restartRetryConsumed: true }, true);
+      const manual = await run({ restartRetryConsumed: true }, true, false);
       expect(manual.status).toBe("ok");
       expect(manual.sessionId).not.toBe(aborted.sessionId);
+      expect(
+        accessor.loadSessionEntry({
+          agentId: "main",
+          storePath,
+          sessionKey: `${baseKey}:run:${manual.sessionId}`,
+        })?.cronRunContinuation,
+      ).toMatchObject({ phase: "ready", basePersisted: true });
 
       if (restartAgain) {
         runEmbeddedAgentMock.mockRejectedValueOnce(createAgentRunRestartAbortError());

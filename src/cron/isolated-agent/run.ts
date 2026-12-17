@@ -393,6 +393,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 });
                 await prepared.context.persistSessionEntry();
                 basePersisted = true;
+                await prepared.context.runContinuationSession?.sync();
               })();
               await usageSettlement;
               return usage;

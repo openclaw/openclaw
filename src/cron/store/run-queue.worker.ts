@@ -430,9 +430,10 @@ function drainCronQueueInDatabase(
     if (job.state.restartResume && input.nowMs < (job.state.admissionDeferred?.retryAtMs ?? 0)) {
       continue;
     }
-    const agentId = fresh
-      ? receipt.agentId
-      : tryResolveCronJobEffectiveAgentId(job, input.defaultAgentId);
+    const agentId =
+      fresh || job.state.restartResume
+        ? receipt.agentId
+        : tryResolveCronJobEffectiveAgentId(job, input.defaultAgentId);
     const error = fresh
       ? undefined
       : job.state.restartResume &&

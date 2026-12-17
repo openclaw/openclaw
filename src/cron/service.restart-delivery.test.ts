@@ -302,7 +302,7 @@ it.for([
   ["cold in-flight edit", 1, 1],
   ["changed definition", 0, 1],
   ["metadata edit", 0, 2],
-  ["manual before retry", 0, 3],
+  ["manual before retry", 0, 2],
   ["provider backoff", 0, 3],
   ["cold provider backoff", 3, 3],
   ["paused provider backoff", 0, 3],
@@ -438,7 +438,10 @@ it.for([
           if (attempt === 0 && scenario === "manual before retry") {
             const pending = await current.cron.readJob(job.id);
             expect(pending?.state.nextRunAtMs).toBe(clock.clock.now());
-            await current.cron.run(job.id, "force");
+            await expect(current.cron.run(job.id, "force")).resolves.toMatchObject({
+              ran: false,
+              reason: "already-running",
+            });
             expect(await current.cron.readJob(job.id)).toMatchObject({
               enabled: true,
               state: { nextRunAtMs: pending?.state.nextRunAtMs },
@@ -460,7 +463,7 @@ it.for([
         expect(ended?.state.restartRetryConsumed).toBeUndefined();
       }
       const want: Partial<Record<string, unknown[]>> = {
-        "manual before retry": [undefined, true, "s1"],
+        "manual before retry": [undefined, "s1"],
         "provider backoff": [undefined, "s1", true],
         "cold original": [undefined, true],
       };
