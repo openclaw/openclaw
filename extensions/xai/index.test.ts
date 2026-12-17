@@ -368,11 +368,53 @@ describe("xai provider plugin", () => {
     },
   );
 
-  it.each([false, true])(
-    "keeps ambiguous subscription rows unmarked (listed first %s)",
-    async (first) => {
+  it.each([
+    { supported: true, efforts: ["none", "low", "medium", "high"], account: true },
+    { supported: true, efforts: ["none", "high"], account: true },
+    { supported: true, efforts: ["unknown"], account: false },
+    { supported: false, efforts: ["high"], account: false },
+    { supported: undefined, efforts: ["high"], account: false },
+  ])(
+    "applies the Grok 4.3 default only outside a validated subscription list ($supported, $efforts)",
+    async ({ supported, efforts, account }) => {
       mockXaiRuntimeOAuth();
-      const model = { id: "grok-4.7", api_backend: "responses" };
+      const fetchMock = stubXaiModels({
+        id: "grok-4.3",
+        api_backend: "responses",
+        supports_reasoning_effort: supported,
+        reasoning_efforts: efforts,
+      });
+      for (const enabled of [true, false]) {
+        const result = await registeredProvider.catalog?.run({
+          ...catalogContext({ apiKey: undefined, mode: "oauth", source: "profile" }),
+          manifestModelDefaults: enabled ? profileDefaults : undefined,
+        });
+        assert(result && "provider" in result);
+        expect(result.provider.models.map((row) => row.id)).toEqual(["grok-4.3"]);
+        const compat = result.provider.models[0]?.compat;
+        expect(Reflect.has(compat ?? {}, sourceSymbol)).toBe(enabled && !account);
+        if (account) {
+          expect(compat?.supportedReasoningEfforts).toEqual(efforts);
+          expect(compat).not.toHaveProperty("thinkingLevels");
+          expect(compat).not.toHaveProperty("defaultThinkingLevel");
+        } else {
+          expect(compat?.defaultThinkingLevel).toBe(enabled ? "high" : "low");
+        }
+      }
+      expect(fetchMock).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["grok-4.7", "high", false],
+    ["grok-4.7", "high", true],
+    ["grok-4.3", "low", false],
+    ["grok-4.3", "low", true],
+  ] as const)(
+    "keeps ambiguous %s subscription rows unmarked (default %s, listed first %s)",
+    async (id, level, first) => {
+      mockXaiRuntimeOAuth();
+      const model = { id, api_backend: "responses" };
       const listed = {
         ...model,
         supports_reasoning_effort: true,
@@ -388,7 +430,7 @@ describe("xai provider plugin", () => {
         expect(Reflect.has(compat ?? {}, sourceSymbol)).toBe(false);
         return compat?.defaultThinkingLevel;
       });
-      expect(levels).toStrictEqual(first ? [undefined, "high"] : ["high", undefined]);
+      expect(levels).toStrictEqual(first ? [undefined, level] : [level, undefined]);
     },
   );
 

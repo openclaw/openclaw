@@ -16,7 +16,10 @@ import { resolveModelSizeClass } from "../agents/model-profile-size.js";
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
-import { hasProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
+import {
+  hasProfileDefaultOrigin,
+  isCatalogOnlyProfileDefault,
+} from "../plugins/provider-manifest-defaults.js";
 import { resolveEffectiveThinkingProfile } from "../plugins/provider-thinking.js";
 import type {
   ProviderThinkingPolicySource,
@@ -362,6 +365,12 @@ function resolveModelThinkingProfile(
     rowDefaultLevel !== "adaptive" &&
     context.thinkingLevelMap?.[rowDefaultLevel] === null &&
     (rowDefaultLevel === "off" ||
+      // A catalog-only preference follows the row's optional effort list.
+      // Keep the supported request for status and admission even when clamping
+      // would produce the same execution level.
+      (rowLevels?.length &&
+        compat?.thinkingRequired !== true &&
+        isCatalogOnlyProfileDefault(compat)) ||
       resolveSupportedThinkingLevelFromProfile(normalized, rowDefaultLevel) !==
         resolveCatalogThinkingDefault(normalized, candidate));
   const requestedDefaultLevel =

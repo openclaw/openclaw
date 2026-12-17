@@ -1,9 +1,15 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
 import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
+import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { InputProvenance } from "../sessions/input-provenance.js";
 import { normalizeInputProvenance } from "../sessions/input-provenance.js";
+import {
+  readSessionConversationScope,
+  resolveSessionKeyConversationScope,
+} from "../sessions/session-conversation-scope.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 import {
@@ -28,10 +34,15 @@ import { resolveRequesterStoreKey } from "./subagents/announce/subagent-requeste
 import {
   isSubagentEnvelopeSession,
   resolvePersistedSubagentToolPolicyEnvelope,
+  resolveSessionCapabilityEntry,
   resolveSubagentCapabilityStore,
   type PreparedSessionCapabilityEntry,
   type SessionCapabilityStore,
 } from "./subagents/spawn/subagent-capabilities.js";
+import {
+  isUnpreparedSessionCapabilityRead,
+  type SessionCapabilityEntry,
+} from "./subagents/spawn/subagent-session-store.js";
 import {
   attachToolAllowlistIntersection,
   attachToolExecutionAllowlist,
@@ -106,6 +117,7 @@ type RequesterToolPolicyParams = {
   groupPolicySessionKey?: string;
   requireConfiguredGroupAccount?: boolean;
   conversationPolicy?: SandboxToolPolicy;
+  conversationScope?: SessionConversationScope;
 };
 
 function policyFromEnvelope(
@@ -345,8 +357,43 @@ export function resolveRequesterConversationToolPolicy(
           senderUsername: requester.senderUsername,
           senderE164: requester.senderE164,
           senderPolicyMode: senderPolicyMode === "never" ? "never" : "always",
+          conversationScope: params.conversationScope,
         }))
   );
+}
+
+/**
+ * The room a scheduled run's owner session recorded when it was forked from a group, for an owner
+ * key that names no group itself. The run then gets the same room policy as the room's own session.
+ */
+function readScheduledOwnerConversationScope(
+  params: RequesterToolPolicyParams,
+): SessionConversationScope | undefined {
+  const sessionKey = params.groupPolicySessionKey;
+  if (!sessionKey || params.requesterOrigin || resolveSessionKeyConversationScope(sessionKey)) {
+    return undefined;
+  }
+  let entry: SessionCapabilityEntry | undefined;
+  try {
+    entry =
+      params.preparedSessionEntry?.sessionKey === sessionKey
+        ? params.preparedSessionEntry.entry
+        : resolveSessionCapabilityEntry({
+            sessionKey,
+            cfg: params.config,
+            store: params.preparedSessionCapabilityStore,
+          });
+  } catch (error) {
+    // Outside a prepared read the owner row is unavailable: no room layer, as before.
+    if (isUnpreparedSessionCapabilityRead(error)) {
+      return undefined;
+    }
+    throw error;
+  }
+  const forkSource = entry?.forkSource;
+  return isRecord(forkSource)
+    ? readSessionConversationScope(forkSource.conversationScope)
+    : undefined;
 }
 
 export function hasVerifiedRequesterCompletionHandoff(
@@ -396,7 +443,10 @@ export function resolveRequesterToolPolicies(
     senderPolicyMode === "always" ||
     (senderPolicyMode === "when-sender-id" && Boolean(requester.senderId));
   const groupPolicy = resolveCurrentRequesterPolicy
-    ? resolveRequesterConversationToolPolicy(params)
+    ? resolveRequesterConversationToolPolicy({
+        ...params,
+        conversationScope: params.conversationScope ?? readScheduledOwnerConversationScope(params),
+      })
     : undefined;
   const senderPolicy =
     resolveCurrentRequesterPolicy && shouldResolveSenderPolicy

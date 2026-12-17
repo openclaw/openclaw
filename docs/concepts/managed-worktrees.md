@@ -93,7 +93,7 @@ New managed worktrees use filesystem cloning automatically when supported:
 | macOS    | APFS directory clones, including under Rosetta.              |
 | Windows  | ReFS block clones, including Dev Drive volumes.              |
 
-NTFS, ext4, HFS+, and other filesystems use normal Git checkout, as do failed clones, unavailable native helpers, sparse checkout, and effective checkout filters or external attributes. Accelerated paths never silently fall back to file copies. The source repository can be on another filesystem.
+NTFS, ext4, HFS+, and other filesystems use normal Git checkout (parallel by default for 100 or more files), as do failed clones, unavailable native helpers, sparse checkout, and effective checkout filters or external attributes. Accelerated paths never silently fall back to file copies. The source repository can be on another filesystem.
 
 To opt out:
 
@@ -108,7 +108,7 @@ Omitting the option or setting `true` enables automatic selection; `false` uses 
 - **Windows:** point `worktreeRoot` at a ReFS volume, such as `D:\worktrees`. No administrator access is needed. Partial file tails and metadata still use space. ReFS can be slower than Git for many small files; set `worktreeAcceleration: false` if latency matters more than storage.
 - **macOS:** APFS clones do not apply inherited ACLs, so OpenClaw uses Git checkout when the destination parent has inheritable ACLs or ACL inspection fails. Do not customize ACLs in the template cache.
 
-The first accelerated worktree builds a template through Git; later ones clone it. OpenClaw keeps up to four template generations per repository, destination, and checkout mode, and retires templates unused for seven days. It also keeps one spare prepared checkout per repository, released after an hour idle. Templates hold source only: `.worktreeinclude` and `.openclaw/worktree-setup.sh` still run for each worktree.
+The first accelerated worktree builds a template through Git; later ones clone it. OpenClaw keeps one template per repository, destination, and checkout mode, and retires templates unused for seven days. A create for another commit advances only its private clone. When idle, the Gateway advances the template in place to the default branch tip; creates for that repository wait for the short advance, and an interrupted advance is rebuilt on the next create. It also keeps one spare prepared checkout per repository, released after an hour idle. Templates hold source only: `.worktreeinclude` and `.openclaw/worktree-setup.sh` still run for each worktree.
 
 ## Repository source profiles
 
@@ -300,7 +300,7 @@ A failed creation may leave its checkout and branch. Before retrying, inspect `g
 
 If a checkout's `.git` link points to missing metadata, OpenClaw keeps the files and refuses to reuse it. Restore the original repository metadata before `git worktree repair`; another clone cannot recover the index or unpushed history.
 
-Preparation logs (`managed worktree preparation`) include `errorClass`, `errorPhase`, wait phases (`allocationWait`, `mutationWait`, `capacityWait`, `workspaceWait`), provisioning phases, `copyDetails`, and `templateDetails`. Phase durations overlap; do not add them.
+Preparation logs (`managed worktree preparation`) include `errorClass`, `errorPhase`, wait phases (`allocationWait`, `mutationWait`, `capacityWait`, `workspaceWait`), provisioning phases, the private template advance (`templateAdvance`), `copyDetails`, and `templateDetails`. Phase durations overlap; do not add them.
 
 ## Snapshots, cleanup, and restore
 

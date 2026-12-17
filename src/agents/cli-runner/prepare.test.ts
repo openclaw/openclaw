@@ -702,6 +702,38 @@ describe("prepareCliRunContext", () => {
     ).rejects.toThrow("This agent run is no longer active");
   });
 
+  it.each([true, false])(
+    "selects the prepared plugin transport (executeV2 present: %s)",
+    async (withV2) => {
+      const execute = async function* () {
+        yield { type: "result", result: "legacy" };
+      };
+      const executeV2: CliBackendExecuteV2 = async function* () {
+        yield { type: "result", result: "current" };
+      };
+      const reads: string[] = [];
+      setRawCliBackendForPrepareTest({
+        ...buildDefaultTestCliBackend(),
+        prepareExecution: async () => ({
+          get executeV2() {
+            reads.push("executeV2");
+            return withV2 ? executeV2 : undefined;
+          },
+          get execute() {
+            reads.push("execute");
+            return execute;
+          },
+        }),
+      });
+      const context = await fixture.prepare();
+      expect(reads).toEqual(withV2 ? ["executeV2"] : ["executeV2", "execute"]);
+      expect(context.executionTarget).toEqual({
+        kind: "plugin",
+        execute: withV2 ? executeV2 : execute,
+      });
+    },
+  );
+
   it("honors an explicit auth agent directory independently of session identity", async () => {
     const { dir } = fixture.session;
     const modelOwnerAgentDir = path.join(dir, "ops-agent");
@@ -1301,6 +1333,9 @@ describe("prepareCliRunContext", () => {
       expectedText: "this run cannot safely finish full BOOTSTRAP.md",
     },
   ])("renders $name", async ({ nativeToolMode, transportsSystemPrompt, expectedText }) => {
+    registerTestMemoryPromptBuilder(({ availableTools }) =>
+      availableTools.has("write") ? ["Native file save instructions"] : [],
+    );
     const { dir } = fixture.session;
     const bootstrapPath = path.join(dir, "BOOTSTRAP.md");
     const config = {
@@ -1357,6 +1392,10 @@ describe("prepareCliRunContext", () => {
 
     expect(context.systemPrompt).toContain("## Bootstrap Pending");
     expect(context.systemPrompt).toContain(expectedText);
+    expect(context.systemPrompt.includes("Native file save instructions")).toBe(
+      nativeToolMode === "always-on",
+    );
+    expect(context.systemPromptReport.tools.entries).toEqual([]);
     if (nativeToolMode === "always-on") {
       expect(context.systemPrompt).toContain("## " + bootstrapPath);
       expect(context.systemPrompt).toContain("Complete the first-run ritual");
