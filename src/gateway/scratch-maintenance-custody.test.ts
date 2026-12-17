@@ -21,6 +21,7 @@ import {
   closeScratchCleanupCursor,
   type ScratchCleanupCursor,
 } from "../infra/scratch-cleanup.js";
+import { resolvePluginSourceCaptureFallbackPrefixAsync } from "../plugins/plugin-source-capture-path.js";
 import {
   bindSessionControllerSource,
   reserveSessionControllerSource,
@@ -123,6 +124,91 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 const config = { agents: { entries: { main: { workspace: "/fixture/project" } } } };
+
+it.each(["shared", "equal", "nested", "system-temp", "separate"])(
+  "protects %s runtime state in idle home scratch",
+  async (layout) => {
+    const tempDirs = createTrackedTempDirs();
+    let pass: Awaited<ReturnType<typeof prepareScratchMaintenanceTargets>> | undefined;
+    try {
+      const home = await fs.realpath(await tempDirs.make("scratch-home-"));
+      const scratch = path.join(home, ".openclaw", "tmp");
+      const state =
+        layout === "shared"
+          ? path.dirname(scratch)
+          : layout === "equal"
+            ? scratch
+            : path.join(layout === "nested" ? scratch : home, "custom", "state");
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("OPENCLAW_HOME", "");
+      vi.stubEnv("OPENCLAW_PROFILE", "");
+      vi.stubEnv("OPENCLAW_STATE_DIR", layout === "shared" ? "" : state);
+      if (layout === "system-temp") {
+        vi.stubEnv("TMPDIR", scratch);
+        vi.stubEnv("TMP", scratch);
+        vi.stubEnv("TEMP", scratch);
+      }
+      const tempCaptures = [
+        "openclaw-plugin-build-old",
+        "openclaw-model-catalog-old",
+        `${await resolvePluginSourceCaptureFallbackPrefixAsync(state)}old`,
+      ];
+      const runtime = [
+        "plugin-captures",
+        "agent-cli",
+        "agent-git",
+        "agent-github",
+        "openclaw",
+        "openclaw-123",
+        ...tempCaptures,
+        "node-workspace-transfer",
+        "skill-uploads",
+      ];
+      const persistent = ["openclaw.json", "agents/main/sessions.sqlite", "credentials/token"];
+      const now = Date.now();
+      const stale = new Date(now - SCRATCH_TTL_MS - 1000);
+      const files =
+        layout === "equal"
+          ? [...persistent, "old-scratch/proof"]
+          : [...runtime, "custom/state", "old-scratch"].map((name) => path.join(name, "proof"));
+      for (const relative of files) {
+        const file = path.join(scratch, relative);
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.writeFile(file, "old");
+        await fs.utimes(file, stale, stale);
+      }
+      pass = await prepareScratchMaintenanceTargets({
+        agents: { entries: { main: { workspace: home } } },
+      });
+      const targets = pass.targets.filter((target) => target.root === home);
+      if (layout === "equal") {
+        expect(targets).toEqual([]);
+      }
+      const result = await cleanScratch({
+        targets,
+        now,
+        cursor: {},
+        assertCurrent() {},
+        pause: async () => {},
+      });
+      expect(result.errors).toEqual([]);
+      const retained =
+        layout === "shared"
+          ? runtime
+          : layout === "equal"
+            ? ["agents", "credentials", "old-scratch", "openclaw.json"]
+            : layout === "nested"
+              ? ["custom"]
+              : layout === "system-temp"
+                ? tempCaptures
+                : [];
+      expect((await fs.readdir(scratch)).toSorted()).toEqual(retained.toSorted());
+    } finally {
+      pass?.release();
+      await tempDirs.cleanup();
+    }
+  },
+);
 
 it.each(["shared", "attachment", "library"])(
   "expires %s sandbox scratch only after queued work settles",

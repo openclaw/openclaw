@@ -69,6 +69,16 @@ it("expires only entries whose newest file is older than 24 hours, retaining bou
   }
 });
 
+it("skips excluded entries before walking their children", async () => {
+  const scratch = await fixture();
+  scratch.target.shouldSkipEntry = (name) => name === "protected";
+  const protectedFile = await scratch.file(".openclaw/tmp/protected/nested/proof");
+  const expired = await scratch.file(".openclaw/tmp/expired");
+  expect(await scratch.run()).toMatchObject({ scanned: 2, entriesRemoved: 1, errors: [] });
+  await expect(fs.readFile(protectedFile, "utf8")).resolves.toBe("proof");
+  await expect(fs.stat(expired)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
 it("retains a replacement entry when identity changes after expiry inspection", async () => {
   const f = await fixture();
   const directory = path.dirname(await f.file(".openclaw/tmp/expired/proof"));

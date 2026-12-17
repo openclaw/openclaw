@@ -19,6 +19,7 @@ import {
   captureWorktreeRunEndContext,
 } from "../agents/worktrees/run-end-lifecycle.js";
 import { readResolvedSessionStoreTargetsInWorker } from "../config/sessions/session-accessor.entry-read-runtime.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   getAgentRunContext,
@@ -27,7 +28,14 @@ import {
 } from "../infra/agent-run-registry.js";
 import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
 import { resolveUserPath } from "../infra/home-dir.js";
+import { resolveIdentityPathViaExistingAncestor } from "../infra/path-existence.js";
+import { isPathStrictlyInside } from "../infra/path-guards.js";
 import type { ScratchCleanupTarget } from "../infra/scratch-cleanup.js";
+import {
+  isLegacyPluginSourceCaptureName,
+  resolvePluginSourceCaptureFallbackPrefixAsync,
+  resolvePluginSourceCapturesDirectory,
+} from "../plugins/plugin-source-capture-path.js";
 import { listProjectRegistry } from "../projects/project-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sessionControllerMailboxes } from "../sessions/session-controller.mailbox.js";
@@ -38,6 +46,75 @@ import {
   sessionChanges,
 } from "../sessions/session-row-changes.js";
 import { resolveSessionWorkerPlacementContext } from "./session-worker-placement-context.js";
+
+const RUNTIME_STATE_TMP_ENTRIES = [
+  "agent-cli",
+  "agent-git",
+  "agent-github",
+  "node-workspace-transfer",
+  "skill-uploads",
+] as const;
+
+function comparisonKey(value: string) {
+  return process.platform === "win32" || process.platform === "darwin"
+    ? value.toLowerCase()
+    : value;
+}
+
+async function protectRuntimeState(
+  targets: ScratchCleanupTarget[],
+): Promise<ScratchCleanupTarget[]> {
+  const stateDir = resolveStateDir(process.env);
+  const identity = async (directory: string) =>
+    comparisonKey(await resolveIdentityPathViaExistingAncestor(directory));
+  const state = await identity(stateDir);
+  const stateTemp = await identity(path.join(stateDir, "tmp"));
+  const systemTemp = await identity(os.tmpdir());
+  const capturesEntry = comparisonKey(
+    path.basename(resolvePluginSourceCapturesDirectory(stateDir)),
+  );
+  let fallbackPrefix: string | undefined;
+  const retained: ScratchCleanupTarget[] = [];
+  for (const target of targets) {
+    const scratch = await identity(path.join(target.root, ".openclaw", "tmp"));
+    if (scratch === state) {
+      continue;
+    }
+    const protectedNames = new Set<string>();
+    for (const directory of [state, stateTemp]) {
+      if (isPathStrictlyInside(scratch, directory)) {
+        protectedNames.add(path.relative(scratch, directory).split(path.sep)[0]!);
+      }
+    }
+    const isStateTemp = scratch === stateTemp;
+    const isSystemTemp = scratch === systemTemp;
+    if (isStateTemp) {
+      protectedNames.add(capturesEntry);
+      for (const entry of RUNTIME_STATE_TMP_ENTRIES) {
+        protectedNames.add(entry);
+      }
+    }
+    if (isStateTemp || isSystemTemp) {
+      fallbackPrefix ??= comparisonKey(
+        await resolvePluginSourceCaptureFallbackPrefixAsync(stateDir),
+      );
+      const fallback = fallbackPrefix;
+      target.shouldSkipEntry = (entry) => {
+        const name = comparisonKey(entry);
+        return (
+          protectedNames.has(name) ||
+          (isStateTemp && /^openclaw(?:-\d+)?$/u.test(name)) ||
+          isLegacyPluginSourceCaptureName(name) ||
+          name.startsWith(fallback)
+        );
+      };
+    } else if (protectedNames.size) {
+      target.shouldSkipEntry = (entry) => protectedNames.has(comparisonKey(entry));
+    }
+    retained.push(target);
+  }
+  return retained;
+}
 
 function currentLocalRunSessions(cfg: OpenClawConfig) {
   let unboundSince = Infinity;
@@ -368,12 +445,14 @@ export async function prepareScratchMaintenanceTargets(
         (unboundSince < Infinity && createdAtByRoot.get(root)! >= unboundSince)
       );
     };
-    const targets: ScratchCleanupTarget[] = Array.from(roots, ([root, ids]) => ({
-      root,
-      kind: "checkout",
-      prepare,
-      isLive: () => isLive(root, ids),
-    }));
+    const targets: ScratchCleanupTarget[] = await protectRuntimeState(
+      Array.from(roots, ([root, ids]) => ({
+        root,
+        kind: "checkout",
+        prepare,
+        isLive: () => isLive(root, ids),
+      })),
+    );
     targets.push({ root: os.tmpdir(), kind: "coverage", isLive: () => false });
     return { targets, release };
   } catch (error) {
