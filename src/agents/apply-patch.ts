@@ -34,6 +34,7 @@ import {
   withFileMutationQueueKeysResolution,
 } from "./sessions/tools/file-mutation-queue.js";
 import { ToolInputError } from "./tool-input-error.js";
+import { resolveHostRootAsync } from "./workspace-write-scope.js";
 
 export type ApplyPatchSummary = {
   added: string[];
@@ -740,18 +741,22 @@ async function resolvePatchPath(
   }
 
   const workspaceOnly = options.workspaceOnly !== false;
+  const root = options.root ?? options.cwd;
   const resolved = workspaceOnly
     ? (
         await assertSandboxPath({
           filePath,
           cwd: options.cwd,
-          root: options.root ?? options.cwd,
+          root,
           allowLinkedWorktrees: !options.strictWorkspaceRoot,
           allowFinalSymlinkForUnlink: aliasPolicy.allowFinalSymlinkForUnlink,
           allowFinalHardlinkForUnlink: aliasPolicy.allowFinalHardlinkForUnlink,
         })
       ).resolved
     : resolvePathFromInput(filePath, options.cwd);
+  if (workspaceOnly && options.strictWorkspaceRoot) {
+    await resolveHostRootAsync(root, resolved, options.strictWorkspaceRoot);
+  }
   return {
     resolved,
     queueKey: await resolveFileMutationQueueKey(resolved),

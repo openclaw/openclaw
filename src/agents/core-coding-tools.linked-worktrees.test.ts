@@ -143,6 +143,7 @@ function fileTools(
   root: string,
   options: {
     codingRoot?: string;
+    strictWorkspaceRoot?: boolean;
     attachmentReadRoot?: string;
     prepareHostFileMutation?: HostFileMutationPreparer;
   } = {},
@@ -435,15 +436,7 @@ it.skipIf(process.platform === "win32")(
   },
 );
 
-it.each([
-  "separate directory",
-  "regular worktree marker",
-  "symlinked worktree marker",
-  "relocated administration directory",
-  "private directory above the checkout",
-  "marker pointing to private storage",
-  "nested empty marker",
-])("edits a nested checkout README and protects Git storage with a %s", async (layout) => {
+async function createNestedCheckout(layout: string) {
   const parent = await fs.realpath(tempDirs.make("openclaw-workspace-enclosing-storage-"));
   const fixture = path.join(parent, "workspace");
   await fs.mkdir(fixture);
@@ -495,6 +488,44 @@ it.each([
       bindings.unshift(workspaceAlias);
     }
   }
+  return {
+    root,
+    readme,
+    alias,
+    storage,
+    bindings,
+    relocated: relocateAdmin ? relocated : undefined,
+  };
+}
+
+it("preserves both files when a strict patch would delete Git metadata after a README", async () => {
+  const { root, readme } = await createNestedCheckout("relocated administration directory");
+  const description = path.join(root, "administration", "description");
+  await fs.writeFile(readme, "draft\n");
+  const execute = fileTools(root, { strictWorkspaceRoot: true });
+  await expect(
+    execute("apply_patch", {
+      input: `*** Begin Patch\n*** Delete File: ${readme}\n*** Delete File: ${description}\n*** End Patch`,
+    }),
+  ).rejects.toThrow(/Git metadata/);
+  await expect.soft(fs.readFile(readme, "utf8")).resolves.toBe("draft\n");
+  await expect.soft(fs.readFile(description, "utf8")).resolves.toBe("created\n");
+  await execute("apply_patch", {
+    input: `*** Begin Patch\n*** Delete File: ${readme}\n*** Add File: ${readme}\n+replaced\n*** End Patch`,
+  });
+  await expect(fs.readFile(readme, "utf8")).resolves.toBe("replaced\n");
+});
+
+it.each([
+  "separate directory",
+  "regular worktree marker",
+  "symlinked worktree marker",
+  "relocated administration directory",
+  "private directory above the checkout",
+  "marker pointing to private storage",
+  "nested empty marker",
+])("edits a nested checkout README and protects Git storage with a %s", async (layout) => {
+  const { root, readme, alias, storage, bindings, relocated } = await createNestedCheckout(layout);
   for (const workspace of bindings) {
     await fs.writeFile(readme, "draft\n");
     const execute = fileTools(workspace);
@@ -502,7 +533,7 @@ it.each([
     await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
     const description = path.join(workspace === root ? alias : storage, "description");
     await expectMutationsDenied(execute, description, /Git metadata/);
-    if (relocateAdmin) {
+    if (relocated) {
       await expectMutationsDenied(execute, path.join(relocated, "description"), /Git metadata/);
     }
   }
