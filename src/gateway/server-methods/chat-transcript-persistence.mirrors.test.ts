@@ -30,6 +30,7 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
+import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { createGatewayMetadataCloseFixture } from "../server-close.metadata.test-support.js";
 import {
   enrichAssistantTranscriptMediaForRun,
@@ -391,9 +392,10 @@ async function withTranscriptFixture(
   run: (fixture: Awaited<ReturnType<typeof seedTranscript>>) => Promise<void>,
   singleText = false,
   mixedDisplay = false,
+  mediaOnly = false,
 ): Promise<void> {
   await withOpenClawTestState({ label: "generated-media-transcript" }, async (state) => {
-    await run(await seedTranscript(state, lifecycleRevision, singleText, mixedDisplay));
+    await run(await seedTranscript(state, lifecycleRevision, singleText, mixedDisplay, mediaOnly));
   });
 }
 
@@ -402,6 +404,7 @@ async function seedTranscript(
   lifecycleRevision: SessionLifecycleRevisionExpectation,
   singleText: boolean,
   mixedDisplay: boolean,
+  mediaOnly: boolean,
 ) {
   setRuntimeConfigSnapshot({});
   const scope = {
@@ -430,9 +433,12 @@ async function seedTranscript(
     url: "/api/chat/media/outgoing/agent%3Amain%3Agenerated-media/second-sheet/full",
     alt: "second-sheet.png",
   };
-  const finalText = `${caption}\nMEDIA:${generatedMediaUrl}\n${secondCaption}\nMEDIA:${secondMediaUrl}\n${choice}`;
+  const multipleMedia = mixedDisplay && !mediaOnly;
+  const finalText = mediaOnly
+    ? `MEDIA:${generatedMediaUrl}`
+    : `${caption}\nMEDIA:${generatedMediaUrl}\n${secondCaption}\nMEDIA:${secondMediaUrl}\n${choice}`;
   const commentary = text(
-    progressText,
+    mediaOnly ? "Checking." : progressText,
     JSON.stringify({ v: 1, id: "progress", phase: "commentary" }),
   );
   const warning = text(warningText);
@@ -453,7 +459,7 @@ async function seedTranscript(
     assistant(
       MESSAGE_ID,
       mixedDisplay
-        ? [text(`${progressText}\n${finalText}`)]
+        ? [text(`${commentary.text}\n${finalText}`)]
         : singleText
           ? [
               text(
@@ -513,40 +519,45 @@ async function seedTranscript(
         runId,
         expectedLifecycleRevision: lifecycleRevision,
         content: [
-          text(
-            [
-              "Earlier narration.",
-              caption,
-              ...(mixedDisplay ? [secondCaption] : []),
-              choice,
-              ...(usage ? [usage] : []),
-            ].join(separator),
-          ),
+          ...(mediaOnly
+            ? []
+            : [
+                text(
+                  [
+                    "Earlier narration.",
+                    caption,
+                    ...(multipleMedia ? [secondCaption] : []),
+                    choice,
+                    ...(usage ? [usage] : []),
+                  ].join(separator),
+                ),
+              ]),
           ...mediaGroup,
-          ...(mixedDisplay ? [secondMediaBlock] : []),
+          ...(multipleMedia ? [secondMediaBlock] : []),
         ],
         mediaBySource: new Map([
           [generatedMediaUrl, mediaGroup],
-          ...(mixedDisplay
+          ...(multipleMedia
             ? [[secondMediaUrl, [secondMediaBlock]] satisfies [string, typeof mediaGroup]]
             : []),
         ]),
         responseUsageLine: usage,
-        mediaUrls: [generatedMediaUrl, ...(mixedDisplay ? [secondMediaUrl] : [])],
+        mediaUrls: [generatedMediaUrl, ...(multipleMedia ? [secondMediaUrl] : [])],
       }),
   };
 }
 describe("generated-media transcript enrichment", () => {
-  it.each<[SessionLifecycleRevisionExpectation, boolean, string?, boolean?]>([
+  it.each<[SessionLifecycleRevisionExpectation, boolean, string?, boolean?, boolean?]>([
     [null, false],
     ["initial-revision", false],
     ["initial-revision", true],
     ["initial-revision", true, "Usage: 12 in / 3 out"],
     ["initial-revision", false, undefined, true],
     ["initial-revision", false, "Usage: 12 in / 3 out", true],
+    ["initial-revision", false, undefined, true, true],
   ])(
-    "preserves signed captions, media order, warnings, and replay (revision=%s, singleText=%s, usage=%s, mixedDisplay=%s)",
-    async (revision, singleText, usage?: string, mixedDisplay = false) => {
+    "preserves signed captions, media order, warnings, and replay (revision=%s, singleText=%s, usage=%s, mixedDisplay=%s, mediaOnly=%s)",
+    async (revision, singleText, usage?: string, mixedDisplay = false, mediaOnly = false) => {
       await withTranscriptFixture(
         revision,
         async ({ enrich, snapshot, mediaBlock, secondMediaBlock, commentary }) => {
@@ -576,20 +587,28 @@ describe("generated-media transcript enrichment", () => {
             assert(Array.isArray(display));
             expect(display.filter((block) => isRecord(block) && block.type === "image")).toEqual([
               mediaBlock,
-              ...(mixedDisplay ? [secondMediaBlock] : []),
+              ...(mixedDisplay && !mediaOnly ? [secondMediaBlock] : []),
             ]);
             expect(
-              displayOrder(display.filter((block) => isRecord(block) && block.type !== "thinking")),
+              displayOrder(
+                display.filter((block) => isRecord(block) && block.type !== "thinking"),
+              ).filter((value) => !mediaOnly || value !== ""),
             ).toEqual([
-              ...(mixedDisplay ? [progressText] : []),
-              caption,
-              "image",
-              ...(singleText ? [warningText] : []),
-              ...(mixedDisplay ? [secondCaption, "image"] : []),
-              choice + (usage ? `\n${usage}` : ""),
+              ...(mixedDisplay ? [commentary.text] : []),
+              ...(mediaOnly
+                ? ["image"]
+                : [
+                    caption,
+                    "image",
+                    ...(singleText ? [warningText] : []),
+                    ...(mixedDisplay ? [secondCaption, "image"] : []),
+                    choice + (usage ? `\n${usage}` : ""),
+                  ]),
             ]);
             if (mixedDisplay) {
               expect(display[0]).toEqual(commentary);
+            }
+            if (mixedDisplay && !mediaOnly) {
               expect(
                 display
                   .filter((block) => isRecord(block) && block.type === "text")
@@ -600,10 +619,33 @@ describe("generated-media transcript enrichment", () => {
           }
 
           await expect(enrich(RUN_ID, usage)).resolves.toEqual({ messageId: MESSAGE_ID });
-          expect(snapshot()).toEqual(after);
+          const replayed = snapshot();
+          if (mediaOnly) {
+            const ownership = [after, replayed].map(({ rows }) => {
+              const message = rows.find((row) => row.event.id === MESSAGE_ID)?.event.message;
+              const projected = projectChatDisplayMessages([message], {
+                includeCommentaryFallbacks: true,
+              });
+              const counts = { final: 0, commentary: 0 };
+              for (const row of projected) {
+                assert(isRecord(row) && Array.isArray(row.content));
+                const images = row.content.filter(
+                  (block) => isRecord(block) && block.type === "image",
+                );
+                counts[row.openclawStreamFallback ? "commentary" : "final"] += images.length;
+              }
+              return counts;
+            });
+            expect(ownership).toEqual([
+              { final: 1, commentary: 0 },
+              { final: 1, commentary: 0 },
+            ]);
+          }
+          expect(replayed).toEqual(after);
         },
         singleText,
         mixedDisplay,
+        mediaOnly,
       );
     },
   );

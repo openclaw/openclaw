@@ -558,15 +558,20 @@ it.each([
   },
 );
 
-it.each([false, true])(
-  "keeps a mixed native answer (separate tool snapshot=%s)",
-  async (separateToolSnapshot) => {
+it.each<[boolean, boolean?]>([[false], [true], [false, true]])(
+  "keeps a mixed native answer (separate tool snapshot=%s, late tool snapshot=%s)",
+  async (separateToolSnapshot, lateToolSnapshot = false) => {
     const { target, context } = await prepareHistoryRun("mixed-held", "mixed-held-run");
     const replies: CliNativeReply[] = [];
-    const parser = createClaudeParser({ onNativeReply: (reply) => replies.push(reply) });
+    const tools: string[] = [];
+    const parser = createClaudeParser({
+      onNativeReply: (reply) => replies.push(reply),
+      onToolUseStart: ({ toolCallId }) => tools.push(toolCallId),
+    });
     const note = { type: "text", text: "Checking." };
     const tool = { type: "tool_use", id: "read", name: "Read", input: {} };
     const answer = { type: "text", text: "The answer is 42." };
+    const afterAnswerTool = { type: "tool_use", id: "after-answer", name: "Read", input: {} };
     const snapshot = (uuid: string, content: unknown[], id = "parent") => ({
       type: "assistant",
       uuid,
@@ -583,10 +588,11 @@ it.each([false, true])(
           event: {
             type: "content_block_start",
             index: 3,
-            content_block: { type: "tool_use", id: "after-answer", name: "Read", input: {} },
+            content_block: afterAnswerTool,
           },
         },
         { type: "stream_event", event: { type: "content_block_stop", index: 3 } },
+        ...(lateToolSnapshot ? [snapshot("late", [note, tool, answer, afterAnswerTool])] : []),
         { type: "result", subtype: "success", result: answer.text, openclaw_interim_result: true },
         snapshot("final", [{ type: "text", text: "Done." }], "child"),
         { type: "result", subtype: "success", result: "Done." },
@@ -594,6 +600,7 @@ it.each([false, true])(
       ),
     );
     parser.finish();
+    expect(tools).toEqual(["read", "after-answer"]);
     execute.mockImplementationOnce(async (_context, _session, options) => {
       for (const reply of replies) {
         options?.onNativeReply?.(reply);
@@ -603,7 +610,7 @@ it.each([false, true])(
     await runPreparedCliAgent(context);
     const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
     const noteCount = separateToolSnapshot ? 2 : 1;
-    expect(history).toHaveLength(noteCount + 2);
+    expect(history).toHaveLength(noteCount + 2 + (lateToolSnapshot ? 1 : 0));
     expect(history.slice(0, noteCount)).toMatchObject([
       { __openclaw: { externalId: "note" }, openclawStreamFallback: { source: "segment" } },
       ...(separateToolSnapshot
@@ -614,9 +621,26 @@ it.each([false, true])(
       __openclaw: { externalId: "answer" },
       content: [{ text: note.text + answer.text }],
     });
+    expect(
+      projectChatDisplayMessages(history, { includeCommentaryFallbacks: true })
+        .map(asOptionalRecord)
+        .filter((row) => row && !row.openclawStreamFallback)
+        .map((row) => projectSessionDisplayMessage(row, { view: "display" })?.text),
+    ).toEqual([answer.text, "Done."]);
     expect(history[noteCount]).not.toHaveProperty("openclawStreamFallback");
-    expect(history[noteCount + 1]).toMatchObject({ content: [{ text: "Done." }] });
-    expect(history[noteCount + 1]).not.toHaveProperty("openclawStreamFallback");
+    if (lateToolSnapshot) {
+      expect(history[noteCount + 1]).toMatchObject({
+        __openclaw: { externalId: "late" },
+        content: [{ text: note.text + answer.text }],
+        openclawStreamFallback: { source: "segment" },
+      });
+      expect(
+        projectSessionDisplayMessage(history[noteCount + 1], { view: "model-context" }),
+      ).toEqual({ role: "assistant", text: note.text + answer.text });
+    }
+    const finalIndex = noteCount + 1 + (lateToolSnapshot ? 1 : 0);
+    expect(history[finalIndex]).toMatchObject({ content: [{ text: "Done." }] });
+    expect(history[finalIndex]).not.toHaveProperty("openclawStreamFallback");
     const canonicalAnswer = structuredClone(history[noteCount]);
     expect(projectSessionDisplayMessage(history[noteCount], { view: "model-context" })).toEqual({
       role: "assistant",

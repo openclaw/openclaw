@@ -52,7 +52,7 @@ export function createClaudeNativeReplies(
           callbacks.onNativeReply?.(candidate.reply);
         }
       }
-      if (exceptExternalId !== undefined) {
+      if (exceptExternalId !== undefined && replies.get(exceptExternalId)?.sourceText.trim()) {
         for (const id of replies.keys()) {
           if (id !== exceptExternalId) {
             replies.delete(id);
@@ -144,6 +144,9 @@ export function createClaudeNativeReplies(
       }
       for (const candidate of candidates) {
         const wholeAnswer = candidate.reply.text.trim() === accepted;
+        if (!candidate.sourceText.trim() && !wholeAnswer) {
+          continue;
+        }
         if (
           candidate.reply.commentary ||
           (candidate.reply.answerStart !== undefined && wholeAnswer)
@@ -238,7 +241,7 @@ export function createClaudeNativeReplies(
         ids.add(externalId);
       }
       if (callbacks.onNativeReply || callbacks.onNativeReplyRejected) {
-        if (!segmentHasReplies) {
+        if (!segmentHasReplies && answerText) {
           replies.clear();
           segmentHasReplies = true;
         }

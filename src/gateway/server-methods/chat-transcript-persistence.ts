@@ -283,6 +283,9 @@ export function buildAssistantDisplayRewrite(params: {
           sanitizeAssistantDisplayText(candidate.text) === visibleText,
       );
       if (hasManagedSlot && (retainOriginalText || matchingText.length > 0 || !visibleText)) {
+        if (displayOwnsFinal && !visibleText) {
+          content.push({ ...block, text: "" });
+        }
         for (const segment of segments) {
           if (segment.type === "media") {
             const group = params.mediaBySource.get(
