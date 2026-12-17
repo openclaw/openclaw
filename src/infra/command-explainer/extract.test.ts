@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { Parser, Tree } from "web-tree-sitter";
+import { parseEnvInvocationPrelude } from "../command-carriers.js";
 import { CommandExplanationWorkLimitError, explainShellCommand } from "./extract.js";
 import { formatCommandSpans } from "./format.js";
 import { getBashParserForCommandExplanation } from "./tree-sitter-runtime.js";
@@ -307,6 +308,38 @@ describe("command explainer tree-sitter runtime", () => {
     expect(formatCommandSpans(explanation)).toContainEqual({
       startIndex,
       endIndex: startIndex + argv[0].length,
+    });
+  });
+
+  it("keeps an empty split script separate from its positional arguments", async () => {
+    const split = 'sh -c "" "echo \\"hi\\""';
+    const source = "env -S '" + split + "'";
+    const explanation = await explainShellCommand(source);
+    expect(explanation.nestedCommands).toEqual([]);
+    expect(formatCommandSpans(explanation)).toEqual([{ startIndex: 0, endIndex: 3 }]);
+    expect(parseEnvInvocationPrelude(["env", "-S", split])?.splitArgv).toEqual([
+      "sh",
+      "-c",
+      "",
+      'echo "hi"',
+    ]);
+  });
+
+  it("keeps split argument positions after a quoted empty word", async () => {
+    const split = "sh -c 'echo hi' ''";
+    expect(parseEnvInvocationPrelude(["env", "-S", split])?.splitArgv).toEqual([
+      "sh",
+      "-c",
+      "echo hi",
+      "",
+    ]);
+    const source = 'env -S "' + split + '"';
+    const explanation = await explainShellCommand(source);
+    expectCommand(explanation.nestedCommands, ["echo", "hi"]);
+    const startIndex = source.indexOf("echo");
+    expect(formatCommandSpans(explanation)).toContainEqual({
+      startIndex,
+      endIndex: startIndex + 4,
     });
   });
 

@@ -432,7 +432,15 @@ export async function analyzeNodeApprovalRequirement(params: {
     approvalCwd,
   );
   await addCommandEval(policyCommandEvals, params.request.command.trim(), params.request.workdir);
-  let analysisOk = baseAllowlistEval.analysisOk;
+  const exactPosixTransport =
+    preparedCommand.ok &&
+    preparedShellPayload === params.request.command &&
+    params.target.argv[0] === "/bin/sh" &&
+    params.target.argv.length === params.prepared.argv.length &&
+    params.target.argv.every((arg, index) => arg === params.prepared.argv[index]);
+  let analysisOk = exactPosixTransport
+    ? autoReviewBindingEval.analysisOk
+    : baseAllowlistEval.analysisOk;
   let allowlistSatisfied = false;
   let remoteAllowlistSatisfied = false;
   let durableApprovalSatisfied = false;

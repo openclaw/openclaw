@@ -136,6 +136,27 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     expect(await evaluate(command)).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
   });
 
+  it.each(["echo {1..2} \\ label", "bash -c 'echo {1..2} \\ label'"])(
+    "leaves whitespace recovery incomplete for a brace expression in %s",
+    async (command) => {
+      expect(await evaluate(command)).toMatchObject({
+        analysisOk: false,
+        allowlistSatisfied: false,
+        authorizationPlan: { reason: "unparsed-source" },
+      });
+    },
+  );
+
+  it("preserves quoted braces during literal whitespace recovery", async () => {
+    const result = await evaluate("true '{1..2}' \\ label");
+    expect(result.allowlistSatisfied).toBe(true);
+    expect(result.authorizationPlan?.groups[0]?.candidates[0]?.sourceSegment.argv).toEqual([
+      "true",
+      "{1..2}",
+      " label",
+    ]);
+  });
+
   it("requires complete coverage before using an exact wrapper plan", async () => {
     const plan = async (payload: string) =>
       planExecAuthorization({
@@ -267,11 +288,16 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
-  it.each(["darwin", "linux"])(
-    "preserves escaped whitespace in %s node preflight",
-    async (platform) => {
+  it.each(
+    ["darwin", "linux"].flatMap((platform) => [
+      { platform, command: "true label\\ ", allowed: true, expected: ["true", "label "] },
+      { platform, command: "true \\\\ # note", allowed: true, expected: undefined },
+      { platform, command: "true \\ # note", allowed: false, expected: undefined },
+    ]),
+  )(
+    "analyzes the prepared payload in $platform node preflight for $command",
+    async ({ platform, command, allowed, expected }) => {
       const cwd = makeExecApprovalsTempDir();
-      const command = "true label\\ ";
       const argv = buildNodeShellCommand(command, platform);
       const prepared = await buildSystemRunApprovalPlan({
         command: argv,
@@ -323,8 +349,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
         hostAsk: execPolicy.ask,
       });
       expect(result).toMatchObject({
-        allowlistSatisfied: true,
-        autoReviewArgv: ["true", "label "],
+        analysisOk: allowed,
+        allowlistSatisfied: allowed,
+        autoReviewArgv: expected,
       });
     },
   );

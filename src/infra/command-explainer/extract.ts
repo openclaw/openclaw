@@ -558,7 +558,7 @@ function visitNode(
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
     const words =
       missing && nameNode && !node.hasError && missing.startIndex >= nameNode.endIndex
-        ? recoverLiteralWords(coverage.source, nameNode.endIndex, node)
+        ? recoverLiteralWords(coverage.source, nameNode.endIndex, node, COMMAND_ARGUMENT_NODE_TYPES)
         : null;
     const parsed = argvFromCommand(node, nameNode, state, words);
     if (parsed && words) {

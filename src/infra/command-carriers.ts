@@ -154,29 +154,29 @@ function resolveEnvSplitPayload(
 ): { argv: string[]; assignmentKeys: string[] } | null {
   const parent = sourcesByTrailingCount?.[trailingArgv.length];
   const tokens: EnvSplitToken[] = [];
-  const innerArgv = splitShellArgs(
-    payload,
-    sourcesByTrailingCount && {
-      onCharacter(index, start, end) {
-        const token: EnvSplitToken = (tokens[index] ??= {
-          trailing: parent?.trailing ?? trailingArgv.length,
-          start: [],
-          end: [],
-        });
-        token.start.push(parent?.start[offset + start] ?? offset + start);
-        token.end[token.start.length] = parent?.end[offset + end] ?? offset + end;
-      },
-    },
-  );
+  const innerArgv = splitShellArgs(payload, {
+    preserveEmptyQuotes: true,
+    onCharacter: sourcesByTrailingCount
+      ? (index, start, end) => {
+          const token: EnvSplitToken = (tokens[index] ??= {
+            trailing: parent?.trailing ?? trailingArgv.length,
+            start: [],
+            end: [],
+          });
+          token.start.push(parent?.start[offset + start] ?? offset + start);
+          token.end[token.start.length] = parent?.end[offset + end] ?? offset + end;
+        }
+      : undefined,
+  });
   if (!innerArgv || innerArgv.length === 0) {
     return null;
   }
   const carriedArgv = [...innerArgv, ...trailingArgv];
   if (sourcesByTrailingCount) {
-    sourcesByTrailingCount.length = carriedArgv.length;
-    for (const [index, token] of tokens.entries()) {
+    sourcesByTrailingCount.length = trailingArgv.length;
+    tokens.forEach((token, index) => {
       sourcesByTrailingCount[carriedArgv.length - index - 1] = token;
-    }
+    });
   }
   const innerEnvArgv = ["env", ...carriedArgv];
   const inner = parseEnvInvocationPrelude(innerEnvArgv, depth + 1, sourcesByTrailingCount);

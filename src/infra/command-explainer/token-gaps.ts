@@ -14,6 +14,7 @@ export function recoverLiteralWords(
   source: string,
   nameEnd: number,
   command: TreeSitterNode,
+  argumentTypes: ReadonlySet<string>,
 ): RecoveredWord[] | null {
   if (source[nameEnd] !== " " && source[nameEnd] !== "\t") {
     return null;
@@ -32,6 +33,9 @@ export function recoverLiteralWords(
   }
   let cursor = nameEnd;
   for (const node of command.childrenForFieldName("argument")) {
+    if (!argumentTypes.has(node.type)) {
+      return null;
+    }
     const word = shellWordValue(node);
     if (word.kind !== "literal") {
       return null;
