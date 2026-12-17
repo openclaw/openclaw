@@ -189,6 +189,42 @@ describe("topic-name-cache", () => {
     expect((await readTelegramTopicSnapshot("456", current)).get(77)).toEqual(replacement);
   });
 
+  it("distinguishes a quoted group creation from the current forum title", async () => {
+    const chat = { id: -1001, type: "supergroup" as const, title: "Team", is_forum: true as const };
+    const threadId = 7;
+    const scope = "group-quotes";
+    const quote = {
+      message_id: 8,
+      date: 2,
+      chat,
+      reply_to_message: {
+        message_id: threadId,
+        date: 1,
+        chat,
+        reply_to_message: undefined,
+        from: { id: 42, is_bot: true, first_name: "Assistant" },
+        forum_topic_created: { name: "Budget", icon_color: 7322096 },
+      },
+    };
+    const read = () => resolveTelegramForumTopicMetadata({ msg: quote, scope, threadId });
+    expect(await read()).toMatchObject({
+      creatorUserId: 42,
+      topicName: "Budget",
+      nameSource: "quoted",
+    });
+    await resolveTelegramForumTopicMetadata({
+      msg: { date: 3, message_id: 9, chat, forum_topic_edited: { name: "Invoices" } },
+      scope,
+      threadId,
+    });
+    resetTelegramTopicNameCacheForTest();
+    expect(await read()).toMatchObject({
+      creatorUserId: 42,
+      topicName: "Invoices",
+      nameSource: "explicit",
+    });
+  });
+
   it("retains status while waiting for a topic name", async () => {
     await updateTopicMetadata(-100123, 42, { name: "Deployments", creatorUserId: 7 });
     await updateTopicMetadata(-100123, 42, { name: "CI/CD" });
@@ -292,49 +328,6 @@ describe("topic-name-cache", () => {
       expect(current?.name).toBeUndefined();
     },
   );
-
-  it("recovers the forum creator and icon without reviving an implicit title from a reply", async () => {
-    const chat = {
-      id: -1001,
-      type: "supergroup" as const,
-      title: "Discussion",
-      is_forum: true as const,
-    };
-    const scope = resolveTelegramAccountTopicCacheScope("forum", "work");
-    const info = await resolveTelegramForumTopicMetadata({
-      msg: {
-        message_id: 9,
-        date: 2,
-        chat,
-        text: "Follow up",
-        reply_to_message: {
-          message_id: 7,
-          date: 1,
-          chat,
-          reply_to_message: undefined,
-          from: { id: 42, is_bot: true, first_name: "Assistant" },
-          forum_topic_created: {
-            name: "Old draft",
-            icon_color: 7322096,
-            icon_custom_emoji_id: "123",
-            is_name_implicit: true,
-          },
-        },
-      },
-      scope,
-      threadId: 7,
-    });
-    expect(info).toEqual({ creatorUserId: 42, topicName: undefined, nameSource: "quoted" });
-    resetTelegramTopicNameCacheForTest();
-    const persisted = await getTopicMetadata(chat.id, 7, scope);
-    expect(persisted).toMatchObject({
-      iconColor: 7322096,
-      iconCustomEmojiId: "123",
-      creatorUserId: 42,
-    });
-    expect(persisted?.name).toBeUndefined();
-    expect(persisted?.nameSource).toBeUndefined();
-  });
 
   it.each([
     { message_id: 7 },

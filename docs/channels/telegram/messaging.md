@@ -268,16 +268,20 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 
   </Accordion>
 
-  <Accordion title="Topic auto-naming">
-    In DMs with topics, `channels.telegram.autoTopicLabel` defaults to `true`. OpenClaw uses the first eligible non-command message to replace an automatic Telegram title. It can retry after failure.
+  <Accordion title="DM topic auto-naming">
+    For private chats with topics enabled, OpenClaw can name a topic from the first eligible message that isn't a command. `channels.telegram.autoTopicLabel` defaults to `true` and applies only to private chats.
 
-    Explicit session labels and chosen titles survive cache eviction. Older sessions may treat an unmarked `New Thread` as a placeholder. Set a session label to keep it.
+    In a group, choose the name when you create the topic or use `openclaw message thread edit` to rename it. After Telegram confirms a rename, OpenClaw refreshes the existing topic session. It leaves separately bound sessions alone.
+
+    OpenClaw preserves explicit session labels and titles you or the bot chose. When Telegram marks a title as automatic, OpenClaw can replace it after your first message and retry if naming fails.
+
+    If you choose `New Thread` yourself, the session remembers that choice even after the topic leaves the cache. Older records can lack that information. OpenClaw treats an unmarked `New Thread` as a placeholder. Set a session label to keep that title on an older session.
 
     - `false` disables automatic naming.
     - `true` uses the built-in naming prompt.
     - `{ enabled: false }` also disables naming; `{ prompt: "..." }` enables it with a custom prompt.
 
-    `direct.<chatId>.autoTopicLabel` overrides `channels.telegram.accounts.<accountId>.autoTopicLabel`. This example enables naming for one DM.
+    Account settings use `channels.telegram.accounts.<accountId>.autoTopicLabel`. A per-chat `direct.<chatId>.autoTopicLabel` setting overrides the account setting. For example, disable naming by default and enable it for one DM:
 
 ```json5
 {
@@ -294,9 +298,7 @@ Ordinary text batches are bounded to 12 messages and 50,000 characters. Their co
 }
 ```
 
-    For forums, opt in with `channels.telegram.groups.<chatId>.autoTopicLabel` set to `true` or `{ prompt: "..." }`. The bot needs edit permission and must have seen Telegram create the topic with an automatic title. General, inboxes and manual titles are excluded. `actions.editForumTopic: false` disables forum naming.
-
-    Naming runs in the background. Failed or empty results leave the name unchanged.
+    Naming runs in the background without delaying reply delivery. An empty result or a naming failure leaves the topic name unchanged.
 
   </Accordion>
 

@@ -34,7 +34,7 @@ export function isAutomaticTelegramTopicName(
 
 type TopicEntry = {
   name?: string;
-  nameSource?: TelegramTopicNameSource | "forum-implicit";
+  nameSource?: TelegramTopicNameSource;
   creatorUserId?: number;
   iconColor?: number;
   iconCustomEmojiId?: string;
@@ -596,7 +596,9 @@ export const topicControlMetadata = {
 export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
-  creation: Omit<TopicEntry, "updatedAt" | "contentRevision" | "botUserId" | "closed">,
+  creation: Omit<TopicEntry, "updatedAt" | "contentRevision" | "botUserId" | "closed"> & {
+    name: string;
+  },
   scope: TelegramTopicCacheScope | undefined,
   origin: "inbound" | "outbound",
 ): Promise<void> {

@@ -717,6 +717,81 @@ describe("Telegram physical send acceptance over HTTP", () => {
     expect(requests).toEqual([{ method: "getChat", fields: { chat_id: "@platformbound" } }]);
   });
 
+  it.each(["renamed", "already named", "bound", "missing"] as const)(
+    "refreshes only the existing native session after a forum edit (%s)",
+    async (mode) => {
+      await withTopicStore(async () => {
+        const storePath = resolveStorePath(undefined, { agentId: "main" });
+        const scope = { storePath, sessionKey: "agent:main:telegram:group:-1001:topic:77" };
+        const accountId = "default";
+        const before = mode === "missing" ? undefined : await recordSessionMetaFromInbound({
+          ...scope,
+          ctx: {
+            Provider: "telegram",
+            ChatType: "group",
+            From: "telegram:group:-1001:topic:77",
+            To: "telegram:-1001",
+            AccountId: accountId,
+            MessageThreadId: 77,
+            TopicName: "Budget",
+            GroupSubject: "Engineering",
+          },
+        });
+        if (mode !== "missing") {
+          expect(before).toMatchObject({ topicName: "Budget" });
+        }
+        if (mode === "already named") {
+          rejections.push("Bad Request: TOPIC_NOT_MODIFIED");
+        }
+        const adapter: SessionBindingAdapter = {
+          channel: "telegram",
+          accountId,
+          listBySession: () => [],
+          resolveByConversation: (conversation) =>
+            conversation.conversationId === "-1001:topic:77"
+              ? {
+                  bindingId: "review",
+                  targetKind: "session",
+                  targetSessionKey: scope.sessionKey,
+                  conversation,
+                  status: "active",
+                  boundAt: 1,
+                }
+              : null,
+        };
+        if (mode === "bound") {
+          registerSessionBindingAdapter(adapter);
+        }
+        try {
+          const result = await renameForumTopicTelegram("-1001", 77, "Invoices", {
+            cfg,
+            accountId,
+            api: bot.api,
+          });
+          expect(result.warning).toBeUndefined();
+          expect(requests.map(({ method }) => method)).toEqual(["editForumTopic"]);
+          expect(await getTopicMetadata("-1001", 77, resolveTelegramTopicNameCacheScope({ cfg, accountId }))).toMatchObject({ name: "Invoices" });
+          const updated = await getSessionEntryAsync(scope);
+          if (mode === "missing" || mode === "bound") {
+            expect(updated).toEqual(before);
+            return;
+          }
+          expect(updated).toMatchObject({
+            topicName: "Invoices",
+            subject: "Engineering",
+            sessionId: before?.sessionId,
+            updatedAt: before?.updatedAt,
+          });
+          expect(updated?.delivery).toEqual(before?.delivery);
+        } finally {
+          if (mode === "bound") {
+            unregisterSessionBindingAdapter({ channel: "telegram", accountId, adapter });
+          }
+        }
+      });
+    },
+  );
+
   it("matches private topic titles before editing a shared account session", async () => {
     await withTopicStore(async () => {
       const scope = {

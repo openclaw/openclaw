@@ -31,7 +31,6 @@ export async function resolveTelegramForumTopicMetadata(params: {
 }) {
   const { msg, threadId, scope } = params;
   const chatId = msg.chat.id;
-  const direct = msg.chat.type === "private";
   const recordCreation = (
     creation: NonNullable<Message["forum_topic_created"]>,
     creatorUserId?: number,
@@ -41,14 +40,8 @@ export async function resolveTelegramForumTopicMetadata(params: {
       chatId,
       threadId,
       {
-        name: quoted && creation.is_name_implicit ? undefined : creation.name,
-        nameSource: quoted
-          ? "quoted"
-          : !creation.is_name_implicit
-            ? "created"
-            : direct
-              ? "automatic"
-              : "forum-implicit",
+        name: creation.name,
+        nameSource: quoted ? "quoted" : creation.is_name_implicit ? "automatic" : "created",
         creatorUserId,
         iconColor: creation.icon_color,
         iconCustomEmojiId: creation.icon_custom_emoji_id,
@@ -69,12 +62,12 @@ export async function resolveTelegramForumTopicMetadata(params: {
       : reply?.message_id;
   const replyCreated =
     reply?.chat.id === chatId && replyTopicId === threadId ? reply.forum_topic_created : undefined;
-  const historicalImplicit = replyCreated?.is_name_implicit === true;
+  const historicalImplicit = msg.chat.type === "private" && replyCreated?.is_name_implicit === true;
   const current = replyCreated
     ? await getTopicMetadata(chatId, threadId, scope, params.observation)
     : undefined;
   let topic = current;
-  if (reply && replyCreated?.name && !(direct && historicalImplicit)) {
+  if (reply && replyCreated?.name && !historicalImplicit) {
     const creator = reply.from?.id;
     if (!current?.name || (current.creatorUserId === undefined && creator !== undefined)) {
       await recordCreation(replyCreated, creator, true);
@@ -94,16 +87,9 @@ export async function resolveTelegramForumTopicMetadata(params: {
   }
 
   topic ??= await getTopicMetadata(chatId, threadId, scope, params.observation);
-  const source = topic?.nameSource;
-  const nameSource =
-    source === "forum-implicit"
-      ? ("automatic" as const)
-      : !direct && source === "automatic"
-        ? undefined
-        : source;
   return {
     topicName: topic?.name,
-    nameSource: historicalImplicit && !topic?.name ? ("quoted" as const) : nameSource,
+    nameSource: historicalImplicit && !topic?.name ? ("quoted" as const) : topic?.nameSource,
     creatorUserId: topic?.creatorUserId,
   };
 }
