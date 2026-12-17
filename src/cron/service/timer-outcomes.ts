@@ -19,6 +19,7 @@ import type {
   CronTriggerEvalOutcome,
 } from "../types.js";
 import {
+  failureNotificationDeliveryFromJobState,
   finalizeCronFailureNotifications,
   resolveFailureIncident,
   resolveFailureAlert,
@@ -171,8 +172,7 @@ export function applyJobResult(
   job.state.lastDeliveryStatus = primaryDelivery.status;
   job.state.deliverySuppressionReason = deliveryState.deliverySuppressionReason;
   job.state.lastDeliveryError = primaryDelivery.error;
-  const previousAlertNotDelivered =
-    job.state.lastFailureNotificationDeliveryStatus === "not-delivered";
+  const previousFailureAlert = failureNotificationDeliveryFromJobState(job);
   job.state.lastFailureNotificationDelivered = undefined;
   job.state.lastFailureNotificationDeliveryStatus = "not-requested";
   job.state.lastFailureNotificationDeliveryError = undefined;
@@ -292,7 +292,7 @@ export function applyJobResult(
         completionStatus,
         terminalOneShot,
         pendingTransientRetry,
-        previousAlertNotDelivered,
+        previousFailureAlert,
         replay: opts.replay,
         deferredNotifications: opts.deferredNotifications,
       });

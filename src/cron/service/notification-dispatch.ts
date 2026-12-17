@@ -4,6 +4,7 @@ import { formatErrorMessage } from "../../infra/errors.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
 import type { CronFailureNotificationDelivery } from "../types.js";
+import { formatCronFailureAlertDeliveryNote } from "./failure-repair-brief.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
@@ -195,7 +196,24 @@ async function transportFailureAlert(
           outcome,
         );
         if (!params.plainOnly && recordResult !== "stale" && outcome.status === "not-delivered") {
-          await enqueueCronNotification(state, params, routing, { failedTransport: true });
+          const note = formatCronFailureAlertDeliveryNote(
+            "Failure alert delivery",
+            params.route.target === "owner" || params.route.directPolicy === "block"
+              ? outcome
+              : { status: outcome.status },
+          );
+          await enqueueCronNotification(
+            state,
+            {
+              ...params,
+              payload: {
+                ...params.payload,
+                text: [params.payload.text, note].filter(Boolean).join("\n"),
+              },
+            },
+            routing,
+            { failedTransport: true },
+          );
         }
       },
     })

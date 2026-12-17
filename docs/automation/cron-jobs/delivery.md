@@ -183,7 +183,7 @@ Use `payload.includeReasoning: true` (`--include-reasoning`) on an agent-turn jo
 
 ### Failure notifications
 
-Failure-alert webhook destinations must be HTTP or HTTPS URLs; invalid URLs are rejected on save. A lost response leaves the alert **Unknown**. An HTTP rejection or a failure before sending records **Not delivered** and triggers the in-app fallback notification; Unknown does not. For owner-targeted or `directPolicy: "block"` routes, that fallback stays in-session.
+Failure-alert webhook destinations must be HTTP or HTTPS URLs. Invalid URLs are rejected on save. A lost response leaves the alert **Unknown**. An HTTP rejection or a failure before sending, including a Gateway admission refusal, records **Not delivered** and triggers an in-app fallback that reports the delivery failure. **Unknown** outcomes skip the fallback. For owner-targeted or `directPolicy: "block"` routes, the fallback stays in-session without an inherited external route. It includes a redacted delivery error when one was recorded.
 
 A model run that finishes with a reply saying the task is blocked is a successful run. It follows normal delivery (`NO_REPLY` suppresses it) and does not count as a failure. Provider failures and execution timeouts do.
 
@@ -233,6 +233,8 @@ A required delivery failure is not an execution failure: the run records `status
 #### Owner-conversation repair
 
 For an owned job (one created from a conversation) whose inherited alert would go to chat (`announce` mode), the first failure of a streak goes to the creating conversation as a repair request instead. The request includes the job name, definition, last start time, and last error, marked as untrusted data. `failureAlert: false` disables both. An explicit job-level destination (`channel`, `to`, or `accountId` in `job.failureAlert` or `job.delivery.failureDestination`) skips repair and alerts directly; overrides that only set `after`, `cooldownMs`, `includeSkipped`, or `mode` do not. Command jobs, `on-exit` and stream schedules, and jobs without an owner conversation always get the alert.
+
+When available, the repair request includes the previous failure notification outcome. OpenClaw uses that record for both alert delivery and completed owner repair turns.
 
 The conversation handles the request as a system turn in its own session, transcript, workspace, and tool policy, replying on its own route. For recurring jobs, a transient outage gets no reply; a fixable problem is fixed silently (through `automations update` or the job's script or instructions file); otherwise the agent tells you what is broken and what it needs. For a terminal one-shot, the agent does the remaining work, schedules a corrected job, stays silent if the work is no longer needed, or asks you. The turn acts for the job's requester and keeps owner-only tools only while that requester is still an owner; otherwise it can only read the automations that conversation can see. A job that records no requester uses the conversation owner's current access. Only the agent's note appears in chat; the internal request stays in the model transcript.
 
