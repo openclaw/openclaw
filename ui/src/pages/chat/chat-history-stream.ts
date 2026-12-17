@@ -61,20 +61,18 @@ function runProjectionsUnchanged(
   );
 }
 
-function exactHistoryTerminalRunId(state: ChatState, localRunId?: string) {
-  if (!localRunId && !hasPendingDictationTurn(state)) {
+function latestHistoryTerminalRunId(state: ChatState) {
+  if (!state.chatRunId && !hasPendingDictationTurn(state)) {
     return undefined;
   }
-  const terminal = getChatSessionProjection(state).entries.findLast(
-    ({ identity, message }) =>
-      identity?.role === "assistant" &&
-      !identity.isImported &&
-      (identity.id !== null || identity.sequence !== null) &&
-      (!localRunId || identity.runId === localRunId) &&
-      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.runTerminal === true,
-  );
-  const runId = terminal?.identity?.runId;
-  return runId && (localRunId || hasPendingDictationTurn(state, runId)) ? runId : undefined;
+  const { identity, message } =
+    getChatSessionProjection(state).entries.findLast((entry) => !entry.pending) ?? {};
+  return identity?.role === "assistant" &&
+    !identity.isImported &&
+    (identity.id !== null || identity.sequence !== null) &&
+    asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.runTerminal === true
+    ? identity.runId
+    : undefined;
 }
 
 export function readRunProjections(state: ChatState, sessionKey: string, agentId?: string) {
@@ -114,25 +112,25 @@ export function applyHistoryRun(
     }
     const localRunId = state.chatRunId?.trim();
     const hasOutcome = hasSessionRunOutcome(sessionInfo);
-    const terminalRunId =
-      sessionInfo.lastRunId ??
-      (hasOutcome ? exactHistoryTerminalRunId(state, localRunId) : undefined);
-    const terminalRow =
-      terminalRunId && !sessionInfo.lastRunId
-        ? { ...sessionInfo, lastRunId: terminalRunId }
-        : sessionInfo;
+    const inferredRunId =
+      !sessionInfo.lastRunId && hasOutcome ? latestHistoryTerminalRunId(state) : undefined;
+    if (inferredRunId) {
+      settleDictationFromSessionRow(state, sessionInfo, inferredRunId);
+    }
     if (
       localRunId &&
-      terminalRunId !== localRunId &&
+      sessionInfo.lastRunId !== localRunId &&
       historyRun &&
       !hasOtherSendingRun(localRunId) &&
-      reconcileChatRunFromSessionRow(state, terminalRow, {
+      reconcileChatRunFromSessionRow(state, sessionInfo, {
         publishRunStatus: false,
         historyRun,
       })
     ) {
       return;
     }
+    const terminalRunId =
+      sessionInfo.lastRunId ?? (inferredRunId === localRunId ? localRunId : undefined);
     const knownRun = terminalRunId ? currentRunProjections[terminalRunId] : undefined;
     if (
       terminalRunId &&
@@ -188,9 +186,9 @@ export function applyHistoryRun(
       ) {
         state.chatRunError = null;
       }
-      reconcileChatRunFromSessionRow(state, terminalRow, { publishRunStatus: false });
+      reconcileChatRunFromSessionRow(state, sessionInfo, { publishRunStatus: false });
     } else {
-      settleDictationFromSessionRow(state, terminalRow);
+      settleDictationFromSessionRow(state, sessionInfo);
     }
     return;
   }

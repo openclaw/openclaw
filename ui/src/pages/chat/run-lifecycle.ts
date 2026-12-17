@@ -683,8 +683,12 @@ export function hasSessionRunOutcome(row: GatewaySessionRow) {
   );
 }
 
-export function settleDictationFromSessionRow(host: RunLifecycleHost, row: GatewaySessionRow) {
-  const runId = row.lastRunId;
+export function settleDictationFromSessionRow(
+  host: RunLifecycleHost,
+  row: GatewaySessionRow,
+  historyTerminalRunId?: string,
+) {
+  const runId = row.lastRunId ?? historyTerminalRunId;
   if (
     !runId ||
     !hasPendingDictationTurn(host, runId) ||

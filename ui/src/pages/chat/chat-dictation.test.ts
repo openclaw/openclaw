@@ -255,12 +255,18 @@ it.each(["failed", "timeout", "interrupted", "done"] as const)(
   },
 );
 
-it.each(["active", "idle", "message-first", "unrelated"] as const)(
+it.each(["active", "status-only", "idle", "message-first", "unrelated"] as const)(
   "uses only the matching durable assistant terminal without a row run ID (%s)",
   async (scenario) => {
     const sessionKey = "agent:main:terminal";
     const runId = "accepted";
-    const idle = { key: sessionKey, kind: "direct", updatedAt: 1, hasActiveRun: false } as const;
+    const active = scenario === "active" || scenario === "status-only";
+    const idle = {
+      key: sessionKey,
+      kind: "direct",
+      updatedAt: 1,
+      hasActiveRun: scenario === "status-only" ? undefined : false,
+    } as const;
     let confirmed = scenario !== "message-first";
     const host = makeChatHost({
       sessionKey,
@@ -284,7 +290,7 @@ it.each(["active", "idle", "message-first", "unrelated"] as const)(
               __openclaw: {
                 runId: scenario === "unrelated" ? "other" : runId,
                 runTerminal: true,
-                ...(scenario === "active" ? { id: "terminal" } : { seq: 2 }),
+                ...(active ? { id: "terminal" } : { seq: 2 }),
               },
             },
           ],
@@ -298,7 +304,7 @@ it.each(["active", "idle", "message-first", "unrelated"] as const)(
       expect(host.chatRunId).toBeNull();
       expect(host.chatMessage).toBe("");
       confirmed = true;
-    } else if (scenario !== "active") {
+    } else if (!active) {
       reconcileChatRunFromSessionRow(host, idle, { publishRunStatus: false });
     }
     await loadChatHistory(host, { deferBranches: true });
@@ -366,6 +372,64 @@ function savedFailure(runId: string, kind: string) {
     },
   };
 }
+
+it.each(["assistant", "failure notice"] as const)(
+  "does not restore a delivered dictation from a later %s while its receipt is delayed",
+  async (later) => {
+    const sessionKey = "agent:main:delayed-receipt";
+    const first = "accepted";
+    const second = "failed";
+    let received = false;
+    const host = makeChatHost({
+      sessionKey,
+      currentSessionId: "session",
+      chatRunId: later === "assistant" ? first : null,
+      chatMessage: "",
+      requestHandlers: {
+        "chat.history": () => ({
+          sessionInfo: {
+            key: sessionKey,
+            kind: "direct",
+            sessionId: "session",
+            updatedAt: 2,
+            hasActiveRun: false,
+            status: "failed",
+            lastRunError: "Only the second turn failed",
+          },
+          messages: [
+            {
+              role: "user",
+              content: "Delivered words",
+              idempotencyKey: `${first}:user`,
+              __openclaw: { id: "original", dictationAudioSent: received },
+            },
+            {
+              role: "assistant",
+              content: "Done",
+              __openclaw: { id: "answer", runId: first, runTerminal: true },
+            },
+            later === "assistant"
+              ? {
+                  role: "assistant",
+                  stopReason: "error",
+                  __openclaw: { id: "error", runId: second, runTerminal: true },
+                }
+              : savedFailure(second, "dictation_too_large"),
+          ],
+        }),
+      },
+    });
+    trackDictationTurn(host, first, sessionKey, undefined, "Delivered words");
+    await loadChatHistory(host, { deferBranches: true });
+    expect(host).toMatchObject({ chatRunId: null, chatMessage: "", chatQueue: [] });
+    expect(host.chatRunError?.runId).not.toBe(first);
+
+    received = true;
+    await loadChatHistory(host, { deferBranches: true });
+    handleChatGatewayEvent(host, { sessionKey, runId: first, state: "error" });
+    expect(host).toMatchObject({ chatMessage: "", chatQueue: [] });
+  },
+);
 
 it.each(["later-success", "no-row-id", "newer-active"] as const)(
   "recovers only an earlier dictation’s own durable failure (%s)",
