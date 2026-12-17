@@ -10,7 +10,6 @@ import type {
   TelegramThreadBindingManager,
   TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
-
 import { resolveTelegramAccountBotId } from "./token.js";
 
 type PendingBindingMutation = { preparedValueJson?: string | null };
@@ -78,7 +77,10 @@ export function selectActiveTelegramBinding(
     : binding;
 }
 
-export function listBindingsForAccount(accountId: string, cfg?: OpenClawConfig): TelegramThreadBindingRecord[] {
+export function listBindingsForAccount(
+  accountId: string,
+  cfg?: OpenClawConfig,
+): TelegramThreadBindingRecord[] {
   return [...getThreadBindingsState().bindingsByAccountConversation.values()].filter(
     (entry) => entry.accountId === accountId && (!cfg || selectActiveTelegramBinding(cfg, entry)),
   );

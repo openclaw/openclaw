@@ -490,7 +490,9 @@ export async function observeTelegramTopicForDeletion(
     // independently and never use the current token to claim an unowned row.
     const revision = (entry?: TopicEntry) => {
       const observedBot = topicObservationOwner(entry);
-      return observedBot === undefined || observedBot === scope.botUserId ? contentRevision(entry) : null;
+      return observedBot === undefined || observedBot === scope.botUserId
+        ? contentRevision(entry)
+        : null;
     };
     return {
       cacheId: state.cacheId,

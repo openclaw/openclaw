@@ -1091,7 +1091,9 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(replacement.entries).toEqual([]);
       expect(replacement.resolve({ target: conversationId })?.source).toBeUndefined();
       expect(manager.getByConversationId(conversationId)).toBeUndefined();
-      expect(listBindingsForAccount(accountId)).toMatchObject([{ conversationId, botUserId: 123456 }]);
+      expect(listBindingsForAccount(accountId)).toMatchObject([
+        { conversationId, botUserId: 123456 },
+      ]);
       await updateTopicMetadata(
         456,
         77,
