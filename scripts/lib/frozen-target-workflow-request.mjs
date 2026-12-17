@@ -45,7 +45,7 @@ export function buildFrozenTargetWorkflowRequest(env) {
     rerunGroup: get("rerun_group", "all"),
     runReleaseSoak: flag(get("run_release_soak")) || profile === "stable" || profile === "full",
     qaFilterSeen: flag(env.ADMISSION_QA_FILTER_SEEN),
-    liveSuiteFilter: env.ADMISSION_REPO_LIVE_SUITE_FILTER ?? get("live_suite_filter"),
+    suiteScenarios: env.ADMISSION_SUITE_SCENARIOS ?? get("scenario_filter"),
     includeReleasePathSuites: flag(get("include_release_path_suites", true)),
     includeOpenWebUI: flag(get("include_openwebui")),
     prepareOnly: flag(get("emit_candidate_evidence")),

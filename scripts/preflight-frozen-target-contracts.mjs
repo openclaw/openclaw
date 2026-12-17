@@ -226,7 +226,7 @@ async function planWorkflowAdmission(input) {
       "rerunGroup",
       "runReleaseSoak",
       "qaFilterSeen",
-      "liveSuiteFilter",
+      "suiteScenarios",
       "includeReleasePathSuites",
       "includeOpenWebUI",
       "prepareOnly",
@@ -352,7 +352,8 @@ async function planWorkflowAdmission(input) {
       "all",
       "install-smoke",
       "cross-os",
-      "live-e2e",
+      "qa-suites",
+      "qa-docker",
       "package",
       "qa",
       "qa-parity",
@@ -361,10 +362,9 @@ async function planWorkflowAdmission(input) {
     if (releaseGroups.includes(options.rerunGroup)) {
       const groups = createReleaseCheckSelection({
         ...options,
-        repoLiveSuiteFilter: options.liveSuiteFilter,
         phase: input.workflow === "parent" ? "all" : options.phase,
       });
-      if (groups.live_e2e_scheduled) {
+      if (groups.qa_suites_scheduled) {
         add({
           includeLiveSuites: true,
           includeReleasePathSuites: false,

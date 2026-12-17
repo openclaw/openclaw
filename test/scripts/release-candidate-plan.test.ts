@@ -40,7 +40,7 @@ function runPlanningStep(
       INCLUDE_OPENWEBUI: "false",
       INCLUDE_RELEASE_PATH_SUITES: String(mode === "release"),
       LANES: mode === "targeted" ? "npm-onboard-channel-agent" : "",
-      PREPARE_ONLY: String(mode === "prepare" || mode === "build-only"),
+      RELEASE_CANDIDATE: String(mode === "prepare" || mode === "build-only"),
       PACKAGE_ONLY: String(mode === "build-only"),
       BIND_PREPARED_PACKAGE: String(mode === "build-only"),
       RELEASE_TEST_PROFILE: releaseProfile,

@@ -51,7 +51,7 @@ export function createReleaseCheckSelection(options = {}) {
   if (group === "all") {
     groups = ["install-smoke", "cross-os", "windows-node", "package", "qa-parity"];
     if (isEnabled(options.runReleaseSoak)) {
-      groups.push("live-e2e");
+      groups.push("qa-suites", "qa-docker");
     }
     if (isEnabled(options.runReleaseSoak) || isEnabled(options.qaFilterSeen)) {
       groups.push("qa-live");
@@ -63,7 +63,8 @@ export function createReleaseCheckSelection(options = {}) {
       "install-smoke",
       "cross-os",
       "windows-node",
-      "live-e2e",
+      "qa-suites",
+      "qa-docker",
       "package",
       "qualified-package",
       "qa-parity",
@@ -82,12 +83,12 @@ export function createReleaseCheckSelection(options = {}) {
     install_smoke_scheduled: independent && selected("install-smoke"),
     cross_os_scheduled: candidate && selected("cross-os"),
     windows_node_scheduled: candidate && selected("windows-node"),
-    live_e2e_scheduled: independent && selected("live-e2e"),
+    qa_suites_scheduled: independent && selected("qa-suites"),
     package_acceptance_scheduled:
       candidate && (selected("package") || selected("qualified-package")),
     qa_parity_scheduled: independent && selected("qa-parity"),
     qa_live_scheduled: independent && selected("qa-live"),
-    docker_required: candidate && selected("live-e2e") && isBlank(options.repoLiveSuiteFilter),
+    docker_required: candidate && selected("qa-docker"),
   };
   return {
     ...result,
@@ -207,7 +208,7 @@ export function createReleaseSourceSelection(options = {}) {
     if (isEnabled(options.includeLiveSuites)) {
       codexSuites.push(
         ...selectFrozenCodexLiveSuites({
-          scenarios: String(options.liveSuiteFilter ?? ""),
+          scenarios: String(options.suiteScenarios ?? ""),
           releaseProfile,
         }),
       );

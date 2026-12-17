@@ -13,20 +13,19 @@ normalize_release_suite_filter() {
 
 validate_release_suite_filters() {
   local rerun_group="$1"
-  local raw_live_suite_filter="$2"
+  local raw_scenario_filter="$2"
   local raw_cross_os_suite_filter="$3"
   local dispatch_scope="$4"
-  local live_suite_filter
+  local scenario_filter
   local cross_os_suite_filter
   local qa_filter_seen=false
-  local repo_filter_seen=false
-  local -a repo_filter_tokens=()
+  local -a suite_scenarios=()
   local token
 
   case "$dispatch_scope" in
     controller)
       case "$rerun_group" in
-        all|build-only|ci|plugin-prerelease|install-smoke|cross-os|windows-node|live-e2e|package|qualified-package|qa-parity|qa-live|npm-telegram|performance) ;;
+        all|build-only|ci|plugin-prerelease|install-smoke|cross-os|windows-node|qa-suites|qa-docker|package|qualified-package|qa-parity|qa-live|npm-telegram|performance) ;;
         *)
           echo "controller rerun_group is invalid: ${rerun_group}." >&2
           return 1
@@ -35,7 +34,7 @@ validate_release_suite_filters() {
       ;;
     release-checks)
       case "$rerun_group" in
-        all|install-smoke|cross-os|windows-node|live-e2e|package|qualified-package|qa|qa-parity|qa-live) ;;
+        all|install-smoke|cross-os|windows-node|qa-suites|qa-docker|package|qualified-package|qa|qa-parity|qa-live) ;;
         *)
           echo "release-checks rerun_group is invalid: ${rerun_group}." >&2
           return 1
@@ -48,10 +47,10 @@ validate_release_suite_filters() {
       ;;
   esac
 
-  live_suite_filter="$(normalize_release_suite_filter "$raw_live_suite_filter")"
+  scenario_filter="$(normalize_release_suite_filter "$raw_scenario_filter")"
   cross_os_suite_filter="$(normalize_release_suite_filter "$raw_cross_os_suite_filter")"
-  if [[ -n "$raw_live_suite_filter" && -z "$live_suite_filter" ]]; then
-    echo "live_suite_filter must contain at least one suite selector." >&2
+  if [[ -n "$raw_scenario_filter" && -z "$scenario_filter" ]]; then
+    echo "scenario_filter must contain at least one scenario." >&2
     return 1
   fi
   if [[ -n "$raw_cross_os_suite_filter" && -z "$cross_os_suite_filter" ]]; then
@@ -73,9 +72,9 @@ if (!hasRequiredCrossOsSuites(process.argv[3])) {
 NODE
   fi
 
-  if [[ -n "$live_suite_filter" ]]; then
+  if [[ -n "$scenario_filter" ]]; then
     local -a filter_tokens=()
-    IFS=',' read -r -a filter_tokens <<< "$live_suite_filter"
+    IFS=',' read -r -a filter_tokens <<< "$scenario_filter"
     for token in "${filter_tokens[@]}"; do
       case "$token" in
         qa-live|qa-live-all|qa-all|\
@@ -89,29 +88,28 @@ NODE
           qa_filter_seen=true
           ;;
         *)
-          repo_filter_seen=true
-          repo_filter_tokens+=("$token")
+          suite_scenarios+=("$token")
           ;;
       esac
     done
   fi
 
   if [[ "$qa_filter_seen" == "true" && "$rerun_group" != "qa" && "$rerun_group" != "qa-live" ]]; then
-    echo "QA live_suite_filter selectors require rerun_group=qa or qa-live; received ${rerun_group}." >&2
+    echo "QA live lanes in scenario_filter require rerun_group=qa or qa-live; received ${rerun_group}." >&2
     return 1
   fi
-  if [[ "$repo_filter_seen" == "true" && "$rerun_group" != "live-e2e" ]]; then
-    echo "Repo live_suite_filter selectors require rerun_group=live-e2e; received ${rerun_group}." >&2
+  if [[ "${#suite_scenarios[@]}" -gt 0 && "$rerun_group" != "qa-suites" ]]; then
+    echo "QA Lab scenario IDs in scenario_filter require rerun_group=qa-suites; received ${rerun_group}." >&2
     return 1
   fi
 
 
   # shellcheck disable=SC2034
-  RELEASE_FILTER_LIVE_SUITE_FILTER="$live_suite_filter"
+  RELEASE_FILTER_SCENARIO_FILTER="$scenario_filter"
   # shellcheck disable=SC2034
   RELEASE_FILTER_CROSS_OS_SUITE_FILTER="$cross_os_suite_filter"
   # shellcheck disable=SC2034
-  RELEASE_FILTER_REPO_LIVE_SUITE_FILTER="$(IFS=,; printf '%s' "${repo_filter_tokens[*]-}")"
+  RELEASE_FILTER_SUITE_SCENARIOS="$(IFS=,; printf '%s' "${suite_scenarios[*]-}")"
   # shellcheck disable=SC2034
   RELEASE_FILTER_QA_FILTER_SEEN="$qa_filter_seen"
 }

@@ -1296,7 +1296,6 @@ describe("frozen admission workflow barriers", () => {
         {
           docker_lanes: "published-upgrade-survivor update-migration",
           targeted_docker_lane_group_size: 1,
-          live_suite_filter: "live-gateway-docker",
           include_release_path_suites: false,
           published_upgrade_survivor_baseline: "openclaw@2026.9.1",
           published_upgrade_survivor_baselines: baselines,
@@ -1552,7 +1551,6 @@ exec ${shellEscape(bash)} "$@"
         jobName,
         {
           include_release_path_suites: false,
-          live_suite_filter: "docker-live-models",
           suite_profile: "custom",
           docker_lanes: "onboard",
         },
@@ -1592,7 +1590,6 @@ exec ${shellEscape(bash)} "$@"
         ADMISSION_TOOLING_ROOT: f.tooling,
         ADMISSION_TOOLING_SHA: f.env.ADMISSION_TOOLING_SHA,
         ADMISSION_STAGE: "known-source",
-        LIVE_SUITE_FILTER: "docker-live-models",
         RELEASE_TEST_PROFILE: "beta",
         INCLUDE_LIVE_SUITES: "true",
         INCLUDE_REPO_E2E: "false",
@@ -1690,8 +1687,7 @@ exec ${shellEscape(bash)} "$@"
         {
           release_profile: "beta",
           release_test_profile: "beta",
-          rerun_group: "live-e2e",
-          live_suite_filter: "live-gateway-docker",
+          rerun_group: "qa-suites",
           include_release_path_suites: false,
           suite_profile: "custom",
           docker_lanes: "onboard plugins-offline",
@@ -1825,7 +1821,6 @@ exec ${shellEscape(bash)} "$@"
         docker_lanes: "onboard root-managed-vps-upgrade",
         targeted_docker_lane_group_size: 1,
         published_upgrade_survivor_baseline: "openclaw@2026.9.1",
-        live_suite_filter: "live-gateway-docker",
         include_release_path_suites: false,
         allow_frozen_target_scenario_omissions: true,
       },
@@ -2237,7 +2232,7 @@ exec ${shellEscape(bash)} "$@"
         state: "ready",
         reuse: "false",
         rerun_group: "all",
-        live_suite_filter: "",
+        scenario_filter: "",
         target_version: "2026.9.1",
         coverage_policy: "full",
       },
@@ -2251,7 +2246,6 @@ exec ${shellEscape(bash)} "$@"
       release_package_spec: "",
       include_release_path_suites: true,
       include_openwebui: true,
-      live_suite_filter: "",
       docker_lanes: "",
       release_test_profile: "full",
       emit_candidate_evidence: true,
@@ -2836,7 +2830,6 @@ exec ${shellEscape(bash)} "$@"
   it("records a parser-free unselected workflow without implying execution coverage", () => {
     const f = frozenWorkflowFixture(DOCKER_CANDIDATE_WORKFLOW, "validate_selected_ref", {
       include_release_path_suites: false,
-      live_suite_filter: "live-cache",
       allow_frozen_target_scenario_omissions: true,
     });
     expect(f.selection()).toMatchObject({ parserRequired: false, sourcePaths: [], consumers: [] });
@@ -3329,7 +3322,7 @@ function runReleaseChecksInputValidation(
   skipTelegram: string,
   rerunGroup = "all",
   runReleaseSoak = "false",
-  liveSuiteFilter = "",
+  scenarioFilter = "",
   options: {
     candidateArtifactJson?: string;
     packageAcceptancePackageSpec?: string;
@@ -3358,7 +3351,7 @@ function runReleaseChecksInputValidation(
       PATH: process.env.PATH,
       RELEASE_FAIL_FAST_INPUT: "false",
       RELEASE_FILTER_VALIDATOR: resolve(RELEASE_FILTER_VALIDATOR),
-      RELEASE_LIVE_SUITE_FILTER_INPUT: liveSuiteFilter,
+      RELEASE_SCENARIO_FILTER_INPUT: scenarioFilter,
       RELEASE_MODE_INPUT: "both",
       RELEASE_PACKAGE_ACCEPTANCE_PACKAGE_SPEC_INPUT: options.packageAcceptancePackageSpec ?? "",
       RELEASE_PACKAGE_SPEC_INPUT: options.releasePackageSpec ?? "",
@@ -3603,7 +3596,7 @@ function runFullReleaseChildDispatch(
     QUALIFICATION_BASELINES_JSON: "",
     FAIL_FAST: "false",
     GH_TOKEN: "fixture-token",
-    LIVE_SUITE_FILTER: "",
+    SCENARIO_FILTER: "",
     MODE: "both",
     NPM_DIST_TAG: "beta",
     NPM_PREFLIGHT_USE_GITHUB_HOSTED_RUNNERS: "false",
@@ -12068,7 +12061,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     ["cross_os_scheduled", true, false, true],
     ["docker_required", true, false, true],
     ["install_smoke_scheduled", true, true, false],
-    ["live_e2e_scheduled", true, true, false],
+    ["qa_suites_scheduled", true, true, false],
     ["package_acceptance_scheduled", true, false, true],
     ["package_required", true, false, true],
     ["qa_live_scheduled", true, true, false],
@@ -12261,11 +12254,11 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     }
   });
 
-  it("keeps a focused repo-live filter within the live-E2E group", () => {
+  it("keeps a focused scenario list within the QA suites group", () => {
     const { outputPath, result } = runReleaseChecksInputValidation(
       "beta",
       "false",
-      "live-e2e",
+      "qa-suites",
       "false",
       "repo-e2e",
     );
@@ -12273,7 +12266,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(result.status, result.stderr).toBe(0);
     const output = readFileSync(outputPath, "utf8");
     expect(output).toContain("qa_live_scheduled=false\n");
-    expect(output).toContain("repo_live_suite_filter=repo-e2e\n");
+    expect(output).toContain("suite_scenarios=repo-e2e\n");
     expect(output).toContain("package_required=false\n");
     expect(output).toContain("docker_required=false\n");
   });
@@ -12615,33 +12608,34 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
       "OPENCLAW_QA_CONVEX_SITE_URL: ${{ secrets.OPENCLAW_QA_CONVEX_SITE_URL }}",
       "OPENCLAW_QA_CONVEX_SECRET_CI: ${{ secrets.OPENCLAW_QA_CONVEX_SECRET_CI }}",
       "rerun_group:",
-      "repo_live_suite_filter:",
+      "suite_scenarios:",
       "RELEASE_FILTER_VALIDATOR: workflow/scripts/github/validate-release-suite-filters.sh",
       'source "$RELEASE_FILTER_VALIDATOR"',
     ]);
-    expect(filterValidator).toContain('repo_filter_tokens+=("$token")');
+    expect(filterValidator).toContain('suite_scenarios+=("$token")');
     expect(filterValidator).toContain(
-      'RELEASE_FILTER_REPO_LIVE_SUITE_FILTER="$(IFS=,; printf \'%s\' "${repo_filter_tokens[*]-}")"',
+      'RELEASE_FILTER_SUITE_SCENARIOS="$(IFS=,; printf \'%s\' "${suite_scenarios[*]-}")"',
     );
     expect(workflow).toContain("cross_os_suite_filter:");
     expect(workflow).not.toContain("advisory:");
     expectTextToIncludeAll(workflow, [
       "suite_filter: ${{ needs.resolve_target.outputs.cross_os_suite_filter }}",
-      "scenarios: ${{ needs.resolve_target.outputs.repo_live_suite_filter }}",
+      "scenarios: ${{ needs.resolve_target.outputs.suite_scenarios }}",
       "if: needs.resolve_target.outputs.package_required == 'true'",
       "if: needs.resolve_target.outputs.docker_required == 'true'",
       'if [[ "$release_profile" == "stable" || "$release_profile" == "full" ]]; then\n            run_release_soak=true',
       "forced on for release_profile=stable and full",
-      "- live-e2e",
+      "- qa-suites",
+      "- qa-docker",
       "- qa-live",
       "disabled_required_lanes=()",
     ]);
     expectTextToIncludeAll(filterValidator, [
-      "QA live_suite_filter selectors require rerun_group=qa or qa-live",
-      "Repo live_suite_filter selectors require rerun_group=live-e2e",
+      "QA live lanes in scenario_filter require rerun_group=qa or qa-live",
+      "QA Lab scenario IDs in scenario_filter require rerun_group=qa-suites",
       "cross_os_suite_filter requires rerun_group=all or cross-os",
     ]);
-    expect(workflow).toContain("live_suite_filter explicitly requested disabled QA live lane(s)");
+    expect(workflow).toContain("scenario_filter explicitly requested disabled QA live lane(s)");
     expect(workflow).toContain("OPENCLAW_RELEASE_QA_*_LIVE_CI_ENABLED");
     expect(workflow).not.toContain(
       "QA release-check lanes are advisory and do not block release validation.",
@@ -13888,7 +13882,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
         needs: {
           resolve_target: {
             result: "success",
-            outputs: { live_suite_filter: "", release_candidate_artifact_required: "false" },
+            outputs: { scenario_filter: "", release_candidate_artifact_required: "false" },
           },
           plugin_compatibility_readiness: { result: compatibilityResult },
           evidence_reuse: { result: "success", outputs: { reuse: "false" } },
@@ -14036,7 +14030,7 @@ printf '%s\\n' "$DEEPSEEK_API_KEY" "$DEEPINFRA_API_KEY"`,
     expect(dispatchStep.run).not.toContain("allow_older_binary_destructive_actions");
     expectTextToIncludeAll(workflow, [
       '-f rerun_group="$RERUN_GROUP"',
-      'args+=(-f live_suite_filter="$LIVE_SUITE_FILTER")',
+      'args+=(-f scenario_filter="$SCENARIO_FILTER")',
       'args+=(-f cross_os_suite_filter="$CROSS_OS_SUITE_FILTER")',
       "cancel-in-progress: false",
       "FULL_RELEASE_PLAN_INPUTS_JSON",

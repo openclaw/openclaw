@@ -131,7 +131,7 @@ describe("Windows node release-check selection", () => {
         package_acceptance_scheduled: false,
         docker_required: false,
         install_smoke_scheduled: false,
-        live_e2e_scheduled: false,
+        qa_suites_scheduled: false,
         qa_parity_scheduled: false,
         qa_live_scheduled: false,
       });

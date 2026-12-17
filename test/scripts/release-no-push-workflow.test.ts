@@ -307,7 +307,7 @@ function outputRefs(owner: string, fields: Record<string, string>) {
 function executeReleaseGroupCapture(
   group: string,
   runReleaseSoak = false,
-  liveSuiteFilter = "",
+  scenarioFilter = "",
   crossOsSuiteFilter = "",
   phase = "all",
   candidateArtifactJson = "",
@@ -338,7 +338,7 @@ function executeReleaseGroupCapture(
         toolingRoot,
         "workflow/scripts/github/validate-release-suite-filters.sh",
       ),
-      RELEASE_LIVE_SUITE_FILTER_INPUT: liveSuiteFilter,
+      RELEASE_SCENARIO_FILTER_INPUT: scenarioFilter,
       RELEASE_MODE_INPUT: "both",
       RELEASE_PHASE_INPUT: phase,
       RELEASE_PACKAGE_ACCEPTANCE_PACKAGE_SPEC_INPUT: "",
@@ -370,7 +370,7 @@ function executeReleaseGroupCapture(
 function runReleaseGroupCapture(
   group: string,
   runReleaseSoak = false,
-  liveSuiteFilter = "",
+  scenarioFilter = "",
   crossOsSuiteFilter = "",
   phase = "all",
   candidateArtifactJson = "",
@@ -379,7 +379,7 @@ function runReleaseGroupCapture(
   const execution = executeReleaseGroupCapture(
     group,
     runReleaseSoak,
-    liveSuiteFilter,
+    scenarioFilter,
     crossOsSuiteFilter,
     phase,
     candidateArtifactJson,
@@ -391,7 +391,7 @@ function runReleaseGroupCapture(
 
 function executeParentFilterValidation(
   group: string,
-  liveSuiteFilter = "",
+  scenarioFilter = "",
   crossOsSuiteFilter = "",
 ) {
   const root = tempDirs.make("openclaw-parent-filter-normalization-");
@@ -407,7 +407,7 @@ function executeParentFilterValidation(
       ...process.env,
       GITHUB_OUTPUT: output,
       RAW_CROSS_OS_SUITE_FILTER: crossOsSuiteFilter,
-      RAW_LIVE_SUITE_FILTER: liveSuiteFilter,
+      RAW_SCENARIO_FILTER: scenarioFilter,
       RELEASE_FILTER_VALIDATOR,
       RERUN_GROUP: group,
     },
@@ -735,7 +735,8 @@ describe("release validation no-push transport", () => {
       "install-smoke",
       "cross-os",
       "windows-node",
-      "live-e2e",
+      "qa-suites",
+      "qa-docker",
       "package",
       "qualified-package",
       "qa-parity",
@@ -766,11 +767,12 @@ describe("release validation no-push transport", () => {
     expect(candidateRequest.run).toContain(
       '[[ "$RERUN_GROUP" =~ ^(all|plugin-prerelease)$ ]] && plugin_required=true',
     );
-    expect(candidateRequest.run).toContain('[[ "$RERUN_GROUP" =~ ^(all|cross-os|windows-node)$ &&');
+    expect(candidateRequest.run).toContain(
+      '[[ "$RERUN_GROUP" =~ ^(all|cross-os|windows-node|qa-docker)$ &&',
+    );
     expect(candidateRequest.run).toContain(
       'elif [[ "$RERUN_GROUP" =~ ^(all|package|qualified-package)$ &&',
     );
-    expect(candidateRequest.run).toContain('elif [[ "$RERUN_GROUP" == "live-e2e" &&');
     const candidateAcquisition = job(full, "candidate_acquisition");
     expect(candidateAcquisition.if).toContain(
       "needs.resolve_target.outputs.candidate_required == 'true'",
@@ -827,7 +829,8 @@ describe("release validation no-push transport", () => {
     ["package", ["package"], "true", "false"],
     ["qualified-package", ["qualified-package"], "true", "false"],
     ["windows-node", ["windows-node"], "true", "false"],
-    ["live-e2e", ["live-e2e"], "true", "true"],
+    ["qa-suites", ["qa-suites"], "false", "false"],
+    ["qa-docker", ["qa-docker"], "true", "true"],
   ] as const)(
     "maps %s to explicit release resources",
     (group, groups, packageRequired, dockerRequired) => {
@@ -856,7 +859,7 @@ describe("release validation no-push transport", () => {
         "windows-node",
         "package",
         "qa-parity",
-        ...(effectiveSoak ? ["live-e2e", "qa-live"] : []),
+        ...(effectiveSoak ? ["qa-suites", "qa-docker", "qa-live"] : []),
       ]);
       expect(outputs.run_release_soak).toBe(String(effectiveSoak));
       expect(outputs.docker_required).toBe(String(effectiveSoak));
@@ -906,13 +909,13 @@ describe("release validation no-push transport", () => {
     },
   );
 
-  it("skips package and Docker prep for a focused repo live-E2E retry", () => {
-    const outputs = runReleaseGroupCapture("live-e2e", false, " Repo-E2E,\trepo-smoke ");
+  it("runs only the listed QA Lab scenarios for a focused suite rerun", () => {
+    const outputs = runReleaseGroupCapture("qa-suites", false, " Repo-E2E,\trepo-smoke ");
 
-    expect(JSON.parse(outputs.release_check_groups_json ?? "null")).toEqual(["live-e2e"]);
-    expect(outputs.live_e2e_scheduled).toBe("true");
-    expect(outputs.live_suite_filter).toBe("repo-e2e,repo-smoke");
-    expect(outputs.repo_live_suite_filter).toBe("repo-e2e,repo-smoke");
+    expect(JSON.parse(outputs.release_check_groups_json ?? "null")).toEqual(["qa-suites"]);
+    expect(outputs.qa_suites_scheduled).toBe("true");
+    expect(outputs.scenario_filter).toBe("repo-e2e,repo-smoke");
+    expect(outputs.suite_scenarios).toBe("repo-e2e,repo-smoke");
     expect(outputs.package_required).toBe("false");
     expect(outputs.docker_required).toBe("false");
   });
@@ -923,13 +926,9 @@ describe("release validation no-push transport", () => {
     const child = executeReleaseGroupCapture("install-smoke", false, filter);
 
     expect(parent.result.status).not.toBe(0);
-    expect(parent.result.stderr).toContain(
-      "live_suite_filter must contain at least one suite selector",
-    );
+    expect(parent.result.stderr).toContain("scenario_filter must contain at least one scenario");
     expect(child.result.status).not.toBe(0);
-    expect(child.result.stderr).toContain(
-      "live_suite_filter must contain at least one suite selector",
-    );
+    expect(child.result.stderr).toContain("scenario_filter must contain at least one scenario");
     expect(child.outputs.install_smoke_scheduled).toBeUndefined();
   });
 
@@ -937,15 +936,15 @@ describe("release validation no-push transport", () => {
     ["windows-node", "", ""],
     ["qualified-package", "", ""],
     ["qa-live", "qa-live-matrix", ""],
-    ["live-e2e", " Repo-E2E,\trepo-smoke ", ""],
+    ["qa-suites", " Repo-E2E,\trepo-smoke ", ""],
     ["cross-os", "", " Windows/Packaged-Upgrade "],
     ["all", "", " Ubuntu,Windows,macOS "],
   ])(
     "parent accepts rerun_group=%s with its owned selector",
-    (group, liveSuiteFilter, crossOsSuiteFilter) => {
+    (group, scenarioFilter, crossOsSuiteFilter) => {
       const { output, result } = executeParentFilterValidation(
         group,
-        liveSuiteFilter,
+        scenarioFilter,
         crossOsSuiteFilter,
       );
 
@@ -965,13 +964,13 @@ describe("release validation no-push transport", () => {
     },
   );
 
-  it("rejects blank normalized live filters before live-E2E can widen or require prep", () => {
+  it("rejects blank normalized live filters before QA suites can widen", () => {
     const filter = " \t, , ";
-    const { outputs, result } = executeReleaseGroupCapture("live-e2e", false, filter);
+    const { outputs, result } = executeReleaseGroupCapture("qa-suites", false, filter);
 
     expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain("live_suite_filter must contain at least one suite selector");
-    expect(outputs.live_e2e_scheduled).toBeUndefined();
+    expect(result.stderr).toContain("scenario_filter must contain at least one scenario");
+    expect(outputs.qa_suites_scheduled).toBeUndefined();
     expect(outputs.package_required).toBeUndefined();
     expect(outputs.docker_required).toBeUndefined();
   });
@@ -992,29 +991,29 @@ describe("release validation no-push transport", () => {
     expect(child.outputs.cross_os_scheduled).toBeUndefined();
   });
 
-  it("fails before a QA selector can collapse into an unfiltered live-E2E run", () => {
-    const { outputs, result } = executeReleaseGroupCapture("live-e2e", false, "qa-live-matrix");
+  it("fails before a QA selector can collapse into an unfiltered QA suite run", () => {
+    const { outputs, result } = executeReleaseGroupCapture("qa-suites", false, "qa-live-matrix");
 
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(
-      "QA live_suite_filter selectors require rerun_group=qa or qa-live",
+      "QA live lanes in scenario_filter require rerun_group=qa or qa-live",
     );
-    expect(outputs.repo_live_suite_filter).toBeUndefined();
-    expect(outputs.live_e2e_scheduled).toBeUndefined();
+    expect(outputs.suite_scenarios).toBeUndefined();
+    expect(outputs.qa_suites_scheduled).toBeUndefined();
   });
 
-  it("rejects a repo-live selector outside live-e2e", () => {
+  it("rejects QA Lab scenario IDs outside qa-suites", () => {
     const group = "qa-live";
     const { result } = executeReleaseGroupCapture(group, false, "repo-e2e");
 
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain(
-      "Repo live_suite_filter selectors require rerun_group=live-e2e",
+      "QA Lab scenario IDs in scenario_filter require rerun_group=qa-suites",
     );
   });
 
   it("rejects a cross-OS selector outside its group", () => {
-    const group = "live-e2e";
+    const group = "qa-suites";
     const { result } = executeReleaseGroupCapture(group, false, "", "windows/packaged-upgrade");
 
     expect(result.status).not.toBe(0);

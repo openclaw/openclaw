@@ -540,7 +540,7 @@ node scripts/run-vitest.mjs --isolated-image "$IMAGE_ID" run \
 Full Release Validation runs the existing `live-cache` suite in its default
 stable profile and in the full profile. Beta runs it when repo/live coverage is
 selected, including soak or a focused live rerun. To select it alone, use
-`rerun_group=live-e2e` and `live_suite_filter=live-cache`. Its `provider` and
+`rerun_group=qa-suites` and `scenario_filter=live-cache`. Its `provider` and
 `mode` inputs select cross-OS onboarding coverage; they do not change the
 providers in this cache suite.
 

@@ -768,14 +768,6 @@ export function requiredChildKeysForRerunGroup(
   }
   const selectedKeys = new Set(childKeys);
   if (
-    childPhaseVersion === 3 &&
-    rerunGroup === "live-e2e" &&
-    typeof validationInputs.liveSuiteFilter === "string" &&
-    validationInputs.liveSuiteFilter.trim().length > 0
-  ) {
-    selectedKeys.delete("releaseChecksCandidate");
-  }
-  if (
     rerunGroup === "all" &&
     ((typeof validationInputs.npmTelegramPackageSpec === "string" &&
       validationInputs.npmTelegramPackageSpec.length > 0) ||
