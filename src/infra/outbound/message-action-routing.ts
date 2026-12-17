@@ -168,7 +168,7 @@ export async function prepareMessageAgentBinding(params: {
   signal?: AbortSignal;
 }) {
   const { cfg, agentId, channel, action, plugin, normalized } = params;
-  const { args, automaticThread } = normalized;
+  const { args, threadRecipient } = normalized;
   const binding = () =>
     resolveMessageAgentBinding(
       cfg,
@@ -178,13 +178,13 @@ export async function prepareMessageAgentBinding(params: {
       resolveActionContextTarget({ action, args, channel, plugin }),
     );
   let preparedThreadTarget: ResolvedMessagingTarget | undefined;
-  if (automaticThread && !params.deferTarget && !isFencedProviderReadAction(action)) {
-    const { toolContext } = automaticThread;
-    if (toolContext.currentChannelProvider && toolContext.currentChannelProvider !== channel) {
+  if (threadRecipient && !params.deferTarget && !isFencedProviderReadAction(action)) {
+    const { toolContext } = threadRecipient;
+    if (toolContext?.currentChannelProvider && toolContext.currentChannelProvider !== channel) {
       enforceCrossContextPolicy({ cfg, agentId, channel, action, args, plugin, toolContext });
     }
     // The original binding scopes directory reads. Only the resolved recipient
-    // and its inherited thread can select the account used for delivery.
+    // and its selected thread can choose the account used for delivery.
     preparedThreadTarget = await withMessageTargetPreparation(
       params.assertCurrent,
       () =>
@@ -197,7 +197,7 @@ export async function prepareMessageAgentBinding(params: {
           plugin,
           toolContext,
           directoryAccountId: binding(),
-          automaticThread,
+          threadRecipient,
         }),
       params.signal,
     );
@@ -207,7 +207,7 @@ export async function prepareMessageAgentBinding(params: {
 
 type PreparedMessageRoute = {
   preparedThreadTarget?: ResolvedMessagingTarget;
-  automaticThread?: ReturnType<typeof normalizeMessageActionInput>["automaticThread"];
+  threadRecipient?: ReturnType<typeof normalizeMessageActionInput>["threadRecipient"];
   telegramPostingRestrictions?: MessageActionInput["telegramPostingRestrictions"];
   params: Record<string, unknown>;
   channel: ChannelId;
@@ -395,7 +395,7 @@ export async function prepareMessageRoute(params: {
   return {
     params: actionParams,
     preparedThreadTarget,
-    automaticThread: normalized.automaticThread,
+    threadRecipient: normalized.threadRecipient,
     channel,
     channelPlugin,
     telegramPostingRestrictions,
@@ -418,7 +418,7 @@ export async function resolveMessageTarget(params: {
   agentId?: string | null;
   deferExternalTargetResolution?: boolean;
   directoryAccountId?: string;
-  automaticThread?: PreparedMessageRoute["automaticThread"];
+  threadRecipient?: PreparedMessageRoute["threadRecipient"];
   telegramPostingRestrictions?: PreparedMessageRoute["telegramPostingRestrictions"];
   plugin?: ChannelPlugin;
 }): Promise<ResolvedMessagingTarget | undefined> {
@@ -452,8 +452,8 @@ export async function resolveMessageTarget(params: {
     }
   }
 
-  if (resolvedTarget && params.automaticThread) {
-    const { toolContext, resolveAutoThreadId, nativeTarget } = params.automaticThread;
+  if (resolvedTarget && params.threadRecipient?.resolveAutoThreadId) {
+    const { toolContext, resolveAutoThreadId, nativeTarget } = params.threadRecipient;
     resolveAndApplyOutboundThreadId(params.args, {
       cfg: params.cfg,
       accountId: params.accountId,
@@ -489,7 +489,7 @@ export async function resolveMessageTarget(params: {
   // A second normalization at the Gateway must see the resolved recipient.
   if (
     resolvedTarget &&
-    (params.automaticThread ||
+    (params.threadRecipient ||
       restrictions?.length ||
       resolveActionThreadTarget(params.action, params.plugin?.threading) === "explicit")
   ) {

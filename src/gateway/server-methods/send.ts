@@ -211,7 +211,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           return undefined;
         }
         const sendAgentId = agentId ?? sourceReplyOwner?.agentId;
-        // Resolving an inherited thread can read an account directory before reservation.
+        // A thread address may require an account directory lookup before reservation.
         if (request.action === "send") {
           const agentAccessError = authorizeMessageActionSendAgent({
             cfg,

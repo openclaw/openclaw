@@ -238,19 +238,17 @@ export function normalizeMessageActionInput(params: {
       delete normalizedArgs.threadId;
     }
   }
-  // Only adapters that project a thread into their conversation ID need
-  // inheritance before binding. Other adapters can use the selected account.
-  const automaticThread =
-    toolContext &&
+  // For adapters that project threads into conversation IDs, a directory name
+  // must become the actual recipient before binding, even on a context-free CLI call.
+  const threadRecipient =
+    target &&
     params.threading?.resolveCurrentChannelId &&
-    params.threading.resolveAutoThreadId &&
-    threadTarget === "delivery" &&
-    target
+    (threadTarget === "delivery" || threadTarget === "explicit" || threadTarget === "parent")
       ? {
           toolContext,
-          resolveAutoThreadId: params.threading.resolveAutoThreadId,
+          resolveAutoThreadId: threadTarget === "delivery" ? params.threading.resolveAutoThreadId : undefined,
           nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),
         }
       : undefined;
-  return { args: normalizedArgs, automaticThread };
+  return { args: normalizedArgs, threadRecipient };
 }
