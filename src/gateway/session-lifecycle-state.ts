@@ -30,7 +30,10 @@ import { findSessionControllerOperationByRunId } from "../sessions/session-contr
 import { parseCronRunScopeSuffix } from "../sessions/session-key-utils.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { recordGatewaySessionRunFailure } from "../sessions/session-run-error.js";
-import { captureTerminalCancellationTarget } from "../sessions/terminal-cancellation-save.js";
+import {
+  captureTerminalCancellationTarget,
+  isCapturedRpcCancellationEvent,
+} from "../sessions/terminal-cancellation-save.js";
 import { runOutsideAsyncWorkScope, trackAsyncWork } from "../shared/async-work-scope.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { resolveLifecycleFailureSummary } from "./session-lifecycle-projection.js";
@@ -66,6 +69,7 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
   if (!phase) {
     return async () => {};
   }
+  const requiresCommitReceipt = isCapturedRpcCancellationEvent(params.event);
   const runId = params.event.runId;
   const resumeOnShutdown =
     getGatewayRestartDrainSignal().aborted &&
@@ -127,7 +131,8 @@ export function prepareGatewaySessionLifecycleEvent(params: GatewaySessionLifecy
                 restartOperatorSource,
               ),
           },
-        )
+        ) ||
+        requiresCommitReceipt
       ) {
         throw error;
       }

@@ -24,6 +24,7 @@ import { dropPostgresTestSchemas } from "../../infra/postgres-sync/schema-cleanu
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import * as workerStore from "../../infra/sqlite-worker-store.js";
+import * as deletionAdmission from "../../sessions/session-agent-work-admission.js";
 import * as cancellationPublisher from "../../sessions/terminal-cancellation-save.js";
 import * as detachedOwner from "../../shared/detached-async-context.js";
 import * as queueOwner from "../../shared/store-writer-queue.js";
@@ -41,6 +42,7 @@ import { trajectoryRuntimeRetentionState } from "../../trajectory/runtime-retent
 import { createSqliteTrajectoryRuntimeSink } from "../../trajectory/runtime-store-writer.js";
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
 import { closeProvider, listenProvider } from "../gateway-provider-fixture.test-support.js";
+import * as lifecycleStateOwner from "../session-lifecycle-state.js";
 import * as restartSelectionOwner from "../session-restart-resume-selection.js";
 import * as restartMarkerOwner from "../session-restart-resume.js";
 import * as sessionReadOwner from "../session-utils-store-worker.js";
@@ -55,6 +57,7 @@ it
   .for([
     "provider-and-append-attribution",
     "receipt-missing",
+    "receipt-deferred",
     "selection-current",
     "selection-shared",
     "selection-writer",
@@ -94,7 +97,19 @@ it
       mode === "trajectory-same-session" ||
       mode === "trajectory-maintenance";
     const missingReceipt = mode === "receipt-missing";
-    const selectionMode = mode.startsWith("selection-");
+    const deferredReceipt = mode === "receipt-deferred";
+    const selectionMode = mode.startsWith("selection-") || deferredReceipt;
+    let deletionOwner: deletionAdmission.SessionWorkAdmissionClosure | undefined;
+    type RetainedEvent = {
+      event: Parameters<typeof lifecycleStateOwner.prepareGatewaySessionLifecycleEvent>[0]["event"];
+      exact: boolean;
+    };
+    const retainedEventScope = new AsyncLocalStorage<RetainedEvent>();
+    const retainedEvents: Array<
+      RetainedEvent & {
+        write: Parameters<typeof deletionAdmission.retainAgentDeletionTerminalWrite>[1];
+      }
+    > = [];
     const selectionRefusal = mode === "selection-writer" || mode === "selection-revision";
     const fallbackMode = mode.startsWith("fallback-");
     const fallbackOwnerMode = mode === "fallback-owner-activity" || mode === "fallback-owner-queue";
@@ -288,6 +303,31 @@ it
           return task;
         }),
     );
+    const prepareLifecycle = lifecycleStateOwner.prepareGatewaySessionLifecycleEvent;
+    probes.use(
+      vi
+        .spyOn(lifecycleStateOwner, "prepareGatewaySessionLifecycleEvent")
+        .mockImplementation((params) => {
+          const exact = cancellationPublisher.isCapturedRpcCancellationEvent(params.event);
+          const persist = prepareLifecycle(params);
+          return deferredReceipt && params.event.runId === runId
+            ? () => retainedEventScope.run({ event: params.event, exact }, persist)
+            : persist;
+        }),
+    );
+    const retainTerminalWrite = deletionAdmission.retainAgentDeletionTerminalWrite;
+    probes.use(
+      vi
+        .spyOn(deletionAdmission, "retainAgentDeletionTerminalWrite")
+        .mockImplementation((...args) => {
+          const retained = retainTerminalWrite(...args);
+          const observed = retainedEventScope.getStore();
+          if (deferredReceipt && retained && observed) {
+            retainedEvents.push({ ...observed, write: args[1] });
+          }
+          return retained;
+        }),
+    );
     const droppedCancellationEvents = new Set<object>();
     const missingSaveObserved = createDeferred();
     let droppedCancellationCallbacks = 0;
@@ -373,6 +413,22 @@ it
           await annotate(
             JSON.stringify({ mode, phase: "initial-cancellation-selected", ...selectionObserved }),
           );
+          if (deferredReceipt) {
+            const operationId = randomUUID();
+            const deletionTarget = { agentId: "main" };
+            deletionAdmission.publishAgentDeletionWorkAdmission(deletionTarget, operationId, true);
+            cleanup.defer(() =>
+              deletionAdmission.publishAgentDeletionWorkAdmission(
+                deletionTarget,
+                operationId,
+                false,
+              ),
+            );
+            deletionOwner = [...deletionAdmission.sessionWorkAdmissionClosures].find(
+              (owner) => owner.deletionOperationId === operationId,
+            );
+            expect(deletionOwner).toBeDefined();
+          }
           selectionRead.resolve();
           return loaded;
         }),
@@ -1343,6 +1399,50 @@ it
       expect(selectionPublications).toBe(1);
       expect(selectionReads).toBe(1);
       expect(selectionObserved?.sessionId).toBe(a);
+    }
+    if (deferredReceipt) {
+      await expect.poll(() => retainedEvents.filter(({ exact }) => exact).length).toBe(1);
+      const reserved = retainedEvents.find(({ exact }) => exact)!;
+      expect(reserved.event).toMatchObject({
+        runId,
+        stream: "lifecycle",
+        data: { phase: "end", status: "cancelled", aborted: true, stopReason: "rpc" },
+      });
+      expect(deletionOwner?.terminalWrites?.has(reserved.write)).toBe(true);
+      expect(new Set(retainedEvents.map(({ event }) => event)).size).toBe(retainedEvents.length);
+      expect(new Set(retainedEvents.map(({ write }) => write)).size).toBe(retainedEvents.length);
+      expect(deletionOwner?.terminalWrites).toEqual(
+        new Set(retainedEvents.map(({ write }) => write)),
+      );
+      for (const observed of retainedEvents) {
+        expect(observed.event).toMatchObject({ runId, stream: "lifecycle" });
+        expect(observed.event.data?.phase).toMatch(/^(?:end|error)$/);
+      }
+      const saved = await row();
+      expect(committed).toEqual([]);
+      expect(saved.status).not.toBe("killed");
+      expect(saved.run).not.toBe(runId);
+      await annotate(
+        JSON.stringify({
+          mode,
+          phase: "reserved-cancellation-retained-not-committed",
+          retainedWrites: deletionOwner?.terminalWrites?.size,
+          reservedRegistrations: retainedEvents.filter(({ exact }) => exact).length,
+          distinctEvents: new Set(retainedEvents.map(({ event }) => event)).size,
+          terminalEvents: retainedEvents.map(({ event, exact }) => ({
+            exact,
+            phase: event.data?.phase,
+            status: event.data?.status,
+            stopReason: event.data?.stopReason,
+          })),
+          saved,
+          committed,
+        }),
+      );
+      await expect(stop).rejects.toMatchObject({ code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" });
+      expect(replied).toBe(false);
+      await annotate(JSON.stringify({ mode, phase: "deferred-reserved-save-refused" }));
+      return;
     }
     if (selectionRefusal) {
       await expect(stop).rejects.toMatchObject({ code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" });

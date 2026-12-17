@@ -107,19 +107,19 @@ export function captureRpcCancellationPublication(
 // Identifies this publisher's definitive event only. No write authority is
 // transferred to observers; they may wait for that event's primary save.
 export function isCapturedRpcCancellationEvent(event: {
-  runId: string;
+  runId?: string;
   sessionId?: string;
   sessionKey?: string;
   agentId?: string;
   lifecycleGeneration?: string;
-  stream: string;
-  data: Record<string, unknown>;
+  stream?: string;
+  data?: Record<string, unknown>;
 }): boolean {
   const owner = publishing.getStore()?.owner;
   return (
     owner !== undefined &&
     event.stream === "lifecycle" &&
-    event.data.phase === "end" &&
+    event.data?.phase === "end" &&
     event.data.status === "cancelled" &&
     event.data.aborted === true &&
     event.data.stopReason === "rpc" &&
