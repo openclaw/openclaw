@@ -153,3 +153,42 @@ it.for([
       expect(eventBehavior).toBe(userBehavior);
     }),
 );
+
+it("does not describe a first-run event session as a direct conversation", ({
+  onTestFinished,
+  signal,
+}) =>
+  runEventFixture("event-first-run-context", onTestFinished, async (state) => {
+    setActivePluginRegistry(
+      createTestRegistry([
+        {
+          pluginId: "telegram",
+          source: "test",
+          plugin: createChannelTestPluginBase({ id: "telegram" }),
+        },
+      ]),
+    );
+    await configureEventState(state, {
+      channels: { telegram: { allowFrom: ["*"] } },
+    });
+    const runs: RunEmbeddedAgentParams[] = [];
+    model.mockReset().mockImplementation(async (params) => {
+      await startEmbeddedTurn(params, "first-run context");
+      runs.push(params);
+      return { payloads: [{ text: "NO_REPLY" }], meta: { durationMs: 1 } };
+    });
+    const sessionKey = "agent:main:first-run-announcement";
+    const receipt = enqueueSessionEventForHost("Nightly report ready.", {
+      agentId: "main",
+      sessionKey,
+      source: "exec",
+      contextKey: "exec:first-run",
+      deliveryContext: { channel: "telegram", to: "telegram:-1001234567890" },
+      expectedTarget: await captureSessionEventTargetForHost("main", sessionKey),
+      createIfMissing: true,
+      abortSignal: signal,
+    });
+    await withinTest(receipt.settled, signal);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.extraSystemPrompt ?? "").not.toContain("direct conversation");
+  }));
