@@ -32,6 +32,7 @@ if [[ ${1:-} == --vm ]]; then
   trap 'cleanup' EXIT
   useradd --create-home --shell /bin/bash --groups systemd-journal openclaw-e2e
   uid="$(id -u openclaw-e2e)"
+  install -d -m 755 -o "$uid" -g "$(id -g openclaw-e2e)" /home/openclaw-e2e/.local
 
   payload=/home/openclaw-e2e/installer-payload
   test_script="$0"
