@@ -1,5 +1,5 @@
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { jsonResult } from "../../agents/tools/common.js";
 import type {
   ChannelMessageActionContext,
@@ -135,10 +135,10 @@ describe("runMessageAction plugin dispatch", () => {
     expect(accountFor?.("channel:" + other)).toBe("shared");
   });
 
-  it.each([
+  it.for([
     ["-10099:42", { forceCoreDelivery: true }],
     ["-10099:topic:42", { requireQueuePersistence: true }],
-  ] as const)("keeps a scoped Telegram ID on core sends (%s)", async (threadId, delivery) => {
+  ] as const)("keeps a scoped Telegram ID on core sends (%s)", async ([threadId, delivery], { onTestFinished }) => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
       artifactBasename: "channel-plugin-api.ts",
