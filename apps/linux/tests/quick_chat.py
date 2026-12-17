@@ -51,7 +51,7 @@ class QuickChatFixture(GatewayFixture):
         self.sends = []
         self.hold_next_ack = False
         self.service_running = True
-        self.service_actions = []
+        self.service_commands = []
         self.quickchat_window = None
         self.checks = []
         self.canvas_surface = f"http://127.0.0.1:{self.server_port}/__openclaw__/cap/quickchat-fixture"
@@ -430,7 +430,7 @@ class QuickChatFixture(GatewayFixture):
         self.open_native_menu(app, "Start Gateway")
         wait("Send message", ("button", "push button"), predicate=lambda node:
              node.get_state_set().contains(Atspi.StateType.SENSITIVE))
-        if value() != draft or self.service_actions != ["stop", "start"]:
+        if value() != draft or self.service_commands != ["stop", "start"]:
             raise RuntimeError("Tray Stop/Start did not preserve the unchanged draft")
         click("Send message")
         retried = self.wait_for_send(9)
@@ -467,7 +467,7 @@ class QuickChatFixture(GatewayFixture):
                           for send in self.sends], "failure": self.failure,
                 "widgetLoads": self.widget_loads, "widgetState": self.widget_state,
                 "widgetHitWindows": self.widget_hit_windows,
-                "serviceActions": self.service_actions,
+                "serviceActions": self.service_commands,
             }, indent=2) + "\n")
 
 
@@ -540,7 +540,7 @@ class QuickChatHandler(FixtureHandler):
             with self.server.lock:
                 if command in ("gateway stop --json --force", "gateway start --json"):
                     action = command.split()[1]
-                    self.server.service_actions.append(action)
+                    self.server.service_commands.append(action)
                     self.server.service_running = action == "start"
                     if not self.server.service_running:
                         self.server.disconnect_clients()
