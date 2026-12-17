@@ -64,7 +64,7 @@ import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
-import { USAGE_COST_COMPONENTS } from "../usage.js";
+import { cacheCoverageFields, unmeasuredCacheInput, USAGE_COST_COMPONENTS } from "../usage.js";
 import {
   cliAssistantItemId,
   cliInterimAssistantItemId,
@@ -196,7 +196,9 @@ export async function buildCliAssistantTranscriptUsage(params: {
     let measured = Boolean(parentCost);
     let partial = params.childUsage.incomplete || !parentCost;
     counters.contextUsage ??= { state: "unavailable" };
+    let unmeasured = unmeasuredCacheInput(counters);
     for (const { model, usage } of params.childUsage.calls) {
+      unmeasured += unmeasuredCacheInput(usage);
       const rates = ratesFor(model);
       const cost = rates && estimateTranscriptUsageCost(usage, rates);
       for (const key of USAGE_COST_COMPONENTS) {
@@ -216,6 +218,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
         partial = true;
       }
     }
+    Object.assign(counters, cacheCoverageFields(counters, unmeasured));
     counters.cost.status = measured ? (partial ? "partial" : "complete") : "unavailable";
     return { usage: counters, ...(!partial ? { costUsd: counters.cost.total } : {}) };
   }

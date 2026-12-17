@@ -18,7 +18,7 @@ export function promptCacheHitRate(usage: PromptCacheUsage): number | null {
 }
 
 export function latestRunCacheHitRate(messages: readonly unknown[] | undefined): number | null {
-  const totals = { input: 0, cacheRead: 0, cacheWrite: 0 };
+  const totals = { input: 0, cacheRead: 0, cacheWrite: 0, cacheUnmeasuredInput: 0 };
   for (let index = (messages?.length ?? 0) - 1; index >= 0; index -= 1) {
     const message = asNullableObjectRecord(messages?.[index]);
     if (message?.role === "user") {
@@ -28,15 +28,22 @@ export function latestRunCacheHitRate(messages: readonly unknown[] | undefined):
       continue;
     }
     const usage = asNullableObjectRecord(message.usage);
-    if (
-      asNullableObjectRecord(usage?.usageReport)?.state === "unavailable" ||
-      asNullableObjectRecord(usage?.cacheTelemetry)?.state === "unavailable"
-    ) {
+    if (!usage || asNullableObjectRecord(usage.usageReport)?.state === "unavailable") {
       continue;
     }
-    for (const key of ["input", "cacheRead", "cacheWrite"] as const) {
-      totals[key] += asNonNegativeFiniteNumber(usage?.[key]) ?? 0;
+    const input = asNonNegativeFiniteNumber(usage.input) ?? 0;
+    const write = asNonNegativeFiniteNumber(usage.cacheWrite) ?? 0;
+    const read = asNonNegativeFiniteNumber(usage.cacheRead);
+    if (asNullableObjectRecord(usage.cacheTelemetry)?.state === "unavailable") {
+      const gap = asNonNegativeFiniteNumber(usage.cacheUnmeasuredInput);
+      if (!gap || !Number.isSafeInteger(gap) || gap > input + write || read === undefined) {
+        continue;
+      }
+      totals.cacheUnmeasuredInput += gap;
     }
+    totals.input += input;
+    totals.cacheRead += read ?? 0;
+    totals.cacheWrite += write;
   }
   return promptCacheHitRate(totals);
 }
