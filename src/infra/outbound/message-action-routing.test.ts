@@ -312,7 +312,9 @@ describe("runMessageAction plugin dispatch", () => {
       await expect(select("thread-close", "", { to: -1001, threadId: 88 })).rejects.toThrow(
         /conflicting values for target, to/,
       );
-      expect.soft(await select("thread-close", undefined, { to: -1001, threadId: 88 })).toBe("releases");
+      expect
+        .soft(await select("thread-close", undefined, { to: -1001, threadId: 88 }))
+        .toBe("releases");
       expect
         .soft(await select("thread-reopen", undefined, { chat_id: -1001, threadId: 77 }))
         .toBe("builds");
