@@ -1,4 +1,47 @@
 {
   "schema": "openclaw.release-validation-waivers/v1",
-  "waivers": []
+  "waivers": [
+    {
+      "targetVersion": "2026.12.15-beta.3",
+      "targetSha": "549595ba6d2e089cf880d185e10a51cb3e64c987",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-3 (node)",
+      "reason": "Scheduled-message integration exceeded the test deadline; the complete isolated file passed on both CPU settings."
+    },
+    {
+      "targetVersion": "2026.12.15-beta.3",
+      "targetSha": "549595ba6d2e089cf880d185e10a51cb3e64c987",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-large-27 (bun)",
+      "reason": "Local CLI subprocess exceeded its exit guard on a slow shard; the isolated case passed on both CPU settings."
+    },
+    {
+      "targetVersion": "2026.12.15-beta.3",
+      "targetSha": "549595ba6d2e089cf880d185e10a51cb3e64c987",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-28 (node)",
+      "reason": "Participant recovery exceeded its asynchronous assertion window; both isolated runs passed."
+    },
+    {
+      "targetVersion": "2026.12.15-beta.3",
+      "targetSha": "549595ba6d2e089cf880d185e10a51cb3e64c987",
+      "childRole": "normalCi",
+      "jobName": "checks-node-compact-small-29 (node)",
+      "reason": "Intermittent subagent completion timeout; both isolated runs passed but the underlying stall remains unlocalized."
+    },
+    {
+      "targetVersion": "2026.12.15-beta.3",
+      "targetSha": "549595ba6d2e089cf880d185e10a51cb3e64c987",
+      "childRole": "normalCi",
+      "jobName": "openclaw/ci-gate",
+      "reason": "Aggregate CI gate reflects only the four waived timeout shards."
+    },
+    {
+      "targetVersion": "2026.12.15-beta.3",
+      "targetSha": "549595ba6d2e089cf880d185e10a51cb3e64c987",
+      "childRole": "releaseChecksCandidate",
+      "jobName": "Run Windows-node prerelease E2E / Setup, connect, and invoke candidate gateway",
+      "reason": "The hosted Windows runner lost communication during the prerelease E2E job."
+    }
+  ]
 }
