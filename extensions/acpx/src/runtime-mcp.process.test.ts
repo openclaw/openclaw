@@ -10,6 +10,7 @@ import { withServer } from "openclaw/plugin-sdk/test-env";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { expect, it, vi } from "vitest";
 import {
+  copyNodeExecutable,
   ownerAgentScript as peer,
   ownerRuntimeOptions,
   promptJson,
@@ -143,6 +144,7 @@ it.each([
   ["stdio", []],
   ["http", ["--http-mcp"]],
   ["claude", ["--persist-on-prompt", "@agentclientprotocol/claude-agent-acp"]],
+  ["claude bun wrapper", ["--persist-on-prompt"]],
   ["no reload", ["--no-session-load"]],
   ["openclaw bridge", []],
 ] as const)(
@@ -161,6 +163,18 @@ it.each([
           wrapper,
           `process.argv.splice(2, process.argv.indexOf("acp") - 1); await import(${JSON.stringify(new URL("../../../test/fixtures/acp/owner-agent.mjs", import.meta.url).href)});`,
         );
+        const claude = transport === "claude" || transport === "claude bun wrapper";
+        let executable = process.execPath;
+        let script = peer;
+        if (transport === "claude bun wrapper") {
+          // The generated argv contains no npm package spec to identify the adapter.
+          executable = await copyNodeExecutable(state.root, "bun");
+          script = path.join(state.root, "claude-agent-acp-wrapper.mjs");
+          await fs.writeFile(
+            script,
+            `await import(${JSON.stringify(new URL("../../../test/fixtures/acp/owner-agent.mjs", import.meta.url).href)});`,
+          );
+        }
         // A launch-time override (such as a Codex model) lives only in the recorded command.
         const agentCommand =
           transport === "openclaw bridge"
@@ -173,7 +187,7 @@ it.each([
                 directory,
                 "--launch-override",
               ]
-            : [process.execPath, peer, directory, ...args, "--launch-override"];
+            : [executable, script, directory, ...args, "--launch-override"];
         const handle = await runtime.ensureSession({
           ...fixtureSession("turn-tools"),
           agentId: "main",
@@ -235,7 +249,7 @@ it.each([
           expect(first.mcpServers).toEqual(
             transport === "openclaw bridge"
               ? []
-              : transport === "claude"
+              : claude
                 ? [...userServer, ...servers(1)]
                 : userServer,
           );
@@ -247,7 +261,7 @@ it.each([
             return;
           }
           expect(requested).toEqual(["plugin", "openclaw", "plugin", "openclaw"]);
-          if (transport === "claude") {
+          if (claude) {
             expect(first.loadedMcpServers).toBeUndefined();
           } else {
             expect(first.loadedMcpServers).toEqual([...userServer, ...servers(1)]);
