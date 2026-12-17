@@ -264,9 +264,9 @@ suite.define(() => {
                         const dy = Math.min(0.5, (end - top) / 2);
                         return [left + dx, (left + right) / 2, right - dx].some((x) =>
                           [top + dy, (top + end) / 2, end - dy].some((y) => {
-                            const hit = document.elementsFromPoint(x, y).find((candidate) => {
+                            return !document.elementsFromPoint(x, y).some((candidate) => {
                               if (!footer?.contains(candidate)) {
-                                return true;
+                                return false;
                               }
                               const paint = getComputedStyle(candidate);
                               return (
@@ -275,7 +275,6 @@ suite.define(() => {
                                   paint.backgroundColor !== "rgba(0, 0, 0, 0)")
                               );
                             });
-                            return hit !== undefined && block.contains(hit);
                           }),
                         );
                       });
