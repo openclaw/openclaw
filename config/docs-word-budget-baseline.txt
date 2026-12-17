@@ -112,7 +112,7 @@ docs/gateway/doctor/state-and-sessions.md	69
 docs/gateway/health.md	62
 docs/gateway/index.md	32
 docs/gateway/local-models.md	44
-docs/gateway/logging.md	53
+docs/gateway/logging.md	35
 docs/gateway/openshell.md	39
 docs/gateway/opentelemetry/model-calls-and-metrics.md	33
 docs/gateway/operator-scopes.md	133
@@ -143,7 +143,6 @@ docs/install/standalone.md	59
 docs/install/updating.md	224
 docs/install/updating/implementation-background.md	148
 docs/install/updating/update-methods.md	69
-docs/logging.md	127
 docs/nodes/computer-use.md	69
 docs/nodes/media-understanding.md	41
 docs/nodes/node-host.md	33
