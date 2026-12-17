@@ -162,15 +162,16 @@ function prepareFallbackCandidateAuth(
   const userProfile = userProfileId ? authStore?.profiles[userProfileId] : undefined;
   const aliasParams = { config: cfg, workspaceDir: params.workspaceDir };
   const userProfileApplies = userProfileId
-    ? params.provider
-      ? providersShareAuthScope(candidate.provider, params.provider, aliasParams)
-      : userProfile &&
-        isStoredCredentialCompatibleWithAuthProvider({
+    ? userProfile
+      ? isStoredCredentialCompatibleWithAuthProvider({
           cfg,
           authAliasLookupParams: aliasParams,
           provider: candidate.provider,
           credential: userProfile,
         })
+      : params.provider
+        ? providersShareAuthScope(candidate.provider, params.provider, aliasParams)
+        : undefined
     : undefined;
   if (userProfileId && userProfileApplies === undefined && !candidate.configuredFallbackProfileId) {
     return undefined;

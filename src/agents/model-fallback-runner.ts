@@ -76,7 +76,6 @@ import {
   type FallbackAttempt,
   type ModelFallbackCandidate,
 } from "./model-fallback.types.js";
-import { providersShareAuthScope } from "./provider-auth-aliases.js";
 import { buildProviderReauthCommand } from "./provider-reauth-command.js";
 import {
   resolveSessionSuspensionReason,
@@ -299,12 +298,7 @@ async function runWithModelFallbackInternal<T>(
         provider: candidate.provider,
         authAliasLookupParams: aliasParams,
       };
-      const scopedUserProfileId =
-        userLockedAuthProfileId &&
-        providersShareAuthScope(candidate.provider, params.provider, aliasParams)
-          ? userLockedAuthProfileId
-          : undefined;
-      eligiblePin = [scopedUserProfileId, candidate.configuredFallbackProfileId].find(
+      eligiblePin = [userLockedAuthProfileId, candidate.configuredFallbackProfileId].find(
         (profileId) =>
           profileId &&
           authRuntime.resolveAuthProfileEligibility({

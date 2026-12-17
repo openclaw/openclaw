@@ -70,7 +70,7 @@ it.each(["expired-token", "failed-refresh"] as const)(
 );
 
 it.each(["known", "unknown"] as const)(
-  "keeps an orphaned pin scoped with %s origin and evaluates named backups independently",
+  "scopes selected accounts with %s origin and evaluates named backups independently",
   (origin) => {
     const providers = ["scope-primary", "scope-backup", "scope-last"];
     const cfg: OpenClawConfig = {
@@ -137,5 +137,10 @@ it.each(["known", "unknown"] as const)(
       token: "synthetic-healthy-token",
     };
     expect(prepare().isFinalAttempt(named, 1, new Set())).toBe(false);
+    context.userLockedAuthProfileId = "named-backup-account";
+    store.profiles["named-backup-account"].expires = 1;
+    expect(
+      prepareModelFallbackRateLimit(ordinary, context).isFinalAttempt(ordinary, 1, new Set()),
+    ).toBe(true);
   },
 );
