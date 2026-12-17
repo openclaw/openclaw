@@ -2318,9 +2318,10 @@ describe("native pending assignment inventory through registered monitor admissi
     );
   });
 
-  it.each([false, true])(
+  it.each(["unbacked", "completed", "active", "interrupted again"])(
     "retries a missing peer after interruption only with independent backing (%s)",
-    async (backed) => {
+    async (continuation) => {
+      const backed = continuation !== "unbacked";
       const f = await fixture();
       const { first, second } = initialAndRecorded(f);
       const earlier = {
@@ -2352,10 +2353,51 @@ describe("native pending assignment inventory through registered monitor admissi
       expect(hasCodexAppServerLiveThread(client.client, "parent-thread")).toBe(backed);
       const read = vi.fn(() => emptyHistory());
       client.setThreadReadFactory("child-thread", read);
-      await vi.advanceTimersByTimeAsync(7_000);
+      await vi.advanceTimersByTimeAsync(2_000);
       expect(read.mock.calls.length > 0).toBe(backed);
       expect(f.deliver).not.toHaveBeenCalled();
       expect(await f.assignments()).toEqual([earlier, second]);
+
+      const history = (last: History) => {
+        if (continuation === "interrupted again") {
+          prependHistory(last, threadRead({ turnId: "middle-turn", status: "interrupted" }));
+        }
+        prependHistory(last, threadRead({ turnId: second.nativeTurnId, status: "interrupted" }));
+        return prependHistory(last, finalHistory(earlier.nativeTurnId, "Earlier"));
+      };
+      const resumed = history(finalHistory("resumed-turn", "Resumed"));
+      const running = continuation === "active";
+      read.mockClear();
+      read.mockReturnValue(
+        running
+          ? history(
+              threadRead({ turnId: "resumed-turn", status: "inProgress", threadStatus: "active" }),
+            )
+          : resumed,
+      );
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(read.mock.calls.length > 0).toBe(backed);
+      const delivered = () =>
+        f.deliver.mock.calls.map(([input]) => [input.childSessionKey, input.result]);
+      const expected = [
+        [earlier.runId, "Earlier"],
+        [second.runId, "Resumed"],
+      ];
+      if (running) {
+        expect(delivered()).toEqual(expected.slice(0, 1));
+        expect(workerRoster(f, client)).toEqual([["child-thread", "running"]]);
+        read.mockReturnValue(resumed);
+        await vi.advanceTimersByTimeAsync(2_000);
+      }
+      expect(delivered()).toEqual(backed ? expected : []);
+      expect(await f.assignments()).toEqual(backed ? [] : [earlier, second]);
+      client.close();
+      const restart = createClient();
+      onTestFinished(() => restart.close());
+      restart.setThreadRead("child-thread", resumed);
+      await f.settle(restart);
+      expect(delivered()).toEqual(expected);
+      expect(await f.assignments()).toEqual([]);
     },
   );
 

@@ -131,8 +131,6 @@ export class CodexNativeSubagentDeliveryReceipts {
   pendingPeers(runId: string, recoveredResult?: string): ReadonlySet<string> {
     const position = this.positions.get(runId);
     const peers = new Set<string>();
-    // Recovery can know the answer before record() runs. An unrelated wait
-    // must not block that turn on the order of a peer that already retired.
     const current = position?.outcome?.result ?? receiptResultKey(recoveredResult);
     for (const receipt of this.pending) {
       const { agentPath, candidates } = receipt;
@@ -382,8 +380,6 @@ export class CodexNativeSubagentDeliveryReceipts {
       receipt.requiresResult ||= Boolean(
         (match && !match.outcome) || (canSettleEarly && (!id || !canSettleEarly(id))),
       );
-      // A wait without text can settle a sole live worker. Once a result is
-      // required, drop it so a retired peer cannot block the remaining reply.
       if (receipt.requiresResult && receipt.result === undefined) {
         this.pending.splice(index, 1);
         continue;

@@ -446,8 +446,20 @@ class Monitor {
           ) {
             existing.nativeTurnState ??= "active";
           }
-          if (existing.nativeTurnId || existing.terminal || !recovery.nativeTurnId) {
+          if (existing.terminal || existing.cancellationRequested || !recovery.nativeTurnId) {
             return;
+          }
+          if (
+            existing.nativeTurnId &&
+            (!existing.settledWithoutCompletion ||
+              !recovery.interruptedTurnIds?.has(existing.nativeTurnId))
+          ) {
+            return;
+          }
+          if (existing.settledWithoutCompletion && !recovery.resumable) {
+            existing.completionCustody ??= custody.retain();
+            this.admissionCustody.bindEventSink(existing);
+            this.resumeChild(existing);
           }
         }
         const current = this.knownChildren.get(assignment.childThreadId)?.assignment;
