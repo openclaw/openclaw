@@ -83,6 +83,7 @@ import {
   resolveAcpPermissionRequest,
 } from "./permission-approval.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
+import { resolveVibeMistralModelId } from "./vibe-model.js";
 
 type ToolLoopback = NonNullable<
   Awaited<
@@ -676,6 +677,15 @@ export async function runAcpHarnessAttempt(params: {
         : undefined;
     try {
       await waitForSteerGate(options, deadline);
+      const inbound:
+        | (NonNullable<typeof options>["currentInboundContext"] & {
+            refreshQueuedMessage?: (prompt: string) => Promise<{ prompt: string } | undefined>;
+          })
+        | undefined = options?.currentInboundContext;
+      const edit =
+        canSteer() && inbound?.refreshQueuedMessage
+          ? await inbound.refreshQueuedMessage(steerText)
+          : undefined;
       await prepareCurrent?.();
       deadline?.throwIfAborted();
       if (!steerTurn || !canSteer()) {
@@ -686,10 +696,8 @@ export async function runAcpHarnessAttempt(params: {
         handle: steerTurn.handle,
         requestId: steerTurn.requestId,
         text: buildCurrentInboundPrompt({
-          context:
-            options?.currentInboundContext?.consumeForSubmission?.() ??
-            options?.currentInboundContext,
-          prompt: steerText,
+          context: inbound?.consumeForSubmission?.() ?? inbound,
+          prompt: edit?.prompt ?? steerText,
         }),
         signal,
         assertActive: () => {
@@ -819,6 +827,27 @@ export async function runAcpHarnessAttempt(params: {
     expected?: { mcpServers: McpServers | undefined; lastRequestId: string | undefined },
   ) {
     let mcpServers = expected?.mcpServers;
+    async function attachTools() {
+      loopback = await input.hostCapabilities.openToolLoopback?.({
+        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
+        excludedTools: ["sessions_yield"],
+      });
+      assertActive();
+      mcpServers = loopback
+        ? [
+            {
+              type: "http" as const,
+              name: "openclaw",
+              url: loopback.url,
+              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
+            },
+          ]
+        : [];
+    }
+    const toolsAtCreation = params.agent === "vibe" && !expected;
+    if (toolsAtCreation) {
+      await attachTools();
+    }
     const harnessKey = harnessSessionKey(ownerAgentId, params.harnessId, input.sessionId);
     const target = () => ({
       onPreflightRelease(release: () => Promise<void>) {
@@ -849,6 +878,11 @@ export async function runAcpHarnessAttempt(params: {
     if (expected && supportsToolAttachment !== (mcpServers !== undefined)) {
       throw sessionChanged();
     }
+    if (toolsAtCreation && !supportsToolAttachment) {
+      await closeLoopback();
+      mcpServers = undefined;
+      assertActive();
+    }
     const status = await runtime.getStatus({ handle });
     assertActive();
     const lastRequestId = lastRecordedRequestId(status.lastRequestId);
@@ -858,9 +892,21 @@ export async function runAcpHarnessAttempt(params: {
     if (contained) {
       await assertAgyDefaultMode({ runtime, handle, status, signal, assertActive });
     }
-    const modelChanged = status.models?.currentModelId !== input.modelId;
+    const nativeModelId =
+      params.agent === "vibe" && input.provider === "mistral"
+        ? resolveVibeMistralModelId(
+            input.modelId,
+            status.models?.availableModels?.map(({ modelId }) => modelId) ?? [],
+          )
+        : input.modelId;
+    if (!nativeModelId) {
+      throw new Error(
+        `${params.label} does not advertise mistral/${input.modelId}. Refresh models and choose an advertised model.`,
+      );
+    }
+    const modelChanged = status.models?.currentModelId !== nativeModelId;
     if (modelChanged) {
-      await runtime.setModel({ handle, model: input.modelId, signal, assertActive });
+      await runtime.setModel({ handle, model: nativeModelId, signal, assertActive });
     }
     assertActive();
     const compat = asOptionalRecord(input.model.compat);
@@ -876,7 +922,7 @@ export async function runAcpHarnessAttempt(params: {
       const selected = modelChanged ? await runtime.getStatus({ handle, signal }) : status;
       assertActive();
       const option = readAcpSelectOption(selected.details?.configOptions, "thought_level");
-      const levels = selected.models?.currentModelId === input.modelId ? option?.values : undefined;
+      const levels = selected.models?.currentModelId === nativeModelId ? option?.values : undefined;
       if ((option || inheritedEffort !== undefined) && !levels?.includes(effort)) {
         const hint = levels?.length
           ? `Choose one of: ${levels.join(", ")}.`
@@ -902,22 +948,10 @@ export async function runAcpHarnessAttempt(params: {
         }
       }
     }
-    if (supportsToolAttachment && !expected) {
-      loopback = await input.hostCapabilities.openToolLoopback?.({
-        ...(contained ? { hostOwnedTools: CONTAINED_HOST_OWNED_TOOLS } : {}),
-        excludedTools: ["sessions_yield"],
-      });
-      assertActive();
-      mcpServers = loopback
-        ? [
-            {
-              type: "http" as const,
-              name: "openclaw",
-              url: loopback.url,
-              headers: Object.entries(loopback.headers).map(([name, value]) => ({ name, value })),
-            },
-          ]
-        : [];
+    if (supportsToolAttachment && !expected && (!toolsAtCreation || lastRequestId)) {
+      if (!toolsAtCreation) {
+        await attachTools();
+      }
       await runtime.close({
         handle,
         reason: "native-tools-reattach",
@@ -1046,33 +1080,38 @@ export async function runAcpHarnessAttempt(params: {
     const toolNames = loopback?.toolNames ?? [];
     const targetToolNames = loopback?.targetToolNames ?? toolNames;
     const promptBudget = input.contextTokenBudget ?? input.model.contextWindow;
+    const developerInstructions = [
+      ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
+      toolNames.length
+        ? buildHarnessVisibleReplyGuidance({
+            sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
+            messageToolAvailable: targetToolNames.includes("message"),
+            currentConversation: {
+              agentSessionKey: sessionKey,
+              currentChannelProvider: input.messageChannel ?? input.messageProvider,
+              currentChannelId: input.currentChannelId,
+              currentMessagingTarget: input.currentMessagingTarget,
+            },
+            requireExplicitMessageTarget:
+              input.requireExplicitMessageTarget ?? isSubagentSessionKey(sessionKey),
+            messageToolFinalByDefault: input.messageToolFinalByDefault,
+          })
+        : undefined,
+      contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
+      input.extraSystemPrompt,
+    ]
+      .filter(Boolean)
+      .join("\n\n");
     const built = await resolveAgentHarnessBeforePromptBuildResult({
       currentUserMessage: recorder ? ((await recorder.resolveMessage()) ?? input.prompt) : "",
       prompt: input.prompt,
       currentInboundContext: input.currentInboundContext,
       messages,
-      developerInstructions: [
-        ...(bootstrap?.contextFiles.map((file) => `${file.path}\n${file.content}`) ?? []),
-        toolNames.length
-          ? buildHarnessVisibleReplyGuidance({
-              sourceReplyDeliveryMode: input.sourceReplyDeliveryMode,
-              messageToolAvailable: targetToolNames.includes("message"),
-              currentConversation: {
-                agentSessionKey: sessionKey,
-                currentChannelProvider: input.messageChannel ?? input.messageProvider,
-                currentChannelId: input.currentChannelId,
-                currentMessagingTarget: input.currentMessagingTarget,
-              },
-              requireExplicitMessageTarget:
-                input.requireExplicitMessageTarget ?? isSubagentSessionKey(sessionKey),
-              messageToolFinalByDefault: input.messageToolFinalByDefault,
-            })
-          : undefined,
-        contained ? buildAgyContainedToolGuidance(toolNames.length > 0) : undefined,
-        input.extraSystemPrompt,
-      ]
-        .filter(Boolean)
-        .join("\n\n"),
+      // Keep profile guidance in this turn's budgeted envelope. A prompt hook can
+      // replace it without changing a resumed agent's workspace bootstrap.
+      developerInstructions:
+        input.runtimePlan?.prompt.formatModelProfileInstructions?.(developerInstructions) ??
+        developerInstructions,
       ctx: { ...turnContext, contextTokenBudget: promptBudget },
       bootstrapContextRunKind: input.bootstrapContextRunKind,
     });
@@ -1826,6 +1865,20 @@ export async function runAcpHarnessAttempt(params: {
     const outputTokens = usage?.outputTokens ?? 0;
     const cacheReadTokens = usage?.cachedReadTokens ?? 0;
     const cacheWriteTokens = usage?.cachedWriteTokens ?? 0;
+    // The transcript requires numeric counters, but a missing read is not a
+    // measured miss. Keep the unmeasured part of a retry out of the hit rate.
+    const unmeasured = (request: typeof firstUsage) =>
+      request && request.cachedReadTokens === undefined
+        ? (request.inputTokens ?? 0) + (request.cachedWriteTokens ?? 0)
+        : 0;
+    const cacheGap = unmeasured(firstUsage) + unmeasured(retryUsage);
+    const cacheCoverage =
+      usage?.cachedReadTokens === undefined || cacheGap > 0
+        ? {
+            cacheTelemetry: { state: "unavailable" as const },
+            ...(usage?.cachedReadTokens !== undefined ? { cacheUnmeasuredInput: cacheGap } : {}),
+          }
+        : {};
     const totalTokens =
       usage?.totalTokens ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
     const contextUsage =
@@ -1849,6 +1902,7 @@ export async function runAcpHarnessAttempt(params: {
                 ? { cacheWrite: usage.cachedWriteTokens }
                 : {}),
               total: totalTokens,
+              ...cacheCoverage,
               ...(usage.thoughtTokens !== undefined
                 ? { reasoningTokens: usage.thoughtTokens }
                 : {}),
@@ -1873,6 +1927,7 @@ export async function runAcpHarnessAttempt(params: {
         output: outputTokens,
         cacheRead: cacheReadTokens,
         cacheWrite: cacheWriteTokens,
+        ...cacheCoverage,
         totalTokens,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         ...(contextUsage ? { contextUsage } : {}),

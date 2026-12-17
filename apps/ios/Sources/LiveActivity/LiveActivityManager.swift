@@ -3,6 +3,7 @@ import Foundation
 import OpenClawKit
 import os
 import UIKit
+import UserNotifications
 
 /// The person's choice in Settings. Live Activities are off until they turn them on.
 enum LiveActivityPreference {
@@ -305,11 +306,13 @@ final class LiveActivityManager {
         self.updateTask = Task {
             while !Task.isCancelled, let pending = self.pendingUpdate {
                 self.pendingUpdate = nil
+                var alert: AlertConfiguration?
                 if pending.alert {
-                    await activity.update(pending.content, alertConfiguration: Self.alert(for: pending.content.state))
-                } else {
-                    await activity.update(pending.content)
+                    let settings = await UNUserNotificationCenter.current().notificationSettings()
+                    guard !Task.isCancelled else { return }
+                    alert = Self.alert(for: pending.content.state, soundSetting: settings.soundSetting)
                 }
+                await activity.update(pending.content, alertConfiguration: alert)
             }
             if self.currentActivity?.id == activity.id { self.updateTask = nil }
         }
@@ -372,7 +375,11 @@ final class LiveActivityManager {
         }
     }
 
-    private static func alert(for state: OpenClawActivityAttributes.ContentState) -> AlertConfiguration {
+    static func alert(
+        for state: OpenClawActivityAttributes.ContentState,
+        soundSetting: UNNotificationSetting) -> AlertConfiguration?
+    {
+        guard soundSetting == .enabled else { return nil }
         let body: String = switch state.phase {
         case .approval: state.lockScreenLine ?? String(localized: "Command needs approval")
         case .question: state.line ?? String(localized: "Question for you")

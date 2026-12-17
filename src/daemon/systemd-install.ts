@@ -10,6 +10,8 @@ import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import {
   GATEWAY_SERVICE_KIND,
   GATEWAY_SERVICE_MARKER,
+  LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES,
+  resolveGatewayProfileSuffix,
   resolveGatewayServiceDescription,
   resolveLegacyGatewayProfileUnit,
 } from "./constants.js";
@@ -33,13 +35,18 @@ import {
   type GatewayServiceEnv,
   type GatewayServiceInstallArgs,
   type GatewayServiceManageArgs,
+  type GatewayServiceUninstallResult,
 } from "./service-types.js";
 import {
   isUpdateOwnedGatewayServiceCommand,
   withGatewayServiceInstallationRecovery,
 } from "./service-update-authority.js";
-import { withSystemdDefinitionMutation } from "./systemd-definition-mutation.js";
 import {
+  assertSystemdInstallAllowed,
+  withSystemdDefinitionMutation,
+} from "./systemd-definition-mutation.js";
+import {
+  expandSystemdSpecifier,
   readSystemdEnvironmentFile,
   serializeSystemdEnvironmentFile,
 } from "./systemd-environment-files.js";
@@ -54,11 +61,13 @@ import {
   reloadSystemdUserManager,
   systemdInspectionError,
 } from "./systemd-exec.js";
+import { uninstallUserSystemdGatewayUnit } from "./systemd-lifecycle.js";
 import {
   assertNoSystemGatewayOwnership,
   findSystemdGatewayScope,
   resolveLegacySystemdInstallEnvironment,
   resolveLegacySystemdInstallUnit,
+  resolveLegacySystemdUninstallTarget,
 } from "./systemd-scope.js";
 import {
   isNodeSystemdEnvironment,
@@ -73,6 +82,7 @@ import {
   preserveSystemdUnitPolicy,
   parseSystemdEnvAssignments,
   renderSystemdEnvAssignment,
+  replaceSystemdServiceExecStart,
   splitSystemdLogicalLines,
 } from "./systemd-unit.js";
 
@@ -203,17 +213,10 @@ export async function refreshLegacySystemdServiceMetadata(
   );
 }
 
-async function assertSystemdInstallAllowed(env: GatewayServiceEnv) {
-  const legacy = resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE);
-  if (legacy && `${resolveSystemdServiceName(env)}.service` === legacy) {
-    await assertNoSystemGatewayOwnership({ ...env, OPENCLAW_SYSTEMD_UNIT: undefined });
-  }
-  await assertNoSystemGatewayOwnership(env);
-}
-
 async function withSystemdInstall<T>(
   args: GatewayServiceInstallArgs,
   install: (selected: GatewayServiceInstallArgs) => Promise<T>,
+  stagedUnit?: string,
 ): Promise<T> {
   const target = await withGatewayServiceInstallationRecovery(
     async () => {
@@ -231,8 +234,13 @@ async function withSystemdInstall<T>(
   }
   const env = { ...args.env, OPENCLAW_SYSTEMD_UNIT: target.unitName };
   return await withGatewayServiceOperationLock(env, async (assertCurrent) => {
-    const environment = await resolveLegacySystemdInstallEnvironment(target, env, args.environment);
-    await assertSystemdInstallAllowed(env);
+    const environment = await resolveLegacySystemdInstallEnvironment(
+      target,
+      env,
+      args.environment,
+      stagedUnit,
+    );
+    await assertSystemdInstallAllowed(env, stagedUnit);
     assertCurrent();
     return await install({ ...args, env, environment });
   });
@@ -302,7 +310,7 @@ async function writeSystemdUnit(
                       return;
                     }
                     const run = async (args: string[]) => {
-                      await assertSystemdInstallAllowed(env);
+                      await mutation.assertRestoreAllowed();
                       const result = await execSystemctlUser(env, args);
                       if (result.code !== 0) {
                         throw new Error(
@@ -342,7 +350,22 @@ async function writeSystemdUnit(
         await recovery?.restore();
         return restored;
       };
+      const publishUnit = async (unit: string) => {
+        const stagedUnit = load ? undefined : definitionTransaction?.systemdUserUnit?.unitName;
+        await assertSystemdInstallAllowed(env, stagedUnit);
+        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
+        await assertSystemdInstallAllowed(env, stagedUnit);
+      };
       const publish = async () => {
+        if (definitionTransaction?.execStartOnly) {
+          return await publishUnit(
+            replaceSystemdServiceExecStart(
+              existingUnit?.contents.toString("utf8") ?? "",
+              programArguments,
+              (word) => expandSystemdSpecifier(word, env),
+            ),
+          );
+        }
         const priorManagedKeys = readManagedServiceEnvKeysFromEnvironment(
           resolveManagedGatewayServiceCommand(await readSystemdServiceExecStart(env))?.environment,
         );
@@ -468,9 +491,7 @@ async function writeSystemdUnit(
               isTruthyEnvValue(process.env.OPENCLAW_UPDATE_IN_PROGRESS),
           },
         );
-        await assertSystemdInstallAllowed(env);
-        await mutation.publish(unitPath, unit, restrictSystemdArtifactMode(existingUnit?.mode));
-        await assertSystemdInstallAllowed(env);
+        await publishUnit(unit);
       };
       if (definitionTransaction) {
         await publish();
@@ -575,12 +596,16 @@ function reportSystemdServicePublication(
 export async function stageSystemdService(
   input: GatewayServiceInstallArgs,
 ): Promise<{ unitPath: string }> {
-  return await withSystemdInstall(input, async (args) => {
-    const { unitPath, backedUp } = await writeSystemdUnit(args);
-    await reloadSystemdUserManager(args.env, undefined, args.assertCurrent);
-    reportSystemdServicePublication(args.stdout, "Staged systemd service", unitPath, backedUp);
-    return { unitPath };
-  });
+  return await withSystemdInstall(
+    input,
+    async (args) => {
+      const { unitPath, backedUp } = await writeSystemdUnit(args);
+      await reloadSystemdUserManager(args.env, undefined, args.assertCurrent);
+      reportSystemdServicePublication(args.stdout, "Staged systemd service", unitPath, backedUp);
+      return { unitPath };
+    },
+    input.definitionTransaction?.systemdUserUnit?.unitName,
+  );
 }
 
 export async function installSystemdService(
@@ -649,30 +674,57 @@ async function installSelectedSystemdService(args: GatewayServiceInstallArgs) {
 export async function uninstallSystemdService({
   env,
   stdout,
-}: GatewayServiceManageArgs): Promise<void> {
+  warn = (message: string) => stdout.write(`${message}\n`),
+}: GatewayServiceManageArgs): Promise<GatewayServiceUninstallResult> {
   await assertSystemdAvailable(env);
   const installed = await findSystemdGatewayScope(env, "user");
-  const unitName = installed?.unitName ?? `${resolveSystemdServiceName(env)}.service`;
-  const fragment = await execSystemctlUser(
-    env,
-    ["show", "--property=FragmentPath", "--value", unitName],
-    5000,
-  );
-  if (
-    fragment.code !== 0 &&
-    !(fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment)))
-  ) {
-    throw systemdInspectionError(
-      fragment,
-      "The systemd service file could not be inspected.",
-      "user",
+  let selectedName = `${resolveSystemdServiceName(env)}.service`;
+  let fragmentPath = "";
+  const candidates = new Set([selectedName, installed?.unitName ?? selectedName]);
+  for (const unitName of candidates) {
+    const fragment = await execSystemctlUser(
+      env,
+      ["show", "--property=FragmentPath", "--value", unitName],
+      5000,
+    );
+    if (
+      fragment.code !== 0 &&
+      !(
+        fragment.termination === "exit" && isSystemdUnitMissingDetail(readSystemctlDetail(fragment))
+      )
+    ) {
+      throw systemdInspectionError(
+        fragment,
+        "The systemd service file could not be inspected.",
+        "user",
+      );
+    }
+    selectedName = unitName;
+    fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+    if (fragmentPath) {
+      break;
+    }
+  }
+  const implicitGateway = !env.OPENCLAW_SYSTEMD_UNIT?.trim() && !isNodeSystemdEnvironment(env);
+  const defaultProfile = !resolveGatewayProfileSuffix(env.OPENCLAW_PROFILE);
+  const profileUnit =
+    implicitGateway && !fragmentPath && (!installed || defaultProfile)
+      ? defaultProfile
+        ? "openclaw.service"
+        : resolveLegacyGatewayProfileUnit(env.OPENCLAW_PROFILE)
+      : undefined;
+  const legacy = profileUnit && (await resolveLegacySystemdUninstallTarget(env, profileUnit));
+  if (typeof legacy === "string") {
+    throw new Error(
+      `OpenClaw left the old service unchanged. Check it with systemctl --user status ${profileUnit}`,
     );
   }
-  const fragmentPath = fragment.code === 0 ? fragment.stdout.trim() : "";
+  const unitName = legacy?.unitName ?? selectedName;
   const unitPath =
     path.posix.basename(fragmentPath) === unitName
       ? fragmentPath
-      : (installed?.unitPath ?? resolveSystemdUnitPath(env));
+      : (legacy?.unitPath ??
+        (installed?.unitName === unitName ? installed.unitPath : resolveSystemdUnitPath(env)));
   await disableSystemdUserUnitForRemoval(env, unitName);
 
   let removed = false;
@@ -690,6 +742,32 @@ export async function uninstallSystemdService({
     stdout.write(`${formatLine("Removed systemd service", unitPath)}\n`);
     await reloadSystemdUserManager(env);
   } else {
-    stdout.write(`Systemd service not found at ${unitPath}\n`);
+    warn(`Systemd service not found at ${unitPath}. Other services were left unchanged.`);
+  }
+  if (implicitGateway && defaultProfile) {
+    for (const name of LEGACY_GATEWAY_SYSTEMD_SERVICE_NAMES) {
+      const legacyName = `${name}.service`;
+      const target = await resolveLegacySystemdUninstallTarget(env, legacyName);
+      if (typeof target === "string") {
+        const message =
+          target === "running"
+            ? "The old service is still running."
+            : "The old service was left unchanged.";
+        warn(`${message} To check it, run systemctl --user status ${legacyName}`);
+        if (target === "running") {
+          return "legacy-running";
+        }
+      } else if (target) {
+        await uninstallUserSystemdGatewayUnit({
+          env: {
+            ...env,
+            OPENCLAW_SYSTEMD_UNIT: target.unitName,
+            XDG_CONFIG_HOME: path.resolve(target.unitPath, "../../.."),
+          },
+          stdout,
+          target,
+        });
+      }
+    }
   }
 }

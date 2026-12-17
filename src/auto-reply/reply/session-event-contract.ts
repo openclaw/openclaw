@@ -32,6 +32,7 @@ import type { SystemEvent } from "../../infra/system-events.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
 import type { ReplyOperationObservation } from "../../sessions/reply-operation-state.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import type { ToolGrant } from "../../shared/tool-grant.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 
@@ -53,6 +54,7 @@ export type SessionEventOutcome = {
       | "errorClassification"
       | "failureNotificationDetail"
       | "rateLimitResetAt"
+      | "terminalAuthRecovery"
     >;
   terminalOutcome?: AgentRunTerminalOutcome;
   interruptedByRestart?: boolean;
@@ -85,7 +87,7 @@ export type SessionEventTarget = {
   deliveryContext?: DeliveryContext;
   chatType?: SessionEntry["chatType"];
   settings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">> | undefined;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   agentId?: string;
   sessionKey?: string;
 };
@@ -121,6 +123,10 @@ export type SessionEventOptions = {
   execResultStored?: boolean;
   completedToolCall?: InputProvenance["completedToolCall"];
   deliveryContext?: DeliveryContext;
+  /** Conversation scope the producer verified, read by channel group tool policy. */
+  groupSpace?: string;
+  groupParentId?: string;
+  groupChannel?: string;
   restartReplyToId?: string;
   restartProgress?: {
     startTyping?: (
@@ -195,6 +201,8 @@ export type ScheduledSessionAutomation = {
   beforeDeliver?: () => Promise<void>;
   assertDeliveryCurrent?: () => void;
   sourceDelivery?: SourceDeliveryPlan;
+  /** Creating conversation that receives the result when it is not the run session. */
+  resultConversation?: { sessionKey: string };
   finalizePromptForResolvedTools?: ResolvedToolPromptFinalizer;
 };
 

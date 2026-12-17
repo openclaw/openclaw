@@ -85,6 +85,17 @@ function isPrimaryQuotaExhausted(error, resource) {
       return false;
     }
   }
+  if (resource === "core" && Array.isArray(body)) {
+    if (
+      body.length !== 1 ||
+      body[0] === null ||
+      typeof body[0] !== "object" ||
+      Array.isArray(body[0])
+    ) {
+      return false;
+    }
+    body = body[0];
+  }
   const primary = (message) =>
     typeof message === "string" &&
     (resource === "graphql"

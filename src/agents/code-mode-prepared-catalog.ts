@@ -1,11 +1,11 @@
-import {
-  createCodeModeCatalogBindings,
-  createCodeModeCatalogProjection,
-} from "./code-mode-catalog.js";
+import { bindCodeModeCatalogNames, createCodeModeCatalogProjection } from "./code-mode-catalog.js";
 import { createCodeModeNamespaceRuntime } from "./code-mode-namespaces.js";
 import type { prepareCodeModeNodeCatalog } from "./code-mode-node-input.js";
 import { compactToolSearchCatalogEntry } from "./tool-search-catalog.js";
-import { getToolSearchCatalogDescriptors } from "./tool-search-prepared-catalog.js";
+import {
+  getToolSearchCatalogDescriptors,
+  type ToolSearchCatalogDescriptor,
+} from "./tool-search-prepared-catalog.js";
 import type { ToolSearchCatalogEntry } from "./tool-search-types.js";
 
 type PreparedCodeModeCatalog = {
@@ -17,7 +17,7 @@ type PreparedCodeModeCatalog = {
 const preparedCatalogs = new WeakMap<
   object,
   {
-    bindings: ReturnType<typeof createCodeModeCatalogBindings>;
+    bindings: ReturnType<typeof bindCodeModeCatalogNames<ToolSearchCatalogDescriptor>>;
     execution?: PreparedCodeModeCatalog;
   }
 >();
@@ -29,11 +29,7 @@ function getCatalog(entries: readonly ToolSearchCatalogEntry[]) {
   let catalog = preparedCatalogs.get(descriptors);
   if (!catalog) {
     catalog = {
-      bindings: createCodeModeCatalogBindings(
-        descriptors
-          .filter((entry) => entry.source !== "mcp")
-          .map((entry) => compactToolSearchCatalogEntry(entry)),
-      ),
+      bindings: bindCodeModeCatalogNames(descriptors),
     };
     preparedCatalogs.set(descriptors, catalog);
   }
@@ -67,10 +63,13 @@ export function getPreparedCodeModeCatalog(entries: readonly ToolSearchCatalogEn
     }
     catalog.execution = {
       namespaceRuntime,
-      catalogProjection: createCodeModeCatalogProjection(catalog.bindings, {
-        reservedNames: namespaceRuntime.descriptors.map((descriptor) => descriptor.globalName),
-        mcpIds: namespaceRuntime.mcpBindings.keys(),
-      }),
+      catalogProjection: createCodeModeCatalogProjection(
+        catalog.bindings.map(({ entry }) => compactToolSearchCatalogEntry(entry)),
+        {
+          reservedNames: namespaceRuntime.descriptors.map((descriptor) => descriptor.globalName),
+          mcpIds: namespaceRuntime.mcpBindings.keys(),
+        },
+      ),
       workerCatalogs: [],
     };
   }

@@ -143,6 +143,8 @@ file prompts use OpenClaw's two-phase operator approval route. The prompt shows
 only decisions that the native request can preserve. A command with only a
 one-shot native decision offers allow-once and deny; byte-bound script approvals
 also remain one-shot. File prompts support both one-shot and session approval.
+A command prompt adds a `CWD:` line when the command runs in a directory other
+than the turn's working directory.
 For commands, Allow Always uses session trust when Codex offers it. Otherwise,
 it can request a persistent native allow rule when the prompt can show the exact
 command prefix or network host and its scope across future sessions. Codex owns
@@ -249,6 +251,15 @@ OpenClaw does not install unknown apps or let the model authorize new plugin
 installs. Owner-approved plugin installation refreshes the target runtime
 inventory. Missing inventory methods, authentication errors, transport
 failures, and connector refresh failures block the request.
+
+### Short isolated completions
+
+System-owned short isolated text completions can reuse a private stdio app-server
+for the same agent state directory, credentials, and launch settings. Each request
+gets a new ephemeral thread and temporary working directory. Cancellation targets
+that thread's turn. The app-server retires after five idle minutes under the same
+lifecycle as other shared clients. Completions admitted under an operator grant
+or requiring managed hooks use a dedicated process.
 
 ## Scheduled app authority
 
