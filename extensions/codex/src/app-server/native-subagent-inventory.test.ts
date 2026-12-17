@@ -1015,6 +1015,198 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it("does not invent an initial assignment when a wait starts during follow-up recovery", async () => {
+    const { f, client, parent } = await startAssignment();
+    await completeInForeground(client);
+    await submitFollowup(client);
+    await closeAssignment(parent, client);
+    parent.closeCaller();
+    const [pending] = (await f.assignments()) ?? [];
+    assert(pending?.submission);
+    const next = createClient();
+    next.setThreadRead("child-thread", new Error("history not ready"));
+    const recovered = await f.register(next);
+    try {
+      await recovered.ready;
+      recovered.bindTurn("parent-turn");
+      await next.item(
+        collabItem("wait", ["child-thread"], { id: "start", status: "inProgress" }),
+        "parent-turn",
+        "parent-thread",
+        "started",
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await f.assignments()).toEqual([pending]);
+      next.setThreadRead(
+        "child-thread",
+        prependHistory(
+          finalHistory("followup-turn", "Second result"),
+          finalHistory("child-turn", "Native result"),
+        ),
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      await recovered.unregister();
+      expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(["Second result"]);
+      expect(await f.assignments()).toEqual([]);
+      expect(await f.submissions()).toEqual([]);
+    } finally {
+      await closeAssignment(recovered, next);
+    }
+  });
+
+  it.each(["first", "second"])(
+    "checks a %s result against the sole saved assignment during backoff",
+    async (message) => {
+      const f = await detachedAssignment(false);
+      const [first] = (await f.assignments()) ?? [];
+      assert(first && !first.nativeTurnId);
+      const second = { ...first, runId: first.runId + ":turn:later", nativeTurnId: "later" };
+      const client = createClient();
+      client.setThreadRead("child-thread", new Error("history not ready"));
+      const parent = await f.register(client);
+      try {
+        await parent.ready;
+        parent.bindTurn("parent-turn");
+        await client.item(
+          collabItem("wait", ["child-thread"], {
+            id: "early",
+            agentsStates: { "child-thread": { status: "completed", message } },
+          }),
+        );
+        await f.record(second);
+        client.setThreadRead(
+          "child-thread",
+          prependHistory(finalHistory("later", "second"), finalHistory("earlier", "first")),
+        );
+        await vi.advanceTimersByTimeAsync(2_000);
+        await parent.unregister();
+        expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(
+          message === "first" ? ["second"] : ["first", "second"],
+        );
+        expect(await f.assignments()).toEqual([]);
+      } finally {
+        await closeAssignment(parent, client);
+      }
+    },
+  );
+
+  it.each([
+    "detached",
+    "early wait",
+    "late wait",
+    "follow-up",
+    "saved predecessor",
+    "retired wait",
+    "live initial",
+    "resumed",
+    "resumed follow-up",
+    "unbound",
+    "unbound follow-up",
+  ])("reconciles version 1 rows rewritten out of order (%s)", async (mode) => {
+    const f = await fixture();
+    const unbound = mode.startsWith("unbound");
+    const resumed = mode.startsWith("resumed");
+    const first = {
+      runId: unbound ? "codex-thread:child-thread" : "codex-thread:child-thread:turn:first-turn",
+      childThreadId: "child-thread",
+      nativeTurnId: unbound ? undefined : "first-turn",
+      nativeParentThreadId: "parent-thread",
+      owner: f.historyOwner(),
+    };
+    const second = {
+      ...first,
+      runId: "codex-thread:child-thread:turn:second-turn",
+      nativeTurnId: "second-turn",
+      ...(mode === "saved predecessor"
+        ? {
+            submission: {
+              parentTurnId: "parent-turn",
+              callId: "send-input",
+              childThreadId: first.childThreadId,
+              submissionId: "second-turn",
+              predecessorRunId: first.runId,
+              predecessorNativeTurnId: "first-turn",
+            },
+          }
+        : {}),
+    };
+    // Earlier writers moved an assignment to the end on every update.
+    const key = bindingStoreKey(f.identity);
+    const row = f.state.lookup(key);
+    assert(row?.state === "active");
+    f.state.register(key, {
+      ...row,
+      nativeSubagentAssignments: { version: 1, assignments: [second, first] },
+    });
+    expect((await f.assignments())?.map((entry) => entry.runId)).toEqual([
+      second.runId,
+      first.runId,
+    ]);
+    const { client, parent, history } = await pauseRecovery(f);
+    const full = prependHistory(
+      finalHistory("second-turn", "Same"),
+      resumed
+        ? prependHistory(
+            finalHistory("continued", "Same"),
+            threadRead({ turnId: "first-turn", status: "interrupted" }),
+          )
+        : finalHistory("first-turn", "Same"),
+    );
+    const wait = () =>
+      client.item(
+        collabItem("wait", ["child-thread"], {
+          id: "wait",
+          agentsStates: { "child-thread": { status: "completed", message: "Same" } },
+        }),
+      );
+    try {
+      parent.bindTurn("parent-turn");
+      if (mode === "early wait" || mode === "retired wait" || mode === "live initial") {
+        await wait();
+        if (mode !== "early wait") {
+          const consumed = mode === "retired wait" ? first : second;
+          await f.store.mutate(
+            f.identity,
+            {
+              kind: "consume-native-subagent-assignment",
+              owner: consumed.owner,
+              assignment: consumed,
+            },
+            () => {},
+          );
+          expect(await f.assignments()).toEqual([consumed === first ? second : first]);
+        }
+      }
+      history.resolve(full);
+      await parent.ready;
+      if (mode === "late wait") {
+        await wait();
+      }
+      if (mode.endsWith("follow-up")) {
+        await submitFollowup(client);
+        expect(await f.submissions()).toMatchObject([
+          {
+            predecessorRunId: second.runId,
+            predecessorNativeTurnId: "second-turn",
+          },
+        ]);
+        return;
+      }
+      await parent.unregister();
+      expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual(
+        mode === "live initial"
+          ? []
+          : mode.endsWith("wait")
+            ? [second.runId]
+            : [first.runId, second.runId],
+      );
+      expect(await f.assignments()).toEqual([]);
+    } finally {
+      history.resolve(full);
+      await closeAssignment(parent, client);
+    }
+  });
+
   it("allows a verified result past an opaque submission after rotation", async () => {
     const { f, client, parent } = await startAssignment(true);
     await completeInForeground(client);

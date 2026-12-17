@@ -48,6 +48,23 @@ describe("native subagent delivery receipts", () => {
     },
   );
 
+  it.each(["first", "second"])(
+    "requires agreement with a saved result before accepting %s",
+    (result) => {
+      const receipts = new CodexNativeSubagentDeliveryReceipts();
+      const childThreadId = "child-thread";
+      const first = { runId: "first", childThreadId };
+      receipts.reserve([first]);
+      expect(receipts.observe(waitReceipt(result))).toEqual([]);
+      receipts.reserve([first, { runId: "second", childThreadId }]);
+      expect(receipts.track("first", [childThreadId])).toEqual([]);
+      expect(receipts.record("first", [childThreadId], "first")).toEqual(
+        result === "first" ? ["first"] : [],
+      );
+      expect(receipts.record("second", [childThreadId], "second")).toEqual([]);
+    },
+  );
+
   it.each([false, true])("keeps a wait with its only reserved match (prior=%s)", (prior) => {
     const receipts = new CodexNativeSubagentDeliveryReceipts();
     const childThreadId = "child-thread";

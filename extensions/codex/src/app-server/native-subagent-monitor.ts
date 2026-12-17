@@ -313,17 +313,18 @@ class Monitor {
       isCurrent: (state) => this.isCurrentParent(state),
       hasObservationBacking: options.hasObservationBacking,
       isNativeChildThread: (threadId) => this.historyRecovery.isNativeChildThread(threadId),
-      readHistory: (assignment) =>
+      readHistory: (assignment, savedTurnIds) =>
         this.historyRecovery.read(
           { ...assignment, nativeTurnId: assignment.nativeTurnId },
           {
             resumeInterrupted: assignment.recordedCompletion === undefined,
+            savedTurnIds,
             predecessorNativeTurnId: assignment.submission?.predecessorNativeTurnId,
             recordedCompletion: assignment.recordedCompletion,
             initialAssignment: !readCodexNativeSubagentRunId(assignment.runId)?.turnId,
           },
         ),
-      order: (state, pending) => {
+      order: (state, pending, verifiedRunIds) => {
         const trackers = new Map<CodexNativeSubagentDeliveryReceipts, SavedReceiptAssignment[]>([
           [state.deliveryReceipts, []],
         ]);
@@ -375,7 +376,7 @@ class Monitor {
           }
         }
         for (const [tracker, positions] of trackers) {
-          this.completionDelivery.applyReceipts(state, tracker.reserve(positions));
+          this.completionDelivery.applyReceipts(state, tracker.reserve(positions, verifiedRunIds));
         }
         return registered;
       },
@@ -1714,7 +1715,9 @@ class Monitor {
       !preparedAssignment &&
       !this.knownChildren.has(childThreadId) &&
       this.assignments.hasRestoration(state) &&
-      state.restoredRunIds?.includes(codexNativeSubagentRunId(childThreadId))
+      state.restoredRunIds?.some(
+        (id) => readCodexNativeSubagentRunId(id)?.threadId === childThreadId,
+      )
     ) {
       return undefined;
     }

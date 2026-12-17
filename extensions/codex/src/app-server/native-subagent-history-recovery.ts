@@ -59,6 +59,7 @@ export class CodexNativeSubagentHistoryRecovery {
       predecessorNativeTurnId?: string;
       initialAssignment?: boolean;
       recordedCompletion?: RecoveredCompletion;
+      savedTurnIds?: readonly string[];
     },
   ): Promise<ThreadRecovery> {
     const { childThreadId } = assignment;
@@ -129,6 +130,9 @@ export class CodexNativeSubagentHistoryRecovery {
       this.knownChildren.get(childThreadId)?.pendingTurns.map((turn) => turn.turnId) ?? [],
     );
     const unresolvedAssignment = options.resumeInterrupted && !turnId && pendingTurnIds.size > 0;
+    for (const id of options.savedTurnIds ?? []) {
+      pendingTurnIds.add(id);
+    }
     const observedPendingTurns: ThreadRecovery["observedPendingTurns"] = [];
     for (const turn of rawTurns) {
       const pendingTurnId = readString(turn, "id");

@@ -16,7 +16,10 @@ import { DEFAULT_RECOVERY_POLL_DELAYS_MS } from "./native-subagent-recovery-coor
 import { delayForAttempt } from "./native-subagent-retry.js";
 import type { CodexNativeSubagentSubmission } from "./native-subagent-submission.js";
 
+type Pending = CodexNativeSubagentPendingAssignment;
+
 type Restoration = {
+  turnOrder: Map<string, readonly Pending[]>;
   custody: AgentHarnessCompletionCustody;
   attempt: number;
   refresh: boolean;
@@ -24,6 +27,78 @@ type Restoration = {
   failed?: Map<string, CodexNativeSubagentPendingAssignment[]>;
   timer?: NodeJS.Timeout;
 };
+
+// Version 1 writers moved updated rows to the tail. Use saved predecessor
+// links until native history can order the named turns. Keep other workers
+// and turns absent from that history in their own slots.
+function inTurnOrder(entries: readonly Pending[], batch: Restoration): Pending[] {
+  const result = [...entries];
+  const slots = new Map<string, number[]>();
+  for (const [index, entry] of entries.entries()) {
+    const indices = slots.get(entry.childThreadId) ?? [];
+    indices.push(index);
+    slots.set(entry.childThreadId, indices);
+  }
+  for (const [id, indices] of slots) {
+    if (indices.length < 2) {
+      continue;
+    }
+    const rows = indices.map((index) => entries[index]!);
+    const byTurn = new Map(rows.map((row) => [row.nativeTurnId, row]));
+    const seen = new Set<Pending>();
+    const ordered: Pending[] = [];
+    for (const row of rows) {
+      const chain: Pending[] = [];
+      let current: Pending | undefined = row;
+      while (current && !seen.has(current)) {
+        seen.add(current);
+        chain.push(current);
+        const prior: Pending | undefined = current.submission
+          ? byTurn.get(current.submission.predecessorNativeTurnId)
+          : undefined;
+        current = prior?.nativeParentThreadId === row.nativeParentThreadId ? prior : undefined;
+      }
+      for (const entry of chain.toReversed()) {
+        ordered.push(entry);
+      }
+    }
+    const confirmed = new Set<Pending>();
+    // An interrupted turn can resume under a new native ID. The same
+    // persisted assignment keeps its place even when its turn changes.
+    for (const proof of batch.turnOrder.get(id) ?? []) {
+      const row = findPendingAssignment(rows, proof);
+      if (row) {
+        confirmed.add(row);
+      }
+    }
+    const turns = [...confirmed];
+    let cursor = 0;
+    for (const [i, index] of indices.entries()) {
+      const row = ordered[i]!;
+      result[index] = confirmed.has(row) ? turns[cursor++]! : row;
+    }
+  }
+  return result;
+}
+
+function observedAssignments(rows: readonly Pending[], recovery: ThreadRecovery): Pending[] {
+  const byTurn = new Map(rows.map((row) => [row.nativeTurnId, row]));
+  // Only a non-forked worker can prove which turn belongs to an unbound row.
+  const first = recovery.initialTurnId;
+  const unbound = byTurn.get(undefined);
+  if (first && unbound && !unbound.recordedCompletion && !byTurn.has(first)) {
+    byTurn.set(first, { ...unbound, nativeTurnId: first });
+  }
+  const order = new Set([first, ...recovery.observedPendingTurns.map(({ turnId }) => turnId)]);
+  const confirmed: Pending[] = [];
+  for (const id of order) {
+    const row = id && byTurn.get(id);
+    if (row) {
+      confirmed.push(row);
+    }
+  }
+  return confirmed;
+}
 
 function findPendingAssignment(
   pending: readonly CodexNativeSubagentPendingAssignment[],
@@ -59,11 +134,13 @@ export class CodexNativeSubagentAssignmentInventory {
       hasObservationBacking?: (parentThreadId: string, childThreadId: string) => boolean;
       isNativeChildThread: (threadId: string) => Promise<boolean>;
       readHistory: (
-        assignment: CodexNativeSubagentPendingAssignment,
+        assignment: Pending,
+        savedTurnIds: readonly string[],
       ) => Promise<ThreadRecovery | undefined>;
       order: (
         state: ParentState,
-        pending?: readonly CodexNativeSubagentPendingAssignment[],
+        pending?: readonly Pending[],
+        verifiedRunIds?: readonly string[],
       ) => ReadonlyMap<string, ChildState>;
       restore: (
         state: ParentState,
@@ -276,7 +353,12 @@ export class CodexNativeSubagentAssignmentInventory {
     let batch = this.restorations.get(state);
     if (!batch?.custody.isCurrent()) {
       this.retire(state);
-      batch = { custody: owner.completionCustody.retain(), attempt: 0, refresh: true };
+      batch = {
+        custody: owner.completionCustody.retain(),
+        attempt: 0,
+        refresh: true,
+        turnOrder: new Map(),
+      };
       this.restorations.set(state, batch);
     }
     batch.refresh = true;
@@ -323,13 +405,18 @@ export class CodexNativeSubagentAssignmentInventory {
         if (!active()) {
           return;
         }
-        const queue = assignments.filter(
+        const ordered = (entries: readonly Pending[]) =>
+          inTurnOrder(
+            entries.filter((entry) => matchesNativeAssignmentLifecycle(entry.owner, current)),
+            batch,
+          );
+        const savedRows = ordered(assignments);
+        const queue = savedRows.filter(
           (entry) =>
-            matchesNativeAssignmentLifecycle(entry.owner, current) &&
-            (!retries ||
-              (retries.has(entry.childThreadId) && this.canObserve(state, entry.childThreadId))),
+            !retries ||
+            (retries.has(entry.childThreadId) && this.canObserve(state, entry.childThreadId)),
         );
-        this.dependencies.order(state, assignments);
+        this.dependencies.order(state, savedRows);
         const failed = new Map<string, CodexNativeSubagentPendingAssignment[]>();
         const blocked = new Set<string>();
         const defer = (assignment: CodexNativeSubagentPendingAssignment, block = true) => {
@@ -341,7 +428,9 @@ export class CodexNativeSubagentAssignmentInventory {
             blocked.add(childThreadId);
           }
         };
-        for (const saved of queue) {
+        const scanned = new Map<Pending, ThreadRecovery>();
+        for (let i = 0; i < queue.length; i++) {
+          const saved = queue[i]!;
           if (!active()) {
             return;
           }
@@ -355,9 +444,19 @@ export class CodexNativeSubagentAssignmentInventory {
             defer(assignment);
             continue;
           }
+          const worker = savedRows.filter(
+            (row) =>
+              row.childThreadId === childThreadId &&
+              row.nativeParentThreadId === assignment.nativeParentThreadId,
+          );
           let recovery: ThreadRecovery | undefined;
           try {
-            recovery = await this.dependencies.readHistory(assignment);
+            recovery =
+              scanned.get(saved) ??
+              (await this.dependencies.readHistory(
+                assignment,
+                worker.flatMap(({ nativeTurnId }) => (nativeTurnId ? [nativeTurnId] : [])),
+              ));
           } catch (error) {
             defer(assignment);
             embeddedAgentLog.warn("Native assignment history unavailable", {
@@ -368,11 +467,36 @@ export class CodexNativeSubagentAssignmentInventory {
           if (!active()) {
             return;
           }
+          if (
+            worker.length > 1 &&
+            recovery?.parentThreadId === assignment.nativeParentThreadId &&
+            !scanned.has(saved)
+          ) {
+            const confirmed = observedAssignments(worker, recovery);
+            if (confirmed.length > 1) {
+              batch.turnOrder.set(childThreadId, confirmed);
+            }
+            // A later row may have supplied the first proof of chronology.
+            // Reuse its read but still recheck the store before admitting it.
+            const remaining = inTurnOrder(queue.slice(i), batch);
+            for (const [offset, row] of remaining.entries()) {
+              queue[i + offset] = row;
+            }
+            if (queue[i] !== saved) {
+              scanned.set(saved, recovery);
+              i--;
+              continue;
+            }
+          }
           const pending = await store.read();
           if (!active()) {
             return;
           }
-          const registered = this.dependencies.order(state, pending);
+          const registered = this.dependencies.order(
+            state,
+            ordered(pending),
+            batch.turnOrder.get(childThreadId)?.map((row) => row.runId),
+          );
           if (retries && !this.canObserve(state, childThreadId)) {
             continue;
           }

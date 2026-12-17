@@ -123,12 +123,37 @@ export class CodexNativeSubagentDeliveryReceipts {
     return next;
   }
 
-  reserve(assignments: readonly SavedReceiptAssignment[]): string[] {
+  reserve(
+    assignments: readonly SavedReceiptAssignment[],
+    verifiedRunIds?: readonly string[],
+  ): string[] {
     const previous = new Map(this.positions);
     for (const position of this.positions.values()) {
       const canonical = position.canonicalRunId;
       if (!position.outcome && canonical && !previous.has(canonical)) {
         previous.set(canonical, position);
+      }
+    }
+    // Correct waits captured before the first successful history read.
+    // A concurrent consumer may already have retired the earlier turn from
+    // the new snapshot. Keep its position until matching rules it out.
+    if (verifiedRunIds && this.pending.length) {
+      const confirmed = new Set<ReceiptPosition>();
+      for (const id of verifiedRunIds) {
+        const position = previous.get(id);
+        if (position) {
+          confirmed.add(position);
+        }
+      }
+      for (const receipt of this.pending) {
+        const candidates = receipt.candidates;
+        if (candidates) {
+          const ranked = [...confirmed].filter((position) => candidates.includes(position));
+          let i = 0;
+          receipt.candidates = candidates.map((position) =>
+            confirmed.has(position) ? ranked[i++]! : position,
+          );
+        }
       }
     }
     const order = new Map<ReceiptPosition, number>();
@@ -252,6 +277,9 @@ export class CodexNativeSubagentDeliveryReceipts {
           outcome.receiptResults.has(receipt.result),
       );
       const match = eligible[0];
+      // A reserved turn has no live outcome yet. A wait can describe a later
+      // turn even when this is the only row the store has admitted so far.
+      receipt.requiresResult ||= Boolean(match && !match.outcome && receipt.result !== undefined);
       // A wait can outlive even one unresolved assignment. A new run on the
       // same worker must not inherit that wait when the saved row disappears.
       if (match && eligible.every(({ outcome }) => outcome?.result === undefined)) {
