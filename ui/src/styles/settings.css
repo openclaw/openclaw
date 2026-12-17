@@ -2004,6 +2004,11 @@ openclaw-approvals-page .data-table-pagination__info {
   font-size: 14px;
 }
 
+/* Reserve the 20px avatar and trigger gap while the agent roster loads. */
+.settings-sidebar__agent .agent-select__label:first-child {
+  margin-inline-start: 28px;
+}
+
 :root[data-theme-mode="light"] .settings-sidebar__agent .agent-select__trigger {
   background: transparent;
 }

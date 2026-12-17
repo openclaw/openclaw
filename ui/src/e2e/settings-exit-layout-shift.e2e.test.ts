@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import { installMockGateway, waitForControlUiRoute } from "../test-helpers/control-ui-e2e.ts";
+import { agentRoster } from "./agent-roster.test-support.ts";
 import {
   createControlUiE2eContextOptions,
   createControlUiE2eSuite,
@@ -30,7 +31,9 @@ suite.define(() => {
         { ...createControlUiE2eContextOptions(), viewport: { width, height: 900 } },
         async ({ page }) => {
           const config = { gateway: { controlUi: { experimental: { templates: true } } } };
-          await installMockGateway(page, {
+          const lateRoster = width === 1280 && from === settings && to.routeId === "templates";
+          const gateway = await installMockGateway(page, {
+            deferredMethods: lateRoster ? ["agents.list"] : [],
             methodResponses: {
               "config.get": {
                 config,
@@ -149,6 +152,18 @@ suite.define(() => {
               return shifts;
             });
           });
+          if (lateRoster) {
+            await gateway.waitForRequest("agents.list");
+            const label = page.locator(".settings-sidebar__agent .agent-select__label");
+            const start = await label.boundingBox();
+            expect(start).not.toBeNull();
+            await gateway.resolveDeferred(
+              "agents.list",
+              agentRoster({ main: "OpenClaw" }, "main", "agent"),
+            );
+            await page.locator(".settings-sidebar__agent .agent-select__avatar").waitFor();
+            expect((await label.boundingBox())?.x).toBe(start?.x);
+          }
           await page.evaluate((pathname) => {
             history.pushState(null, "", pathname);
             window.dispatchEvent(new PopStateEvent("popstate"));
