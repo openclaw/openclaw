@@ -1,5 +1,5 @@
 import fs from "node:fs/promises";
-import { listAgentIds } from "../agents/agent-scope-config.js";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { resolveSandboxHostPathViaExistingAncestor } from "../agents/sandbox/host-paths.js";
 import {
@@ -18,10 +18,7 @@ import {
   createSharedWorkspaceMigrationInventory,
 } from "../agents/sandbox/shared-workspace-migration.js";
 import { markRetainedSharedWorkspaceReplaced } from "../agents/sandbox/shared-workspace-retirement.js";
-import {
-  resolveSandboxAgentId,
-  resolveSandboxWorkspaceLayoutPaths,
-} from "../agents/sandbox/shared.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import type { SandboxConfig } from "../agents/sandbox/types.js";
 import type { WorkspaceStateGuard } from "../agents/workspace-state-store.worker-contract.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -45,6 +42,16 @@ async function prepareSharedWorkspaceRepairs(config: OpenClawConfig) {
     readSharedWorkspaceMigrations(undefined, true),
   ]);
   const entries = [...containers.entries, ...browsers.entries];
+  const agents = listAgentIds(config).map((agentId) => ({
+    cfg: resolveSandboxConfigForAgent(config, agentId),
+    workspaceDir: resolveSandboxHostPathViaExistingAncestor(
+      resolveAgentWorkspaceDir(config, agentId),
+    ),
+  }));
+  const agentWorkspaces = new Set(agents.map(({ workspaceDir }) => workspaceDir));
+  const managedRoots = new Map(
+    agents.map(({ cfg }) => [resolveSandboxHostPathViaExistingAncestor(cfg.workspaceRoot), cfg]),
+  );
   const candidates = new Map<string, SharedWorkspaceRepair>();
   const add = (cfg: SandboxConfig, rootDir = cfg.workspaceRoot) => {
     const selected = {
@@ -55,14 +62,16 @@ async function prepareSharedWorkspaceRepairs(config: OpenClawConfig) {
     };
     const paths = resolveSandboxWorkspaceLayoutPaths({ cfg: selected, rawSessionKey: "shared" });
     const key = resolveSandboxHostPathViaExistingAncestor(paths.workspaceRoot);
+    if (agentWorkspaces.has(key)) {
+      return;
+    }
     candidates.set(key, {
       cfg: selected,
       rootDir: paths.workspaceRoot,
       workspaceDir: paths.sandboxWorkspaceDir,
     });
   };
-  for (const agentId of listAgentIds(config)) {
-    const cfg = resolveSandboxConfigForAgent(config, agentId);
+  for (const { cfg } of agents) {
     if (
       cfg.mode !== "off" &&
       cfg.scope === "shared" &&
@@ -89,6 +98,11 @@ async function prepareSharedWorkspaceRepairs(config: OpenClawConfig) {
       entry.workspaceDir
         ? resolveSandboxHostPathViaExistingAncestor(entry.workspaceDir)
         : undefined,
+    )
+    .filter(
+      (workspaceDir) =>
+        workspaceDir === undefined ||
+        (managedRoots.has(workspaceDir) && !agentWorkspaces.has(workspaceDir)),
     );
   const pendingPaths = pendingMigrations.map((migration) =>
     resolveSandboxHostPathViaExistingAncestor(migration.rootDir),
@@ -102,7 +116,11 @@ async function prepareSharedWorkspaceRepairs(config: OpenClawConfig) {
     ) {
       continue;
     }
-    const cfg = resolveSandboxConfigForAgent(config, resolveSandboxAgentId(entry.sessionKey));
+    const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(entry.workspaceDir);
+    const cfg = managedRoots.get(canonicalRoot);
+    if (!cfg || agentWorkspaces.has(canonicalRoot)) {
+      continue;
+    }
     const backend = "backendId" in entry ? entry.backendId : "docker";
     if (backend === undefined || backend === "docker" || backend === "podman") {
       add({ ...cfg, backend: backend ?? "docker" }, entry.workspaceDir);
@@ -224,8 +242,16 @@ export async function runSharedSandboxWorkspaceRepair(params: {
         assertCurrent,
         signal,
       });
-      for (const rootDir of inventory.retainedRoots()) {
-        await markRetainedSharedWorkspaceReplaced(rootDir, guard, assertCurrent);
+      if (
+        inventory
+          .retainedRoots()
+          .some(
+            (rootDir) =>
+              resolveSandboxHostPathViaExistingAncestor(rootDir) ===
+              resolveSandboxHostPathViaExistingAncestor(repair.rootDir),
+          )
+      ) {
+        await markRetainedSharedWorkspaceReplaced(repair.rootDir, guard, assertCurrent);
       }
       repaired++;
     } catch (error) {

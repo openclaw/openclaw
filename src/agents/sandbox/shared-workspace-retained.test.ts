@@ -71,7 +71,18 @@ beforeEach(() => {
         const State = { Running: running, Paused: paused, Pid: running ? 42 : 0 };
         return result(
           JSON.stringify(
-            format === "{{json .State}}" ? State : { Id: id, State, Labels: {}, Mounts: [] },
+            format === "{{json .State}}"
+              ? State
+              : {
+                  Id: id,
+                  State,
+                  Labels: {},
+                  Mounts: [
+                    { Type: "bind", Source: "/workspaces", Destination: "/workspace", RW: true },
+                    { Type: "bind", Source: "/custom", Destination: "/custom", RW: false },
+                    { Type: "volume", Source: "/volume", Destination: "/volume", RW: true },
+                  ],
+                },
           ),
         );
       }
@@ -111,6 +122,7 @@ it.each([DOCKER_SANDBOX_ENGINE, PODMAN_SANDBOX_ENGINE])(
         phase: "recovered",
         retainedName: name,
         retainedAtMs: expect.any(Number),
+        mountSources: ["/workspaces", "/custom"],
       }),
     );
     expect(hooks.remove).not.toHaveBeenCalled();

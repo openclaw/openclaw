@@ -630,6 +630,9 @@ function isSharedWorkspaceMigration(value: unknown): value is SharedWorkspaceMig
     (value.retainedName !== undefined && typeof value.retainedName !== "string") ||
     (value.retainedAtMs !== undefined && typeof value.retainedAtMs !== "number") ||
     (value.replacementReadyAtMs !== undefined && typeof value.replacementReadyAtMs !== "number") ||
+    (value.mountSources !== undefined &&
+      (!Array.isArray(value.mountSources) ||
+        !value.mountSources.every((source: unknown) => typeof source === "string"))) ||
     (value.phase === "retained" &&
       (value.retainedName !== `openclaw-recovery-${value.id.slice(0, 40)}` ||
         typeof value.retainedAtMs !== "number" ||
@@ -686,6 +689,8 @@ export function writeSharedWorkspaceMigrationInDatabase(
       migration.engineId !== prior.engineId ||
       migration.engineStore !== prior.engineStore ||
       !isDeepStrictEqual(migration.engineTarget, prior.engineTarget) ||
+      (prior.mountSources !== undefined &&
+        !isDeepStrictEqual(migration.mountSources, prior.mountSources)) ||
       !isDeepStrictEqual(runtime, prior.runtime) ||
       !isDeepStrictEqual(migration.runtime, prior.runtime))
   ) {

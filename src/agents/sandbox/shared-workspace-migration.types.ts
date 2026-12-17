@@ -22,6 +22,7 @@ export type SharedWorkspaceMigration = {
   retainedName?: string;
   retainedAtMs?: number;
   replacementReadyAtMs?: number;
+  mountSources?: string[];
   runtime?: SharedWorkspaceRuntime;
 };
 

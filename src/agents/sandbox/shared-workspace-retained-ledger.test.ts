@@ -55,8 +55,23 @@ it("starts retention after workspace replacement and never removes the new regis
     }),
     retainedName,
     retainedAtMs: Date.now(),
+    mountSources: [rootDir],
   };
   await writeSharedWorkspaceMigration(runtime, { ...receipt, phase: "retained" });
+  await expect(
+    writeSharedWorkspaceMigration(runtime, {
+      ...receipt,
+      phase: "retained",
+      mountSources: undefined,
+    }),
+  ).rejects.toThrow("Retained sandbox identity changed");
+  await expect(
+    writeSharedWorkspaceMigration(runtime, {
+      ...receipt,
+      phase: "retained",
+      mountSources: [path.join(rootDir, "other")],
+    }),
+  ).rejects.toThrow("Retained sandbox identity changed");
   expect(await readSharedWorkspaceMigrations()).toEqual([]);
   expect((await readRegistry()).entries).toEqual([]);
   const replacement = {

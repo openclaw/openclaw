@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { execContainer, type SandboxContainerEngine } from "./container-engine.js";
 import { containerHasTerminated, containerState } from "./container-inspect.js";
+import { getSandboxHostPathPolicyKey } from "./host-paths.js";
 import type { SharedWorkspaceMigration } from "./shared-workspace-migration.types.js";
 import type { preserveSharedWorkspaceRuntime } from "./shared-workspace-recovery.js";
 
@@ -83,7 +84,7 @@ export async function retainSharedWorkspaceRuntime(
   const policy = await retentionState(engine, migration.id, signal);
   const name = retainedName(migration.id);
   if (policy.name !== migration.containerName && policy.name !== name) {
-    throw new Error("Legacy sandbox name changed before retention");
+    throw new Error("Legacy sandbox does not have its recorded name");
   }
   if (policy.autoRemove) {
     throw new Error(
@@ -114,6 +115,9 @@ export async function retainSharedWorkspaceRuntime(
     phase: "recovered" as const,
     retainedName: name,
     retainedAtMs: migration.retainedAtMs ?? Date.now(),
+    mountSources: state.mounts
+      .filter((mount) => mount.type === "bind")
+      .map((mount) => getSandboxHostPathPolicyKey(mount.source)),
     pausedByMigration: false,
   };
   await assertRetainedSharedWorkspaceRuntimeStopped({ engine, migration: recovered, signal });

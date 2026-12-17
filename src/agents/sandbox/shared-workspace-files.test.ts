@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it } from "vitest";
+import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
+import { afterEach, expect, it } from "vitest";
 import { readLegacyMigrationReceiptFromDatabase } from "../../infra/state-migrations.receipts.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
@@ -12,6 +13,8 @@ import {
 } from "./shared-workspace-files.js";
 
 const state = useSandboxRegistryState("shared-workspace-files-");
+
+afterEach(() => __setFsSafeTestHooksForTest(undefined));
 
 it("moves ordinary shared files once without copying or exposing private workspaces", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
@@ -138,4 +141,44 @@ it("resumes interrupted moves without replaying or replacing published files", a
   expect(await fs.readFile(path.join(workspaceDir, "a.txt"), "utf8")).toBe("newer");
   expect(await fs.readFile(path.join(workspaceDir, "b.txt"), "utf8")).toBe("second");
   await expect(fs.lstat(path.join(rootDir, "b.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("retains and records cross-device files without a copy fallback", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "sandboxes");
+  const workspaceDir = path.join(rootDir, "shared-a4d26868");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await fs.writeFile(path.join(rootDir, "mounted.dat"), "mounted content");
+  await fs.writeFile(path.join(rootDir, "ordinary.txt"), "ordinary content");
+  const original = await fs.stat(path.join(rootDir, "mounted.dat"));
+  const destinationFile = path.join(await fs.realpath(workspaceDir), "mounted.dat");
+  __setFsSafeTestHooksForTest({
+    beforeRootFallbackMutation(operation, targetPath) {
+      if (operation === "move" && targetPath === destinationFile) {
+        throw Object.assign(new Error("cross-device link"), { code: "EXDEV" });
+      }
+    },
+  });
+  const params = { rootDir, workspaceDir, assertCurrent: owner.assertCurrent };
+  await migrateSharedWorkspaceFiles(params);
+  expect(await sharedWorkspaceFilesReady(params)).toBe(true);
+  expect(await fs.stat(path.join(rootDir, "mounted.dat"))).toMatchObject({
+    dev: original.dev,
+    ino: original.ino,
+    size: original.size,
+  });
+  expect(await fs.readFile(path.join(rootDir, "mounted.dat"), "utf8")).toBe("mounted content");
+  await expect(fs.lstat(path.join(workspaceDir, "mounted.dat"))).rejects.toMatchObject({
+    code: "ENOENT",
+  });
+  expect(await fs.readFile(path.join(workspaceDir, "ordinary.txt"), "utf8")).toBe(
+    "ordinary content",
+  );
+  const key =
+    "sandbox-shared-files-v1:" +
+    createHash("sha256")
+      .update(JSON.stringify([await fs.realpath(rootDir), await fs.realpath(workspaceDir)]))
+      .digest("hex");
+  const receipt = readLegacyMigrationReceiptFromDatabase(openOpenClawStateDatabase().db, key);
+  expect(JSON.parse(receipt!.reportJson)).toMatchObject({ skipped: ["mounted.dat"] });
 });

@@ -356,7 +356,7 @@ async function pruneSandboxes(
     const currentConfig = config ?? getRuntimeConfig();
     const workspaceGuard = { ...prepared, assertHost, beforeLegacyApply: assertCurrent };
     const { runSharedSandboxWorkspaceRepair } = await import("../../update/sandbox-workspace.js");
-    await runSharedSandboxWorkspaceRepair({
+    const workspaceRepair = await runSharedSandboxWorkspaceRepair({
       config: currentConfig,
       guard: workspaceGuard,
       assertCurrent: () => {
@@ -365,6 +365,9 @@ async function pruneSandboxes(
       },
       cursor,
     });
+    for (const warning of workspaceRepair.warnings) {
+      defaultRuntime.error?.(`${warning} Run openclaw doctor --fix to retry.`);
+    }
     const { runRetainedSharedWorkspacePrune } =
       await import("./shared-workspace-retained-cleanup.js");
     await runRetainedSharedWorkspacePrune(currentConfig, workspaceGuard, cursor);
