@@ -14,6 +14,7 @@ import type {
 import { isFutureDateTimestampMs } from "openclaw/plugin-sdk/number-runtime";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { WORKBOARD_OPERATOR_MOVER } from "./move-wake.js";
 import { isCurrentAttemptIdentity } from "./session-link.js";
 import { createWorkboardSqliteStores } from "./sqlite-store.js";
 import {
@@ -696,7 +697,7 @@ export class WorkboardStore extends WorkboardNotificationStore {
     for (const id of ids) {
       const updated =
         input.archived === undefined
-          ? await this.update(id, patch)
+          ? await this.update(id, patch, { mover: WORKBOARD_OPERATOR_MOVER })
           : await this.archive(id, input.archived);
       cards.push(updated);
     }

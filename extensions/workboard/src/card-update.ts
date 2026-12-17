@@ -7,6 +7,7 @@ export type WorkboardCardUpdatePatch = {
   dispatchMode?: unknown;
   ask?: unknown;
   askKind?: unknown;
+  wakeSessionKey?: string | null;
 };
 
 function labelKey(label: string): string {
@@ -42,6 +43,7 @@ export function buildWorkboardCardUpdatePatch(
     dispatchMode?: unknown;
     ask?: unknown;
     askKind?: unknown;
+    wakeSessionKey?: string | null;
   },
 ): WorkboardCardUpdatePatch {
   if (
@@ -51,10 +53,11 @@ export function buildWorkboardCardUpdatePatch(
     change.decisionOptions === undefined &&
     change.dispatchMode === undefined &&
     change.ask === undefined &&
-    change.askKind === undefined
+    change.askKind === undefined &&
+    change.wakeSessionKey === undefined
   ) {
     throw new Error(
-      "Pass priority, labelsAdd, labelsRemove, decisionOptions, dispatchMode, ask, or askKind.",
+      "Pass priority, labelsAdd, labelsRemove, decisionOptions, dispatchMode, ask, askKind, wakeSessionKey, or wakeOnMove.",
     );
   }
   const patch: WorkboardCardUpdatePatch = {
@@ -63,6 +66,7 @@ export function buildWorkboardCardUpdatePatch(
     ...(change.dispatchMode === undefined ? {} : { dispatchMode: change.dispatchMode }),
     ...(change.ask === undefined ? {} : { ask: change.ask }),
     ...(change.askKind === undefined ? {} : { askKind: change.askKind }),
+    ...(change.wakeSessionKey === undefined ? {} : { wakeSessionKey: change.wakeSessionKey }),
   };
   const removed = new Set(readLabels(change.labelsRemove, "labelsRemove").map(labelKey));
   const labels = card.labels.filter((label) => !removed.has(labelKey(label)));

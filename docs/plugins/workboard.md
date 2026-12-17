@@ -580,7 +580,7 @@ do not need it: each worker run is granted `workboard_heartbeat`,
 | ------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `workboard_list`                                                                                                                                 | List compact cards with claim/diagnostic state; optional board filter.                                                                                                                                                                                                                                                             |
 | `workboard_read`                                                                                                                                 | Return one card plus bounded worker context from the same card read (notes, attempts, comments, links, proof, artifacts, parent results, recent assignee work, active diagnostics).                                                                                                                                                |
-| `workboard_create`                                                                                                                               | Create a card with optional parents, tenant, skills, board, workspace metadata, idempotency key, runtime limit, retry budget, [decision options](#decision-cards). Labels follow the board palette.                                                                                                                                |
+| `workboard_create`                                                                                                                               | Create a card with optional parents, tenant, skills, board, workspace metadata, idempotency key, runtime limit, retry budget, [decision options](#decision-cards), [wake session](#wake-a-session-when-a-card-moves). Labels follow the board palette.                                                                             |
 | `workboard_link`                                                                                                                                 | Link a parent to a child card. Dependencies hold the child out of `ready`, `running`, and `done` until every parent is `done`, but never out of `review` ([details](#dependencies)). With open parents, `backlog`/`triage` children normalize to `todo`; when all parents are `done`, eligible children reach `ready` on dispatch. |
 | `workboard_claim`                                                                                                                                | Claim a card for the calling agent; moves `backlog`/`todo`/`ready` into `running`.                                                                                                                                                                                                                                                 |
 | `workboard_heartbeat`                                                                                                                            | Refresh the claim heartbeat during a longer run.                                                                                                                                                                                                                                                                                   |
@@ -602,7 +602,7 @@ do not need it: each worker run is granted `workboard_heartbeat`,
 | `workboard_move`                                                                                                                                 | Move a card to another status; claimed cards require the caller's agent claim scope. The owner that reported an awaiting result cannot move that card out of `review`.                                                                                                                                                             |
 | `workboard_set_parallelism`                                                                                                                      | Opt an existing card in or out of parallel owner slots; turning it off also removes the `parallelizable` label. Claimed cards require claim scope.                                                                                                                                                                                 |
 | `workboard_set_dispatch_mode`                                                                                                                    | Set who places and starts a card's worker: `native` (default, the local dispatcher) or `external` (a controller outside this Gateway). External cards are never claimed or started locally. Release owned work before changing its mode.                                                                                           |
-| `workboard_update`                                                                                                                               | Set priority, dispatch mode, or [decision options](#decision-cards), or add/remove labels by name (case-insensitive); other labels stay. Added labels follow the board palette. Refuses stale writes; claimed cards need claim scope.                                                                                              |
+| `workboard_update`                                                                                                                               | Set priority, dispatch mode, [decision options](#decision-cards), or the [wake session](#wake-a-session-when-a-card-moves), or add/remove labels by name (case-insensitive); other labels stay. Added labels follow the board palette. Refuses stale writes; claimed cards need claim scope.                                       |
 | `workboard_dispatch`                                                                                                                             | Nudge dependency promotion or stale-claim cleanup without launching workers; worker launch uses Gateway or slash-command dispatch.                                                                                                                                                                                                 |
 
 Creating linked cards, linking existing cards, and decomposition save one card at a
@@ -671,6 +671,46 @@ card is near its 24 KiB metadata budget, Workboard drops the oldest verification
 first, never proof, attempts, comments, or artifacts. `workboard_verify` returns an
 error when a new verification cannot fit. Workboard versions before this one ignore
 the field and may drop it on their next write to the card.
+
+### Wake a session when a card moves
+
+When someone else moves a card to another column, Workboard wakes the card's wake
+session with a short notice. The notice carries one JSON line with the card id,
+title, old and new status, and who moved it (an agent id or the operator). The
+session reads it as data. The wake doesn't assign the card, start a worker, or
+change the card's execution session.
+
+- **Default**: `workboard_create` sets the wake session to the calling agent's own
+  session. A turn without an agent session, such as a global session, creates the
+  card without one. Pass `wakeSessionKey` to choose another session you can read, or
+  `wakeOnMove: false` for none. Cards created in the Control UI, the CLI, or with
+  `/workboard create`, and cards created before this feature, have no wake session.
+- **Change or turn off**: `workboard_update` accepts `wakeSessionKey` (`null` turns
+  wakes off) and `wakeOnMove`. In the Control UI, open the card and choose a session
+  or **Off** under **Wake on move**.
+- **Storage**: `metadata.automation.wakeSessionKey`, an agent session key of up to 512
+  characters. Only create and update calls set it. Raw metadata writes,
+  `workboard.cards.specify`, and `decompose` children can't.
+
+Operator status changes wake through every operator path: the Control UI, the CLI
+(through the Gateway), `/workboard move`, `workboard.cards.move`, `update`, and
+`bulk`, and the card actions `claim`, `release`, `complete`, `block`, `unblock`,
+`promote`, `reassign`, `reclaim`, `specify`, and `decompose`. Agent tools wake the
+same way when another agent changes the column.
+
+Workboard wakes only a session that already exists. When the session is missing or
+was reset, no session is created, the move still succeeds, and the Gateway log
+records a warning. These moves wake no one:
+
+- The wake session moving the card itself.
+- A turn started by a plugin event, such as a wake, so two sessions can't wake each
+  other in a loop.
+- System transitions: dispatcher claims, lifecycle sync, dependency promotion, and
+  schedules.
+- A write that leaves the column unchanged or loses to a newer card version.
+
+Wakes reach each session in move order. Delivery is best effort: a Gateway restart
+before delivery drops the wake instead of replaying it later.
 
 ## Dispatch
 

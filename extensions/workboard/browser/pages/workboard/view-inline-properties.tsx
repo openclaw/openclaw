@@ -36,6 +36,7 @@ import {
   formatStatusLabel,
   PriorityIcon,
   workboardMutationContext,
+  workboardSessionName,
   workboardViewState,
   type WorkboardProps,
 } from "./view-helpers.tsx";
@@ -253,6 +254,48 @@ export function InlineAgent(input: {
         },
       }}
       class={"workboard-detail__property-control workboard-detail__agent-picker"}
+    />
+  );
+}
+export function workboardWakeLabel(
+  wakeSessionKey: string | undefined,
+  sessions: WorkboardProps["sessions"],
+): string {
+  return wakeSessionKey
+    ? (workboardSessionName(sessions.get(wakeSessionKey)) ?? wakeSessionKey)
+    : t("workboard.wakeOff");
+}
+export function InlineWakeTarget(input: {
+  workboard: WorkboardProps;
+  card: WorkboardCard;
+  disabled: boolean;
+}) {
+  const value = () => input.card.metadata?.automation?.wakeSessionKey ?? "";
+  const options = createMemo(() => {
+    const sessions = input.workboard.sessions;
+    const keys = [...new Set([value(), ...sessions.keys()].filter(Boolean))];
+    return ["", ...keys].map((key) => ({
+      value: key,
+      label: workboardWakeLabel(key || undefined, sessions),
+      icon: () => null,
+    }));
+  });
+  return (
+    <PropertyPicker<string>
+      {...{
+        id: `workboard-detail-wake-${input.card.id}`,
+        label: t("workboard.fieldWake"),
+        value: value(),
+        options: options(),
+        disabled: input.disabled || !input.workboard.connected || !input.workboard.client,
+        revision: input.workboard.revision,
+        onSelect: (wakeSessionKey) =>
+          updateWorkboardCardProperties({
+            ...workboardMutationContext(input.workboard),
+            card: input.card,
+            patch: { wakeSessionKey: wakeSessionKey || null },
+          }),
+      }}
     />
   );
 }

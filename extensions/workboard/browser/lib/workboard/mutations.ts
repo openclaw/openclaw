@@ -333,6 +333,7 @@ export async function updateWorkboardCardProperties(
     patch: Partial<Pick<WorkboardCard, "priority" | "labels" | "agentId" | "title" | "notes">> & {
       /** Classification a new label overwrites on a full board palette. */
       replaces?: string;
+      wakeSessionKey?: string | null;
     };
     previewInline?: boolean;
     onError?: (message: string) => void;

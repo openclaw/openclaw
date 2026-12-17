@@ -31,6 +31,7 @@ import {
   type WorkboardFileAccessStore,
   type WorkboardFileRoot,
 } from "./file-access.js";
+import { WORKBOARD_OPERATOR_MOVER } from "./move-wake.js";
 import {
   backfillWorkboardReviewLinks,
   linkAddedAttachmentToOpenReview,
@@ -41,6 +42,7 @@ import {
   presentWorkboardBoard,
   presentWorkboardBoards,
   requireReadableSessionReferences,
+  requireReadableWakeSession,
   sessionReferenceKeys,
 } from "./sessions-board-references.js";
 import type { WorkboardSessionsBoardService } from "./sessions-board.js";
@@ -518,6 +520,7 @@ export function registerWorkboardGatewayMethods(params: {
     register(`workboard.cards.${method}`, WRITE_SCOPE, async (request) => {
       const prepared = await prepareWorkspaceInput(request, request.params, "create");
       assertSupportedMetadataKeys(prepared.metadata);
+      await requireReadableWakeSession(api.runtime.gateway, prepared.wakeSessionKey);
       return redactCardResult(
         method === "create"
           ? store.create(prepared, undefined, request.sessionMutationCommitGuard)
@@ -543,8 +546,12 @@ export function registerWorkboardGatewayMethods(params: {
   register("workboard.cards.update", WRITE_SCOPE, async (request) => {
     const patch = await prepareWorkspaceInput(request, readPatch(request.params), "patch");
     assertSupportedMetadataKeys(patch.metadata);
+    await requireReadableWakeSession(api.runtime.gateway, patch.wakeSessionKey);
     const expectedUpdatedAt = readExpectedUpdatedAt(request.params);
-    const card = await store.update(readId(request.params), patch, { expectedUpdatedAt });
+    const card = await store.update(readId(request.params), patch, {
+      expectedUpdatedAt,
+      mover: WORKBOARD_OPERATOR_MOVER,
+    });
     // A notes edit can add or change document references: rescan them after the write.
     if (openReview?.enabled() ?? true) {
       await linkCardTextReferencesToOpenReview({
@@ -566,6 +573,7 @@ export function registerWorkboardGatewayMethods(params: {
         expectedUpdatedAt: readExpectedUpdatedAt(input),
         assertOwnerCurrent: sessionMutationCommitGuard,
         labelsRemove: input.labelsRemove,
+        mover: WORKBOARD_OPERATOR_MOVER,
       }),
     ),
   );
@@ -605,24 +613,24 @@ export function registerWorkboardGatewayMethods(params: {
   });
   cardMutation("proof", (id, input) => store.addProof(id, input));
   cardMutation("artifact", (id, input) => store.addArtifact(id, input));
+  const operator = { mover: WORKBOARD_OPERATOR_MOVER };
   register("workboard.cards.claim", WRITE_SCOPE, async ({ params: input }) => {
-    const claimed = await store.claim(readId(input), input);
+    const claimed = await store.claim(readId(input), input, operator);
     return { ...claimed, card: redactClaimToken(claimed.card) };
   });
   cardMutation("heartbeat", (id, input) => store.heartbeat(id, input));
-  cardMutation("release", (id, input) => store.releaseClaim(id, input, null));
-  cardMutation("promote", (id, input) => store.promote(id, input, null));
-  cardMutation("reassign", (id, input) => store.reassign(id, input, null));
-  cardMutation("reclaim", (id, input) => store.reclaim(id, input, null));
-  cardMutation("complete", (id, input) => store.complete(id, input, null));
-  cardMutation("block", (id, input) => store.block(id, input, null));
-  cardMutation("unblock", (id) => store.unblock(id));
+  cardMutation("release", (id, input) => store.releaseClaim(id, input, null, operator));
+  cardMutation("promote", (id, input) => store.promote(id, input, null, operator));
+  cardMutation("reassign", (id, input) => store.reassign(id, input, null, operator));
+  cardMutation("reclaim", (id, input) => store.reclaim(id, input, null, operator));
+  cardMutation("complete", (id, input) => store.complete(id, input, null, operator));
+  cardMutation("block", (id, input) => store.block(id, input, null, operator));
+  cardMutation("unblock", (id) => store.unblock(id, undefined, operator));
   register("workboard.cards.bulk", WRITE_SCOPE, async (request) => {
     const input = withoutWorkboardWorkspaceAccess(request.params);
-    const result = await store.bulkUpdate({
-      ...input,
-      patch: await prepareWorkspaceInput(request, readPatch(request.params), "patch"),
-    });
+    const patch = await prepareWorkspaceInput(request, readPatch(request.params), "patch");
+    await requireReadableWakeSession(api.runtime.gateway, patch.wakeSessionKey);
+    const result = await store.bulkUpdate({ ...input, patch });
     return { cards: result.cards.map(redactClaimToken) };
   });
   register("workboard.cards.diagnostics", READ_SCOPE, async () =>
@@ -733,6 +741,7 @@ export function registerWorkboardGatewayMethods(params: {
         readId(request.params),
         await prepareWorkspaceInput(request, request.params, "patch"),
         null,
+        operator,
       ),
     );
   });
@@ -741,6 +750,7 @@ export function registerWorkboardGatewayMethods(params: {
       readId(request.params),
       await prepareWorkspaceInput(request, request.params, "decompose"),
       null,
+      operator,
     );
     return {
       parent: redactClaimToken(result.parent),

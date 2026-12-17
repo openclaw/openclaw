@@ -46,7 +46,7 @@ describe("workboard_update", () => {
 
     expect(Value.Check(tool.parameters, { id: card.id, priority: "critical" })).toBe(false);
     await expect(tool.execute("empty", { id: card.id })).rejects.toThrow(
-      "Pass priority, labelsAdd, labelsRemove, decisionOptions, dispatchMode, ask, or askKind.",
+      "Pass priority, labelsAdd, labelsRemove, decisionOptions, dispatchMode, ask, askKind, wakeSessionKey, or wakeOnMove.",
     );
     await expect(tool.execute("invalid", { id: card.id, priority: "critical" })).rejects.toThrow(
       "priority must be one of",

@@ -6,6 +6,7 @@ import {
   dispatchAndStartWorkboardCards,
   resolveWorkboardMaxDispatchStartFailures,
 } from "./dispatcher.js";
+import { WORKBOARD_OPERATOR_MOVER } from "./move-wake.js";
 import type { WorkboardStore } from "./store.js";
 import {
   canonicalizeWorkboardWorkspaceAccess,
@@ -176,6 +177,7 @@ export function registerWorkboardCommand(params: {
           text: formatCardLine(
             await store.move(card.id, status, undefined, undefined, {
               assertOwnerCurrent,
+              mover: WORKBOARD_OPERATOR_MOVER,
             }),
           ),
         };

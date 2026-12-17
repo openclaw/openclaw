@@ -614,6 +614,7 @@ export function normalizeAutomation(
     askKind: Object.hasOwn(record, "askKind")
       ? normalizeWorkboardAskKind(record.askKind)
       : fallback.askKind,
+    wakeSessionKey: fallback.wakeSessionKey,
   };
   // Legacy imports can retain empty workspace or authority objects.
   for (const [key, entry] of Object.entries(next)) {

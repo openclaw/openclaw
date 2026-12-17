@@ -576,6 +576,7 @@ export type WorkboardAutomation = {
    * card is never decidable by two fields.
    */
   askKind?: WorkboardOperatorAskKind;
+  wakeSessionKey?: string;
 };
 
 /** One answer the operator can pick on a decision card; the shape of `ask_user` options. */

@@ -209,11 +209,20 @@ export function createWorkboardOrchestrationTools(params: {
   voiceBoard?: VoiceBoardBinding;
   agentId?: string;
   interaction?: Omit<NonNullable<WorkboardMutationScope["interaction"]>, "at">;
+  mover?: WorkboardMutationScope["mover"];
   gateway?: SessionReferenceGateway;
 }): AnyAgentTool[] {
   const { store, ownerId, gateway, voiceBoard, agentId, interaction } = params;
   const { readScopedCardToolParams, scopedCardMutation, claimedCardMutation } =
-    createWorkboardCardMutations(store, ownerId, params.runId, voiceBoard, agentId, interaction);
+    createWorkboardCardMutations(
+      store,
+      ownerId,
+      params.runId,
+      voiceBoard,
+      agentId,
+      interaction,
+      params.mover,
+    );
   return [
     {
       name: "workboard_boards",

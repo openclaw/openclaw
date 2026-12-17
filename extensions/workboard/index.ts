@@ -21,6 +21,7 @@ import {
   readWorkboardLifecycleSessions,
   syncWorkboardSubagentEnded,
 } from "./src/lifecycle-sync.js";
+import { createWorkboardMoveWakeService } from "./src/move-wake.js";
 import { resolveWorkboardOpenReviewEnabled } from "./src/openreview-sync.js";
 import { createWorkboardSessionsBoardService } from "./src/sessions-board.js";
 import { resolveWorkboardSqliteWorkerModuleUrl } from "./src/sqlite-store-paths.js";
@@ -185,6 +186,8 @@ export default definePluginEntry({
       store,
     });
     resourceServices.push(automationNudge);
+    const moveWake = createWorkboardMoveWakeService({ store, system: api.runtime.system });
+    resourceServices.push(moveWake);
     const sessionsBoard = createWorkboardSessionsBoardService({
       store,
       gateway: api.runtime.gateway,
@@ -259,7 +262,7 @@ export default definePluginEntry({
       openReview: { enabled: readOpenReviewEnabled },
     });
     registerWorkboardCommand({ api, store });
-    for (const service of [changeEvents, automationNudge, sessionsBoard, lifecycleSync]) {
+    for (const service of [changeEvents, automationNudge, moveWake, sessionsBoard, lifecycleSync]) {
       api.registerService(service);
     }
     api.on("gateway_start", (_event, context) => lifecycleSync.onGatewayStart(context.abortSignal));

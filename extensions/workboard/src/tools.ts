@@ -12,11 +12,17 @@ import { buildWorkboardParallelismPatch } from "./card-parallelism.js";
 import { redactClaimToken } from "./card-redaction.js";
 import { buildWorkboardCardUpdatePatch } from "./card-update.js";
 import type { WorkboardClassificationChange } from "./classification-palette.js";
+import type { WorkboardMover } from "./move-wake.js";
 import {
   backfillWorkboardReviewLinks,
   linkAddedAttachmentToOpenReview,
   type OpenReviewGateway,
 } from "./openreview-sync.js";
+import {
+  requireReadableWakeSession,
+  type SessionReferenceGateway,
+} from "./sessions-board-references.js";
+import { addressableWakeSessionKey, normalizeWakeSessionKey } from "./store-automation.js";
 import { cardBoardId } from "./store-card-helpers.js";
 import type { WorkboardInteractionStamp } from "./store-inputs.js";
 import { normalizeCappedStringList } from "./store-string-lists.js";
@@ -125,6 +131,38 @@ const ReplacesField = Type.Optional(
   }),
 );
 
+const WakeOnMoveField = Type.Optional(
+  Type.Boolean({
+    description:
+      "false: column moves of this card wake no session. true: moves by others wake your session.",
+  }),
+);
+
+async function resolveWakeSessionKey(
+  record: Record<string, unknown>,
+  ownSessionKey: string | undefined,
+  gateway: SessionReferenceGateway | undefined,
+  creating: boolean,
+): Promise<string | null | undefined> {
+  const requested = record.wakeSessionKey;
+  if (record.wakeOnMove === false) {
+    if (requested !== undefined) {
+      throw new Error("Pass wakeSessionKey or wakeOnMove: false, not both.");
+    }
+    return creating ? undefined : null;
+  }
+  if (requested === undefined) {
+    if (record.wakeOnMove !== true) {
+      return creating ? addressableWakeSessionKey(ownSessionKey) : undefined;
+    }
+    if (!ownSessionKey) {
+      throw new Error("This turn has no session to wake. Pass wakeSessionKey.");
+    }
+    return normalizeWakeSessionKey(ownSessionKey);
+  }
+  return (await requireReadableWakeSession(gateway, requested, ownSessionKey)) ?? null;
+}
+
 /** The board palette after a card write, so the model reuses names instead of adding near-duplicates. */
 async function classificationResult(
   store: WorkboardStore,
@@ -192,6 +230,13 @@ const toolSchemas = {
     decisionOptions: decisionOptionsField(),
     ask: askField(),
     askKind: askKindField(),
+    wakeSessionKey: Type.Optional(
+      Type.String({
+        description:
+          "Session woken when someone else moves this card to another column. Default: your session.",
+      }),
+    ),
+    wakeOnMove: WakeOnMoveField,
   }),
   link: strictObject({
     parentId: Type.String({ description: "Parent card id." }),
@@ -358,17 +403,35 @@ export function createWorkboardTools(params: {
 }): AnyAgentTool[] {
   const { store } = params;
   const ownerId = contextOwner(params.context);
+  const ownSessionKey = params.context?.sessionKey?.trim() || undefined;
   const runId = params.context?.runId;
   const callerAgentId = contextAgent(params.context);
   const voiceBoard = readVoiceBoardBinding(params.context);
   const interaction = cardBoundInteraction(params.context, voiceBoard);
+  const provenance = params.context?.inputProvenance;
+  const mover: WorkboardMover = {
+    kind: "agent",
+    ...(callerAgentId ? { agentId: callerAgentId } : {}),
+    ...(ownSessionKey ? { sessionKey: ownSessionKey } : {}),
+    ...(provenance?.kind === "internal_system" && provenance.sourceTool === "plugin"
+      ? { viaPluginEvent: true }
+      : {}),
+  };
   const {
     readCardId,
     readScopedCardToolParams,
     readReviewRequestToolParams,
     scopedCardMutation,
     claimedCardMutation,
-  } = createWorkboardCardMutations(store, ownerId, runId, voiceBoard, callerAgentId, interaction);
+  } = createWorkboardCardMutations(
+    store,
+    ownerId,
+    runId,
+    voiceBoard,
+    callerAgentId,
+    interaction,
+    mover,
+  );
   const tools: AnyAgentTool[] = [
     {
       name: "workboard_list",
@@ -403,10 +466,16 @@ export function createWorkboardTools(params: {
         "Create a Workboard card, optionally with parent dependencies, tenant, skills, workspace, and key to prevent duplicate requests. Labels come from the board's palette of classifications (up to the operator-configured limit, 10 by default; workboard_boards lists it; the result returns it): reuse a listed name, a new name takes a free slot, and on a full board pass replaces to overwrite one. The parallelizable label is exempt. Set dispatchMode external when a controller outside this Gateway owns the card's placement; the local dispatcher then never claims or starts it. Sessions boards do not hold cards; use workboard_sessions_board_read/update/move for them.",
       parameters: toolSchemas.create,
       execute: async (_toolCallId, rawParams) => {
-        const record = withWorkboardOperatorAsk(
+        const { wakeOnMove: _wakeOnMove, ...record } = withWorkboardOperatorAsk(
           withDecisionOptions(rawParams as Record<string, unknown>),
         );
         normalizeCappedStringList(record.parents, "parents");
+        record.wakeSessionKey = await resolveWakeSessionKey(
+          rawParams as Record<string, unknown>,
+          ownSessionKey,
+          params.gateway,
+          true,
+        );
         const reported: { change?: WorkboardClassificationChange } = {};
         const card = await store.create(
           record,
@@ -474,10 +543,11 @@ export function createWorkboardTools(params: {
         const record = rawParams as Record<string, unknown>;
         const id = readStringParam(record, "id", { required: true });
         const card = await store.requireCardByIdOrPrefix(id);
-        const claimed = await store.claim(card.id, {
-          ownerId,
-          ttlSeconds: record.ttlSeconds,
-        });
+        const claimed = await store.claim(
+          card.id,
+          { ownerId, ttlSeconds: record.ttlSeconds },
+          { mover },
+        );
         return jsonResult({ ...claimed, card: redactClaimToken(claimed.card) });
       },
     },
@@ -684,7 +754,7 @@ export function createWorkboardTools(params: {
       name: "workboard_update",
       label: "Workboard Update",
       description:
-        "Set a Workboard card's priority, dispatch mode, decision options, or operator ask, or add/remove labels by name; other labels stay. Added labels follow the board's classification palette (up to the configured limit, 10 by default; listed by workboard_boards and returned here); on a full board pass replaces to overwrite one. Use ask with askKind when the card waits on the operator for an answer (input) or on something external, and decisionOptions with the decision label for a multiple-choice call. Claimed cards require matching claim scope.",
+        "Set a Workboard card's priority, dispatch mode, decision options, operator ask, or the session a column move wakes, or add/remove labels by name; other labels stay. Added labels follow the board's classification palette (up to the configured limit, 10 by default; listed by workboard_boards and returned here); on a full board pass replaces to overwrite one. Use ask with askKind when the card waits on the operator for an answer (input) or on something external, and decisionOptions with the decision label for a multiple-choice call. Claimed cards require matching claim scope.",
       parameters: strictObject({
         id: boundCardIdField(),
         token: ScopedClaimTokenField,
@@ -705,16 +775,28 @@ export function createWorkboardTools(params: {
         dispatchMode: dispatchModeField(),
         ask: askField(),
         askKind: askKindField(),
+        wakeSessionKey: Type.Optional(
+          Type.Union([Type.String(), Type.Null()], {
+            description:
+              "Session woken when someone else moves this card to another column. null stops wakes.",
+          }),
+        ),
+        wakeOnMove: WakeOnMoveField,
       }),
       // Like workboard_set_parallelism: readParams checked claim scope on this
       // card version, and expectedUpdatedAt refuses a label list built on a stale read.
       execute: async (_toolCallId, rawParams) => {
         const { record, id, card, scope } = await readScopedCardToolParams(rawParams);
         const patch = {
-          ...buildWorkboardCardUpdatePatch(
-            card,
-            withWorkboardOperatorAsk(withDecisionOptions(record)),
-          ),
+          ...buildWorkboardCardUpdatePatch(card, {
+            ...withWorkboardOperatorAsk(withDecisionOptions(record)),
+            wakeSessionKey: await resolveWakeSessionKey(
+              record,
+              ownSessionKey,
+              params.gateway,
+              false,
+            ),
+          }),
           ...(record.replaces === undefined ? {} : { replaces: record.replaces }),
         };
         const reported: { change?: WorkboardClassificationChange } = {};
@@ -796,6 +878,7 @@ export function createWorkboardTools(params: {
       voiceBoard,
       agentId: callerAgentId,
       interaction,
+      mover,
       gateway: params.gateway,
     }),
   ];

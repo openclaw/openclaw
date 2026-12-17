@@ -13,6 +13,7 @@ import {
 } from "openclaw/plugin-sdk/number-runtime";
 import { safeEqualSecret } from "openclaw/plugin-sdk/security-runtime";
 import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
+import type { WorkboardMover, WorkboardMoveOptions } from "./move-wake.js";
 import {
   appendComment,
   assertCanMutateClaimedCard,
@@ -194,6 +195,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         },
         {
           expectedUpdatedAt: guarded.updatedAt,
+          mover: options.mover,
           ownerSlot: { ownerId, now, limit: workboardBoardOwnerSlotLimit(board?.board) },
         },
       );
@@ -238,6 +240,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     id: string,
     input: WorkboardHeartbeatInput & { status?: unknown } = {},
     scope: WorkboardMutationScope | null | undefined = input,
+    { mover }: WorkboardMoveOptions = {},
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
       const existing = await this.requireCard(id);
@@ -252,7 +255,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
           status,
           metadata: { ...existing.metadata, claim: undefined },
         },
-        { actor: scope ?? null, enforceStatusHolds: input.status !== undefined },
+        { actor: scope ?? null, enforceStatusHolds: input.status !== undefined, mover },
       );
     });
   }
@@ -261,8 +264,9 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     id: string,
     input: WorkboardCompleteInput = {},
     scope: WorkboardMutationScope | null | undefined = input,
+    { mover }: WorkboardMoveOptions = {},
   ): Promise<WorkboardCard> {
-    return await this.enqueueMutation(() => this.completeDirect(id, input, scope, "review"));
+    return await this.enqueueMutation(() => this.completeDirect(id, input, scope, "review", mover));
   }
 
   /**
@@ -278,6 +282,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     input: WorkboardCompleteInput,
     scope: WorkboardMutationScope | null | undefined,
     unacceptedStatus: "review" | "done",
+    mover?: WorkboardMover,
   ): Promise<WorkboardCard> {
     const existing = await this.requireCard(id);
     assertCanMutateClaimedCard(existing, scope === null ? undefined : scope);
@@ -372,6 +377,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         preserveNotificationId: notifications.at(-1)?.id,
         agentId: scope?.agentId,
         interaction: scope?.interaction,
+        mover,
       },
     );
   }
@@ -503,7 +509,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     id: string,
     input: WorkboardBlockInput = {},
     scope: WorkboardMutationScope | null | undefined = input,
-    options: { clearExecutionAssociation?: boolean } = {},
+    options: WorkboardMoveOptions & { clearExecutionAssociation?: boolean } = {},
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
       const existing = await this.requireCard(id);
@@ -523,12 +529,21 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
           ...(input.ask === undefined ? {} : { ask: input.ask }),
           ...(input.askKind === undefined ? {} : { askKind: input.askKind }),
         },
-        { actor: scope ?? null, agentId: scope?.agentId, interaction: scope?.interaction },
+        {
+          actor: scope ?? null,
+          agentId: scope?.agentId,
+          interaction: scope?.interaction,
+          mover: options.mover,
+        },
       );
     });
   }
 
-  async unblock(id: string, scope?: WorkboardMutationScope): Promise<WorkboardCard> {
+  async unblock(
+    id: string,
+    scope?: WorkboardMutationScope,
+    { mover }: WorkboardMoveOptions = {},
+  ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
       const existing = await this.requireCard(id);
       assertCanMutateClaimedCard(existing, scope);
@@ -536,7 +551,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
       return await this.updateCard(
         existing,
         { status: "todo", metadata: { ...metadata, stale: null } },
-        { actor: scope ?? null },
+        { actor: scope ?? null, mover },
       );
     });
   }
@@ -545,6 +560,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     id: string,
     input: WorkboardReassignInput = {},
     scope?: WorkboardMutationScope | null,
+    { mover }: WorkboardMoveOptions = {},
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
       const existing = await this.requireCard(id);
@@ -570,6 +586,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
           enforceStatusHolds: true,
           agentId: scope?.agentId,
           interaction: scope?.interaction,
+          mover,
         },
       );
     });
@@ -579,6 +596,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     id: string,
     input: WorkboardReclaimInput = {},
     scope?: WorkboardMutationScope | null,
+    { mover }: WorkboardMoveOptions = {},
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
       const existing = await this.requireCard(id);
@@ -606,7 +624,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
             stale: null,
           },
         },
-        { actor: scope ?? null, enforceStatusHolds: true },
+        { actor: scope ?? null, enforceStatusHolds: true, mover },
       );
       return await this.promoteDependencyReady(reclaimed, now);
     });
@@ -621,6 +639,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     id: string,
     input: WorkboardSpecifyInput = {},
     scope?: WorkboardMutationScope | null,
+    { mover }: WorkboardMoveOptions = {},
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(async () => {
       const existing = await this.requireCard(id);
@@ -651,7 +670,12 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
           summary: summary ?? existing.metadata?.automation?.summary,
         },
       };
-      const { summary: _summary, status: _status, ...cardPatch } = input;
+      const {
+        summary: _summary,
+        status: _status,
+        wakeSessionKey: _wakeSessionKey,
+        ...cardPatch
+      } = input;
       return await this.updateCard(
         existing,
         {
@@ -664,6 +688,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
           enforceStatusHolds: true,
           event: { kind: "specified" },
           eventAt: now,
+          mover,
         },
       );
     });
@@ -673,6 +698,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
     id: string,
     input: WorkboardDecomposeInput = {},
     scope?: WorkboardMutationScope | null,
+    { mover }: WorkboardMoveOptions = {},
   ): Promise<{ parent: WorkboardCard; children: WorkboardCard[] }> {
     return await this.enqueueMutation(async () => {
       const parent = await this.requireCard(id);
@@ -693,6 +719,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
         const created = await this.createDirect(
           {
             ...child,
+            wakeSessionKey: undefined,
             parents: [parent.id],
             boardId: child.boardId ?? parentAutomation?.boardId,
             tenant: child.tenant ?? parentAutomation?.tenant,
@@ -723,6 +750,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
             { summary: input.summary, createdCardIds: children.map((child) => child.id) },
             scope,
             "done",
+            mover,
           )
         : await (async () => {
             const latestParent = await this.requireCard(parent.id);
@@ -752,7 +780,7 @@ export class WorkboardWorkflowStore extends WorkboardPromoteStore {
                   },
                 },
               },
-              { actor: scope ?? null, enforceStatusHolds: true },
+              { actor: scope ?? null, enforceStatusHolds: true, mover },
             );
           })();
       const decomposedParent = await this.updateCard(

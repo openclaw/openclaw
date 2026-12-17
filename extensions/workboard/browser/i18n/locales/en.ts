@@ -469,6 +469,8 @@ export default {
     fieldStatus: "Status",
     fieldPriority: "Priority",
     fieldAgent: "Agent",
+    fieldWake: "Wake on move",
+    wakeOff: "Off",
     fieldSession: "Session",
     fieldLabels: "Labels",
     templatesLabel: "Card templates",

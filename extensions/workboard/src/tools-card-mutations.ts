@@ -33,6 +33,7 @@ export function createWorkboardCardMutations(
   voiceBoard?: VoiceBoardBinding,
   agentId?: string,
   interaction?: Omit<NonNullable<WorkboardMutationScope["interaction"]>, "at">,
+  mover?: WorkboardMutationScope["mover"],
 ) {
   // An explicit id (or unique id prefix) always wins. Without one, only a bound card that
   // still lives on the bound board fills it; anything else keeps the plain "id required" error.
@@ -84,6 +85,7 @@ export function createWorkboardCardMutations(
     runId,
     ...(agentId ? { agentId } : {}),
     ...(interaction ? { interaction: { ...interaction, at: Date.now(), runId } } : {}),
+    ...(mover ? { mover } : {}),
   });
   return {
     readCardId: async (rawParams: unknown) => {

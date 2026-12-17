@@ -1,5 +1,6 @@
 import type { WorkboardSessionsBoardSpec } from "@openclaw/workboard-contract";
 import type { OpenClawPluginApi } from "../api.js";
+import { normalizeWakeSessionKey } from "./store-automation.js";
 
 export type SessionReferenceGateway = Pick<
   OpenClawPluginApi["runtime"]["gateway"],
@@ -57,14 +58,31 @@ export async function presentWorkboardBoards<T extends Board>(
 export async function requireReadableSessionReferences(
   gateway: SessionReferenceGateway | undefined,
   keys: readonly string[],
+  refusal = "Session is not available in this board's scope.",
 ): Promise<void> {
   if (!keys.length) {
     return;
   }
   const readable = await readableSessionReferences(gateway, keys);
   if (keys.some((key) => !readable.has(key))) {
-    throw new Error("Session is not available in this board's scope.");
+    throw new Error(refusal);
   }
+}
+
+export async function requireReadableWakeSession(
+  gateway: SessionReferenceGateway | undefined,
+  wakeSessionKey: unknown,
+  ownSessionKey?: string,
+): Promise<string | undefined> {
+  const sessionKey = normalizeWakeSessionKey(wakeSessionKey);
+  if (sessionKey && sessionKey !== ownSessionKey) {
+    await requireReadableSessionReferences(
+      gateway,
+      [sessionKey],
+      "That session isn't available to you. Choose a session you can read.",
+    );
+  }
+  return sessionKey;
 }
 
 function projectBoard<T extends Board>(board: T, readable: Set<string>): T {

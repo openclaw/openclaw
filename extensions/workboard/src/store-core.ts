@@ -15,6 +15,7 @@ import {
   applyWorkboardCardClassifications as applyGate,
   type WorkboardClassificationChange,
 } from "./classification-palette.js";
+import { planWorkboardCardMove, type WorkboardCardMove } from "./move-wake.js";
 import type { PersistedWorkboardCard } from "./persistence-types.js";
 import { normalizeAutomationPatch, normalizeCardAutomation } from "./store-automation.js";
 import { WorkboardBoardStore } from "./store-boards.js";
@@ -76,6 +77,7 @@ import { normalizeWithoutVerifications, withStoredVerifications } from "./store-
 
 export class WorkboardCoreStore extends WorkboardBoardStore {
   private lastNotificationSequence = 0;
+  onCardMoved: ((move: WorkboardCardMove) => void) | undefined;
 
   async compensateWorkspaceMutation(before: WorkboardCard, after: WorkboardCard): Promise<void> {
     await this.enqueueMutation(async () => {
@@ -558,7 +560,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
     patch: WorkboardCardPatch,
     options: Pick<
       WorkboardUpdateCardOptions,
-      "expectedUpdatedAt" | "onClassifications" | "agentId" | "interaction"
+      "expectedUpdatedAt" | "onClassifications" | "agentId" | "interaction" | "mover"
     > = {},
   ): Promise<WorkboardCard> {
     return await this.enqueueMutation(
@@ -573,6 +575,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
           onClassifications: options.onClassifications,
           agentId: options.agentId,
           interaction: options.interaction,
+          mover: options.mover,
         }),
     );
   }
@@ -690,6 +693,7 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       "decisionOptions",
       "ask",
       "askKind",
+      "wakeSessionKey",
     ] as const) {
       if (Object.hasOwn(effectivePatch, key) && effectivePatch[key] !== undefined) {
         automationPatch[key] = effectivePatch[key];
@@ -809,6 +813,14 @@ export class WorkboardCoreStore extends WorkboardBoardStore {
       updated = await this.store.registerIfUpdatedAt(next.id, nextEntry, expectedUpdatedAt);
     }
     if (updated) {
+      const move = planWorkboardCardMove(existing, next, options.mover ?? options.actor?.mover);
+      if (move) {
+        try {
+          this.onCardMoved?.(move);
+        } catch {
+          // The move is committed; a wake problem cannot turn it into a reported failure.
+        }
+      }
       await this.deleteDetachedAttachments(existing, next);
       if (classified) {
         const classificationChange = await classified.commit();

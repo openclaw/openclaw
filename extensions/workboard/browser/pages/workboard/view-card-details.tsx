@@ -41,8 +41,8 @@ import {
   technicalDetailsData,
 } from "./view-card-detail-records.tsx";
 import { CardDiscardDialog } from "./view-card-modal.tsx";
-import { CardReviewRequests } from "./view-card-review-requests.tsx";
 import { cardReadingPosition } from "./view-card-reading.ts";
+import { CardReviewRequests } from "./view-card-review-requests.tsx";
 import { CardSessionHeading } from "./view-card-session-heading.tsx";
 import { CardWaitingReason } from "./view-card-waiting.tsx";
 import { EventAttributionRow } from "./view-event-attribution.tsx";
@@ -62,6 +62,8 @@ import {
   InlinePriority,
   InlineStatus,
   InlineText,
+  InlineWakeTarget,
+  workboardWakeLabel,
   type WorkboardInlineText,
 } from "./view-inline-properties.tsx";
 import { liveInputValue } from "./view-input-value.ts";
@@ -485,6 +487,20 @@ function CardDetailsContent(
                             }}
                           />
                           <span>{cardAgentLabel(card(), props.agentsList)}</span>
+                        </strong>
+                      )}
+                    </div>
+                    <div class="workboard-detail__row">
+                      <span>{t("workboard.fieldWake")}</span>
+                      {action().writable && !action().archived ? (
+                        <InlineWakeTarget
+                          workboard={props}
+                          card={card()}
+                          disabled={action().busy}
+                        />
+                      ) : (
+                        <strong class="workboard-detail__wake">
+                          {workboardWakeLabel(automation()?.wakeSessionKey, props.sessions)}
                         </strong>
                       )}
                     </div>

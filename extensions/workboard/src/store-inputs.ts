@@ -11,6 +11,7 @@ import type {
   WorkboardWorkspaceAccess,
 } from "@openclaw/workboard-contract";
 import type { WorkboardClassificationChange } from "./classification-palette.js";
+import type { WorkboardMover } from "./move-wake.js";
 import type { WorkboardOwnerSlot } from "./persistence-types.js";
 
 type WorkboardCardInput = {
@@ -50,6 +51,7 @@ type WorkboardCardInput = {
   ask?: unknown;
   /** Why the card waits on the operator: `input` or `external`; unknown values are refused. */
   askKind?: unknown;
+  wakeSessionKey?: unknown;
   /** Control UI marks an automatically completed card as seen when it is opened. */
   acceptanceSeenAt?: unknown;
   startedAt?: unknown;
@@ -86,6 +88,7 @@ export type WorkboardUpdateCardOptions = {
    */
   interaction?: WorkboardInteractionStamp;
   expectedUpdatedAt?: number;
+  mover?: WorkboardMover;
   ownerSlot?: WorkboardOwnerSlot;
   preserveProofId?: string;
   preserveNotificationId?: string;
@@ -183,6 +186,7 @@ export type WorkboardClaimOptions = {
   };
   /** Trusted legacy-card adoption; applied only while expectedAuthority still matches. */
   adoptWorkspaceAccess?: WorkboardWorkspaceAccess;
+  mover?: WorkboardMover;
 };
 export type WorkboardHeartbeatInput = WorkboardMutationScope & {
   note?: unknown;
@@ -301,6 +305,7 @@ export type WorkboardMutationScope = {
    * `updateCard` merges into the card metadata; claim checks and gates ignore it.
    */
   interaction?: WorkboardInteractionStamp;
+  mover?: WorkboardMover;
 };
 
 /** One turn's interaction link; `at` is the turn time the store stamps as `updatedAt`. */
