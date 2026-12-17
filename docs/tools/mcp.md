@@ -178,6 +178,8 @@ Set `auth: "oauth"` plus any required `oauth` metadata. In **Settings → MCP**,
 
 Browser sign-in requires Settings on the Gateway's own HTTPS address (including an operator-managed reverse proxy or Tailscale Serve route), its local loopback address, its published Tailscale address, or the linked claw's address when reached through [OpenClaw ID](/gateway/remote#openclaw-id-alongside-existing-access). A separately hosted UI cannot receive the Gateway's callback; use the terminal instructions instead. Servers with an existing auth-profile mapping or per-requester identity use that account's sign-in path.
 
+If the provider uses a client metadata document that does not list the Gateway's address, browser sign-in can use the [Control UI callback relay](/cli/mcp/transports#control-ui-callback-relay).
+
 You can also sign in from the terminal of the installation that owns the server. The running Gateway owns the shared sign-in; no stop or restart is needed:
 
 ```bash
