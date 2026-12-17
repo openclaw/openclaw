@@ -5,7 +5,7 @@ import {
   resetPluginStateStoreForTests,
 } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { beforeEach, describe, expect, it } from "vitest";
-import { resolveTelegramMessageThreadSpec } from "./bot/helpers.js";
+import { resolveTelegramMessageThreadSpec, withResolvedTelegramForumFlag } from "./bot/helpers.js";
 import { adoptTelegramDmTopicUpdate, createTelegramDmTopicAdoptState } from "./dm-topic-adopt.js";
 import {
   resolveTelegramMessageCachePersistentScopeKey,
@@ -167,9 +167,15 @@ describe("telegram message cache", () => {
     const root = message(8, "Ada", { text: "First" });
     adoptTelegramDmTopicUpdate({ message: created }, state);
     expect(adoptTelegramDmTopicUpdate({ message: root }, state)).toBe(7);
-    await record(root, { providerObservedThread: resolveTelegramMessageThreadSpec(root) });
+    const normalized = withResolvedTelegramForumFlag(root, false);
+    const thread = resolveTelegramMessageThreadSpec(normalized);
+    expect(thread).toEqual({ scope: "dm", id: 7 });
+    await record(normalized, { providerObservedThread: thread });
+    expect(resolveTelegramMessageThreadSpec(normalized)).toEqual(thread);
     const recovered = await reloadGet("8");
+    expect(recovered?.body).toBe("First");
     expect(recovered?.sourceMessage.message_thread_id).toBeUndefined();
+    expect(recovered?.sourceMessage.is_topic_message).toBeUndefined();
     expect(recovered?.threadBinding).toMatchObject({
       threadSpec: { scope: "dm", id: 7 },
       confirmedDmTopic: true,

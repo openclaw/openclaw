@@ -16,6 +16,7 @@ import {
   resolveTelegramMessageThreadSpec,
   type TelegramThreadSpec,
 } from "./bot/helpers.js";
+import { withoutTelegramDmTopicMarker } from "./dm-topic-adopt.js";
 import { isTelegramForumServiceMessage } from "./forum-service-message.js";
 import {
   isTelegramMessageCacheSourceMessage,
@@ -377,7 +378,7 @@ export function persistedCacheNode(
         : undefined;
   return {
     version: TELEGRAM_MESSAGE_CACHE_PERSISTED_VERSION,
-    sourceMessage: node.sourceMessage,
+    sourceMessage: withoutTelegramDmTopicMarker(node.sourceMessage),
     ...(node.editUpdateId !== undefined ? { editUpdateId: node.editUpdateId } : {}),
     ...(botUserId !== undefined ? { botUserId } : {}),
     ...(promptContextProjection ? { promptContextProjection } : {}),

@@ -46,6 +46,17 @@ export function getTelegramAdoptedDmThreadId(message: object): number | undefine
   return typeof carried === "number" ? carried : adoptedDmThreadIds.get(message);
 }
 
+export function withoutTelegramDmTopicMarker(message: Message): Message {
+  if (!(ADOPTED_DM_THREAD_ID in message)) {
+    return message;
+  }
+  // The state store rejects symbol keys. Keep the live marker for later routing
+  // and persist the topic only in the message's thread binding.
+  const copy: Message & AdoptedDmTopicCarrier = { ...message };
+  delete copy[ADOPTED_DM_THREAD_ID];
+  return copy;
+}
+
 function resolveTelegramUpdateMessage(update: unknown): object | undefined {
   // SAFETY: Spooled updates are untyped JSON; only an object-valued `message` is used.
   const message = (update as { message?: unknown } | null)?.message;
