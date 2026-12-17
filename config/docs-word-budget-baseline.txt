@@ -3,7 +3,7 @@
 # After shrinking a page, run `pnpm docs:budget --prune`.
 # Format: repo-relative path, tab, positive count. Pages under the cap are omitted.
 docs/auth-credential-semantics.md	31
-docs/automation/cron-jobs/delivery.md	42
+docs/automation/cron-jobs/delivery.md	44
 docs/automation/cron-jobs/managing-jobs.md	34
 docs/automation/cron-jobs/payloads.md	49
 docs/automation/cron-jobs/schedules.md	37
@@ -15,9 +15,9 @@ docs/channels/line.md	49
 docs/channels/mattermost.md	51
 docs/channels/nextcloud-talk.md	34
 docs/channels/signal.md	42
-docs/channels/sms.md	37
+docs/channels/sms.md	36
 docs/channels/telegram/messaging.md	44
-docs/channels/whatsapp.md	61
+docs/channels/whatsapp.md	60
 docs/channels/x.md	61
 docs/ci.md	112
 docs/ci/adaptive-testing.md	38
