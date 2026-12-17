@@ -357,9 +357,12 @@ openclaw automations scratch <job-id> --json
 
 Scratch updates use revision compare-and-swap. The CLI reads the current revision
 before writing; `--expected-revision <n>` pins a known revision. During an
-automation turn, the `automations` tool exposes self-scoped `scratch_get`,
-`scratch_set`, and `record_result` actions. They do not grant access to another
-job's scratch or settings.
+automation turn whose `payload.toolsAllow` permits `automations`, that tool
+exposes self-scoped `scratch_get`, `scratch_set`, and `record_result` actions.
+They do not grant access to another job's scratch or settings. With a finite
+tool allowlist that omits `automations`, the unattended-run prompt says the tool
+is unavailable and does not suggest `record_result`; use `NO_REPLY` alone when
+the result should stay quiet.
 
 `scratch_get` returns content and the current revision. When a direct tool read is too
 large to return whole, it returns the first page in `scratch.content` with a `nextOffset`.

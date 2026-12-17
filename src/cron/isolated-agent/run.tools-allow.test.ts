@@ -124,7 +124,9 @@ describe("runCronIsolatedAgentTurn toolsAllow", () => {
       message: command,
     });
     expect(result.status).toBe("ok");
-    expect(runEmbeddedAgentMock.mock.calls[0]?.[0]?.toolsAllow).toEqual(["*"]);
+    const call = runEmbeddedAgentMock.mock.calls[0]?.[0];
+    expect(call?.toolsAllow).toEqual(["*"]);
+    expect(call?.prompt).toContain('{"action":"record_result","outcome":"no_change"}');
   });
 
   it.each([
