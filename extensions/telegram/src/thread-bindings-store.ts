@@ -52,7 +52,6 @@ export type TelegramThreadBindingManager = {
   stop: () => Promise<void>;
 };
 
-/** Bind cleanup to the captured generation, without persisting the session key in progress. */
 export function telegramBindingRevision(record: TelegramThreadBindingRecord) {
   const { accountId, conversationId, botUserId, boundAt, targetKind, targetSessionKey } = record;
   return sha256Hex(

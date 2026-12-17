@@ -5,6 +5,7 @@ import {
   resetGlobalHookRunner,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTelegramPromptContextProjectionSequence } from "../prompt-context-projection.js";
 import { useTelegramHttpFixture } from "../send.telegram-http.test-support.js";
 import { deliverReplies } from "./delivery.js";
 
@@ -49,6 +50,30 @@ describe("telegram message hook session key", () => {
     await vi.waitFor(() => expect(seen.message_sent).toHaveLength(1));
     return seen;
   }
+
+  it("passes the private text receipt to the prompt recorder without copying reply content", async () => {
+    const record = vi.fn().mockResolvedValue(true);
+    const sequence = createTelegramPromptContextProjectionSequence({ record });
+    fixture.responseFor = () => ({
+      message_id: 812,
+      date: 1_700_000_000,
+      chat: { id: 123, type: "private", first_name: "Fixture" },
+      message_thread_id: 77,
+      reply_to_message: { message_id: 5, text: "original" },
+    });
+    await observeSessionKeys({ thread: { scope: "dm", id: 77 }, promptContextSequence: sequence });
+    await sequence.finish();
+    expect(record).toHaveBeenCalledExactlyOnceWith({
+      messageId: 812,
+      text: "hello",
+      message: {
+        message_id: 812,
+        date: 1_700_000_000,
+        chat: { id: 123, type: "private", first_name: "Fixture" },
+        message_thread_id: 77,
+      },
+    });
+  });
 
   it("forwards the runtime session key to message_sending and message_sent", async () => {
     expect(

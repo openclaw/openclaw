@@ -774,9 +774,13 @@ describe("Telegram registered action authority and input contracts", () => {
     }
   });
 
-  it.each(["previous bot", "unattributed"])(
-    "preserves private data on the first deletion by a replacement bot (%s)",
-    async (origin) => {
+  it.each([
+    ["previous bot", 654321],
+    ["unattributed before replacement", 654321],
+    ["unattributed after upgrade", 123456],
+  ] as const)(
+    "preserves private bindings and reports unknown ownership (%s)",
+    async (origin, botUserId) => {
       const telegram = cfg.channels!.telegram!;
       telegram.actions = { deleteForumTopic: true };
       telegram.botToken = "123456:original";
@@ -812,23 +816,39 @@ describe("Telegram registered action authority and input contracts", () => {
         binding: row,
       });
       resetTelegramTopicNameCacheForTest();
-      telegram.botToken = "654321:replacement";
+      if (botUserId === 654321) {
+        telegram.botToken = "654321:replacement";
+      }
       const manager = await createTelegramThreadBindingManager({
         cfg,
         accountId,
         enableSweeper: false,
       });
       try {
-        const result = await invoke(
-          "thread-delete",
-          {
-            to: conversationId,
-            confirmDelete: "default:bot:654321:456:topic:77",
-          },
-          admin,
-        );
-        expect(result.details).toMatchObject({ deleted: true });
-        expect(result.details).not.toHaveProperty("warning");
+        const remove = () =>
+          invoke(
+            "thread-delete",
+            { to: conversationId, confirmDelete: `default:bot:${botUserId}:456:topic:77` },
+            admin,
+          );
+        const result = (await remove()).details;
+        const replay = (await remove()).details;
+        expect(result).toMatchObject({ deleted: true });
+        expect(replay).toMatchObject({ alreadyDeleted: true });
+        for (const details of [result, replay]) {
+          if (origin === "previous bot") {
+            expect(details).not.toHaveProperty("warning");
+          } else {
+            expect(details).toMatchObject({
+              warning: expect.stringMatching(/without a bot ID.*before detaching/i),
+            });
+            expect(details).not.toMatchObject({
+              warning: expect.stringContaining("retry local cleanup"),
+            });
+          }
+        }
+        const key = telegramTopicDeletionKey(accountId, "456", 77, botUserId);
+        expect(await topicProgress.readTelegramTopicDeletions([key])).toEqual(new Set([key]));
         expect(requests.map((r) => r.method)).toEqual(["getChat", "deleteForumTopic"]);
         resetTelegramTopicNameCacheForTest();
         expect.soft(await getTopicMetadata(456, 77, scope)).toMatchObject({ name: "Original" });
