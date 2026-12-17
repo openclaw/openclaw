@@ -9,6 +9,7 @@ import {
 } from "../../routing/conversation-ref.js";
 import {
   deliveryContextFromSession,
+  sessionDeliveryChannel,
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
 import { telegramDirectTopicPeerId } from "./telegram-general-topic-identity.js";
@@ -40,6 +41,35 @@ export function directThreadTitleRef(owner: Partial<DirectThreadTitleOwner>) {
   return peerId
     ? buildConversationRef({ channel, accountId, peerId, threadId, kind: "direct" })
     : undefined;
+}
+
+export function resolveSessionDeliveryDisplayName(
+  entry?: Pick<SessionEntry, "delivery" | "chatType" | "topicName" | "topicNameRoute" | "displayName">,
+) {
+  const topicName = normalizeOptionalString(entry?.topicName);
+  if (!entry || !topicName || entry.chatType === "group" || entry.chatType === "channel") {
+    return entry?.displayName;
+  }
+  const channel = sessionDeliveryChannel(entry);
+  const privateTitle = supportsPrivateThreadTitles(channel);
+  const origin = sessionDeliveryOrigin(entry);
+  // SDK writes may lack inbound metadata. A recorded owner takes precedence
+  // over the origin, and null means that no destination may claim the title.
+  if (
+    privateTitle &&
+    (entry.topicNameRoute === undefined
+      ? origin?.provider === channel && origin?.chatType === "direct" && origin.threadId != null
+      : entry.topicNameRoute !== null &&
+        entry.topicNameRoute === deliveryThreadTitleRoute(entry.delivery))
+  ) {
+    return topicName;
+  }
+  // Reply initialization mirrors ThreadLabel into displayName. Every title
+  // reader, including transcript fallback, must discard the same stale copy.
+  return (privateTitle || entry.topicNameRoute !== undefined) &&
+    normalizeOptionalString(entry.displayName) === topicName
+      ? undefined
+      : entry.displayName;
 }
 
 export function deliveryWithoutMirroredTitle(
