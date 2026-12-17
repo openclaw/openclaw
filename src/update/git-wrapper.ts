@@ -44,23 +44,18 @@ export async function retireStandaloneGitWrapper(params: {
 
   for (const wrapperPath of wrapperPaths) {
     let stat;
-    try {
-      stat = await fs.lstat(wrapperPath, { bigint: true }).catch(ignoreMissingPath);
-    } catch (error) {
-      return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };
-    }
-    if (
-      !stat ||
-      !stat.isFile() ||
-      stat.isSymbolicLink() ||
-      stat.size > 4096n ||
-      (platform !== "win32" && (stat.mode & 0o111n) === 0n)
-    ) {
-      continue;
-    }
-
     let contents: string;
     try {
+      stat = await fs.lstat(wrapperPath, { bigint: true }).catch(ignoreMissingPath);
+      if (
+        !stat ||
+        !stat.isFile() ||
+        stat.isSymbolicLink() ||
+        stat.size > 4096n ||
+        (platform !== "win32" && (stat.mode & 0o111n) === 0n)
+      ) {
+        continue;
+      }
       contents = await fs.readFile(wrapperPath, "utf8");
     } catch (error) {
       return { error: `Could not inspect ${wrapperPath}: ${String(error)}` };

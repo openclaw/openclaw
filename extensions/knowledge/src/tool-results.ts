@@ -7,28 +7,28 @@ import type { ReconcileEvidenceOutput } from "./evidence-reconciliation-contract
 import { hashPrefix } from "./hash-fence.js";
 import type { SourceCheckOutput, VerifyOutput } from "./ingestion-contract.js";
 import type { OntologyOutput, RecordOutput } from "./inspection-contract.js";
+import { COMPACT_SNIPPET_CHARS, COMPACT_SNIPPET_LEAD_IN } from "./limits.js";
 import type { Receipt } from "./mutation-contract.js";
 import type { RememberOutput } from "./remember-contract.js";
-import type { FullHit, LookupOutput, SearchOutput } from "./retrieval-contract.js";
+import type { FullHit, LookupOutput, SearchOutput, WorkerSearchHit } from "./retrieval-contract.js";
 import { snippetBounds, splitsPair } from "./text-window.js";
-import {
-  COMPACT_SNIPPET_CHARS,
-  type LeanChronicleItem,
-  type LeanChronicleOutput,
-  type LeanEvidence,
-  type LeanEvidenceReadOutput,
-  type LeanHit,
-  type LeanLastSeenOutput,
-  type LeanLookupOutput,
-  type LeanOntologyOutput,
-  type LeanReceipt,
-  type LeanRecordOutput,
-  type LeanRecordsOutput,
-  type LeanRememberOutput,
-  type LeanSearchOutput,
-  type LeanSourceCheckOutput,
-  type LeanStatusOutput,
-  type LeanVerifyOutput,
+import type {
+  LeanChronicleItem,
+  LeanChronicleOutput,
+  LeanEvidence,
+  LeanEvidenceReadOutput,
+  LeanHit,
+  LeanLastSeenOutput,
+  LeanLookupOutput,
+  LeanOntologyOutput,
+  LeanReceipt,
+  LeanRecordOutput,
+  LeanRecordsOutput,
+  LeanRememberOutput,
+  LeanSearchOutput,
+  LeanSourceCheckOutput,
+  LeanStatusOutput,
+  LeanVerifyOutput,
 } from "./tool-result-contract.js";
 import {
   inactive,
@@ -41,8 +41,7 @@ import {
 
 const AGENT_HIT_LIMIT = 10;
 const AGENT_RECORD_MAX_CHARS = 12000;
-const MATCH_OFFSET = 100,
-  LEAD_IN = 40;
+const MATCH_OFFSET = 100;
 const MIN_BODY_PROGRESS = 256;
 
 const nextOffset = (value: number | null) => (value === null ? {} : { nextOffset: value });
@@ -241,11 +240,17 @@ const claimText = (output: RecordOutput, text: string, requestedOffset?: number)
     ? stripComments(text)
     : text;
 
-function snippet(hit: FullHit) {
+function snippet(hit: WorkerSearchHit) {
   const value = hit.snippet.text;
-  const from = hit.snippet.start > 0 ? Math.max(0, MATCH_OFFSET - LEAD_IN) : 0;
+  let from = hit.snippet.start > 0 ? MATCH_OFFSET - COMPACT_SNIPPET_LEAD_IN : 0;
+  if (hit.compactMatchOffset !== undefined) {
+    from = hit.compactMatchOffset - COMPACT_SNIPPET_LEAD_IN;
+    if (splitsPair(value, from)) {
+      from++;
+    }
+  }
   const { start, end } = snippetBounds(value, from, COMPACT_SNIPPET_CHARS);
-  return stripComments(value.slice(start, end));
+  return stripComments(value, start, end, hit.compactCommentContinues);
 }
 
 function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
@@ -495,6 +500,10 @@ export function leanToolResults(
 ): FeatureHandlers<typeof contract> {
   const receipt = <I>(handler: Handler<I, Receipt>) =>
     project(handler, (o: Receipt) => leanReceipt(o));
+  const grep: typeof h.grep = (input, context) => {
+    const request = context.source === "tool" ? { ...input, includeMatchOffset: true } : input;
+    return h.grep(request, context);
+  };
   return {
     ...h,
     record: async (input, context) => leanRecord(await h.record_detail(input, context), input),
@@ -504,7 +513,7 @@ export function leanToolResults(
     },
     records: async (input, context) =>
       leanRecords(await h.records_detail({ ...input, includeCards: true }, context)),
-    grep: agentLimit(project(h.grep, leanSearch)),
+    grep: agentLimit(project(grep, leanSearch)),
     lookup: agentLimit(project(h.lookup, leanLookup)),
     timeline: project(h.timeline, leanChronicle),
     chronicle_day: project(h.chronicle_day, leanChronicle),
