@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths: &iroh_ffi_paths
       - ".github/workflows/iroh-ffi.yml"
+      - ".github/actions/setup-android-toolchain/**"
       - "crates/openclaw-iroh-ffi/**"
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -107,7 +108,7 @@ jobs:
         if: matrix.platform == 'android'
         run: |
           set -euo pipefail
-          sdkmanager --sdk_root="$ANDROID_SDK_ROOT" --install 'ndk;28.2.13676358'
+          bash "$GITHUB_WORKSPACE/.github/actions/setup-android-toolchain/install-packages.sh" 'ndk;28.2.13676358'
           export ANDROID_NDK_HOME="$ANDROID_SDK_ROOT/ndk/28.2.13676358"
           cargo install cargo-ndk --version 3.5.4 --locked
           scripts/build-android.sh

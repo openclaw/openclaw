@@ -16,22 +16,22 @@ describe("compileMemoryWikiVault", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("keeps changed imports compile-required when auto-compile is disabled", async () => {
-    const { rootDir, config, read } = await createVault({
+    const { config, page, read } = await createVault({
       ingest: { autoCompile: false },
       render: { createBacklinks: false, createDashboards: false },
     });
-    const sourcePath = path.join(rootDir, "sources", "cache-only.md");
-    const renderSource = (value: string) =>
-      renderWikiMarkdown({
-        frontmatter: { pageType: "source", sourceType: "chatgpt-export", title: "Cache only" },
-        body: `# Cache only\n\n## Auto Digest\n- First user line: ${value}\n`,
-      });
-    await fs.writeFile(sourcePath, renderSource("before"), "utf8");
+    const writeSource = (value: string) =>
+      page(
+        "sources/cache-only.md",
+        { pageType: "source", sourceType: "chatgpt-export", title: "Cache only" },
+        `# Cache only\n\n## Auto Digest\n- First user line: ${value}\n`,
+      );
+    await writeSource("before");
     await compileMemoryWikiVault(config);
     const snapshotBefore = await loadMemoryWikiCompiledCache(config);
     const indexBefore = await read("index.md");
 
-    await fs.writeFile(sourcePath, renderSource("after"), "utf8");
+    await writeSource("after");
     const refresh = await refreshMemoryWikiIndexesAfterImport({
       config,
       syncResult: { importedCount: 0, updatedCount: 1, removedCount: 0 },
@@ -49,14 +49,13 @@ describe("compileMemoryWikiVault", () => {
   });
 
   it("preserves source page bytes while rebuilding derived artifacts", async () => {
-    const { rootDir, config, read } = await createVault({ render: { createDashboards: false } });
-    const sourcePath = path.join(rootDir, "sources", "preserved.md");
+    const { config, read, write } = await createVault({ render: { createDashboards: false } });
     const notesLine = "- 中文 🦀 \uFFFD tail";
     const source = renderWikiMarkdown({
       frontmatter: { pageType: "source", id: "source.preserved", title: "Preserved" },
       body: `# Preserved\n\n## Human Notes\n\n${notesLine}\n`,
     });
-    await fs.writeFile(sourcePath, source, "utf8");
+    const sourcePath = await write("sources/preserved.md", source);
 
     const preserved = await compileMemoryWikiVault(config, { sourcePageWrites: "preserve" });
 
@@ -170,11 +169,9 @@ describe("compileMemoryWikiVault", () => {
   });
 
   it("does not rewrite empty source pages into related-only stubs", async () => {
-    const { rootDir, config } = await createVault();
-    const emptySourcePath = path.join(rootDir, "sources", "empty.md");
-    const whitespaceSourcePath = path.join(rootDir, "sources", "whitespace.md");
-    await fs.writeFile(emptySourcePath, "", "utf8");
-    await fs.writeFile(whitespaceSourcePath, " \n\t", "utf8");
+    const { config, write } = await createVault();
+    const emptySourcePath = await write("sources/empty.md", "");
+    const whitespaceSourcePath = await write("sources/whitespace.md", " \n\t");
 
     const result = await compileMemoryWikiVault(config);
 
@@ -289,9 +286,7 @@ describe("compileMemoryWikiVault", () => {
   it.each(["entities/router.md", "index.md", "reports/open-questions.md"])(
     "refuses to rewrite malformed UTF-8 in %s and leaves it unchanged",
     async (relativePath) => {
-      const { rootDir, config } = await createVault();
-      const pagePath = path.join(rootDir, relativePath);
-      await fs.mkdir(path.dirname(pagePath), { recursive: true });
+      const { config, write } = await createVault();
       const malformed = Buffer.concat([
         Buffer.from(
           "---\npageType: entity\nid: entity.router\ntitle: Router\nstatus: active\n---\n# Router\n\n## Human Notes\n\nlatin1: caf",
@@ -300,7 +295,7 @@ describe("compileMemoryWikiVault", () => {
         Buffer.from([0xff]),
         Buffer.from(" keeps dropping\n", "utf8"),
       ]);
-      await fs.writeFile(pagePath, malformed);
+      const pagePath = await write(relativePath, malformed);
 
       await expect(compileMemoryWikiVault(config)).rejects.toMatchObject({
         name: "WikiPageNotUtf8Error",

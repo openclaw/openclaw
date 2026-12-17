@@ -29,6 +29,14 @@ openclaw pairing list feishu
 openclaw pairing approve feishu <CODE>
 ```
 
+### Owner requests after a restart
+
+A Feishu sender whose Open ID is listed in `commands.ownerAllowFrom` can resume interrupted work
+after a Gateway restart without linking a personal profile. OpenClaw saves the
+original sender and checks that the same account is still configured as an owner
+before continuing. Missing requester information still requires a new message.
+See [Restart recovery](/gateway/restart-recovery).
+
 ### Group chats
 
 **Group policy** (`channels.feishu.groupPolicy`, default: `allowlist`):
@@ -54,6 +62,17 @@ Card actions with a chat ID must have a known conversation type before running a
 command or opening a confirmation card. If a card omits the type and Feishu cannot
 resolve it, OpenClaw sends a refusal to the same chat. Click again after lookup
 recovers; unresolved chats do not use DM policy.
+
+### Group history context
+
+`channels.feishu.historyLimit` bounds the automatic group-history context included
+with a reply. Set `channels.feishu.accounts.<accountId>.historyLimit` to override
+it for one account. If neither is set, OpenClaw uses
+`messages.groupChat.historyLimit`, then a default of 50 messages.
+
+The automatic window is capped at 200 messages. The JSON integer maximum
+(`9007199254740991`) selects the 50-message default. Set `0` to disable this extra
+context; it does not erase the session transcript.
 
 ### Mentions in bot-started threads
 

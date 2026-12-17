@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { setImmediate } from "node:timers/promises";
 import { hasErrnoCode } from "../../infra/errno.js";
 import type {
@@ -53,7 +54,7 @@ export type SessionArchivePruningResult = {
 export async function reclaimSqliteFreePages(
   databaseOptions: OpenClawAgentDatabaseOptions,
   diagnostics?: SqliteSessionArchivePruningDiagnostics,
-  limits?: PageReclamation & { maxPages?: number },
+  limits?: PageReclamation & { maxPages?: number; maxElapsedMs?: number },
 ): Promise<boolean> {
   const reclaimPages = limits?.reclaimPages;
   if (!reclaimPages) {
@@ -71,12 +72,17 @@ export async function reclaimSqliteFreePages(
     );
   }
   let remaining = limits?.maxPages;
+  const deadline =
+    limits?.maxElapsedMs === undefined ? undefined : performance.now() + limits.maxElapsedMs;
   const gate = limits?.checkpointGate ?? { afterNs: process.hrtime.bigint(), completedAtNs: 0n };
   for (let pass = 0; remaining === undefined || remaining > 0; pass++) {
     if (pass > 0) {
       await setImmediate();
     }
     limits?.assertCurrent?.();
+    if (pass > 0 && deadline !== undefined && performance.now() >= deadline) {
+      break;
+    }
     const result = await reclaimPages(remaining);
     if (result.vacuumPasses > 0) {
       gate.afterNs = result.checkpoint?.observedAtNs ?? process.hrtime.bigint();

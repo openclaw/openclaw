@@ -198,7 +198,8 @@ prompt when consent is required, including automatic installs of required
 runtime plugins. Noninteractive or silent setup cannot approve new capabilities.
 Review and preinstall or enable the plugin with `--accept-capabilities`, then
 retry setup. Noninteractive plugin install, update, and enable commands also
-require the explicit flag when consent is needed:
+require the explicit flag when consent is needed. `openclaw plugins install` asks the
+same way when a local Gateway is running and applies the install there:
 
 ```bash
 openclaw plugins install <package> --accept-capabilities
@@ -353,6 +354,12 @@ only to ClawHub installs; official installs use the catalog selection. To activa
 already-installed local TypeScript plugin, use `reload` with its plugin ID.
 Installing new local, npm, Git, or archive sources still uses the CLI workflow
 above.
+
+Workspace plugins (`<workspace>/.openclaw/extensions`) load into the Gateway.
+The tool does not enable one when [delegated changes](/gateway/permission-modes#delegated-setup-and-repair)
+are refused for a `guarded`, `workspace`, or `read-only` mode or a restricted exec
+policy; `autoApproveChanges` and sandboxed runs are unaffected. The operator can
+run `openclaw plugins enable <plugin-id>`.
 
 When the current turn uses the plugin being reloaded, use `reloadAndResume`.
 It checks administrator authority before accepting the handoff. Acceptance ends

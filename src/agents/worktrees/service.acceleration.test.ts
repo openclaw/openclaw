@@ -70,6 +70,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
   let env: NodeJS.ProcessEnv;
   let now: number;
   let acceleration: boolean | undefined;
+  let sandboxAccess: "ro" | "rw" | undefined;
   let service: ManagedWorktreeService;
   let backend: WorktreeFilesystemBackend;
 
@@ -82,11 +83,26 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     env = { ...process.env, OPENCLAW_STATE_DIR: path.join(root, "state") };
     now = Date.now();
     acceleration = undefined;
+    sandboxAccess = undefined;
     backend = createCopyWorktreeBackend();
     vi.mocked(detectWorktreeFilesystemBackend).mockReset().mockResolvedValue(backend);
     service = new ManagedWorktreeService({
       env,
-      getConfig: () => ({ worktreeAcceleration: acceleration }),
+      getConfig: () => ({
+        worktreeAcceleration: acceleration,
+        ...(sandboxAccess
+          ? {
+              agents: {
+                entries: {
+                  main: {
+                    workspace: path.dirname(repo),
+                    sandbox: { mode: "all" as const, workspaceAccess: sandboxAccess },
+                  },
+                },
+              },
+            }
+          : {}),
+      }),
     });
   });
 
@@ -181,7 +197,7 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
     ]);
   });
 
-  it("reuses the retained managed generation when the base alternates A to B to A", async () => {
+  it("reuses the one source template when the base alternates A to B to A", async () => {
     const base = await git(repo, "rev-parse", "HEAD");
     await service.create({ repoRoot: repo, name: "first-a", baseRef: base });
     const original = (await listTemplatesAsync(env))[0]!;
@@ -402,6 +418,30 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
           .map(([input]) => input.request.demands.find((demand) => demand.bytes > 0))
           .findLast((demand) => demand !== undefined);
         expect(setup?.bytes).toBe(5 * 1024 ** 3);
+      } finally {
+        unsubscribe();
+      }
+    },
+  );
+
+  it.each([
+    ["rw", 1],
+    ["ro", 0],
+  ] as const)(
+    "refills the prepared checkout only when no sandbox can write the source (%s workspace)",
+    async (access, templateClones) => {
+      sandboxAccess = access;
+      const requests: WorktreeWarmPoolRequest[] = [];
+      const unsubscribe = service.onWarmPoolNeeded((request) => requests.push(request));
+      try {
+        await service.create({ repoRoot: repo, name: "seed", baseRef: "HEAD" });
+        await service.prewarm(requests.at(-1)!, {});
+        vi.mocked(backend.cloneTemplate).mockClear();
+
+        const next = await service.create({ repoRoot: repo, name: "next", baseRef: "HEAD" });
+
+        expect(backend.cloneTemplate).toHaveBeenCalledTimes(templateClones);
+        expect(await git(next.path, "status", "--porcelain")).toBe("");
       } finally {
         unsubscribe();
       }

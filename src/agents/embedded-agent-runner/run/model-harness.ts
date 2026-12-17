@@ -17,8 +17,7 @@ import {
   resolveAliasedParamValue,
   resolveModelExtraParamSources,
 } from "../../model-extra-params.js";
-import { resolveProviderRequestCapabilities } from "../../provider-attribution.js";
-import { getModelProviderRequestRouteFacts } from "../../provider-request-config.js";
+import { buildModelSpeedPolicyContext } from "../../model-fast-mode.js";
 import type {
   PreparedAgentRuntimeAuthAttempt,
   AgentRuntimeAuthPlan,
@@ -74,22 +73,14 @@ export function resolveEmbeddedRunEffectiveModel(
       ? undefined
       : resolveProviderPolicySurface(params.provider, {
           config: params.runParams.config,
-        })?.resolveServiceTiers?.({
-          provider: params.provider,
-          modelId: params.runtimeModel.id,
-          api: params.runtimeModel.api,
-          baseUrl: params.runtimeModel.baseUrl,
-          runtimeId: params.agentHarnessId,
-          params: requestExtraParams,
-          requestCapabilities:
-            getModelProviderRequestRouteFacts(params.runtimeModel)?.capabilities ??
-            resolveProviderRequestCapabilities({
-              provider: params.provider,
-              modelId: params.runtimeModel.id,
-              api: params.runtimeModel.api,
-              baseUrl: params.runtimeModel.baseUrl,
-            }),
-        });
+        })?.resolveServiceTiers?.(
+          buildModelSpeedPolicyContext({
+            provider: params.provider,
+            model: params.runtimeModel,
+            runtimeId: params.agentHarnessId,
+            params: requestExtraParams,
+          }),
+        );
   const authoredContextTokenCap =
     params.pinnedHarnessId || params.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID
       ? undefined

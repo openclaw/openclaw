@@ -1,23 +1,3 @@
-/**
- * Fresh archive-session workers against an existing synthetic 10k-session fixture.
- * Prepare with archive-worker-churn-measure.ts, then run from the repository root:
- * node --import ./scripts/tsx.mjs scripts/perf/archive-worker-startup-measure.mjs \
- *   --database <fixture>/state/agents/main/agent/openclaw-agent.sqlite \
- *   --state-dir <fixture>/state --baseline-dir <source-overlay> \
- *   --output .local/startup.json --samples 10 --diagnose
- * The overlay contains only changed source files at repository-relative paths.
- * AB/BA order alternates; workers run serially and close through the real protocol.
- * --entry accepts an already-built archive worker; omit --baseline-dir for a
- * single built revision. Both arms otherwise use the same source loader.
- * Empty cold selections preserve all session data. Thread CPU and V8 allocation
- * start after the probe/loader prelude; RSS is process-wide. GC uses GCProfiler,
- * without trace-gc or forced collections. Module counts include
- * file URLs seen by Node load hooks, not builtins or compiler helper processes.
- * --diagnose adds untimed-for-comparison phase attribution: archive imports,
- * preparation imports, fresh admission, then the same selection on that handle.
- * Admission is standalone, without Gateway-published admission facts. This is
- * worker-boundary proof, not a whole-Gateway load or latency claim.
- */
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs";
@@ -94,7 +74,6 @@ if (!isMainThread) {
     };
     await import(entry);
     phase("archiveImports");
-    // Follow the production dispatch's import instead of maintaining a second arm map.
     const archiveSource = fs.readFileSync(
       overlay ? path.join(overlay, sourceEntry) : path.join(repository, sourceEntry),
       "utf8",

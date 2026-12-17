@@ -43,7 +43,6 @@ import {
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
   buildTelegramGroupPeerId,
-  getTelegramTextParts,
   resolveTelegramBotHasTopicsEnabled,
   resolveTelegramForumFlag,
   resolveTelegramPrimaryMedia,
@@ -51,7 +50,10 @@ import {
   TelegramPairingStoreReadError,
 } from "./bot/helpers.js";
 import type { TelegramGetChat } from "./bot/types.js";
-import { resolveTelegramCommandIngressAuthorization } from "./ingress.js";
+import {
+  resolveTelegramCommandIngressAuthorization,
+  resolveTelegramCommandText,
+} from "./ingress.js";
 import { emitTelegramLiveLocationMessageHook } from "./location-message-hook.js";
 import { isTelegramControlLaneText } from "./sequential-key.js";
 
@@ -223,12 +225,22 @@ export function createTelegramInboundPipeline({
           ? threadSpec.id
           : undefined;
 
-      const messageText = getTelegramTextParts(normalizedMsg).text;
       const botUsername = syntheticContext.me?.username;
+      // Forwarded text is someone else's: it never stops, steers or jumps the sender's queue.
+      const messageText = normalizedMsg.forward_origin
+        ? ""
+        : resolveTelegramCommandText({
+            msg: normalizedMsg,
+            botUsername,
+            nativeCommandNames: handlerParams.nativeCommandNames,
+          });
       const isAbortControlMessage = isAbortRequestText(messageText, { botUsername });
+      const rawText = normalizedMsg.forward_origin
+        ? undefined
+        : (normalizedMsg.text ?? normalizedMsg.caption);
       const bypassTextBuffer =
-        isTelegramControlLaneText({ rawText: messageText, botUsername }) ||
-        isBtwRequestText(messageText, { botUsername });
+        isTelegramControlLaneText({ rawText, botUsername }) ||
+        isBtwRequestText(rawText, { botUsername });
       const abortControlAuthorized =
         isAbortControlMessage && senderId
           ? resolveTelegramCommandIngressAuthorization({
@@ -413,12 +425,10 @@ export function createTelegramInboundPipeline({
         debounceEntry = createDebounceEntry(hydration.allMedia);
       }
       const shouldBufferDebounce = inboundDebouncer.shouldBuffer(debounceEntry);
-      if (shouldBufferDebounce) {
-        debounceEntry.spooledReplayParticipant =
-          createTelegramSpooledReplayDeferredParticipant(
-            `inbound-debounce:${debounceEntry.debounceKey}`,
-          ) ?? undefined;
-      }
+      debounceEntry.spooledReplayParticipant =
+        createTelegramSpooledReplayDeferredParticipant(
+          `inbound-debounce:${debounceEntry.debounceKey}`,
+        ) ?? undefined;
       await inboundDebouncer.enqueue(debounceEntry);
       return shouldBufferDebounce
         ? { kind: "buffered", buffer: "debounce" }
@@ -481,7 +491,12 @@ export function createTelegramInboundPipeline({
       dmAccess: "silent",
     });
     if (gate.allowed) {
-      await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
+      await recordMessageForReplyChain(
+        normalizedMsg,
+        gate.context.threadSpec,
+        botUserId,
+        normalizedMsg.chat.type === "private" ? updateId : undefined,
+      );
       if (typeof updateId === "number") {
         emitTelegramLiveLocationMessageHook({
           accountId,

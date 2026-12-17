@@ -132,8 +132,6 @@ function workflowPath(value) {
 }
 
 function trustedWorkflowRun(value, candidate, request) {
-  // A failed parent can still contribute a valid candidate when its producer
-  // job succeeded; the exact producer job is verified after artifact selection.
   const active = ["in_progress", "waiting"].includes(value?.status) && value?.conclusion === null;
   const terminal =
     value?.status === "completed" &&
@@ -208,8 +206,6 @@ export async function selectTrustedFullReleaseCandidate({
     if (!selected) {
       continue;
     }
-    // Artifact names are unique across all attempts in one run. A successful
-    // non-overwriting trusted upload proves selected-target code did not reserve it.
     let workflowJobs;
     requireDiscoveryBudget(deadlineMs);
     try {
@@ -233,9 +229,7 @@ export async function selectTrustedFullReleaseCandidate({
 function artifactExpiryIsFuture(binding, now, minimumRemainingMs) {
   return [
     binding.evidenceArtifact,
-    binding.package.artifact,
-    binding.prepublishPluginRegistry.artifact,
-    binding.sharedImage.artifact,
+    ...candidateConstituentArtifacts(binding).map(([, artifact]) => artifact),
   ].every((artifact) => {
     const expiresAt = timestamp(artifact.expiresAt);
     return expiresAt && expiresAt.milliseconds > now + minimumRemainingMs;
@@ -245,9 +239,9 @@ function artifactExpiryIsFuture(binding, now, minimumRemainingMs) {
 function candidateConstituentArtifacts(binding) {
   return [
     ["package", binding.package.artifact],
-    ["prepublish plugin registry", binding.prepublishPluginRegistry.artifact],
-    ["shared image", binding.sharedImage.artifact],
-  ];
+    ["prepublish plugin registry", binding.prepublishPluginRegistry?.artifact],
+    ["shared image", binding.sharedImage?.artifact],
+  ].filter(([, artifact]) => artifact);
 }
 
 async function validateCandidateConstituentArtifacts({
@@ -310,6 +304,9 @@ export function validateCandidateBinding(
 
 export function candidateArtifactJsonFromBinding(value) {
   const binding = validateFullReleaseCandidateBinding(value);
+  if (binding.request.packageOnly) {
+    return "";
+  }
   if (binding.request.packagePublished === undefined) {
     fail("retained v1 candidate evidence cannot supply package provenance");
   }
@@ -425,8 +422,6 @@ function validatedWorkflowJobs(workflowJobs) {
 }
 
 function hasTrustedCandidatePublisher(workflowJobs, candidate, request) {
-  // This is a readiness prefilter only. The downloaded v2 manifest supplies
-  // the immutable publisher identity that is checked before reuse.
   return validatedWorkflowJobs(workflowJobs).some(
     (job) =>
       isRecord(job) &&

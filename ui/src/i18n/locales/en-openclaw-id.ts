@@ -147,7 +147,7 @@ const enOpenClawId = {
     newKeysPublished: "New keys published",
     memberAskedToJoin: "{name} asked to join",
     nodeAskedToJoin: "{name} asked to join as a node",
-    joinRequestDetail: "Approve or deny it in Access → People.",
+    joinRequestDetail: "Review this request in Remote access.",
     joinRequestTimeLeft: "{time} left to decide",
     joinRequestMore: "{count} more waiting",
     joinRequestLater: "Later",

@@ -1,11 +1,13 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import type { IncomingMessage } from "node:http";
+import { createServer, type IncomingMessage } from "node:http";
 import { isIP } from "node:net";
 import { embeddedAgentLog } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { PluginRuntime } from "openclaw/plugin-sdk/plugin-runtime";
 import type { SandboxContext } from "openclaw/plugin-sdk/sandbox";
-import type { RawData, WebSocket } from "ws";
+import { rejectWebSocketUpgrade } from "openclaw/plugin-sdk/websocket-runtime";
+import type { RawData, WebSocket, WebSocketServer } from "ws";
 import type { CodexAppServerClient } from "./client.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { getCodexNativeProcessClient } from "./native-process-authority.js";
@@ -260,6 +262,53 @@ async function acquireOpenClawExecServer(params: {
   }
 }
 
+function startLocalListener() {
+  const routes = new Map<string, WebSocketServer>();
+  const listener = createServer((_request, response) => {
+    response.writeHead(426).end("Upgrade Required");
+  });
+  listener.on("upgrade", (request, socket, head) => {
+    const key = URL.parse(request.url ?? "", "ws://127.0.0.1")?.pathname.split("/", 2)[1];
+    const server = key && routes.get(key);
+    if (!server) {
+      socket.once("error", () => socket.destroy());
+      rejectWebSocketUpgrade(socket, { status: 401 });
+      return;
+    }
+    server.handleUpgrade(request, socket, head, (client) => {
+      server.emit("connection", client, request);
+    });
+  });
+  listener.listen(0, "127.0.0.1");
+  return { listener, routes, ready: once(listener, "listening") };
+}
+
+const localListeners = new Map<string, ReturnType<typeof startLocalListener>>();
+
+async function listenForSandbox(runtimeId: string, authPath: string, server: WebSocketServer) {
+  let shared = localListeners.get(runtimeId);
+  if (!shared) {
+    shared = startLocalListener();
+    localListeners.set(runtimeId, shared);
+  }
+  const key = authPath.slice(1);
+  shared.routes.set(key, server);
+  server.once("close", () => {
+    shared.routes.delete(key);
+    if (!shared.routes.size) {
+      localListeners.delete(runtimeId);
+      shared.listener.close();
+    }
+  });
+  try {
+    await shared.ready;
+  } catch (error) {
+    server.close();
+    throw error;
+  }
+  return shared.listener.address();
+}
+
 async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenClawLeasedExecServer> {
   const backend = sandbox.backend;
   const fsBridge = sandbox.fsBridge;
@@ -282,9 +331,9 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
     }
     connection = { kind: "sandbox", backend, fsBridge };
   }
+  const authPath = `/openclaw-${randomUUID()}`;
   const server = new websocket.WebSocketServer({
-    host: "127.0.0.1",
-    port: 0,
+    ...(placementNodeId ? { host: "127.0.0.1", port: 0 } : { noServer: true }),
     maxPayload:
       connection.kind === "node"
         ? CODEX_NODE_EXEC_SERVER_MAX_MESSAGE_BYTES
@@ -298,13 +347,16 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
       );
     },
   });
-  await once(server, "listening");
-  const address = server.address();
+  if (placementNodeId) {
+    await once(server, "listening");
+  }
+  const address = placementNodeId
+    ? server.address()
+    : await listenForSandbox(sandbox.runtimeId, authPath, server);
   if (!address || typeof address === "string") {
     throw new Error("OpenClaw Codex exec-server did not bind to a TCP port.");
   }
   const environmentId = `openclaw-sandbox-${randomUUID()}`;
-  const authPath = `/openclaw-${randomUUID()}`;
   const url = `ws://127.0.0.1:${address.port}${authPath}`;
   const common = {
     authPath,
@@ -329,6 +381,7 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
             (connection.backend.id === "docker" || connection.backend.id === "podman") &&
             sandbox.docker.network.trim().toLowerCase() === "none",
         };
+  const runInContext = AsyncLocalStorage.snapshot();
   server.on("connection", (socket, request) => {
     socket.on("error", (error) => {
       embeddedAgentLog.debug("codex sandbox exec-server websocket failed", { error });
@@ -342,7 +395,12 @@ async function startOpenClawExecServer(sandbox: SandboxContext): Promise<OpenCla
       handleNodeConnection(execServer, socket, requestUrl);
       return;
     }
-    handleConnection(execServer, socket, execServer.processAuthorities?.get(requestUrl.pathname));
+    runInContext(
+      handleConnection,
+      execServer,
+      socket,
+      execServer.processAuthorities?.get(requestUrl.pathname),
+    );
   });
   embeddedAgentLog.info("codex sandbox exec-server started", {
     environmentId,
@@ -512,18 +570,24 @@ function handleConnection(
     },
     processAuthority,
   );
-  socket.on("message", (data) => {
-    void handleMessage(session, data).catch((error: unknown) => {
-      embeddedAgentLog.warn("codex sandbox exec-server message failed", { error });
-    });
-  });
-  socket.on("close", () => {
-    trackExecServerCleanup(
-      execServer,
-      session.close(),
-      "codex sandbox exec-server socket cleanup failed",
-    );
-  });
+  socket.on(
+    "message",
+    AsyncLocalStorage.bind((data: RawData) => {
+      void handleMessage(session, data).catch((error: unknown) => {
+        embeddedAgentLog.warn("codex sandbox exec-server message failed", { error });
+      });
+    }),
+  );
+  socket.on(
+    "close",
+    AsyncLocalStorage.bind(() => {
+      trackExecServerCleanup(
+        execServer,
+        session.close(),
+        "codex sandbox exec-server socket cleanup failed",
+      );
+    }),
+  );
 }
 
 function trackExecServerCleanup(

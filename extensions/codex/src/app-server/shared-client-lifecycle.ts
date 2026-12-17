@@ -1,3 +1,4 @@
+import { runInDetachedAsyncContext } from "openclaw/plugin-sdk/concurrency-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { defineCodexBuildState } from "../build-state.js";
 import type { CodexAppServerClient } from "./client.js";
@@ -12,6 +13,7 @@ export type SharedCodexAppServerClientEntry = {
   activeLeases: number;
   anonymousLeases: number;
   pendingAcquires: number;
+  privateAcquireGuards?: Set<() => void>;
   closeWhenIdle: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
   hasOwnedThreads?: () => boolean;
@@ -340,12 +342,14 @@ function scheduleSharedClientIdleRetirement(entry: SharedCodexAppServerClientEnt
   ) {
     return;
   }
-  entry.idleTimer = setTimeout(() => {
-    entry.idleTimer = undefined;
-    if (entry.activeLeases === 0 && entry.pendingAcquires === 0 && !entry.hasOwnedThreads?.()) {
-      retireSharedCodexAppServerClientIfCurrent(entry.client);
-    }
-  }, CODEX_APP_SERVER_CLIENT_IDLE_GRACE_MS);
+  entry.idleTimer = runInDetachedAsyncContext(() =>
+    setTimeout(() => {
+      entry.idleTimer = undefined;
+      if (entry.activeLeases === 0 && entry.pendingAcquires === 0 && !entry.hasOwnedThreads?.()) {
+        retireSharedCodexAppServerClientIfCurrent(entry.client);
+      }
+    }, CODEX_APP_SERVER_CLIENT_IDLE_GRACE_MS),
+  );
   entry.idleTimer.unref?.();
 }
 

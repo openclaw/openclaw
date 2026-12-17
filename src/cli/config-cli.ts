@@ -350,7 +350,11 @@ export function registerConfigCli(program: Command) {
     .argument("[path]", "Config path (dot or bracket notation)")
     .argument("[value]", "Value (JSON/JSON5 or raw string)")
     .option("--strict-json", "Strict JSON parsing (error instead of raw string fallback)", false)
-    .option("--json", "Legacy alias for --strict-json", false)
+    .option(
+      "--json",
+      "Output JSON with --dry-run. Deprecated alias for --strict-json when parsing input.",
+      false,
+    )
     .option("--expect-current-absent", "Write only when the authored path is absent", false)
     .option(
       "--expect-current-json <json>",

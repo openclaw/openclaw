@@ -84,9 +84,9 @@ openclaw sessions export-trajectories --agent main --ack "<cursor>" --json
 openclaw sessions export-trajectories --agent main --status --json
 ```
 
-With `session.maintenance.trajectoryArchiveGuard` enabled, age eviction, byte-budget eviction, and the per-session rolling window in dedicated per-agent SQLite stores preserve unacknowledged runs. Shared SQLite and PostgreSQL stores do not support the archive guard and keep their ordinary trajectory behavior. The guard and trajectory byte budget are read from the live configuration on subsequent writes and sweeps, including for existing recorders. If exports stop, the database can grow beyond the configured limits. Monitor archive lag and free disk space. Runs without a recorded terminal event remain protected but do not enter the completed-run archive. The guard does not protect explicit session deletion, incognito runs, or events already lost to the capture limit of a single oversized run.
+With `session.maintenance.trajectoryArchiveGuard` enabled, age eviction, byte-budget eviction, and the per-session rolling window in dedicated per-agent SQLite stores preserve unacknowledged runs. Shared SQLite and PostgreSQL stores do not support the archive guard and keep their ordinary trajectory behavior. The guard and trajectory byte budget are read from the live configuration on subsequent writes and sweeps, including for existing recorders. If exports stop, the logs can grow beyond the configured limits. Monitor archive lag and free disk space. Runs without a recorded terminal event remain protected but do not enter the completed-run archive. The guard does not protect explicit session deletion, incognito runs, or events already lost to the capture limit of a single oversized run.
 
-Trajectory writes trigger the hourly retention scan. When an acknowledgement advances the archive cursor or the retention policy changes, the next write can trigger an earlier scan. Backfill continues between scans. The Gateway logs `backfill only` when a pass advances the archive without scanning for retention.
+Trajectory writes trigger the hourly retention scan. When an acknowledgement advances the archive cursor or the retention policy changes, the next write can trigger an earlier scan. Checking archive status also advances the upgrade and registers eligible runs.
 
 Before enabling cleanup on a host with a backlog you need to retain, pause bulk session deletion and export and verify the backlog. If the Gateway must start on the new build first, enable the guard before it serves traffic and leave the watermark unset until the uploads are verified. Re-enable automatic updates only after the archive job and guard have been verified.
 
@@ -151,33 +151,49 @@ omitted when the session did not capture the corresponding runtime data.
 
 ## Capture storage
 
-Runtime trajectory events are stored with the session in the per-agent SQLite
-database. Runtime batches carry the captured JSON bytes to the database worker
-for persistence. Normal turns keep their events together until cleanup drains the
-final batch. Long turns also flush in the background at 32 pending events or when
-the pending queue overflows the session's rolling byte limit. A process crash
-before a flush can lose the pending diagnostic events.
-Queued events follow the same rolling byte limit while the database writer is busy.
-Exporting a trajectory materializes a redacted JSONL support bundle;
-the live runtime capture is not a session-adjacent JSONL sidecar.
+With SQLite, OpenClaw writes a private log for each session next to the agent
+database, under `openclaw-agent.sqlite.trajectories/` for the default store.
+The directory follows the database name for custom and shared stores. File names
+use a hash of the session ID. OpenClaw uses its shared file writer but keeps
+trajectory events out of the Gateway log and its OpenTelemetry log export.
+Trajectory files contain unredacted data and can include binary Brotli records.
+Use the export command to inspect or share a session.
+Stop the Gateway before copying and restoring the directory and database together.
+The [agent snapshot command](/cli/backup#sqlite-snapshots) and Git backup embed
+logged events in the private backup copy. Full state archives and session
+repair backups use the same snapshot worker. Copying only the live database loses
+access to events already moved to logs. Restoring
+only the database over newer logs can mix histories. If the old events conflict
+with a previous import, cleanup stops and leaves both copies intact. Restore a
+matching pair before resuming the archive. Incognito capture stays in memory.
+PostgreSQL keeps its existing storage.
 
-Each session keeps a rolling 10 MiB runtime window. Global retention removes
-complete runs older than 14 days, then the oldest remaining runs to target a
-512 MiB total. The session triggering cleanup is protected by its own rolling
-window. Global cleanup begins on first use and hourly thereafter, separately
-from appends. It selects bounded batches without holding the database writer
-and rechecks the selection before each deletion. Cleanup continues through
-bounded batches; concurrent changes defer a stale selection until a later
-append.
-During a sweep, committed appends mark their session for accounting. The next
-cleanup batch refreshes each changed session once before starting its write
-transaction, rather than summarizing its retained rows after every append.
-After a restart or loss of in-memory window facts, UTF-8 stores recover the
-sequence and byte total from existing indexes. Appends read event rows only for
-the prefix that must expire, so recovering a cold window does not reload every
-retained event while holding the database writer.
+On upgrade, exports and session tail can read existing SQLite events immediately.
+The first write to a session includes those events in its log. Background cleanup
+also moves older sessions, and removes the old rows only after the log is on
+disk. Archive acknowledgments stay in the agent database.
 
-Runtime export reads the SQLite capture. Pre-July 2026 `.trajectory.jsonl` and
+Older installations cannot read the logs. Before upgrading, keep a backup made
+by the older version. If you need to roll back, stop the Gateway, take a new
+agent snapshot and keep it for recovery on the current version. Export any
+new diagnostics you need on the older version. Restore the pre-upgrade backup
+to a fresh location for the older installation. It will only show history
+through the time of that backup. Do not open a newer database with an older
+build unless that build supports its schema.
+
+OpenClaw writes trajectory events at turn cleanup, after 32 pending events,
+or when the queue exceeds the rolling limit. A crash can lose recent events
+even after a turn finishes.
+
+Each session keeps the most recent 10 MiB of runtime events. Global cleanup runs
+on first use and hourly thereafter. It removes whole runs older than 14 days,
+then the oldest remaining runs until the total fits
+`session.maintenance.trajectoryMaxBytes` (512 MiB by default). The session
+that triggered cleanup uses its own rolling window. Limits count event bytes
+and line endings before compression. The rolling window uses UTF-8. Global
+cleanup uses the agent database's text encoding, including UTF-16 on older stores.
+
+Pre-July 2026 `.trajectory.jsonl` and
 `.trajectory-path.json` sidecars are no longer read or followed. Existing files
 can be removed after retaining any needed diagnostic data.
 
@@ -220,7 +236,7 @@ redacts sensitive values before writing export files:
 
 The exporter also bounds input size:
 
-- runtime capture: the live capture is a rolling window capped at 10 MiB, dropping the oldest events to make room for new ones; export accepts the SQLite runtime store up to 50 MiB
+- runtime capture: the live capture is a rolling window capped at 10 MiB, dropping the oldest events to make room for new ones; export accepts up to 50 MiB of runtime data
 - session (transcript) sources: 50 MiB, whether read from the SQLite transcript store or a session file
 - runtime events per export: 200,000
 - total exported events: 250,000
@@ -252,9 +268,9 @@ explicit truncation markers. If a tool result exceeds the event size limit,
 capture keeps its tool identity and outcome while dropping oversized payload
 fields.
 
-The source byte limits are checked before parsing events. SQLite sources use
+The source byte limits are checked before parsing events. Runtime sources use
 UTF-8 JSONL size, including separators between rows, regardless of the database
-encoding. SQLite runtime event counts are also checked before loading rows.
+encoding. Runtime event counts are checked before decoding payloads.
 Oversized sources fail with a size error before an export bundle is created.
 
 These are per-source limits, not a bound on total process memory. Parsing,

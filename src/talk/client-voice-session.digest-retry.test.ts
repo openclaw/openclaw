@@ -48,7 +48,6 @@ import {
 import { clientVoiceSessionTesting as testing } from "./client-voice-session.test-support.js";
 import { VoiceTranscriptOperationRegistry } from "./voice-transcript.js";
 
-// Install digest mocks before the persistence graph loads.
 const { useClientVoiceDigestHarness, withClientVoiceDigestSettlement } = await vi.hoisted(
   () => import("./client-voice-session.digest-harness.test-support.js"),
 );
@@ -375,7 +374,6 @@ describe("client voice session lifecycle", () => {
       await seedSession(mainTarget.sessionKey, { channel: "discord", to: "channel:voice-updates" });
       const voiceSessionId = await createVoiceSession();
       await recordMutation(voiceSessionId, "run-live");
-      // Call ends while the consult still runs, so the digest is deferred.
       await closeVoice(voiceSessionId);
       send.mockRejectedValueOnce(new Error("channel offline"));
       await completeRun("run-live");
@@ -399,8 +397,6 @@ describe("client voice session lifecycle", () => {
         await closeVoice(voiceSessionId);
         await settle();
 
-        // The run can register before config arrives; an identical replay must
-        // still re-arm the closed session's digest, not return at binding reuse.
         const binding = { ...mainTarget, voiceSessionId, runId: "late-run" };
         await registerRun(binding);
         await registerRun({ ...binding, config: {} });
@@ -544,7 +540,6 @@ describe("client voice session lifecycle", () => {
     }) => {
       const storePath = path.join(harness.stateDir, "concurrent", "sessions.sqlite");
       await fs.mkdir(path.dirname(storePath), { recursive: true });
-      // Keep file identity stable while the first writer initializes its cold schema.
       await fs.writeFile(storePath, "");
       const firstEntered = createDeferred();
       const releaseFirst = createDeferred();
@@ -606,7 +601,6 @@ describe("client voice session lifecycle", () => {
           ).toBe(ids[index]);
         }
       } finally {
-        // Break a failed discovery wait before joining the real reads and accepted writes.
         discoveryLifetime.abort(new Error("Talk creation test finished"));
         releaseFirst.resolve();
         await Promise.allSettled([first, second]);

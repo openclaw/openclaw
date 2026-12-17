@@ -23,9 +23,11 @@ import {
   createTestSessionCapability,
   sessionsResult,
 } from "../../lib/sessions/session-capability.test-support.ts";
+import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
+import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { historyBudget, makeChatHost, requestCalls } from "./chat-host.test-support.ts";
@@ -122,15 +124,9 @@ function clearStream(state: ChatPageHost, runId: string) {
 }
 
 function captureAnimationFrames() {
-  let nextFrame = 0;
-  const frames = new Map<number, FrameRequestCallback>();
-  vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
-    frames.set(++nextFrame, callback);
-    return nextFrame;
-  });
-  const cancelFrame = vi
-    .spyOn(globalThis, "cancelAnimationFrame")
-    .mockImplementation((id) => frames.delete(id));
+  const { frames, request, cancel } = createFrameClock();
+  vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation(request);
+  const cancelFrame = vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation(cancel);
   return { frames, cancelFrame };
 }
 
@@ -721,32 +717,55 @@ describe("canonical session message recovery", () => {
   });
 
   it.each([
-    { sessionKey: "agent:main:main", agentId: "main", reason: "branch-switch", retire: true },
+    {
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      reason: "branch-switch",
+      retire: true,
+      observed: false,
+    },
+    {
+      sessionKey: "agent:main:main",
+      agentId: "main",
+      reason: "branch-switch",
+      retire: true,
+      observed: true,
+    },
     { sessionKey: "agent:main:main", agentId: "main", reason: "send", retire: false },
     { sessionKey: "agent:other:main", agentId: "other", reason: "rewind", retire: false },
-  ])("updates checkout presentation for $reason/$sessionKey", ({ retire, ...payload }) => {
-    const oldBranches = [
-      { leafEntryId: "old-leaf", headline: "Old checkout", messageCount: 1, active: true },
-    ];
-    const { state } = createSessionEventState({
-      chatBranches: oldBranches,
-      chatBranchesConnectionEpoch: 1,
-      chatBranchesSessionKey: "agent:main:main",
-    });
-    const listBranches = vi.mocked(state.sessions.listBranches);
-    if (retire) {
-      listBranches.mockImplementation(() => new Promise<never>(() => {}));
-    }
-    emitGatewayEvent(state, "sessions.changed", payload);
-    if (retire) {
-      expect(state.chatBranches).toEqual([]);
-      expect(state.chatBranchesSessionKey).toBeNull();
-      expect(listBranches).toHaveBeenCalled();
-    } else {
-      expect(state.chatBranches).toBe(oldBranches);
-      expect(state.chatBranchesSessionKey).toBe("agent:main:main");
-    }
-  });
+  ])(
+    "updates checkout presentation for $reason/$sessionKey (observed=$observed)",
+    async ({ retire, observed, ...payload }) => {
+      const oldBranches = [
+        { leafEntryId: "old-leaf", headline: "Old checkout", messageCount: 1, active: true },
+      ];
+      const { state } = createSessionEventState({
+        chatBranches: oldBranches,
+      });
+      const listBranches = vi.mocked(state.sessions.listBranches);
+      if (observed) {
+        listBranches.mockResolvedValueOnce(oldBranches);
+        await loadChatBranches(state);
+        listBranches.mockClear();
+      }
+      if (retire) {
+        listBranches.mockImplementation(() => new Promise<never>(() => {}));
+      }
+      emitGatewayEvent(state, "sessions.changed", payload);
+      if (retire) {
+        expect(state.chatBranches).toEqual([]);
+        expect(getChatBranchesQueryState(state).status).toBe(observed ? "loading" : "idle");
+        if (observed) {
+          expect(listBranches).toHaveBeenCalled();
+        } else {
+          expect(listBranches).not.toHaveBeenCalled();
+        }
+      } else {
+        expect(state.chatBranches).toBe(oldBranches);
+        expect(getChatBranchesQueryState(state).status).toBe("idle");
+      }
+    },
+  );
 
   it("keeps the routed row when a hidden pane observes its archive first", async () => {
     const archivedKey = "agent:main:dashboard:archived";

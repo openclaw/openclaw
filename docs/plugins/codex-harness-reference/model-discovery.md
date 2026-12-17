@@ -78,6 +78,11 @@ require the native owner's supported reload/restart and a catalog refresh;
 OpenClaw does not poll native home files for readiness. Authored host routes and
 explicit profile selections retain their existing auth and compatibility checks.
 
+When a local Codex app-server starts with a pinned `model_catalog_json` catalog
+and explicitly lists no faster tiers for a model, the composer hides the speed
+selector for that model on Codex. A missing tier list is not a Standard-only
+declaration. The same model can still offer Fast on the OpenClaw runtime.
+
 For the Codex runtime, the composer shows **Ultrafast** only when authenticated
 account discovery advertises that service tier for the selected model, account,
 route, and runtime.
