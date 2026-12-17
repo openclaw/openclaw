@@ -27,7 +27,7 @@ describe("literal recap fallback over Telegram HTTP", () => {
       const prepared = await prepareTelegramConversationFork({
         cfg,
         accountId: "default",
-        source: { conversationId: "-100123:topic:7" },
+        source: { conversationId: "-1000000000123:topic:7" },
         isGroup: true,
         senderId: "42",
         assertCurrent() {},
@@ -56,7 +56,7 @@ describe("literal recap fallback over Telegram HTTP", () => {
         );
         return true;
       };
-      const sent = sendMessageTelegram("-100123:topic:89", recap.text!, {
+      const sent = sendMessageTelegram("-1000000000123:topic:89", recap.text!, {
         cfg,
         api: fixture.bot.api,
         linkPreview: false,
@@ -81,7 +81,7 @@ describe("literal recap fallback over Telegram HTTP", () => {
       expect(fixture.requests[1]).toEqual({
         method: "sendMessage",
         fields: {
-          chat_id: "-100123",
+          chat_id: "-1000000000123",
           message_thread_id: 89,
           text: fallbackText,
           entities: [{ type: "pre", offset: 0, length: fallbackText.length }],
