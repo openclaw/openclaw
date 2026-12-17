@@ -366,7 +366,7 @@ async function copyRecoverySourceAsync(
       ));
     release = dispose;
     const metrics = getPluginGenerationMetrics();
-    const { root, copiedBytes, capturedIdentities } = await owner.copyRecovery(1, {
+    const { root, copiedBytes, hashReadBytes, capturedIdentities } = await owner.copyRecovery(1, {
       rootDir: input.rootDir,
       boundaryRoot: input.boundaryRoot,
       references: input.native?.references,
@@ -393,6 +393,7 @@ async function copyRecoverySourceAsync(
     });
     if (metrics) {
       metrics.copiedBytes += copiedBytes;
+      metrics.hashReadBytes += hashReadBytes;
     }
     return {
       source: joinBrokerRecoveryDisposal(retainRecoverySource(input, recovery)),

@@ -32,7 +32,7 @@ export function* copyPluginRecoveryFiles(
   directory: string,
 ): Generator<
   Parameters<typeof fs.cpSync>,
-  { copiedBytes: number; capturedIdentities: Map<string, string> },
+  { copiedBytes: number; hashReadBytes: number; capturedIdentities: Map<string, string> },
   void
 > {
   const { rootDir, boundaryRoot, references, namespaces } = input;
@@ -85,6 +85,8 @@ export function* copyPluginRecoveryFiles(
   // Verify each handoff copy against the hash the preparation recorded, off the main thread,
   // so the receipt can admit the unchanged copy by identity instead of rereading it.
   const capturedIdentities = new Map<string, string>();
+  // Verification runs in the broker, outside the requester's metrics, so it reports its reads.
+  let hashReadBytes = 0;
   for (const [file, fact] of input.files ?? []) {
     const target = path.join(directory, file);
     if (references?.has(path.join(boundaryRoot, file))) {
@@ -97,6 +99,7 @@ export function* copyPluginRecoveryFiles(
         continue;
       }
       const content = hashPluginSourceFile(target, directory);
+      hashReadBytes += content.sizeBytes;
       const after = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
       const identity = after && pluginSourceStatIdentity(after);
       if (
@@ -111,5 +114,5 @@ export function* copyPluginRecoveryFiles(
       continue;
     }
   }
-  return { copiedBytes, capturedIdentities };
+  return { copiedBytes, hashReadBytes, capturedIdentities };
 }

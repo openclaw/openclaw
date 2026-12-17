@@ -23,6 +23,7 @@ export type PluginCaptureResourceReply =
       ok: true;
       root?: PluginCaptureResourceRoot;
       copiedBytes?: number;
+      hashReadBytes?: number;
       capturedIdentities?: Map<string, string>;
       retainBrokerUntilProcessExit?: boolean;
     }
