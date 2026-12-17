@@ -1,5 +1,6 @@
 import {
   createDeferred,
+  createEffect,
   createMemo,
   createSignal,
   Errored,
@@ -17,6 +18,7 @@ import { registerActivityEnglish } from "../../i18n/locales/en-activity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveIdentityHue } from "../../lib/identity-avatar.ts";
 import "../../components/solid/viewer-facepile.tsx";
+import { shouldHandleNavigationClick } from "../../lib/navigation-click.ts";
 import { presenceViewerLabel, type PresenceViewer } from "../../lib/presence-users.ts";
 import { useApplication } from "../../lib/reactive/context.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
@@ -38,6 +40,7 @@ import {
   activityRowIdentity,
   defaultTimeFilter,
   projectSessionActivity,
+  sessionActivityLocation,
   type SessionActivityFilters,
 } from "./session-activity.ts";
 
@@ -58,6 +61,7 @@ type SessionActivityViewProps = {
   runningExtras?: ReadonlySet<string>;
   runningUnavailable?: boolean;
   runningRetrying?: boolean;
+  initialReadPending?: boolean;
   recentPending?: boolean;
   onRunningRetry?: () => void;
   error?: string;
@@ -116,7 +120,11 @@ function renderActivityLoading(profile = false, busy = true, scrollOffset = 0) {
           <span class="skeleton skeleton-line" />
         </div>
       </Show>
-      <div class="activity-feed__sessions" aria-hidden="true">
+      <div
+        class="activity-feed__sessions"
+        aria-hidden="true"
+        style={!profile && scrollOffset > 0 ? { position: "sticky", top: "0" } : undefined}
+      >
         {Array.from({ length: 4 }, () => (
           <div class="activity-feed__session-row">
             <div class="activity-feed__session">
@@ -159,6 +167,28 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
   let main!: HTMLDivElement;
   let page: Element | null;
   const scrollOffset = () => Math.max(main.scrollTop, page?.scrollTop ?? 0);
+  let focusPeople = false;
+  const profile = createMemo(() => Boolean(props.filters.personId));
+  const listReturn = createMemo<{ search: string; offset: number }>((previous) => {
+    if (profile()) {
+      return { search: previous?.search ?? "", offset: main ? scrollOffset() : 0 };
+    }
+    const search = sessionActivityLocation(props.filters).search;
+    return previous?.search === search ? previous : { search, offset: 0 };
+  });
+  createEffect(profile, (showProfile, previous) => {
+    if (previous === undefined) {
+      return;
+    }
+    const scroller = page && getComputedStyle(page).overflowY === "auto" ? page : main;
+    scroller.scrollTop = showProfile ? 0 : listReturn().offset;
+    if (!showProfile && focusPeople) {
+      main.parentElement
+        ?.querySelector<HTMLButtonElement>(".activity-feed__people-trigger")
+        ?.focus({ preventScroll: true });
+      focusPeople = false;
+    }
+  });
   const settle = createTimeout(() => {
     if (scrollOffset() <= 1) {
       setReadingScope(undefined);
@@ -182,12 +212,13 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       stopPage?.();
     };
   });
-  type ReadingList = { scope: string; days: ReturnType<typeof groups> };
+  type ReadingList = { scope: string | undefined; days: ReturnType<typeof groups> };
   const list = createMemo<ReadingList>((previous) => {
-    const query = scope();
+    const query = props.initialReadPending ? undefined : scope();
     const current = projection();
     groups();
     if (
+      !query ||
       readingScope() !== query ||
       previous?.scope !== query ||
       !previous.days.length ||
@@ -311,7 +342,7 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       ? renderActivityLoading(
           Boolean(props.filters.personId),
           busy,
-          props.filters.personId ? scrollOffset() : 0,
+          profile() ? scrollOffset() : listReturn().offset,
         )
       : undefined;
   const loadingRegion = () => (
@@ -328,6 +359,8 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       </Loading>
     </Errored>
   );
+  const restoring = () => props.initialReadPending && !profile() && listReturn().offset > 0;
+  const pendingRows = () => props.recentPending || restoring();
   const sessionList = () => (
     <>
       {days().length > 0 ? (
@@ -370,12 +403,12 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
             </section>
           )}
         </For>
-      ) : props.recentPending ? undefined : (
+      ) : pendingRows() ? undefined : (
         <section class="activity-feed__empty" role="status">
           {t("activityFeed.noSessions")}
         </section>
       )}
-      <Show when={props.recentPending}>{renderActivityLoading()}</Show>
+      <Show when={pendingRows()}>{renderActivityLoading(false, true, listReturn().offset)}</Show>
       {projection().matchedCount > shownCount() ? (
         <p class="activity-feed__footer">
           {t("activityFeed.showing", {
@@ -406,16 +439,21 @@ export function renderSessionActivityView(props: SessionActivityViewProps) {
       <div
         class={["activity-feed__main", { "activity-profile": Boolean(props.filters.personId) }]}
         ref={(element) => (main = element)}
-        style={
-          profileHue() === undefined
-            ? undefined
-            : { "--activity-profile-hue": String(profileHue()) }
-        }
+        style={{
+          "--activity-profile-hue": profileHue() === undefined ? undefined : String(profileHue()),
+          "overflow-anchor": restoring() ? "none" : undefined,
+        }}
       >
         <Show when={props.filters.personId}>
           <div class="activity-profile__wash" aria-hidden="true" />
           <nav class="activity-profile__crumb" aria-label={t("activity.profile.breadcrumb")}>
-            <a href={pathForRoute("activity", context.basePath)}>
+            <a
+              href={pathForRoute("activity", context.basePath) + listReturn().search}
+              data-app-route
+              onClick={(event) => {
+                focusPeople = event.detail === 0 && shouldHandleNavigationClick(event);
+              }}
+            >
               <Icon name="chevronLeft" />
               {t("activity.profile.back")}
             </a>
