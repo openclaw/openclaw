@@ -128,6 +128,45 @@ it.each(["auth", "partial-changes"] as const)(
   },
 );
 
+it.each([
+  { mode: "throw", effects: false },
+  { mode: "failed", effects: false },
+  { mode: "throw", effects: true },
+  { mode: "failed", effects: true },
+] as const)(
+  "preserves sign-in fallback after $mode (effects: $effects)",
+  async ({ mode, effects }) => {
+    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>();
+    const { context, job, resolver } = await createNoticeFixture({
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        error: "Sign in again.",
+        errorClassification: { kind: "reason", reason: "auth" },
+        hadPotentialSideEffects: effects,
+      }),
+      enqueueSessionEvent: enqueue,
+    });
+    enqueue.mockImplementation(resolver.enqueueSessionEvent);
+    using post = vi.spyOn(sessionNotice, "postSessionNotice");
+    if (mode === "throw") {
+      post.mockRejectedValue(new Error("synthetic notice failure"));
+    } else {
+      post.mockResolvedValue({ status: "failed", stage: "transcript", error: "synthetic failure" });
+    }
+    using handoff = vi.spyOn(sessionEventHandoff, "enqueueSessionEventForHost").mockReturnValue({
+      id: "synthetic-sign-in-fallback",
+      accepted: Promise.resolve({ ok: true }),
+      settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: false }),
+      cancel: () => true,
+    });
+    expect(await context.cron.run(job.id, "force")).toEqual({ ok: true, ran: true });
+    await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+    await expect(enqueue.mock.results[0]?.value).resolves.toMatchObject({ ok: !effects });
+    expect(post).toHaveBeenCalledOnce();
+    expect(handoff).toHaveBeenCalledTimes(effects ? 0 : 1);
+  },
+);
+
 it("does not start repair when a plain notice cannot be posted", async () => {
   const { resolver, job } = await createNoticeFixture();
   using post = vi
@@ -144,6 +183,7 @@ it("does not start repair when a plain notice cannot be posted", async () => {
       sessionKey: SESSION,
       jobId: job.id,
       skipRepairAfterPost: true,
+      plainOnly: true,
     }),
   ).resolves.toMatchObject({ ok: false, error: expect.stringContaining("notice") });
   expect(post).toHaveBeenCalledOnce();

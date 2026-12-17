@@ -727,6 +727,7 @@ function maybeEmitFailureAlert(
       params.deferredNotifications.push({
         kind: "auto-disabled",
         skipRepairAfterPost: true,
+        ...(params.hadPotentialSideEffects ? { plainOnly: true as const } : {}),
         job: cronNotificationJob(params.job),
         text: (params.terminalAuthRecovery !== undefined || params.errorReason === "auth_permanent"
           ? [
@@ -829,6 +830,7 @@ function maybeEmitFailureAlert(
     params.deferredNotifications.push({
       kind: "auto-disabled",
       skipRepairAfterPost: true,
+      ...(params.hadPotentialSideEffects ? { plainOnly: true as const } : {}),
       job,
       text: alert.payload.text ?? "",
     });
