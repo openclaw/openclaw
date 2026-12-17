@@ -121,6 +121,22 @@ async function detachedAssignment(observeTurn = true) {
   return f;
 }
 
+function workerRoster(f: Inventory, client: Client, owner = f.historyOwner()) {
+  return codexNativeSubagentMonitorRuntime
+    .readNativeSubagents({
+      client: client.client,
+      agentId: f.identity.agentId,
+      sessionKey: f.identity.sessionKey,
+      sessionId: f.identity.sessionId,
+      lifecycleRevision: owner.lifecycleRevision,
+      storePath: resolveStorePath(undefined, { agentId: f.identity.agentId }),
+      parentThreadId: owner.parentThreadId,
+      historyOwner: owner,
+      assertCurrent: vi.fn(),
+    })
+    ?.children.map((child) => [child.id, child.status]);
+}
+
 function holdHistory(
   client: Client,
   { fallback, first }: { fallback?: History; first?: History } = {},
@@ -2085,8 +2101,8 @@ describe("native pending assignment inventory through registered monitor admissi
     );
     await vi.advanceTimersByTimeAsync(2_000);
     await parent.unregister();
-    const delivered = () => f.deliver.mock.calls.map(([input]) => input.childSessionKey).toSorted();
-    const expected = matching ? [later.runId] : [earlier.runId, later.runId].toSorted();
+    const delivered = () => f.deliver.mock.calls.map(([input]) => input.childSessionKey);
+    const expected = matching ? [later.runId] : [earlier.runId, later.runId];
     expect(delivered()).toEqual(expected);
     if (sibling) {
       const retry = vi.fn(() => {
@@ -2195,7 +2211,12 @@ describe("native pending assignment inventory through registered monitor admissi
         throw new Error("History offline");
       });
       client.setThreadReadFactory("child-thread", read);
+      await client.startTurn(earlier.nativeTurnId);
+      await completeChild(client, "First result", earlier.nativeTurnId);
+      expect(workerRoster(f, client)).toEqual([["child-thread", "running"]]);
+      await client.startTurn(second.nativeTurnId);
       await completeChild(client, "Worker notification", second.nativeTurnId);
+      expect(workerRoster(f, client)).toEqual([["child-thread", "completed"]]);
       expect(parent.listPendingChildren()).toContainEqual(
         expect.objectContaining({ runId: second.runId, state: "completing" }),
       );
@@ -2362,11 +2383,48 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it("ignores delayed starts from the interrupted history of a resumed worker", async () => {
+    const { f, client, parent: first } = await startAssignment(false);
+    await first.unregister();
+    client.setThreadRead(
+      "child-thread",
+      prependHistory(
+        finalHistory("resumed-turn", "Resumed result"),
+        prependHistory(
+          threadRead({ turnId: "middle-turn", status: "interrupted" }),
+          threadRead({ turnId: "child-turn", status: "interrupted" }),
+        ),
+      ),
+    );
+    const parent = await f.register(client);
+    onTestFinished(() => closeAssignment(parent, client));
+    await parent.ready;
+    parent.bindTurn("parent-turn");
+    const status = () => workerRoster(f, client);
+    expect(status()).toEqual([["child-thread", "completed"]]);
+    for (const turnId of ["child-turn", "middle-turn"]) {
+      await client.startTurn(turnId);
+      expect.soft(status()).toEqual([["child-thread", "completed"]]);
+      await client.completeTurn({ turnId, status: "interrupted" });
+    }
+    await client.startTurn("resumed-turn");
+    await completeChild(client, "Resumed result", "resumed-turn");
+    expect.soft(status()).toEqual([["child-thread", "completed"]]);
+    await submitFollowup(client);
+    expect(
+      (await f.submissions())?.find((row) => row.submissionId === "followup-turn"),
+    ).toMatchObject({
+      predecessorNativeTurnId: "resumed-turn",
+    });
+  });
+
   it.each([
     "active",
     "active before retry",
     "active partial retry",
     "active partial retry ordered",
+    "active missing delayed start",
+    "active missing delayed start ordered",
     "active missing submitted",
     "active missing submitted ordered",
     "active missing submitted same ordered",
@@ -2458,22 +2516,14 @@ describe("native pending assignment inventory through registered monitor admissi
         await vi.advanceTimersByTimeAsync(0);
         expect(await f.assignments()).toMatchObject([{ runId: earlier.runId }]);
       }
-      const status = () =>
-        codexNativeSubagentMonitorRuntime
-          .readNativeSubagents({
-            client: client.client,
-            agentId: f.identity.agentId,
-            sessionKey: f.identity.sessionKey,
-            sessionId: f.identity.sessionId,
-            lifecycleRevision: f.historyOwner().lifecycleRevision,
-            storePath: resolveStorePath(undefined, { agentId: f.identity.agentId }),
-            parentThreadId: "parent-thread",
-            historyOwner: f.historyOwner(),
-            assertCurrent: vi.fn(),
-          })
-          ?.children.map((child) => [child.id, child.status]);
+      const status = () => workerRoster(f, client);
       client.setThreadRead("child-thread", partial ? last() : full);
-      if (!missing && scenario !== "active before retry" && scenario !== "failed first read") {
+      const delayed = scenario.includes("delayed start");
+      if (
+        (!missing || delayed) &&
+        scenario !== "active before retry" &&
+        scenario !== "failed first read"
+      ) {
         await vi.advanceTimersByTimeAsync(2_000);
       }
       expect.soft(status()).toEqual([["child-thread", active ? "running" : "failed"]]);
@@ -2482,6 +2532,13 @@ describe("native pending assignment inventory through registered monitor admissi
           throw new Error("History offline");
         });
         client.setThreadReadFactory("child-thread", read);
+        if (delayed) {
+          await client.startTurn(earlier.nativeTurnId);
+          await completeChild(client, recorded.recordedCompletion.result, earlier.nativeTurnId);
+          expect.soft(status()).toEqual([["child-thread", "running"]]);
+          await client.startTurn(later.nativeTurnId);
+          expect.soft(status()).toEqual([["child-thread", "running"]]);
+        }
         if (waited) {
           await observeWait(client, "early", {
             status: "completed",
@@ -2495,7 +2552,7 @@ describe("native pending assignment inventory through registered monitor admissi
           .soft(parent.listPendingChildren())
           .toContainEqual(expect.objectContaining({ runId: later.runId, state: "completing" }));
       }
-      if (missing) {
+      if (missing && !delayed) {
         expect.soft(await f.assignments()).toHaveLength(2);
         client.setThreadRead(
           "child-thread",

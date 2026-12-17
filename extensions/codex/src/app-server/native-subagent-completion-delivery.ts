@@ -99,9 +99,12 @@ export class CodexNativeSubagentCompletionDelivery {
   }
 
   resumeWaiting(state: ParentState): void {
-    for (const child of this.waitingForReceipt) {
+    if (!this.waitingForReceipt.size) {
+      return;
+    }
+    for (const child of this.pendingChildren(state)) {
       if (
-        child.parentThreadId === state.parentThreadId &&
+        this.waitingForReceipt.has(child) &&
         (!this.dependencies.hasRestoration(state, child.childThreadId) ||
           !child.deliveryReceipts.awaitingReceipt(child.runId, child.childThreadId, true))
       ) {
@@ -112,6 +115,14 @@ export class CodexNativeSubagentCompletionDelivery {
   }
 
   deliverDetached(state: ParentState): void {
+    for (const child of this.pendingChildren(state)) {
+      void this.deliverPending(state, child);
+    }
+  }
+
+  // A retry can establish turn order after the replies first started waiting.
+  // Use that order on both wake-up paths then include live children absent from the scan.
+  private *pendingChildren(state: ParentState) {
     const children = this.dependencies.children;
     const ids = state.restoredRunIds
       ? new Set([...state.restoredRunIds, ...children.keys()])
@@ -119,7 +130,7 @@ export class CodexNativeSubagentCompletionDelivery {
     for (const id of ids) {
       const child = children.get(id);
       if (child?.parentThreadId === state.parentThreadId && child.pendingCompletion) {
-        void this.deliverPending(state, child);
+        yield child;
       }
     }
   }

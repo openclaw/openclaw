@@ -1531,6 +1531,13 @@ class Monitor {
   ): void {
     const known = this.knownChildren.get(child.childThreadId);
     if (known?.parent === state) {
+      // The listener can deliver interrupted starts after history already resumed
+      // the worker. Mark them seen without changing its live turn or input owner.
+      for (const id of recovery.interruptedTurnIds ?? []) {
+        if (!known.observedTurns.has(id)) {
+          known.observedTurns.set(id, { state: "interrupted" });
+        }
+      }
       for (const observed of recovery.observedPendingTurns) {
         const pending = known.pendingTurns.find(
           (candidate) => candidate.turnId === observed.turnId,
@@ -1576,21 +1583,21 @@ class Monitor {
       return child;
     }
     this.assignments.record(state, child);
-    if (known.assignment.runId !== child.runId) {
+    const current = known.assignment.runId === child.runId;
+    const observed = known.observedTurns.get(child.nativeTurnId);
+    if (!observed) {
+      known.observedTurns.set(child.nativeTurnId, {
+        awaitingInteraction: current && observedTurn ? true : undefined,
+        state: child.nativeTurnState,
+      });
+    } else if (current) {
+      observed.state = child.nativeTurnState;
+    }
+    if (!current) {
       return child;
     }
     known.assignment.nativeTurnId = child.nativeTurnId;
     known.assignment.unanchored = undefined;
-    if (!known.observedTurns.has(child.nativeTurnId)) {
-      known.observedTurns.set(
-        child.nativeTurnId,
-        observedTurn ? { awaitingInteraction: true } : {},
-      );
-    }
-    const observed = known.observedTurns.get(child.nativeTurnId);
-    if (observed) {
-      observed.state = child.nativeTurnState;
-    }
     if (observedTurn && known.pendingTurns.length === 0) {
       this.associatePendingChildInteraction(known, child.nativeTurnId);
     }
