@@ -90,13 +90,13 @@ export function gateBoundTool(
       using reads = new DisposableStack();
       reads.use(view.retainRead());
       const input = getToolParamsRecord(args);
-      const file = input?.path ?? input?.file_path;
+      const file = input?.path ?? input?.file_path ?? (toolName === "ls" ? "." : undefined);
       if (
         args === undefined ||
-        toolName === "ls" ||
         (typeof file === "string" &&
           (await view.prepareRead(
             resolveLocalPathToCwd(normalizeFileToolPathParam(file), view.directory),
+            toolName,
           )))
       ) {
         await assertCurrent();

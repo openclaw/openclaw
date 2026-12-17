@@ -196,31 +196,39 @@ export async function prepareCheckoutPreview(params: {
     ? { repository, commit, id, name, worktreePath: directory, contentKey: key }
     : undefined;
   let restoreIndex: Promise<void> | undefined;
+  let listing = content?.listing;
   async function list(relative: string, forRead = false) {
-    if (content?.listing?.relative === relative) {
-      return content.listing.entries;
+    if (listing?.relative === relative) {
+      return listing.entries;
     }
     const result = await runGitBuffered(
       directory,
       ["ls-tree", "-z", `${commit}:${relative}`],
       options,
     );
-    if (forRead && relative && result.code !== 0 && result.termination === "exit") {
-      const parent = await runGit(
-        directory,
-        ["--literal-pathspecs", "ls-tree", "-z", commit, "--", relative],
-        options,
-      );
-      if (parent.code === 0 && parent.termination === "exit") {
-        if (!parent.stdout) {
-          return [];
+    if (result.code !== 0 || result.termination !== "exit") {
+      if (relative && result.termination === "exit") {
+        const paths = new Set([relative]);
+        for (let p = path.posix.dirname(relative); p !== "."; p = path.posix.dirname(p)) {
+          paths.add(p);
         }
-        if (parent.stdout.startsWith("120000 ")) {
-          return undefined;
+        const parent = await runGitBuffered(
+          directory,
+          ["--literal-pathspecs", "ls-tree", "-z", commit, "--", ...paths],
+          options,
+        );
+        if (parent.code === 0 && parent.termination === "exit") {
+          const blocker = parseGitTreePaths(parent.stdout).find(
+            (entry) => entry.mode !== "040000" && paths.has(entry.path.toString("utf8")),
+          );
+          if (blocker?.mode === "120000") {
+            return undefined;
+          }
+          if (forRead && !blocker) {
+            return [];
+          }
         }
       }
-    }
-    if (result.code !== 0 || result.termination !== "exit") {
       throw commandError("git ls-tree", result);
     }
     const entries = parseGitTreePaths(result.stdout).map((entry) => ({
@@ -229,8 +237,9 @@ export async function prepareCheckoutPreview(params: {
       oid: entry.oid,
       isDirectory: entry.mode === "040000",
     }));
+    listing = { relative, entries };
     if (content && result.stdout.byteLength <= 256 * 1024) {
-      content.listing = { relative, entries };
+      content.listing = listing;
     }
     return entries;
   }
@@ -312,7 +321,13 @@ export async function prepareCheckoutPreview(params: {
         },
       };
     },
-    prepareRead(file: string) {
+    async prepareRead(file: string, operation: "read" | "ls" = "read") {
+      if (operation === "ls") {
+        return (
+          !isPathInside(directory, file) ||
+          Boolean(await list(path.relative(directory, file).split(path.sep).join("/")))
+        );
+      }
       return getOrCreatePromise(preparing, file, () => prepareRead(file), {
         cacheRejections: false,
       });

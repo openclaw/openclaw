@@ -84,20 +84,37 @@ beforeEach(async () => {
 
 afterEach(() => vi.unstubAllEnvs());
 
+async function openPreview(sessionId: string) {
+  const view = await prepareCheckoutPreview({
+    repository: await resolveRepository(repo),
+    sessionId,
+    commit,
+    cfg: { worktreeRoot: root },
+    env: process.env,
+  });
+  if (!view) {
+    throw new Error("Expected a committed read preview");
+  }
+  return view;
+}
+
+it("distinguishes a missing path from a tracked directory link before checkout", async () => {
+  await write("docs/v2/api/guide.md", "guide");
+  await git("add", "docs");
+  const link = await requireGit(repo, ["hash-object", "-w", "--stdin"], { input: "v2" });
+  await git("update-index", "--add", "--cacheinfo", `120000,${link},docs/current`);
+  await git("commit", "-qm", "linked documentation");
+  commit = await git("rev-parse", "HEAD");
+  await using view = await openPreview("links");
+  const docs = path.join(view.directory, "docs");
+  expect(await view.prepareRead(path.join(docs, "missing", "guide.md"))).toBe(true);
+  expect(await view.prepareRead(path.join(docs, "current", "api", "guide.md"))).toBe(false);
+  expect(await view.prepareRead(path.join(docs, "current"), "ls")).toBe(false);
+});
+
 it("keeps the session path when a read starts without cached files", async () => {
-  const repository = await resolveRepository(repo);
   const readPath = async (sessionId: string) => {
-    await using view = await prepareCheckoutPreview({
-      repository,
-      sessionId,
-      commit,
-      cfg: { worktreeRoot: root },
-      env: process.env,
-    });
-    if (!view) {
-      throw new Error("Expected a committed read preview");
-    }
-    expect(await view.prepareRead(path.join(view.directory, "missing", "guide.md"))).toBe(true);
+    await using view = await openPreview(sessionId);
     return view.directory;
   };
   const first = await readPath("session-one");
