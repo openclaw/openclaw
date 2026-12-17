@@ -428,6 +428,7 @@ class QuickChatFixture(GatewayFixture):
         if value() != draft:
             raise RuntimeError("Stopping the Gateway discarded the unacknowledged draft")
         self.open_native_menu(app, "Start Gateway")
+        wait("Quick Chat fixture")
         self.activate(app)
         wait("Quick Chat message", ("entry", "text", "text entry"), predicate=lambda node:
              node.get_state_set().contains(Atspi.StateType.SHOWING))
