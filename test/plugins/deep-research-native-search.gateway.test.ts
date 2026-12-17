@@ -121,6 +121,8 @@ it.for(["native", "selected"] as const)(
           const sourceUrl = `http://127.0.0.1:${http.claim.port}/native-foreground-source`;
           const sourceText = "The river restoration was completed in 2025.";
           const searchReceipt = state.path("native-search.json");
+          const nativePidFile = state.path("native-search.pid");
+          const analysisModel = profile === "selected" ? "claude-haiku-4-5" : "claude-sonnet-4-6";
           await writeClaudeCliFixturePackage({
             prefix,
             kind: "npm-shim",
@@ -144,7 +146,7 @@ const sid = argument("--session-id") || "native-fixture";
 const token = process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR &&
   readFileSync(Number(process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR), "utf8");
 const profile = token === "synthetic-native-fixture-token" ? "selected" : token === "synthetic-other-token" ? "other" : token ? "wrong" : "native";
-appendFileSync(${JSON.stringify(state.path("calls.jsonl"))}, JSON.stringify({ tools: argument("--tools"), profile }) + "\n");
+appendFileSync(${JSON.stringify(state.path("calls.jsonl"))}, JSON.stringify({ model: argument("--model"), tools: argument("--tools"), profile }) + "\n");
 const terminal = result => send({ type: "result", subtype: "success", is_error: false,
   result, session_id: sid, duration_ms: 1, duration_api_ms: 1, num_turns: 1,
   total_cost_usd: 0, usage: { input_tokens: 1, output_tokens: 1 }, modelUsage: {}, permission_denials: [] });
@@ -160,6 +162,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
     terminal(JSON.stringify(output));
   });
 } else {
+  writeFileSync(${JSON.stringify(nativePidFile)}, String(process.pid));
   const input = createInterface({ input: process.stdin });
   input.on("line", line => {
     const message = JSON.parse(line);
@@ -182,7 +185,6 @@ if (!process.argv.includes("--permission-prompt-tool")) {
       send({ type: "assistant", session_id: sid, message: { id: "search-message", role: "assistant", content: [{ type: "tool_use", id: "search-1", name: "WebSearch", input: permission.updatedInput }] } });
       send({ type: "user", session_id: sid, message: { role: "user", content: [{ type: "tool_result", tool_use_id: "search-1", content: [{ type: "text", text: ${JSON.stringify(JSON.stringify([{ url: sourceUrl, title: "River report" }]))} }], is_error: false }] } });
       terminal(${JSON.stringify(JSON.stringify({ results: [{ url: sourceUrl, title: "River report" }] }))});
-      process.stdin.destroy();
     }
   });
 }
@@ -218,7 +220,20 @@ if (!process.argv.includes("--permission-prompt-tool")) {
             },
             plugins: {
               allow: ["deep-research", "anthropic"],
-              entries: { "deep-research": { enabled: true }, anthropic: { enabled: true } },
+              entries: {
+                "deep-research": {
+                  enabled: true,
+                  ...(profile === "selected"
+                    ? {
+                        llm: {
+                          allowModelOverride: true,
+                          allowedModels: [`claude-cli/${analysisModel}`],
+                        },
+                      }
+                    : {}),
+                },
+                anthropic: { enabled: true },
+              },
             },
           };
           await state.writeConfig(cfg);
@@ -379,6 +394,7 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               request: {
                 question: "When was the river restoration completed?",
                 engine: "portable",
+                ...(profile === "selected" ? { model: `claude-cli/${analysisModel}` } : {}),
                 budget: { searches: 1, durationMs: 60_000 },
               },
             });
@@ -396,6 +412,9 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                 ],
               },
             });
+            const nativePid = Number(await readFile(nativePidFile, "utf8"));
+            assert.ok(Number.isSafeInteger(nativePid) && nativePid > 0);
+            assert.throws(() => process.kill(nativePid, 0), { code: "ESRCH" });
             expect(JSON.parse(await readFile(searchReceipt, "utf8"))).toEqual({
               model: "claude-sonnet-4-6",
               tools: "WebSearch",
@@ -415,10 +434,10 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                 .split("\n")
                 .map((line) => JSON.parse(line)),
             ).toEqual([
-              { tools: "", profile: "other" },
-              { tools: "WebSearch", profile },
-              { tools: "", profile: "other" },
-              { tools: "", profile: "other" },
+              { model: analysisModel, tools: "", profile: "other" },
+              { model: "claude-sonnet-4-6", tools: "WebSearch", profile },
+              { model: analysisModel, tools: "", profile: "other" },
+              { model: analysisModel, tools: "", profile: "other" },
             ]);
             expect(result).toMatchObject({
               result: {

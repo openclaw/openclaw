@@ -137,6 +137,66 @@ it("uses the remaining isolated budget on the authorized backup after a CLI week
   );
 });
 
+it.each(["claude-cli", "openai"])(
+  "checks an explicit canonical native search request against the admitted %s provider",
+  async (provider) => {
+    mocks.isCliRuntimeAliasForProvider.mockReturnValue(true);
+    mocks.resolveCliRuntimeCanonicalProvider.mockReturnValue(
+      provider === "claude-cli" ? "anthropic" : undefined,
+    );
+    const backend = {
+      config: { command: "test-cli" },
+      resolveManagedNativeTools: () => ["WebSearch"],
+      projectNativeToolAuthority: () => ["web_search"],
+    };
+    mocks.resolveCliBackendConfig.mockReturnValue(backend);
+    mocks.runCliAgent.mockResolvedValue({ payloads: [{ text: "native candidates" }] });
+    const result = withGatewayToolCallerIdentity(
+      {
+        agentId: "main",
+        sessionKey: "agent:main:reports",
+        operatorAuthority: createTestOperatorAuthority({
+          profileId: "reporter",
+          scopes: ["operator.write"],
+        }),
+        nativeWebSearch: {
+          backendId: "claude-cli",
+          provider,
+          model: "claude-opus-5-5",
+          authProfileId: "anthropic:selected",
+          tools: ["WebSearch"],
+        },
+      },
+      () =>
+        complete({
+          model: primary,
+          execution: { mode: "isolated-agent-runtime", nativeWebSearch: true },
+        }),
+    );
+    if (provider === "openai") {
+      await expect(result).rejects.toMatchObject({ code: "LLM_ISOLATED_UNSUPPORTED" });
+      expect(mocks.runCliAgent).not.toHaveBeenCalled();
+    } else {
+      await expect(result).resolves.toMatchObject({
+        text: "native candidates",
+        provider: "anthropic",
+        model: "claude-opus-5-5",
+      });
+      expect(mocks.runCliAgent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          provider: "claude-cli",
+          modelProvider: "anthropic",
+          model: "claude-opus-5-5",
+          authProfileId: "anthropic:selected",
+          nativeWebSearch: true,
+          cliToolAvailability: { native: ["WebSearch"], openClaw: [] },
+        }),
+      );
+    }
+    expect(harness).not.toHaveBeenCalled();
+  },
+);
+
 it("stops at the original deadline even if the CLI reports a weekly limit", async () => {
   using clock = vi.spyOn(performance, "now");
   clock.mockReturnValue(0);

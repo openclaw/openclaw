@@ -225,11 +225,11 @@ export async function runPortableResearch(
     usage[kind]++;
   };
   let retainedBytes = 0;
-  const model = async (prompt: string, complete = io.complete) => {
+  const model = async (prompt: string, discover?: ResearchIO["complete"]) => {
     admit("modelCalls");
     let result: Awaited<ReturnType<ResearchIO["complete"]>>;
     try {
-      result = await complete(prompt, signal);
+      result = await (discover ?? io.complete)(prompt, signal);
     } catch {
       usage.tokensComplete = false;
       current();
@@ -241,7 +241,7 @@ export async function runPortableResearch(
       usage.reportedTokens += result.tokens;
     }
     current();
-    if (result.route) {
+    if (!discover && result.route) {
       if (
         route.runtime !== "unobserved" &&
         (route.runtime !== result.route.runtime ||
@@ -253,7 +253,7 @@ export async function runPortableResearch(
         );
       }
       route = result.route;
-    } else if (result.model) {
+    } else if (!discover && result.model) {
       route = { model: result.model, runtime: "unobserved" };
     }
     try {

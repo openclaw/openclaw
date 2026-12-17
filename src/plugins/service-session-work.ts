@@ -20,6 +20,7 @@ import { createSyntheticPluginRuntimeClient } from "../gateway/server-plugin-run
 import {
   prepareGatewaySessionAccessAuthority,
   SessionAccessPreparationPendingError,
+  type GatewaySessionAccessAuthority,
 } from "../gateway/session-access-authority.js";
 import { SessionMutationAuthorizationChangedError } from "../gateway/session-mutation-authorization-error.js";
 import { requireSessionRowProjection } from "../gateway/session-row-projection-access.js";
@@ -300,6 +301,8 @@ export function createPluginServiceSessionWork(params: {
       let restored: RestoredGatewayOperatorAuthority | undefined;
       let session: Awaited<ReturnType<typeof prepareGatewaySessionAccessAuthority>> | undefined;
       const active = new AbortController();
+      let nativeSearch: ReturnType<GatewaySessionAccessAuthority["retain"]> | undefined;
+      const stopNativeSearch = () => active.abort(nativeSearch?.signal.reason);
       let started = false;
       let assertBorrow = () => {
         assertTarget();
@@ -385,7 +388,17 @@ export function createPluginServiceSessionWork(params: {
                 ownSessionOnly: false,
                 assertInvocationCurrent: assertTarget,
               });
-              search.authority.release();
+              try {
+                assertCurrent();
+                nativeSearch = search.authority.retain();
+                nativeSearch.signal.addEventListener("abort", stopNativeSearch, { once: true });
+                if (nativeSearch.signal.aborted) {
+                  stopNativeSearch();
+                }
+                assertCurrent();
+              } finally {
+                search.authority.release();
+              }
             }));
           };
         }
@@ -412,6 +425,7 @@ export function createPluginServiceSessionWork(params: {
           assertTarget();
           active.signal.throwIfAborted();
           retained.assertCurrent();
+          nativeSearch?.assertCurrent();
         };
         const stop = () => active.abort(retained.signal?.reason);
         retained.signal?.addEventListener("abort", stop, { once: true });
@@ -461,6 +475,8 @@ export function createPluginServiceSessionWork(params: {
         };
       } finally {
         active.abort(new Error("Session work borrow closed"));
+        nativeSearch?.signal.removeEventListener("abort", stopNativeSearch);
+        nativeSearch?.release();
         session?.authority.release();
         restored?.release();
       }

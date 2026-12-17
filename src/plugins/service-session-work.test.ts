@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import { readPluginSessionWorkAuthority } from "../gateway/plugin-session-work-authority.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
@@ -22,6 +23,11 @@ const state = vi.hoisted(() => ({
   restoreError: undefined as Error | undefined,
   readError: undefined as Error | undefined,
   sessionStop: new AbortController(),
+  nativeSearchStop: new AbortController(),
+  retainNativeSearch: vi.fn(),
+  releaseNativeSearch: vi.fn(),
+  releaseNativeSearchPreparation: vi.fn(),
+  assertNativeSearchCurrent: vi.fn(),
   allowTool: true,
   allowNativeSearch: true,
   hiddenSearch: false,
@@ -90,25 +96,30 @@ vi.mock("../gateway/session-access-authority.js", async (original) => {
   return {
     ...actual,
     prepareGatewaySessionAccessAuthority: async (params: unknown) => {
-      state.prepare(params);
-      if (
+      await state.prepare(params);
+      const nativeSearch = Boolean(
         params &&
         typeof params === "object" &&
         "nativeWebSearch" in params &&
-        params.nativeWebSearch &&
-        !state.allowNativeSearch
-      ) {
+        params.nativeWebSearch,
+      );
+      if (nativeSearch && !state.allowNativeSearch) {
         throw new Error("native search denied");
       }
       const authority = {
         target: { ...state.target },
         assertCurrent: state.assertCurrent,
-        retain: () => ({
-          signal: state.sessionStop.signal,
-          assertCurrent: state.assertCurrent,
-          release: state.release,
-        }),
-        release: state.release,
+        retain: () => {
+          if (nativeSearch) {
+            state.retainNativeSearch();
+          }
+          return {
+            signal: nativeSearch ? state.nativeSearchStop.signal : state.sessionStop.signal,
+            assertCurrent: nativeSearch ? state.assertNativeSearchCurrent : state.assertCurrent,
+            release: nativeSearch ? state.releaseNativeSearch : state.release,
+          };
+        },
+        release: nativeSearch ? state.releaseNativeSearchPreparation : state.release,
       };
       return { authority };
     },
@@ -193,12 +204,25 @@ const input = {
   toolName: "research",
   delegatedTools: ["web_search"],
 };
+function nativeSearchBinding(authProfileId?: string): NonNullable<typeof state.nativeWebSearch> {
+  return {
+    backendId: "fixture-cli",
+    provider: "fixture",
+    model: "selected",
+    ...(authProfileId ? { authProfileId } : {}),
+    tools: ["Search"],
+  };
+}
+
 beforeEach(() => {
   state.records.clear();
   state.pending = false;
   state.restoreError = undefined;
   state.readError = undefined;
   state.sessionStop = new AbortController();
+  state.nativeSearchStop = new AbortController();
+  state.prepare.mockReset();
+  state.assertNativeSearchCurrent.mockReset();
   state.allowTool = true;
   state.allowNativeSearch = true;
   state.hiddenSearch = false;
@@ -402,13 +426,7 @@ it.each([undefined, "fixture:original"])(
   async (authProfileId) => {
     const { service } = fixture();
     state.hiddenSearch = true;
-    state.nativeWebSearch = {
-      backendId: "fixture-cli",
-      provider: "fixture",
-      model: "selected",
-      ...(authProfileId ? { authProfileId } : {}),
-      tools: ["Search"],
-    };
+    state.nativeWebSearch = nativeSearchBinding(authProfileId);
     const native = { ...input, nativeWebSearch: true as const, delegatedTools: ["web_fetch"] };
     await service.withCurrent(
       { agentId: input.agentId, sessionKey: input.sessionKey, toolName: input.toolName },
@@ -421,12 +439,30 @@ it.each([undefined, "fixture:original"])(
     const original = state.nativeWebSearch;
     state.nativeWebSearch = { ...original, authProfileId: "fixture:other" };
     await expect(service.admit(native)).rejects.toThrow("different accepted operation");
+    state.prepare.mockClear();
+    state.releaseNativeSearchPreparation.mockClear();
+    using addStop = vi.spyOn(state.nativeSearchStop.signal, "addEventListener");
+    using removeStop = vi.spyOn(state.nativeSearchStop.signal, "removeEventListener");
     await service.run(input.id, async () => {
       const recovered = readPluginSessionWorkAuthority();
       expect(recovered?.nativeWebSearchBinding).toEqual(original);
       recovered?.assertToolAllowed("web_fetch");
       expect(() => recovered?.assertToolAllowed("web_search")).toThrow("not admitted");
+      await Promise.all([
+        recovered?.authorizeNativeWebSearch?.(),
+        recovered?.authorizeNativeWebSearch?.(),
+      ]);
+      await recovered?.authorizeNativeWebSearch?.();
+      expect(state.prepare).toHaveBeenCalledTimes(2);
+      expect(state.retainNativeSearch).toHaveBeenCalledOnce();
+      expect(state.releaseNativeSearchPreparation).toHaveBeenCalledOnce();
+      expect(state.releaseNativeSearch).not.toHaveBeenCalled();
+      recovered?.assertToolAllowed("web_fetch");
+      expect(() => recovered?.assertToolAllowed("web_search")).toThrow("not admitted");
     });
+    expect(state.releaseNativeSearch).toHaveBeenCalledOnce();
+    expect(addStop).toHaveBeenCalledExactlyOnceWith("abort", expect.any(Function), { once: true });
+    expect(removeStop).toHaveBeenCalledExactlyOnceWith("abort", addStop.mock.calls[0]?.[1]);
     state.allowNativeSearch = false;
     await expect(service.run(input.id, async () => "cancelled")).resolves.toMatchObject({
       status: "completed",
@@ -441,6 +477,72 @@ it.each([undefined, "fixture:original"])(
     await expect(service.admit({ ...native, id: "not-admitted" })).rejects.toThrow("did not admit");
   },
 );
+
+it.each(["stop", "liveness"])(
+  "ends recovered work on search-specific owner %s without readmitting search",
+  async (mode) => {
+    const { service } = fixture();
+    state.nativeWebSearch = nativeSearchBinding();
+    await service.admit({ ...input, nativeWebSearch: true, delegatedTools: ["web_fetch"] });
+    state.prepare.mockClear();
+    const reason = new Error("native search access ended");
+    using addStop = vi.spyOn(state.nativeSearchStop.signal, "addEventListener");
+    using removeStop = vi.spyOn(state.nativeSearchStop.signal, "removeEventListener");
+    await expect(
+      service.run(input.id, async (current) => {
+        const recovered = readPluginSessionWorkAuthority();
+        await recovered?.authorizeNativeWebSearch?.();
+        if (mode === "stop") {
+          state.nativeSearchStop.abort(reason);
+          expect(current.signal.reason).toBe(reason);
+        } else {
+          state.assertNativeSearchCurrent.mockImplementation(() => {
+            throw reason;
+          });
+        }
+        expect(state.sessionStop.signal.aborted).toBe(false);
+        expect(() => current.assertCurrent()).toThrow(reason);
+        expect(() => recovered?.assertToolAllowed("web_fetch")).toThrow(reason);
+        await expect((async () => recovered?.authorizeNativeWebSearch?.())()).rejects.toBe(reason);
+      }),
+    ).rejects.toBe(reason);
+    expect(state.prepare).toHaveBeenCalledTimes(2);
+    expect(state.retainNativeSearch).toHaveBeenCalledOnce();
+    expect(state.releaseNativeSearch).toHaveBeenCalledOnce();
+    expect(addStop).toHaveBeenCalledExactlyOnceWith("abort", expect.any(Function), { once: true });
+    expect(removeStop).toHaveBeenCalledExactlyOnceWith("abort", addStop.mock.calls[0]?.[1]);
+  },
+);
+
+it("releases late search preparation without retaining a closed recovered borrow", async () => {
+  const { service } = fixture();
+  state.nativeWebSearch = nativeSearchBinding();
+  await service.admit({ ...input, nativeWebSearch: true, delegatedTools: ["web_fetch"] });
+  state.prepare.mockClear();
+  state.releaseNativeSearchPreparation.mockClear();
+  const entered = createDeferred<void>();
+  const finish = createDeferred<void>();
+  let pending: Promise<void> | undefined;
+  using addStop = vi.spyOn(state.nativeSearchStop.signal, "addEventListener");
+  await expect(
+    service.run(input.id, async () => {
+      state.prepare.mockImplementationOnce(() => {
+        entered.resolve();
+        return finish.promise;
+      });
+      pending = readPluginSessionWorkAuthority()?.authorizeNativeWebSearch?.();
+      await entered.promise;
+      return "closed";
+    }),
+  ).resolves.toMatchObject({ status: "completed", value: "closed" });
+  finish.resolve();
+  await expect(pending).rejects.toThrow("borrow closed");
+  expect(state.prepare).toHaveBeenCalledTimes(2);
+  expect(state.retainNativeSearch).not.toHaveBeenCalled();
+  expect(state.releaseNativeSearchPreparation).toHaveBeenCalledOnce();
+  expect(state.releaseNativeSearch).not.toHaveBeenCalled();
+  expect(addStop).not.toHaveBeenCalled();
+});
 
 it("propagates session access-loss stop through the admitted foreground signal", async () => {
   const { service } = fixture();

@@ -84,7 +84,7 @@ export async function executePortableResearch(
     assertCurrent();
     const result = await memo(`${nativeWebSearch ? "native-search" : "model"}:${prompt}`, () =>
       api.runtime.llm.complete({
-        model: request.model,
+        ...(nativeWebSearch ? {} : { model: request.model }),
         ...(request.requiredAuthMode
           ? { requiredAuthMode: request.requiredAuthMode }
           : {

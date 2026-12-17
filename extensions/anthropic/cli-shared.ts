@@ -341,13 +341,20 @@ function resolveClaudeCliSideQuestionExecutionArgs(
     ...stripClaudeArgs(stripClaudeEffortArgs(baseArgs), {
       bare: CLAUDE_SIDE_QUESTION_BARE_ARGS,
       variadicValue: CLAUDE_SIDE_QUESTION_VARIADIC_VALUE_ARGS,
-      value: CLAUDE_SIDE_QUESTION_VALUE_ARGS,
+      value: nativeWebSearch
+        ? new Set([...CLAUDE_SIDE_QUESTION_VALUE_ARGS, "--fallback-model"])
+        : CLAUDE_SIDE_QUESTION_VALUE_ARGS,
     }),
     CLAUDE_SAFE_MODE_ARG,
     CLAUDE_TOOLS_ARG,
     "",
     CLAUDE_DISALLOWED_TOOLS_ARG,
-    CLAUDE_DENY_MCP_TOOLS_VALUE,
+    nativeWebSearch
+      ? normalizeSortedUniqueTrimmedStringList([
+          CLAUDE_DENY_MCP_TOOLS_VALUE,
+          ...readClaudeToolDenials(baseArgs),
+        ]).join(",")
+      : CLAUDE_DENY_MCP_TOOLS_VALUE,
     CLAUDE_STRICT_MCP_CONFIG_ARG,
     CLAUDE_NO_SESSION_PERSISTENCE_ARG,
     CLAUDE_MAX_TURNS_ARG,

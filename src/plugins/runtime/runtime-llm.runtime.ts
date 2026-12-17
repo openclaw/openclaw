@@ -270,10 +270,7 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         const selection = resolveAuthorizedSelection();
         if (
           params.execution.nativeWebSearch &&
-          (!nativeWebSearch ||
-            useUtilityModel ||
-            selection.provider !== nativeWebSearch.provider ||
-            selection.modelId !== nativeWebSearch.model)
+          (!nativeWebSearch || useUtilityModel || selection.modelId !== nativeWebSearch.model)
         ) {
           throw completionError(
             "LLM_COMPLETION_NOT_AUTHORIZED",

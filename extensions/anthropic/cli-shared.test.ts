@@ -373,30 +373,50 @@ describe("resolveClaudeCliExecutionArgs", () => {
     );
   });
 
-  it("limits isolated native discovery to WebSearch without restoring user settings or persistence", () => {
-    const args = executionArgs({
-      executionMode: "side-question",
-      nativeWebSearch: true,
-      toolAvailability: { native: ["WebSearch"], openClaw: [] },
-      baseArgs: argv(
-        "-p --tools Bash,Read --allowedTools mcp__openclaw__* --resume old --max-turns 99",
-      ),
-    });
-    const value = (flag: string) => args[args.indexOf(flag) + 1];
-    expect(value("--tools")).toBe("WebSearch");
-    expect(value("--max-turns")).toBe("8");
-    expect(value("--setting-sources")).toBe("");
-    expect(value("--disallowedTools")).toContain("mcp__*");
-    expect(args).toContain("--no-session-persistence");
-    expect(args).not.toContain("--resume");
-    expect(() =>
-      executionArgs({
+  it.each([
+    ["", ""],
+    ["--fallback-model backup", "--disallowedTools WebSearch Read"],
+    ["--fallback-model=backup", "--disallowed-tools=WebSearch,Read"],
+  ])(
+    "limits isolated native discovery without restoring settings or persistence: %s %s",
+    (fallback, denials) => {
+      const args = executionArgs({
         executionMode: "side-question",
         nativeWebSearch: true,
-        toolAvailability: { native: ["WebSearch", "Bash"], openClaw: [] },
-      }),
-    ).toThrow("WebSearch-only");
-  });
+        toolAvailability: { native: ["WebSearch"], openClaw: [] },
+        baseArgs: argv(
+          "-p --tools Bash,Read --allowedTools mcp__openclaw__* --resume old --max-turns 99",
+          ...[fallback, denials].filter(Boolean),
+        ),
+      });
+      const value = (flag: string) => args[args.indexOf(flag) + 1];
+      expect(value("--tools")).toBe("WebSearch");
+      expect(value("--max-turns")).toBe("8");
+      expect(value("--setting-sources")).toBe("");
+      expect(value("--disallowedTools")).toContain("mcp__*");
+      expect(args).toContain("--no-session-persistence");
+      expect(args).not.toContain("--resume");
+      expect(args.some((arg) => /^--fallback-model(?:=|$)/.test(arg))).toBe(false);
+      expect(args).not.toContain("backup");
+      if (denials) {
+        expect(value("--disallowedTools")?.split(",")).toEqual(["Read", "WebSearch", "mcp__*"]);
+      }
+      if (fallback) {
+        expect(
+          executionArgs({ executionMode: "side-question", baseArgs: argv("-p", fallback) }),
+        ).toEqual(expect.arrayContaining(argv(fallback)));
+      }
+      if (!fallback) {
+        expect(() =>
+          executionArgs({
+            executionMode: "side-question",
+            nativeWebSearch: true,
+            toolAvailability: { native: ["WebSearch", "Bash"], openClaw: [] },
+          }),
+        ).toThrow("WebSearch-only");
+      }
+    },
+  );
 
   it("forces isolated no-tool one-shot args for side-question execution", () => {
     expect(
