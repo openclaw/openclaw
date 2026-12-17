@@ -33,13 +33,13 @@ const routes = [
     providers: { openai: { baseUrl: "https://api.openai.com/v1", models: [] } },
     env: { OPENAI_BASE_URL: undefined },
   },
-  {
+  ...["gemini-decision-1", "gemini-decision-2"].map((model) => ({
     plugin: "google",
-    model: "gemini-decision-1",
+    model,
     keyEnv: "GEMINI_API_KEY",
     providers: undefined,
     env: { GOOGLE_API_KEY: undefined },
-  },
+  })),
 ].filter(
   (route) => process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(process.env[route.keyEnv]?.trim()),
 );
@@ -47,7 +47,7 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
   it.each(routes)(
-    "evaluates text and each image MIME through $plugin decision_evaluate",
+    "evaluates text and each image MIME through $plugin/$model decision_evaluate",
     async ({ plugin, model: modelId, providers, env: routeEnv }) => {
       const state = await createOpenClawTestState({ applyEnv: false });
       const workspaceDir = tempDirs.make("openclaw-decisions-live-");

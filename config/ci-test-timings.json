@@ -4926,7 +4926,7 @@
       }
     ]
   },
-  "source": "median of successful timing jobs from 10 CI and release-check runs: 49660257108, 49908930358, 49920501676, 49923997933, 49926520729, 49930519945, 49931344641, 49942588805, 49942691920, 49942812252; pull_request merge-ref runs: 49942588805, 49942691920, 49942812252",
+  "source": "median of successful timing jobs from 10 CI and release-check runs: 49660257108, 49908930358, 49920501676, 49923997933, 49926520729, 49930519945, 49931344641, 49942588805, 49942691920, 49942812252; pull_request merge-ref runs: 49942588805, 49942691920, 49942812252; retired whole-file ci-workflow-planning timings after partitioning its tests into new file identities",
   "toolingFileSeconds": {
     "boat": {},
     "blacksmith": {
@@ -5168,7 +5168,6 @@
       "test/scripts/ci-workflow-cost.test.ts": 1,
       "test/scripts/ci-workflow-evidence.test.ts": 19,
       "test/scripts/ci-workflow-guards.test.ts": 83,
-      "test/scripts/ci-workflow-planning.test.ts": 161,
       "test/scripts/ci-workflow-pr-control.test.ts": 1,
       "test/scripts/claude-auth-status.test.ts": 1,
       "test/scripts/clawhub-bootstrap-artifact.test.ts": 1,
@@ -6149,7 +6148,6 @@
       "bun-all:test/scripts/ci-workflow-cost.test.ts": 2,
       "bun-all:test/scripts/ci-workflow-evidence.test.ts": 7,
       "bun-all:test/scripts/ci-workflow-guards.test.ts": 56,
-      "bun-all:test/scripts/ci-workflow-planning.test.ts": 254,
       "bun-all:test/scripts/ci-workflow.test-support.test.ts": 1,
       "bun-all:test/scripts/ci-xcodebuild.test.ts": 1,
       "bun-all:test/scripts/claude-auth-status.test.ts": 1,

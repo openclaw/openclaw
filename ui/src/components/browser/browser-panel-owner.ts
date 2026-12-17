@@ -53,6 +53,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
   let errorFromAction = false;
   const pendingCloses = new Set<Promise<void>>();
   const operations = createBrowserPanelOperations(host);
+  let pendingTab: { isCurrent: () => boolean; url: string } | null = null;
   const pendingInput = new BrowserPanelPendingInput();
   const panel = {
     ...initialBrowserPanelState(),
@@ -386,16 +387,37 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!client) {
         return;
       }
+      const openingNewTab = options.newTab || !panel.activeTargetId;
       const invocation = operations.beginMutation(client);
       panel.setState("loading", true);
       panel.setState("errorText", null);
       panel.setState("pendingNewTab", false);
       let previousNavigationQueued = false;
+      let destinationUrl = url;
+      let shouldNavigate = !openingNewTab;
       try {
-        if (options.newTab || !panel.activeTargetId) {
-          const tab = await openBrowserTab(client, url);
+        if (openingNewTab) {
+          const opening = { isCurrent: () => invocation.isCurrent(), url };
+          pendingTab = opening;
+          const tab = await openBrowserTab(client, url).finally(() => {
+            if (pendingTab === opening) {
+              pendingTab = null;
+            }
+          });
+          if (opening.url !== url) {
+            if (!tab) {
+              throw new Error(t("browser.tabUnavailable"));
+            }
+            destinationUrl = opening.url;
+            shouldNavigate = true;
+          }
           if (!invocation.isCurrent()) {
-            await snapshots.refreshTabs(client, operations.survivingInvocation(invocation, client));
+            if (shouldNavigate && tab) {
+              await operations.queueNavigation(client, tab.id, async () => {
+                await navigateBrowser(client, { url: destinationUrl, targetId: tab.id });
+                operations.markNavigationCommitted(client, tab.id);
+              });
+            }
             return;
           }
           const nextTargetId = tab?.id ?? panel.activeTargetId;
@@ -406,7 +428,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
             panel.exitCaptureModes();
           }
           panel.setState("activeTargetId", nextTargetId);
-        } else {
+        }
+        if (shouldNavigate && panel.activeTargetId) {
           invalidateViewOperations();
           invocation.epoch = operations.epoch;
           panel.exitCaptureModes();
@@ -414,7 +437,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           previousNavigationQueued = operations.hasPendingNavigation(client, targetId);
           await operations.queueNavigation(client, targetId, async () => {
             if (invocation.isCurrent()) {
-              await navigateBrowser(client, { url, targetId });
+              await navigateBrowser(client, { url: destinationUrl, targetId });
               operations.markNavigationCommitted(client, targetId);
             }
           });
@@ -427,7 +450,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         if (invocation.isCurrent() && panel.activeTargetId) {
           const targetId = panel.activeTargetId;
           await panel.refreshView(targetId, invocation.epoch);
-          if (!options.newTab && invocation.isCurrent() && panel.view?.targetId === targetId) {
+          if (shouldNavigate && invocation.isCurrent() && panel.view?.targetId === targetId) {
             operations.forgetNavigation(client, targetId);
           }
         }
@@ -453,9 +476,27 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.reportError(error);
         }
       } finally {
+        if (openingNewTab && !invocation.isCurrent() && operations.captureClient() === client) {
+          await snapshots.refreshTabs(client, () => operations.captureClient() === client);
+        }
         if (invocation.isCurrent()) {
           panel.setState("loading", false);
         }
+      }
+    },
+
+    async followOpenedTab(
+      targetId: string,
+      client: BrowserRequestClient,
+      current: () => boolean,
+    ): Promise<void> {
+      if (host.fixedTab || host.dashboardTarget || operations.captureClient() !== client) {
+        return;
+      }
+      await snapshots.refreshTabs(client, () => operations.captureClient() === client);
+      const tab = panel.tabs.find((candidate) => candidate.targetId === targetId);
+      if (current() && tab) {
+        await panel.selectTab(tab.id);
       }
     },
 
@@ -493,7 +534,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         }
         operations.resetRoute(route);
         panel.resetBrowserState();
-      } else if (targetId === panel.activeTargetId && !route) {
+      } else if (targetId === panel.activeTargetId && !route && options?.focusBrowserTab !== true) {
         return;
       } else if (
         options?.focusBrowserTab === false &&
@@ -708,6 +749,10 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (!url) {
         return false;
       }
+      if (chromePage === null && pendingTab?.isCurrent()) {
+        pendingTab.url = url;
+        return true;
+      }
       void panel.openUrl(url, {
         newTab: chromePage !== null || panel.pendingNewTab || panel.tabs.length === 0,
       });
@@ -722,7 +767,11 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
         void native.beginNewTab();
         return;
       }
-      panel.setState("pendingNewTab", true);
+      if (panel.activeTargetId) {
+        void panel.openUrl("about:blank", { newTab: true });
+      } else {
+        panel.setState("pendingNewTab", true);
+      }
       panel.setState("urlDraft", "");
       const epoch = operations.epoch;
       void host.updateComplete.then(() => {
