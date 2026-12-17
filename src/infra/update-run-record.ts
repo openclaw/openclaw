@@ -144,7 +144,7 @@ export type CreateUpdateRunInput = Partial<
   supersedeStaleIdentityless?: boolean;
   preview?: boolean;
   settlement?: { reason: string; detail: string };
-  accepted?: { startedAtMs: number };
+  accepted?: { startedAtMs: number; steps?: UpdateRunStep[] };
   reportResult?: boolean;
 };
 

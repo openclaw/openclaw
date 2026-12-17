@@ -12,7 +12,10 @@ import {
   writeTriageUpdateFailure,
 } from "../../commands/triage-update.js";
 import { readReleasedTriageUpdateFailure } from "../../commands/triage-update.released-reader.test-support.js";
+import type { UpdateDoctorConfigChange } from "../../infra/update-doctor-config.js";
 import { UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV } from "../../infra/update-doctor-result.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
+import { updateRunStepsFromResultStep } from "../../infra/update-run-step.js";
 import type { UpdateRunResult } from "../../infra/update-runner-types.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import type { CommandOptions } from "../../process/exec.js";
@@ -46,6 +49,9 @@ export function registerFreshDoctorDiagnosticTests({
       const release = createDeferred();
       const output = new UpdateFinalizationOutput();
       const onDoctorStep = vi.fn();
+      const configChanges: UpdateDoctorConfigChange[] = [
+        { kind: "migration", message: "Moved legacy heartbeat settings to Automations." },
+      ];
       const captured = {
         stdout: "Captured Doctor stdout\n",
         stderr: "Doctor: private fixture label\nDoctor: state schema\n",
@@ -57,7 +63,7 @@ export function registerFreshDoctorDiagnosticTests({
         await release.promise;
         await fs.writeFile(
           options.env![UPDATE_POST_INSTALL_DOCTOR_RESULT_PATH_ENV]!,
-          JSON.stringify({ status: "ok" }),
+          JSON.stringify({ status: "ok", configChanges }),
         );
         return captured;
       });
@@ -91,8 +97,15 @@ export function registerFreshDoctorDiagnosticTests({
         release.resolve();
         await withinTest(work, signal);
         expect(onDoctorStep).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({ name: `${phase} doctor`, exitCode: 0 }),
+          expect.objectContaining({ name: `${phase} doctor`, exitCode: 0, configChanges }),
         );
+        const steps = updateRunStepsFromResultStep(onDoctorStep.mock.calls[0]![0]);
+        expect(renderUpdateRunSummary({ status: "succeeded", reason: null, steps })).toContain(
+          "Moved legacy heartbeat settings to Automations.",
+        );
+        expect(
+          renderUpdateRunSummary({ status: "rolled-back", reason: null, steps }),
+        ).not.toContain("Moved legacy heartbeat settings to Automations.");
         expect(vi.mocked(defaultRuntime.error).mock.calls).toEqual([
           [captured.stdout.trimEnd()],
           [captured.stderr.trimEnd()],

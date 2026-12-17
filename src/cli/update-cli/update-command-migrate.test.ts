@@ -17,6 +17,7 @@ import * as coldNavigation from "../../infra/state-migrations.cold-navigation.js
 import * as databaseBackup from "../../infra/update-database-backup.js";
 import { recordUpdateDoctorDeferredInspectionChecks } from "../../infra/update-doctor-result.js";
 import * as updateHistory from "../../infra/update-run-ledger.js";
+import { renderUpdateRunSummary } from "../../infra/update-run-notice.js";
 import { listUpdateRuns } from "../../infra/update-run-reader.js";
 import { defaultRuntime } from "../../runtime.js";
 import * as snapshotBackup from "../../snapshot/database-backup.js";
@@ -324,6 +325,42 @@ it("migrates the Claws preference through candidate Doctor with a rollback origi
       chatBubbles: true,
       templates: true,
     });
+    const migration = {
+      kind: "migration",
+      message:
+        "Moved gateway.controlUi.experimental.claws to gateway.controlUi.experimental.templates.",
+    };
+    expect(receipt.configChanges).toContainEqual(migration);
+    const migrated = await readText(state.configPath);
+    await updateFinishCommand(backupRoot);
+    const [accepted] = listUpdateRuns({}, { env: state.env });
+    expect(accepted).toMatchObject({
+      runId: receipt.runId,
+      status: "succeeded",
+      createdAtMs: receipt.startedAtMs,
+      steps: expect.arrayContaining([
+        expect.objectContaining({ status: "completed", configChange: migration }),
+      ]),
+    });
+    expect(renderUpdateRunSummary(accepted!)).toContain(migration.message);
+    await updateFinishCommand(backupRoot);
+    const retried = listUpdateRuns({}, { env: state.env });
+    expect(retried).toEqual([expect.objectContaining({ runId: receipt.runId })]);
+    expect(retried[0]!.steps.filter((step) => step.configChange)).toEqual(
+      accepted!.steps.filter((step) => step.configChange),
+    );
+    expect(await readText(state.configPath)).toBe(migrated);
+    await expect(fs.stat(receipt.backup.directory)).rejects.toMatchObject({ code: "ENOENT" });
+    const next = state.path("templates-current", "native");
+    await updateMigrateCommand(next);
+    const current = JSON.parse(await readText(`${next}.receipt.json`));
+    expect(current.configChanges ?? []).not.toContainEqual(
+      expect.objectContaining({ kind: "migration" }),
+    );
+    await updateFinishCommand(next);
+    expect(renderUpdateRunSummary(listUpdateRuns({}, { env: state.env })[0]!)).not.toContain(
+      "Settings changed:",
+    );
   });
 });
 
@@ -508,11 +545,14 @@ it.each(["restored", "failed", "finished", "retried", "absent", "symlink", "unch
       expect(runDoctor).toHaveBeenCalledOnce();
       expect((await readReceipt()).status).toBe(fail ? "failed" : "migrated");
       if (outcome === "finished") {
-        const { startedAtMs, deferredInspectionCheckIds, ...legacy } = await readReceipt();
+        const { startedAtMs, deferredInspectionCheckIds, configChanges, ...legacy } =
+          await readReceipt();
+        expect(configChanges).toEqual([]);
         await fs.writeFile(receiptPath, JSON.stringify(legacy));
         await updateFinishCommand(backupRoot);
         const receipt = await readReceipt();
         expect(receipt).toMatchObject({ status: "finished", configFiles: [] });
+        expect(receipt).not.toHaveProperty("configChanges");
         await expect(fs.stat(receipt.backup.directory)).rejects.toMatchObject({ code: "ENOENT" });
         expect(listUpdateRuns({}, { env: state.env })).toEqual([]);
         await fs.writeFile(
@@ -597,6 +637,7 @@ it.each(["restored", "failed", "finished", "retried", "absent", "symlink", "unch
             status: "succeeded",
           }),
         ]);
+        expect(renderUpdateRunSummary(recorded)).not.toContain("Settings changed:");
         await expect(restore()).rejects.toThrow("rollback backup has been retired");
         return;
       }

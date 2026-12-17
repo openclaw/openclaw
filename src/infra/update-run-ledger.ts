@@ -125,6 +125,9 @@ export function createUpdateRun(
     finishUpdateRunRecord(initial, { status: "succeeded", reason: input.settlement.reason });
   }
   if (input.accepted) {
+    for (const step of input.accepted.steps ?? []) {
+      upsertStep(initial, step);
+    }
     finishUpdateRunRecord(initial, { status: "succeeded" });
   }
   const row = encodeRun(initial, options);
