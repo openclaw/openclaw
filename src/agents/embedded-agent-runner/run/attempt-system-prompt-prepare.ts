@@ -10,6 +10,7 @@ import {
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
+import { readToolGrant, toolGrantPolicy } from "../../../shared/tool-grant.js";
 import { prepareTtsPreferences } from "../../../tts/tts-preferences.js";
 import { isReasoningTagProvider } from "../../../utils/provider-utils.js";
 import {
@@ -22,7 +23,7 @@ import {
   buildBootstrapPromptWarningNotice,
   buildBootstrapTruncationReportMeta,
 } from "../../bootstrap-budget.js";
-import { buildCodeModeCatalogPrompt } from "../../code-mode.js";
+import { buildCodeModeCatalogPrompt, hasCallableCodeModeShell } from "../../code-mode.js";
 import { resolveOpenClawReferencePaths } from "../../docs-path.js";
 import {
   buildCurrentTurnInstructions,
@@ -112,6 +113,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   modelToolsEnabled: boolean;
   skillsPrompt: string;
   codeModeActive?: boolean;
+  codeModeShellAvailable?: () => boolean;
   getUsageRanking?: () => ToolUsageRankingSnapshot | undefined;
   webSearchUnconfigured?: () => boolean;
   toolSearchCatalogRef?: ToolSearchCatalogRef;
@@ -130,6 +132,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     params.setup.prepStages?.mark("system-prompt");
     return {
       runtimeChannel: undefined,
+      promptCapabilityToolNames: params.capabilityToolNames,
       runtimeInfo: { model: `${attempt.provider}/${attempt.modelId}` },
       systemPromptReport: undefined,
       systemPromptText: "",
@@ -275,7 +278,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     (params.isRawModelRun ? "none" : resolvePromptModeForSession(attempt.sessionKey));
   const promptSurface = resolveAgentPromptSurfaceForSessionKey(attempt.sessionKey);
   const toolPolicyRestricted =
-    !isHostSystemTurn(attempt) && toolPolicyRestrictsTools({ allow: attempt.toolsAllow });
+    !isHostSystemTurn(attempt) && toolPolicyRestrictsTools(toolGrantPolicy(readToolGrant(attempt)));
   const effectivePromptMode = toolPolicyRestricted ? ("minimal" as const) : promptMode;
   phases.mark("attempt.system-prompt.provider");
   const providerPromptContext = {
@@ -313,6 +316,23 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     const visible = params.visibleAllowedToolNames;
     return visible ? tools.filter((tool) => visible.has(tool.name.trim())) : tools;
   };
+  // Keep the JavaScript control in execution and replay. Only a callable
+  // shell binding should grant shell guidance or host execution facts.
+  const readPromptCapabilities = () => {
+    const names = params.capabilityToolNames;
+    if (
+      !params.codeModeActive ||
+      !names.has("exec") ||
+      (params.codeModeShellAvailable?.() ??
+        hasCallableCodeModeShell(params.toolSearchCatalogRef?.current?.entries))
+    ) {
+      return names;
+    }
+    const capabilities = new Set(names);
+    capabilities.delete("exec");
+    return capabilities;
+  };
+  const initialCapabilities = readPromptCapabilities();
   const initialPromptTools = directPromptTools(params.effectiveTools);
   const prepareToolContextSections = async (
     tools: PromptTools,
@@ -355,7 +375,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
   ] = await settleCurrentReadPreparations([
     prepareToolContextSections(
       initialPromptTools,
-      params.capabilityToolNames,
+      initialCapabilities,
       sandboxInfo?.enabled === true,
     ),
     effectivePromptMode === "full" && activeProjectKeys.length > 0
@@ -453,7 +473,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       deferredToolsDirectlyCallable: params.deferredToolsDirectlyCallable,
       sandboxInfo,
       // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
-      capabilityToolNames: [...params.capabilityToolNames].sort(),
+      capabilityToolNames: [...initialCapabilities].sort(),
       tools: initialPromptTools,
       contextFiles: params.bootstrap.contextFiles,
       bootstrapMode: params.bootstrap.bootstrapMode,
@@ -505,7 +525,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
       tools,
       directTools: directPromptTools(tools),
       // oxlint-disable-next-line unicorn/no-array-sort -- The materialized set array is private.
-      capabilities: [...params.capabilityToolNames].sort(),
+      capabilities: [...readPromptCapabilities()].sort(),
       catalogEntries: params.toolSearchCatalogRef?.current?.entries,
       permissionChanged,
       usageRanking: params.getUsageRanking?.(),
@@ -523,6 +543,9 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     systemPromptReport,
     projectMemoryBudget,
     systemPromptText: attemptSystemPrompt.systemPrompt,
+    get promptCapabilityToolNames() {
+      return readPromptCapabilities();
+    },
     get permissionNotice(): string | undefined {
       return params.isRawModelRun ? undefined : buildPermissionNotice(attempt.permissionMode);
     },

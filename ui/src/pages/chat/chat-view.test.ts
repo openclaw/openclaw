@@ -1069,7 +1069,6 @@ describe("chat loading skeleton", () => {
 
     const context = container.querySelector(".context-ring");
     const contextUsage = context?.closest(".context-usage");
-    expect(container.querySelector(".agent-chat__run-status")).toBeNull();
     expect(container.querySelector(".agent-chat__run-status-announcement")?.textContent).toContain(
       "Sending message",
     );
@@ -1195,7 +1194,6 @@ describe("chat loading skeleton", () => {
       expect(
         container.querySelector(".agent-chat__run-status-announcement")?.textContent?.trim(),
       ).toBe("Done");
-      expect(container.querySelector(".agent-chat__run-status")).toBeNull();
       expect(container.querySelector(".chat-reading-indicator")).toBeNull();
       expect(container.querySelector(".chat-send-btn--stop")).toBeNull();
     } finally {

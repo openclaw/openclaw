@@ -12,6 +12,7 @@ import type { ExecApprovalCommandSpan } from "../../../src/infra/exec-approvals-
 
 export type ExecApprovalRequestPayload = {
   command: string;
+  acceptsNote?: boolean;
   turnActor?: ApprovalTurnActor;
   warningText?: string | null;
   streamProposal?: StreamApprovalProposal;
@@ -211,6 +212,7 @@ function parseApprovalRequested(
           request: {
             ...source,
             command,
+            ...(request.acceptsNote === true ? { acceptsNote: true } : {}),
             warningText: readStringValue(request.warningText) ?? null,
             streamProposal: parseStreamProposal(request.streamProposal),
             cwd: readStringValue(request.cwd) ?? null,
@@ -297,11 +299,13 @@ export async function resolveApprovalRequest(
   client: NonNullable<ExecApprovalPromptState["client"]>,
   approval: ExecApprovalRequest,
   decision: ExecApprovalDecision,
+  note?: string,
 ): Promise<void> {
   await client.request("approval.resolve", {
     id: approval.id,
     kind: approval.kind,
     decision,
+    ...(note ? { note } : {}),
   });
 }
 

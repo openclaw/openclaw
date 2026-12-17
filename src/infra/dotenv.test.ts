@@ -1,5 +1,6 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadCliDotEnv } from "../cli/dotenv.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 import { loadGlobalRuntimeDotEnvFiles } from "./dotenv-global.js";
@@ -182,5 +183,26 @@ describe("loadCliDotEnv", () => {
       OPENCLAW_STATE_DIR: fixture.stateDir,
     });
     expectEnvUndefined(Object.keys(blocked));
+  });
+});
+
+describe("dotenv fixture lifecycle", () => {
+  let completedBase: string | undefined;
+
+  afterAll(async () => {
+    const base = completedBase;
+    if (base === undefined) {
+      return;
+    }
+    try {
+      await expect(fs.lstat(base)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await fs.rm(base, { recursive: true, force: true });
+    }
+  });
+
+  it("removes its allocated root after test completion", async () => {
+    completedBase = fixture.base;
+    expect((await fs.lstat(completedBase)).isDirectory()).toBe(true);
   });
 });

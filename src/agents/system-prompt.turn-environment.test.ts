@@ -66,6 +66,7 @@ describe("turn environment", () => {
     });
 
     expect(systemPrompt.match(/OPENCLAW_CACHE_BOUNDARY/g)).toHaveLength(1);
+    expect(systemPrompt).toContain("Rule B.");
     expect(systemPrompt.indexOf("Rule B.")).toBeLessThan(
       systemPrompt.indexOf("<!-- OPENCLAW_CACHE_BOUNDARY -->"),
     );
