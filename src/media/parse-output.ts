@@ -223,7 +223,7 @@ function stripSerializedJsonArrayWrapper(payload: string): string {
 }
 
 function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
-  const payload = stripSerializedJsonArrayWrapper(rawPayload);
+  const payload = stripSerializedJsonArrayWrapper(rawPayload).trimEnd();
   const tokens: string[] = [];
   let index = 0;
   while (index < payload.length) {
@@ -239,8 +239,20 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
         index = end + 1;
         continue;
       }
+      return null;
     }
-    return null;
+    if (tokens.length === 0 || !QUOTE_CHARS.has(payload.at(-1) ?? "")) {
+      return null;
+    }
+    const start = index;
+    while (index < payload.length && !MEDIA_DIRECTIVE_SPACE_RE.test(payload.charAt(index))) {
+      index += 1;
+    }
+    const token = payload.slice(start, index);
+    if (/["'`]/.test(token) || !isValidMedia(token)) {
+      return null;
+    }
+    tokens.push(token);
   }
   return tokens.length >= 2 ? tokens : null;
 }

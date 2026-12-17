@@ -1045,6 +1045,26 @@ it("parses long media directive lists without exceeding the function argument li
 });
 
 describe("stripMatchingMediaDirectives", () => {
+  it("keeps separate targets when the first and last paths in a mixed list are quoted", () => {
+    const input =
+      'MEDIA:"/tmp/README" /tmp/saved.png images/a.png "https://example.com/other.png?sig=abc,"';
+    const remote = "https://example.com/other.png?sig=abc,";
+    expect(splitMediaFromOutput(input).mediaUrls).toEqual([
+      "/tmp/README",
+      "/tmp/saved.png",
+      "images/a.png",
+      remote,
+    ]);
+    for (const line of [input, input + "  "]) {
+      const result = stripMatchingMediaDirectives(line, (url) => url === "/tmp/saved.png");
+      expect(result.stripped).toBe(true);
+      expect(splitMediaFromOutput(result.text)).toMatchObject({
+        text: "",
+        mediaUrls: ["/tmp/README", "images/a.png", remote],
+      });
+    }
+  });
+
   it("preserves exact quoting and trailing punctuation on surviving references", () => {
     const exactCases: ReadonlyArray<
       readonly [
