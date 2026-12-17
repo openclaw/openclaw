@@ -434,13 +434,13 @@ export async function analyzeNodeApprovalRequirement(params: {
   await addCommandEval(policyCommandEvals, params.request.command.trim(), params.request.workdir);
   const exactPosixTransport =
     preparedCommand.ok &&
-    preparedShellPayload === params.request.command &&
+    preparedShellPayload !== null &&
+    params.prepared.argv[2] === params.request.command &&
     params.target.argv[0] === "/bin/sh" &&
     params.target.argv.length === params.prepared.argv.length &&
     params.target.argv.every((arg, index) => arg === params.prepared.argv[index]);
-  let analysisOk = exactPosixTransport
-    ? autoReviewBindingEval.analysisOk
-    : baseAllowlistEval.analysisOk;
+  const approvalEval = exactPosixTransport ? autoReviewBindingEval : baseAllowlistEval;
+  let analysisOk = approvalEval.analysisOk;
   let allowlistSatisfied = false;
   let remoteAllowlistSatisfied = false;
   let durableApprovalSatisfied = false;
@@ -607,6 +607,14 @@ export async function analyzeNodeApprovalRequirement(params: {
   const autoReviewBlockedByShellStartup = autoReviewBindingEval.segments.some((segment) =>
     hasPosixShellStartupBeforeInlineCommand(segment.argv),
   );
+  const displayPlan = baseAllowlistEval.authorizationPlan;
+  const persistenceEval =
+    displayPlan?.ok === false &&
+    displayPlan.reason === "unparsed-source" &&
+    params.prepared.allowAlwaysCoverage?.complete &&
+    params.prepared.allowAlwaysCoverage.patterns.length > 0
+      ? approvalEval
+      : baseAllowlistEval;
   return {
     analysisOk,
     allowlistSatisfied,
@@ -620,13 +628,13 @@ export async function analyzeNodeApprovalRequirement(params: {
     autoReviewEligibility,
     allowAlwaysPersistence: await resolveAllowAlwaysPersistenceDecision({
       agentId: params.prepared.agentId,
-      segments: baseAllowlistEval.segments,
+      segments: persistenceEval.segments,
       commandText: approvalCommand,
       cwd: approvalCwd,
       env: analysisEnv,
       platform: params.target.platform,
       strictInlineEval: params.request.strictInlineEval,
-      authorizationPlan: baseAllowlistEval.authorizationPlan,
+      authorizationPlan: persistenceEval.authorizationPlan,
       runtimePayload: inlineEvalHit !== null,
       preparedCoverage: params.prepared.allowAlwaysCoverage,
     }),

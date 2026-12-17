@@ -20,6 +20,7 @@ import {
 import {
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
+  resolveAllowAlwaysPatternCoverage,
   resolveAllowAlwaysPersistenceDecision,
   resolveExecApprovalsFromFile,
   resolveSafeBins,
@@ -288,71 +289,116 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     }
   });
 
+  async function prepareNodePreflight(
+    platform: string,
+    command: string,
+  ): Promise<Parameters<typeof analyzeNodeApprovalRequirement>[0]> {
+    const cwd = makeExecApprovalsTempDir();
+    const argv = buildNodeShellCommand(command, platform);
+    const prepared = await buildSystemRunApprovalPlan({
+      command: argv,
+      rawCommand: command,
+      cwd,
+    });
+    if (!prepared.ok) {
+      throw new Error(prepared.message);
+    }
+    const execPolicy = { security: "allowlist", ask: "on-miss" } as const;
+    return {
+      request: {
+        ...execPolicy,
+        command,
+        workdir: cwd,
+        env: {},
+        defaultTimeoutSec: 10,
+        warnings: [],
+        approvalRunningNoticeMs: 0,
+      },
+      target: {
+        platform,
+        argv,
+        nodeId: "test",
+        env: {},
+        supportsSystemRunPrepare: true,
+        invokeDeadlineMs: 10000,
+        invokeWaitMs: 10000,
+        runTimeoutMs: 10000,
+      },
+      prepared: {
+        plan: {
+          ...prepared.plan,
+          policySnapshot: {
+            ...execPolicy,
+            askFallback: "deny",
+            autoAllowSkills: false,
+            allowlistRules: [],
+          },
+        },
+        argv: prepared.plan.argv,
+        rawCommand: prepared.plan.commandText,
+        cwd,
+        agentId: undefined,
+        sessionKey: undefined,
+        execPolicy,
+      },
+      hostSecurity: execPolicy.security,
+      hostAsk: execPolicy.ask,
+    };
+  }
+
   it.each(
     ["darwin", "linux"].flatMap((platform) => [
       { platform, command: "true label\\ ", allowed: true, expected: ["true", "label "] },
       { platform, command: "true \\\\ # note", allowed: true, expected: undefined },
+      { platform, command: " true \\\\ # note", allowed: true, expected: undefined },
+      { platform, command: "true \\\\ # note\n", allowed: true, expected: undefined },
       { platform, command: "true \\ # note", allowed: false, expected: undefined },
     ]),
   )(
     "analyzes the prepared payload in $platform node preflight for $command",
     async ({ platform, command, allowed, expected }) => {
-      const cwd = makeExecApprovalsTempDir();
-      const argv = buildNodeShellCommand(command, platform);
-      const prepared = await buildSystemRunApprovalPlan({
-        command: argv,
-        rawCommand: command,
-        cwd,
-      });
-      if (!prepared.ok) {
-        throw new Error(prepared.message);
-      }
-      const execPolicy = { security: "allowlist", ask: "on-miss" } as const;
-      const result = await analyzeNodeApprovalRequirement({
-        request: {
-          ...execPolicy,
-          command,
-          workdir: cwd,
-          env: {},
-          defaultTimeoutSec: 10,
-          warnings: [],
-          approvalRunningNoticeMs: 0,
-        },
-        target: {
-          platform,
-          argv,
-          nodeId: "test",
-          env: {},
-          supportsSystemRunPrepare: true,
-          invokeDeadlineMs: 10000,
-          invokeWaitMs: 10000,
-          runTimeoutMs: 10000,
-        },
-        prepared: {
-          plan: {
-            ...prepared.plan,
-            policySnapshot: {
-              ...execPolicy,
-              askFallback: "deny",
-              autoAllowSkills: false,
-              allowlistRules: [],
-            },
-          },
-          argv: prepared.plan.argv,
-          rawCommand: prepared.plan.commandText,
-          cwd,
-          agentId: undefined,
-          sessionKey: undefined,
-          execPolicy,
-        },
-        hostSecurity: execPolicy.security,
-        hostAsk: execPolicy.ask,
-      });
+      const result = await analyzeNodeApprovalRequirement(
+        await prepareNodePreflight(platform, command),
+      );
       expect(result).toMatchObject({
         analysisOk: allowed,
         allowlistSatisfied: allowed,
         autoReviewArgv: expected,
       });
+    },
+  );
+
+  it.each(["darwin", "linux"])(
+    "keeps complete prepared coverage bound to the canonical command in %s node preflight",
+    async (platform) => {
+      const command = "/usr/bin/printf %s \\\\ # note";
+      const params = await prepareNodePreflight(platform, command);
+      const cwd = params.prepared.cwd;
+      const { segments } = await evaluate(command, { cwd, platform });
+      const coverage = await resolveAllowAlwaysPatternCoverage({ segments, cwd, platform });
+      expect(coverage.complete).toBe(true);
+      params.prepared.allowAlwaysCoverage = coverage;
+      const result = await analyzeNodeApprovalRequirement(params);
+      expect(result).toMatchObject({
+        analysisOk: true,
+        allowlistSatisfied: false,
+        durableApprovalSatisfied: false,
+        allowAlwaysPersistence: {
+          kind: "patterns",
+          patterns: coverage.patterns,
+          commandText: params.prepared.plan.commandText,
+        },
+      });
+    },
+  );
+
+  it.each(["darwin", "linux"])(
+    "keeps %s node preflight one-shot without complete prepared coverage",
+    async (platform) => {
+      const params = await prepareNodePreflight(platform, "/usr/bin/printf %s \\\\ # note");
+      params.prepared.allowAlwaysCoverage = { complete: false, patterns: [] };
+      const result = await analyzeNodeApprovalRequirement(params);
+      expect(result.allowAlwaysPersistence.kind).toBe("one-shot");
     },
   );
 
