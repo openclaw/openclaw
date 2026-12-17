@@ -4,6 +4,7 @@ import fs from "node:fs";
 import { registerHooks } from "node:module";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
+import { queryObjects } from "node:v8";
 import { isMainThread, parentPort, Worker, workerData } from "node:worker_threads";
 import { runWithWorkerStartObserver } from "../infra/worker-request-diagnostics.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
@@ -310,10 +311,21 @@ await runWithWorkerStartObserver(
     const privateFile = path.join(directory, "private", "records.log");
     const destination = { file: privateFile, assertCurrent() {} };
     const bytes = Buffer.from([0, 10, 30, 126, 255]);
+    const enqueueReplacement = () => {
+      const batch = { ...destination, replace: [bytes, bytes] };
+      return { first: fileLogTransport.writeBatch(batch), reference: new WeakRef(batch) };
+    };
     await withoutSyncFs(async () => {
-      const first = fileLogTransport.writeBatch({ ...destination, replace: [bytes, bytes] });
+      const { first, reference } = enqueueReplacement();
       getLogger().info("interleaved");
-      const last = fileLogTransport.writeBatch({ ...destination, append: bytes });
+      const last = fileLogTransport.writeBatch({
+        file: privateFile,
+        append: bytes,
+        assertCurrent() {
+          queryObjects(WeakRef);
+          assert.equal(reference.deref(), undefined, "The queue retained a completed batch");
+        },
+      });
       await fileLogTransport.flush();
       await Promise.all([first, last]);
     });

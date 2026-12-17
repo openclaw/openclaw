@@ -6,7 +6,7 @@ import WebKit
 @testable import OpenClaw
 @testable import OpenClawKit
 
-@Suite(.serialized)
+@Suite(.serialized, .testWaitLimit)
 @MainActor
 struct DashboardTokenlessRouteTests {
     @Test(arguments: ["revision", "url", "reconnect"])
