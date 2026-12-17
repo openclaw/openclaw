@@ -47,6 +47,20 @@ describe("session MCP config projection", () => {
     expect(allowed.serverNames).toEqual(["docs"]);
   });
 
+  it("preserves the active server's namespace when a colliding server is off", () => {
+    const cfg = {
+      mcp: { servers: { "alpha?": { command: "first" }, "alpha!": { command: "second" } } },
+    };
+    const result = resolveSessionMcpConfigSummary({
+      workspaceDir: "/collision-workspace",
+      cfg,
+      toolOverrides: { mcpServers: { "alpha?": false } },
+      toolDenylist: ["alpha--2__*"],
+    });
+    expect(result.serverNames).toEqual(["alpha!"]);
+    expect(result.policyBlockedServerNames).toEqual([]);
+  });
+
   it("filters denied servers without renaming colliding survivors across config reloads", () => {
     const cfg = {
       mcp: { servers: { "alpha?": { command: "first" }, "alpha!": { command: "second" } } },
