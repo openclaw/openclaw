@@ -90,6 +90,30 @@ it.each(["absent", "restored", "empty", "missing-tools", "malformed", "model-cha
   },
 );
 
+it.each([
+  ["provider", { provider: "other" }],
+  ["model", { model: "other" }],
+  ["API", { api: "other" }],
+  ["endpoint", { baseUrl: "https://other.example" }],
+  ["missing endpoint", { baseUrl: undefined }],
+  ["invalid route", undefined],
+] as const)("ignores stale tools without a model marker (%s)", (_, change) => {
+  const entries: SessionEntry[] = [];
+  const route = {
+    provider: "fixture",
+    model: "selected",
+    api: "test",
+    baseUrl: "https://one.example",
+  };
+  const active = { provider: route.provider, modelId: route.model, model: route };
+  const append = checkpointWriter(entries);
+  append("openclaw.system-prompt", { routeKey: buildSystemPromptRouteKey(route), tools: [] });
+  expect(readSessionSentTools(entries, active)).toEqual([]);
+  const routeKey = change ? buildSystemPromptRouteKey({ ...route, ...change }) : "invalid";
+  append("openclaw.system-prompt", { routeKey, tools: [] });
+  expect(readSessionSentTools(entries, active)).toBeUndefined();
+});
+
 function historyEntry(type: "compaction" | "reset", id: string = type): SessionEntry {
   return type === "reset"
     ? { ...entryMetadata, type, id, reason: "reset" }
