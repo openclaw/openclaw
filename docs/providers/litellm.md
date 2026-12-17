@@ -20,8 +20,9 @@ spend limits, and backend failover without changing OpenClaw config.
 
     Onboarding prompts for the proxy base URL. Press Enter to keep the `http://localhost:4000`
     default, or enter your proxy's URL. After the API key, choose a model returned by the proxy's
-    `/v1/models` endpoint. The first advertised model is selected by default; you can also enter a
-    model ID manually. If discovery fails, onboarding shows the reason and asks for a manual ID.
+    `/v1/models` endpoint. Setup skips disabled and explicitly non-chat models, then selects the
+    first remaining model in proxy order. You can also enter a model ID manually. If discovery
+    fails or returns no eligible models, setup explains why and asks for a model ID.
     If the configuration changes while credentials are being prepared, setup stops before
     sending the discovery request. Rerun onboarding with the updated configuration.
 
