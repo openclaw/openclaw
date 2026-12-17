@@ -141,7 +141,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
     },
   },
   threading: {
-    operations:{reply:{action:"send",resolveTarget:resolveReefThreadTarget}},
+    operations: { reply: { action: "send", resolveTarget: resolveReefThreadTarget } },
     threadAddressing: "address",
     matchesToolContextTarget: ({ target, toolContext }) =>
       matchesReefToolTarget(target, toolContext),
@@ -301,7 +301,7 @@ export const reefPlugin: ChannelPlugin<ReefAccount, unknown, unknown, 2> = {
             const text = payload.text ?? "";
             if (text.trim()) {
               await flow.send(message.peer, text, {
-                ...(thread ? {thread} : {}),
+                ...(thread ? { thread } : {}),
                 replyTo: message.id,
               });
             }

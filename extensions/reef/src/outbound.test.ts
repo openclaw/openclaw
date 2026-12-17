@@ -38,13 +38,18 @@ describe("reefOutboundAdapter", () => {
     expect(sanitize(fenced)).toBe(fenced);
   });
 
-  it("keeps a quoted envelope at the top level when the root is absent",async()=>{
-    const send=createDispatchingFlowSend(()=>messageId);
-    createReefRuntimeAuthority().activate({flow:{send},friends:{},reviews:{}} as never);
-    const result=await reefMessageAdapter.send.text({...message,accountId:"default",replyToId,preparedMessageId:messageId});
-    expect(result).toMatchObject({receipt:{replyToId}});
-    expect(result).not.toHaveProperty('receipt.threadId', replyToId);
-    expect(send.mock.calls[0]?.[2]).toMatchObject({replyTo:replyToId});
+  it("keeps a quoted envelope at the top level when the root is absent", async () => {
+    const send = createDispatchingFlowSend(() => messageId);
+    createReefRuntimeAuthority().activate({ flow: { send }, friends: {}, reviews: {} } as never);
+    const result = await reefMessageAdapter.send.text({
+      ...message,
+      accountId: "default",
+      replyToId,
+      preparedMessageId: messageId,
+    });
+    expect(result).toMatchObject({ receipt: { replyToId } });
+    expect(result).not.toHaveProperty("receipt.threadId", replyToId);
+    expect(send.mock.calls[0]?.[2]).toMatchObject({ replyTo: replyToId });
     expect(send.mock.calls[0]?.[2]).not.toHaveProperty("thread");
   });
 
@@ -82,7 +87,7 @@ describe("reefOutboundAdapter", () => {
       }
       expect(order).toEqual(["dispatch", "send"]);
       expect(send).toHaveBeenCalledWith("alice", "hello", {
-        thread:threadId,
+        thread: threadId,
         replyTo: replyToId,
         messageId,
         onPlatformSendDispatch: expect.any(Function),
@@ -187,13 +192,17 @@ describe("reefOutboundAdapter", () => {
     expect(error).toBe(cause);
   });
 
-  it.each([42,"","thread:123"])("rejects an invalid thread root %j before preparation or dispatch",async (invalid)=>{
-    const input={...message,accountId:"default",threadId:invalid};
-    expect(()=>reefOutboundAdapter.prepareConversationTurnMessageId!(input)).toThrow(/ULIDs/);
-    await expect(reefOutboundAdapter.sendText!(input)).rejects.toMatchObject({
-      message:expect.stringContaining("ULIDs"),retryable:false,
-    });
-  });
+  it.each([42, "", "thread:123"])(
+    "rejects an invalid thread root %j before preparation or dispatch",
+    async (invalid) => {
+      const input = { ...message, accountId: "default", threadId: invalid };
+      expect(() => reefOutboundAdapter.prepareConversationTurnMessageId!(input)).toThrow(/ULIDs/);
+      await expect(reefOutboundAdapter.sendText!(input)).rejects.toMatchObject({
+        message: expect.stringContaining("ULIDs"),
+        retryable: false,
+      });
+    },
+  );
 
   it("prepares a protocol-valid id without requiring an active Gateway runtime", () => {
     expect(reefOutboundAdapter.prepareConversationTurnMessageId!(message)).toMatch(
