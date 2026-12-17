@@ -1295,8 +1295,11 @@ Both the absolute check and `ui:check-performance:base` normalize generated
 asset hashes before measuring gzip and Brotli budgets. Asset stems, extensions,
 and code stay intact, so a rename alone cannot consume the budget. The report's
 compressed budget numbers are normalized; its separate **served** gzip, Brotli,
-and raw sizes describe the bytes on the wire, including identity fallback when
-a compression sidecar is absent. JSON metrics use `gzipBytes`/`brotliBytes` for
+and raw sizes describe the bytes on the wire. npm installations omit gzip
+sidecars. For assets listed in `assets/gzip.list`, the Gateway file worker and
+the budget check use the same level-12 libdeflate encoder as the build. Other
+assets fall back to identity when the requested encoding is unavailable.
+JSON metrics use `gzipBytes`/`brotliBytes` for
 budgets and `servedGzipBytes`/`servedBrotliBytes` for transfer sizes (schema 2).
 
 Source installation and production builds prepare protocol validators before

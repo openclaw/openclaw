@@ -15,6 +15,7 @@ import { PlacedSessionsSpawnSchema } from "../../../packages/gateway-protocol/sr
 import { validateWorkerGatewayToolResponseFrame } from "../../../packages/gateway-protocol/src/worker-response-validators.js";
 import {
   gateAgentToolExecution,
+  isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
 } from "../../agents/agent-tool-availability.js";
 import {
@@ -490,6 +491,10 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
     const otherRequest = request(surface, "other", 2);
     const projection = await runtime.getPromptProjection(identity);
     expect(projection.tools.map(({ name }) => name)).toContain("remote");
+    expect(projection.tools.filter(isAgentToolExecutionAvailable).map(({ name }) => name)).toEqual([
+      "ready",
+      "other",
+    ]);
 
     expect(runtime.applyPromptToolsAllow(toolsAllow)).toEqual(
       toolsAllow ? ["ready"] : ["ready", "other"],
@@ -501,6 +506,9 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
     ]);
     const updatedProjection = await runtime.getPromptProjection(identity);
     expect(updatedProjection.tools.map(({ name }) => name)).toEqual(["remote", "ready", "other"]);
+    expect(
+      updatedProjection.tools.filter(isAgentToolExecutionAvailable).map(({ name }) => name),
+    ).toEqual(toolsAllow ? ["ready"] : ["ready", "other"]);
     await expect(runtime.invoke(identity, gatedRequest, sink)).resolves.toMatchObject({
       content: [{ type: "text", text: reason }],
       details: { gated: true },
@@ -518,6 +526,18 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["remote", "ready"] }])(
     }
   },
 );
+
+it("keeps listed tools unavailable after an empty prompt grant", async () => {
+  const { runtime, invoke } = await issued([tool("ready")]);
+  const before = await runtime.getPromptProjection(identity);
+  expect(runtime.applyPromptToolsAllow([])).toEqual([]);
+  const after = await runtime.getPromptProjection(identity);
+  expect(after.tools).toEqual(before.tools);
+  expect(runtime.applyPromptToolsAllow(["ready"])).toEqual([]);
+  await expect(invoke()).resolves.toMatchObject({ details: { gated: true } });
+  expect(after.tools.filter(isAgentToolExecutionAvailable)).toEqual([]);
+  expect(before.tools.filter(isAgentToolExecutionAvailable)).toHaveLength(1);
+});
 
 it("narrows an issued handle and its inherited operations without removing definitions", async () => {
   const history = bindToolPolicyNames(

@@ -228,6 +228,7 @@ scripts/lib/bundled-plugin-paths.mjs
 scripts/lib/changed-extensions.mts
 scripts/lib/changed-path-facts.mjs
 scripts/lib/ci-adaptive-markdown.mjs
+scripts/lib/ci-test-observation-paths.mts
 scripts/lib/ci-test-timings-schema.mts
 scripts/lib/ci-test-timings.mts
 scripts/lib/direct-run.mjs
