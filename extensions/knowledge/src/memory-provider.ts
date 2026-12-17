@@ -8,6 +8,7 @@ import type {
 } from "./memory-provider-types.js";
 import type { LoadedRecord } from "./model.js";
 import { withinBudget } from "./response-budget.js";
+import { searchKnowledge } from "./semantic-search.js";
 import type { StoreRuntime } from "./store-runtime.js";
 import type { Stores } from "./stores.js";
 import { digest } from "./vault.js";
@@ -174,12 +175,17 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 offset = cursor.offset;
                 snapshot = cursor.snapshot;
               }
-              const result = await storage.call("search", guarded, {
-                query: request.query,
-                offset,
-                limit,
-                ...(request.minScore === undefined ? {} : { minScore: request.minScore }),
-              });
+              const result = await searchKnowledge(
+                stores,
+                storage,
+                guarded,
+                {
+                  query: request.query,
+                  offset,
+                  limit,
+                },
+                request.minScore,
+              );
               if (result.index.state !== "ready" || result.index.lag || !result.index.snapshot) {
                 throw new Error(result.index.message);
               }
@@ -198,6 +204,14 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                     ).toString("base64url");
               const omittedSessions = request.sources?.includes("sessions");
               const warnings = [result.coverage.message];
+              if (result.semantic === "unavailable") {
+                warnings.push("Semantic search unavailable. Showing keyword results.");
+              }
+              if (result.semantic === "building") {
+                warnings.push(
+                  "Semantic indexing in progress. Some records are currently keyword-only.",
+                );
+              }
               if (result.queryMode === "any") {
                 warnings.push(
                   "No record matched every search word; retried with any non-stopword.",
@@ -214,7 +228,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                         { id: h.record.id, revision: h.citation.revision, hash: h.citation.hash },
                         vaultId,
                       ),
-                      excerpt: `${h.record.title}\n${h.via ? `Replaces ${h.via.title} (${h.via.id} revision ${h.via.revision}), which matched the query.\n` : ""}${attribution(h.assertionOrigin, h.attribution)}\n${h.snippet.matchLocated === false ? "Opening excerpt (not the match location):\n" : ""}${h.snippet.text}`,
+                      excerpt: `${h.matches.includes("semantic") ? "Semantic match. " : ""}${h.record.title}\n${h.via ? `Replaces ${h.via.title} (${h.via.id} revision ${h.via.revision}), which matched the query.\n` : ""}${attribution(h.assertionOrigin, h.attribution)}\n${h.snippet.matchLocated === false ? "Opening excerpt (not the match location):\n" : ""}${h.snippet.text}`,
                     },
                     h.score === null ? {} : { score: h.score },
                     {

@@ -262,12 +262,14 @@ function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
     hash: hashPrefix(hit.citation.hash),
     ...inactive(r.lifecycle),
     ...(withSnippet ? { snippet: snippet(hit) } : {}),
+    ...(hit.matches.includes("semantic") ? { semantic: true as const } : {}),
     ...(hit.via ? { via: { id: hit.via.id, revision: hit.via.revision } } : {}),
   };
 }
 
 const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
   ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
+  ...(o.semantic ? { semantic: o.semantic } : {}),
   hits: o.hits.map((h) => leanHit(h, true)),
   resultCount: o.resultCount,
   total: o.total,

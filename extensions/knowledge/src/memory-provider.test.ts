@@ -2,14 +2,94 @@ import { randomUUID } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assertMemorySearchContract } from "openclaw/plugin-sdk/plugin-test-contracts";
-import { expect, it } from "vitest";
+import {
+  listRegisteredEmbeddingProviders,
+  registerEmbeddingProvider,
+  restoreRegisteredEmbeddingProviders,
+} from "openclaw/plugin-sdk/plugin-test-runtime";
+import { expect, it, vi } from "vitest";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import type { Recall } from "./model.js";
 import type { RecallInput } from "./mutation-contract.js";
+import { createKnowledgeService } from "./service.js";
 import type { Stores } from "./stores.js";
 import { afterTest, useTestTempDirs, defaultOrder } from "./test-support.js";
+import { leanToolResults } from "./tool-results.js";
 
 const tempDirs = useTestTempDirs();
+
+it("uses only the selected vault's provider for both search surfaces", async () => {
+  const f = await memoryFixture(tempDirs);
+  const saved = await f.save("Reise", "Die Fahrräder stehen im Keller.");
+  const question = "Where can I park my bicycle?";
+  const previous = listRegisteredEmbeddingProviders();
+  afterTest(() => restoreRegisteredEmbeddingProviders(previous));
+  const calls: string[] = [];
+  let offline = false;
+  const hold = Promise.withResolvers<void>();
+  afterTest(() => hold.resolve());
+  const vector = (input: unknown) => {
+    calls.push(String(input));
+    if (offline) {
+      throw new Error("Private provider error");
+    }
+    return input === question ? [1, 0] : [0.8, 0.6];
+  };
+  registerEmbeddingProvider({
+    id: "test-semantic",
+    create: async ({ model }) => ({
+      provider: {
+        id: "test-semantic",
+        model,
+        embed: async (input) => vector(input),
+        embedBatch: async (inputs) => {
+          await hold.promise;
+          return inputs.map(vector);
+        },
+      },
+    }),
+  });
+  const spec = { provider: "test-semantic", model: "fixture", minScore: 0.7 };
+  const configured = (vault: string) =>
+    createKnowledgeService({
+      ...f.api,
+      pluginConfig: { semanticSearch: { [vault]: spec } },
+    });
+  expect((await f.service.grep({ query: question }, f.tool)).total).toBe(0);
+  expect((await configured(randomUUID()).grep({ query: question }, f.tool)).total).toBe(0);
+  const service = configured(f.vaultId);
+  const tool = leanToolResults(service);
+  expect((await service.grep({ query: question, mode: "phrase" }, f.tool)).total).toBe(0);
+  expect((await service.grep({ query: question, mode: "all" }, f.tool)).total).toBe(0);
+  expect(calls).toEqual([]);
+  const cold = await tool.grep({ query: question }, f.tool);
+  expect(cold).toMatchObject({ semantic: "building", hits: [] });
+  hold.resolve();
+  await vi.waitFor(
+    async () => {
+      const ready = await tool.grep({ query: question }, f.tool);
+      expect(ready.hits[0]).toMatchObject({ id: saved.id, semantic: true });
+    },
+    { timeout: 5000 },
+  );
+  const { provider } = await f.open();
+  const shared = await provider.search({ query: question });
+  expect(shared.hits[0].reference.id).toBe(saved.id);
+  expect(shared.hits[0].excerpt).toContain("Semantic match");
+  expect(shared.hits[0].citations[0].reference.id).toBe(saved.id);
+  expect((await provider.search({ query: question, minScore: 0.9 })).hits).toEqual([]);
+  expect(calls.filter((text) => text.includes("Fahrräder"))).toHaveLength(1);
+  offline = true;
+  const fallback = await provider.search({ query: "Reise" });
+  expect(fallback.hits[0].reference.id).toBe(saved.id);
+  expect(fallback.warning).toContain("unavailable");
+  expect(fallback.warning).not.toContain("Private provider error");
+  await provider.close();
+  calls.length = 0;
+  f.setAudience(f.conversation);
+  expect((await service.grep({ query: question }, f.tool)).total).toBe(0);
+  expect(calls).toEqual([]);
+});
 
 it("shared search/get/health roundtrip uses native publication, provenance and revision refs", async () => {
   const f = await memoryFixture(tempDirs);

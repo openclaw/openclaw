@@ -36,10 +36,11 @@ Missing, foreign, and sandboxed callers are denied.
 The provider exposes the host's shared search and read contract over Knowledge
 records:
 
-- Search uses current, eligible, scope-filtered records with keyword BM25, not
-  embeddings. Scores are query-local and `minScore` is enforced. The provider
-  declares only the `memory` source, so requests for `sessions` are rejected
-  before they reach Knowledge. It does not filter by project during search.
+- Search ranks eligible records with BM25 or optional
+  [semantic search](/plugins/knowledge/retrieval#semantic-search).
+  `minScore` applies before pagination. Embedding failures return keyword
+  results with a warning. Only `memory` is supported. The host rejects
+  `sessions`. Searches omit project filtering.
 - Search hits include title, assertion origin, and attribution. Reads add up to
   20 retained-evidence locators. The shared API is a projection; use the native
   tools for full evidence, metadata, and relationships.

@@ -47,6 +47,7 @@ import { queryFreshness } from "./query-freshness.js";
 import { registerRecallGateHook } from "./recall-gate-hook.js";
 import { NOTHING_SAVED } from "./remember-contract.js";
 import { scribeById } from "./scribes-catalog.js";
+import { searchKnowledge, stopSemanticSearch } from "./semantic-search.js";
 import type { StorageOperations } from "./storage-host.js";
 import { canonical, scopeKey } from "./storage-types.js";
 import { createStoreOperations } from "./store-assignments.js";
@@ -159,10 +160,12 @@ export function createKnowledgeService(
       }
     },
     stop() {
-      return stores.stop(maintenance.stop());
+      return stores.stop(Promise.all([maintenance.stop(), stopSemanticSearch(stores)]));
     },
   });
-  api.lifecycle?.onDispose?.(() => stores.dispose(maintenance.stop()));
+  api.lifecycle?.onDispose?.(() =>
+    stores.dispose(Promise.all([maintenance.stop(), stopSemanticSearch(stores)])),
+  );
 
   const storeHandlers = (agent?: string): StoreHandlers => {
     const withStore = async <T>(
@@ -776,7 +779,10 @@ export function createKnowledgeService(
           issues: catalog.issues,
         };
       },
-      grep: call("search"),
+      grep: (input, context) =>
+        use(context, "read", (runtime, access) =>
+          searchKnowledge(stores, runtime.client, access, input),
+        ),
       lookup: call("lookup"),
       records_detail: call("records", false, () => ({
         facets: { kinds: {}, origins: {} },

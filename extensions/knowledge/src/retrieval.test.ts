@@ -655,6 +655,109 @@ it.each(["direct", "superseded"] as const)(
   },
 );
 
+it("finds an inflected preference ahead of a partial title hit", async () => {
+  const f = await fixture();
+  await f.put("stay_note", "Trip", "Выбор жилья в Москве.");
+  await f.put("show_note", "Москва", "Exhibition.");
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const access = plainAccess();
+  const query = "жильё Москва";
+  const literal = await storage.search({ query: "жилья" }, access);
+  expect(ids(literal)).toEqual(["stay_note"]);
+  const identity = "test";
+  const batch = { identity, after: "", limit: 16, updates: [] };
+  const rows = await storage.semanticDocuments(batch, access);
+  const index = {
+    vault: f.config.vaultId,
+    identity,
+    minimum: 0.5,
+    vector: new Float32Array([1, 0]),
+  };
+  const updates = rows.map(({ id, hash, revision }) => ({
+    id,
+    hash,
+    revision,
+    vector: new Float32Array(id === "stay_note" ? [1, 0] : [0.6, 0.8]),
+  }));
+  expect(await storage.semanticDocuments({ ...batch, updates }, access)).toEqual([]);
+  const search = (mode?: "all" | "any" | "phrase", offset = 0) =>
+    storage.search({ query, mode, offset, limit: 1 }, access, undefined, index);
+  expect(ids(await storage.search({ query, mode: "any" }, access))).toEqual(["show_note"]);
+  const first = await search("any");
+  expect(ids(first)).toEqual(["stay_note"]);
+  expect(first.total).toBe(2);
+  expect(first.nextOffset).toBe(1);
+  expect(first.hits[0]).toMatchObject({
+    matches: ["semantic"],
+    citation: { id: "stay_note", revision: 1 },
+    snippet: { matchLocated: false, text: literal.hits[0]!.snippet.text },
+  });
+  expect(Check(contract.operations.grep.output, first)).toBe(true);
+  expect(ids(await search("any", 1))).toEqual(["show_note"]);
+  const threshold = await storage.search({ query, mode: "any" }, access, 0.5, index);
+  expect(ids(threshold)).toEqual(["stay_note"]);
+  expect(ids(await storage.search({ query }, access, 1.1, index))).toEqual([]);
+  expect(ids(await search())).toEqual(["stay_note"]);
+  expect((await storage.search({ query, tag: "other" }, access, undefined, index)).total).toBe(0);
+  expect(
+    ids(await storage.search({ query }, access, undefined, { ...index, vault: randomUUID() })),
+  ).toEqual(["show_note"]);
+  await f.put("literal_note", "Exact", query);
+  expect(ids(await search("any"))).toEqual(["literal_note"]);
+  await f.put("stay_note", "Edited", "Changed.", { revision: 2 });
+  expect(ids(await search("any", 1))).toEqual(["show_note"]);
+  await f.put("stay_note", "Withdrawn", "Changed.", { revision: 3, lifecycle: "withdrawn" });
+  expect((await search("any")).total).toBe(2);
+});
+
+it("continues past 512 documents while serving current vectors", async () => {
+  const f = await fixture();
+  const storage = new KnowledgeStorage(f.config, f.store);
+  const access = plainAccess();
+  for (let start = 0; start < 513; start += 16) {
+    await Promise.all(
+      Array.from({ length: Math.min(16, 513 - start) }, (_, i) =>
+        f.put("record_" + String(start + i).padStart(4, "0"), "Trip", "Train timetable."),
+      ),
+    );
+  }
+  const index = {
+    vault: f.config.vaultId,
+    identity: "fixture",
+    minimum: 0.7,
+    vector: new Float32Array([1, 0]),
+  };
+  const search = () => storage.search({ query: "railway" }, access, undefined, index);
+  const batch = { identity: index.identity, limit: 512 };
+  const first = await storage.semanticDocuments({ ...batch, after: "", updates: [] }, access);
+  expect(first).toHaveLength(512);
+  const updates = first.map(({ id, hash, revision }, i) => ({
+    id,
+    hash,
+    revision,
+    vector: new Float32Array(i === 0 ? [1, 0] : [0, 1]),
+  }));
+  const rest = await storage.semanticDocuments(
+    { ...batch, after: first.at(-1)!.id, updates },
+    access,
+  );
+  expect(rest.map((r) => r.id)).toEqual(["record_0512"]);
+  const partial = await search();
+  expect(partial.semantic).toBe("building");
+  expect(ids(partial)).toEqual(["record_0000"]);
+  await storage.semanticDocuments(
+    {
+      ...batch,
+      after: rest[0]!.id,
+      updates: [{ ...rest[0]!, vector: new Float32Array([0.8, 0.6]) }],
+    },
+    access,
+  );
+  const complete = await search();
+  expect(complete.semantic).toBe("enabled");
+  expect(ids(complete)).toEqual(["record_0000", "record_0512"]);
+});
+
 it("English inflections match, and a store indexed with the old tokenizer rebuilds", async () => {
   const f = await fixture();
   await f.put(
