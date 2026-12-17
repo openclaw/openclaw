@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -87,6 +87,7 @@ import {
   unusedEnvironments,
   type WorkerTurnEnvironmentService,
 } from "./worker-turn-launcher.test-support.js";
+import * as workerPrompt from "./worker-turn-prompt.js";
 import { settledTurn } from "./worker-turn-settled.test-support.js";
 
 afterAll(closeStateDatabaseForTest);
@@ -222,9 +223,10 @@ describe("worker turn execution", () => {
   afterEach(() => cleanupWorkerTurnLauncherTest({ reuseReadWorkers: true }));
   afterEach(resetGlobalHookRunner);
 
-  it("offers neither the sessions_yield tool nor yield guidance to a worker turn", async () => {
+  it("reports published worker guidance without offering sessions_yield", async () => {
     await seedActivePlacement();
     const authorize = vi.spyOn(placements, "authorizeWorkerTurnTools");
+    const preparePrompt = vi.spyOn(workerPrompt, "prepareWorkerTurnPrompt");
     const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async () => {
       throw new WorkerRunnerCapacityError();
     });
@@ -237,8 +239,19 @@ describe("worker turn execution", () => {
       expect(authorized).not.toContain("sessions_yield");
       const launch = launchTurn.mock.calls[0]?.[0];
       assert(launch);
-      expect(launch.plan.assignment.systemPrompt).not.toContain("sessions_yield");
+      const publishedPrompt = launch.plan.assignment.systemPrompt;
+      assert(typeof publishedPrompt === "string");
+      expect(publishedPrompt).not.toContain("sessions_yield");
+      expect(publishedPrompt).toContain(
+        `permission mode is ${input.permissionMode ?? "configured defaults"}`,
+      );
+      const prepared = await preparePrompt.mock.results.at(-1)?.value;
+      expect(prepared?.systemPromptReport?.systemPrompt).toMatchObject({
+        chars: publishedPrompt.trim().length,
+        hash: createHash("sha256").update(publishedPrompt.trim()).digest("hex"),
+      });
     } finally {
+      preparePrompt.mockRestore();
       authorize.mockRestore();
       input.preparedRunAdmission.close();
     }
