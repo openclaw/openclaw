@@ -40,6 +40,59 @@ function normalizedAttempt(...usages: (UsageInput | undefined)[]) {
 }
 
 describe("usage-accumulator", () => {
+  it("distinguishes unreported reads from explicit zero across calls and attempts", () => {
+    const buckets = { input: 40, output: 20, cacheRead: 0, cacheWrite: 60 };
+    const missing: UsageInput = { ...buckets, cacheTelemetry: { state: "unavailable" } };
+    const measured: UsageInput = { ...buckets, cacheTelemetry: { state: "available" } };
+    expect(normalizedAttempt(normalizedAttempt(measured, measured))).toMatchObject({
+      cacheRead: 0,
+      cacheTelemetry: { state: "available" },
+    });
+    for (const calls of [
+      [missing, measured],
+      [measured, missing],
+    ]) {
+      const run = normalizedAttempt(...calls.map((call) => normalizedAttempt(call)));
+      expect(run).toMatchObject({
+        input: 80,
+        output: 40,
+        cacheRead: 0,
+        cacheWrite: 120,
+        total: 240,
+        cacheUnmeasuredInput: 100,
+        cacheTelemetry: { state: "unavailable" },
+      });
+    }
+    for (const other of [measured, missing]) {
+      for (const calls of [
+        [other, buckets],
+        [buckets, other],
+      ]) {
+        expect(normalizedAttempt(...calls)?.cacheTelemetry).toEqual(
+          other === missing ? missing.cacheTelemetry : undefined,
+        );
+      }
+    }
+  });
+
+  it.each([0, 30])("preserves the unmeasured share across retries with %i reads", (cacheRead) => {
+    const gap = { input: 40, output: 2, cacheWrite: 60 };
+    const measured = { input: 10, cacheRead, output: 2 };
+    for (const calls of [
+      [gap, measured],
+      [measured, gap],
+    ]) {
+      const run = normalizedAttempt(...calls);
+      expect(normalizedAttempt(run, measured)).toMatchObject({
+        input: 60,
+        cacheRead: cacheRead * 2,
+        cacheWrite: 60,
+        cacheUnmeasuredInput: 100,
+        total: 126 + cacheRead * 2,
+      });
+    }
+  });
+
   it("preserves complete zero accounting without a price across attempts", () => {
     const zero: UsageInput = { ...ZERO_USAGE, usageReport: { state: "available" } };
     expect(normalizedAttempt(normalizedAttempt(zero))).toEqual({

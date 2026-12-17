@@ -133,7 +133,7 @@ function fixture(denied: string[] = [], runtimeAllow?: string[]) {
     } as unknown as GatewayRequestHandlerOptions);
     return respond.mock.calls.at(-1);
   };
-  return { execute, call, respond, projection };
+  return { execute, call, projection };
 }
 
 beforeEach(() => {

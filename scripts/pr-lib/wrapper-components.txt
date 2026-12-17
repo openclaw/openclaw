@@ -75,6 +75,7 @@ packages/gateway-protocol/src/schema/worker-turn-admission.ts
 packages/gateway-protocol/src/schema/worker-turn-steer.ts
 packages/gateway-protocol/src/schema/worktrees.ts
 packages/gateway-protocol/src/secret-ref-contract.ts
+packages/gateway-protocol/src/server-capabilities.ts
 packages/gateway-protocol/src/session-agent-status.ts
 packages/gateway-protocol/src/session-communication.ts
 packages/gateway-protocol/src/session-limits.ts
@@ -223,10 +224,12 @@ scripts/crabbox-untrusted-bootstrap.sh
 scripts/generate-kysely-types.mts
 scripts/lib/arg-utils.mts
 scripts/lib/arg-utils.runtime.mjs
+scripts/lib/auto-reply-test-plan.mts
 scripts/lib/bundled-plugin-paths.mjs
 scripts/lib/changed-extensions.mts
 scripts/lib/changed-path-facts.mjs
 scripts/lib/ci-adaptive-markdown.mjs
+scripts/lib/ci-test-observation-paths.mts
 scripts/lib/ci-test-timings-schema.mts
 scripts/lib/ci-test-timings.mts
 scripts/lib/direct-run.mjs
@@ -392,6 +395,7 @@ src/agents/core-tool-facts.ts
 src/agents/tool-catalog.ts
 src/agents/tool-description-presets.ts
 src/agents/tool-display-call.ts
+src/agents/tool-error-summary.ts
 src/agents/tool-input-error.ts
 src/agents/tool-operation-identity.ts
 src/agents/tool-policy-match.ts
@@ -403,6 +407,7 @@ src/agents/utility-model-setting.ts
 src/agents/utility-model-selection.ts
 src/agents/utils/git.ts
 src/agents/workspace-access.ts
+src/agents/workspace-memory-copy.ts
 src/agents/workspace-default-path.ts
 src/agents/workspace-default.ts
 src/agents/workspace-dirs.ts
@@ -513,6 +518,8 @@ src/infra/postgres-sync/protocol.ts
 src/infra/postgres-sync/transaction.ts
 src/infra/sql-connection.ts
 src/infra/sql-query-compiler.ts
+src/memory/memory-artifact-identity.ts
+src/memory/memory-artifact-path.ts
 src/process/supervisor/cleanup-budget.ts
 src/sessions/communication-admission.ts
 src/sessions/communication-policy.ts
@@ -2514,8 +2521,8 @@ src/test-utils/bun-process.ts
 src/test-utils/env.ts
 src/trajectory/paths.ts
 src/trajectory/runtime-archive.sqlite.ts
+src/trajectory/runtime-log.ts
 src/trajectory/runtime-payload.ts
-src/trajectory/runtime-retention.sqlite.ts
 src/utils.ts
 src/utils/absolute-deadline.ts
 src/utils/boolean.ts
@@ -2776,6 +2783,8 @@ packages/ai/src/types.ts
 packages/ai/src/utils/compaction-threshold.ts
 packages/ai/src/utils/credential-redaction.ts
 packages/ai/src/utils/deferred-event-buffer.ts
+packages/ai/src/utils/diagnostic-source-pattern.ts
+packages/ai/src/utils/diagnostic-source.ts
 packages/ai/src/utils/diagnostics.ts
 packages/ai/src/utils/event-stream.ts
 packages/ai/src/utils/hash.ts
@@ -2875,6 +2884,7 @@ src/agents/failover/user-copy.ts
 src/agents/harness/errors.ts
 src/agents/live-model-errors.ts
 src/agents/sandbox-host.ts
+src/agents/sandbox-relay-admission.generated.ts
 src/agents/sandbox-widget-scroll-bridge.ts
 src/agents/sessions/session-manager-append-codec.ts
 src/agents/sessions/tools/tool-contracts.ts
@@ -3131,6 +3141,7 @@ src/sessions/user-turn-media.ts
 src/shared/channel-read-authority.ts
 src/shared/plugin-inline-view.ts
 src/shared/tool-approval-reviews.ts
+src/shared/tool-grant.ts
 src/agents/agent-lifecycle-parent-state.ts
 src/agents/agent-run-terminal-error.ts
 src/agents/agent-run-terminal-outcome.ts
