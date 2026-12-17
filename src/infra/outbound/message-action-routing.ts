@@ -375,10 +375,13 @@ export async function prepareMessageRoute(params: {
       agentId,
     });
   }
-  // When the Gateway binds the bot, only its directory can disambiguate
-  // the name. Replacing it locally could send to the default bot's channel.
+  // Every Gateway send re-enters the runner with the selected account.
+  // Native controls only get that lookup when preparing a thread recipient.
   const gatewayBindsRecipient = Boolean(
-    gatewaySelectsAccount && !accountId && agentId && normalized.threadRecipient,
+    gatewaySelectsAccount &&
+    !accountId &&
+    agentId &&
+    (action === "send" || normalized.threadRecipient),
   );
   const defersExternalTargetResolution =
     gatewayBindsRecipient ||

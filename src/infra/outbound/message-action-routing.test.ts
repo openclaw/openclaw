@@ -1118,6 +1118,67 @@ describe("runMessageAction plugin dispatch", () => {
       expect(requireRecord(rpc.params).accountId).toBeUndefined();
     });
 
+    it("lets the bound Gateway resolve a LINE group for a buffered send", async () => {
+      const { linePlugin } = await loadBundledPluginFacade<{ linePlugin: ChannelPlugin }>({
+        pluginId: "line",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const listGroups = vi.fn(linePlugin.directory?.listGroups);
+      setTestPlugin(
+        {
+          ...linePlugin,
+          config: {
+            ...createAlwaysConfiguredPluginConfig(),
+            listAccountIds: () => ["default", "ops"],
+          },
+          directory: { listGroups },
+        },
+        "line",
+        "bundled",
+      );
+      const target = "Cabc123";
+      const group = target + "0".repeat(26);
+      const buffer = "YWJj";
+      const cfg: OpenClawConfig = {
+        channels: {
+          line: { enabled: true, accounts: { default: {}, ops: { groups: { [group]: {} } } } },
+        },
+        bindings: [{ agentId: "agent-b", match: { channel: "line", accountId: "ops" } }],
+      };
+      const operator = {
+        cfg,
+        action: "send" as const,
+        agentId: "agent-b",
+        conversationReadOrigin: "direct-operator" as const,
+      };
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      await runPluginAction("line", {
+        ...operator,
+        gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+        params: { target, message: "Photo", buffer },
+      });
+      expect(listGroups).not.toHaveBeenCalled();
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+      const rpc = requireRecord(readFirstPluginCall(mocks.callGatewayLeastPrivilege).params);
+      expect(rpc.accountId).toBeUndefined();
+      const params = requireRecord(rpc.params);
+      expect(params.accountId).toBeUndefined();
+      expect(params).toMatchObject({ target, to: target, buffer });
+
+      await runPluginAction("line", {
+        ...operator,
+        params,
+        gatewayOwnedDelivery: true,
+        dryRun: true,
+      });
+      expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ accountId: "ops", query: target }),
+      );
+      expect(mocks.executeSendAction).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: group, ctx: expect.objectContaining({ accountId: "ops" }) }),
+      );
+    });
+
     it("forwards an unbound operator buffer for the Gateway to check against its selected bot", async () => {
       setGatewayAccountPlugin({
         actions: { ...accountActions, resolveExecutionMode: () => "gateway" },
