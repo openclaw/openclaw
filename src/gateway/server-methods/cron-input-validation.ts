@@ -317,10 +317,7 @@ export async function assertValidCronSessionTarget(
 
 export async function captureCronCreatorSession(
   job: CronJobCreate &
-    Pick<
-      CronStoredJob,
-      "operatorSource" | "streamOperatorSource" | "requiresOperatorSource" | "ownerProfileId"
-    >,
+    Pick<CronStoredJob, "operatorSource" | "streamOperatorSource" | "requiresOperatorSource">,
   callerScope: CronCallerScope | undefined,
   caller: Pick<
     GatewayRequestHandlerOptions,
@@ -417,15 +414,6 @@ export async function captureCronCreatorSession(
       !operatorScopeSatisfied("operator.write", operatorAuthority?.scopes ?? [])
     ) {
       throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
-    }
-    if (
-      (directGatewayRequester || admittedToolCaller) &&
-      job.ownerProfileId &&
-      job.ownerProfileId !== operatorAuthority?.profileId
-    ) {
-      throw new TypeError(
-        "Only the automation’s signed-in owner can authorize its execution source.",
-      );
     }
     if (scriptCopy && !caller.retainExecutionSource) {
       const profileId = caller.client?.authenticatedUserProfile?.profileId;

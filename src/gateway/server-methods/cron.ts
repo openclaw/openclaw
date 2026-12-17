@@ -362,6 +362,17 @@ export const cronHandlers: GatewayRequestHandlers = {
         takingOwnership,
       );
       if (
+        nextJob.payload.kind === "agentTurn" &&
+        nextJob.ownerProfileId &&
+        operatorCapture?.operatorSource &&
+        operatorCapture.operatorSource !== currentJob.operatorSource?.source &&
+        operatorCapture.operatorSource.snapshot.profileId !== nextJob.ownerProfileId
+      ) {
+        throw new TypeError(
+          "Only the automation’s signed-in owner can authorize its execution source.",
+        );
+      }
+      if (
         callerScope?.manageAll &&
         creatorScope &&
         toolsAllow?.length &&
