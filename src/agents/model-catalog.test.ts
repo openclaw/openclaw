@@ -147,8 +147,8 @@ beforeEach(() => {
 });
 
 const syntheticBaseUrl = "https://synthetic.invalid/v1";
-function discoverSyntheticModels(data: { id: string; modalities?: unknown }[]) {
-  return buildOpenAICompatibleLiveProviderCatalog({
+async function discoverSyntheticModels(data: { id: string; modalities?: unknown }[]) {
+  const discovered = await buildOpenAICompatibleLiveProviderCatalog({
     providerId: "synthetic",
     providerConfig: { baseUrl: syntheticBaseUrl, api: "openai-completions", models: [] },
     discoveryMode: "strict",
@@ -158,6 +158,10 @@ function discoverSyntheticModels(data: { id: string; modalities?: unknown }[]) {
       release: async () => {},
     }),
   });
+  if (!discovered || !("provider" in discovered)) {
+    throw new Error("Expected provider discovery");
+  }
+  return discovered;
 }
 
 async function listedSyntheticIds(
@@ -208,7 +212,7 @@ function resolveSyntheticModel(
 
 it("publishes a listed row without capability metadata as unknown, not excluded", async () => {
   const discovered = await discoverSyntheticModels([{ id: "voice-v2" }]);
-  expect(discovered && "provider" in discovered && discovered.provider.models).toEqual([
+  expect(discovered.provider.models).toEqual([
     expect.not.objectContaining({ inference: expect.anything() }),
   ]);
 });
@@ -216,9 +220,6 @@ it("publishes a listed row without capability metadata as unknown, not excluded"
 it("keeps an unlikely-chat bare row out of the default view but runs a typed ref", async () => {
   const config: OpenClawConfig = { plugins: { enabled: false } };
   const discovered = await discoverSyntheticModels([{ id: "voice-tts-2" }, { id: "chat-v2" }]);
-  if (!discovered || !("provider" in discovered)) {
-    throw new Error("Expected provider discovery");
-  }
   const snapshot = await build({
     config,
     entries: discovered.provider.models.map((model) => ({ ...model, provider: "synthetic" })),
@@ -253,10 +254,6 @@ it.each([{ input: ["text"], output: ["audio"] }])(
       { id: "voice-v2", modalities },
       { id: "chat-v2", modalities: { input: ["text"], output: ["text"] } },
     ]);
-    expect(discovered && "provider" in discovered).toBe(true);
-    if (!discovered || !("provider" in discovered)) {
-      throw new Error("Expected provider discovery");
-    }
     const snapshot = await build({
       config,
       entries: discovered.provider.models.map((model) => ({
