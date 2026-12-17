@@ -860,6 +860,12 @@ describe("checkpoint inputs", () => {
     expect(call.arguments).toBe(args);
     expect(fitColdHistory(history, 20_000).messages[1]).toBe(assistant);
     expect(fitColdHistory(history, 1).dropped).toBe(true);
+
+    const older: AgentMessage = { role: "user", content: "old ".repeat(2_000), timestamp: 0 };
+    const tail = fitColdHistory([{ id: "old", message: older }, ...history], 1_000);
+    expect(tail.dropped).toBe(true);
+    expect(tail.messages).toEqual(fit.messages);
+    expect(call.arguments).toBe(args);
   });
 
   it("keeps a tail that starts mid-turn behind one user line", () => {

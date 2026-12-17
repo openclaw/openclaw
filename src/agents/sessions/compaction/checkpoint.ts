@@ -409,6 +409,12 @@ export function fitColdHistory(
   const costs = messages.map((message) => estimateMessageTokenPressure(message));
   const totalCost = () => costs.reduce((total, cost) => total + cost, 0);
   let tokens = totalCost();
+  const replaceMessage = (index: number, message: AgentMessage) => {
+    const cost = estimateMessageTokenPressure(message);
+    tokens += cost - costs[index]!;
+    costs[index] = cost;
+    messages[index] = message;
+  };
   for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
@@ -420,27 +426,24 @@ export function fitColdHistory(
         { type: "text", text: `[tool result omitted: ${message.toolName}, message ${id}]` },
       ],
     };
-    const cost = estimateMessageTokenPressure(stub);
-    tokens += cost - costs[index]!;
-    costs[index] = cost;
-    messages[index] = stub;
+    replaceMessage(index, stub);
   }
-  // Results have already been stubbed. Prefer omitting large historical tool
-  // arguments to losing whole turns. Never change the source transcript.
   for (let index = 0; index < messages.length && tokens > maxTokens; index += 1) {
     const message = messages[index]!;
     if (message.role !== "assistant") {
       continue;
     }
+    let changed = false;
     const content = message.content.map((block) => {
       if (block.type !== "toolCall" || JSON.stringify(block.arguments ?? {}).length <= 512) {
         return block;
       }
+      changed = true;
       return { ...block, arguments: { omitted: "[arguments omitted for compaction]" } };
     });
-    const compacted = { ...message, content };
-    tokens += estimateMessageTokenPressure(compacted) - estimateMessageTokenPressure(message);
-    messages[index] = compacted;
+    if (changed) {
+      replaceMessage(index, { ...message, content });
+    }
   }
   const leadTokens = estimateMessageTokenPressure({
     role: "user",
