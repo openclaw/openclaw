@@ -241,6 +241,20 @@ describe("guest worker queue", () => {
       await pending;
     }
   });
+  it("does not wait for unrelated provider replies to grant a free slot", async () => {
+    const lookup = createDeferred<undefined>();
+    const { queue, launch } = setup({ reconcile: () => lookup.promise });
+    await queue.submit(job(1));
+    await queue.reconcile();
+    await queue.submit(job(2));
+    const sweep = queue.reconcile();
+    try {
+      await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+    } finally {
+      lookup.resolve(undefined);
+      await sweep;
+    }
+  });
   it("bounds a stalled lookup and ignores its late receipt without freeing the hold", async () => {
     const first = job(1);
     const late = createDeferred<ReturnType<typeof receipt>>();
@@ -251,6 +265,7 @@ describe("guest worker queue", () => {
     const sweep = queue.reconcile().catch((error: unknown) => error);
     try {
       await vi.waitFor(() => expect(launch).toHaveBeenCalledTimes(2));
+      expect(await sweep).toBeInstanceOf(Error);
     } finally {
       late.resolve(receipt(first, 10));
       await sweep;

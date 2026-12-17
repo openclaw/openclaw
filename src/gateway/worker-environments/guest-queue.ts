@@ -81,7 +81,7 @@ export function createGuestWorkerQueue({
     const { operationId, grantedAtMs, heldSeconds } = ticket;
     let observed = ticket;
     if (grantedAtMs === null) {
-      return;
+      return false;
     }
     if (
       !ticket.stopRequested &&
@@ -89,12 +89,12 @@ export function createGuestWorkerQueue({
     ) {
       const stopped = await cancel(ticket);
       if (!stopped || stopped.outcome) {
-        return;
+        return false;
       }
       observed = stopped;
     }
     if (launching.has(operationId)) {
-      return;
+      return false;
     }
     const lookupSignal = AbortSignal.any([
       signal,
@@ -109,7 +109,9 @@ export function createGuestWorkerQueue({
         throw new Error("Guest worker receipt does not match the operation");
       }
       await store.guestTicket({ kind: "settle", receipt }, active);
+      return true;
     }
+    return false;
   }
   let pass: Promise<void> | undefined;
   async function drain() {
@@ -120,28 +122,35 @@ export function createGuestWorkerQueue({
     };
     try {
       const tickets = await store.guestTicket({ kind: "sweep" }, active);
-      await Promise.all(
-        tickets.filter((t) => t.grantedAtMs !== null).map((t) => inspect(t).catch(collect)),
-      );
-      for (const ticket of tickets) {
-        if (ticket.grantedAtMs !== null) {
-          continue;
+      const waiting = tickets.filter((ticket) => ticket.grantedAtMs === null);
+      const fillSlots = async () => {
+        while (waiting.length > 0) {
+          const ticket = waiting[0]!;
+          if (!route.isCurrent(ticket)) {
+            await cancel(ticket);
+          } else {
+            const [grant] = await store.guestTicket(
+              { kind: "grant", operationId: ticket.operationId, limits },
+              () => authorize(ticket),
+            );
+            if (!grant) {
+              return;
+            }
+            if (grant.grantedAtMs !== null && !grant.outcome) {
+              launches.push(launch(grant).catch(collect));
+            }
+          }
+          waiting.shift();
         }
-        if (!route.isCurrent(ticket)) {
-          await cancel(ticket);
-          continue;
+      };
+      let admissions = fillSlots().catch(collect);
+      const check = async (ticket: GuestWorkerTicket) => {
+        if (ticket.grantedAtMs !== null && (await inspect(ticket))) {
+          admissions = admissions.then(fillSlots).catch(collect);
         }
-        const [grant] = await store.guestTicket(
-          { kind: "grant", operationId: ticket.operationId, limits },
-          () => authorize(ticket),
-        );
-        if (!grant) {
-          break;
-        }
-        if (grant.grantedAtMs !== null && !grant.outcome) {
-          launches.push(launch(grant).catch(collect));
-        }
-      }
+      };
+      await Promise.all(tickets.map((ticket) => check(ticket).catch(collect)));
+      await admissions;
     } finally {
       pass = undefined;
       await Promise.all(launches);
