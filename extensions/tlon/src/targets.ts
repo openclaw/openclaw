@@ -1,5 +1,5 @@
-import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { scot } from "@urbit/aura";
+import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 type TlonTarget =
   | { kind: "dm"; ship: string }
   | { kind: "club"; clubId: string }
@@ -96,53 +96,63 @@ export function resolveTlonOutboundTarget(to?: string | null) {
       error: new Error(`Invalid Tlon target. Use ${formatTargetHint()}`),
     };
   }
-  return {ok:true as const,to:tlonTargetId(parsed)};
+  return { ok: true as const, to: tlonTargetId(parsed) };
 }
 
-export function tlonTargetId(target:TlonTarget){
-  return target.kind==="dm"?target.ship:target.kind==="club"?`club:${target.clubId}`:target.nest;
+export function tlonTargetId(target: TlonTarget) {
+  return target.kind === "dm"
+    ? target.ship
+    : target.kind === "club"
+      ? `club:${target.clubId}`
+      : target.nest;
 }
 
 export function formatTargetHint(): string {
   return "dm/~sampel-palnet | ~sampel-palnet | club:0v1.abcde | chat/~host-ship/channel | group:~host-ship/channel";
 }
 
-export function normalizeTlonPostId(input:string|number):string|undefined {
-  if(typeof input === "number" && !Number.isSafeInteger(input)) {
+export function normalizeTlonPostId(input: string | number): string | undefined {
+  if (typeof input === "number" && !Number.isSafeInteger(input)) {
     return undefined;
   }
-  const raw=String(input).trim();
+  const raw = String(input).trim();
   if (!/^(?:[1-9]\d{0,38}|[1-9]\d{0,2}(?:\.\d{3}){1,12})$/u.test(raw)) {
     return undefined;
   }
-  return raw.replaceAll(".","");
+  return raw.replaceAll(".", "");
 }
 
-export function normalizeTlonChatPostId(input:string|number) {
-  const match=/^(~[a-z]+(?:-{1,2}[a-z]+)*)\/([\d.]+)$/u.exec(String(input).trim());
-  const id=match?.[2] && normalizeTlonPostId(match[2]);
-  return match && id ? `${match[1]}/${scot("ud",BigInt(id))}` : undefined;
+export function normalizeTlonChatPostId(input: string | number) {
+  const match = /^(~[a-z]+(?:-{1,2}[a-z]+)*)\/([\d.]+)$/u.exec(String(input).trim());
+  const id = match?.[2] && normalizeTlonPostId(match[2]);
+  return match && id ? `${match[1]}/${scot("ud", BigInt(id))}` : undefined;
 }
 
-export function isTlonDmParent(root:string,peer:string,ownShip:string) {
-  return root.startsWith(peer+"/") || root.startsWith(ownShip+"/");
+export function isTlonDmParent(root: string, peer: string, ownShip: string) {
+  return root.startsWith(peer + "/") || root.startsWith(ownShip + "/");
 }
 
-export function resolveTlonThreadRoot(target:TlonTarget,threadId?:string|number|null,replyTo?:string|number|null) {
-  const input=threadId ?? replyTo;
-  if(input == null) {
+export function resolveTlonThreadRoot(
+  target: TlonTarget,
+  threadId?: string | number | null,
+  replyTo?: string | number | null,
+) {
+  const input = threadId ?? replyTo;
+  if (input == null) {
     return undefined;
   }
-  if(target.kind!=="group"){
-    const root=normalizeTlonChatPostId(input);
-    if(!root || (replyTo != null && root!==normalizeTlonChatPostId(replyTo))){
+  if (target.kind !== "group") {
+    const root = normalizeTlonChatPostId(input);
+    if (!root || (replyTo != null && root !== normalizeTlonChatPostId(replyTo))) {
       throw new Error("Use one Tlon root post ID in the form ~author/1.234 for DMs and clubs.");
     }
     return root;
   }
-  const root=normalizeTlonPostId(input);
-  if(!root || (replyTo != null && root!==normalizeTlonPostId(replyTo))) {
-    throw new Error("Use one numeric Tlon root post ID. A channel reply cannot target a nested reply.");
+  const root = normalizeTlonPostId(input);
+  if (!root || (replyTo != null && root !== normalizeTlonPostId(replyTo))) {
+    throw new Error(
+      "Use one numeric Tlon root post ID. A channel reply cannot target a nested reply.",
+    );
   }
   return root;
 }

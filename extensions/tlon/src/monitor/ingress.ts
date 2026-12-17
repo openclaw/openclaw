@@ -12,7 +12,7 @@ import {
   readStringField as readString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getTlonRuntime } from "../runtime.js";
-import { normalizeTlonChatPostId,normalizeTlonPostId } from "../targets.js";
+import { normalizeTlonChatPostId, normalizeTlonPostId } from "../targets.js";
 import { UrbitAuthError, UrbitHttpError } from "../urbit/errors.js";
 
 const TLON_INGRESS_PAYLOAD_VERSION = 1;
@@ -81,31 +81,39 @@ export function decodeTlonChannelsEvent(event: unknown) {
   const parentId = reply ? normalizeTlonPostId(readString(post, "id") ?? "") : undefined;
   if (reply) {
     const seal = asRecord(replySet?.seal);
-    if (!parentId || [seal?.["parent-id"], seal?.parent].some(
-      (id) => id != null && ((typeof id !== "string" && typeof id !== "number") || normalizeTlonPostId(id) !== parentId),
-    )) {
+    if (
+      !parentId ||
+      [seal?.["parent-id"], seal?.parent].some(
+        (id) =>
+          id != null &&
+          ((typeof id !== "string" && typeof id !== "number") ||
+            normalizeTlonPostId(id) !== parentId),
+      )
+    ) {
       return null;
     }
   }
-  return {nest,messageId,content,parentId};
+  return { nest, messageId, content, parentId };
 }
 
 export function decodeTlonChatEvent(event: unknown) {
   const envelope = asRecord(event);
-  const response=asRecord(envelope?.response);
-  const reply=asRecord(response?.reply);
+  const response = asRecord(envelope?.response);
+  const reply = asRecord(response?.reply);
   const id = readString(envelope, "id");
-  if(!envelope || !id){
+  if (!envelope || !id) {
     return null;
   }
-  if(reply){
-    const parentId=normalizeTlonChatPostId(id);
-    const messageId=normalizeTlonChatPostId(readString(reply,"id") ?? "");
-    const essay=asRecord(asRecord(asRecord(reply.delta)?.add)?.memo);
-    return parentId && messageId && essay ? {messageId,whom:envelope.whom,essay,parentId}:null;
+  if (reply) {
+    const parentId = normalizeTlonChatPostId(id);
+    const messageId = normalizeTlonChatPostId(readString(reply, "id") ?? "");
+    const essay = asRecord(asRecord(asRecord(reply.delta)?.add)?.memo);
+    return parentId && messageId && essay
+      ? { messageId, whom: envelope.whom, essay, parentId }
+      : null;
   }
-  const essay=asRecord(asRecord(response?.add)?.essay);
-  return essay ? {messageId:id,whom:envelope.whom,essay,parentId:undefined}:null;
+  const essay = asRecord(asRecord(response?.add)?.essay);
+  return essay ? { messageId: id, whom: envelope.whom, essay, parentId: undefined } : null;
 }
 
 function decodeTlonIngressPayload(

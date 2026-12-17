@@ -11,8 +11,8 @@ if (!textSender) {
 }
 const targets = [
   { name: "DM", to: "~nec", threadId: undefined },
-  { name:"DM reply",to:"~nec",threadId:"~nec/1.234" },
-  { name:"club reply",to:"club:0v1.abcde",threadId:"~zod/1.234" },
+  { name: "DM reply", to: "~nec", threadId: "~nec/1.234" },
+  { name: "club reply", to: "club:0v1.abcde", threadId: "~zod/1.234" },
   { name: "group", to: "chat/~nec/general", threadId: undefined },
   { name: "thread", to: "chat/~nec/general", threadId: "1700000000000" },
 ];
@@ -192,33 +192,45 @@ describe("tlon outbound loopback", () => {
       const { response, payload } = await accepted.promise;
       expect(onPlatformSendDispatch).toHaveBeenCalledTimes(1);
       const memo = { content: [{ inline: ["accepted message"] }], author: "~zod" };
-      const writ={id:threadId,delta:{reply:{
-        id:expect.stringMatching(/^~zod\/[\d.]+$/u),meta:null,
-        delta:{add:{"reply-essay":{...memo,blob:null},time:null}},
-      }}};
+      const writ = {
+        id: threadId,
+        delta: {
+          reply: {
+            id: expect.stringMatching(/^~zod\/[\d.]+$/u),
+            meta: null,
+            delta: { add: { "reply-essay": { ...memo, blob: null }, time: null } },
+          },
+        },
+      };
       expect(payload).toMatchObject([
-        name==="DM reply" ? {app:"chat",mark:"chat-dm-action-2",json:{ship:"~nec",diff:writ}} :
-        name==="club reply" ? {app:"chat",mark:"chat-club-action-2",json:{id:"0v1.abcde",diff:{uid:"0v4",delta:{writ}}}} :
-        name === "DM"
-          ? {
-              app: "chat",
-              mark: "chat-dm-action",
-              json: { ship: "~nec", diff: { delta: { add: { memo } } } },
-            }
-          : {
-              app: "channels",
-              mark: "channel-action-1",
-              json: {
-                channel: {
-                  nest: "chat/~nec/general",
-                  action: {
-                    post: threadId
-                      ? { reply: { id: "1.700.000.000.000", action: { add: memo } } }
-                      : { add: memo },
+        name === "DM reply"
+          ? { app: "chat", mark: "chat-dm-action-2", json: { ship: "~nec", diff: writ } }
+          : name === "club reply"
+            ? {
+                app: "chat",
+                mark: "chat-club-action-2",
+                json: { id: "0v1.abcde", diff: { uid: "0v4", delta: { writ } } },
+              }
+            : name === "DM"
+              ? {
+                  app: "chat",
+                  mark: "chat-dm-action",
+                  json: { ship: "~nec", diff: { delta: { add: { memo } } } },
+                }
+              : {
+                  app: "channels",
+                  mark: "channel-action-1",
+                  json: {
+                    channel: {
+                      nest: "chat/~nec/general",
+                      action: {
+                        post: threadId
+                          ? { reply: { id: "1.700.000.000.000", action: { add: memo } } }
+                          : { add: memo },
+                      },
+                    },
                   },
                 },
-              },
-            },
       ]);
       controller.abort(new Error("authority closed after poke acceptance"));
       response.writeHead(204);
@@ -234,17 +246,23 @@ describe("tlon outbound loopback", () => {
   );
 
   it.each([
-    {to:"chat/~nec/general",threadId:"1.700.000",replyToId:"1700001"},
-    {to:"chat/~nec/general",threadId:"bad"},
-    {to:"~nec",threadId:"1700000"},
-    {to:"~nec",threadId:"~bus/1.234"},
-    {to:"~nec",threadId:"~zod/1.234",replyToId:"~nec/1.234"},
-    {to:"~nec",threadId:"~nec/1.234/more"},
-    {to:"club:0v1.abcde",threadId:"1700000"},
-  ])("refuses an invalid thread before login ($to)",async (target)=>{
-    const requests=vi.fn();
-    const port=await listenLoopback((req,res)=>{requests(req.url);res.writeHead(400);res.end();});
-    await expect(textSender!({cfg:loopbackConfig(port),...target,text:"Invalid"})).rejects.toThrow(/Tlon/);
+    { to: "chat/~nec/general", threadId: "1.700.000", replyToId: "1700001" },
+    { to: "chat/~nec/general", threadId: "bad" },
+    { to: "~nec", threadId: "1700000" },
+    { to: "~nec", threadId: "~bus/1.234" },
+    { to: "~nec", threadId: "~zod/1.234", replyToId: "~nec/1.234" },
+    { to: "~nec", threadId: "~nec/1.234/more" },
+    { to: "club:0v1.abcde", threadId: "1700000" },
+  ])("refuses an invalid thread before login ($to)", async (target) => {
+    const requests = vi.fn();
+    const port = await listenLoopback((req, res) => {
+      requests(req.url);
+      res.writeHead(400);
+      res.end();
+    });
+    await expect(
+      textSender!({ cfg: loopbackConfig(port), ...target, text: "Invalid" }),
+    ).rejects.toThrow(/Tlon/);
     expect(requests).not.toHaveBeenCalled();
   });
 

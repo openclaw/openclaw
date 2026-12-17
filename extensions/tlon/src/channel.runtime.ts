@@ -6,7 +6,13 @@ import type {
 import type { ChannelOutboundAdapter } from "openclaw/plugin-sdk/channel-send-result";
 import { runChannelProbe } from "openclaw/plugin-sdk/text-utility-runtime";
 import { monitorTlonProvider } from "./monitor/index.js";
-import { formatTargetHint, isTlonDmParent, normalizeShip, parseTlonTarget, resolveTlonThreadRoot } from "./targets.js";
+import {
+  formatTargetHint,
+  isTlonDmParent,
+  normalizeShip,
+  parseTlonTarget,
+  resolveTlonThreadRoot,
+} from "./targets.js";
 import { resolveTlonAccount } from "./types.js";
 import { authenticate } from "./urbit/auth.js";
 import { ssrfPolicyFromDangerouslyAllowPrivateNetwork } from "./urbit/context.js";
@@ -52,10 +58,10 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
   if (!parsed) {
     throw new Error(`Invalid Tlon target. Use ${formatTargetHint()}`);
   }
-  const root=resolveTlonThreadRoot(parsed,threadId,replyToId);
+  const root = resolveTlonThreadRoot(parsed, threadId, replyToId);
   const account = resolvedAccount as ConfiguredTlonAccount;
   const fromShip = normalizeShip(account.ship);
-  if (root && parsed.kind==="dm" && !isTlonDmParent(root,parsed.ship,fromShip)) {
+  if (root && parsed.kind === "dm" && !isTlonDmParent(root, parsed.ship, fromShip)) {
     throw new Error("The Tlon root author must be a participant in the selected DM.");
   }
 
@@ -105,13 +111,20 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
       api,
       fromShip,
       toShip: parsed.ship,
-      parentId:root,
+      parentId: root,
       story,
       kind,
     });
   }
   if (parsed.kind === "club") {
-    return await sendClubMessageWithStory({ api, fromShip, clubId: parsed.clubId, story, kind, parentId:root });
+    return await sendClubMessageWithStory({
+      api,
+      fromShip,
+      clubId: parsed.clubId,
+      story,
+      kind,
+      parentId: root,
+    });
   }
   return await sendGroupMessageWithStory({
     api,

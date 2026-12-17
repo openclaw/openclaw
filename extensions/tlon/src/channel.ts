@@ -41,7 +41,7 @@ function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRoutePara
     return null;
   }
   const isGroup = parsed.kind !== "dm";
-  const peerId=tlonTargetId(parsed);
+  const peerId = tlonTargetId(parsed);
 
   return buildChannelOutboundSessionRoute({
     cfg: params.cfg,
@@ -56,7 +56,7 @@ function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRoutePara
     chatType: isGroup ? "group" : "direct",
     from: parsed.kind === "group" ? `tlon:group:${peerId}` : `tlon:${peerId}`,
     to: `tlon:${peerId}`,
-    threadId: resolveTlonThreadRoot(parsed,params.threadId,params.replyToId),
+    threadId: resolveTlonThreadRoot(parsed, params.threadId, params.replyToId),
   });
 }
 
@@ -148,23 +148,25 @@ export const tlonPlugin = createChatChannelPlugin<
         }),
     },
     doctor: tlonDoctor,
-    threading:{
-      threadAddressing:"message",
-      operations:{
-        reply:{
-          action:"send",
-          resolveTarget:({target,threadId,replyTo})=>{
-            const peer=parseTlonTarget(target);
-            const root=peer && resolveTlonThreadRoot(peer,threadId,replyTo);
+    threading: {
+      threadAddressing: "message",
+      operations: {
+        reply: {
+          action: "send",
+          resolveTarget: ({ target, threadId, replyTo }) => {
+            const peer = parseTlonTarget(target);
+            const root = peer && resolveTlonThreadRoot(peer, threadId, replyTo);
             if (!peer || !root) {
-              throw new Error("Use --target with a Tlon channel, DM or club and --thread-id with the root post ID.");
+              throw new Error(
+                "Use --target with a Tlon channel, DM or club and --thread-id with the root post ID.",
+              );
             }
-            return {target:tlonTargetId(peer),threadId:root};
+            return { target: tlonTargetId(peer), threadId: root };
           },
         },
       },
-      resolveReplyTransport:({threadId,replyToIsExplicit})=>threadId && !replyToIsExplicit ?
-        {threadId,replyToId:String(threadId)} : null,
+      resolveReplyTransport: ({ threadId, replyToIsExplicit }) =>
+        threadId && !replyToIsExplicit ? { threadId, replyToId: String(threadId) } : null,
     },
     messaging: {
       targetPrefixes: ["tlon"],
