@@ -10,7 +10,7 @@ import {
   evaluateInstalledPackageBudget,
   measureInstalledPackageTree,
 } from "../../../check-openclaw-installed-package-budget.mts";
-import { runCancelableCommand } from "../../../lib/cancelable-command.mts";
+import { isCommandCancellation, runCancelableCommand } from "../../../lib/cancelable-command.mts";
 import { toErrorObject } from "../../../lib/error-format.mts";
 import { hasUnjoinedWork, runManagedCommand } from "../../../lib/managed-child-process.mts";
 import { resolveNpmJsonString } from "../../../lib/npm-json-output.mts";
@@ -20,6 +20,7 @@ import {
   compareReleaseVersions,
   parseReleaseVersion,
 } from "../../../lib/release-version.mjs";
+import { applyMockOpenAiModelConfig } from "../fixtures/mock-openai-config.mjs";
 import {
   packFirstHopUpdateFixture,
   packTransformedFixture,
@@ -280,7 +281,7 @@ async function ready(name, port) {
     "--expect",
     "ready",
     "--timeout-ms",
-    "30000",
+    savedFailureAlert ? "120000" : "30000",
     "--attempt-timeout-ms",
     "1000",
     "--out",
@@ -294,6 +295,8 @@ process.exitCode = await runCancelableCommand(async (signal) => {
   let fixtureInstalled = false;
   let alertFixture;
   let reportSavedAlertSuccess;
+  let mockController;
+  let mockCompletion;
   const failures = [];
   const followUps = [];
   let fingerprint;
@@ -522,9 +525,40 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "install",
         `npm:@openclaw/slack@${driverVersion}`,
       ]);
+      const mockPort = await freePort();
+      const mockLog = fs.openSync(path.join(artifacts, "saved-alert-model.log"), "w");
+      env.OPENAI_API_KEY = "sk-openclaw-upgrade-survivor";
+      mockController = new AbortController();
+      mockCompletion = runManagedCommand({
+        bin: process.execPath,
+        args: ["scripts/e2e/mock-openai-server.mjs"],
+        cwd: root,
+        env: {
+          ...env,
+          MOCK_PORT: String(mockPort),
+          MOCK_REQUEST_LOG: path.join(artifacts, "saved-alert-model-requests.jsonl"),
+        },
+        stdio: ["ignore", mockLog, mockLog],
+        signal: AbortSignal.any([commandSignal, mockController.signal]),
+        timeoutMs: Math.max(1, workDeadline - Date.now()),
+        requireProcessTreeExit: true,
+      })
+        .then(
+          (exitCode) => new Error(`Saved-alert mock model exited unexpectedly: ${exitCode}`),
+          (error) => error,
+        )
+        .finally(() => fs.closeSync(mockLog));
+      await run("saved-alert-model-ready", "bash", [
+        "-c",
+        'source "$1"; openclaw_e2e_wait_mock_openai "$2"',
+        "fixture",
+        "scripts/lib/openclaw-e2e-instance.sh",
+        String(mockPort),
+      ]);
       const configured = readJson(env.OPENCLAW_CONFIG_PATH);
+      applyMockOpenAiModelConfig(configured, { mockPort });
       configured.plugins.allow = [
-        ...new Set([...(configured.plugins.allow ?? []), "slack", "telegram"]),
+        ...new Set([...(configured.plugins.allow ?? []), "slack", "telegram", "openai"]),
       ];
       configured.plugins.entries ??= {};
       configured.plugins.entries.telegram = { enabled: true };
@@ -1135,6 +1169,18 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         fingerprint.stores = stores;
       }
     } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (mockCompletion) {
+    mockController.abort();
+    const error = await mockCompletion;
+    writeJson("saved-alert-model-cleanup", {
+      processTreeState: hasUnjoinedWork(error) ? "unjoined" : "terminated",
+      expectedStop: isCommandCancellation(error),
+      ...(isCommandCancellation(error) ? {} : { error: String(error) }),
+    });
+    if (!isCommandCancellation(error)) {
       failures.push(error);
     }
   }
