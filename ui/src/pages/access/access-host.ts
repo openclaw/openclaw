@@ -35,7 +35,11 @@ export type AccessHost = {
       surface: "plugin-dock";
     }) => Promise<string | null>;
   };
-  agents: { readonly defaultId: string | null; readonly selectedId: string | null };
+  agents: {
+    readonly defaultId: string | null;
+    readonly selectedId: string | null;
+    loadIdentities: (agentIds: readonly string[]) => void;
+  };
   config: {
     readonly canPatch: boolean;
     patch: (
@@ -107,6 +111,7 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
       get selectedId() {
         return context.agentSelection.state.selectedId;
       },
+      loadIdentities: (agentIds) => void context.agentIdentity.ensure(agentIds),
     },
     config: {
       get canPatch() {
