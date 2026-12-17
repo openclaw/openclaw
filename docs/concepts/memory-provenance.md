@@ -312,6 +312,24 @@ still marks subsequent assistant output in that turn as untrusted. Short-term re
 sources, so existing claims keep their provenance; new claims use the file's
 current classification.
 
+### Memory SDK migration
+
+Memory plugins can remove `supportsWorkspaceMemoryReadSources` and
+`classifyWorkspaceMemoryPaths`; OpenClaw no longer invokes them. The shipped
+provenance helpers remain callable with their existing signatures:
+
+| Helper                               | Current behavior                                                            |
+| ------------------------------------ | --------------------------------------------------------------------------- |
+| `readMemoryArtifactProvenance`       | Returns `undefined`.                                                        |
+| `recordCuratedMemoryArtifactRewrite` | Records nothing and returns `undefined`.                                    |
+| `captureMemoryReadSource`            | Performs the supplied read and returns its result with `source: undefined`. |
+| `listMemoryArtifactProvenance`       | Returns retained historical writes.                                         |
+
+Use ordinary workspace file operations for new reads and writes. Use
+`listHistoricalMemoryArtifactWrites` from
+`openclaw/plugin-sdk/memory-core-host-runtime-core` when historical write evidence
+is needed. No removal date has been set for the deprecated helpers.
+
 ## Related
 
 - [`memory forget` command reference](/cli/memory#memory-forget)

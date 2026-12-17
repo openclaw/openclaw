@@ -86,6 +86,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
     const resourcesById = new Map(currentResources.map((resource) => [resource.id, resource]));
     const resourceId = params.resourceId === undefined ? declared?.id : params.resourceId;
     const resourceKey = resourceId ? resourceWorkspaceKey("", resourceId) : undefined;
+    const current = resourceId ? resourcesById.get(resourceId) : undefined;
     const sources: Array<{ namespace: string; key: string; physicalRoot?: string }> = resourceKey
       ? [{ namespace: `workspace-resource-${resourceKey}`, key: resourceKey }]
       : [{ namespace: "workspace-files", key: localKey }];
@@ -109,17 +110,13 @@ export async function listHistoricalMemoryArtifactWrites(params: {
     let targetRoot = resourceKey
       ? undefined
       : resolveIdentityPathViaExistingAncestorSync(params.workspaceDir);
-    const legacyKeys = new Set([localKey]);
+    const legacyKeys = new Set(current?.legacyWorkspaceKeys ?? [localKey]);
     const physicalKeys = new Set<string>();
     if (resourceKey) {
       const stored = asNullableRecord(
         await historyStore("workspace-resource-identities").lookup(resourceKey),
       );
-      const current = resourceId ? resourcesById.get(resourceId) : undefined;
       const declaredHostRoot = current?.hostRoot;
-      for (const key of current?.legacyWorkspaceKeys ?? []) {
-        legacyKeys.add(key);
-      }
       const storedHostRoot =
         stored?.version === 1 && stored.id === resourceId ? stored.hostRoot : undefined;
       const physicalRoot = declaredHostRoot === undefined ? storedHostRoot : declaredHostRoot;

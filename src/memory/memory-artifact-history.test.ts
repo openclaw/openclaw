@@ -397,9 +397,15 @@ it("retains the declared archive key after a logical symlink is redirected", () 
       key(replacementKey, "MEMORY.md"),
       row(replacementKey, "MEMORY.md", "replacement"),
     );
-    declareAgentWorkspaceAccess(first, { version: 1, id: `replacement-${stateDir}` });
     await fs.unlink(first);
     await fs.symlink(replacementRoot, first, linkType);
+    expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: first })).toEqual([
+      { relativePath: "MEMORY.md", provenance: observation("original") },
+    ]);
+    expect(
+      await listHistoricalMemoryArtifactWrites({ workspaceDir: first, resourceId: null }),
+    ).toEqual([{ relativePath: "MEMORY.md", provenance: observation("replacement") }]);
+    declareAgentWorkspaceAccess(first, { version: 1, id: `replacement-${stateDir}` });
     expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: alias })).toEqual([
       { relativePath: "MEMORY.md", provenance: observation("original") },
     ]);

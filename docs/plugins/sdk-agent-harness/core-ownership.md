@@ -137,8 +137,8 @@ stale local copy.
 A remote workspace may supply the same `{ version: 1, id }` descriptor to
 `declareAgentWorkspaceAccess` and `registerAgentWorkspaceAccess`. Use a stable,
 provider-qualified ID for the selected remote root. The ID lets `memory forget`
-read retained write history from older versions. It grants no file access and
-does not trigger provenance admission, migration, or quarantine enforcement.
+read retained write history. It grants no access or quarantine enforcement.
+For retired callbacks and adapters, see [memory SDK migration](/concepts/memory-provenance#memory-sdk-migration).
 
 Async Skill preparation can use the binding's optional `loadSkills` callback.
 It reads workspace-owned Skill roots on the Harness, while bundled and
