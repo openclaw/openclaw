@@ -758,6 +758,52 @@ it("seals an authenticated session-only edit after recapturing its report conver
             to: "42",
             accountId: "tg-reports",
           });
+          await dispatchGatewayRequestInProcess(
+            "cron.update",
+            {
+              id: created.id,
+              patch: {
+                delivery: { mode: "announce", channel: "telegram", to: "42" },
+                failureAlert: { channel: "slack", accountId: "slack-alerts" },
+              },
+            },
+            options,
+          );
+          const pinned = expectDefined(await readJob(fixture, created.id), "pinned alert");
+          expect(pinned.failureAlert).toEqual({ channel: "slack", accountId: "slack-alerts" });
+          expect(pinned.operatorSource?.executionRevision).toBe(
+            resolveCronOperatorExecutionRevision(pinned),
+          );
+          await dispatchGatewayRequestInProcess(
+            "cron.update",
+            {
+              id: created.id,
+              patch: {
+                payload: { kind: "agentTurn", message: "Report the updated result" },
+                failureAlert: { channel: null },
+              },
+            },
+            options,
+          );
+          const edited = expectDefined(await readJob(fixture, created.id), "edited report");
+          expect(edited.ownerProfileId).toBe(pinned.ownerProfileId);
+          expect(edited.sourceConversation).toEqual(pinned.sourceConversation);
+          expect(edited.delivery).toEqual(pinned.delivery);
+          expect(edited.payload).toMatchObject({
+            kind: "agentTurn",
+            message: "Report the updated result",
+          });
+          expect(edited.failureAlert).toEqual({});
+          expect(edited.operatorSource?.executionRevision).toBe(
+            resolveCronOperatorExecutionRevision(edited),
+          );
+          expect(
+            await resolveAlertTarget(
+              fixture.cfg,
+              cronNotificationJob(edited),
+              expectDefined(resolveFailureAlert(fixture.state, edited), "edited alert"),
+            ),
+          ).toMatchObject({ ok: true, channel: "telegram", to: "42", accountId: "tg-reports" });
         } finally {
           authority.release();
         }
