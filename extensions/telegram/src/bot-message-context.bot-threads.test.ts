@@ -25,6 +25,7 @@ import {
 } from "./bot.create-telegram-bot.native-pipeline.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { TelegramConfigSchema } from "./config-schema.js";
+import { getTelegramRuntime } from "./runtime.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import { createForumTopicTelegram } from "./send-forum-topics.js";
 import {
@@ -157,6 +158,39 @@ describe("Telegram bot-created topic mention policy", () => {
       TopicName: "Bot topic",
       SessionKey: "agent:agent-b:telegram:group:-10042001:topic:99",
     });
+  });
+
+  it("admits a bot-owned photo when the account topic directory is unavailable", async () => {
+    const cfg = config({ requireMention: true, requireMentionInBotThreads: false });
+    const bot = await createBot(false, true, cfg);
+    await createTopic(cfg);
+    resetTelegramTopicNameCacheForTest();
+    const scope = resolveTelegramAccountTopicCacheScope(storePath, "default");
+    const hash = createHash("sha256").update(scope).digest("hex").slice(0, 16);
+    const state = getTelegramRuntime().state;
+    const open = state.openKeyedStoreV2.bind(state);
+    const failedRead = vi.fn();
+    const spy = vi.spyOn(state, "openKeyedStoreV2").mockImplementation((options) => {
+      const store = open(options);
+      if (options.namespace === `telegram.topic-name-cache.${hash}`) {
+        vi.spyOn(store, "entries").mockImplementationOnce(async () => {
+          failedRead();
+          throw new Error("Directory unavailable");
+        });
+      }
+      return store;
+    });
+    try {
+      await receive(bot, { ...topicMessage(""), text: undefined, photo });
+      expect(failedRead).toHaveBeenCalledOnce();
+      expect(apiCalls).toHaveBeenCalledWith("getFile", expect.anything());
+      expect(harness.replySpy).toHaveBeenCalledOnce();
+      expect((await readTelegramTopicSnapshot(String(groupChat.id), scope)).get(99)?.name).toBe(
+        "Bot topic",
+      );
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("accepts text and media in its created topic after reopen while keeping parent and sender gates", async () => {

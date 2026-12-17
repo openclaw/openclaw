@@ -1,4 +1,4 @@
-import { projectSessionDeliveryChange } from "./metadata-projection.js";
+import { projectSessionDeliveryChange, projectThreadTitle } from "./metadata-projection.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
 import { deliveryWithoutMirroredTitle, sessionThreadTitleRoute } from "./thread-title.js";
@@ -81,17 +81,15 @@ export function preserveGenerationPrivateFields(
   const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
   const editTitle = !keepTitle && writesTitle && publicPatch.topicName !== topicName;
   const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
-  const editedRoute =
-    editTitle && !topicName
-      ? (sessionThreadTitleRoute({ delivery }) ?? publicPatch.topicNameRoute)
-      : topicNameRoute;
+  const editedRoute = editTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
+  const owner = editedRoute ? sessionThreadTitleRoute(persistedEntry) : undefined;
   const nextDelivery =
     scopedSnapshot && writesDelivery
       ? deliveryWithoutMirroredTitle(publicPatch)
       : editTitle
         ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })
         : delivery;
-  return {
+  const patch: Partial<InternalSessionEntry> = {
     ...publicPatch,
     ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
     persistedEntry.lifecycleRevision !== undefined
@@ -101,17 +99,36 @@ export function preserveGenerationPrivateFields(
     ...(keepTitle
       ? { topicName, topicNameRoute, topicNameSource, displayName: presentation.displayName }
       : {}),
-    ...(editTitle
-      ? {
-          topicNameSource: publicPatch.topicName ? publicPatch.topicNameSource : undefined,
-          topicNameRoute: publicPatch.topicName ? editedRoute : undefined,
-          ...(topicName && presentation.displayName === topicName
-            ? { displayName: publicPatch.topicName }
-            : {}),
-        }
-      : {}),
     ...(writesDelivery || nextDelivery !== delivery
       ? projectSessionDeliveryChange(presentation, nextDelivery)
+      : {}),
+  };
+  if (!editTitle) {
+    return patch;
+  }
+  if (editedRoute && (!topicName || owner !== editedRoute)) {
+    return {
+      ...patch,
+      ...projectThreadTitle(
+        presentation,
+        owner,
+        editedRoute,
+        publicPatch.topicName
+          ? { topicName: publicPatch.topicName, topicNameSource: publicPatch.topicNameSource }
+          : undefined,
+      ),
+    };
+  }
+  return {
+    ...patch,
+    topicNameSource: publicPatch.topicName ? publicPatch.topicNameSource : undefined,
+    topicNameRoute: publicPatch.topicName
+      ? topicName
+        ? topicNameRoute
+        : publicPatch.topicNameRoute
+      : undefined,
+    ...(topicName && presentation.displayName === topicName
+      ? { displayName: publicPatch.topicName }
       : {}),
   };
 }

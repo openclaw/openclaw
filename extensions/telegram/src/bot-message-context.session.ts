@@ -374,7 +374,7 @@ export async function buildTelegramInboundContextPayload(
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
   const scope = { storePath, sessionKey: route.sessionKey };
-  const useSavedTitle = dmThreadHasOwnSession && topicNameSource !== "explicit";
+  const useSavedTitle = dmThreadHasOwnSession && !msg.forum_topic_edited?.name?.trim();
   const prior = useSavedTitle
     ? await sessionRuntime.getSessionEntryAsync({
         ...scope,
