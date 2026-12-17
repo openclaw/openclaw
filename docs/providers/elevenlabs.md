@@ -43,7 +43,8 @@ export ELEVENLABS_API_KEY="..."
 ```
 
 Set `modelId` to `eleven_v3` to use ElevenLabs v3 TTS. OpenClaw keeps
-`eleven_multilingual_v2` as the default for existing installs.
+`eleven_multilingual_v2` as the default for existing installs. If an older config
+uses `model`, run `openclaw doctor --fix` to move it to `modelId`.
 
 OpenClaw no longer advertises `eleven_monolingual_v1`. Saved selections, including
 `agents.defaults.voiceModel.primary` and `fallbacks`, use `eleven_multilingual_v2`
