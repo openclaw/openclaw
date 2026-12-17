@@ -48,6 +48,7 @@ const domains = {
     "source.replace": true,
     "source.replace.group": true,
     "source.replace.inline": true,
+    "source.restoreFileProvenance": true,
     "source.state": true,
     "stage.append": true,
     "stage.discard": true,

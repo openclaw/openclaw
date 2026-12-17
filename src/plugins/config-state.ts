@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { isDeeplyFrozenPlainData } from "../shared/immutable-data.js";
 import {
@@ -54,6 +54,15 @@ export const createNormalizedPluginsConfig = (
 export const normalizePluginsConfig = (
   input?: OpenClawConfig["plugins"],
 ): NormalizedPluginsConfig => resolvePluginsConfigSnapshot(input).value;
+
+export function resolvePluginConfigObject(
+  config: OpenClawConfig | undefined,
+  pluginId: string,
+): Record<string, unknown> | undefined {
+  const plugins = normalizePluginsConfig(config?.plugins);
+  const pluginConfig = plugins.entries[pluginId]?.config;
+  return asOptionalRecord(pluginConfig);
+}
 
 type PluginsConfigSnapshot = {
   value: NormalizedPluginsConfig;

@@ -222,6 +222,7 @@ Validates a versioned Blobster design JSON file (or `-` for standard input) agai
 
 Options: `--force`, `--json`.
 
+- Pass the `id` from `openclaw agents list --json`. Deletion ignores case and surrounding whitespace. It rejects input that would require dropping, replacing, or truncating characters, even with `--force`.
 - The only configured agent cannot be deleted.
 - An agent that is no longer in config but still has a registered database (for example, after its directory was deleted by hand) can be deleted the same way. Deletion skips paths that are already gone and removes the agent's database registration, which stops Doctor's `Skipped missing registered agent database` warning. If any of the agent's paths still exist, the confirmation lists them before anything moves to Trash. An id with no config entry, deletion record, or registration is still reported as not found.
 - Without `--force`, interactive confirmation is required (fails in a non-TTY session; re-run with `--force`).

@@ -13,6 +13,7 @@ import {
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
 import {
+  copyAgentToolAvailability,
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
@@ -269,11 +270,10 @@ export function createWorkerGatewayToolRuntime(params: {
             codeModeShellAvailable:
               surface.presentation.codeMode.enabled &&
               hasCallableCodeModeShell(runtime.toolSearchCatalogRef?.current?.entries),
-            tools: projected.tools.map(({ name, description, parameters }) => ({
-              name,
-              description,
-              parameters,
-            })),
+            tools: projected.tools.map((tool) => {
+              const { name, description, parameters } = tool;
+              return copyAgentToolAvailability(tool, { name, description, parameters });
+            }),
             toolSchemaDirectoryPrompt: projected.toolSchemaDirectoryPrompt,
             runGrantedToolDirectory: projected.toolSchemaDirectoryPrompt
               ? buildRunGrantedToolDirectory(runtime.toolSearchCatalogRef)

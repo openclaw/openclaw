@@ -17,7 +17,6 @@ import {
 } from "../../../agents/agent-scope.js";
 import { resolveUserTimezone } from "../../../agents/date-time.js";
 import { runEmbeddedAgent } from "../../../agents/embedded-agent.js";
-import { createMemoryWriteProvenanceObserver } from "../../../agents/memory-write-provenance.js";
 import { SessionManager } from "../../../agents/sessions/index.js";
 import { resolveAgentTimeoutMs } from "../../../agents/timeout.js";
 import { resolveStateDir } from "../../../config/paths.js";
@@ -314,15 +313,6 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
     const entry = entryParts.join("\n");
 
     const memoryRoot = await root(memoryDir);
-    const provenanceObserver = createMemoryWriteProvenanceObserver({
-      mutationRoot: workspaceDir,
-      workspaceDir,
-      resolveOriginClass: () =>
-        transcript.status === "available" ? transcript.originClass : "agent",
-      sessionId: currentSessionId,
-      sessionKey: event.sessionKey,
-      now: () => now.getTime(),
-    });
     const memoryFilePath = await withFileLock(
       path.join(memoryDir, ".session-memory"),
       {
@@ -333,12 +323,7 @@ Reply with ONLY the slug, nothing else. Examples: "vendor-pitch", "api-design", 
       async () => {
         const filename = await resolveAvailableMemoryFilename({ memoryDir, dateStr, slug });
         const allocatedPath = path.join(memoryDir, filename);
-        await provenanceObserver.write({
-          absolutePath: allocatedPath,
-          contentBefore: "",
-          contentAfter: entry,
-          commit: () => memoryRoot.create(filename, entry, { encoding: "utf-8", atomic: true }),
-        });
+        await memoryRoot.create(filename, entry, { encoding: "utf-8", atomic: true });
         return allocatedPath;
       },
     );

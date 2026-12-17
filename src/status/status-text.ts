@@ -786,6 +786,7 @@ export async function buildStatusReplyParts(
     resolvedElevated: resolvedElevatedLevel,
     modelAuth: selectedModelAuth,
     selectedEndpoint: selectedResolution.endpoint,
+    selectedUnavailableReason: selectedResolution.unavailableReason,
     selectedCacheKey,
     activeModelAuth,
     uptimeValue: buildStatusUptimeValue(),

@@ -13,6 +13,7 @@ import { registerAgentHarness, getRegisteredAgentHarness } from "../agents/harne
 import * as runtimePlugins from "../agents/runtime-plugins.js";
 import { getReplyFromConfig } from "../auto-reply/reply/get-reply.js";
 import { clearConfigCache, getRuntimeConfig } from "../config/config.js";
+import { createSessionGoal } from "../config/sessions/goals.js";
 import {
   appendTranscriptMessage,
   loadSessionEntry,
@@ -33,6 +34,7 @@ import { listSessionStateEventsSince } from "../sessions/session-state-events.js
 import * as skillLibrarySelection from "../skills/library/selection.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
+import { progressCardStore } from "./progress-card-store.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
 import { handleGatewayRequest } from "./server-methods.js";
 import { handleChatSend } from "./server-methods/chat-send-handler.js";
@@ -173,6 +175,7 @@ async function rpc(
   method:
     | "chat.send"
     | "chat.history"
+    | "progressCard.refresh"
     | "chat.abort"
     | "sessions.abort"
     | "sessions.goal.update"
@@ -336,6 +339,29 @@ describe("Goal chat admission and continuation", () => {
     setSessionKey: (key) => {
       sessionKey = key;
     },
+  });
+
+  it("does not advance an idle goal when a progress refresh leaves the card unchanged", async () => {
+    await createSessionGoal({ ...scope(), objective: "Finish the checklist" });
+    await progressCardStore.put(sessionKey, { markdown: "Waiting" }, "main");
+    runEmbeddedAgent.mockImplementationOnce(async (params) => {
+      const reply = goalAgentResult(params.sessionId, "Status checked.");
+      return { ...reply, meta: { ...reply.meta, stopReason: "end_turn" } };
+    });
+    const response = await rpc("progressCard.refresh", {
+      sessionKey,
+      idempotencyKey: randomUUID(),
+    });
+    expect(response.mock.calls[0]?.[0]).toBe(true);
+    expect((await waitForGatewayActiveWork(30_000)).drained).toBe(true);
+    expect(runEmbeddedAgent.mock.calls[0]?.[0].inputProvenance?.sourceTool).toBe(
+      "progress_card_refresh",
+    );
+    expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+    expect(loadSessionEntry(scope())?.goal).toMatchObject({
+      status: "active",
+      continuationTurns: 0,
+    });
   });
 
   registerGoalAutomaticContinuationCases(scope, runEmbeddedAgent, rpc, goalStart, userMessages);
