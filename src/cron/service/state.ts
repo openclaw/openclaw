@@ -105,12 +105,6 @@ export type CronIdleAdmissionSource = { signal: AbortSignal; assertCurrent: () =
 export type DeferredNoticePickup =
   | number
   | {
-      refresh: {
-        job: CronStoredJob;
-        pickup: (notBeforeRunAtMs: number) => number | undefined;
-      };
-    }
-  | {
       toMs: number;
       edit?: { previousJob: CronStoredJob; nowMs: number };
       hookTo: number | undefined;
@@ -204,6 +198,7 @@ export type CronServiceDeps = {
   restoreDeferredSessionEvents?: (
     job: CronStoredJob,
     onOverflow?: () => void,
+    resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
   ) => Promise<(() => Promise<void>) | undefined>;
   deferredNoticeWarning?: (
     previous: CronStoredJob,

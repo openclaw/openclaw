@@ -21,7 +21,6 @@ import type {
   CronSchedulerOperations,
   CronSchedulerResult,
 } from "../store/scheduler-actor.types.js";
-import { isJobEnabled, isRecurringTimeSchedule } from "./jobs-scheduling.js";
 import { locked } from "./locked.js";
 import { watchCronProviderPushback } from "./provider-backoff.js";
 import { registerCronSchedulerRefresh } from "./run-queue-wake.js";
@@ -36,8 +35,6 @@ import { captureCronSchedulerSnapshot } from "./scheduler-config.js";
 import { runCronSchedulerMaintenance } from "./scheduler-maintenance.js";
 import { emit, type CronServiceState } from "./state.js";
 import { noteLoadedCronStoreCommit, runPostPersistCronNotifications } from "./store.js";
-import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
-import { refreshDeferredNoticesForUserTimezone } from "./wake.js";
 
 type ActorConnection = {
   assertCurrent: () => void;
@@ -51,45 +48,20 @@ type ActorConnection = {
   releaseRefresh: () => void;
   pending: Promise<void>;
   refreshAfter?: Promise<unknown>;
-  noticeUserTimezone?: string | null;
   nativeLost?: boolean;
 };
 
 const connections = new WeakMap<CronServiceState, ActorConnection>();
 const recoveries = new WeakSet<CronServiceState>();
 
-async function executeScheduler(
+function executeScheduler(
   state: CronServiceState,
   connection: ActorConnection,
   command: {
-    type: "cron.schedulerStart" | "cron.schedulerTick" | "cron.schedulerRefresh";
+    type: "cron.schedulerStart" | "cron.schedulerRefresh";
     input: CronSchedulerOperations["cron.schedulerStart"]["input"];
   },
 ): Promise<CronSchedulerResult> {
-  const userTimezone = command.input.snapshot.config.userTimezone ?? null;
-  if (connection.noticeUserTimezone !== userTimezone) {
-    let failed = false;
-    for (const job of state.store?.jobs ?? []) {
-      if (
-        isJobEnabled(job) &&
-        isRecurringTimeSchedule(job.schedule) &&
-        canReceiveDeferredSessionEvents(job) &&
-        job.activeHours &&
-        (job.activeHours.timezone ?? "user") === "user"
-      ) {
-        try {
-          await refreshDeferredNoticesForUserTimezone(state, job);
-        } catch (error) {
-          failed = true;
-          state.deps.log.warn(
-            { jobId: job.id, err: String(error) },
-            "cron: deferred notices could not follow the user timezone",
-          );
-        }
-      }
-    }
-    connection.noticeUserTimezone = failed ? undefined : userTimezone;
-  }
   if (connection.lease) {
     return connection.lease.execute(command);
   }
@@ -384,7 +356,7 @@ async function runCronSchedulerTick(
       }
       await runCronSchedulerMaintenance(state);
       const observedRevision = getCronJobsStoreRevision(state.deps.storeKey);
-      const result = await executeScheduler(state, connection, {
+      const result = await lease.execute({
         type: "cron.schedulerTick",
         input: {
           storeKey: state.deps.storeKey,

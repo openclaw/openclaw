@@ -97,8 +97,11 @@ while the job is waiting on a `user` window, the scheduler checks the new window
 without waiting for the old retry time. Recurring `every` and `cron`
 schedules skip an out-of-window occurrence and advance to the next scheduled time.
 Waiting webhooks follow the next eligible scheduled turn when the configured user
-timezone changes for a recurring job with a `user` window. Notices whose eligible
-occurrence has already passed remain available as overdue work.
+timezone changes for a recurring job with a `user` window. Pickup is checked when
+that job prepares a turn. Notices with an eligible occurrence at or before that
+turn, evaluated using the current window and timezone, remain available as overdue
+work. If no eligible pickup can be established, accepted notices keep their saved
+deadline for manual recovery.
 If nothing started, the job shows **Skipped** as its last result without adding a
 run to history. An explicit **Run now** attempt still appears in history.
 

@@ -322,6 +322,7 @@ export function createGatewayCronTargetResolver(
       liveAuthority?: AdmittedRunOperatorAuthority;
     },
     onOverflow?: () => void,
+    resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
   ) => {
     const key = jobKey(job.id);
     const store = inbox(key);
@@ -343,6 +344,49 @@ export function createGatewayCronTargetResolver(
     };
     const restore = async () => {
       const saved = await store.entries();
+      if (resolvePickup) {
+        const pendingPickup = (id: string, notice: Notice) =>
+          notice.revision !== undefined &&
+          notice.custody?.kind === "scheduled" &&
+          notice.custody.transportAtMs === undefined &&
+          waitingForRun(job, key, id, notice) &&
+          !isParkedOverflow(job, notice)
+            ? resolvePickup(notice.notBeforeRunAtMs, id)
+            : undefined;
+        for (let index = saved.length - 1; index >= 0; index--) {
+          const entry = saved[index]!;
+          const pickup = pendingPickup(entry.key, entry.value);
+          if (pickup === undefined || pickup === entry.value.notBeforeRunAtMs) {
+            continue;
+          }
+          const observed = await store.observe(entry.key);
+          if (!observed.value) {
+            withdrawAutomationSystemEvents("durableKey", entry.key);
+            saved.splice(index, 1);
+            continue;
+          }
+          entry.value = observed.value;
+          const currentPickup = pendingPickup(entry.key, entry.value);
+          if (currentPickup !== undefined && currentPickup !== entry.value.notBeforeRunAtMs) {
+            const notice = { ...entry.value, notBeforeRunAtMs: currentPickup };
+            const result = await store.compareAndApply(entry.key, observed.comparison, {
+              operation: "update",
+              action: "set",
+              value: notice,
+            });
+            if (result.status === "conflict") {
+              withdrawAutomationSystemEvents("durableKey", entry.key);
+              if (result.current.value) {
+                throw new Error("Deferred notice changed while moving its deadline");
+              }
+              saved.splice(index, 1);
+              continue;
+            }
+            entry.value = notice;
+          }
+          withdrawAutomationSystemEvents("durableKey", entry.key);
+        }
+      }
       if (paused) {
         withdrawAutomationSystemEvents("receiverKey", key);
       }
@@ -1129,9 +1173,13 @@ export function createGatewayCronTargetResolver(
         );
       }
     },
-    restoreDeferredSessionEvents: async (job: CronStoredJob, onOverflow?: () => void) =>
+    restoreDeferredSessionEvents: async (
+      job: CronStoredJob,
+      onOverflow?: () => void,
+      resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
+    ) =>
       canReceiveDeferredSessionEvents(job) && job.state.runningAtMs !== undefined
-        ? restoreAndEnqueueNotices(job, undefined, onOverflow)
+        ? restoreAndEnqueueNotices(job, undefined, onOverflow, resolvePickup)
         : undefined,
     async releaseDeferredSessionEvents() {
       await Promise.all(
@@ -1155,19 +1203,13 @@ export function createGatewayCronTargetResolver(
       return turns.enqueue(key, async () => {
         const store = inbox(key);
         const cancelled = typeof from === "number" ? cancelDispatches(key) : undefined;
-        const refresh = typeof to !== "number" && "refresh" in to ? to.refresh : undefined;
-        const destination =
-          typeof to === "number"
-            ? { toMs: to, edit: undefined, hookTo: to }
-            : "refresh" in to
-              ? undefined
-              : to;
-        const edit = destination?.edit;
-        const previousJob = refresh?.job ?? edit?.previousJob;
+        const { toMs, edit, hookTo } =
+          typeof to === "number" ? { toMs: to, edit: undefined, hookTo: to } : to;
         const saved = await store.entries();
-        const entries = previousJob
-          ? saved.filter(({ value }) => !isParkedOverflow(previousJob, value))
+        const entries = edit
+          ? saved.filter(({ value }) => !isParkedOverflow(edit.previousJob, value))
           : saved;
+        const previousJob = edit?.previousJob;
         let moveFrom = edit ? edit.nowMs + 1 : -1;
         if (edit && (edit.previousJob.state.nextRunAtMs ?? Infinity) <= edit.nowMs) {
           let latestPickup = -1;
@@ -1183,13 +1225,7 @@ export function createGatewayCronTargetResolver(
           (previousJob && isCronJobActive(jobId) ? previousJob.state.nextRunAtMs : undefined);
         for (const { key: id, value } of entries) {
           const hook = value.revision !== undefined && value.custody?.kind === "scheduled";
-          const pickup = refresh
-            ? hook
-              ? refresh.pickup(value.notBeforeRunAtMs)
-              : undefined
-            : hook
-              ? destination?.hookTo
-              : destination?.toMs;
+          const pickup = hook ? hookTo : toMs;
           const matches =
             hook && previousJob
               ? waitingForRun(previousJob, key, id, value) &&

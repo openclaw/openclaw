@@ -50,7 +50,6 @@ function resolveDeferredReceiver(
   nowMs: number,
   userTimezone?: string,
   hookAction?: DeferredHookAction,
-  exactPickup = false,
 ): { runAtMs: number; notBeforeRunAtMs: number; awaitingNextCheck?: true } | undefined {
   const next = job.state.nextRunAtMs;
   if (
@@ -124,15 +123,7 @@ function resolveDeferredReceiver(
               }),
         }
       : job.schedule;
-  const pickup = resolveActivePickup(
-    job,
-    schedule,
-    runAt,
-    nowMs,
-    userTimezone,
-    hookAction,
-    exactPickup,
-  );
+  const pickup = resolveActivePickup(job, schedule, runAt, nowMs, userTimezone, hookAction);
   if (pickup !== undefined) {
     return pickup === runAt ? occurrence : { runAtMs: pickup, notBeforeRunAtMs: pickup };
   }
@@ -177,10 +168,7 @@ function resolveActivePickup(
   }
   if (
     reachable === true &&
-    (!exactPickup ||
-      !isRecurringTimeSchedule(schedule) ||
-      (isCronWithinActiveHours(activeHours, runAt, userTimezone) &&
-        (pending === runAt || isCronWithinActiveHours(activeHours, pending, userTimezone))))
+    (!exactPickup || isCronWithinActiveHours(activeHours, runAt, userTimezone))
   ) {
     return runAt;
   }
@@ -199,41 +187,48 @@ function resolveActivePickup(
   return pickup === undefined || hookAction === "wake" ? pickup : runAt;
 }
 
-export async function refreshDeferredNoticesForUserTimezone(
+export function resolveDeferredNoticePickupForRun(
   state: CronServiceState,
-  job: CronJob,
+  execution: CronStoredJob,
 ) {
-  if (!state.deps.rescheduleDeferredSessionEvents) {
-    return;
+  const job = state.store?.jobs.find((candidate) => candidate.id === execution.id);
+  const runningAtMs = execution.state.runningAtMs;
+  if (
+    !job ||
+    runningAtMs === undefined ||
+    !isJobEnabled(job) ||
+    job.state.autoDisabled ||
+    !isRecurringTimeSchedule(job.schedule) ||
+    !canReceiveDeferredSessionEvents(job) ||
+    !job.activeHours ||
+    (job.activeHours.timezone ?? "user") !== "user" ||
+    !hasScheduledNextRunAtMs(job.state.nextRunAtMs)
+  ) {
+    return undefined;
   }
-  const nowMs = state.deps.nowMs();
+  const next = job.state.nextRunAtMs;
   const zone = state.deps.resolveUserTimezone?.();
-  const pickup = resolveDeferredReceiver(state, job, nowMs, zone, "wake", true)?.notBeforeRunAtMs;
+  const pickup = resolveActivePickup(job, job.schedule, next, next, zone, "wake", true);
   if (pickup === undefined) {
-    return;
+    return undefined;
   }
-  return state.deps.rescheduleDeferredSessionEvents(job.id, undefined, {
-    refresh: {
-      job,
-      pickup: (notBeforeRunAtMs) => {
-        if (notBeforeRunAtMs <= nowMs) {
-          const first = resolveActivePickup(
-            job,
-            job.schedule,
-            notBeforeRunAtMs,
-            notBeforeRunAtMs,
-            zone,
-            "wake",
-            true,
-          );
-          if (first === undefined || first <= nowMs) {
-            return undefined;
-          }
-        }
-        return pickup;
-      },
-    },
-  });
+  return (notBeforeRunAtMs: number) => {
+    if (notBeforeRunAtMs <= runningAtMs) {
+      const first = resolveActivePickup(
+        job,
+        job.schedule,
+        notBeforeRunAtMs,
+        notBeforeRunAtMs,
+        zone,
+        "wake",
+        true,
+      );
+      if (first === undefined || first <= runningAtMs) {
+        return undefined;
+      }
+    }
+    return pickup;
+  };
 }
 
 export async function rescheduleDeferredNotices(
@@ -254,8 +249,8 @@ export async function rescheduleDeferredNotices(
   const zone = state.deps.resolveUserTimezone?.();
   const hookTo =
     nextOccurrenceAtMs === undefined
-      ? resolveDeferredReceiver(state, job, nowMs, zone, "wake", true)?.notBeforeRunAtMs
-      : (resolveActivePickup(job, job.schedule, toMs, nowMs, zone, "wake", true) ?? toMs);
+      ? resolveDeferredReceiver(state, job, nowMs, zone, "wake")?.notBeforeRunAtMs
+      : (resolveActivePickup(job, job.schedule, toMs, nowMs, zone, "wake") ?? toMs);
   if ("schedule" in source) {
     const directFrom =
       source.state.nextRunAtMs === toMs

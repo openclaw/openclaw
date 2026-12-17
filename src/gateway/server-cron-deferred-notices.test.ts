@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement } from "../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { acceptCompactionSuccessor } from "../agents/embedded-agent-runner/compaction-successor.js";
 import { captureSessionEventTargetForHost } from "../auto-reply/reply/session-event-handoff.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../config/config.js";
@@ -35,6 +35,8 @@ import { scheduledNoticeBatches } from "../infra/scheduled-notice.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+import { RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX } from "../plugin-state/plugin-state-store.kernel.js";
+import * as pluginStateWorker from "../plugin-state/plugin-state-worker-client.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -1101,6 +1103,7 @@ it.each([
         ...config,
         agents: { ...config.agents, defaults: { ...config.agents?.defaults, userTimezone } },
       });
+    let restoreInboxRead: (() => void) | undefined;
     try {
       setTimezone(revert ? "America/New_York" : "America/Chicago");
       let { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
@@ -1121,19 +1124,23 @@ it.each([
         const later = await cron.add(
           cronTestInput({
             ...receiver,
-            schedule: { kind: "cron", expr: "15 14,15 * * 2", tz: "UTC", staggerMs: 0 },
+            schedule: { kind: "cron", expr: "15 14,15 * * 1", tz: "UTC", staggerMs: 0 },
             activeHours: { start: "09:00", end: "10:00", timezone: "user" },
           }),
         );
-        const reschedule = state.deps.rescheduleDeferredSessionEvents!;
-        vi.spyOn(state.deps, "rescheduleDeferredSessionEvents").mockImplementation(
-          async (...args) => {
-            if (args[0] === later.id) {
+        const namespace =
+          RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX +
+          sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), later.id]));
+        const entries = pluginStateWorker.listPluginStateInWorker;
+        const inboxRead = vi
+          .spyOn(pluginStateWorker, "listPluginStateInWorker")
+          .mockImplementation(async (params) => {
+            if (params.namespace === namespace) {
               throw new Error("Notice inbox unavailable");
             }
-            await reschedule(...args);
-          },
-        );
+            return entries(params);
+          });
+        restoreInboxRead = () => inboxRead.mockRestore();
       }
       if (revert) {
         setTimezone("America/Chicago");
@@ -1167,6 +1174,7 @@ it.each([
       await waitForCronRunQueue(state);
       expect(turns).toEqual(sameTimezone ? [[], ["Parcel arrived"]] : [["Parcel arrived"]]);
     } finally {
+      restoreInboxRead?.();
       cron.stop();
       await cron.waitForIdle();
       setRuntimeConfigSnapshot(config);
@@ -1174,89 +1182,167 @@ it.each([
   },
 );
 
+it("starts an unrelated due job while another notice inbox queue is blocked", async ({
+  signal,
+}) => {
+  const at = (time: string) => Date.parse(`2027-01-04T${time}:00Z`);
+  let now = at("14:14");
+  const startedAt = now;
+  using _ = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
+  const config = getRuntimeConfig();
+  const setTimezone = (userTimezone: string) =>
+    setRuntimeConfigSnapshot({
+      ...config,
+      agents: { ...config.agents, defaults: { ...config.agents?.defaults, userTimezone } },
+    });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const unblockedStarted = Promise.withResolvers<void>();
+  const started: string[] = [];
+  const { cron, state } = openNoticeService(
+    () => now,
+    () => {},
+  );
+  state.readAvailableMemoryBytes = () => 4 * 1024 ** 3;
+  state.deps.resolveUserTimezone = () => getRuntimeConfig().agents?.defaults?.userTimezone;
+  state.deps.runSessionEvent = async ({ job, sessionPreparation }) => {
+    sessionPreparation!.notices.start();
+    started.push(job.name);
+    if (job.name === "unblocked") {
+      unblockedStarted.resolve();
+    }
+    return { status: "ok", executionStarted: true };
+  };
+  let held: Promise<unknown> | undefined;
+  let ticking: Promise<void> | undefined;
+  let restoreInboxRead: (() => void) | undefined;
+  try {
+    setTimezone("America/Chicago");
+    const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
+    const input = cronTestInput({
+      ...receiver,
+      schedule: { kind: "cron", expr: "15 14,15 * * 1", tz: "UTC", staggerMs: 0 },
+      activeHours: { start: "09:00", end: "10:00", timezone: "user" },
+    });
+    const blocked = await cron.add({ ...input, name: "blocked" });
+    expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
+    await cron.add({ ...input, name: "unblocked" });
+    const namespace =
+      RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX +
+      sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), blocked.id]));
+    const entries = pluginStateWorker.listPluginStateInWorker;
+    const inboxRead = vi
+      .spyOn(pluginStateWorker, "listPluginStateInWorker")
+      .mockImplementation(async (params) => {
+        if (params.namespace === namespace) {
+          entered.resolve();
+          await release.promise;
+        }
+        return entries(params);
+      });
+    restoreInboxRead = () => inboxRead.mockRestore();
+    held = state.deps.planDeferredSessionEventEdit!(blocked);
+    await withinTest(
+      awaitGateBeforeSettlement(entered.promise, held, "Notice inbox queue did not block"),
+      signal,
+    );
+    setTimezone("America/New_York");
+    now = at("14:15");
+    ticking = wake(state);
+    void ticking.catch(unblockedStarted.reject);
+    await withinTest(unblockedStarted.promise, signal).catch((cause: unknown) => {
+      throw new Error("Unrelated due job did not start while the other inbox was held", { cause });
+    });
+    expect(started).toEqual(["unblocked"]);
+  } finally {
+    release.resolve();
+    cron.stop();
+    await Promise.allSettled([held, ticking, cron.waitForIdle()]);
+    restoreInboxRead?.();
+    setRuntimeConfigSnapshot(config);
+  }
+});
+
 it.each([
   "skipped slot timezone change",
   "unchanged timezone restart",
   "unchanged restart nominal backlog",
-] as const)(
-  "preserves deferred webhook pickup after %s",
-  async (scenario) => {
-    const backlog = scenario !== "skipped slot timezone change";
-    const nominal = scenario === "unchanged restart nominal backlog";
-    const at = (day: string, time: string) => Date.parse(`2027-01-${day}T${time}:00Z`);
-    let now = at("04", backlog && !nominal ? "09:14" : "07:14");
-    const startedAt = now;
-    using _ = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
-    const turns: string[][] = [];
-    const config = getRuntimeConfig();
-    const setTimezone = (userTimezone: string) =>
-      setRuntimeConfigSnapshot({
-        ...config,
-        agents: { ...config.agents, defaults: { ...config.agents?.defaults, userTimezone } },
-      });
-    const open = () => {
-      const service = openNoticeService(
-        () => now,
-        (notices) => {
-          turns.push(notices);
+] as const)("preserves deferred webhook pickup after %s", async (scenario) => {
+  const backlog = scenario !== "skipped slot timezone change";
+  const nominal = scenario === "unchanged restart nominal backlog";
+  const at = (day: string, time: string) => Date.parse(`2027-01-${day}T${time}:00Z`);
+  let now = at("04", backlog && !nominal ? "09:14" : "07:14");
+  const startedAt = now;
+  using _ = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
+  const turns: string[][] = [];
+  const config = getRuntimeConfig();
+  const setTimezone = (userTimezone: string) =>
+    setRuntimeConfigSnapshot({
+      ...config,
+      agents: { ...config.agents, defaults: { ...config.agents?.defaults, userTimezone } },
+    });
+  const open = () => {
+    const service = openNoticeService(
+      () => now,
+      (notices) => {
+        turns.push(notices);
+      },
+    );
+    service.state.deps.resolveUserTimezone = () =>
+      getRuntimeConfig().agents?.defaults?.userTimezone;
+    return service;
+  };
+  let { cron, state } = open();
+  try {
+    setTimezone("UTC");
+    const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
+    const job = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule: {
+          kind: "cron",
+          expr: backlog && !nominal ? "15 9 * * 1" : "15 7-9 * * 1",
+          tz: "UTC",
+          staggerMs: 0,
         },
-      );
-      service.state.deps.resolveUserTimezone = () =>
-        getRuntimeConfig().agents?.defaults?.userTimezone;
-      return service;
-    };
-    let { cron, state } = open();
-    try {
-      setTimezone("UTC");
-      const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
-      const job = await cron.add(
-        cronTestInput({
-          ...receiver,
-          schedule: {
-            kind: "cron",
-            expr: backlog && !nominal ? "15 9 * * 1" : "15 7-9 * * 1",
-            tz: "UTC",
-            staggerMs: 0,
-          },
-          activeHours: { start: "09:00", end: "10:00", timezone: "user" },
-        }),
-      );
-      expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
-      if (backlog) {
-        cron.stop();
-        await cron.waitForIdle();
-        resetSystemEventsForTest();
-        now = at("04", "12:00");
-        ({ cron, state } = open());
-        state.deps.cronConfig = { skipMissedJobs: true };
-        await captureCronSchedulerWakeForTest(() => cron.start());
-        now = at("05", "09:20");
-        await cron.run(job.id, "force");
-        expect(turns).toEqual([["Parcel arrived"]]);
-      } else {
-        now = at("04", "07:15");
-        await wake(state);
-        await waitForCronRunQueue(state);
-        expect(turns).toEqual([]);
-        now = at("04", "08:10");
-        setTimezone("Europe/Berlin");
-        await wake(state);
-        await waitForCronRunQueue(state);
-        now = at("04", "08:11");
-        await cron.run(job.id, "force");
-        expect(turns).toEqual([[]]);
-        now = at("04", "08:15");
-        await wake(state);
-        await waitForCronRunQueue(state);
-        expect(turns).toEqual([[], ["Parcel arrived"]]);
-      }
-    } finally {
+        activeHours: { start: "09:00", end: "10:00", timezone: "user" },
+      }),
+    );
+    expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
+    if (backlog) {
       cron.stop();
       await cron.waitForIdle();
-      setRuntimeConfigSnapshot(config);
+      resetSystemEventsForTest();
+      now = at("04", "12:00");
+      ({ cron, state } = open());
+      state.deps.cronConfig = { skipMissedJobs: true };
+      await captureCronSchedulerWakeForTest(() => cron.start());
+      now = at("05", "09:20");
+      await cron.run(job.id, "force");
+      expect(turns).toEqual([["Parcel arrived"]]);
+    } else {
+      now = at("04", "07:15");
+      await wake(state);
+      await waitForCronRunQueue(state);
+      expect(turns).toEqual([]);
+      now = at("04", "08:10");
+      setTimezone("Europe/Berlin");
+      await wake(state);
+      await waitForCronRunQueue(state);
+      now = at("04", "08:11");
+      await cron.run(job.id, "force");
+      expect(turns).toEqual([[]]);
+      now = at("04", "08:15");
+      await wake(state);
+      await waitForCronRunQueue(state);
+      expect(turns).toEqual([[], ["Parcel arrived"]]);
     }
-  },
-);
+  } finally {
+    cron.stop();
+    await cron.waitForIdle();
+    setRuntimeConfigSnapshot(config);
+  }
+});
 
 it("delivers a webhook at the first active slot after manual recovery shortens backoff", async () => {
   const at = (time: string) => Date.parse(`2030-01-02T${time}Z`);
