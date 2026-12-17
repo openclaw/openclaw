@@ -1,5 +1,5 @@
 import "../../test-utils/prepare-compiled-subprocesses.js";
-import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import {
   createClaudeCliBackends,
   testing as cliBackendsTesting,
@@ -267,5 +267,90 @@ it.each([
     expect(loadExactSessionEntryReadOnly(target)?.entry).toEqual(before);
     expect(reply?.text).toContain(`Model: ${provider}/chosen`);
     expect(reply?.text?.includes("Fallback chain: backup/rescue")).toBe(backups);
+  },
+);
+
+it.each([false, true])(
+  "keeps channel selection separate from the active status model (fallback=%s)",
+  async (fallback) => {
+    const { buildEmbeddedAttemptToolRunContext } =
+      await import("../../agents/embedded-agent-runner/run/attempt-tool-run-context.js");
+    const { FailoverError } = await import("../../agents/failover-error.js");
+    const { runWithModelFallback } = await import("../../agents/model-fallback-runner.js");
+    const preparedReply = await import("./get-reply-run.js");
+    const { getReplyFromConfig } = await import("./get-reply.js");
+    const { markCompleteReplyConfig } = await import("./get-reply-fast-path.test-support.js");
+    const { buildTestCtx } = await import("./test-ctx.js");
+    const cfg = markCompleteReplyConfig(config());
+    cfg.agents!.defaults!.model = {
+      primary: "origin/default",
+      fallbacks: ["child/chosen"],
+    };
+    cfg.channels = { modelByChannel: { telegram: { "123": "child/chosen" } } };
+    cfg.session = { scope: "per-sender" };
+    await state.writeConfig(cfg);
+    setRuntimeConfigSnapshot(cfg);
+    const sessionKey = `agent:main:telegram:status-channel-${fallback}`;
+    await upsertSessionEntryCore(
+      { agentId: "main", sessionKey },
+      { sessionId: `status-channel-${fallback}`, updatedAt: Date.now(), systemSent: true },
+    );
+    const attempts: string[] = [];
+    using run = vi.spyOn(preparedReply, "runPreparedReply").mockImplementation(async (params) => {
+      const result = await runWithModelFallback({
+        cfg,
+        agentId: params.agentId,
+        provider: params.provider,
+        model: params.model,
+        skipAuthProfileRuntime: true,
+        run: async (provider, model, options) => {
+          attempts.push(`${provider}/${model}`);
+          if (fallback && attempts.length === 1) {
+            throw new FailoverError("Synthetic provider unavailable", { reason: "billing" });
+          }
+          const attempt = {
+            model: { provider, id: model },
+            modelRoutingProvenance: options?.modelRoutingProvenance,
+          };
+          const tool = createSessionStatusTool({
+            ...buildEmbeddedAttemptToolRunContext(attempt),
+            config: cfg,
+            agentSessionKey: sessionKey,
+            runSessionKey: sessionKey,
+            activeModelProvider: provider,
+            activeModelId: model,
+          });
+          const status = await tool.execute("channel-status", {});
+          return status.content
+            .flatMap((part) => (part.type === "text" ? [part.text] : []))
+            .join("\n");
+        },
+      });
+      params.typing.cleanup();
+      return { text: result.result };
+    });
+    const reply = await getReplyFromConfig(
+      buildTestCtx({
+        Body: "Report status",
+        Provider: "telegram",
+        Surface: "telegram",
+        OriginatingChannel: "telegram",
+        From: "telegram:123",
+        To: "telegram:456",
+        SenderId: "123",
+        ChatType: "direct",
+        SessionKey: sessionKey,
+      }),
+      undefined,
+      cfg,
+    );
+    expect(run).toHaveBeenCalledOnce();
+    expect(attempts).toEqual(fallback ? ["child/chosen", "origin/default"] : ["child/chosen"]);
+    const text = (Array.isArray(reply) ? reply : [reply]).map((part) => part?.text).join("\n");
+    expect(text).toContain(`Model: ${fallback ? "origin/default" : "child/chosen"}`);
+    expect(text.match(/Fallback chain: ([^\n]+)/)?.[1]).toBe("origin/default");
+    expect(
+      loadExactSessionEntryReadOnly({ agentId: "main", sessionKey })?.entry.modelOverride,
+    ).toBeUndefined();
   },
 );
