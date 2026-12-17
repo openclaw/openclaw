@@ -74,7 +74,7 @@ import { chunkFeishuMarkdown } from "./markdown.js";
 import { messageActionTargetAliases } from "./message-action-contract.js";
 import { describeFeishuMessageTool, isFeishuActionEnabled } from "./message-tool-discovery.js";
 import { readNativeFeishuCardJson } from "./native-card.js";
-import type { FeishuOutboundSendMedia } from "./outbound-types.js";
+import type { FeishuOutboundSendMedia, FeishuOutboundSendPayload } from "./outbound-types.js";
 import {
   FEISHU_PROPAGATE_MEDIA_UPLOAD_FAILURE_MARKER,
   normalizePossibleLocalImagePath,
@@ -114,9 +114,12 @@ import { feishuThreading } from "./threading.js";
 import { resolveFeishuTopicAutoThreadAnchor } from "./topic-anchors.js";
 import type { FeishuConfig, FeishuProbeResult, ResolvedFeishuAccount } from "./types.js";
 
-function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): string | undefined {
+function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): {
+  mediaUrl?: string;
+  fileName?: string;
+} {
   const sourceKeys = ["media", "mediaUrl", "path", "filePath", "fileUrl", "image"];
-  const candidates: string[] = [];
+  const candidates: Array<{ url: string; fileName?: string }> = [];
   let unsupportedPayload = false;
   let unsupportedFile = false;
   let malformed = false;
@@ -132,31 +135,32 @@ function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): stri
     return snakeKey !== key && Object.hasOwn(record, snakeKey) ? record[snakeKey] : undefined;
   };
 
-  const addCandidate = (value: unknown): void => {
+  const addCandidate = (value: unknown, fileName?: string): void => {
     if (typeof value !== "string") {
       malformed = true;
       return;
     }
     const normalized = normalizeOptionalString(value);
     if (normalized) {
-      candidates.push(normalized);
+      candidates.push({ url: normalized, ...(fileName ? { fileName } : {}) });
     }
   };
 
   const inspect = (record: Record<string, unknown>, nested = false): void => {
     const keys = nested ? [...sourceKeys.slice(0, -1), "url", "image"] : sourceKeys;
+    const fileName = nested ? readFirstString(record, ["name", "filename", "fileName"]) : undefined;
     for (const key of keys) {
       const value = read(record, key);
       if (value === undefined) {
         continue;
       }
-      addCandidate(value);
+      addCandidate(value, fileName);
     }
 
     const multiple = read(record, "mediaUrls");
     if (multiple !== undefined) {
       for (const value of Array.isArray(multiple) ? multiple : [multiple]) {
-        addCandidate(value);
+        addCandidate(value, fileName);
       }
     }
 
@@ -200,11 +204,16 @@ function resolveFeishuSendAttachmentMedia(params: Record<string, unknown>): stri
       "Feishu send supports media attachments through media, mediaUrl, path, filePath, fileUrl, image, mediaUrls, or attachments[] with one of those fields; the `file` attachment-intent parameter is not supported — use one of the supported media sources instead.",
     );
   }
-  const urls = [...new Set(candidates)];
+  const urls = [...new Set(candidates.map((candidate) => candidate.url))];
   if (urls.length > 1) {
     throw new Error("Feishu send supports a single media attachment.");
   }
-  return urls[0];
+  const mediaUrl = urls[0];
+  return {
+    ...(mediaUrl ? { mediaUrl } : {}),
+    fileName: candidates.find((candidate) => candidate.url === mediaUrl && candidate.fileName)
+      ?.fileName,
+  };
 }
 
 function readBooleanParam(params: Record<string, unknown>, keys: string[]): boolean | undefined {
@@ -885,7 +894,11 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
               responsePrefix: resolveFeishuMessageActionResponsePrefix(ctx),
             });
             const { interactive, presentation } = resolveFeishuRichReply(ctx.params);
-            const mediaUrl = resolveFeishuSendAttachmentMedia(ctx.params);
+            const { mediaUrl, fileName: attachmentFileName } = resolveFeishuSendAttachmentMedia(
+              ctx.params,
+            );
+            const explicitFileName = readFirstString(ctx.params, ["filename", "fileName"]);
+            const fileName = explicitFileName ?? attachmentFileName;
             const audioAsVoice = readBooleanParam(ctx.params, ["asVoice", "audioAsVoice"]);
             if (textCard && !presentation) {
               assertFeishuCardWithinEnvelope(textCard);
@@ -927,12 +940,14 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
               ...(ctx.mediaAccess ? { mediaAccess: ctx.mediaAccess } : {}),
               mediaLocalRoots: ctx.mediaLocalRoots,
               ...(ctx.mediaReadFile ? { mediaReadFile: ctx.mediaReadFile } : {}),
-              filename: normalizeOptionalString(ctx.params.filename),
+              filename: explicitFileName,
               ...(replyInThread ? { threadId: replyToMessageId } : { replyToId: replyToMessageId }),
             };
             let result;
             if (presentationFellBack && presentation) {
-              const sendPayload = runtime.feishuOutbound.sendPayload;
+              const sendPayload = runtime.feishuOutbound.sendPayload as
+                | FeishuOutboundSendPayload
+                | undefined;
               if (!sendPayload) {
                 throw new Error("Feishu presentation fallback delivery is not available.");
               }
@@ -944,6 +959,9 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
                   text: fallbackText,
                   presentation,
                   ...(mediaUrl ? { mediaUrl } : {}),
+                  ...(mediaUrl && fileName
+                    ? { attachments: [{ path: mediaUrl, name: fileName }] }
+                    : {}),
                   ...(audioAsVoice === undefined ? {} : { audioAsVoice }),
                   ...(ctx.action === "send"
                     ? {
@@ -953,6 +971,7 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
                       }
                     : {}),
                 },
+                ...(explicitFileName ? { mediaRoutingFileNames: [explicitFileName] } : {}),
                 ...(audioAsVoice === undefined ? {} : { audioAsVoice }),
               });
             } else if (card) {
@@ -975,6 +994,8 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
               result = await sendMedia!({
                 ...outboundContext,
                 mediaUrl,
+                ...(fileName ? { filename: fileName } : {}),
+                ...(explicitFileName ? { routingFileName: explicitFileName } : {}),
                 ...(audioAsVoice === true ? { audioAsVoice: true } : {}),
                 ...(ctx.action === "send" ? { propagateMediaUploadFailure: true } : {}),
               });
