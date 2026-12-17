@@ -71,7 +71,12 @@ beforeAll(async () => {
         if (method === "GET" && path === `${messagePath()}/${messageId}`) {
           result = { id: messageId, reactions: [] };
         } else if (method === "GET" && path === `/v10/channels/${threadId}`) {
-          result = { id: threadId, type: ChannelType.PublicThread, parent_id: channelId, guild_id: guildId };
+          result = {
+            id: threadId,
+            type: ChannelType.PublicThread,
+            parent_id: channelId,
+            guild_id: guildId,
+          };
         } else if (method === "POST" && path === "/v10/users/@me/channels") {
           result = {
             id: body.recipient_id === "523456789012345678" ? channelId : "723456789012345678",
