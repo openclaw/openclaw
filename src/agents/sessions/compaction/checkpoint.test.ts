@@ -15,6 +15,7 @@ import {
   createFileOps,
   mergeSummaryFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
+import { makeMissingToolResult } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
@@ -24,6 +25,7 @@ import {
   createColdCheckpointRequest,
   fitColdHistory,
   runCheckpointCompaction,
+  withCheckpointRecovery,
   type CheckpointMessage,
   type CheckpointReply,
   type CheckpointRequest,
@@ -181,6 +183,27 @@ describe("checkpoint compaction", () => {
       /\n## Recent messages \(verbatim\)\n\[m:5 User\] Also rename the flag to fast_path\.$/,
     );
     expect(summary).not.toContain("Child finished");
+  });
+
+  it("keeps the held checkpoint intact when recovery guidance would exceed the request budget", async () => {
+    const held = await run({
+      warm: async () => reply(checkpointText({ Next: "Use the ledger." })),
+      messages: [{ ref: 7, origin: "User", text: "archive ".repeat(2_000), entryId: "e7" }],
+    });
+    const tools = new Set(["sessions_search", "sessions_history"]);
+    expect(held.summary).not.toContain("sessions_history");
+    expect(
+      withCheckpointRecovery(
+        held,
+        tools,
+        (candidate) => candidate.summary.length <= held.summary.length,
+      ),
+    ).toBe(held);
+    expect(withCheckpointRecovery(held, new Set(["sessions_history"]), () => true)).toBe(held);
+    expect(withCheckpointRecovery(held, tools, () => true).summary).toContain(
+      "use the `sessions_search` tool",
+    );
+    expect(held.summary).not.toContain("sessions_search");
   });
 
   it("quotes an oversized human message by its head and a pointer, cited or recent", async () => {
@@ -876,5 +899,46 @@ describe("checkpoint inputs", () => {
       dropped: false,
     });
     expect(orphan).toEqual({ messages: later.map(({ message }) => message), dropped: true });
+
+    const largeCall = {
+      ...call,
+      message: {
+        ...call.message,
+        content: [
+          { type: "thinking", thinking: "x".repeat(8000) },
+          { type: "toolCall", id: "call-1", name: "read", arguments: {}, async: true },
+        ],
+      } as AgentMessage,
+    };
+    const delayed = [largeCall, later[0]!, result, later[1]!];
+    const keepTurn = later.map(({ message }) => message);
+    const budget = keepTurn.reduce(
+      (total, message) => total + estimateMessageTokenPressure(message),
+      0,
+    );
+    expect(fitColdHistory(delayed, budget)).toEqual({ messages: keepTurn, dropped: true });
+    expect(fitColdHistory(delayed, 500)).toEqual({ messages: keepTurn, dropped: true });
+
+    const placeholder = {
+      id: "placeholder",
+      message: makeMissingToolResult({ toolCallId: "call-1", toolName: "read", timestamp: 1 }),
+    };
+    expect(fitColdHistory([largeCall, later[0]!, placeholder, result, later[1]!], 500)).toEqual({
+      messages: keepTurn,
+      dropped: true,
+    });
+
+    // A later occurrence can reuse the same ID without losing its own result.
+    const repeated = { ...result, id: "t1" };
+    expect(fitColdHistory([...delayed, call, repeated], 500)).toEqual({
+      messages: [
+        ...keepTurn,
+        call.message,
+        expect.objectContaining({
+          content: [{ type: "text", text: "[tool result omitted: read, message t1]" }],
+        }),
+      ],
+      dropped: true,
+    });
   });
 });

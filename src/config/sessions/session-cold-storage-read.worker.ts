@@ -61,6 +61,7 @@ import { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-re
 import { selectTranscriptReport } from "./session-transcript-report-policy.js";
 import {
   buildTranscriptReportNavigation,
+  canRuleOutTranscriptReport,
   readTranscriptReportEvent,
   readTranscriptReportNavigation,
 } from "./session-transcript-report-read.js";
@@ -162,6 +163,9 @@ export function readSessionTranscriptReportInWorker(
         }
         const { sessionId } = resolved;
         const archive = readSessionColdTranscript(database.db, sessionId);
+        if (!archive && canRuleOutTranscriptReport(database, sessionId, request.customTypes)) {
+          return ok(undefined);
+        }
         const navigation =
           archive && !hasCurrentSessionColdActiveProjection(database, archive)
             ? buildTranscriptReportNavigation(

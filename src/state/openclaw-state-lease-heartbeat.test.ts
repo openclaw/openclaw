@@ -50,7 +50,11 @@ import {
 import { startOpenClawStateLeaseHeartbeat } from "./openclaw-state-lease-heartbeat.js";
 import { acquireOpenClawStateLeaseInTransaction } from "./openclaw-state-lease-store.js";
 import { runWithOpenClawStateLeaseWorker } from "./openclaw-state-lease-worker-operation.js";
-import { withOpenClawStateLease, type OpenClawStateLeaseContext } from "./openclaw-state-lease.js";
+import {
+  withOpenClawStateLease,
+  withOpenClawStateLeaseAsync,
+  type OpenClawStateLeaseContext,
+} from "./openclaw-state-lease.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
 
 const it = baseIt.extend<{ state: OpenClawTestState }>({
@@ -132,6 +136,22 @@ afterEach(() => {
 });
 
 describe("maintenance lease heartbeat", () => {
+  it("keeps a lease renewal from checkpointing a sibling writer's small WAL", async ({ state }) => {
+    const { db, path: databasePath } = openOpenClawStateDatabase({ env: state.env });
+    let mainBytes = 0;
+    heartbeatWorkers.beforeCreate = () => {
+      // Leave more than SQLite's default 1,000 pages in the WAL before the first renewal.
+      db.exec("CREATE TABLE checkpoint_fixture AS SELECT zeroblob(6291456) AS payload");
+      mainBytes = fs.statSync(databasePath).size;
+      expect(fs.statSync(`${databasePath}-wal`).size).toBeGreaterThan(6 * 1024 * 1024);
+    };
+    await withOpenClawStateLease({ ...options(state.env), leaseMs: 60_000 }, async (lease) => {
+      lease.assertOwned();
+      expect(mainBytes).toBeGreaterThan(0);
+      expect(fs.statSync(databasePath).size).toBe(mainBytes);
+    });
+  });
+
   it.for([0, 1])(
     "shares renewal without closing sibling lease %s",
     async (closing, { signal, state }) => {
@@ -287,6 +307,29 @@ describe("maintenance lease heartbeat", () => {
     });
   });
 
+  it("batches the first periodic renewal after worker activation", async ({ state }) => {
+    const database = openOpenClawStateDatabase({ env: state.env });
+    const context = captureOpenClawStateWorkerContext({ env: state.env });
+    const { scope, heartbeat, waitMs } = options(state.env);
+    const opts = { scope, heartbeat, waitMs, leaseMs: 3_000 };
+    const expiries = () =>
+      ["maintenance", "sibling"].map((key) => Number(readLease(state.env, key)?.expires_at));
+    await withOpenClawStateLeaseAsync({ ...opts, key: "maintenance" }, context, (first) =>
+      withOpenClawStateLeaseAsync({ ...opts, key: "sibling" }, context, async (second) => {
+        const before = expiries();
+        assert(before.every(Number.isFinite));
+        const revision = readSqliteDatabaseWriteRevision(database.db);
+        assert(revision !== undefined);
+        await expect
+          .poll(() => Math.min(...expiries()), { timeout: opts.leaseMs })
+          .toBeGreaterThan(Math.max(...before));
+        expect(readSqliteDatabaseWriteRevision(database.db)).toBe(revision + 1);
+        await first.assertOwned();
+        await second.assertOwned();
+      }),
+    );
+  });
+
   it("renews sibling leases in one write after transient contention", async ({ state }) => {
     const database = openOpenClawStateDatabase({ env: state.env });
     using writer = new DatabaseSync(database.path);
@@ -381,7 +424,7 @@ describe("maintenance lease heartbeat", () => {
       }[failure];
       let changed: ReturnType<typeof readLease>;
       await expect(
-        withOpenClawStateLease({ ...options(state.env), leaseMs: 1_000 }, async (lease) => {
+        withOpenClawStateLease({ ...options(state.env), leaseMs: 5_000 }, async (lease) => {
           runOpenClawStateWriteTransaction(
             ({ db }) => {
               if (failure === "deletion") {

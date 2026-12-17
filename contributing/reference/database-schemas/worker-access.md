@@ -4941,7 +4941,7 @@ Synchronous corpus callers and process-held transcripts keep their existing owne
 Cold bootstrap retains its existing owner. Schemas, stored formats, and update
 behavior are unchanged.
 
-Memory dreaming and backfill retain the selected physical corpus file across
+Historical memory readers retain the selected physical corpus file across
 filesystem discovery in the existing history reader. Read scopes that explicitly
 capture a physical source recheck its retained identity after asynchronous
 preparation and before disclosure or writable admission. Deleted or replaced files

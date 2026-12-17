@@ -406,6 +406,29 @@ it.each([
     12,
   ],
   [
+    "mixed streamed cache coverage before an empty final result",
+    {
+      streamedUsage: makeUsage({
+        input: 50,
+        output: 4,
+        cacheRead: 90,
+        cacheWrite: 60,
+        cacheTelemetry: { state: "unavailable" },
+        cacheUnmeasuredInput: 100,
+      }),
+      usage: makeUsage(),
+    },
+    {
+      ...expectedUsage(50, 4),
+      total: 204,
+      cacheRead: 90,
+      cacheWrite: 60,
+      cacheTelemetry: { state: "unavailable" },
+      cacheUnmeasuredInput: 100,
+    },
+    204,
+  ],
+  [
     "streamed usage before a zero error result",
     {
       streamedUsage: makeUsage({
