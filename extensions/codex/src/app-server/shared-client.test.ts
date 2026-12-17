@@ -1673,6 +1673,35 @@ describe("shared Codex app-server client", () => {
     expect(second.process.stdin.destroyed).toBe(true);
   });
 
+  it("replaces a warm bounded client when its Node launcher changes in place", async () => {
+    await withTempDir("codex-bounded-launcher-", async (dir) => {
+      const launcher = path.join(dir, "launcher.mjs");
+      await fs.writeFile(launcher, "export {};");
+      const first = createClientHarness();
+      const next = createClientHarness();
+      const start = vi
+        .spyOn(CodexAppServerClient, "start")
+        .mockResolvedValueOnce(first.client)
+        .mockResolvedValueOnce(next.client);
+      const options = {
+        privateWorkspaceScope: ["fixture"],
+        startOptions: createStartOptions({ command: "node", args: [launcher, "app-server"] }),
+      };
+      const initial = getLeasedSharedCodexAppServerClient(options);
+      await sendInitializeResult(first, "openclaw/0.149.0 (macOS; test)");
+      expect(await initial).toBe(first.client);
+      releaseLeasedSharedCodexAppServerClient(first.client);
+      expect(await getLeasedSharedCodexAppServerClient(options)).toBe(first.client);
+      releaseLeasedSharedCodexAppServerClient(first.client);
+      await fs.appendFile(launcher, "\n");
+      const replacement = getLeasedSharedCodexAppServerClient(options);
+      await sendInitializeResult(next, "openclaw/0.149.0 (macOS; test)");
+      expect(await replacement).toBe(next.client);
+      releaseLeasedSharedCodexAppServerClient(next.client);
+      expect(start).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("leases shared app-server clients before returning concurrent acquirers", async () => {
     const first = createClientHarness();
     vi.spyOn(CodexAppServerClient, "start").mockResolvedValueOnce(first.client);
