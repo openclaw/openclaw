@@ -115,7 +115,6 @@ If the updater crashes or is killed after the Gateway stops, the Gateway stays s
 - For `openclaw update --channel dev` on source checkouts, the updater bootstraps `pnpm` when needed. If you see a pnpm/corepack bootstrap error, install `pnpm` manually (or re-enable `corepack`) and rerun the update.
 - Keep a stopped, unverified Gateway stopped and preserve migrated state during repair. A reachable version retained after a schema migration can keep serving while you diagnose it.
 - A restart accepted by the service owner can still fail readiness checks; inspect `openclaw gateway status --deep` before retrying.
-- `openclaw update status --json` lists retained update captures. A capture recorded for another state directory, configuration or update run stays `unreadable`, names what it recorded, and points to `openclaw update cleanup --dry-run`.
 - Check [Troubleshooting](/gateway/troubleshooting), or visit [community.openclaw.ai](https://community.openclaw.ai/) for support.
 
 ### Recover an older Linux user service
@@ -441,7 +440,7 @@ Captures are evidence for manual recovery, not a safe rollback point. Capture is
 
 The updater disables optional debug-proxy persistence, so an update that skips Doctor can leave local HTTP tracing disabled for that invocation. Direct updates, including `--dry-run`, report this when debug capture is enabled.
 
-Use `openclaw update status --json` to inspect retained evidence. Standalone Doctor copies appear as `manual`; unfinished captures appear as `incomplete`. Captures are recognized by their `.openclaw-private-update-capture` marker. Keep current data and inspect originals before attempting restoration. Take a [verified backup](#before-updating-create-a-verified-backup) before an upgrade when you need a complete recovery copy.
+Use `openclaw update status --json` to inspect retained evidence. Doctor copies appear as `manual`, unfinished captures as `incomplete`, and captures for another state directory, configuration or run as `unreadable`, naming what they recorded; preview them with `openclaw update cleanup --dry-run`. Captures are recognized by their `.openclaw-private-update-capture` marker. Inspect originals before restoring. Take a [verified backup](#before-updating-create-a-verified-backup) before an upgrade when you need a complete recovery copy.
 
 ### Inspect migration preservation
 
