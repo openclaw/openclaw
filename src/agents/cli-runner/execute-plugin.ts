@@ -8,6 +8,7 @@ import type {
   CliBackendExecuteV2,
   CliBackendInputImage,
   CliBackendMessageInjection,
+  CliBackendSideQuestion,
   CliBackendToolPermissionRequest,
   CliBackendToolPermissionResult,
   CliBackendTurnInterrupt,
@@ -355,6 +356,7 @@ export async function executePluginOwnedProcess(params: {
 
   let messageInjection: CliBackendMessageInjection | undefined;
   let turnStatus: ReplyBackendTurnStatus | undefined;
+  let sideQuestion: CliBackendSideQuestion | undefined;
   const detachReplyBackend = attachCliReplyBackend(
     run,
     () => {
@@ -367,6 +369,18 @@ export async function executePluginOwnedProcess(params: {
       },
       get supportsQueueMessageImages() {
         return messageInjection?.acceptsImages === true && !hasGlobalHooks("before_agent_run");
+      },
+      askSideQuestion: async (request) => {
+        const requestedAuthProfileId =
+          request.authProfileId?.trim() ||
+          params.context.backendResolved.defaultAuthProfileId?.trim() ||
+          undefined;
+        const effectiveAuthProfileId = params.context.effectiveAuthProfileId?.trim() || undefined;
+        return request.provider === params.context.backendResolved.id &&
+          request.model === params.context.modelId &&
+          requestedAuthProfileId === effectiveAuthProfileId
+          ? await sideQuestion?.(request.question, request.signal)
+          : undefined;
       },
       supportsTranscriptCommitWait: true,
       messageInjectionV2: createSteeredCliMessageInjection({
@@ -494,6 +508,9 @@ export async function executePluginOwnedProcess(params: {
         );
         turnStatus = registration;
       }),
+      registerSideQuestion: AsyncLocalStorage.bind((ask: CliBackendSideQuestion) => {
+        sideQuestion = ask;
+      }),
       registerTurnInterrupt: AsyncLocalStorage.bind((interrupt: CliBackendTurnInterrupt) => {
         params.mcpCapture?.registerTurnInterrupt?.({
           interrupt: async (reason) => {
@@ -601,6 +618,7 @@ export async function executePluginOwnedProcess(params: {
     }
   } finally {
     turnStatus = undefined;
+    sideQuestion = undefined;
     params.mcpCapture?.registerTurnInterrupt?.(undefined);
     watchdog?.dispose();
     params.setOnActiveLoopbackAskUserDeadlineChange?.(undefined);

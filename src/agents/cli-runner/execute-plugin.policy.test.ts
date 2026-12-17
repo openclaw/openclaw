@@ -149,6 +149,47 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("plugin-owned CLI side questions", () => {
+  it("asks only the running turn's own backend, model, and auth profile until close", async () => {
+    const { context } = await createExecution();
+    context.effectiveAuthProfileId = "anthropic:user-a";
+    const operation = attachReplyOperation(context);
+    const ready = createDeferred();
+    const finish = createDeferred();
+    const asked = vi.fn(async (question: string) => `answer to ${question}`);
+    const run = runPlugin(context, async function* (execution) {
+      execution.registerSideQuestion?.(asked);
+      ready.resolve();
+      await finish.promise;
+      yield SUCCESS_RESULT;
+    });
+    try {
+      await awaitGateBeforeSettlement(ready.promise, run, "plugin never became ready");
+      const ask = getAttachedBackend(operation)!.askSideQuestion!;
+      const request = {
+        provider: context.backendResolved.id,
+        model: context.modelId,
+        authProfileId: "anthropic:user-a",
+        question: "stuck?",
+        signal: new AbortController().signal,
+      };
+      await expect(ask(request)).resolves.toBe("answer to stuck?");
+      await expect(ask({ ...request, model: "another-model" })).resolves.toBeUndefined();
+      await expect(ask({ ...request, provider: "another-cli" })).resolves.toBeUndefined();
+      await expect(ask({ ...request, authProfileId: "anthropic:user-b" })).resolves.toBeUndefined();
+      await expect(ask({ ...request, authProfileId: undefined })).resolves.toBeUndefined();
+      finish.resolve();
+      await run;
+      await expect(ask(request)).resolves.toBeUndefined();
+      expect(asked).toHaveBeenCalledOnce();
+    } finally {
+      finish.resolve();
+      await run.catch(() => {});
+      operation.complete();
+    }
+  });
+});
+
 describe("plugin-owned CLI native tool policy", () => {
   it("uses the admitted turn policy when a warm transport retains a retired generation", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });

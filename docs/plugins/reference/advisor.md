@@ -107,7 +107,8 @@ Behavior and limits:
   Advisor does not change it or switch runtimes or credentials. These skips are
   distinct from `fork_failed`, which means an unexpected fork failure.
 - Gateway info logs record review token usage (uncached input, cache reads,
-  cache writes and output), whether a correction steered the run, and each
+  cache writes and output; live Claude CLI reviews omit token usage and log
+  `unknown`), whether a correction steered the run, and each
   cancelled review with its reason (`run_end`, `run_aborted`, `new_user_turn`,
   `session_reset` or `plugin_stop`) and running time. When a review
   misses the provider cache and the provider reports cache-write tokens, its

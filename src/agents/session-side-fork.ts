@@ -1,17 +1,28 @@
 import { randomUUID } from "node:crypto";
 import { resolveSessionFilePathCore, resolveSessionFilePathOptions } from "../config/sessions.js";
+import { getCliSessionBinding } from "../config/sessions/cli-session-binding.js";
+import { hasGlobalHooks } from "../plugins/hook-runner-global.js";
 import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
 } from "../plugins/provider-auth-authority.js";
 import { isModelSelectionLocked } from "../sessions/model-overrides.js";
 import {
+  getAttachedBackend,
+  resolveReplyRunForCurrentSessionId,
+} from "../sessions/session-controller.state.js";
+import {
   assertOperatorModelAllowed,
   prepareSystemAgentRunAdmission,
 } from "./admitted-run-context.js";
 import { resolveAgentWorkspaceDir } from "./agent-scope.js";
 import { resolveSessionAuthSelection } from "./auth-profiles/session-override.js";
-import { resolveCliBackendForDispatch } from "./embedded-agent-runner/cli-backend-dispatch-eligibility.js";
+import { resolveCliExecutionAuthProfileId } from "./cli-execution-auth.js";
+import {
+  resolveCliBackendForDispatch,
+  resolveEmbeddedCliBackendDispatchEligibilityAsync,
+} from "./embedded-agent-runner/cli-backend-dispatch-eligibility.js";
+import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
 import { getActiveEmbeddedRunPrompt } from "./embedded-agent-runner/runs.js";
 import { resolveAgentHarnessOwnerPluginId } from "./harness/registry.js";
 import { ensureSelectedAgentHarnessPlugin } from "./harness/runtime-plugin.js";
@@ -93,6 +104,8 @@ async function findUndeclaredCliBackend(
   return backend && !backend.subscriptionAuthDispatch ? backend.id : undefined;
 }
 
+const LIVE_SIDE_QUESTION_TIMEOUT_MS = 15_000;
+
 const SIDE_QUESTION_NO_TASK =
   "Do not continue, resume, or complete any unfinished task from the conversation.";
 
@@ -158,8 +171,94 @@ export async function runSessionSideFork(
       throw new Error("No active session transcript.");
     }
     const abortSignal = params.opts?.abortSignal ?? new AbortController().signal;
+    const assertCurrent = () => {
+      params.assertCurrent?.();
+      abortSignal.throwIfAborted();
+    };
     const blocks = createSideForkBlockDelivery(params);
     const sideQuestion = typeof params.prompt !== "string";
+    if (
+      typeof params.prompt === "string" &&
+      params.tools.length === 0 &&
+      !params.optionalTools?.length &&
+      !params.images?.length &&
+      !hasGlobalHooks("before_model_request") &&
+      !hasGlobalHooks("before_agent_run")
+    ) {
+      const pinnedHarnessId = isModelSelectionLocked(params.sessionEntry)
+        ? params.sessionEntry.agentHarnessId
+        : undefined;
+      const sessionRuntimeOverride = pinnedHarnessId
+        ? undefined
+        : resolveSessionRuntimeOverrideForProvider({
+            provider: params.provider,
+            entry: params.sessionEntry,
+            cfg: params.cfg,
+          });
+      const { cliExecutionProvider, useCliExecution } = resolveRunEntryCliRuntime({
+        config: params.cfg,
+        provider: params.provider,
+        model: params.model,
+        agentId: params.agentId,
+        authProfileId: auth?.profileId,
+        sessionRuntimeOverride,
+        pinnedHarnessId,
+      });
+      const dispatchParams = {
+        provider: cliExecutionProvider,
+        model: params.model,
+        agentId: params.agentId,
+        authProfileId: auth?.profileId,
+        config: params.cfg,
+        agentDir: params.agentDir,
+        workspaceDir: resolveAgentWorkspaceDir(params.cfg, params.agentId),
+      };
+      const cliBackend = useCliExecution ? resolveCliBackendForDispatch(dispatchParams) : undefined;
+      const active =
+        cliBackend && (await resolveEmbeddedCliBackendDispatchEligibilityAsync(dispatchParams))
+          ? resolveReplyRunForCurrentSessionId(sessionId)
+          : undefined;
+      const askSideQuestion =
+        active?.kind === "one" && active.operation.key === sessionKey
+          ? getAttachedBackend(active.operation)?.askSideQuestion
+          : undefined;
+      if (cliBackend && askSideQuestion) {
+        assertCurrent();
+        assertOperatorModelAllowed(params.operatorAuthority, {
+          provider: params.provider,
+          model: params.model,
+        });
+        let text: string | undefined;
+        try {
+          const liveTimeout = AbortSignal.timeout(
+            Math.min(Math.floor(timeoutMs / 2), LIVE_SIDE_QUESTION_TIMEOUT_MS),
+          );
+          const authProfileId = params.agentDir
+            ? await resolveCliExecutionAuthProfileId({
+                cliExecutionProvider: cliBackend.id,
+                authProfileProvider: params.provider,
+                config: params.cfg,
+                agentDir: params.agentDir,
+                selected: { authProfileId: auth?.profileId, authProfileIdSource: auth?.source },
+                sessionBinding: getCliSessionBinding(params.sessionEntry, cliBackend.id),
+              })
+            : auth?.profileId;
+          text = (
+            await askSideQuestion({
+              provider: cliBackend.id,
+              model: params.model,
+              authProfileId,
+              question: params.prompt,
+              signal: AbortSignal.any([abortSignal, liveTimeout]),
+            })
+          )?.trim();
+        } catch {}
+        assertCurrent();
+        if (text) {
+          return { text };
+        }
+      }
+    }
     const prompt =
       typeof params.prompt === "string"
         ? params.prompt
@@ -189,10 +288,7 @@ export async function runSessionSideFork(
       runId: params.authorityRunId,
       timeoutMs,
       abortSignal,
-      assertCurrent: () => {
-        params.assertCurrent?.();
-        abortSignal.throwIfAborted();
-      },
+      assertCurrent,
       run: (work) => work(),
       onSettled: async (outcome, usage) => {
         if (!outcome.ok) {

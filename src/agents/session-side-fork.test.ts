@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
 
 const sessionKey = "agent:main:dashboard:btw-in-progress";
 const inProgressPrompt = "Run the migration and report the row count.";
@@ -17,6 +18,17 @@ const sessionAuthSelection = vi.hoisted(() =>
     async () => undefined,
   ),
 );
+const activeHooks = vi.hoisted(() => new Set<string>());
+const authProfileStore = vi.hoisted(
+  () =>
+    ({
+      version: 1,
+      profiles: {},
+    }) as {
+      version: number;
+      profiles: Record<string, { type: "token"; provider: string; token: string }>;
+    },
+);
 
 vi.mock("./model-runtime-aliases.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./model-runtime-aliases.js")>()),
@@ -29,6 +41,14 @@ vi.mock("../plugins/cli-backends.runtime.js", async (importOriginal) => ({
 vi.mock("./auth-profiles/session-override.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./auth-profiles/session-override.js")>()),
   resolveSessionAuthSelection: sessionAuthSelection,
+}));
+vi.mock("../plugins/hook-runner-global.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../plugins/hook-runner-global.js")>()),
+  hasGlobalHooks: (name: string) => activeHooks.has(name),
+}));
+vi.mock("./auth-profiles/store-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./auth-profiles/store-runtime.js")>()),
+  loadAuthProfileStoreForRuntimeAsync: async () => authProfileStore,
 }));
 
 vi.mock("./embedded-agent-runner/runs.js", async (importOriginal) => ({
@@ -75,7 +95,10 @@ const { SessionForkNoContextError } = await import("./session-fork-run.js");
 const { resolveEmbeddedCliBackendDispatchEligibilityAsync } =
   await import("./embedded-agent-runner/cli-backend-dispatch-eligibility.js");
 
-const sideQuestion = (cfg: OpenClawConfig = {}) =>
+const sideQuestion = (
+  cfg: OpenClawConfig = {},
+  overrides: Partial<Parameters<typeof runSessionSideFork>[0]> = {},
+) =>
   runSessionSideFork({
     owner: "btw",
     prompt: { sideQuestion: "what is it doing?" },
@@ -92,6 +115,7 @@ const sideQuestion = (cfg: OpenClawConfig = {}) =>
     isNewSession: false,
     resolvedThinkLevel: "off",
     resolvedReasoningLevel: "off",
+    ...overrides,
   });
 
 describe("runSessionSideFork", () => {
@@ -190,6 +214,138 @@ describe("runSessionSideFork", () => {
     await expect(failure).resolves.toBeInstanceOf(SideQuestionUnavailableError);
     await expect(failure).resolves.toMatchObject({
       message: expect.stringContaining("Wait until your first message is saved"),
+    });
+  });
+
+  const advisor = { owner: "plugin:advisor", prompt: "on track?" };
+  const withLiveCliTurn = async (
+    answer: string | undefined,
+    fn: (
+      ask: ReturnType<
+        typeof vi.fn<
+          (request?: { signal: AbortSignal; authProfileId?: string }) => Promise<string | undefined>
+        >
+      >,
+    ) => Promise<void>,
+  ) => {
+    forkLatestTurn.mockReset().mockResolvedValue({ status: "settled", value: { text: "fork" } });
+    cliBackends.mockReturnValue([{ id: "fixture-cli", subscriptionAuthDispatch: true }]);
+    cliExecutionProvider.mockReturnValue("fixture-cli");
+    const op = createReplyOperation({
+      sessionKey,
+      sessionId: "btw-in-progress",
+      resetTriggered: false,
+    });
+    const ask = vi.fn(async (_request?: { signal: AbortSignal; authProfileId?: string }) => answer);
+    op.attachBackend({ kind: "cli", cancel: () => {}, askSideQuestion: ask });
+    try {
+      await fn(ask);
+    } finally {
+      op.complete();
+      activeHooks.clear();
+      authProfileStore.profiles = {};
+      cliBackends.mockReturnValue([]);
+      cliExecutionProvider.mockReturnValue(undefined);
+    }
+  };
+
+  it.each([
+    ["live answer", "Live.", "Live.", 0],
+    ["fallback", undefined, "fork", 1],
+  ] as const)(
+    "asks a running CLI turn for tool-free plugin forks (%s)",
+    async (_, answer, expected, forks) => {
+      await withLiveCliTurn(answer, async (ask) => {
+        await expect(sideQuestion({}, { ...advisor, question: "on track?" })).resolves.toEqual({
+          text: expected,
+        });
+        expect(ask).toHaveBeenCalledWith(
+          expect.objectContaining({
+            provider: "fixture-cli",
+            model: "model",
+            question: "on track?",
+          }),
+        );
+        expect(forkLatestTurn).toHaveBeenCalledTimes(forks);
+      });
+    },
+  );
+
+  it.each([
+    ["before_model_request hook", "before_model_request", advisor],
+    ["before_agent_run hook", "before_agent_run", advisor],
+    ["tools requested", undefined, { ...advisor, tools: ["read"] }],
+    ["/btw prompt", undefined, {}],
+  ])("skips the running CLI turn when %s", async (_, hook, overrides) => {
+    if (hook) {
+      activeHooks.add(hook);
+    }
+    await withLiveCliTurn("Live.", async (ask) => {
+      await expect(sideQuestion({}, overrides)).resolves.toEqual({ text: "fork" });
+      expect(ask).not.toHaveBeenCalled();
+    });
+  });
+
+  it("checks assertCurrent before and after asking the running CLI turn", async () => {
+    await withLiveCliTurn("Live.", async (ask) => {
+      const fail = () => {
+        throw new Error("stale");
+      };
+      await expect(sideQuestion({}, { ...advisor, assertCurrent: fail })).rejects.toThrow("stale");
+      expect(ask).not.toHaveBeenCalled();
+    });
+    await withLiveCliTurn("Live.", async () => {
+      let calls = 0;
+      const failAfter = () => {
+        if (++calls > 1) {
+          throw new Error("revoked");
+        }
+      };
+      await expect(sideQuestion({}, { ...advisor, assertCurrent: failAfter })).rejects.toThrow(
+        "revoked",
+      );
+    });
+  });
+
+  it("falls back to fork when a hanging live CLI side question hits the live cap", async () => {
+    await withLiveCliTurn(undefined, async (ask) => {
+      ask.mockImplementation(
+        (req) =>
+          new Promise((_, rej) => {
+            req?.signal.addEventListener("abort", () => rej(new Error("aborted")), { once: true });
+          }),
+      );
+      await expect(
+        sideQuestion({}, { ...advisor, opts: { timeoutOverrideMs: 25 } }),
+      ).resolves.toEqual({ text: "fork" });
+      expect(ask).toHaveBeenCalledOnce();
+      expect(forkLatestTurn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("preserves session CLI auth binding when asking a running CLI turn", async () => {
+    await withLiveCliTurn("Live.", async (ask) => {
+      authProfileStore.profiles = {
+        "fixture:primary": { type: "token", provider: "fixture", token: "tok-auto" },
+        "fixture-cli:auto": { type: "token", provider: "fixture-cli", token: "tok-auto-cli" },
+        "fixture-cli:bound": { type: "token", provider: "fixture-cli", token: "tok-bound" },
+      };
+      const entry = (binding: { sessionId: string; authProfileId?: string }) => ({
+        sessionId: "btw-in-progress",
+        updatedAt: 1,
+        cliSessionBindings: { "fixture-cli": binding },
+      });
+      await sideQuestion({}, { ...advisor, sessionEntry: entry({ sessionId: "cli-native" }) });
+      expect(ask).toHaveBeenCalledOnce();
+      expect(ask.mock.lastCall?.[0]?.authProfileId).toBeUndefined();
+      await sideQuestion(
+        {},
+        {
+          ...advisor,
+          sessionEntry: entry({ sessionId: "cli-stored", authProfileId: "fixture-cli:bound" }),
+        },
+      );
+      expect(ask.mock.lastCall?.[0]?.authProfileId).toBe("fixture-cli:bound");
     });
   });
 });

@@ -1,6 +1,9 @@
 import { access, readFile } from "node:fs/promises";
 import path from "node:path";
-import type { CliBackendExecuteContextV2 } from "openclaw/plugin-sdk/cli-backend";
+import type {
+  CliBackendExecuteContextV2,
+  CliBackendSideQuestion,
+} from "openclaw/plugin-sdk/cli-backend";
 import { formatErrorMessageForDisplay } from "openclaw/plugin-sdk/error-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OwnedStdioProcess } from "openclaw/plugin-sdk/process-runtime";
@@ -728,4 +731,103 @@ it("keeps Claude Code's alias selectors on the models its menu resolves them to"
     "claude-fable-5-1": ["fable"],
     "claude-opus-5": [],
   });
+});
+
+async function startSideQuestionTurn(body: string, warm = false) {
+  const context = await contextForChild(`
+    ${PROTOCOL_SETUP}
+    const pending = [];
+    createInterface({ input: process.stdin }).on("line", (line) => {
+      const message = JSON.parse(line);
+      const reply = (response) => send({ type: "control_response", response: { request_id: message.request_id, ...response } });
+      if (message.request?.subtype === "initialize") { reply({ subtype: "success", response: {} }); return; }
+      ${body}
+    });
+  `);
+  const getLive = warm ? attachLiveSession(context) : undefined;
+  let registered: CliBackendSideQuestion | undefined;
+  context.registerSideQuestion = (value) => {
+    registered = value;
+  };
+  const turn = executeClaudeCli(withClaudeCliTestDeadline(context))[Symbol.asyncIterator]();
+  return {
+    ask: (q: string, s: AbortSignal) => registered!(q, s),
+    turn,
+    close: () => getLive?.()?.close("idle"),
+  };
+}
+
+it("answers side questions from the running process without ending its turn", async ({
+  signal,
+}) => {
+  const { ask, turn } = await startSideQuestionTurn(`
+    if (message.type === "user") send({ type: "system", subtype: "ready" });
+    else if (message.type === "control_cancel_request")
+      send({ type: "result", subtype: "success", is_error: false, result: String(pending.includes(message.request_id)) });
+    else if (message.request?.subtype === "side_question") {
+      const q = message.request.question;
+      if (q === "hang") pending.push(message.request_id);
+      else if (q === "unsupported") reply({ subtype: "error", error: "Unsupported control request" });
+      else reply({ subtype: "success", response: { response: "re: " + q, synthetic: q === "api error" } });
+    }
+  `);
+  expect((await turn.next()).value).toMatchObject({ subtype: "ready" });
+  await expect(ask("on track?", signal)).resolves.toBe("re: on track?");
+  await expect(ask("api error", signal)).resolves.toBeUndefined();
+  await expect(ask("unsupported", signal)).resolves.toBeUndefined();
+
+  const controller = new AbortController();
+  const hanging = ask("hang", controller.signal);
+  controller.abort(new Error("review cancelled"));
+  await expect(hanging).rejects.toThrow("review cancelled");
+  expect((await turn.next()).value).toMatchObject({ type: "result", result: "true" });
+  expect((await turn.next()).done).toBe(true);
+  await expect(ask("too late", signal)).resolves.toBeUndefined();
+});
+
+it("resolves pending side questions to undefined when a warm turn finishes", async ({ signal }) => {
+  const { ask, turn, close } = await startSideQuestionTurn(
+    `if (message.type === "user") send({ type: "system", subtype: "ready" });
+     else if (message.request?.subtype === "side_question")
+       send({ type: "result", subtype: "success", is_error: false, result: "done" });`,
+    true,
+  );
+  try {
+    expect((await turn.next()).value).toMatchObject({ subtype: "ready" });
+    const pending = ask("finish-first", signal);
+    expect((await turn.next()).value).toMatchObject({ type: "result", result: "done" });
+    expect((await turn.next()).done).toBe(true);
+    await expect(pending).resolves.toBeUndefined();
+  } finally {
+    close();
+  }
+});
+
+it("declines side questions once an interim result has been observed", async ({ signal }) => {
+  const { ask, turn } = await startSideQuestionTurn(`
+    if (message.type === "user") {
+      send({ type: "system", subtype: "task_started", task_id: "bg-1", task_type: "local_agent" });
+      send({ type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "bg-1", task_type: "local_agent", status: "running" }] });
+      send({ type: "result", subtype: "success", is_error: false, result: "waiting" });
+      send({ type: "system", subtype: "after_interim" });
+    } else if (message.request?.subtype === "side_question") {
+      send({ type: "result", subtype: "success", is_error: false, result: "main-turn-answer" });
+      reply({ subtype: "success", response: { response: "main-turn-answer", synthetic: false } });
+    }
+  `);
+  try {
+    let next = await turn.next();
+    while (!next.done && next.value.type !== "result") {
+      next = await turn.next();
+    }
+    expect(next.value).toMatchObject({
+      type: "result",
+      result: "waiting",
+      openclaw_interim_result: true,
+    });
+    await expect(ask("after interim", signal)).resolves.toBeUndefined();
+    expect((await turn.next()).value).toMatchObject({ type: "system", subtype: "after_interim" });
+  } finally {
+    await turn.return?.(undefined);
+  }
 });

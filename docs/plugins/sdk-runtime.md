@@ -275,12 +275,13 @@ workspace behavior.
 
 #### Tool-free forks
 
-Use `api.runtime.subagent.forkSession({ sessionKey, message, signal?, timeoutMs? })`
-to ask a question against an existing session's current conversation. It
-returns `{ text, usage? }`; usage uses the completion fields `inputTokens`,
-`outputTokens`, `cacheReadTokens`, `cacheWriteTokens`, `totalTokens`, and
-`costUsd`. The timeout defaults to 30 seconds. The fork uses the session's model,
-with no model override, and runs no tools.
+`api.runtime.subagent.forkSession({ sessionKey, message, signal?, timeoutMs? })`
+asks against a session's current conversation (30 s default timeout, session's
+model, no tools) and returns `{ text, usage? }` (`inputTokens`, `outputTokens`,
+`cacheReadTokens`, `cacheWriteTokens`, `totalTokens`, `costUsd`). Active
+subscription CLI turns supporting live `side_question` answer first (unless
+mismatched or `before_agent_run`/`before_model_request` hooks run), omitting
+`usage` and observer hooks.
 
 On the Codex harness, the fork is an ephemeral `thread/fork` that inherits the
 conversation and tool definitions, denies local tool calls at dispatch and
