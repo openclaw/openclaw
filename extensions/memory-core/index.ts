@@ -1,13 +1,16 @@
+import path from "node:path";
 import { listAgentIds, resolveSessionAgentIdStrict } from "openclaw/plugin-sdk/agent-scope-runtime";
 import type { AcquireConfiguredProviderLocalService } from "openclaw/plugin-sdk/embedding-providers";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   asToolParamsRecord,
   jsonResult,
+  resolveMemorySearchIndexConfig,
   type MemoryPluginRuntime,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveMemoryBackendConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-files";
+import { memoryImportSourceForPath } from "openclaw/plugin-sdk/memory-host-markdown";
 import {
   readNonNegativeIntegerParam,
   readPositiveIntegerParam,

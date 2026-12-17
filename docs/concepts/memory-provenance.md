@@ -118,7 +118,7 @@ reconstruction is not guaranteed.
 
 The cleanup covers matching promoted entries, session-corpus lines, memory
 index chunks and their full-text/vector rows, short-term state, ingestion
-deduplication state, and dreaming rewrite preimages. A nonempty session selection
+deduplication state, and historical rewrite preimages. A nonempty session selection
 also clears the selected agent's entire embedding cache, including results from
 unfinished rebuilds that are not yet linked to published chunks. Unrelated
 published index entries remain usable; later indexing may need to regenerate
@@ -205,8 +205,8 @@ Earlier versions kept `MEMORY.md` and `USER.md` out of automatic context, and
 daily memory files out of dreaming promotion, after an agent wrote them in a
 turn that read network content. That quarantine is gone: eligible root memory
 files return to session bootstrap with no action needed. Daily notes and
-session-memory hook captures are eligible for ordinary recall and dreaming
-promotion. `openclaw doctor` explains the change when it finds retained
+session-memory hook captures are eligible for ordinary recall.
+`openclaw doctor` explains the change when it finds retained
 quarantine records. The old records stay in the database and remain available
 as historical write evidence for `memory forget`.
 

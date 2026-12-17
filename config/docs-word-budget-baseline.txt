@@ -38,7 +38,7 @@ docs/cli/browser.md	42
 docs/cli/channels.md	40
 docs/cli/config.md	55
 docs/cli/cron.md	66
-docs/cli/doctor/checks.md	46
+docs/cli/doctor/checks.md	45
 docs/cli/doctor/running.md	47
 docs/cli/doctor/sqlite-maintenance.md	58
 docs/cli/doctor/state-migrations.md	59
@@ -46,7 +46,7 @@ docs/cli/gateway/query.md	41
 docs/cli/gateway/restart-and-supervision.md	39
 docs/cli/gateway/service.md	49
 docs/cli/infer.md	46
-docs/cli/memory.md	53
+docs/cli/memory.md	41
 docs/cli/migrate.md	31
 docs/cli/models.md	67
 docs/cli/node.md	42
@@ -68,13 +68,10 @@ docs/cli/update/status-and-history.md	60
 docs/concepts/agent-loop.md	60
 docs/concepts/context-engine.md	49
 docs/concepts/decision-models.md	40
-docs/concepts/dreaming.md	32
 docs/concepts/experimental-features.md	68
 docs/concepts/managed-worktrees.md	251
 docs/concepts/mantis.md	39
-docs/concepts/memory-architecture.md	37
 docs/concepts/memory-builtin.md	42
-docs/concepts/memory.md	31
 docs/concepts/messages.md	35
 docs/concepts/model-failover.md	107
 docs/concepts/models.md	81
@@ -103,7 +100,7 @@ docs/gateway/cloud-workers/warm-images.md	47
 docs/gateway/config-agents/models.md	35
 docs/gateway/config-browser-ui-desktop.md	35
 docs/gateway/config-cloud-workers.md	36
-docs/gateway/config-extensions.md	33
+docs/gateway/config-extensions.md	32
 docs/gateway/config-gateway.md	79
 docs/gateway/config-hooks.md	38
 docs/gateway/config-tools/github-identity.md	92
@@ -202,7 +199,7 @@ docs/plugins/sdk-migration/sqlite-async.md	39
 docs/plugins/sdk-overview/capabilities.md	81
 docs/plugins/sdk-overview/host-hooks.md	52
 docs/plugins/sdk-overview/infrastructure.md	72
-docs/plugins/sdk-overview/memory-and-context.md	43
+docs/plugins/sdk-overview/memory-and-context.md	42
 docs/plugins/sdk-provider-plugins.md	57
 docs/plugins/sdk-provider-plugins/model-catalogs.md	50
 docs/plugins/sdk-provider-plugins/runtime-hooks.md	43
@@ -237,7 +234,7 @@ docs/reference/database-schemas/layout.md	94
 docs/reference/database-schemas/state-schema-history.md	73
 docs/reference/database-schemas/versioning.md	101
 docs/reference/full-release-validation/dispatch.md	31
-docs/reference/memory-config.md	67
+docs/reference/memory-config.md	63
 docs/reference/prompt-caching.md	137
 docs/reference/session-management-compaction/maintenance.md	41
 docs/reference/team-immutable-update-design.md	60
