@@ -3,7 +3,7 @@ import { pbkdf2Sync, scryptSync } from "node:crypto";
 import fs from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import path from "node:path";
+import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -563,7 +563,7 @@ it("redacts private frames and preserves the return stack in a full kernel-only 
 });
 
 it("attributes a sidecar publication to its async OpenClaw caller", async () => {
-  const directory = await mkdtemp(path.join(tmpdir(), "openclaw-stall-sidecar-"));
+  const directory = await mkdtemp(join(tmpdir(), "openclaw-stall-sidecar-"));
   const evidence = ' kernel=[{"at":500,"state":"D","syscall":"437"}]';
   native.kernel.mockReturnValue({ take: () => evidence, stop: vi.fn() });
   const { sampleAt, elapse } = fixture(profile(500, "(idle)", "", 2_000));
@@ -580,7 +580,7 @@ it("attributes a sidecar publication to its async OpenClaw caller", async () => 
   try {
     elapse(2_000);
     await withFileLock(
-      path.join(directory, "test"),
+      join(directory, "test"),
       { retries: { retries: 0, factor: 1, minTimeout: 1, maxTimeout: 1 }, stale: 30_000 },
       async () => {},
     );
