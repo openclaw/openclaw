@@ -146,15 +146,6 @@ export async function finalizeCompletedCronRunOutcomes(
         ? new Map<string, Promise<boolean | undefined>>()
         : undefined;
       for (const [index, outcome] of outcomes.entries()) {
-        if (
-          result.upsertedJobs.some(
-            (job) =>
-              job.state.restartResume?.phase === "pending" &&
-              job.state.restartResume.receiptId === outcome.runReceipt?.receiptId,
-          )
-        ) {
-          continue;
-        }
         if (!outcome.executionSettlement || !outcome.runReceipt) {
           continue;
         }

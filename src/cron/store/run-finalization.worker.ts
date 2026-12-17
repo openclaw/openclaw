@@ -96,17 +96,26 @@ export function finalizeCronRunsInWorker(
                 : Math.max(0, timeoutMs - (completed.endedAt - completed.startedAt)));
             const retryAfterRestart =
               completed.interruptedByRestart === true &&
+              completed.hadPotentialSideEffects !== true &&
               !completed.request &&
               receipt !== undefined &&
               storedJob !== undefined &&
               (remainingTimeoutMs === undefined || remainingTimeoutMs > 0) &&
               receipt.configRevision === resolveCronJobConfigRevision(storedJob) &&
               !hasCronRunDeliveryStartedInDatabase(db, receipt);
+            const restartResume = storedJob?.state.restartResume;
+            const settleEffectfulResume =
+              policy.receiptOnly &&
+              policy.reconcileSideEffects &&
+              completed.hadPotentialSideEffects === true &&
+              restartResume?.phase === "pending" &&
+              restartResume.receiptId === receipt?.receiptId;
             if (
               receipt &&
-              storedJob?.state.restartResume?.receiptId === receipt.receiptId &&
-              (storedJob.state.restartResume.phase === "pending" ||
-                completed.job.state.restartResume?.phase !== "running")
+              restartResume?.receiptId === receipt.receiptId &&
+              (restartResume.phase === "pending" ||
+                completed.job.state.restartResume?.phase !== "running") &&
+              !settleEffectfulResume
             ) {
               continue;
             }
@@ -180,7 +189,7 @@ export function finalizeCronRunsInWorker(
             ) {
               continue;
             }
-            if (policy.receiptOnly) {
+            if (policy.receiptOnly && !settleEffectfulResume) {
               const releasedRepair = Boolean(
                 receipt &&
                 storedJob &&

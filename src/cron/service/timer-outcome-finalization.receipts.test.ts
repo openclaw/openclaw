@@ -232,7 +232,9 @@ describe("cron outcome receipt finalization", () => {
             error: "Gateway restarting.",
             errorClassification: { kind: "aborted" },
             interruptedByRestart: true,
-            ...(detached ? { sessionId: "synthetic-restart-session", remainingTimeoutMs: 8_000 } : {}),
+            ...(detached
+              ? { sessionId: "synthetic-restart-session", remainingTimeoutMs: 8_000 }
+              : {}),
             hadPotentialSideEffects: !late && effects,
             ...(late ? { executionSettlement: settled.promise } : {}),
           }),
@@ -246,6 +248,7 @@ describe("cron outcome receipt finalization", () => {
       expect(stored.state.nextRunAtMs === undefined).toBe(effects);
       if (effects) {
         expect(stored.state.oneShotEnded).toBe(true);
+        expect(stored.state.consecutiveErrors).toBe(1);
         expect(stored.state.restartRetryConsumed).toBeUndefined();
         expect(stored.state.startupCatchupAtMs).toBeUndefined();
       }
