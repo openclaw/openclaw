@@ -250,7 +250,7 @@ function snippet(hit: WorkerSearchHit) {
     }
   }
   const { start, end } = snippetBounds(value, from, COMPACT_SNIPPET_CHARS);
-  return stripComments(value.slice(start, end));
+  return stripComments(value, start, end);
 }
 
 function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {

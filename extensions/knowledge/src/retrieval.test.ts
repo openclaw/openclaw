@@ -407,6 +407,16 @@ it("keeps the whole match when both compact boundaries fall inside surrogate pai
   expect(compact.snippet.isWellFormed()).toBe(true);
 });
 
+it("omits complete HTML comments that cross either compact preview boundary", async () => {
+  const f = await fixture();
+  const left = ".".repeat(15) + "<!--" + "LEFT".repeat(10) + "-->";
+  const words = (left.padEnd(80, ".") + "orchid").padEnd(170, ".") + "deployment";
+  const body = words.padEnd(210, ".") + "<!--" + "RIGHT".repeat(10) + "-->" + ".".repeat(600);
+  await f.put("orchid_notes", "Archive", body);
+  const [compact] = (await f.agent.grep({ query: "orchid deployment" }, f.owner)).hits;
+  expect(compact.snippet).toBe(body.slice(left.length, 210));
+});
+
 it("retains the original compact opening for short pages, single words and phrases", async () => {
   const f = await fixture();
   const prefix = ".".repeat(80) + "orchid deployment";
