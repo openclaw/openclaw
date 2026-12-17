@@ -43,6 +43,20 @@ export const APPROVAL_SCRIPT_OPERAND_DRIFT_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval script operand changed before execution";
 export const APPROVAL_CWD_CHANGE_DENIED_MESSAGE =
   "SYSTEM_RUN_DENIED: approval cannot safely bind commands after cwd changes";
+export const APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval cannot safely bind this command";
+export const APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE =
+  "SYSTEM_RUN_DENIED: approval cannot safely bind shell pipelines";
+
+export function formatSystemRunBindingRecovery(message: string): string | undefined {
+  if (message === APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE) {
+    return "Approval can bind only simple commands. Retry as separate simple commands, one call each if needed, without loops, conditionals, subshells, background jobs, `$VAR`, `$(...)` or backtick expansion, redirects or heredocs.";
+  }
+  if (message === APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE) {
+    return "Retry as separate simple commands without pipes; run a script file directly instead of piping it into a shell.";
+  }
+  return undefined;
+}
 
 type NormalizedSystemRunEnvEntry = [key: string, value: string];
 
@@ -325,7 +339,7 @@ async function prepareMutableFileBindingsForSegments(params: {
   if (params.segments.length === 0) {
     return {
       ok: false,
-      message: "SYSTEM_RUN_DENIED: approval cannot safely bind this command",
+      message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
     };
   }
   const ordinaryCommands: string[][] = [];
@@ -530,7 +544,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
     if (!analysis.ok || analysis.segments.length === 0) {
       return {
         ok: false,
-        message: "SYSTEM_RUN_DENIED: approval cannot safely bind this command",
+        message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
       };
     }
     return await prepareMutableFileBindingsForSegments({
@@ -549,13 +563,13 @@ export async function prepareSystemRunMutableFileBinding(params: {
   if (!plan.ok) {
     return {
       ok: false,
-      message: "SYSTEM_RUN_DENIED: approval cannot safely bind this command",
+      message: APPROVAL_UNBINDABLE_COMMAND_DENIED_MESSAGE,
     };
   }
   if (plan.groups.some((group) => group.candidates.length > 1)) {
     return {
       ok: false,
-      message: "SYSTEM_RUN_DENIED: approval cannot safely bind shell pipelines",
+      message: APPROVAL_SHELL_PIPELINE_DENIED_MESSAGE,
     };
   }
   const segments = plan.groups.flatMap((group) =>

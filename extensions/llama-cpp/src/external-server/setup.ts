@@ -196,6 +196,7 @@ function buildExistingProviderConfig(
   params: {
     config: OpenClawConfig;
     discovery: Extract<LlamaServerDiscoveryResult, { kind: "success" }>;
+    modelId: string;
     resetEndpoint: boolean;
     persistence: AuthPersistence<unknown>;
   },
@@ -226,7 +227,14 @@ function buildExistingProviderConfig(
       providerId: server.id,
       api: "openai-completions",
       baseUrl,
-      catalogModels: params.discovery.models.map(({ config }) => config),
+      catalogModels: setupChatModels(params.discovery).flatMap(({ config }) => {
+        if (config.inference?.chatEvidence !== "unlikely") {
+          return [config];
+        }
+        // A manual choice can opt into an uncertain row without enrolling siblings.
+        const { inference: _inference, ...selected } = config;
+        return config.id === params.modelId ? [selected] : [];
+      }),
     },
   );
   return normalizeLlamaServerProviderConfig(
