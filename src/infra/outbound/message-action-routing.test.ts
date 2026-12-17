@@ -164,7 +164,9 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
-  it("forwards a single resolved topic identity for Gateway controls", async ({ onTestFinished }) => {
+  it("forwards a single resolved topic identity for Gateway controls", async ({
+    onTestFinished,
+  }) => {
     const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
       pluginId: "telegram",
       artifactBasename: "channel-plugin-api.ts",
