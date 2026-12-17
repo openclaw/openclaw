@@ -325,9 +325,24 @@ describe("runMessageAction plugin dispatch", () => {
           .toBe("releases");
       }
       for (const action of ["poll", "send"] as const) {
-        await expect.soft(select(action, "-1001", { messageThreadId: 88, threadId: 0 })).resolves.toBe("releases");
-        await expect.soft(select(action, "-1001", { messageThreadId: 88, threadId: 77 }, undefined, undefined, true)).resolves.toBe("releases");
-        await expect.soft(select(action, "channel:-1001", { thread_id: "-1001:topic:77" })).resolves.toBe("builds");
+        await expect
+          .soft(select(action, "-1001", { messageThreadId: 88, threadId: 0 }))
+          .resolves.toBe("releases");
+        await expect
+          .soft(
+            select(
+              action,
+              "-1001",
+              { messageThreadId: 88, threadId: 77 },
+              undefined,
+              undefined,
+              true,
+            ),
+          )
+          .resolves.toBe("releases");
+        await expect
+          .soft(select(action, "channel:-1001", { thread_id: "-1001:topic:77" }))
+          .resolves.toBe("builds");
         for (const threadId of ["-1001:topic:77", "-1001:77"]) {
           await expect(select(action, "channel:-1001", { threadId })).resolves.toBe("builds");
           await expect(select(action, "channel:-1002", { threadId })).rejects.toThrow(

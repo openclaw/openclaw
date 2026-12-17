@@ -289,7 +289,9 @@ export type ChannelThreadingAdapter = {
   deliveryThreadIds?: Partial<
     Record<
       ChannelMessageActionName,
-      (args: Readonly<Record<string, unknown>>) => string | number | undefined | ((to: string) => string | number)
+      (
+        args: Readonly<Record<string, unknown>>,
+      ) => string | number | undefined | ((to: string) => string | number)
     >
   >;
   resolveAutoThreadId?: (params: {
