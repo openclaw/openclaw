@@ -1,5 +1,22 @@
 import Foundation
+import OpenClawKit
 import OpenClawProtocol
+
+/// A rejected Share credential may mean revoked access, so it is never replaced
+/// automatically. Point to the documented recovery instead of the raw Gateway reason.
+func shareFailureDescription(_ error: Error) -> String {
+    switch (error as? GatewayConnectAuthError)?.detail {
+    case .authTokenMismatch, .authDeviceTokenMismatch:
+        NSLocalizedString(
+            """
+            The Gateway rejected sharing access. In OpenClaw, open Settings > Gateway and scan a new \
+            full-access setup code. If sharing access was revoked, approve OpenClaw Share on the Gateway too.
+            """,
+            comment: "Share extension rejected Share credential recovery")
+    default:
+        error.localizedDescription
+    }
+}
 
 /// A successful RPC from an older Gateway is only an acknowledgement, not admission.
 /// Keep the draft until the owner explicitly confirms that it handled this request.

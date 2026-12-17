@@ -1,4 +1,5 @@
 import Foundation
+import OpenClawKit
 import Testing
 
 struct ShareComposeStateTests {
@@ -24,6 +25,26 @@ struct ShareComposeStateTests {
         #expect(throws: ShareSendAdmissionError.unconfirmed) {
             try ShareSendAdmissionError.requireAccepted(Data(json.utf8))
         }
+    }
+
+    @Test(arguments: ["AUTH_TOKEN_MISMATCH", "AUTH_DEVICE_TOKEN_MISMATCH"])
+    func `rejected sharing access explains the supported recovery`(code: String) {
+        let error = GatewayConnectAuthError(
+            message: "unauthorized: gateway token mismatch",
+            detailCode: code,
+            canRetryWithDeviceToken: false)
+        let text = shareFailureDescription(error)
+        #expect(text.contains("Settings > Gateway"))
+        #expect(text.contains("full-access setup code"))
+        #expect(!text.contains("token mismatch"))
+    }
+
+    @Test func `other connect failures keep the Gateway reason`() {
+        let error = GatewayConnectAuthError(
+            message: "too many attempts",
+            detailCode: "AUTH_RATE_LIMITED",
+            canRetryWithDeviceToken: false)
+        #expect(shareFailureDescription(error) == "too many attempts")
     }
 
     @Test func `locks send and editing while the draft is being prepared`() {
