@@ -36,6 +36,22 @@ const enOpenClawIdDialogs = {
     resetDone: "Remote access reset",
     resetEnroll:
       "Set up a device again with your new recovery kit. Then invite members and approve devices and nodes again.",
+    automationWasOn: "Previously on",
+    automationWasOff: "Previously off",
+    automationsRestore: "Turn all back on",
+    automationsConfirm: "Restore your automations?",
+    automationsExplain:
+      "Only automations that were on before the reset will run again. Those that were off will stay off.",
+    automationsResult: "Turned on: {enabled}. Kept off: {disabled}. Skipped: {skipped}.",
+    automationsSkipped: {
+      changed: "Changed since you reviewed it. Review it again.",
+      running: "Still running. Try again when it finishes.",
+      unavailable: "No longer available to you.",
+      "approval-required": "Needs separate approval.",
+    },
+    automationsLoadError: "Couldn’t check which automations the reset paused.",
+    automationsRestoreError:
+      "Couldn’t confirm the result. Review the remaining automations before trying again.",
     resetExpired: "The reset request expired.",
     resetCancelled: "The reset was cancelled.",
     resetFailed: "The reset failed.",

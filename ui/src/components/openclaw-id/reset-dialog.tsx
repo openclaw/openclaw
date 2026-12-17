@@ -16,6 +16,7 @@ import { copyToClipboard } from "../../lib/clipboard.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { openClawIdFeatureSignal } from "../../lib/openclaw-id/feature-lifetime.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
+import { AutomationResetReview } from "../automation-reset-review.tsx";
 import { withPromiseModalHost } from "../promise-modal-host.ts";
 import { QrCode } from "../solid/qr-code.tsx";
 
@@ -259,6 +260,7 @@ export function showResetDialog({ gateway, client, revision }: ResetTarget) {
                         </Show>
                         <Show when={state() === "published"}>
                           <p>{t("openclawId.resetEnroll")}</p>
+                          <AutomationResetReview gateway={gateway} />
                         </Show>
                         <Show when={status().error}>
                           {(detail) => <p role="alert">{detail()}</p>}

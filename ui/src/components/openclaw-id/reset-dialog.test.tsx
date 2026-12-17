@@ -39,6 +39,11 @@ function open(initial: ResetStatus = { state: "idle" }, cancel = true) {
   let status = initial;
   const actions: string[] = [];
   const request = vi.fn(async (method, params) => {
+    if (method === "cron.listSuspended") {
+      return {
+        jobs: [{ id: "digest", name: "Morning digest", revision: "one", wasEnabled: false }],
+      };
+    }
     expect(method).toBe("openclawId.reset");
     actions.push(params.action);
     switch (params.action) {
@@ -146,6 +151,19 @@ it("resumes an active reset and follows owner approval through publication witho
   await expect(dialog.result).resolves.toBe(true);
   dialog.change({ state: "idle" });
   expect(dialog.actions).toHaveLength(7);
+});
+
+it("shows the owner’s paused work only after publication on the first-device screen", async () => {
+  const dialog = open({ state: "publication_pending" });
+  dialog.h.setScopes(["operator.cron"]);
+  await shows("Remote access stays closed");
+  expect(dialog.request).not.toHaveBeenCalledWith("cron.listSuspended", {});
+  dialog.change({ state: "published" });
+  await shows("Morning digest");
+  expect(document.body.textContent).toContain("Previously off");
+  expect(button("Turn all back on")).toBeDefined();
+  click("Close");
+  await expect(dialog.result).resolves.toBe(true);
 });
 
 it.each([
