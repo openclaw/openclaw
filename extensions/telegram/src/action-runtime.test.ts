@@ -269,7 +269,9 @@ describe("Telegram registered action authority and input contracts", () => {
     { chatId: "-1001", directMessagesTopicId: 77 },
     { chatId: "-1001", direct_messages_topic_id: 77 },
   ])("rejects inbox addresses for topic edits before calling Telegram %j", async (params) => {
-    await expect(invoke("topic-edit", { ...params, threadId: 88, name: "Builds" })).rejects.toThrow("channel inbox");
+    await expect(invoke("topic-edit", { ...params, threadId: 88, name: "Builds" })).rejects.toThrow(
+      "channel inbox",
+    );
     expect(requests).toEqual([]);
   });
 
