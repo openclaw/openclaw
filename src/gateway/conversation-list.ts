@@ -107,7 +107,7 @@ export async function registerConfirmedThread(
   const prepared = await prepareConversationRouteEligibilitiesForAgent({
     config: params.config,
     agentId: params.agentId,
-    conversations: [{ ...identity, target: identity.deliveryTarget }],
+    conversations: [{ ...identity, target: identity.deliveryTarget, threadOwnerId: params.entry.threadOwnerId }],
   });
   try {
     const authorize = () => {
@@ -464,6 +464,9 @@ export async function runGatewayConversationList(params: {
           ...discoveredIdentities.map((identity) => ({
             ...identity,
             target: identity.deliveryTarget,
+            ...(typeof identity.metadata?.threadOwnerId === "string"
+              ? { threadOwnerId: identity.metadata.threadOwnerId }
+              : {}),
           })),
           ...(plan?.saved ?? []),
         ],

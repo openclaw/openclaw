@@ -472,6 +472,8 @@ export const sendHandlers: GatewayRequestHandlers = {
               }
               try {
                 const entry = plugin.threading?.resolveConfirmedThread?.({
+                  cfg,
+                  accountId: confirmedAccountId,
                   action: request.action,
                   params: confirmedParams,
                   result: payload,

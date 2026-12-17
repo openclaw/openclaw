@@ -523,6 +523,8 @@ describe("gateway send conversation ownership", () => {
     }
     expect(resolveConfirmedThread).toHaveBeenCalledOnce();
     expect(resolveConfirmedThread).toHaveBeenCalledWith({
+      cfg: expect.any(Object),
+      accountId: "default",
       action: "send",
       params: { to: "channel:current", threadId: "77" },
       result,
@@ -869,6 +871,8 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
     expect(resolveConfirmedThread).toHaveBeenCalledOnce();
     expect(resolveConfirmedThread).toHaveBeenCalledWith({
+      cfg: context.getRuntimeConfig(),
+      accountId: "builds",
       action: "send",
       params: { to: "-1001", threadId: "77" },
       result,

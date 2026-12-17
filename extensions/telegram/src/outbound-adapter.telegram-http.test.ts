@@ -503,12 +503,14 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     expectFields({ chat_id: "123", message_thread_id: 77 });
     expect(result).toMatchObject({receipt: {threadId: "77"}});
     const entry = telegramPlugin.threading?.resolveConfirmedThread?.({
+      cfg,
+      accountId: "default",
       action: "send",
       params,
       result: { channel: "telegram", deliveryStatus: "sent", result },
     });
     if (addressed) {
-      expect(entry).toMatchObject({kind: "user", id: "123:topic:77", threadId: "77"});
+      expect(entry).toMatchObject({kind: "user", id: "123:topic:77", threadId: "77", threadOwnerId: "123456"});
     } else {
       expect(entry).toBeUndefined();
     }
@@ -531,6 +533,8 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     expectFields({ chat_id: "-1001", message_thread_id: 77 });
     expect(
       telegramPlugin.threading?.resolveConfirmedThread?.({
+        cfg,
+        accountId: "default",
         action: "send",
         params,
         result: { channel: "telegram", deliveryStatus: "sent", result },

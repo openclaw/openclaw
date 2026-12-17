@@ -163,8 +163,10 @@ selection still takes precedence.
 ### Known threads
 
 If a successful action confirms a thread address, implement
-`threading.resolveConfirmedThread({ action, params, result })`. Return a directory
+`threading.resolveConfirmedThread({ cfg, accountId, action, params, result })`. Return a directory
 entry with the full destination in `id` and the native thread ID in `threadId`.
+Use the effective delivery `accountId` and the supplied configuration. If the
+address belongs to one bot, include the same stable `threadOwnerId` used in listings.
 For sends, `params.to` and `params.threadId` describe the resolved destination,
 including a thread inherited from context. For other actions, `params` contains the
 action arguments. Check the provider receipt against the destination and return

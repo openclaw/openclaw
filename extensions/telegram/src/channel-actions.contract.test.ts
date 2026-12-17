@@ -41,6 +41,19 @@ function expectActions(
 }
 
 describe("telegram actions contract", () => {
+  it("scopes confirmed private addresses to the selected bot", () => {
+    const project = (botToken: string) => telegramPlugin.threading?.resolveConfirmedThread?.({
+      cfg: telegramConfig({ accounts: { default: { botToken: "123456:fixture" }, work: { botToken } } }),
+      accountId: "work",
+      action: "topic-create",
+      params: { to: "405" },
+      result: { ok: true, chatId: "405", topicId: 7 },
+    });
+    expect(project("654321:work-fixture")).toMatchObject({ id: "405:topic:7", threadOwnerId: "654321" });
+    expect(project("654321:rotated")).toEqual(project("654321:work-fixture"));
+    expect(() => project("unknown")).toThrow(/bot identity/);
+  });
+
   it.each([
     ["topic-create", { topicId: 7, name: "Builds" }, {}, "-1001:topic:7"],
     ["topic-edit", { messageThreadId: 7 }, {}, "-1001:topic:7"],
@@ -73,6 +86,8 @@ describe("telegram actions contract", () => {
     ],
   ] as const)("projects the confirmed %s destination", (action, extra, params, id) => {
     const entry = telegramPlugin.threading?.resolveConfirmedThread?.({
+      cfg: telegramConfig({ botToken: "123456:topic-test" }),
+      accountId: "default",
       action,
       params,
       result: { ok: true, chatId: "-1001", ...extra },
@@ -98,6 +113,8 @@ describe("telegram actions contract", () => {
   ] as const)("ignores unconfirmed or deleted %s destinations", (action, params, extra) => {
     expect(
       telegramPlugin.threading?.resolveConfirmedThread?.({
+        cfg: telegramConfig({ botToken: "123456:topic-test" }),
+        accountId: "default",
         action,
         params,
         result: { ok: true, chatId: "-1001", ...extra },
@@ -117,6 +134,8 @@ describe("telegram actions contract", () => {
     (deliveryStatus, channel, id, threadId) => {
       expect(
         telegramPlugin.threading?.resolveConfirmedThread?.({
+          cfg: telegramConfig({ botToken: "123456:topic-test" }),
+          accountId: "default",
           action: "send",
           params: { to: "-1001:topic:7" },
           result: {

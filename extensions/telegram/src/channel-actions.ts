@@ -39,6 +39,7 @@ import {
 } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 import { matchesTelegramTopicAddress, normalizeTelegramChatId, parseTelegramTarget, telegramThreadParent } from "./targets.js";
 import {
   buildTelegramConversationId,
@@ -146,7 +147,7 @@ export function telegramMessageToolHints({
 
 export const resolveConfirmedTelegramThread: NonNullable<
   NonNullable<ChannelPlugin["threading"]>["resolveConfirmedThread"]
-> = ({ action, params, result }) => {
+> = ({ cfg, accountId, action, params, result }) => {
   const value = asNonArrayRecord(result);
   if (!value) {
     return undefined;
@@ -197,7 +198,12 @@ export const resolveConfirmedTelegramThread: NonNullable<
     return undefined;
   }
   const direct = !chatId.startsWith("-");
+  const owner = direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined;
+  if (direct && !owner) {
+    throw new Error("Check the Telegram bot identity before saving this private topic.");
+  }
   return {
+    ...(owner ? { threadOwnerId: String(owner) } : {}),
     kind: direct ? "user" : "group",
     id: buildTelegramConversationId({
       chatId,
