@@ -176,6 +176,16 @@ export async function runGatewayConversationList(params: {
       "Thread listings require a channel, account and parent. Omit the search query.",
     );
   }
+  const importEntries = batch?.entries.map((entry) => {
+    const id = entry.id.trim();
+    const name = entry.name?.trim();
+    if (!id || name === "") {
+      throw new ConversationInputError(
+        "Give each thread a nonblank ID. Omit its name or supply a nonblank name.",
+      );
+    }
+    return name === undefined ? { id } : { id, name };
+  });
   const scope = await prepareConversationRegistryScope(params);
   let listing: ThreadListing | undefined;
   const assertScopeCurrent = () => {
@@ -272,7 +282,7 @@ export async function runGatewayConversationList(params: {
         if (batch && !listing?.resolveImport) {
           throw new ConversationInputError("This conversation cannot import the selected threads.");
         }
-        const imported = batch && (await listing?.resolveImport?.(batch.entries));
+        const imported = importEntries && (await listing?.resolveImport?.(importEntries));
         if (batch && (!imported?.length || imported.length !== batch.entries.length)) {
           throw new Error("The directory did not resolve every thread. Preview the import again.");
         }

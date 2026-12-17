@@ -880,6 +880,43 @@ describe("runGatewayConversationList", () => {
   });
 
   it.each([
+    ["ID", { id: "  " }],
+    ["name", { id: "12", name: " \t " }],
+  ] as const)("rejects a blank import %s before the Gateway consults the directory", async (_, entry) => {
+    const prepare = vi.fn(async () => {
+      throw new Error("unexpected lookup");
+    });
+    directoryFixture("reef", { prepareThreadListing: prepare }, async ({ target }) =>
+      outboundRoute("reef", target),
+    );
+    await expect(
+      listThreads({ threads: { ...threadScope, import: { entries: [entry], apply: true } } }),
+    ).resolves.toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: expect.stringContaining("nonblank") },
+    });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(conversationRegistry.registerConversationAddresses).not.toHaveBeenCalled();
+  });
+
+  it("normalizes import names and IDs before the Gateway compares duplicate addresses", async () => {
+    const fixture = threadImportFixture();
+    const entries = [{ id: "12", name: "Builds" }, { id: " 12 ", name: " Builds " }];
+    for (const apply of [false, true]) {
+      await expect(
+        listThreads({ threads: { ...threadScope, import: { entries, apply } } }),
+      ).resolves.toMatchObject({
+        ok: true,
+        response: {
+          threads: { import: { targets: ["chat/12"], duplicates: 1, applied: apply } },
+        },
+      });
+    }
+    expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(1);
+    expect(fixture.discovered).toMatchObject([{ deliveryTarget: "chat/12", label: "Builds" }]);
+  });
+
+  it.each([
     ["a page token", "INVALID_REQUEST", "separately"],
     ["an unsupported directory", "INVALID_REQUEST", "cannot import"],
     ["conflicting names", "INVALID_REQUEST", "Two names"],
