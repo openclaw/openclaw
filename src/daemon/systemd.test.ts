@@ -1689,6 +1689,8 @@ describe("systemd service install and uninstall", () => {
     "inherited state gateway",
     "runtime env gateway",
     "dotenv config gateway",
+    "dotenv matching pinned config gateway",
+    "dotenv conflicting pinned config gateway",
     "home dotenv gateway",
     "bun gateway",
     "bun benign dotenv gateway",
@@ -1702,6 +1704,8 @@ describe("systemd service install and uninstall", () => {
     "bun cwd dotenv gateway",
     "bun relative cwd gateway",
     "bun matching relative cwd gateway",
+    "bun symlinked relative cwd gateway",
+    "bun matching symlinked relative cwd gateway",
     "browser",
     "browser after gateway",
   ])(
@@ -1715,17 +1719,29 @@ describe("systemd service install and uninstall", () => {
       const bun = kind.startsWith("bun ");
       const bunOptions = kind === "bun options gateway" || kind === "bun inherited options gateway";
       const homeDotEnv = kind === "home dotenv gateway";
+      const configDotEnv = kind.startsWith("dotenv ");
+      const pinnedDotEnv = kind.includes("pinned config");
       const relativeCwd = kind.includes("relative cwd");
+      const symlinkCwd = kind.includes("symlinked relative cwd");
       const runtimeCwd = path.join(env.HOME!, "runtime-cwd");
+      const workingDirectory = symlinkCwd ? path.join(env.HOME!, "cwd-link") : env.HOME!;
       const owned = [
         "gateway",
+        "dotenv matching pinned config gateway",
         "bun gateway",
         "bun benign dotenv gateway",
         "bun test local gateway",
         "bun no env gateway",
         "bun matching relative cwd gateway",
+        "bun matching symlinked relative cwd gateway",
       ].includes(kind);
       if (relativeCwd) {
+        await fs.mkdir(runtimeCwd, { recursive: true });
+        if (symlinkCwd) {
+          const physicalDirectory = path.join(runtimeCwd, "nested");
+          await fs.mkdir(physicalDirectory);
+          await fs.symlink(physicalDirectory, workingDirectory, "junction");
+        }
         const requestedCwd = owned ? runtimeCwd : env.HOME!;
         env.OPENCLAW_STATE_DIR = path.join(requestedCwd, "state");
         env.OPENCLAW_CONFIG_PATH = path.join(requestedCwd, "config.json");
@@ -1741,6 +1757,7 @@ describe("systemd service install and uninstall", () => {
             ? ".openclaw"
             : `.openclaw${savedProfile ? `-${savedProfile}` : ""}`,
       );
+      const savedConfig = path.join(savedState, "openclaw.json");
       if (homeDotEnv) {
         env.OPENCLAW_HOME = savedHome;
         env.OPENCLAW_STATE_DIR = savedState;
@@ -1754,6 +1771,12 @@ describe("systemd service install and uninstall", () => {
           ? []
           : [`OPENCLAW_STATE_DIR=${relativeCwd ? "state" : savedState}`]),
         ...(relativeCwd ? ["OPENCLAW_CONFIG_PATH=config.json"] : []),
+        ...(pinnedDotEnv
+          ? [
+              `OPENCLAW_CONFIG_PATH=${savedConfig}`,
+              "OPENCLAW_SERVICE_MANAGED_ENV_KEYS=OPENCLAW_CONFIG_PATH",
+            ]
+          : []),
         ...(savedProfile ? [`OPENCLAW_PROFILE=${savedProfile}`] : []),
         ...(kind === "bun options gateway" ? [`BUN_OPTIONS=--env-file=${runtimeEnv}`] : []),
         ...(kind === "bun production local dotenv gateway"
@@ -1768,7 +1791,9 @@ describe("systemd service install and uninstall", () => {
             ...(kind === "bun no env gateway" || relativeCwd || bunOptions
               ? ["--no-env-file"]
               : []),
-            ...(kind === "bun cwd dotenv gateway" || relativeCwd ? ["--cwd", runtimeCwd] : []),
+            ...(kind === "bun cwd dotenv gateway" || relativeCwd
+              ? ["--cwd", symlinkCwd ? ".." : runtimeCwd]
+              : []),
             path.join(env.HOME!, "openclaw.mjs"),
             "gateway",
             "run",
@@ -1807,12 +1832,12 @@ describe("systemd service install and uninstall", () => {
           );
         }
       }
-      if (kind === "dotenv config gateway" || owned) {
+      if (configDotEnv || owned) {
         await writeUnit(
           path.join(savedState, ".env"),
-          owned
-            ? "OPENCLAW_GATEWAY_TOKEN=fixture-token\n"
-            : `OPENCLAW_CONFIG_PATH=${env.HOME}/other.json\n`,
+          configDotEnv
+            ? `OPENCLAW_CONFIG_PATH=${owned ? savedConfig : path.join(env.HOME!, "other.json")}\n`
+            : "OPENCLAW_GATEWAY_TOKEN=fixture-token\n",
         );
       }
       if (homeDotEnv) {
@@ -1825,7 +1850,7 @@ describe("systemd service install and uninstall", () => {
         ? legacyGatewayUnit(
             "2026.6.35",
             `ExecStart=${gatewayProgramArguments.map((arg) => JSON.stringify(arg)).join(" ")}`,
-            ...(bun ? [`WorkingDirectory=${env.HOME}`] : []),
+            ...(bun ? [`WorkingDirectory=${workingDirectory}`] : []),
             ...environment.map((entry) => `Environment=${JSON.stringify(entry)}`),
           )
         : [
@@ -1855,7 +1880,7 @@ describe("systemd service install and uninstall", () => {
           programArguments: gatewayProgramArguments,
           fragmentPath: installed,
           environment,
-          workingDirectory: bun ? env.HOME : undefined,
+          workingDirectory: bun ? workingDirectory : undefined,
         });
         const manager = expectDefined(
           execFileMock.getMockImplementation(),

@@ -38,9 +38,13 @@ Legacy services using runtime `--env-file` options are also left unchanged becau
 those files can select a different installation. Trusted `.env` files that can
 select a different profile, state directory, or config file also cause refusal,
 including fallback `gateway.env` under the selected OpenClaw home.
+For named profiles, a dotenv selector that exactly repeats an unchanged value
+pinned in the unit does not prevent removal. Unpinned or different values do.
 Both `gateway uninstall` and `uninstall --service` perform these checks before
 stopping a Linux Gateway.
 The same checks apply when only the service manager can find the legacy unit.
+Relative installation paths use the runtime’s physical working directory, including
+when the service starts through a directory symlink.
 For Bun services, uninstall also checks potentially active working-directory
 dotenv files. Ordinary dotenv values do not prevent removal; Bun
 `--no-env-file` disables only that runtime-specific inspection. Services with

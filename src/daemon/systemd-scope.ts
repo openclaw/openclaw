@@ -400,18 +400,25 @@ function unverifiedGatewayState(): ServiceOwnershipRefusalError {
 
 type SystemdGatewayCommand = GatewayServiceCommandConfig & {
   environment: GatewayServiceEnv;
+  pinnedEnvironment: GatewayServiceEnv;
   knownLauncher: boolean;
 };
 
-function resolveSystemdGatewayWorkingDirectory(
+async function resolveSystemdGatewayWorkingDirectory(
   command: GatewayServiceCommandConfig,
   defaultDirectory: string,
-): string {
+): Promise<string> {
   const { runtimeCwd } = resolveRuntimeScriptPosition(command.programArguments);
   if (runtimeCwd === null) {
     throw new Error("The service working directory could not be inspected.");
   }
-  return path.resolve(command.workingDirectory || defaultDirectory, runtimeCwd || ".");
+  const initialDirectory =
+    runtimeCwd && path.isAbsolute(runtimeCwd)
+      ? "/"
+      : await fs.realpath(command.workingDirectory || defaultDirectory);
+  return runtimeCwd === undefined
+    ? initialDirectory
+    : await fs.realpath(path.resolve(initialDirectory, runtimeCwd));
 }
 
 async function readSystemdGatewayCommand(
@@ -458,10 +465,7 @@ async function readSystemdGatewayCommand(
   }
   const serviceEnv = { ...command.environment };
   const accountHome = () => os.userInfo().homedir;
-  const cwd = resolveSystemdGatewayWorkingDirectory(
-    command,
-    target.scope === "system" ? "/" : accountHome(),
-  );
+  let cwd: string | undefined;
   for (const key of [
     "HOME",
     "USERPROFILE",
@@ -474,6 +478,10 @@ async function readSystemdGatewayCommand(
         ? serviceEnv[key]?.trim()
         : normalizeHomeDirValue(serviceEnv[key]);
     if (value && !path.isAbsolute(value) && !/^~(?:$|[\\/])/.test(value)) {
+      cwd ??= await resolveSystemdGatewayWorkingDirectory(
+        command,
+        target.scope === "system" ? "/" : accountHome(),
+      );
       serviceEnv[key] = path.resolve(cwd, value);
     }
   }
@@ -506,6 +514,14 @@ async function readSystemdGatewayCommand(
     ...command,
     programArguments,
     environment: serviceEnv,
+    pinnedEnvironment: Object.fromEntries(
+      Object.entries(command.environment ?? {}).filter(
+        ([key, value]) =>
+          key === key.toUpperCase() &&
+          Object.hasOwn(command.environmentValueSources ?? {}, key) &&
+          serviceEnv[key] === value,
+      ),
+    ),
     knownLauncher: runtime || entrypointIndex === 0,
   };
 }
@@ -539,6 +555,7 @@ async function hasUnverifiedSystemdGatewayDotEnv(
   env: GatewayServiceEnv,
   home: string,
   runtimeEnvPaths: readonly string[] = [],
+  pinnedEnvironment?: GatewayServiceEnv,
 ): Promise<boolean> {
   const accountHome = () => home;
   const stateEnvPath = path.join(resolveStateDir(env, accountHome), ".env");
@@ -556,9 +573,10 @@ async function hasUnverifiedSystemdGatewayDotEnv(
     if (
       !parsed ||
       parsed.entries.some(
-        ({ key }) =>
-          GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()) ||
-          systemdInstallationSelector.test(`${key.toUpperCase()}=`),
+        ({ key, value }) =>
+          (GATEWAY_CONFIG_SELECTION_ENV_KEYS.has(key.toUpperCase()) ||
+            systemdInstallationSelector.test(`${key.toUpperCase()}=`)) &&
+          pinnedEnvironment?.[key] !== value,
       )
     ) {
       return true;
@@ -625,7 +643,7 @@ export async function assertSystemdGatewayInstallationIdentity(
   const home = os.userInfo().homedir;
   const runtimeEnvPaths: string[] = [];
   if (bun && !resolveRuntimeScriptPosition(command.programArguments).runtimeDotEnvDisabled) {
-    const cwd = resolveSystemdGatewayWorkingDirectory(command, home);
+    const cwd = await resolveSystemdGatewayWorkingDirectory(command, home);
     let modes = ["development"];
     for (const key of ["BUN_ENV", "NODE_ENV"]) {
       if (Object.hasOwn(command.environmentValueSources ?? {}, key)) {
@@ -646,7 +664,14 @@ export async function assertSystemdGatewayInstallationIdentity(
       runtimeEnvPaths.push(path.join(cwd, `.env.${mode}`), path.join(cwd, `.env.${mode}.local`));
     }
   }
-  if (await hasUnverifiedSystemdGatewayDotEnv(command.environment, home, runtimeEnvPaths)) {
+  if (
+    await hasUnverifiedSystemdGatewayDotEnv(
+      command.environment,
+      home,
+      runtimeEnvPaths,
+      isNamedProfile(env) ? command.pinnedEnvironment : undefined,
+    )
+  ) {
     throw new Error(inspectionFailed);
   }
 }

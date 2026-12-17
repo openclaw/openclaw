@@ -268,6 +268,8 @@ it.each([false, true])(
   "reinstalls a legacy profile twice without changing its saved override (saved=%s)",
   async (hasOverride) => {
     const { unit, installArgs, name, legacy, profile, programArguments } = await legacyProfile();
+    const oldWorkingDirectory = path.join(profile.HOME, "removed-working-directory");
+    await fs.appendFile(legacy, `WorkingDirectory=${oldWorkingDirectory}\n`);
     native.active.mockResolvedValue({ ok: true, value: true });
     native.exec.mockImplementation(async (_, args) =>
       nativeExit(args[0] === "is-enabled" ? "enabled" : ""),
@@ -281,6 +283,7 @@ it.each([false, true])(
         programArguments,
         environment: savedEnv,
         sourcePath: legacy,
+        workingDirectory: pass === 0 ? oldWorkingDirectory : profile.HOME,
       });
       const before = await fs.readFile(legacy, "utf8");
       const result = await installSystemdService({
@@ -288,10 +291,13 @@ it.each([false, true])(
         env: profile,
         environment: { ...profile, OPENCLAW_SYSTEMD_UNIT: "openclaw-gateway-work.service" },
         programArguments,
+        workingDirectory: profile.HOME,
       });
       expect(result.unitPath).toBe(legacy);
       expect(await fs.readFile(`${legacy}.bak`, "utf8")).toBe(before);
-      const saved = parseSystemdInlineEnvironment(await fs.readFile(legacy, "utf8"));
+      const contents = await fs.readFile(legacy, "utf8");
+      expect(contents.split("\n")).toContain(`WorkingDirectory=${profile.HOME}`);
+      const saved = parseSystemdInlineEnvironment(contents);
       expect(saved.OPENCLAW_PROFILE).toBe("work");
       expect(saved.OPENCLAW_SYSTEMD_UNIT).toBe(override);
       savedEnv = { ...profile, ...saved };
