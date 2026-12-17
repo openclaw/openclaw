@@ -1,4 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { validateCronAddParams } from "../../packages/gateway-protocol/src/index.js";
+import {
+  loadSessionEntryReadOnly,
+  updateSessionLastRoute,
+} from "../config/sessions/session-accessor.js";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { advanceCronActiveJobGeneration } from "./active-jobs.js";
 import { toPublicCronJob } from "./public-job.js";
 import { resolveCronRunErrorReason } from "./run-error-reason.js";
@@ -11,7 +17,7 @@ import {
 import { cronTestJob } from "./service.fixture-builders.test-support.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./service/state.js";
 import { applyJobResult } from "./service/timer-outcomes.js";
-import type { CronJob } from "./types.js";
+import type { CronJob, CronJobCreate } from "./types.js";
 
 const { withFailureAlertCron } = setupFailureAlertSuite();
 type AlertParams = Parameters<typeof withFailureAlertCron>;
@@ -90,6 +96,94 @@ function applyError(
 }
 
 describe("CronService failure repair", () => {
+  it.each(["nested-only", "both"] as const)(
+    "retires removed declarative failure destinations while preserving inline intent (%s)",
+    (scope) =>
+      withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+        const storePath = state.statePath("agents", "main", "sessions", "sessions.json");
+        await updateSessionLastRoute({
+          storePath,
+          sessionKey: ownerSessionKey,
+          channel: "telegram",
+          to: "19098680",
+        });
+        expect(
+          loadSessionEntryReadOnly({ storePath, sessionKey: ownerSessionKey })?.sessionId,
+        ).toEqual(expect.any(String));
+        await withRepair(async (f) => {
+          const input: CronJobCreate = {
+            name: "Declared report",
+            declarationKey: "retained-alert:declared-report",
+            agentId: "main",
+            enabled: true,
+            schedule: { kind: "every", everyMs: 86_400_000 },
+            sessionTarget: "isolated",
+            wakeMode: "next-heartbeat",
+            payload: { kind: "agentTurn", message: "Report the result" },
+            owner: owned.owner,
+            delivery: {
+              mode: "announce",
+              channel: "slack",
+              to: "channel:C123",
+              accountId: "slack-reports",
+              failureDestination: { accountId: "slack-alerts" },
+            },
+            failureAlert: {
+              after: 1,
+              cooldownMs: 0,
+              ...(scope === "both" ? { accountId: "slack-alerts" } : {}),
+            },
+          };
+          expect(validateCronAddParams(input)).toBe(true);
+          const job = await f.cron.add(input);
+          const delivery = {
+            mode: "announce" as const,
+            channel: "telegram",
+            to: "19098681",
+            accountId: "tg-reports",
+          };
+          await f.cron.update(job.id, { delivery });
+          const moved = await f.cron.readJob(job.id);
+          expect(moved?.delivery?.failureDestination).toEqual({});
+          expect(moved?.failureAlert).toEqual({ after: 1, cooldownMs: 0 });
+          expect(moved?.state.lastRunAtMs).toBeUndefined();
+          const replacement = { ...input, delivery };
+          expect(validateCronAddParams(replacement)).toBe(true);
+          await expect(f.cron.add(replacement)).resolves.toMatchObject({
+            id: job.id,
+            created: false,
+            updated: true,
+          });
+          const reconciled = await f.cron.readJob(job.id);
+          expect(reconciled?.delivery).toEqual(delivery);
+          expect(reconciled?.failureAlert).toEqual(moved?.failureAlert);
+          expect(reconciled?.owner).toEqual(input.owner);
+          if (scope === "both") {
+            await f.cron.run(job.id, "force");
+            expectNotifications(f, 0, 1);
+            expect(f.sendCronFailureAlert).toHaveBeenLastCalledWith(
+              expect.objectContaining(delivery),
+            );
+            f.runIsolatedAgentJob.mockResolvedValueOnce({ status: "ok", delivered: true });
+            await f.cron.run(job.id, "force");
+            const recovered = await f.cron.readJob(job.id);
+            expect(recovered?.state.consecutiveErrors).toBe(0);
+            expect(recovered?.state.lastFailureAlertAtMs).toBeUndefined();
+            await f.cron.update(job.id, { failureAlert: null });
+          }
+          await f.cron.run(job.id, "force");
+          const notifications = {
+            repairRequests: f.runCronFailureRepair.mock.calls.length,
+            directAlerts: f.sendCronFailureAlert.mock.calls.length,
+          };
+          expect(
+            notifications,
+            `declarative-scope notifications ${JSON.stringify(notifications)}`,
+          ).toEqual({ repairRequests: 1, directAlerts: scope === "both" ? 1 : 0 });
+        });
+      }),
+  );
+
   it.each(["failureAlert", "failureDestination", "both"] as const)(
     "keeps retargeted %s alerts direct until their destination is reset",
     (field) =>

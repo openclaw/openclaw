@@ -665,6 +665,9 @@ export function applyDeclarativeJobSpec(
   } else {
     delete job.delivery;
   }
+  if (!job.delivery?.failureDestination) {
+    setCronDirectFailureAlert(job, "failureDestination", false);
+  }
   if (opts.enabledExplicit) {
     if (
       input.enabled &&
