@@ -26,6 +26,7 @@ import { registerRpcSourceForTest } from "./server-methods/rpc-source-fixtures.t
 import { requestContext } from "./server-methods/sessions-read-cache.test-support.js";
 import { createSessionIdentityProjection } from "./session-identity-projection.js";
 import { retainSessionListForegroundWork } from "./session-projection-work.js";
+import { createSessionRowChildActivity } from "./session-row-child-activity.js";
 import { create as createSessionRow, selectionRow } from "./session-row-projection-record.js";
 import { createSessionRowProjection } from "./session-row-projection.js";
 import { holdSubagentExecution } from "./session-row-projection.read-fixture.test-support.js";
@@ -37,7 +38,10 @@ import {
   prepareProjectedSessionList,
   prepareSessionRowSelection,
 } from "./session-utils-list.js";
-import { buildSessionListRowMetadataContext } from "./session-utils-projection.js";
+import {
+  buildSessionListRowMetadataContext,
+  projectSessionRowChildLinks,
+} from "./session-utils-projection.js";
 import { claimRpcSourceForTest } from "./test-helpers.rpc-source.js";
 
 type ListOptions = Parameters<typeof listProjectedSessions>[0];
@@ -682,4 +686,31 @@ it("keeps promoted off-page chats out of the sidebar disclosure without dropping
       projection.dispose();
     }
   });
+});
+
+it("reads a moved grandchild once across overlapping original and displayed branches", () => {
+  const a = "agent:main:dashboard:root",
+    b = "agent:main:dashboard:middle",
+    c = "agent:main:dashboard:leaf";
+  const middle = { key: b, entry: { sessionId: b, updatedAt: 1, parentSessionKey: a } };
+  const leaf = {
+    key: c,
+    entry: { sessionId: c, updatedAt: 1, parentSessionKey: b, sidebarParentKey: a },
+  };
+  const reads: string[] = [];
+  const activity = createSessionRowChildActivity(({ key }) => {
+    reads.push(key);
+    return projectSessionRowChildLinks(key === a ? [middle] : key === b ? [leaf] : []) ?? [];
+  });
+  activity.readLinkedSubagentWork(
+    { key: a },
+    buildSessionListRowMetadataContext({ now: 10 }),
+    10,
+    undefined,
+    undefined,
+    undefined,
+    false,
+    (key) => (key === a ? [leaf] : undefined),
+  );
+  expect(reads.filter((key) => key === c)).toHaveLength(1);
 });

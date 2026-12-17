@@ -13,7 +13,11 @@ import {
   type SnapshotOptions,
 } from "./session-row-projection-record.js";
 import type { SessionChildActivity, SessionListRowContext } from "./session-utils-contracts.js";
-import { sessionChildLinkExpiresAt, type SessionChildLink } from "./session-utils-core.js";
+import {
+  shouldPropagateChildActivity,
+  sessionChildLinkExpiresAt,
+  type SessionChildLink,
+} from "./session-utils-core.js";
 import {
   projectPreparedSessionChild,
   projectSessionChildContribution,
@@ -84,13 +88,19 @@ export function createSessionRowChildActivity(
     links: readonly Link[],
     placement?: PlacementChildren,
   ) {
-    const added = placement?.(parent.key);
-    if (!added?.length) {
+    if (!placement) {
       return links;
     }
-    const keys = new Set(links.map((link) => link.key));
+    const retained = links.filter((link) =>
+      shouldPropagateChildActivity(link.key, link.entry, parent.key),
+    );
+    const added = placement(parent.key);
+    if (!added?.length) {
+      return retained;
+    }
+    const keys = new Set(retained.map((link) => link.key));
     return [
-      ...links,
+      ...retained,
       ...(projectSessionRowChildLinks(added.filter((link) => !keys.has(link.key))) ?? []),
     ];
   }
