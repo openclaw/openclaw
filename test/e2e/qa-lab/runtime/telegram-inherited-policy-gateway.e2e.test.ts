@@ -239,20 +239,6 @@ test("hot-reloads a healthy Telegram account beside a disabled denied env refere
                 account.lifecycle === "ready" &&
                 !account.restartPending,
             );
-          const before = await waitForHotReloadFact("Telegram proof account ready", ready);
-          expect(before.lastStartAt).toBeGreaterThan(0);
-          expect((await accounts()).find((account) => account.accountId === "aoff")).toMatchObject({
-            enabled: false,
-            running: false,
-          });
-          await expect
-            .poll(() => gateway.logs(), { timeout: 30_000 })
-            .toMatch(
-              /SECRETS_REF_IGNORED_INACTIVE_SURFACE[^\n]*channels\.telegram\.accounts\.aoff\.botToken/,
-            );
-          const bootId = connection.bootId;
-          const { pid } = await connection.client.request<{ pid: number }>("system.info", {});
-          expect(pid).toBeGreaterThan(0);
           let updateId = 0;
           const deliver = async (marker: string) => {
             const cursor = api.calls.length;
@@ -273,16 +259,45 @@ test("hot-reloads a healthy Telegram account beside a disabled denied env refere
             await expect.poll(matches, { timeout: 30_000 }).toHaveLength(1);
             expect(String(matches()[0]?.body.chat_id)).toBe(String(CHAT_ID));
           };
+          // The mock holds empty polls open; delivering an update completes
+          // the successful poll that makes Telegram report ready.
+          await expect
+            .poll(() => api.updates.pendingPolls.size, { timeout: 30_000 })
+            .toBeGreaterThan(0);
           await deliver("QA-INACTIVE-SECRET-RELOAD-BEFORE");
+          const before = await waitForHotReloadFact("Telegram proof account ready", ready);
+          expect(before.lastStartAt).toBeGreaterThan(0);
+          expect((await accounts()).find((account) => account.accountId === "aoff")).toMatchObject({
+            enabled: false,
+            running: false,
+          });
+          await expect
+            .poll(() => gateway.logs(), { timeout: 30_000 })
+            .toMatch(
+              /SECRETS_REF_IGNORED_INACTIVE_SURFACE[^\n]*channels\.telegram\.accounts\.aoff\.botToken/,
+            );
+          const bootId = connection.bootId;
+          const { pid } = await connection.client.request<{ pid: number }>("system.info", {});
+          expect(pid).toBeGreaterThan(0);
           await createHotReloadConfigPatcher(connection)({
             channels: { telegram: { accounts: { proof: { name: "Reloaded proof" } } } },
           });
-          const after = await waitForHotReloadFact("Telegram proof account restarted", async () => {
-            const account = await ready();
-            return (account?.lastStartAt ?? 0) > (before.lastStartAt ?? 0) ? account : undefined;
+          await waitForHotReloadFact("Telegram proof account restarted", async () => {
+            const account = (await accounts()).find((candidate) => candidate.accountId === "proof");
+            return account?.running && (account.lastStartAt ?? 0) > (before.lastStartAt ?? 0)
+              ? account
+              : undefined;
           });
-          expect(after.name).toBe("Reloaded proof");
+          await expect
+            .poll(() => api.updates.pendingPolls.size, { timeout: 30_000 })
+            .toBeGreaterThan(0);
           await deliver("QA-INACTIVE-SECRET-RELOAD-AFTER");
+          const after = await waitForHotReloadFact(
+            "Telegram proof account ready after reload",
+            ready,
+          );
+          expect(after.lastStartAt).toBeGreaterThan(before.lastStartAt ?? 0);
+          expect(after.name).toBe("Reloaded proof");
           expect((await connection.client.request<{ pid: number }>("system.info", {})).pid).toBe(
             pid,
           );
