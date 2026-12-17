@@ -781,6 +781,14 @@ async function submitChatDraft(
       setChatError(host, formatChatQueueAdmissionError(admissionResult, Boolean(inlineEdit)));
       return false;
     }
+    if (!admittedDurably) {
+      queued = chatOutboxOwner(host).keep(
+        host,
+        admission.scope,
+        { ...queued, sessionId: queued.sessionId ?? submittedSessionId ?? undefined },
+        true,
+      );
+    }
     retirePrivateChatFailure(host, admission.scope, supersededFailureRunId, inlineFailures);
     setChatError(host, null);
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });

@@ -211,10 +211,13 @@ const CODE_MODE_SHELL_ID = "openclaw:core:exec";
 export function hasCallableCodeModeShell(
   catalog: readonly ToolSearchCatalogEntry[] | undefined,
 ): boolean {
-  return (
+  return Boolean(
     catalog?.some(
       (entry) => entry.id === CODE_MODE_SHELL_ID && isAgentToolExecutionAvailable(entry.tool),
-    ) ?? false
+    ) &&
+    getPreparedCodeModeCatalogBindings(catalog).some(
+      ({ entry }) => entry.id === CODE_MODE_SHELL_ID,
+    ),
   );
 }
 
@@ -227,32 +230,44 @@ export function buildCodeModeCatalogPrompt(
   // The catalog can outlive a turn's execution policy. Keep its bytes stable
   // and let the guest report whether the swarm declarations are present.
   const swarmEnabled = isCodeModeSwarmAvailable({ ...ctx, toolExecutionAllow: undefined }, catalog);
-  // A pinned schema can describe an inert shell. Keep those descriptors
-  // reusable without sharing command guidance across permission changes.
-  const shellAvailable = hasCallableCodeModeShell(catalog);
-  const cacheKey = `code-mode:${swarmEnabled}:${shellAvailable}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
+  // Shared descriptors omit live handles. Key the bounded prompt cache by
+  // their execution state in descriptor order, including in-place changes.
+  const unavailable: number[] = [];
+  for (const [index, entry] of catalog.entries()) {
+    if (!isAgentToolExecutionAvailable(entry.tool)) {
+      unavailable.push(index);
+    }
+  }
+  const cacheKey = `code-mode:${swarmEnabled}:${unavailable.join(",")}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
   const cached = prompts.get(cacheKey);
   if (cached !== undefined) {
     return cached;
   }
-  const namespacePrompt = describeCodeModeNamespacesForPrompt(descriptors);
-  const hasMcp = catalog.some((entry) => entry.source === "mcp") ?? false;
+  const blocked = new Set(unavailable.map((index) => catalog[index]!.id));
+  // Resolve conflicts over the complete catalog first. Hiding a gated winner
+  // must not rename another binding or expose a shadowed alias.
+  const bindings = getPreparedCodeModeCatalogBindings(catalog).filter(
+    ({ entry }) => !blocked.has(entry.id),
+  );
+  const namespacePrompt = describeCodeModeNamespacesForPrompt(descriptors, blocked);
+  const hasNodes = catalog.some(
+    (entry) => entry.id === CODE_MODE_NODES_TOOL_ID && !blocked.has(entry.id),
+  );
   const apiGuidance =
-    catalog.length > 0 || swarmEnabled
+    bindings.length > 0 || namespacePrompt || hasNodes || swarmEnabled
       ? " Read types with `API.list(prefix?)` and `API.read(path)`; read returns `{ path, description, content, bytes }`, not a string. Use `.content` for declaration text. Native tools: `tools/`. Types are documentation; write plain JavaScript."
       : "";
-  const mcpGuidance = hasMcp
+  const mcpGuidance = namespacePrompt
     ? " MCP tools use the `MCP` namespace or callable `catalog.search` handles."
     : "";
   const swarmGuidance = swarmEnabled
     ? ' Swarm globals are optional. If `(await API.list("agents.d.ts")).files.length`, read `agents.d.ts` for `agents.run`, `phase`, and `log`.'
     : "";
-  const hasNodes = catalog.some((entry) => entry.id === CODE_MODE_NODES_TOOL_ID) ?? false;
   const nodesGuidance = hasNodes
     ? "\n- nodes: paired Gateway nodes; nodes.list(), (await nodes.get(id)).invoke(command, params)\n"
     : "";
   const hasSkillTool = (name: string) =>
-    catalog.some((entry) => entry.source === "openclaw" && entry.name === name);
+    bindings.some(({ entry }) => entry.source === "openclaw" && entry.name === name);
   const skillsGuidance =
     (hasSkillTool("skills_search")
       ? " Installed skills: use `await skills.search(query, limit)` to find relevant skills. `await skills.list()` lists up to 20 entries; pass an offset for later pages."
@@ -260,9 +275,8 @@ export function buildCodeModeCatalogPrompt(
     (hasSkillTool("skills_read")
       ? " Use `await skills.read(name)` for complete installed skill instructions. A known exact name can be read directly. For local skill companions use `await skills.read(name, relativePath)`; restricted placements are instruction-only."
       : "");
-  const bindings = getPreparedCodeModeCatalogBindings(catalog);
   const catalogIndex = formatCodeModeCatalogIndex(bindings, usageRanking);
-  const shellTool = shellAvailable && bindings.find(({ entry }) => entry.id === CODE_MODE_SHELL_ID);
+  const shellTool = bindings.find(({ entry }) => entry.id === CODE_MODE_SHELL_ID);
   const shellGuidance = shellTool
     ? ` Use the shell tool \`${shellTool.callableName}\` for commands and heavier computation. For multiline commands, join JavaScript strings with \`"\\n"\`, e.g. \`${shellTool.callableName}({command:["pwd","git diff --check"].join("\\n")})\`; never put literal newlines inside ordinary quoted strings.`
     : "";
