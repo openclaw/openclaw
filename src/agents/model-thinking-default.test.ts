@@ -17,10 +17,7 @@ import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { prepareThinkingProfileFixture } from "./model-profile-thinking.test-support.js";
 import { prepareOpenClawModelProfiles } from "./model-profile.js";
 import { BASE_MODEL_PROFILE_YAML } from "./model-profiles/base.generated.js";
-import {
-  QWEN_38_MAX_MODEL_PROFILE,
-  QWEN_4_MAX_MODEL_PROFILE,
-} from "./model-profiles/plugin-bindings.generated.js";
+import { PLUGIN_MODEL_PROFILE_BINDINGS } from "./model-profiles/plugin-bindings.generated.js";
 import { resolveThinkingDefault, resolveThinkingSelection } from "./model-thinking-default.js";
 import type { StreamFn } from "./runtime/index.js";
 
@@ -939,7 +936,11 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
       const modelId = "qwen3.8-max";
       const physicalModelId = "proxy/selected-qwen";
       const profileId = "openclaw/qwen-3-8-max";
-      const profileSpec = QWEN_38_MAX_MODEL_PROFILE.spec;
+      const authoredProfile = PLUGIN_MODEL_PROFILE_BINDINGS.find(
+        ([resource]) => `${resource.metadata.namespace}/${resource.metadata.name}` === profileId,
+      )?.[0];
+      assert(authoredProfile, "Missing authored Qwen Max profile");
+      const profileSpec = authoredProfile.spec;
       const profileCommon = profileSpec.common;
       const profileBehavior = profileCommon?.behavior;
       const profileChat = profileBehavior?.chat;
@@ -948,7 +949,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
       assert(reasoning, "Missing authored Qwen Max reasoning default");
       expect(reasoning.level).toBe("xhigh");
       const profile: AgentProfileV2Resource = {
-        ...QWEN_38_MAX_MODEL_PROFILE,
+        ...authoredProfile,
         spec: {
           ...profileSpec,
           common: {
@@ -1000,9 +1001,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
           "/behavior/chat/defaults/reasoning/level"
         ],
       ).toMatchObject({ profileId, inherited: false });
-      expect(
-        QWEN_38_MAX_MODEL_PROFILE.spec.common?.behavior?.chat?.defaults?.reasoning?.level,
-      ).toBe("xhigh");
+      expect(authoredProfile.spec.common?.behavior?.chat?.defaults?.reasoning?.level).toBe("xhigh");
       const row: ModelCatalogEntry = {
         provider: "qwen",
         id: physicalModelId,
@@ -1068,7 +1067,12 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         const qwen4ModelId = "qwen4-max";
         const qwen4PhysicalModelId = "proxy/selected-qwen4";
         const qwen4ProfileId = "openclaw/qwen-4-max";
-        const qwen4ProfileSpec = QWEN_4_MAX_MODEL_PROFILE.spec;
+        const authoredQwen4Profile = PLUGIN_MODEL_PROFILE_BINDINGS.find(
+          ([resource]) =>
+            `${resource.metadata.namespace}/${resource.metadata.name}` === qwen4ProfileId,
+        )?.[0];
+        assert(authoredQwen4Profile, "Missing authored Qwen4 Max profile");
+        const qwen4ProfileSpec = authoredQwen4Profile.spec;
         const qwen4ProfileCommon = qwen4ProfileSpec.common;
         const qwen4ProfileBehavior = qwen4ProfileCommon?.behavior;
         const qwen4ProfileChat = qwen4ProfileBehavior?.chat;
@@ -1077,7 +1081,7 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
         assert(qwen4Reasoning, "Missing authored Qwen4 Max reasoning default");
         expect(qwen4Reasoning.level).toBe("high");
         const qwen4Profile: AgentProfileV2Resource = {
-          ...QWEN_4_MAX_MODEL_PROFILE,
+          ...authoredQwen4Profile,
           spec: {
             ...qwen4ProfileSpec,
             common: {
@@ -1130,9 +1134,9 @@ it("uses the registered Qwen owner for the selected profile defaults", async () 
             "/behavior/chat/defaults/reasoning/level"
           ],
         ).toMatchObject({ profileId: qwen4ProfileId, inherited: false });
-        expect(
-          QWEN_4_MAX_MODEL_PROFILE.spec.common?.behavior?.chat?.defaults?.reasoning?.level,
-        ).toBe("high");
+        expect(authoredQwen4Profile.spec.common?.behavior?.chat?.defaults?.reasoning?.level).toBe(
+          "high",
+        );
         const qwen4Row: ModelCatalogEntry = {
           provider: "qwen",
           id: qwen4PhysicalModelId,

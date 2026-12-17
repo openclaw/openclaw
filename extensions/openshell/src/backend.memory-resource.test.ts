@@ -1,12 +1,15 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { expectDefined } from "@openclaw/normalization-core";
+import * as workspaceRuntime from "openclaw/plugin-sdk/agent-workspace-runtime";
 import {
   admitAgentWorkspaceMemoryResource,
   declareAgentWorkspaceAccess,
   listAgentWorkspaceMemoryResourceIds,
 } from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { withStateDirEnv } from "openclaw/plugin-sdk/test-env";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OpenShellSandboxBackend } from "./backend.types.js";
 import { resolveOpenShellPluginConfig } from "./config.js";
 import {
@@ -38,6 +41,87 @@ afterEach(() => {
   sandboxMocks.remoteRoot = "";
   sandboxMocks.remoteAgentRoot = "";
 });
+
+it("publishes the exact single-file bytes handed to the provenance owner", () =>
+  withStateDirEnv("openshell-single-copy-", async () => {
+    const workspace = await createOpenShellTestWorkspace("single-file-copy");
+    const localPath = path.join(workspace.dir, "MEMORY.md");
+    const remotePath = "/sandbox/MEMORY.md";
+    const nodeId = "d".repeat(64);
+    await fs.writeFile(localPath, "reviewed bytes");
+    sandboxMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => ({
+      code: 0,
+      stdout: Buffer.from(
+        remoteCommand.includes("node identity --json")
+          ? JSON.stringify({ deviceId: nodeId })
+          : remoteCommand.includes("os.path.realpath(current, strict=True)")
+            ? "/sandbox"
+            : remoteCommand.includes("ls -A")
+              ? "1\n"
+              : "",
+      ),
+      stderr: Buffer.alloc(0),
+    }));
+    let uploaded: Buffer | undefined;
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+      if (args[1] === "upload") {
+        await fs.writeFile(localPath, "concurrent replacement");
+        uploaded = await fs.readFile(args[4]);
+      }
+      return { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
+    });
+    const copy = vi
+      .spyOn(workspaceRuntime, "withAgentWorkspaceMemoryCopy")
+      .mockImplementation(async ({ copies, publish }) => {
+        expect(copies).toHaveLength(1);
+        const content = expectDefined(copies[0], "single-file memory copy").content;
+        expect(Buffer.from(content).toString()).toBe("reviewed bytes");
+        await publish();
+        expect(uploaded).toEqual(Buffer.from(content));
+      });
+    try {
+      const factory = createOpenShellSandboxBackendFactory({
+        config: {
+          plugins: {
+            entries: {
+              "file-transfer": {
+                config: { workspaces: { main: { nodeId, remoteRoot: "/sandbox" } } },
+              },
+            },
+          },
+        },
+        pluginConfig: resolveOpenShellPluginConfig({
+          mode: "mirror",
+          worker: createWorkerFixture(),
+        }),
+      });
+      const backend = (await factory({
+        sessionKey: "agent:main:single-file-copy",
+        scopeKey: "agent:main",
+        workspaceDir: workspace.dir,
+        agentWorkspaceDir: workspace.dir,
+        cfg: createOpenShellBackendSandboxConfig(),
+      })) as OpenShellSandboxBackend;
+      const sandbox = createSandboxTestContext({
+        overrides: {
+          backendId: "openshell",
+          workspaceDir: workspace.dir,
+          agentWorkspaceDir: workspace.dir,
+          containerWorkdir: backend.workdir,
+          backend,
+        },
+      });
+      await backend.createFsBridge!({ sandbox }).writeFile({
+        filePath: remotePath,
+        data: "reviewed bytes",
+      });
+      expect(copy).toHaveBeenCalledOnce();
+      expect(await fs.readFile(localPath, "utf8")).toBe("concurrent replacement");
+    } finally {
+      vi.restoreAllMocks();
+      await workspace.cleanup();
+    }
+  }));
 
 it("identifies current and retained canonical workspaces on the selected node", () =>
   withStateDirEnv("openshell-memory-resource-", async () => {

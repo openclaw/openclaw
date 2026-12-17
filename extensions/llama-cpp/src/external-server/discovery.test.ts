@@ -139,6 +139,7 @@ it.each([false, true])(
       { ...chat, model_type: "embedding", meta: { n_params: 70_000_000_000 } },
       { ...chat, status: { value: "downloading" } },
       chat,
+      { id: chat.id, status: chat.status, model_type: "llm", parameterCount: 596_049_920 },
       { ...chat, id: "ambiguous", meta: { n_params: 70_000_000_000 } },
       { ...chat, id: "ambiguous" },
       { id: "cold", context_length: 32768, status: { value: "unloaded" } },

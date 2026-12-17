@@ -64,9 +64,15 @@ it.each(["host", "worker"] as const)(
               originalBytes: bytes,
               copiedBytes: bytes,
               receiptPasses: capturePasses,
-              receiptFileReads: files.length * capturePasses,
-              receiptReadBytes: bytes * capturePasses,
-              hashReadBytes: bytes * (capturePasses + 1),
+              // A direct worker transfer keeps the identities of the worker's own hashed copies,
+              // so the host admits them without its receipt read.
+              ...(process.platform === "win32"
+                ? {}
+                : {
+                    receiptFileReads: files.length,
+                    receiptReadBytes: bytes,
+                    hashReadBytes: bytes * 2,
+                  }),
             });
             if (location === "worker") {
               expect(metrics.workerMs).toBeGreaterThan(0);

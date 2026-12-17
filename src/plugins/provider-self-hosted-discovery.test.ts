@@ -163,7 +163,14 @@ describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
       guarded(
         Response.json({
           data: [
+            { id: "compact-chat", active: true, enabled: false, parameterCount: 70_000_000_000 },
             { id: "compact-chat", name: "Compact Chat", parameterCount: 4_000_000_000 },
+            {
+              id: "compact-chat",
+              archived: false,
+              deprecated: true,
+              parameterCount: 1_000_000_000,
+            },
             { id: "alias", name: "Qwen3 4B" },
             { id: "invalid", parameterCount: 0 },
           ],
