@@ -1,6 +1,10 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { BROWSER_ANNOTATION_EVENT } from "../../components/browser/browser-annotation-event.ts";
+import { dispatchBrowserAnnotation } from "../../components/browser/browser-annotation.ts";
+import { t } from "../../i18n/index.ts";
+import "../toast-host.tsx";
 import {
   getChatAttachmentDataUrl,
   registerChatAttachmentPayload,
@@ -234,6 +238,8 @@ const pendingRecoveryCases = [
   "first file after a caption before callback reload",
   "known-empty draft before callback reload",
   "live attachment during a storage outage",
+  "live Goal attachment during a storage outage",
+  "browser annotation before attachment metadata",
   "waiting selection direct handoff",
   "Goal exit after removing an original waiting for metadata",
   "Goal exit after removing an original admitted after metadata",
@@ -660,13 +666,77 @@ it.each(pendingRecoveryCases)(
       ]);
       return;
     }
-    if (flow === "live attachment during a storage outage") {
+    if (flow === "browser annotation before attachment metadata") {
+      first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
+      first.state.handleChatDraftChange("Original caption");
+      first.persistence.persistNow();
+      await expect
+        .poll(() => draftApi.readDurableComposerDraft(scope))
+        .toMatchObject({
+          status: "found",
+          draft: { attachments: [expect.objectContaining({ mimeType: "image/png" })] },
+        });
+      first.persistence.stop();
+      sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+      const lookup = holdComposerDraftLookup();
+      const view = open();
+      const receive = (
+        view.pane as typeof view.pane & {
+          receiveBrowserAnnotation: (event: Event) => void;
+        }
+      ).receiveBrowserAnnotation;
+      window.addEventListener(BROWSER_ANNOTATION_EVENT, receive);
+      view.pane.active = true;
+      const toastHost = document.createElement("openclaw-toast-host");
+      document.body.append(toastHost);
+      onTestFinished(() => {
+        window.removeEventListener(BROWSER_ANNOTATION_EVENT, receive);
+        toastHost.remove();
+      });
+      const annotation = {
+        modelContext: "Generated page context",
+        fileName: "annotated-page.png",
+        dataUrl: added,
+        card: {
+          title: "Page",
+          displayUrl: "example.com",
+          markedRegionCount: 2,
+          inspectedElement: true,
+        },
+      };
+      const releaseLookup = await lookup;
+      try {
+        expect(dispatchBrowserAnnotation(annotation)).toBe("accepted");
+        expect(view.owner.attachmentReads.pendingReads).toBe(1);
+        expect(view.state.chatAttachments).toEqual([]);
+      } finally {
+        releaseLookup();
+      }
+      await expect
+        .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
+        .toEqual([original, added]);
+      expect(view.state.chatAttachments[1]).toMatchObject({
+        fileName: annotation.fileName,
+        browserAnnotation: { modelContext: annotation.modelContext, ...annotation.card },
+      });
+      expect(toastHost.textContent).not.toContain(t("chat.composer.preparingAttachments"));
+      return;
+    }
+    if (
+      flow === "live attachment during a storage outage" ||
+      flow === "live Goal attachment during a storage outage"
+    ) {
       first.persistence.stop();
       const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
         throw new DOMException("Recovery unavailable", "UnknownError");
       });
       onTestFinished(() => blocked.mockRestore());
       const view = open();
+      const goal = flow === "live Goal attachment during a storage outage";
+      if (goal) {
+        enterGoal(view);
+        expect(await view.persistence.restoring).toBe("unavailable");
+      }
       expect(
         appendChatAttachmentFiles(
           [new File(["added bytes"], "added.png", { type: "image/png" })],
@@ -676,6 +746,10 @@ it.each(pendingRecoveryCases)(
       await expect
         .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
         .toEqual([added]);
+      if (goal) {
+        view.owner.setGoalDraftMode(null);
+        expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([added]);
+      }
       view.state.handleChatDraftChange("Send available file");
       await handleSendChat(view.state);
       expect(request).toHaveBeenCalledWith(

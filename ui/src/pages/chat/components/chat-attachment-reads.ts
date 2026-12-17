@@ -10,6 +10,7 @@ import {
   generateAttachmentId,
   registerChatAttachmentPayload,
 } from "../attachment-payload-store.ts";
+import { canAdmitBrowserAnnotation } from "../browser-annotation-admission.ts";
 import {
   goalEditAttachmentReads,
   type AttachmentReadSelection,
@@ -158,7 +159,10 @@ export class ChatAttachmentReadLifecycle {
     this.notify();
   }
 
-  waitForAdmission(files: readonly File[], destination: ChatAttachmentReadDestination): boolean {
+  waitForAdmission(
+    selections: readonly AttachmentReadSelection[],
+    destination: ChatAttachmentReadDestination,
+  ): boolean {
     const owner = this.ownerDestination?.waitForAttachmentMetadata
       ? this.ownerDestination
       : destination;
@@ -168,26 +172,30 @@ export class ChatAttachmentReadLifecycle {
     }
     this.ownerDestination = owner;
     this.project(owner.getAttachments());
-    for (const file of files) {
+    for (const selection of selections) {
       this.entries.push({
-        attachment: this.newAttachment(file),
+        attachment: this.newAttachment(selection),
         state: "waiting",
-        selection: { file },
+        selection,
       });
     }
-    this.pendingReads += files.length;
+    this.pendingReads += selections.length;
     this.notify();
     this.resumeWaiting(owner, waiting);
     return true;
   }
 
-  private newAttachment(file: File, id = generateAttachmentId()): ChatAttachment {
+  private newAttachment(
+    { file, browserAnnotation }: AttachmentReadSelection,
+    id = generateAttachmentId(),
+  ): ChatAttachment {
     return {
       id,
       origin: "file",
       mimeType: file.type || "application/octet-stream",
       fileName: file.name || undefined,
       sizeBytes: file.size,
+      ...(browserAnnotation ? { browserAnnotation } : {}),
     };
   }
 
@@ -218,14 +226,29 @@ export class ChatAttachmentReadLifecycle {
         if (entry.state !== "waiting" || !selection) {
           continue;
         }
-        const { file } = selection;
+        const { file, browserAnnotation } = selection;
         const limits = destination.attachmentLimits;
-        const bytes = this.stagedBytes(destination.getAttachments(), limits, entry.attachment.id);
+        const ready = destination.getAttachments();
+        const bytes = this.stagedBytes(ready, limits, entry.attachment.id);
         if (
           !current ||
           !uploadsEnabled(destination.uploadConfig) ||
-          !admitAttachmentFiles([file], limits, bytes, { resizeImages: true, compressVideos: true })
-            .length
+          (browserAnnotation &&
+            !canAdmitBrowserAnnotation(
+              [
+                ...ready,
+                ...this.entries.flatMap((item) =>
+                  item.state === "reading" ? [item.attachment] : [],
+                ),
+              ],
+              browserAnnotation.modelContext,
+            )) ||
+          !admitAttachmentFiles(
+            [file],
+            limits,
+            bytes,
+            browserAnnotation ? {} : { resizeImages: true, compressVideos: true },
+          ).length
         ) {
           this.remove(entry);
           continue;
@@ -261,7 +284,7 @@ export class ChatAttachmentReadLifecycle {
       total += reservedBytes;
       return {
         selection: { file, reservedBytes },
-        attachment: this.newAttachment(file),
+        attachment: this.newAttachment({ file }),
         state: "reading",
       };
     });
@@ -299,7 +322,7 @@ export class ChatAttachmentReadLifecycle {
         return [];
       }
       restored += 1;
-      return { attachment: this.newAttachment(selection.file, id), state: "waiting", selection };
+      return { attachment: this.newAttachment(selection, id), state: "waiting", selection };
     });
     this.entries = [
       ...attachments.filter(({ id }) => originals.has(id)).flatMap(({ id }) => select(id)),
@@ -441,6 +464,14 @@ export class ChatAttachmentReadLifecycle {
     entry.cancel?.();
     entry.cancel = undefined;
     this.notify();
+  }
+
+  retireBrowserAnnotations(): void {
+    for (const entry of this.entries) {
+      if (entry.state !== "ready" && entry.attachment.browserAnnotation) {
+        this.remove(entry);
+      }
+    }
   }
 
   abortReads(): void {

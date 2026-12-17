@@ -125,7 +125,10 @@ export function appendChatAttachmentFiles(
   if (
     supported.length &&
     !Number.isFinite(stagedBytes) &&
-    reads.waitForAdmission(supported, destination)
+    reads.waitForAdmission(
+      supported.map((file) => ({ file })),
+      destination,
+    )
   ) {
     return supported.length;
   }

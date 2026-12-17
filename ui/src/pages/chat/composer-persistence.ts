@@ -11,6 +11,7 @@ import {
   releaseDisplacedChatAttachmentPayloads,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
+import { goalEditAttachmentReads } from "./chat-goal-attachment-checkpoint.ts";
 import { replaceChatOutboxQueue } from "./chat-outbox-queue.ts";
 import type { ChatAttachmentRecoveryPolicy } from "./chat-send-contract.ts";
 import type {
@@ -232,11 +233,12 @@ export class ChatComposerPersistence {
     });
   }
 
-  #canUseLiveAttachments(pending: UnresolvedComposerAttachments): boolean {
+  #canUseLiveAttachments(pending: UnresolvedComposerAttachments, unavailable = false): boolean {
+    const goal = this.#getState()?.chatGoalDraftMode;
     return (
       pending.manifest === undefined &&
       pending.version === undefined &&
-      !this.#getState()?.chatGoalDraftMode
+      (!goal || (unavailable && (goal.action !== "edit" || goalEditAttachmentReads.has(goal))))
     );
   }
 
@@ -247,8 +249,8 @@ export class ChatComposerPersistence {
       return 0;
     }
     if (!pending.manifest) {
-      return this.#canUseLiveAttachments(pending) &&
-        this.#durablePersistence.metadataUnavailable(scope)
+      return this.#durablePersistence.metadataUnavailable(scope) &&
+        this.#canUseLiveAttachments(pending, true)
         ? 0
         : Infinity;
     }
@@ -278,7 +280,7 @@ export class ChatComposerPersistence {
         (settled === true ||
           (settled === "unavailable" &&
             pending !== undefined &&
-            this.#canUseLiveAttachments(pending))) &&
+            this.#canUseLiveAttachments(pending, true))) &&
         this.#ready &&
         this.#getState() === state &&
         state.client === client &&

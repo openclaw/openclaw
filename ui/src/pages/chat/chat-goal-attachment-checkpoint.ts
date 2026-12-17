@@ -4,7 +4,11 @@ import {
   generateAttachmentId,
 } from "./attachment-payload-store.ts";
 
-export type AttachmentReadSelection = { file: File; reservedBytes?: number };
+export type AttachmentReadSelection = {
+  file: File;
+  reservedBytes?: number;
+  browserAnnotation?: ChatAttachment["browserAnnotation"];
+};
 
 export type GoalReadSlot = { id: string; selection?: AttachmentReadSelection };
 

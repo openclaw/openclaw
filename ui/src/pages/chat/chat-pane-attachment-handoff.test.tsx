@@ -547,7 +547,7 @@ describe("cross-region Home composer ownership", () => {
     },
   );
 
-  it("restarts a removed goal draft file in the pane that takes over the composer", () => {
+  it("restarts a removed goal draft file in the pane that takes over the composer", async () => {
     const client = createTestGatewayClient(async () => ({}));
     const source = createTestChatPane({ client });
     const target = createTestChatPane({ client });
@@ -588,6 +588,7 @@ describe("cross-region Home composer ownership", () => {
     expect(target.state.chatGoalDraftMode?.action).toBe("edit");
     dock.controller.setGoalDraftMode(null);
     expect(dock.controller.attachmentReads.pendingReads).toBe(1);
+    await expect.poll(() => readers.length).toBe(2);
     const dataUrl = `data:text/plain;base64,${btoa("original bytes")}`;
     Object.defineProperty(readers[1]!, "result", { value: dataUrl });
     readers[1]!.dispatchEvent(new ProgressEvent("load"));

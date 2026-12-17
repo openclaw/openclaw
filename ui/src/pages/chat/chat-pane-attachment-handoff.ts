@@ -10,6 +10,7 @@ import {
   releaseChatAttachmentPayloads,
   releaseDisplacedChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
+import { goalEditAttachmentReads } from "./chat-goal-attachment-checkpoint.ts";
 import type { ChatComposerRecoveryOwner } from "./chat-send-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
@@ -395,6 +396,7 @@ export function replacePaneStagedAttachmentGatewayOwner(
   previousOwner: ChatAttachmentGatewayOwner,
   nextOwner: ChatAttachmentGatewayOwner,
   persistence: ChatComposerPersistence,
+  reads?: ChatAttachmentReadLifecycle,
 ): ChatAttachmentGatewayOwner {
   if (!nextOwner || previousOwner === nextOwner) {
     return previousOwner;
@@ -402,14 +404,25 @@ export function replacePaneStagedAttachmentGatewayOwner(
   if (state) {
     const isBrowserAnnotation = (attachment: ChatAttachment) =>
       Boolean(attachment.browserAnnotation);
+    reads?.retireBrowserAnnotations();
     persistence.retireUnresolvedAttachments(isBrowserAnnotation);
     const dropAnnotations = (attachments: readonly ChatAttachment[]) => {
       releaseChatAttachmentPayloads(attachments.filter(isBrowserAnnotation));
       return attachments.filter((attachment) => !isBrowserAnnotation(attachment));
     };
     const dropGoalAnnotations = (mode: ChatPageHost["chatGoalDraftMode"]) => {
-      if (mode?.action === "edit" && mode.previousDraft.chatAttachments) {
+      if (mode?.action !== "edit") {
+        return;
+      }
+      if (mode.previousDraft.chatAttachments) {
         mode.previousDraft.chatAttachments = dropAnnotations(mode.previousDraft.chatAttachments);
+      }
+      const slots = goalEditAttachmentReads.get(mode);
+      if (slots?.some(({ selection }) => selection?.browserAnnotation)) {
+        goalEditAttachmentReads.set(
+          mode,
+          slots.filter(({ selection }) => !selection?.browserAnnotation),
+        );
       }
     };
     state.chatAttachments = dropAnnotations(state.chatAttachments);

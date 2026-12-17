@@ -66,7 +66,6 @@ import {
 } from "./chat-state-refresh.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { publishChatWorkContext } from "./chat-work-context.ts";
-import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
 import { dismissConfirmedActionPopovers } from "./components/chat-message-confirmation-view.tsx";
 import { stageChatSelectionComment } from "./components/chat-selection-attachment.ts";
@@ -172,6 +171,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       this.stagedAttachmentGatewayOwner,
       nextOwner,
       this.chatState.composerPersistence,
+      this.chatState.attachmentReads,
     );
   }
 
@@ -222,11 +222,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         state,
         this.active && this.presented,
         event,
-        this.chatState.attachmentReads.stagedBytes(
-          state.chatAttachments,
-          resolveChatAttachmentLimits(state.hello?.policy),
-        ),
-        this.chatState.attachmentInputProps(state).onAttachmentsChange,
+        this.chatState.attachmentInputProps(state),
       )
     ) {
       return;

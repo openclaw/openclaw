@@ -231,9 +231,13 @@ export class DurableChatComposerPersistence {
         {
           ...snapshot,
           ...fence,
-          preserveAttachments: true,
-          replaceAttachmentIds:
-            snapshot.storedAttachments === null ? undefined : admission.earlyAttachmentIds,
+          ...(snapshot.attachmentManifest === undefined
+            ? {
+                preserveAttachments: true,
+                replaceAttachmentIds:
+                  snapshot.storedAttachments === null ? undefined : admission.earlyAttachmentIds,
+              }
+            : {}),
         },
         admission,
       );
