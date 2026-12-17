@@ -90,9 +90,12 @@ describe("runMessageAction plugin dispatch", () => {
       pluginId: "discord",
       artifactBasename: "channel-plugin-api.ts",
     });
-    setTestPlugin(discordPlugin, "discord", "bundled");
     onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
     const parent = "100000000000000001";
+    const listGroups = vi.fn(async () => [
+      { id: "channel:" + parent, name: "Builds", kind: "group" as const },
+    ]);
+    setTestPlugin({ ...discordPlugin, directory: { listGroups } }, "discord", "bundled");
     const thread = "100000000000000002";
     const other = "100000000000000003";
     const cfg: OpenClawConfig = {
@@ -119,6 +122,23 @@ describe("runMessageAction plugin dispatch", () => {
           actionParams: { channel: "discord", target, threadId },
         })
       ).accountId;
+    const named = await prepareMessageRoute({
+      input: { cfg, action: "send", params: {}, dryRun: true },
+      agentId: "alpha",
+      actionParams: { channel: "discord", target: "channel:Builds", threadId: thread },
+    });
+    expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ accountId: "shared", query: "Builds" }),
+    );
+    expect(named).toMatchObject({
+      accountId: "topic",
+      params: {
+        to: "channel:" + parent,
+        target: "channel:" + parent,
+        threadId: thread,
+        accountId: "topic",
+      },
+    });
     expect(await select("channel:" + parent, thread)).toBe("topic");
     expect(await select("channel:" + parent, other)).toBe("team");
     expect(await select("channel:" + other, "100000000000000004")).toBe("shared");
