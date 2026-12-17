@@ -63,7 +63,7 @@ docs/cli/transcripts.md	42
 docs/cli/triage.md	33
 docs/cli/update.md	122
 docs/cli/update/how-updates-run.md	227
-docs/cli/update/repair-and-recovery.md	156
+docs/cli/update/repair-and-recovery.md	123
 docs/cli/update/status-and-history.md	60
 docs/concepts/agent-loop.md	60
 docs/concepts/context-engine.md	49
@@ -126,7 +126,7 @@ docs/gateway/protocol/rpc-session-control.md	105
 docs/gateway/protocol/rpc-system-and-channels.md	47
 docs/gateway/protocol/rpc-talk-config-and-agents.md	49
 docs/gateway/remote.md	37
-docs/gateway/restart-recovery.md	88
+docs/gateway/restart-recovery.md	89
 docs/gateway/sandboxing/workspace-access.md	55
 docs/gateway/secrets/secret-store-and-egress.md	43
 docs/gateway/security/audit-checks.md	32
@@ -140,10 +140,8 @@ docs/install/bun-compatibility.md	46
 docs/install/docker.md	54
 docs/install/installer.md	70
 docs/install/standalone.md	59
-docs/install/update-troubleshooting.md	70
 docs/install/updating.md	224
 docs/install/updating/implementation-background.md	148
-docs/install/updating/rollback-and-recovery.md	49
 docs/install/updating/update-methods.md	69
 docs/logging.md	127
 docs/nodes/computer-use.md	69
