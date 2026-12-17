@@ -217,7 +217,6 @@ describe("Solid menu navigation", () => {
     const prevented: boolean[] = [];
     const stopNavigation = (event: MouseEvent) => {
       prevented.push(event.defaultPrevented);
-      // Observe the menu's decision before suppressing browser navigation in this test.
       event.preventDefault();
     };
     window.addEventListener("click", stopNavigation);
@@ -621,6 +620,7 @@ it("defers cold button pointer focus until click without suppressing context men
   const { handle, button } = mountColdMenu();
   const down = (mouseButton: number) => {
     const event = new PointerEvent("pointerdown", {
+      pointerType: "mouse",
       button: mouseButton,
       bubbles: true,
       cancelable: true,
@@ -691,7 +691,6 @@ it.each([
     const row = panel.querySelector<HTMLElement>(`[data-value="${initial}"]`)!;
     row.focus();
     expect(coldKey(row, "ArrowDown").defaultPrevented).toBe(true);
-    // Stay synchronous so the real navigation import cannot settle before this focus refresh.
     row.blur();
     row.focus();
     await expect.poll(() => document.activeElement?.getAttribute("data-value")).toBe(focused);
@@ -792,7 +791,6 @@ it("leaves Escape to the open child when focus stays on its cold parent button",
   expect(help.show()).toBe(true);
   help.overlay.trigger!.focus();
 
-  // No await: the navigation import cannot settle before the first Escape.
   expect(coldKey(help.overlay.trigger!, "Escape").defaultPrevented).toBe(true);
   expect(help.overlay.open).toBe(false);
   expect(handle.overlay.open).toBe(true);

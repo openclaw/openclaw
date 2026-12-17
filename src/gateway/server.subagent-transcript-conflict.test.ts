@@ -243,7 +243,6 @@ for (const scenario of [
           await expect(
             client.request("agent.wait", { runId: warmupRunId, timeoutMs: 30_000 }),
           ).resolves.toMatchObject({ status: "ok" });
-          // Completion custody intentionally outlives the original request's effects.
           await execution.waitForDispatch(warmupRunId);
         } finally {
           captureSource.mockRestore();
@@ -358,7 +357,6 @@ for (const scenario of [
                 },
                 onCommitted: () => {},
                 onPublished: () => {
-                  // Revalidate custody even when the caller does not observe publication.
                   const current = currentBatch(batch);
                   onPublished?.(current);
                 },
@@ -431,8 +429,6 @@ for (const scenario of [
               idempotencyKey: runId,
             }),
           ).resolves.toMatchObject({ status: "started" });
-          // Acceptance may queue the input behind the held completion. Do not
-          // await execution until that completion has been released.
           return runId;
         };
         const waitForHuman = async (runId: string) => {
@@ -446,8 +442,6 @@ for (const scenario of [
         };
         await startSynthesis(saved);
         if (scenario === "replaced") {
-          // Commit a replacement incarnation through the session owner while the
-          // old turn is held. Its original completion custody must not transfer.
           await replaceSessionEntry(scope, {
             ...loadSessionEntryReadOnly(scope),
             sessionId: "replacement-parent",
@@ -463,7 +457,6 @@ for (const scenario of [
           return;
         }
         if (scenario === "revoked") {
-          // Retire the Gateway lifetime that owns the retained continuation.
           getGatewayContextLifetime(resolveGatewayContext).abort(new Error("Gateway closed"));
           release.resolve();
           expect(await wake).toBe(false);
@@ -484,13 +477,8 @@ for (const scenario of [
         const mode = scenario === "steer" ? "steer" : "followup";
         const conflict = scenario === "conflict" || scenario === "effect" || scenario === "send";
         const humanRun = await sendHuman(1, mode);
-        // Ordinary input uses the real Gateway, but its authority differs from
-        // this system turn, so even steer queues it until synthesis settles.
         expect(transcriptText()).not.toContain(humanText + 1);
         if (conflict) {
-          // A separate committed writer invalidates the prepared transcript.
-          // Use the actual SQLite owner, not a thrown/mocked conflict. This
-          // does not identify the incident's unproved competing writer.
           await appendTranscriptMessage(scope, {
             message: { role: "user", content: concurrentText + 1 },
           });
@@ -522,7 +510,7 @@ for (const scenario of [
         if (wake) {
           await Promise.allSettled([wake]);
         }
-        clearFollowupQueue(sessionKey);
+        clearFollowupQueue(sessionKey, "reset");
         originalSource?.release();
         if (gateway) {
           await disconnectGatewayClient(gateway.client).catch(() => undefined);

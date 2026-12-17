@@ -13,7 +13,6 @@ export function applyMockBoardOp(snapshot: BoardSnapshot, op: BoardOp): BoardSna
   try {
     return { ...snapshot, ...applyBoardOps(snapshot, [op]) };
   } catch (error) {
-    // UI fixtures historically treat invalid operations as no-ops, not rejected RPCs.
     if (error instanceof BoardValidationError) {
       return snapshot;
     }

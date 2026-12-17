@@ -1,4 +1,3 @@
-/** Keeps automatic auth profiles stable unless reset, unavailable, or recovering a preference. */
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
 import {
   matchesSessionAuthProfileOverrideSnapshot,
@@ -43,7 +42,6 @@ import {
 } from "./store-runtime.js";
 import type { AuthProfileStore } from "./types.js";
 
-// Read-only auth resolution must not import session persistence.
 const sessionAccessorLoader = createLazyImportLoader(
   () => import("../../config/sessions/session-accessor.js"),
 );
@@ -143,8 +141,6 @@ async function persistSessionAuthProfileOverrideState(
   ).patchSessionEntryCore(
     { agentId: params.agentId, storePath, sessionKey },
     (current) => {
-      // Compare inside the canonical SQLite writer so a concurrent /model pin
-      // cannot be erased by a stale automatic-selection snapshot.
       if (
         expectedSnapshot &&
         !matchesSessionAuthProfileOverrideSnapshot(current, expectedSnapshot)
@@ -170,8 +166,6 @@ async function persistSessionAuthProfileOverrideState(
   return persisted ?? (expectedSnapshot ? undefined : sessionEntry);
 }
 
-// Current session overrides are only valid when the selected provider can use
-// that profile, including configured aws-sdk profiles without stored secrets.
 function isProfileForProvider(params: {
   cfg: OpenClawConfig;
   providers: readonly string[];
@@ -197,8 +191,7 @@ function isProfileForProvider(params: {
   );
 }
 
-/** Shared compatibility decision; callers decide whether to persist a cleared pin. */
-export function resolveSessionAuthProfileOverrideCompatibility(params: {
+function resolveSessionAuthProfileOverrideCompatibility(params: {
   cfg: OpenClawConfig;
   agentDir: string;
   entry: SessionEntry;
@@ -242,7 +235,6 @@ function uniqueProviders(provider: string, acceptedProviderIds?: readonly string
   );
 }
 
-/** Resolve a person's new-session default through the canonical credential store. */
 export async function resolveUserLinkedAuthProfile(params: {
   cfg: OpenClawConfig;
   agentDir: string;
@@ -289,7 +281,6 @@ function isProfileGloballyInCooldown(store: AuthProfileStore, profileId: string)
   );
 }
 
-/** Clears an auth-profile override from a session and persists it when possible. */
 export async function clearSessionAuthProfileOverride(params: {
   agentId: string;
   sessionEntry: SessionEntry;
@@ -336,7 +327,6 @@ async function resolveSessionAuthProfileOverride(
     (source === "user" || source === "user-link") &&
     params.nativeAuthProfileIds?.includes(current)
   ) {
-    // Native pins belong to the admitted runtime; missing stored credentials do not invalidate them.
     return { profileId: current, store: undefined };
   }
 
@@ -387,7 +377,6 @@ async function resolveSessionAuthProfileOverride(
     providers,
   });
   if (compatibility === "personal-unavailable") {
-    // A missing personal owner must not let the next participant claim this session's billing.
     throw new Error(
       "This session's personal model account is unavailable. Select another account for this session, or reconnect your account and start a new session.",
     );
@@ -411,13 +400,10 @@ async function resolveSessionAuthProfileOverride(
     current = undefined;
   }
 
-  // Explicit and person-linked pins remain strict while their provider is compatible.
   if ((source === "user" || source === "user-link") && current) {
     return { profileId: current, store };
   }
 
-  // New-session defaults must not repin an existing unpinned/shared session.
-  // Person-linked pins stay sticky across participants and unlinking.
   if (params.requesterProfileId && isNewSession) {
     const linked = await resolveUserLinkedAuthProfile({
       cfg,
@@ -440,7 +426,6 @@ async function resolveSessionAuthProfileOverride(
     }
   }
 
-  // Automatic pins must stay inside the currently configured rotation order.
   if (current && order.length > 0 && !order.includes(current)) {
     await clearSessionAuthProfileOverride(overrideTarget);
     current = undefined;
@@ -451,7 +436,6 @@ async function resolveSessionAuthProfileOverride(
   }
 
   if (order.every((profileId) => isProfileGloballyInCooldown(store, profileId))) {
-    // An automatic pin must not trap later turns on an unavailable provider.
     if (current) {
       const latest = await persistSessionAuthProfileOverrideState({
         ...overrideTarget,
@@ -486,11 +470,6 @@ async function resolveSessionAuthProfileOverride(
     isProfileInCooldown(store, profileId, undefined, sessionEntry.model);
   const currentUnavailable = current ? isProfileUnavailableForSessionModel(current) : false;
   const compactionCount = sessionEntry.compactionCount ?? 0;
-  // Compaction is a context-lifecycle event, not an auth-health transition.
-  // Keep the existing credential and avoid rewriting auth state solely because
-  // the compaction counter advanced.
-  // A healthy automatic fallback yields when an explicit preference is eligible to retry,
-  // preventing a metered backup from staying pinned. The real request proves recovery.
   const retryableHigherPriorityProfile =
     source === "auto" && !currentUnavailable && current
       ? orderResolutions
@@ -510,7 +489,6 @@ async function resolveSessionAuthProfileOverride(
     !isNewSession &&
     (currentUnavailable || retryableHigherPriorityProfile !== undefined);
 
-  // Provider artifacts own persisted route stickiness; runtime planning owns cross-route failover.
   const routeResolution =
     shouldRotateCurrent && !retryableHigherPriorityProfile
       ? resolveProviderModelRoutes({
@@ -588,14 +566,12 @@ type SessionAuthSelection = {
   routeRequirement: ProviderModelRouteAuthRequirement | undefined;
 };
 
-/** Resolves the session credential and its prepared route facts. */
 export async function resolveSessionAuthSelection(params: {
   cfg: OpenClawConfig;
   provider: string;
   modelId: string;
   agentId: string;
   configuredProfileId?: string;
-  /** Native login identities admitted by the prepared runtime's core-owned policy. */
   nativeAuthProfileIds?: readonly string[];
   agentDir: string;
   reader?: SessionEntryCohortReader;
@@ -637,11 +613,8 @@ export async function resolveSessionAuthSelection(params: {
   }
   const { profileId, source } = preference;
   if (params.nativeAuthProfileIds?.includes(profileId)) {
-    // Apply pin/default precedence first; native login identities are not stored credentials.
     return { profileId, source, routeRequirement: undefined };
   }
-  // A session pin overrides the configured account; that unused personal credential
-  // does not belong in this operation's private auth view or its validation.
   const authStore =
     !store || (isUserModelAuthProfileId(profileId) && !store.profiles[profileId])
       ? await ensureAuthProfileStoreAsync(params.agentDir, {

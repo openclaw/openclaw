@@ -5,7 +5,6 @@ const MAX_IMAGES_PER_MESSAGE = 8;
 
 type TlonInboundMedia = { path: string; contentType: string };
 
-/** Keeps Tlon's shipped path-duplicating prompt bytes paired with ordered facts. */
 export function buildTlonInboundMediaPrompt(messageText: string, media: TlonInboundMedia[]) {
   if (media.length === 0) {
     return { body: messageText, media };
@@ -28,7 +27,6 @@ export async function downloadMessageImages(
   const attachments: TlonInboundMedia[] = [];
   let unavailableCount = 0;
 
-  // Retain the number omitted by the download cap for the unavailable-media notice.
   if (Array.isArray(content)) {
     for (const verse of content) {
       if (verse?.block?.image?.src) {
@@ -55,7 +53,6 @@ export async function downloadMessageImages(
         maxBytes: Math.min(maxBytes ?? MAX_IMAGE_BYTES, MAX_IMAGE_BYTES),
         ...TLON_MEDIA_FETCH_TIMEOUTS,
         ssrfPolicy: undefined,
-        // Cancel in-flight downloads when the ingress claim is abandoned.
         requestInit: { method: "GET", ...(abortSignal ? { signal: abortSignal } : {}) },
       });
       attachments.push({

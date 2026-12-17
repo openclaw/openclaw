@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentSandboxConfig } from "../config/types.agents-shared.js";
 import { resolveSandboxConfigForAgent, resolveSandboxScope } from "./sandbox/config.js";
 
-function resolve(defaults: AgentSandboxConfig, agent: AgentSandboxConfig = {}) {
+function resolve(defaults: AgentSandboxConfig, agent: AgentSandboxConfig) {
   return resolveSandboxConfigForAgent(
     { agents: { defaults: { sandbox: defaults }, entries: { test: { sandbox: agent } } } },
     "test",
@@ -38,7 +38,6 @@ describe("sandbox config merges", () => {
   });
 
   it("resolves docker binds and shared-scope override behavior", () => {
-    // Shared scope intentionally ignores agent-specific Docker overrides.
     const globalBind = "/var/run/docker.sock:/var/run/docker.sock";
     const agentBind = "/home/user/source:/source:rw";
     for (const [scope, globalBinds, agentBinds, expected] of [

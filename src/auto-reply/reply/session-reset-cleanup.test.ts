@@ -232,8 +232,6 @@ describe("clearSessionResetRuntimeState", () => {
   it("clears queued sources without cancelling the executing reset turn that requested it", async () => {
     const sessionKey = "agent:main:dashboard:reset-self";
     enqueueSystemEvent("stale", withSystemEventOwner({ sessionKey }, "main"));
-    // A `/new` or `/reset` chat turn owns a claimed controller input and runs
-    // initSessionState as that claim's operation; its reply signal is the input's.
     const storePath = "/synthetic/reset-self.sqlite";
     const target = captureSessionTarget({ storeScope: storePath, sessionKey, agentId: "main" });
     const resetTurn = reserveSessionControllerSource(sessionKey, {
@@ -272,8 +270,7 @@ describe("clearSessionResetRuntimeState", () => {
       expect(resetTurn.abortSignal.aborted).toBe(false);
       expect(queued.abortSignal.aborted).toBe(true);
       expect(peekSystemEvents(sessionKey)).toStrictEqual([]);
-      // A clear outside that turn still cancels its claimed input.
-      clearFollowupQueue(sessionKey);
+      clearFollowupQueue(sessionKey, "reset");
       expect(resetTurn.abortSignal.aborted).toBe(true);
     } finally {
       operation.complete();

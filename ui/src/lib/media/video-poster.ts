@@ -67,9 +67,7 @@ function createPoster(src: string, width: number, height: number): PosterEntry {
         active -= 1;
         schedule();
       };
-      // Completion aborts this signal, releasing every listener for the private video.
       const options = { once: true, signal };
-      // Consume the initial compositor frame before waiting for the sought frame.
       const waitForFrame = (event: "loadedmetadata" | "seeked", next: () => void) => {
         let pending = 2;
         const ready = () => {
@@ -129,11 +127,6 @@ function createPoster(src: string, width: number, height: number): PosterEntry {
   return { controller, owners: new Set(), promise };
 }
 
-/**
- * A key identifies immutable video content and output dimensions. Abort each
- * owner's signal when it no longer needs the cached result, including failures.
- * Keep src valid until the returned promise settles, even after owner abort.
- */
 export function requestVideoPoster(params: {
   key: object | string;
   src: string;

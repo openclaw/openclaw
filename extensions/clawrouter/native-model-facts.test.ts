@@ -68,7 +68,6 @@ type NativeManifestRow = Record<string, unknown> & {
   mediaInput?: unknown;
 };
 
-// The shipped first-party catalogs are the parity oracle; never copy their values here.
 function readNativeManifest(pluginId: "openai" | "anthropic") {
   const manifest = JSON.parse(
     fs.readFileSync(new URL(`../${pluginId}/openclaw.plugin.json`, import.meta.url), "utf8"),
@@ -101,7 +100,6 @@ function modelFacts(model: { compat?: unknown; mediaInput?: unknown } | undefine
   };
 }
 
-// Sends one real transport request and returns its JSON body.
 async function captureRequestBody(
   dispatch: () => ReturnType<StreamFn>,
 ): Promise<Record<string, unknown>> {
@@ -111,7 +109,6 @@ async function captureRequestBody(
     .mockClear()
     .mockImplementation(async (input, init) => {
       body = (await new Request(input, init).json()) as Record<string, unknown>;
-      // The request body is the observable; end the turn without a provider stream.
       const error = { type: "invalid_request_error", message: "fixture" };
       return Response.json({ error }, { status: 400 });
     });
@@ -194,6 +191,32 @@ describe("ClawRouter native model facts", () => {
     expect(body).not.toHaveProperty("store");
   });
 
+  it("adds persistent only for OpenAI Responses advertising a 24h deadline", async () => {
+    const model = {
+      supportedReasoningEfforts: ["none", "low", "max"],
+      requestParameters: { responses: { persistentReasoningDeadline: "24h" } },
+    };
+    const { models } = await buildCatalog([
+      catalogProvider("openai", "enabled", ...RESPONSES, [], model),
+      catalogProvider("openai", "chat", ["llm.chat"], [], model),
+      catalogProvider("deepseek", "other", ...RESPONSES, [], model),
+      catalogProvider("openai", "short", ...RESPONSES, [], {
+        ...model,
+        requestParameters: { responses: { persistentReasoningDeadline: "1h" } },
+      }),
+    ]);
+    expect(models).toHaveLength(4);
+    expect(models.filter((row) => row.compat?.thinkingLevels)).toMatchObject([
+      {
+        id: "openai/enabled",
+        compat: {
+          thinkingLevels: ["off", "low", "max", "persistent"],
+          supportedReasoningEfforts: ["none", "low", "max"],
+        },
+      },
+    ]);
+  });
+
   it("gives routed OpenAI and Claude rows the native facts for the same upstream model", async () => {
     const anthropic = catalogProvider("anthropic", "claude-opus-5-5", ...MESSAGES);
     anthropic.models.push(...catalogProvider("anthropic", "claude-haiku-4-5", ...MESSAGES).models);
@@ -216,7 +239,6 @@ describe("ClawRouter native model facts", () => {
       "anthropic/claude-opus-5-5": modelFacts(nativeRow("anthropic", "claude-opus-5-5")),
       "anthropic/claude-haiku-4-5": modelFacts(nativeRow("anthropic", "claude-haiku-4-5")),
     });
-    // Pin the oracle so a manifest edit cannot make both sides vacuously empty.
     expect(routed["openai/gpt-6.1-sol"]).toMatchObject({
       codeMode: "preferred",
       supportsTemperature: false,
@@ -228,7 +250,6 @@ describe("ClawRouter native model facts", () => {
       codeMode: "capable",
       mediaInput: { image: { maxSidePx: 1568 } },
     });
-    // The service catalog keeps ownership of the route's reasoning contract.
     expect(provider.models.find(({ id }) => id === "openai/gpt-6.1-sol")?.compat).toEqual({
       codeMode: "preferred",
       supportsTemperature: false,
@@ -241,10 +262,8 @@ describe("ClawRouter native model facts", () => {
     const provider = await buildCatalog([
       catalogProvider("openai", "gpt-6-unknown", ...RESPONSES),
       catalogProvider("openai", "GPT-6.1-SOL", ...RESPONSES),
-      // Native GPT-6 Astra is a Responses row; Chat Completions facts are not the same contract.
       catalogProvider("openai", "gpt-6-astra", ["llm.chat"]),
       catalogProvider("anthropic", "claude-opus-6", ...MESSAGES),
-      // DeepSeek's native catalog declares Code Mode, but this route is not parity-qualified.
       catalogProvider("deepseek", "deepseek-v4-flash", ["llm.chat"]),
     ]);
 
@@ -267,13 +286,11 @@ describe("ClawRouter native model facts", () => {
       [["/v1beta/models/${model}:streamGenerateContent", "google.generate_content"]],
     ];
     const anthropic = catalogProvider("anthropic", "claude-opus-5-5", ...MESSAGES);
-    // Not in the bundled catalog: the developer is not inferred from the id or provider.
     anthropic.models.push(...catalogProvider("anthropic", "claude-opus-6", ...MESSAGES).models);
     const provider = await buildCatalog([
       anthropic,
       catalogProvider("openai", "gpt-6.1-sol", ...RESPONSES),
       catalogProvider("google-gemini", "gemini-3.5-flash", ...google),
-      // Another wire API is another route contract, so it inherits no identity facts.
       catalogProvider("openai", "gpt-6-astra", ["llm.chat"]),
       catalogProvider("acme", "claude-opus-5-5", ...MESSAGES),
     ]);
@@ -293,7 +310,6 @@ describe("ClawRouter native model facts", () => {
       "openai/gpt-6-astra": undefined,
       "acme/claude-opus-5-5": undefined,
     });
-    // Pin the oracle so a manifest edit cannot make both sides vacuously empty.
     expect([declared("anthropic"), declared("openai"), declared("google")]).toEqual([
       "anthropic",
       "openai",
@@ -302,7 +318,6 @@ describe("ClawRouter native model facts", () => {
   });
 
   it("resolves routed Claude models with the native image limits used for compression", async () => {
-    // Runtime model resolution prefers this hook's model; image compression reads its mediaInput.
     const registered = await registerSingleProviderPlugin(plugin);
     const anthropic = catalogProvider("anthropic", "claude-opus-5-5", ...MESSAGES);
     anthropic.models.push(...catalogProvider("anthropic", "claude-haiku-4-5", ...MESSAGES).models);
@@ -358,7 +373,6 @@ describe("ClawRouter native model facts", () => {
         api: native.api,
         baseUrl: native.baseUrl,
       } as unknown as Model;
-      // Utility callers such as session summaries pass temperature explicitly.
       const context: Context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
       const options = { apiKey: "fixture-key", temperature: 0.2, maxTokens: 64 };
       const routedBody = (id: string) =>
@@ -383,7 +397,6 @@ describe("ClawRouter native model facts", () => {
       expect(routed).toMatchObject({ model: "openai/gpt-6.1-sol" });
       expect(routed).not.toHaveProperty("temperature");
 
-      // Unknown models fail closed to the route's ordinary request shape.
       expect(await routedBody("openai/gpt-6-unknown")).toMatchObject({ temperature: 0.2 });
     },
   );
@@ -440,7 +453,6 @@ describe("ClawRouter native model facts", () => {
         "user",
       ]);
 
-      // Without thinking, the assistant prefill remains a valid continuation.
       const plain = await send();
       expect(plain.thinking).toEqual({ type: "disabled" });
       expect((plain.messages as Array<{ role: string }>).map(({ role }) => role)).toEqual([

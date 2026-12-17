@@ -15,7 +15,7 @@ import {
   appendGitHubPublicationMessage,
   type createGitHubPublicationCommandRunner,
 } from "./github-publication-git-transport.js";
-import type { GitHubPublicationRequesterPolicyV2 } from "./github-publication-requester.js";
+import type { GitHubPublicationRequesterV2 } from "./github-publication-requester.js";
 
 type BranchHistory = {
   cwd: string;
@@ -24,11 +24,6 @@ type BranchHistory = {
   run: ReturnType<typeof createGitHubPublicationCommandRunner>["run"];
 };
 
-/**
- * The oldest commit a branch adds to its base, as `gh pr create --fill-first` reads it,
- * within the bounds a request's own title and body must meet.
- * Ordinary read failures leave the defaults available; uncertain command cleanup stops publication.
- */
 async function readFirstBranchCommit({ cwd, base, head, run }: BranchHistory) {
   const read = async (...args: string[]) => {
     const result = await run(["git", ...args], { cwd });
@@ -37,7 +32,6 @@ async function readFirstBranchCommit({ cwd, base, head, run }: BranchHistory) {
     }
     return result.code === 0 ? result.stdout.toString("utf8") : null;
   };
-  // Merged-in history and earlier publication commits describe other work.
   const commits = await read(
     "rev-list",
     "--reverse",
@@ -51,8 +45,6 @@ async function readFirstBranchCommit({ cwd, base, head, run }: BranchHistory) {
   if (!commit) {
     return undefined;
   }
-  // Git includes ordinary lines in mixed trailer blocks. An empty key matches no trailer;
-  // only=false returns those ordinary lines in their original order.
   const shown = await read(
     "show",
     "-s",
@@ -68,7 +60,6 @@ async function readFirstBranchCommit({ cwd, base, head, run }: BranchHistory) {
   const trailers = trailerBlock.trimEnd();
   return {
     title: truncateUtf16Safe(subject.trim(), 256).trimEnd(),
-    // Credit and sign-off trailers belong to the commit; the pull request states its own credit.
     description: truncateUtf16Safe(
       trailers && body.endsWith(trailers)
         ? body.slice(0, -trailers.length) + nonTrailers.trimEnd()
@@ -84,18 +75,15 @@ export async function prepareGitHubPublicationContent(params: {
     "request_id" | "agent_id" | "session_id" | "session_key" | "branch" | "title" | "body"
   >;
   requesterProfileId?: string;
-  // The admitted participant's display name, never the creator or publisher identity.
   participantDisplayName?: string;
   storePath: string;
   accountId: number;
   host: string;
   assertCurrent: () => void;
-  // Reuse the retained publication owner; do not open another session read.
   readCurrentEntry: () => InternalSessionEntry | undefined;
   defaultDescription: string;
-  /** Local history of the published branch; a repository checkpoint has none to read. */
+  emptyMarkerSignoff?: string;
   history?: BranchHistory;
-  /** An existing pull request keeps its title and body, so it needs no defaults. */
   existingPullRequest?: string;
 }) {
   const { row } = params;
@@ -134,8 +122,6 @@ export async function prepareGitHubPublicationContent(params: {
       "",
     )
     .trimEnd();
-  // The publication commit holds only what the branch's own commits left out, so without a
-  // requested title it names the branch. The pull request describes the branch's work.
   const commitTitle = row.title?.trim() || `Publish ${row.branch}`;
   const title = row.title?.trim() || firstCommit?.title || commitTitle;
   const participantName = escapeMarkdownText(
@@ -149,7 +135,11 @@ export async function prepareGitHubPublicationContent(params: {
     trailers,
     commitMessage: `${appendGitHubPublicationMessage(
       credit ? `${commitTitle}\n\nWorked on by:\n${credit}` : commitTitle,
-      [...trailers, `OpenClaw-Publication: ${row.request_id}`],
+      [
+        ...trailers,
+        ...(params.emptyMarkerSignoff ? [params.emptyMarkerSignoff] : []),
+        `OpenClaw-Publication: ${row.request_id}`,
+      ],
     )}\n`,
     assertAction: () => {
       params.assertCurrent();
@@ -161,7 +151,6 @@ export async function prepareGitHubPublicationContent(params: {
       const currentEntry = params.readCurrentEntry();
       const currentShare = resolveSessionPublicShare(currentEntry);
       const participants = credit ? `\n\n## Worked on by\n\n${credit}` : "";
-      // A late revoke only removes optional disclosure; a new grant cannot add it to this request.
       const footer =
         sessionUrl &&
         currentShare?.id === initialShare?.id &&
@@ -177,9 +166,8 @@ export async function prepareGitHubPublicationContent(params: {
   };
 }
 
-/** Shared attribution names the retained participant, never the session creator or API writer. */
 export function publicationParticipantDisplayName(
-  requester?: GitHubPublicationRequesterPolicyV2,
+  requester?: GitHubPublicationRequesterV2,
 ): string | undefined {
   const ceiling = requester?.snapshot.participation?.ceiling;
   return ceiling

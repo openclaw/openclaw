@@ -1,4 +1,3 @@
-// Registers the terminal UI subcommand and normalizes its local-vs-gateway options.
 import type { Command } from "commander";
 import { CHAT_HISTORY_MAX_ENTRIES } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -7,6 +6,7 @@ import type { TuiOptions } from "../tui/tui-types.js";
 import { formatDocsHelp } from "./help-format.js";
 import { parseOptionalPositiveInteger } from "./parse-positive-integer.js";
 import { parseTimeoutMs } from "./parse-timeout.js";
+import { requireInteractiveTty, TUI_REQUIRES_TTY } from "./run-main-policy.js";
 import { resolveSessionTarget } from "./session-target.js";
 import { addTuiOptions } from "./tui-cli-options.js";
 
@@ -20,6 +20,9 @@ export async function runTuiCliAction(
   opts: TuiCliOptions,
   invokedSubcommand = "tui",
 ): Promise<void> {
+  if (!requireInteractiveTty(TUI_REQUIRES_TTY)) {
+    return;
+  }
   const invokedAsLocalAlias = invokedSubcommand === "terminal" || invokedSubcommand === "chat";
   const isLocal = Boolean(opts.local) || invokedAsLocalAlias;
   if (target && isLocal) {
@@ -73,7 +76,6 @@ export async function runTuiCliAction(
   });
 }
 
-/** Attach the `tui` command plus its `terminal`/`chat` aliases to the root CLI. */
 export function registerTuiCli(program: Command) {
   const command = program
     .command("tui")
@@ -92,8 +94,6 @@ export function registerTuiCli(program: Command) {
     .addHelpText("after", () => formatDocsHelp("/cli/tui"))
     .action(async (target: string | undefined, opts: TuiCliOptions, cmd: Command) => {
       try {
-        // `cmd.name()` always returns the canonical subcommand name (`tui`).
-        // Use the parsed parent args to see which alias the user actually typed.
         const invokedSubcommand = cmd.parent?.args[0];
         await runTuiCliAction(target, opts, invokedSubcommand);
       } catch (err) {

@@ -92,6 +92,7 @@ Security notes:
 - Clients that offer discovery-based routing should use the resolved service endpoint (SRV + A/AAAA). Treat `lanHost`, `tailnetDns`, `gatewayPort`, and `gatewayTlsSha256` as hints only.
 - Where supported, SSH auto-targeting should likewise use the resolved service host, not TXT-only hints.
 - TLS pinning must never let an advertised `gatewayTlsSha256` override a previously stored pin.
+- The iOS app offers one-tap **Trust certificate** after a discovered gateway's certificate changes only when the resolved host is inside the discovery domain (`*.local` for `local.`, or the wide-area zone). Otherwise review the certificate, or forget the gateway and pair it again.
 - iOS/Android nodes should treat discovery-based direct connects as **TLS-only** and require explicit user confirmation before trusting a first-time fingerprint.
 
 The macOS app treats the resolved endpoint as a hint too. Selecting **Nearby Gateways** opens the connection editor; it does not authenticate to the advertised destination, change a saved route, or import SSH details or a certificate pin. Supply a trusted address, SSH target, or owner-provided setup code, then save the connection. See [Configure in the app](/platforms/mac/remote#configure-in-the-app).
@@ -150,6 +151,13 @@ When enabled, Bonjour uses `discovery.mdns.mode` to control LAN mDNS advertising
 | `minimal` (default) | Core TXT keys only; omits `sshPort`, `cliPath`, `tailnetDns`.  |
 | `full`              | Adds `sshPort` and available `cliPath` and `tailnetDns` hints. |
 | `off`               | Suppresses LAN multicast without changing plugin enablement.   |
+
+In `minimal` mode, a Gateway bound to loopback (the default) advertises on the
+LAN only when the host accepts SSH on port 22, such as macOS **Remote Login**.
+Other devices can reach a loopback Gateway only over SSH. Without SSH, Bonjour
+skips the beacon, so macOS does not ask for Local Network access when the
+Gateway starts. If you turn on SSH later, it takes effect the next time the
+Gateway starts.
 
 Configured wide-area DNS-SD publishes independently of LAN advertising. The mode
 gates only its `sshPort` and `cliPath` hints: both require `full`. A resolved

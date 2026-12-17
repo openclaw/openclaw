@@ -138,6 +138,10 @@ export const validateWorktreesListParams = createProtocolValidator(
   S.WorktreesListParamsSchema,
   Checks.isWorktreesListParams,
 );
+export const validateWorktreesSessionOwnersParams = createProtocolValidator(
+  S.WorktreesSessionOwnersParamsSchema,
+  Checks.isWorktreesSessionOwnersParams,
+);
 export const validateBoardGetParams = createProtocolValidator(
   S.BoardGetParamsSchema,
   Checks.isBoardGetParams,
@@ -217,4 +221,16 @@ export const validateFsListDirParams = createProtocolValidator(
 export const validateFsListDirResult = createProtocolValidator(
   S.FsListDirResultSchema,
   Checks.isFsListDirResult,
+);
+export const validateTemplatesScriptsReviewParams = createProtocolValidator(
+  S.TemplatesScriptsReviewParamsSchema,
+  Checks.isTemplatesScriptsReviewParams,
+);
+export const validateTemplatesScriptsEnableParams = createProtocolValidator(
+  S.TemplatesScriptsEnableParamsSchema,
+  Checks.isTemplatesScriptsEnableParams,
+);
+export const validateTemplatesAddStatusParams = createProtocolValidator(
+  S.TemplatesAddStatusParamsSchema,
+  Checks.isTemplatesAddStatusParams,
 );

@@ -55,7 +55,7 @@ vi.mock("../cli/command-secret-targets.js", () => ({
   getMemoryEmbeddingCommandSecretTargetIds: () => new Set(["models.providers.*.apiKey"]),
 }));
 
-function embeddingProvider(overrides: Partial<EmbeddingProvider> = {}): EmbeddingProvider {
+function embeddingProvider(overrides: Partial<EmbeddingProvider>): EmbeddingProvider {
   return {
     id: "remote-a",
     model: "embed-default",
@@ -469,7 +469,6 @@ it("does not acquire the new shared key at an agent's previously unauthenticated
     prompter({ selects: ["remote-b", "key"], texts: ["new-model", "new-owner-key"] }),
   );
   expect(result).not.toBe(config);
-  // Persist/reload the real candidate: undefined fields cannot protect against inheritance.
   // eslint-disable-next-line unicorn/prefer-structured-clone -- Exercise JSON persistence, not an in-memory clone.
   const reloaded: OpenClawConfig = JSON.parse(JSON.stringify(result));
   expect(resolveMemorySearchConfig(reloaded, "worker")).toMatchObject({

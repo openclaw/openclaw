@@ -41,9 +41,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) => {
   });
 });
 
-// Most cases cross real HTTP, auth, device pairing, profile storage and the UI loader.
-// Provider-backed cases use in-memory HTTP transport and stub external identity responses,
-// while retaining the production authorization handler, profile store and observed byte reader.
 describe("personal avatar HTTP authentication", () => {
   let server: Server;
   let origin: string;
@@ -172,11 +169,8 @@ describe("personal avatar HTTP authentication", () => {
       const { token } = await pairDevice();
       expect((await request("test-shared-secret")).status).toBe(200);
       if (mode === "trusted-proxy") {
-        // A tunnel may use the configured local password; paired HTTP tokens
-        // must not bypass the proxy identity boundary on their own.
         expect((await request(token)).status).toBe(401);
       }
-      // The live hello credential wins even with saved shared credentials.
       const candidates = resolveControlUiAuthCandidates({
         hello: { auth: { deviceToken: token } },
         settings: { token: mode === "trusted-proxy" ? "" : "test-shared-secret" },
@@ -370,7 +364,6 @@ describe("personal avatar HTTP authentication", () => {
       (await request(undefined, { headers: { "If-None-Match": response.headers.get("etag")! } }))
         .status,
     ).toBe(401);
-    // The same paired credential must not become a generic HTTP credential.
     expect(
       (await fetch(origin + "/generic", { headers: { Authorization: "Bearer " + token } })).status,
     ).toBe(401);

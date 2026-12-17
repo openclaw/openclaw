@@ -253,6 +253,9 @@ describe("AppSidebar automatic list scope replacement", () => {
                   2,
                 );
           }
+          if (params.source === "agent-roster") {
+            return sessionsResult([], 0);
+          }
           primaryReads += 1;
           const knownParents =
             nextAgent === "main"

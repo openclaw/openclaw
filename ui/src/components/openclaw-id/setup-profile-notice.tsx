@@ -1,10 +1,7 @@
-// The note under Turn on remote access's steps when the admin's OpenClaw ID didn't link to
-// their profile at commit. When a fresh sign-in can fix it, it offers Link your profile: a
-// device sign-in with `link`, the same fallback Settings → Profile uses once the Gateway no
-// longer holds this browser's sign-in (lib/openclaw-id/link-profile.ts).
 import { createSignal } from "solid-js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { resolveControlUiPaths } from "../../app/browser.ts";
+import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdDialogsEnglish } from "../../i18n/locales/en-openclaw-id-dialogs.ts";
 import { registerProfileEnglish } from "../../i18n/locales/en-profile.ts";
 import { openClawIdUiError } from "../../lib/openclaw-id/ui-error.ts";
@@ -14,17 +11,10 @@ import { InlineAlert } from "../solid/inline-alert.tsx";
 registerEnglishCatalog(registerOpenClawIdDialogsEnglish);
 registerEnglishCatalog(registerProfileEnglish);
 
-// The device sign-in dialog loads on demand.
-const loadDeviceSignIn = () => import("./device-sign-in-dialog.tsx");
+const loadDeviceSignIn = () => retryControlUiImport(() => import("./device-sign-in-dialog.tsx"));
 
-/** Why the admin's profile isn't linked after setup, and whether a sign-in here can link it. */
 export type ProfileNotice = { message: string; canLink: boolean };
 
-/**
- * The note for a profile-link outcome (commit's `profileLink` or a later link), or null once
- * linked. `sign_in_not_held` means the Gateway no longer holds this browser's sign-in, as after
- * a restart; a fresh device sign-in links the profile.
- */
 export function profileNotice(outcome: string | null): ProfileNotice | null {
   switch (outcome) {
     case "linked":
@@ -33,6 +23,8 @@ export function profileNotice(outcome: string | null): ProfileNotice | null {
       return { message: t("openclawId.profileLinkSignIn"), canLink: true };
     case "linked_elsewhere":
       return { message: t("profilePage.openclawId.linkedElsewhere"), canLink: false };
+    case "link_approval_required":
+      return { message: t("openclawId.stepProfileLinkSteps"), canLink: false };
     case "profile_linked":
       return { message: t("profilePage.openclawId.profileLinked"), canLink: false };
     default:
@@ -40,11 +32,6 @@ export function profileNotice(outcome: string | null): ProfileNotice | null {
   }
 }
 
-/**
- * Shows `notice`, with Link your profile when it can link. Reports the link's outcome through
- * `onChange` while `active()`; closing the sign-in dialog first keeps the note. Once setup
- * has closed, a pending link opens no sign-in dialog.
- */
 export function SetupProfileNotice(props: {
   notice: ProfileNotice;
   client: GatewayBrowserClient;

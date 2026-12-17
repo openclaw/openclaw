@@ -92,7 +92,6 @@ export function resetSessionManagerMocks(
   sessionManager.resetLeafAsync.mockReset();
   sessionManager.setNextUserMessagePersistence.mockReset();
   sessionManager.buildSessionContext.mockReset().mockReturnValue({ messages });
-  // Orphan repair reads the model window; it follows per-test buildSessionContext overrides.
   Object.assign(sessionManager, {
     [sessionManagerReleaseTranscript]: vi.fn(),
     [sessionManagerReadInitialContext]: async () => sessionManager.buildSessionContext(),

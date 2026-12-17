@@ -1,4 +1,3 @@
-import { createAgentRunDirectAbortError } from "../agents/run-termination.js";
 import { throwCollectedErrors } from "../infra/error-graph-internal.js";
 import { normalizeAgentId } from "../routing/session-key.js";
 import { resolveAgentCreationClaimAgentId } from "../state/agent-creation-claim.js";
@@ -24,7 +23,6 @@ function agentEffects(target: AgentWorkAdmissionTarget): Set<Effect> {
   );
 }
 
-/** Agent deletion closes the same effect admission used by session mutations. */
 export function assertAgentControllerAdmissionOpen(effect: Effect): void {
   for (const closure of sessionWorkAdmissionClosures) {
     if (closure.agent && matchesAgentWorkAdmission(closure.agent, effect.agent)) {
@@ -43,7 +41,6 @@ export async function assertAgentControllerDeletionAdmissionOpen(
     { path: agent.statePath, env },
     signal,
   );
-  // Creation stages its chat before config publication claims a completed tombstone.
   if (
     journal !== "absent" &&
     (journal !== "complete" ||
@@ -89,8 +86,6 @@ export function collectActiveAgentSessionWorkAdmissions(
 ): Map<string, Set<string>> {
   const agent = agentWorkAdmissionIdentity(target);
   const owners = new Set<object>(agentEffects(target));
-  // Terminal slots may clear before their raw producer settles. Deletion must
-  // still drain those exact retained operations, not only visible active runs.
   for (const entry of sessionControllers.values()) {
     for (const operation of entry.lifecycle?.operations ?? []) {
       const agentId = operation.agentId ?? entry.target?.agentId;
@@ -103,7 +98,7 @@ export function collectActiveAgentSessionWorkAdmissions(
 }
 
 export function startAgentWorkAdmissionInterruption(
-  params: AgentWorkAdmissionTarget & { reason?: Error; assertCurrent?: () => void },
+  params: AgentWorkAdmissionTarget & { reason: Error; assertCurrent?: () => void },
 ): { released: Promise<void> } {
   const effects = agentEffects(params);
   const current = ownerContext.getStore();
@@ -122,7 +117,7 @@ export function startAgentWorkAdmissionInterruption(
       if (effect.interrupted) {
         continue;
       }
-      effect.interrupted = params.reason ?? createAgentRunDirectAbortError();
+      effect.interrupted = params.reason;
       try {
         effect.interrupt?.(effect.interrupted);
       } finally {

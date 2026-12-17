@@ -350,7 +350,6 @@ describe("local client credential extraction", () => {
         {
           using local = openMigrationCredentials(env);
           const stored = readClientCredentialReceipt(local.database)!;
-          // Older bootstraps persisted only a file binding, including after completion.
           stored.receipt.source = null;
           writeClientCredentialReceipt(local.database, stored.receipt, phase);
         }
@@ -365,7 +364,6 @@ describe("local client credential extraction", () => {
             phase: "complete",
             receipt: { source: { kind: "canonical", engine: "sqlite" } },
           });
-          // An unproven older receipt must still reject replacement before enrichment.
           stored.receipt.source = null;
           writeClientCredentialReceipt(local.database, stored.receipt, phase);
         }
@@ -398,7 +396,6 @@ describe("local client credential extraction", () => {
   );
 
   it("migrates large credential stores without losing identities, tokens, or gateway scopes", async () => {
-    // Each table exceeds SQLite's 32766-parameter limit when copied in one INSERT.
     const rowCount = 7_000;
     await using f = await fixture(false, rowCount);
     const snapshots = [
@@ -579,7 +576,6 @@ it("checks the Swift receipt fixture against actual canonical migration output",
   const actual = readClientCredentialReceipt(target.database)!;
   expect(actual.receipt.source!.generation).toBe(f.maintenance.capture.generation);
   expect(actual.receipt.source!.generation).toMatch(/^[a-f0-9]{64}$/u);
-  // Physical backup bytes vary across SQLite builds; keep the logical source hash exact.
   actual.receipt.source!.generation = "0".repeat(64);
   actual.receipt.sharedFile = { path: "/fixture/state/openclaw.sqlite", dev: "1", ino: "2" };
   actual.receipt.source!.identity = "/fixture/state/openclaw.sqlite:123";
@@ -756,7 +752,6 @@ it("rebuilds large changed native sources without reimporting revoked JSON crede
 
 it("decrypts a pre-cutover public-session token with the exactly migrated identity", async () => {
   await using f = await fixture();
-  // Minted by the v1 codec with the fixture's RFC 8032 private seed before storage cutover.
   const token =
     "v1.BwcHBwcHBwcHBwcHwqVwqlDFAwNPJ4TDoOKwRBzmmVH2zD4hlWSM9INXdYUuW35wvupzTDJq6OCFmLkD2varXqKRCJOHZq6zmCs_5a138mgvyTNU00swEQPLnTdZ5VEr2n-115k4EmS30yAm0EtylQ6rpbzjqNtSCCySwtnlYtDQrzcc-uV3cucEmEgsYpLSIf4qFVHiP0Ohc6JxVSv1xofWUQBR29jEQWdv9PyiJix1YE7n4vNCcEZA";
   f.migrate();

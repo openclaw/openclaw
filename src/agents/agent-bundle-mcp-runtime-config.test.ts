@@ -1,7 +1,9 @@
-/** Tests live session MCP projections and launch config isolation. */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearPluginMetadataLifecycleCaches } from "../plugins/plugin-metadata-lifecycle.js";
-import { loadSessionMcpConfig } from "./agent-bundle-mcp-runtime-config.js";
+import {
+  loadSessionMcpConfig,
+  resolveSessionMcpConfigSummary,
+} from "./agent-bundle-mcp-runtime-config.js";
 
 const mocks = vi.hoisted(() => ({
   diagnostics: [] as Array<{ pluginId: string; message: string }>,
@@ -33,6 +35,18 @@ afterEach(() => {
 });
 
 describe("session MCP config projection", () => {
+  it("reports a policy-blocked server even when the session turned it off", () => {
+    const cfg = { mcp: { servers: { docs: { command: "docs" }, notes: { command: "notes" } } } };
+    const params = { workspaceDir: "/policy-workspace", cfg, toolDenylist: ["notes__*"] };
+    const toolOverrides = { mcpServers: { notes: false } };
+    const restricted = resolveSessionMcpConfigSummary({ ...params, toolOverrides });
+    expect(restricted.policyBlockedServerNames).toEqual(["notes"]);
+    expect(restricted.serverNames).toEqual(["docs"]);
+    const allowed = resolveSessionMcpConfigSummary({ ...params, toolDenylist: [], toolOverrides });
+    expect(allowed.policyBlockedServerNames).toEqual([]);
+    expect(allowed.serverNames).toEqual(["docs"]);
+  });
+
   it("filters denied servers without renaming colliding survivors across config reloads", () => {
     const cfg = {
       mcp: { servers: { "alpha?": { command: "first" }, "alpha!": { command: "second" } } },

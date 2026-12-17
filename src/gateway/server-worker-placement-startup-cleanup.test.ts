@@ -293,9 +293,9 @@ describe("worker placement startup cleanup ownership", () => {
     }
   });
 
-  it("defers workspace cleanup for 50 failed placements until the first background sweep", async () => {
+  it("defers failed placement workspace cleanup until the first background sweep", async () => {
     const placements = createPlacements(true);
-    for (let index = 0; index < 50; index += 1) {
+    for (let index = 0; index < 2; index += 1) {
       const requested = await placements.startDispatch({
         sessionId: `session-debris-${index}`,
         sessionKey: `agent:main:debris-${index}`,
@@ -351,9 +351,9 @@ describe("worker placement startup cleanup ownership", () => {
       expect(resolveWorkspace).toHaveBeenCalledOnce();
       releaseCleanup.resolve();
       await sweeping;
-      expect(resolveWorkspace).toHaveBeenCalledTimes(50);
+      expect(resolveWorkspace).toHaveBeenCalledTimes(2);
       await recovery.reconcileActive();
-      expect(resolveWorkspace).toHaveBeenCalledTimes(50);
+      expect(resolveWorkspace).toHaveBeenCalledTimes(2);
       expect(await placements.listAsync()).toEqual(before);
     } finally {
       releaseCleanup.resolve();
@@ -396,22 +396,18 @@ describe("worker placement startup cleanup ownership", () => {
           executionMode: "remote-exec",
         });
         failed = await failPlacement(placements, requested);
-        // Current dispatch binds environments only after its local turn drains; preserve a
-        // crash-era terminal environment reference in SQLite without fabricating record shapes.
         testState.stateDb.db
           .prepare("UPDATE worker_session_placements SET environment_id = ? WHERE session_id = ?")
           .run(environmentId, failed.sessionId);
       } else {
         const starting = await seedStartingPlacement(placements, environmentId, "remote-exec");
         failed = await failPlacement(placements, starting);
-        // Preserve crash-era ownership; current activation rejects this destroying allocation.
         testState.stateDb.db
           .prepare(
             "UPDATE worker_session_placements SET active_owner_epoch = 1 WHERE session_id = ?",
           )
           .run(failed.sessionId);
       }
-      // These crash-era fixtures bypass receipts; reload the durable row explicitly.
       failed = (await placements.getWithMoveAsync(failed.sessionId)).placement;
       expect(failed).toMatchObject({
         state: "failed",

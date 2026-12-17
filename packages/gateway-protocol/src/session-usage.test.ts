@@ -6,6 +6,7 @@ test("sessions.usage accepts time zones and opaque creator selectors", () => {
     { mode: "specific", timeZone: "Europe/Vienna" },
     { mode: "specific", utcOffset: "UTC+2" },
     { creatorKey: '["profile","person"]' },
+    { projection: "activity", creatorKey: '["profile","person"]' },
     {
       projection: "overview",
       offset: 50,

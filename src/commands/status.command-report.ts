@@ -13,12 +13,13 @@ import { formatDurationCompact } from "../infra/format-time/format-duration.js";
 import { formatTimeAgo } from "../infra/format-time/format-relative.js";
 import type { resolveOsSummary } from "../infra/os-summary.js";
 import { formatPluginCompatibilityNotice } from "../plugins/status-compatibility.js";
-import type { SecurityAuditReport } from "../security/audit.js";
+import type { SecurityAuditFinding, SecurityAuditReport } from "../security/audit.types.js";
 import { readBackupRunFreshness } from "../state/backup-run-records.js";
 import {
   formatConfigReloadHealthLine,
   formatContextEngineHealthLine,
   formatDeliveryQueueHealthLine,
+  formatDeliveryQueueHistoryLine,
   formatHealthChannelLines,
 } from "./health-format.js";
 import { formatSqliteWalHealthWarning } from "./sqlite-wal-health.js";
@@ -89,7 +90,6 @@ export async function buildStatusCommandReportLines(
     { key: "Model", header: "Model", minWidth: 14 },
     { key: "Runtime", header: "Runtime", minWidth: 14 },
     { key: "Tokens", header: "Tokens", minWidth: 16 },
-    // Verbose mode exposes prompt-cache details because it can widen rows substantially.
     ...(params.opts.verbose ? [{ key: "Cache", header: "Cache", minWidth: 16, flex: true }] : []),
   ] satisfies TableColumn[];
   const securityAudit = params.securityAudit;
@@ -103,34 +103,41 @@ export async function buildStatusCommandReportLines(
       ].join(" · ");
     };
     securityAuditLines = [theme.muted(`Summary: ${fmtSummary(securityAudit.summary)}`)];
-    const importantFindings = securityAudit.findings.filter(
-      (f) => f.severity === "critical" || f.severity === "warn",
+    const criticalOrWarnFindings = securityAudit.findings.filter(
+      (finding) => finding.severity === "critical" || finding.severity === "warn",
     );
-    if (importantFindings.length === 0) {
+    const suppressionNotices = securityAudit.findings.filter(
+      (finding) =>
+        finding.severity === "info" && finding.checkId === "security.audit.suppressions.active",
+    );
+    if (criticalOrWarnFindings.length === 0 && suppressionNotices.length === 0) {
       securityAuditLines.push(theme.muted("No critical or warn findings detected."));
     } else {
-      const severityLabel = (sev: "critical" | "warn" | "info") =>
-        sev === "critical"
+      const severityLabel = (severity: SecurityAuditFinding["severity"]) =>
+        severity === "critical"
           ? theme.error("CRITICAL")
-          : sev === "warn"
+          : severity === "warn"
             ? theme.warn("WARN")
             : theme.muted("INFO");
-      const sevRank = (sev: "critical" | "warn" | "info") =>
-        sev === "critical" ? 0 : sev === "warn" ? 1 : 2;
-      const shown = importantFindings
-        // Always show critical findings before warnings, regardless of audit insertion order.
-        .toSorted((a, b) => sevRank(a.severity) - sevRank(b.severity))
-        .slice(0, 6);
-      for (const finding of shown) {
+      const appendFinding = (finding: SecurityAuditFinding) => {
         securityAuditLines.push(`  ${severityLabel(finding.severity)} ${finding.title}`);
         securityAuditLines.push(`    ${shortenText(finding.detail.replaceAll("\n", " "), 160)}`);
-        if (finding.remediation?.trim()) {
-          securityAuditLines.push(`    ${theme.muted(`Fix: ${finding.remediation.trim()}`)}`);
+        const remediation = finding.remediation?.trim();
+        if (remediation) {
+          securityAuditLines.push(`    ${theme.muted(`Fix: ${remediation}`)}`);
         }
+      };
+      const severityRank = (severity: SecurityAuditFinding["severity"]) =>
+        severity === "critical" ? 0 : 1;
+      const shown = criticalOrWarnFindings
+        .toSorted((a, b) => severityRank(a.severity) - severityRank(b.severity))
+        .slice(0, 6);
+      shown.forEach(appendFinding);
+      const omittedCount = criticalOrWarnFindings.length - shown.length;
+      if (omittedCount > 0) {
+        securityAuditLines.push(theme.muted(`… +${omittedCount} more`));
       }
-      if (importantFindings.length > shown.length) {
-        securityAuditLines.push(theme.muted(`… +${importantFindings.length - shown.length} more`));
-      }
+      suppressionNotices.forEach(appendFinding);
     }
     securityAuditLines.push(
       theme.muted(`Full report: ${formatCliCommand("openclaw security audit")}`),
@@ -183,14 +190,12 @@ export async function buildStatusCommandReportLines(
         theme.muted(`Inspect: ${formatCliCommand("openclaw devices list")}`),
       ]
     : [];
-  // Explain sessions pinned to a model different from the current configured default.
   const mismatches = params.summary.sessions.recent.filter((sess) => {
     if (!sess.configuredModel || !sess.selectedModel || !sess.modelSelectionReason) {
       return false;
     }
     return (
       sess.configuredModel !== sess.selectedModel &&
-      // Runtime aliases such as provider-qualified model refs should not warn as real mismatches.
       !areRuntimeModelRefsEquivalent(sess.configuredModel, sess.selectedModel)
     );
   });
@@ -292,9 +297,11 @@ export async function buildStatusCommandReportLines(
       formatDeliveryQueueHealthLine(health),
       formatConfigReloadHealthLine(health),
     ].filter((line): line is string => line !== null);
+    const deliveryHistory = formatDeliveryQueueHistoryLine(health);
     const healthLines = [
       ...formatHealthChannelLines(health, { accountMode: "all" }),
       ...warningLines,
+      ...(deliveryHistory ? [deliveryHistory] : []),
     ];
     for (const line of healthLines) {
       const colon = line.indexOf(":");
@@ -303,8 +310,11 @@ export async function buildStatusCommandReportLines(
       }
       const item = line.slice(0, colon).trim();
       const detail = line.slice(colon + 1).trim();
+      if (line === deliveryHistory) {
+        healthRows.push({ Item: item, Status: theme.muted("INFO"), Detail: detail });
+        continue;
+      }
       const normalized = normalizeLowercaseStringOrEmpty(detail);
-      // Auxiliary failures warn; intentionally disabled channel accounts remain OFF.
       const status = warningLines.includes(line)
         ? theme.warn("WARN")
         : normalized === "healthy" ||

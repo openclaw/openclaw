@@ -1,7 +1,6 @@
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { OpenAsyncKeyedStoreOptions } from "openclaw/plugin-sdk/plugin-state-runtime";
-// Voice Call tests cover events plugin behavior.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildCallBriefInstructions } from "../call-brief.js";
 import { normalizeVoiceCallConfig } from "../config.js";
@@ -678,6 +677,7 @@ describe("processEvent (functional inbound calls)", () => {
         processedEventIds: [],
         metadata: {
           requesterSessionKey: "agent:main:telegram:123",
+          sessionCreation: { sandbox: "required" },
           brief: { task: "Book plumber" },
         },
       });
@@ -689,6 +689,7 @@ describe("processEvent (functional inbound calls)", () => {
         expect(requireFirstActiveCall(ctx).metadata).toMatchObject({
           callbackOfCallId: "original",
           requesterSessionKey: "agent:main:telegram:123",
+          sessionCreation: { sandbox: "required" },
           initialMessage: "I can take a message.",
           brief: {},
         });

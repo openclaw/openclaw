@@ -7,7 +7,7 @@ import { GATEWAY_STARTUP_ADMISSION_WAIT_MS } from "../../packages/gateway-protoc
 import type { GatewayClient } from "../gateway/client.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { sleep } from "../utils/sleep.js";
-import type { TuiRequestScope } from "./tui-backend.js";
+import type { TuiHistoryRequest, TuiRequestScope } from "./tui-backend.js";
 import { loadFullTextForCappedHistory } from "./tui-history-full-text.js";
 
 type WriteRequest = <T>(method: string, params: unknown) => Promise<T>;
@@ -45,7 +45,6 @@ export function isLegacyParameterError(err: unknown, method: string, parameter: 
   return message.includes(`invalid ${method} params`) && message.includes(parameter);
 }
 
-/** Owns interactive request cancellation and startup admission lifetimes. */
 export class GatewayChatRequests {
   private readonly lifetime = new AbortController();
   private readonly pendingWrites = new Set<TuiRequestScope & { controller: AbortController }>();
@@ -118,7 +117,6 @@ export class GatewayChatRequests {
         runIds?: string[];
       }>("chat.abort", opts.runId ? params : { ...params, preserveSideRuns: true });
     } catch (err) {
-      // Protocol v4 peers reject unknown fields. Keep their shipped abort shape.
       if (opts.runId || !isLegacyParameterError(err, "chat.abort", "preservesideruns")) {
         throw err;
       }
@@ -130,7 +128,31 @@ export class GatewayChatRequests {
     }
   }
 
-  async loadHistory(opts: { sessionKey: string; agentId?: string; limit?: number }) {
+  async abortSession(opts: { sessionKey: string; agentId?: string }) {
+    this.cancelPending(opts);
+    try {
+      const result = await this.client.request<{ abortedRunId?: string | null; status?: string }>(
+        "sessions.abort",
+        {
+          key: opts.sessionKey,
+          ...(opts.agentId ? { agentId: opts.agentId } : {}),
+          clearQueued: true,
+        },
+      );
+      return {
+        ok: true,
+        aborted: result.status === "aborted",
+        runIds: result.abortedRunId ? [result.abortedRunId] : [],
+      };
+    } catch (err) {
+      if (!(err instanceof GatewayClientRequestError) || err.gatewayCode !== "FORBIDDEN") {
+        throw err;
+      }
+      return { ...(await this.abortChat(opts)), turnOnly: true as const };
+    }
+  }
+
+  async loadHistory(opts: TuiHistoryRequest) {
     const history = await this.requestHistory(opts);
     const sessionId = readStringField(asOptionalRecord(history), "sessionId");
     return await loadFullTextForCappedHistory(
@@ -146,16 +168,12 @@ export class GatewayChatRequests {
     );
   }
 
-  private async requestHistory(opts: { sessionKey: string; agentId?: string; limit?: number }) {
+  private async requestHistory(opts: TuiHistoryRequest) {
     const deadline = performance.now() + STARTUP_CHAT_HISTORY_RETRY_TIMEOUT_MS;
     for (;;) {
       this.signal.throwIfAborted();
       try {
-        return await this.client.request("chat.history", {
-          sessionKey: opts.sessionKey,
-          ...(opts.agentId ? { agentId: opts.agentId } : {}),
-          limit: opts.limit,
-        });
+        return await this.client.request("chat.history", opts);
       } catch (err) {
         if (performance.now() >= deadline || !isRetryableStartupUnavailable(err)) {
           throw err;

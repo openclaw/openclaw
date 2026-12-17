@@ -30,6 +30,7 @@ import {
   isSqliteReadOnlyWorkerResult,
   isSqliteSnapshotStagingMode,
   readSqliteReadOnlyWorkerValue,
+  SQLITE_READONLY_SESSION_READY_ARG,
   SQLITE_READONLY_STDERR_TAIL_CHARS,
   SQLITE_READONLY_WORKER_MAX_BUFFER,
   type SqliteReadOnlyWorkerMode,
@@ -42,18 +43,27 @@ import type {
   SqliteReadOnlyWorkerSession,
 } from "./sqlite-readonly-worker-session-types.js";
 
-export function isSameSqliteReadOnlyWorkerLaunch(
+export function isSameSqliteReadOnlyWorkerHost(
   captured: SqliteReadOnlyWorkerLaunch,
   requested: SqliteReadOnlyWorkerLaunch,
 ): boolean {
-  const keys = Object.keys(requested.env);
   return (
     captured.runtimeGeneration === requested.runtimeGeneration &&
     captured.transport.kind === requested.transport.kind &&
     (captured.transport.kind === "native" ||
       (requested.transport.kind === "broker" &&
         captured.transport.owner === requested.transport.owner)) &&
-    requested.cwd === captured.cwd &&
+    requested.cwd === captured.cwd
+  );
+}
+
+export function isSameSqliteReadOnlyWorkerLaunch(
+  captured: SqliteReadOnlyWorkerLaunch,
+  requested: SqliteReadOnlyWorkerLaunch,
+): boolean {
+  const keys = Object.keys(requested.env);
+  return (
+    isSameSqliteReadOnlyWorkerHost(captured, requested) &&
     keys.length === Object.keys(captured.env).length &&
     keys.every((key) => requested.env[key] === captured.env[key])
   );
@@ -81,10 +91,11 @@ export function createSqliteReadOnlyWorkerSession(
       ? { kind: "broker", owner: host.transport.owner }
       : { kind: "native" };
   const capturedLaunch = { env, cwd, transport, runtimeGeneration: host.runtimeGeneration };
-  const argv = [...host.argv];
+  const argv = host.argv.includes(SQLITE_READONLY_SESSION_READY_ARG)
+    ? [...host.argv]
+    : [...host.argv, SQLITE_READONLY_SESSION_READY_ARG];
   const spawnOptions: SpawnOptions = {
     env,
-    // Inheriting the current directory avoids a redundant chdir that can fail under sudo -u.
     ...(transport.kind === "native" && cwd === tryProcessCwd() ? {} : { cwd }),
     stdio: ["ignore", "pipe", "pipe", "ipc"],
     windowsHide: true,
@@ -93,8 +104,6 @@ export function createSqliteReadOnlyWorkerSession(
     transport.kind === "broker"
       ? transport.owner.spawn(executable, argv, spawnOptions)
       : childProcess.spawn(executable, argv, spawnOptions);
-  // Brokered children already get the broker's raised score. A reader the kernel ends
-  // under memory pressure fails the reads it serves; the Gateway keeps serving.
   if (transport.kind === "native" && shouldAdjustChildOomScore({ env })) {
     raiseChildOomScoreInBackground(child.pid);
   }
@@ -117,6 +126,8 @@ export function createSqliteReadOnlyWorkerSession(
     }
   };
   let retired = false;
+  let workerReady = false;
+  const { promise: workerReadySignal, resolve: resolveWorkerReady } = createDeferredCore();
   let sequence = 0;
   let pendingOperation: Promise<SqliteReadOnlyWorkerValue> | undefined;
   let stderr = "";
@@ -136,7 +147,6 @@ export function createSqliteReadOnlyWorkerSession(
     | undefined;
   const { promise: closeSignal, resolve: resolveClosed } = createDeferredCore();
   const authReaderResources = new Map<string, () => void>();
-  // Broker loss retains group cleanup later in the same turn as proxy close.
   const closed = closeSignal.then(async () => {
     if (
       transport.kind === "broker" &&
@@ -208,6 +218,7 @@ export function createSqliteReadOnlyWorkerSession(
   const finishClose = async (code: number | null, signal: NodeJS.Signals | null) => {
     nativeClosed = true;
     retired = true;
+    resolveWorkerReady();
     const failure =
       pending?.failure ??
       createSqliteReadOnlyWorkerError(
@@ -243,7 +254,6 @@ export function createSqliteReadOnlyWorkerSession(
     child.stdout?.on("data", (data: Buffer) => captureOutput(data, false));
     child.stderr?.on("data", (data: Buffer) => captureOutput(data, true));
   };
-  // The broker publishes IPC connectivity and transferred pipes asynchronously.
   const ready =
     child instanceof BrokerChild ? child.ready().then(attachOutput).catch(retire) : undefined;
   if (!ready) {
@@ -251,8 +261,17 @@ export function createSqliteReadOnlyWorkerSession(
   }
   child.on(
     "message",
-    (message: { id: number; result: SqliteReadOnlyTransferReply | SqliteReadOnlyWorkerResult }) => {
+    (
+      message:
+        | "ready"
+        | { id: number; result: SqliteReadOnlyTransferReply | SqliteReadOnlyWorkerResult },
+    ) => {
       receivedMessage = true;
+      if (message === "ready" && !workerReady) {
+        workerReady = true;
+        resolveWorkerReady();
+        return;
+      }
       if (retired) {
         return;
       }
@@ -295,8 +314,6 @@ export function createSqliteReadOnlyWorkerSession(
           releasePending(pending).reject(error);
           return;
         }
-        // A failed native close can retain a source lease. Do not reject the
-        // request (and let its staging directory disappear) until process close.
         retire(error);
       }
     },
@@ -388,6 +405,12 @@ export function createSqliteReadOnlyWorkerSession(
                 return;
               }
             }
+            if (!workerReady) {
+              await workerReadySignal;
+              if (retired) {
+                return;
+              }
+            }
             const request = {
               id,
               args: host.requestArgs(pathname, options),
@@ -436,12 +459,17 @@ export function createSqliteReadOnlyWorkerSession(
         return;
       }
       retired = true;
-      // An idle child may flush Node's compile cache before exiting. Retain the
-      // inspection budget as a ceiling if shutdown does not finish normally.
       const timer = setTimeout(() => retire(), host.closeTimeoutMs);
       try {
-        // Child-owned disconnect preserves Node's process-and-pipes close event.
-        sendMessage("close");
+        if (ready) {
+          await ready;
+        }
+        if (!workerReady) {
+          await workerReadySignal;
+        }
+        if (!nativeClosed) {
+          sendMessage("close");
+        }
       } catch (error) {
         retire(error);
       }

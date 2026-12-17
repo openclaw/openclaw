@@ -1,17 +1,12 @@
 package ai.openclaw.app.ui
 
-import ai.openclaw.app.GatewayConnectionDisplay
 import ai.openclaw.app.MainViewModel
 import ai.openclaw.app.NodeApp
 import ai.openclaw.app.NodeRuntime
+import ai.openclaw.app.NodeRuntimeGatewayTestFixture
 import ai.openclaw.app.NodeRuntimeMode
 import ai.openclaw.app.SecurePrefs
 import ai.openclaw.app.bindNodeRuntimeTestFixture
-import ai.openclaw.app.closeNodeRuntimeTestFixture
-import ai.openclaw.app.findTestField
-import ai.openclaw.app.gateway.GatewayEndpoint
-import ai.openclaw.app.gateway.GatewayRegistryEntry
-import ai.openclaw.app.gateway.GatewayRegistryEntryKind
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import android.content.Context
 import android.os.Looper
@@ -30,10 +25,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModelStore
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.serialization.json.Json
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.boolean
-import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -63,7 +56,8 @@ class SkillsSwitchAccessibilityTest {
   private lateinit var app: NodeApp
   private lateinit var runtime: NodeRuntime
   private lateinit var viewModel: MainViewModel
-  private lateinit var scopes: MutableStateFlow<List<String>>
+  private lateinit var gateway: NodeRuntimeGatewayTestFixture
+  private val methods = setOf("agents.list", "skills.status", "skills.update")
   private var originalRuntime: NodeRuntime? = null
 
   @Before
@@ -72,18 +66,6 @@ class SkillsSwitchAccessibilityTest {
     originalRuntime = app.peekRuntime()
     val preferences = app.getSharedPreferences("skill-switches-${UUID.randomUUID()}", Context.MODE_PRIVATE)
     val prefs = SecurePrefs(app, preferences)
-    val gateway = GatewayEndpoint.manual("127.0.0.1", 18789)
-    prefs.gatewayRegistry.upsert(
-      GatewayRegistryEntry(
-        stableId = gateway.stableId,
-        kind = GatewayRegistryEntryKind.MANUAL,
-        name = gateway.name,
-        host = gateway.host,
-        port = gateway.port,
-        tls = false,
-      ),
-    )
-    prefs.gatewayRegistry.setActive(gateway.stableId)
     runtime =
       NodeRuntime(
         app,
@@ -93,20 +75,9 @@ class SkillsSwitchAccessibilityTest {
         initialReconnectSuppressed = true,
       )
     bindNodeRuntimeTestFixture(app, runtime)
-    findTestField(runtime, "connectedEndpoint").set(runtime, gateway)
-    findTestField(runtime, "operatorConnected").set(runtime, true)
-
-    @Suppress("UNCHECKED_CAST")
-    val connected = findTestField(runtime, "_gatewayConnectionDisplay").get(runtime) as MutableStateFlow<GatewayConnectionDisplay>
-    connected.value = connected.value.copy(isConnected = true)
-
-    @Suppress("UNCHECKED_CAST")
-    val operatorScopes = findTestField(runtime, "_operatorScopes").get(runtime) as MutableStateFlow<List<String>>
-    scopes = operatorScopes
-    scopes.value = listOf("operator.admin")
-    runtime.gatewayDataRequestOverrideForTests = { gatewayId, method, params ->
-      assertEquals(gateway.stableId, gatewayId)
-      when (method) {
+    gateway = NodeRuntimeGatewayTestFixture(runtime)
+    gateway.respond = { request ->
+      when (request.method) {
         "skills.status" -> {
           """
           {"skills":[
@@ -119,7 +90,7 @@ class SkillsSwitchAccessibilityTest {
         }
 
         "skills.update" -> {
-          val payload = Json.parseToJsonElement(requireNotNull(params)).jsonObject
+          val payload = request.params
           val key = payload.getValue("skillKey").jsonPrimitive.content
           val enabled = payload.getValue("enabled").jsonPrimitive.boolean
           when (key) {
@@ -132,10 +103,11 @@ class SkillsSwitchAccessibilityTest {
         }
 
         else -> {
-          error("Unexpected request: $method")
+          null
         }
       }
     }
+    runBlocking { gateway.connect(methods = methods) }
     viewModel = MainViewModel(app, prefs, SavedStateHandle())
     viewModels.put("skills", viewModel)
     viewModel.refreshSkills()
@@ -155,7 +127,7 @@ class SkillsSwitchAccessibilityTest {
       viewModels.clear()
     } finally {
       try {
-        closeNodeRuntimeTestFixture(runtime)
+        runBlocking { gateway.close() }
       } finally {
         bindNodeRuntimeTestFixture(app, originalRuntime)
       }
@@ -205,14 +177,20 @@ class SkillsSwitchAccessibilityTest {
     beta.assertIsOn()
     assertEquals(listOf("beta" to true), updates.toList())
 
-    composeRule.runOnIdle { scopes.value = emptyList() }
+    runBlocking { gateway.connect(methods = methods, scopes = emptyList()) }
+    viewModel.refreshSkills()
+    awaitSkills(alpha = true, beta = true)
     awaitAdmin(false)
+    composeRule.onNodeWithText("Inspect and manage installed skill state.").assertExists()
     beta.assertIsOn()
     beta.assertIsNotEnabled()
     assertEquals(listOf("beta" to true), updates.toList())
 
-    composeRule.runOnIdle { scopes.value = listOf("operator.admin") }
+    runBlocking { gateway.connect(methods = methods, scopes = listOf("operator.admin")) }
+    viewModel.refreshSkills()
+    awaitSkills(alpha = true, beta = true)
     awaitAdmin(true)
+    composeRule.onNodeWithText("Inspect and manage installed skill state.").assertExists()
     beta.assertIsEnabled()
     beta.performClick()
     composeRule.waitForIdle()

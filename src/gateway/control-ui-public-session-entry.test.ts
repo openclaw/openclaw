@@ -20,7 +20,7 @@ type ReaderOptions = {
   blockedStorage?: boolean;
   messages?: unknown[];
 };
-function openReader(options: ReaderOptions = {}) {
+function openReader(options: ReaderOptions) {
   const basePath = options.basePath ?? "/control";
   const dom = new JSDOM(
     renderPublicSessionDocument({
@@ -41,7 +41,6 @@ function openReader(options: ReaderOptions = {}) {
     { url: options.url ?? "https://gateway.test/control/chat/main/private" },
   );
   const { document, localStorage, sessionStorage, location } = dom.window;
-  // The script runs below; match a browser with JavaScript enabled.
   document.querySelectorAll("noscript").forEach((node) => node.remove());
   const scope =
     options.storedScope ??
@@ -89,6 +88,16 @@ function expectUnavailable(f: ReturnType<typeof openReader>) {
   expect(f.document.querySelector("main")!.hasAttribute("data-entry-pending")).toBe(false);
   expect(f.document.title).toBe("Conversation unavailable · OpenClaw");
   expect(f.loginVisibility()).toBe("visible");
+  const login = f.document.querySelector(".entry-actions > #session-login")!;
+  expect(login?.classList.contains("primary")).toBe(true);
+  expect(f.document.querySelector(".topbar #session-login")).toBeNull();
+  expect(f.window.getComputedStyle(f.document.querySelector(".app-frame")!).display).toBe("flex");
+  expect(f.window.getComputedStyle(f.document.querySelector(".entry-actions")!).display).toBe(
+    "flex",
+  );
+  expect(f.window.getComputedStyle(f.document.querySelector("[data-public-reload]")!).display).toBe(
+    "none",
+  );
   expect(f.replace).not.toHaveBeenCalled();
 }
 

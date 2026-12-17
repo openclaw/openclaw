@@ -12,12 +12,15 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Knowledge reader wording" });
 suite.define(() => {
-  it.each(["citations", "identity-request", "version-layout"])(
+  it.each(["citations", "identity-request", "version-layout", "breadcrumb"])(
     "opens the %s reader with accurate outcomes",
     async (scenario) => {
       await suite.withPage(
         {
-          viewport: { width: 1280, height: 1100 },
+          viewport:
+            scenario === "breadcrumb" ? { width: 390, height: 844 } : { width: 1280, height: 1100 },
+          hasTouch: scenario === "breadcrumb",
+          isMobile: scenario === "breadcrumb",
           colorScheme: "light",
           locale: "en-US",
           reducedMotion: "reduce",
@@ -32,12 +35,13 @@ suite.define(() => {
           const hash = createHash("sha256").update(source).digest("hex");
           const company = scenario === "identity-request";
           const versionLayout = scenario === "version-layout";
-          const total = scenario === "citations" ? 25 : 1;
+          const breadcrumb = scenario === "breadcrumb";
+          const total = scenario === "citations" ? 25 : breadcrumb ? 0 : 1;
           const record = {
             id: "reader_record",
             title: company ? "Atlas Automation" : "Atlas pilot plan",
-            kind: company ? "page" : "claim",
-            type: company ? "company" : "fact",
+            kind: company || breadcrumb ? "page" : "claim",
+            type: company ? "company" : breadcrumb ? "project" : "fact",
             path: "records/reader.md",
             revision: 1,
             lifecycle: "active",
@@ -68,6 +72,7 @@ suite.define(() => {
           };
           const offsets: unknown[] = [];
           let rejectNextCitationPage = scenario === "citations";
+          let rejectRecent = breadcrumb;
           await installNativePluginMockGateway(
             page,
             {
@@ -87,6 +92,12 @@ suite.define(() => {
                   const request = requireRecord(params),
                     action = requireString(request.actionId, "action"),
                     input = requireRecord(request.payload);
+                  if (action === "recent" && rejectRecent) {
+                    rejectRecent = false;
+                    return {
+                      __mockError: { code: "UNAVAILABLE", message: "Synthetic index refusal" },
+                    };
+                  }
                   if (action === "record_detail") {
                     const offset =
                       typeof input.evidenceOffset === "number" ? input.evidenceOffset : 0;
@@ -147,6 +158,22 @@ suite.define(() => {
                       snapshot: "s1",
                     },
                     ontology: { view: "catalog", nextOffset: null, definitions: [] },
+                    recent: {
+                      upperSequence: 2,
+                      nextBefore: null,
+                      items: [
+                        record,
+                        { ...record, id: "appendix", title: "Atlas pilot appendix" },
+                      ].map(({ id, title, kind, type }, index) => ({
+                        sequence: 2 - index,
+                        id,
+                        title,
+                        kind,
+                        type,
+                        at: "2026-12-08T12:00:00.000Z",
+                        change: "created",
+                      })),
+                    },
                     connections_detail: { connections: [], nextOffset: null, snapshot: "s1" },
                     timeline: { items: [], nextOffset: null, snapshot: "s1" },
                     history: { mutations: [], entries: [], nextOffset: null },
@@ -221,6 +248,25 @@ suite.define(() => {
             );
             await page.keyboard.press("Enter");
             await page.getByRole("heading", { name: "Earlier pilot plan", exact: true }).waitFor();
+          } else if (breadcrumb) {
+            const back = page.getByRole("button", { name: "Back to Knowledge", exact: true });
+            expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true);
+            await back.press("Enter");
+            const region = page.locator(".knowledge-content");
+            const retry = page.getByRole("button", { name: "Retry", exact: true });
+            await retry.waitFor();
+            expect(await region.evaluate((pane) => document.activeElement === pane)).toBe(true);
+            await page.keyboard.press("Tab");
+            expect(await retry.evaluate((button) => document.activeElement === button)).toBe(true);
+            await page.keyboard.press("Enter");
+            const first = page.getByRole("button", { name: /Atlas pilot plan/ });
+            await first.waitFor();
+            await page.getByRole("button", { name: /Atlas pilot appendix/ }).waitFor();
+            expect(await region.evaluate((pane) => document.activeElement === pane)).toBe(true);
+            await page.keyboard.press("Tab");
+            expect(await first.evaluate((button) => document.activeElement === button)).toBe(true);
+            await page.keyboard.press("Enter");
+            await page.getByRole("heading", { name: record.title, exact: true }).waitFor();
           } else {
             await page.getByText(/finds evidence they refer to the same subject/).waitFor();
           }

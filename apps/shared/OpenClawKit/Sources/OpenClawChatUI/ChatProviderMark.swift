@@ -32,7 +32,7 @@ struct ChatProviderMark: View {
 
 /// Provider id to mark, from the Control UI's table (ui/src/components/provider-icon-data.ts). The app
 /// ships the same SVGs as `ProviderIcon-<name>` template images.
-enum ChatProviderMarks {
+public enum ChatProviderMarks {
     private static let names: Set<String> = [
         "abacus", "abliteration", "alibaba", "amp", "antigravity", "arcee", "augment", "baseten", "bedrock",
         "byteplus", "cerebras", "chutes", "claude", "clawrouter", "cloudflare", "codebuff", "codex", "cohere",
@@ -63,7 +63,8 @@ enum ChatProviderMarks {
         "gemini": Color(red: 66 / 255, green: 133 / 255, blue: 244 / 255),
     ]
 
-    static func iconName(for providerID: String) -> String? {
+    /// The mark a provider ID resolves to. Two IDs with the same mark are the same provider to the person reading.
+    public static func iconName(for providerID: String) -> String? {
         let normalized = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let icon = self.aliases[normalized] ?? normalized
         if self.names.contains(icon) {
@@ -75,7 +76,8 @@ enum ChatProviderMarks {
         return nil
     }
 
-    static func assetName(for providerID: String) -> String? {
+    /// Public so app screens outside the chat can draw the same marks in their own ink.
+    public static func assetName(for providerID: String) -> String? {
         guard let icon = self.iconName(for: providerID) else { return nil }
         let asset = "ProviderIcon-\(icon)"
         // Package previews and tests run without the app's asset catalog.

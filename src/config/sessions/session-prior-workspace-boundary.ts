@@ -6,7 +6,6 @@ export type PriorWorkspaceRewriteRows = {
   unchangedBeforeSeq: number;
 };
 
-/** Keep the one original-file prefix attached to surviving transcript identities. */
 export function rewriteSessionPriorWorkspaceBoundary(
   entry: InternalSessionEntry,
   previousGeneration: string | null,
@@ -35,7 +34,6 @@ export function rewriteSessionPriorWorkspaceBoundary(
         continue;
       }
       if (row.id !== null && originalIds.has(row.id)) {
-        // Keep Files unresolved if a replacement cannot be represented by the one prefix.
         if (reachedCurrentWorkspace) {
           return entry;
         }
@@ -54,10 +52,6 @@ export function rewriteSessionPriorWorkspaceBoundary(
   };
 }
 
-/**
- * Maintenance rewrites append copies in branch order; each copy keeps its source's side.
- * The rows they abandon stay off the active path, and maintenance branches are not reopened.
- */
 export function appendSessionPriorWorkspaceCopies(
   entry: InternalSessionEntry,
   generation: string | null,

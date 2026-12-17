@@ -211,6 +211,25 @@ it.each([
   });
 });
 
+it.each([
+  ["API_KEY_INVALID", "authentication"],
+  ["BAD_REQUEST", "unsupported-input"],
+  [null, "unsupported-input"],
+])("classifies Google 400 detail %s without reflecting error text", async (code, reason) => {
+  const detail = {
+    "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+    domain: "googleapis.com",
+    reason: code,
+  };
+  const error = { message: "API key not valid: synthetic-gemini-key", details: [detail] };
+  const body = code === null ? "{" : JSON.stringify({ error });
+  mocks.fetch.mockResolvedValue(new Response(body, { status: 400 }));
+  await expect(registered().evaluate(batch, context())).resolves.toEqual({
+    status: "unavailable",
+    reason,
+  });
+});
+
 it("rejects batches the native wire cannot carry before dispatch", async () => {
   const provider = registered();
   const chatModel = { ...context().model, id: "gemini-3.5-flash", inference: { chat: true } };

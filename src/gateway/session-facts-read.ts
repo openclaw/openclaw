@@ -63,7 +63,6 @@ function projectPullRequests(
   }));
 }
 
-/** Project only facts consumed by classifiers; full Gateway row presentation belongs to list/describe. */
 export function prepareFactsRead(
   resolved: ResolvedInProcessGatewayDispatch,
   read: SessionRowReadView,
@@ -100,6 +99,7 @@ export function prepareFactsRead(
     previousDelayMs: number;
   }> = [];
   return {
+    canConfirmAbsence: sharing.entryFilter === undefined,
     read(record: MaterializedRow) {
       if (
         record.entry.incognito ||
@@ -291,7 +291,6 @@ export function prepareFactsRead(
       return result;
     },
     finish() {
-      // Cold keys precede retries within each bounded batch.
       for (const { target, entry, previousDelayMs } of prRetries) {
         let deferred = false;
         prOwner?.readPrepared(target, () => {

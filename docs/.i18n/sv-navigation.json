@@ -950,13 +950,7 @@
         {
           "group": "Projekt och bidrag",
           "pages": [
-            "sv/reference/credits",
-            {
-              "group": "Underhållsskript",
-              "pages": [
-                "sv/reference/scripts/pr-preparation"
-              ]
-            }
+            "sv/reference/credits"
           ]
         }
       ]
@@ -996,13 +990,6 @@
         {
           "group": "Testning och CI",
           "pages": [
-            "sv/reference/test",
-            {
-              "group": "Tester",
-              "pages": [
-                "sv/reference/test/local"
-              ]
-            },
             {
               "group": "CI",
               "pages": [

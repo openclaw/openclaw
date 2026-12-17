@@ -6,9 +6,15 @@ import type {
 } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderToolCompatFamilyHooks } from "openclaw/plugin-sdk/provider-tools";
 import { llamaCppProviderDiscovery } from "../provider-discovery.js";
-import { LLAMA_CPP_PROVIDER_ID, LLAMA_CPP_PROVIDER_LABEL } from "./defaults.js";
+import {
+  LLAMA_CPP_PROVIDER_ID,
+  LLAMA_CPP_PROVIDER_LABEL,
+  resolveLlamaCppPresetPath,
+} from "./defaults.js";
 import { LLAMA_CPP_SERVER, LLAMA_SERVER_DEFAULT_ORIGIN } from "./external-server/defaults.js";
 import { createLlamaServerAuthMethod } from "./external-server/registration.js";
+import { findLlamaCppModelRecipe } from "./model-catalog.js";
+import { isLlamaCppModelCacheError } from "./runtime-error.js";
 
 function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefined {
   const providerConfig = ctx.config?.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
@@ -18,18 +24,44 @@ function wrapLlamaCppStream(ctx: ProviderWrapStreamFnContext): StreamFn | undefi
   }
   return async (...args) => {
     const { wrapLlamaServerStream } = await import("./external-server/stream.js");
+    const send = wrapLlamaServerStream(ctx);
     if (providerConfig?.localService && selectedModel) {
       const { ensureManagedLlamaServerForChat } = await import("./managed-server.js");
       const signal = args[2]?.signal;
       signal?.throwIfAborted();
-      await ensureManagedLlamaServerForChat({
+      const disableDraft = await ensureManagedLlamaServerForChat({
         provider: providerConfig,
         model: selectedModel,
         ...(signal ? { signal } : {}),
       });
       signal?.throwIfAborted();
+      if (disableDraft) {
+        const stream = await send(...args);
+        const iterator = stream[Symbol.asyncIterator]();
+        const first = await iterator.next();
+        if (
+          !first.done &&
+          first.value.type === "error" &&
+          first.value.reason === "error" &&
+          first.value.error.errorCode === "500" &&
+          !signal?.aborted &&
+          (await disableDraft())
+        ) {
+          signal?.throwIfAborted();
+          return send(...args);
+        }
+        return {
+          result: () => stream.result(),
+          async *[Symbol.asyncIterator]() {
+            if (!first.done) {
+              yield first.value;
+              yield* { [Symbol.asyncIterator]: () => iterator };
+            }
+          },
+        };
+      }
     }
-    return wrapLlamaServerStream(ctx)(...args);
+    return send(...args);
   };
 }
 
@@ -75,6 +107,24 @@ export function registerLlamaCppProvider(
         },
       },
     ],
+    normalizeResolvedModel: ({ config, model, phase }) => {
+      const provider = config?.models?.providers?.[LLAMA_CPP_PROVIDER_ID];
+      const source = model.params?.modelPath;
+      if (
+        phase !== "configured" ||
+        model.parameterCount !== undefined ||
+        model.provider !== LLAMA_CPP_PROVIDER_ID ||
+        model.api !== "openai-completions" ||
+        !provider?.localService ||
+        model.baseUrl !== provider.baseUrl ||
+        !resolveLlamaCppPresetPath(provider.localService) ||
+        typeof source !== "string"
+      ) {
+        return undefined;
+      }
+      const recipe = findLlamaCppModelRecipe(source.trim());
+      return recipe ? { ...model, parameterCount: recipe.parameterCount } : undefined;
+    },
     prepareDynamicModel: async (ctx) => {
       if (ctx.config?.models?.providers?.[LLAMA_CPP_PROVIDER_ID]?.localService) {
         return undefined;
@@ -84,7 +134,12 @@ export function registerLlamaCppProvider(
     },
     reconcileLocalService: async (ctx) =>
       (await import("./managed-server.js")).reconcileManagedLlamaServer(ctx),
+    classifyFailoverReason: ({ errorMessage }) =>
+      isLlamaCppModelCacheError(errorMessage) ? "model_not_found" : undefined,
+    formatUserFacingError: ({ errorMessage }) =>
+      isLlamaCppModelCacheError(errorMessage) ? errorMessage : undefined,
     wrapSimpleCompletionStreamFn: wrapLlamaCppStream,
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: wrapLlamaCppStream,
     ...buildProviderToolCompatFamilyHooks("llamacpp-gbnf"),
     wizard: {

@@ -1,5 +1,6 @@
 import { getEnvironmentData, isMainThread, setEnvironmentData } from "node:worker_threads";
 import type { WorkerPoolMemoryBudget } from "@openclaw/worker-runtime";
+import { setFutureWorkerSemiSpaceMiB } from "../../worker-heap-flag.mjs";
 import type { GatewayConfig } from "../config/types.gateway.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
@@ -14,20 +15,19 @@ import {
   type WorkerMemoryBudgetSnapshot,
 } from "./worker-memory-budget-ledger.js";
 
-// Provisional shares. A container limit was sized for OpenClaw; host RAM is shared with
-// everything else on the machine.
 const CGROUP_BUDGET_SHARE = 0.85;
 const HOST_BUDGET_SHARE = 0.4;
 
-// Worker isolates inherit environment data, never child processes or the process environment.
 const FLOOR_ONLY_KEY = "openclaw.workerMemoryBudget.floorOnly";
 const MiB = 1024 ** 2;
+const LEAN_WORKER_SEMI_SPACE_MIB = 4;
 const log = createSubsystemLogger("gateway/resources");
 const state = resolveGlobalSingleton<{
   budget?: ReturnType<typeof createWorkerMemoryBudget>;
   hosted: HostedSlotPredicate;
   hasSharedHost: () => boolean;
   floorOnlyPublished?: true;
+  youngGenerationBounded?: true;
 }>(
   Symbol.for("openclaw.workerMemoryBudget"),
   () => ({ hosted: () => false, hasSharedHost: () => false }),
@@ -35,10 +35,23 @@ const state = resolveGlobalSingleton<{
     current.budget?.retire();
     current.budget = undefined;
     publishFloorOnly(current, false);
+    boundWorkerYoungGeneration(current, false);
   },
 );
 
-// Only a lean Gateway publishes the flag, so other processes never touch environment data.
+function boundWorkerYoungGeneration(
+  current: { youngGenerationBounded?: true },
+  bounded: boolean,
+): void {
+  if (bounded) {
+    current.youngGenerationBounded =
+      setFutureWorkerSemiSpaceMiB(LEAN_WORKER_SEMI_SPACE_MIB) || undefined;
+  } else if (current.youngGenerationBounded) {
+    setFutureWorkerSemiSpaceMiB(0);
+    current.youngGenerationBounded = undefined;
+  }
+}
+
 function publishFloorOnly(current: { floorOnlyPublished?: true }, floorOnly: boolean): void {
   if (floorOnly) {
     setEnvironmentData(FLOOR_ONLY_KEY, true);
@@ -57,21 +70,19 @@ export function registerHostedMemoryPredicates(
   state.hasSharedHost = hasSharedHost;
 }
 
-/** Start admission once the Gateway has chosen lean; standard installs never create it. */
 export function initializeWorkerMemoryBudget(
   profile: Readonly<GatewayResourceProfile>,
   resources: GatewayConfig["resources"],
 ): void {
   state.budget?.retire();
   state.budget = undefined;
-  // Workers created from here on inherit this Gateway's choice, never a previous one.
   publishFloorOnly(state, profile.profile === "lean");
+  boundWorkerYoungGeneration(state, profile.profile === "lean");
   if (profile.profile !== "lean") {
     return;
   }
   const readCgroupUsage =
     profile.memoryLimitSource === "cgroup-v2" ? captureCgroupV2WorkingSetReader() : undefined;
-  // Without a container, measure the Gateway process itself, not other programs on the host.
   const readUsageBytes = readCgroupUsage ?? (() => process.memoryUsage.rss());
   const configured = resources?.memoryBudgetMiB;
   const basis = configured
@@ -113,7 +124,6 @@ export function initializeWorkerMemoryBudget(
   );
 }
 
-/** A closed pool's floor and growth no longer need room. */
 export function releaseWorkerPoolMemoryBudget(pool: object): void {
   state.budget?.releasePool(pool);
 }
@@ -122,12 +132,10 @@ export function getWorkerMemoryBudgetSnapshot(): WorkerMemoryBudgetSnapshot | un
   return state.budget?.snapshot();
 }
 
-/** Environment data the native lifecycle supervisor forwards to the workers it creates. */
 export function captureWorkerMemoryBudgetEnvironmentData() {
   return [FLOOR_ONLY_KEY, getEnvironmentData(FLOOR_ONLY_KEY)] as const;
 }
 
-/** Main-isolate pools join the ledger; pools nested in lean worker isolates never grow. */
 export function createWorkerPoolMemoryBudget(
   pool: object,
   url: URL,

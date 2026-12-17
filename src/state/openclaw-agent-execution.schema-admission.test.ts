@@ -126,7 +126,6 @@ it("rejects malformed native schema receipts without replaying caller work", asy
 
 it("admits schema and integrity once, then warm turns request only their writes", async () => {
   const { path, generation: createGeneration } = fixture();
-  // Force cold verification; warm turns must reuse it (#166253).
   invalidateOpenClawAgentDatabaseValidation(path, "a maintenance write");
   await using generation = createGeneration();
   const requests: string[] = [];
@@ -149,7 +148,6 @@ it("admits schema and integrity once, then warm turns request only their writes"
   expect(requests).toEqual(
     expect.arrayContaining(["open", "prepare:agent-validation-start", "commit"]),
   );
-  // Cold opening needs three grants, without another refresh of its admitted schema.
   expect(requests.filter((request) => request === "open")).toHaveLength(3);
   requests.length = 0;
   await turn("second-turn");

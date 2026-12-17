@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { setImmediate as checkpoint } from "node:timers/promises";
+import * as workerThreads from "node:worker_threads";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   openFixtureReceiptChannel,
@@ -66,6 +67,7 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
 
 const {
   makeTempDir,
+  waitForWorkers,
   observeCatalogEntry: observeEntry,
   observeWorkers,
 } = usePreparedCatalogWorkerFixtures({ observeCatalogWork: true });
@@ -161,6 +163,16 @@ afterAll(async () => {
   await receipts.close();
 });
 
+function installCatalogWorkerProbe(source: string) {
+  const probe = path.join(makeTempDir("openclaw-catalog-routes-"), "probe.cjs");
+  fs.writeFileSync(probe, source);
+  vi.stubEnv(
+    "NODE_OPTIONS",
+    [process.env.NODE_OPTIONS, `--require=${JSON.stringify(probe)}`].filter(Boolean).join(" "),
+  );
+  return probe;
+}
+
 function observeCatalogEntry(marker: string, agentDir: string) {
   return observeEntry(receipts, { marker, agentDir });
 }
@@ -172,6 +184,77 @@ describe("Gateway catalog worker pool", () => {
   beforeEach(() => {
     vi.stubEnv("CODEX_HOME", makeTempDir("openclaw-worker-empty-codex-"));
   });
+  it.skipIf(Boolean(process.versions.bun))(
+    "removes live nested worker routes on catalog retirement",
+    async () => {
+      vi.stubEnv("ESBUILD_WORKER_THREADS", "0");
+      const probe = installCatalogWorkerProbe(`
+      const { getEnvironmentData, setEnvironmentData, threadId, workerData, isInternalThread } = require("node:worker_threads");
+      if (!isInternalThread) {
+        const catalog = getEnvironmentData(__filename);
+        if (catalog !== undefined) {
+          process.on("workerMessage", () => {});
+          require("node:fs").appendFileSync(__filename + "." + catalog, threadId + "\\n");
+        } else if (workerData?.sourceCaptureDirectory) {
+          setEnvironmentData(__filename, threadId);
+        }
+      }
+    `);
+      const observed = observeWorkers();
+      const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 1 });
+      const [catalog] = await loadFleetCatalogs(fixture);
+      expectGeneration(catalog!);
+      expect(observed.spawned).toHaveLength(1);
+      const [worker] = observed.spawned;
+      const routes = fs
+        .readFileSync(`${probe}.${worker!.threadId}`, "utf8")
+        .trimEnd()
+        .split("\n")
+        .map(Number);
+      expect(routes.length).toBeGreaterThan(0);
+      const deliver = (id: number) => workerThreads.postMessageToThread(id, null, [], 3_000);
+      await Promise.all(routes.map(deliver));
+
+      await retireFleet(fixture);
+      await waitForWorkers({ requireCreated: true });
+      await checkpoint();
+      await Promise.all(
+        routes.map((id) =>
+          expect(deliver(id)).rejects.toMatchObject({ code: "ERR_WORKER_MESSAGING_FAILED" }),
+        ),
+      );
+    },
+  );
+
+  it.skipIf(Boolean(process.versions.bun))(
+    "joins the catalog worker when its retirement reply is lost",
+    async () => {
+      const probe = installCatalogWorkerProbe(`
+      const { workerData, parentPort } = require("node:worker_threads");
+      if (workerData?.sourceCaptureDirectory) {
+        const send = parentPort.postMessage.bind(parentPort);
+        parentPort.postMessage = (message, ...args) => {
+          if (message?.value === "retired") {
+            require("node:fs").writeFileSync(__filename + ".lost", "");
+            return;
+          }
+          return send(message, ...args);
+        };
+      }
+    `);
+      const observed = observeWorkers();
+      const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 1 });
+      await loadFleetCatalogs(fixture);
+      expect(observed.spawned).toHaveLength(1);
+      const worker = observed.spawned[0]!;
+      await closePreparedModelRuntimeSnapshots();
+      expect(worker.threadId).toBe(-1);
+      expect(fs.existsSync(`${probe}.lost`)).toBe(true);
+      expect(observed.spawned).toEqual([worker]);
+      await expect(renew(fixture.snapshots[0]!)).rejects.toThrow();
+    },
+  );
+
   it("keeps Gateway catalogs available across temporary skill environments", async () => {
     const observed = observeWorkers();
     const fixture = await createFleetFixture(observed.subscribe, true, { agentCount: 2 });
@@ -204,7 +287,7 @@ describe("Gateway catalog worker pool", () => {
       });
       try {
         await refresh();
-        expect(process.env[envKey]).toBe(value);
+        expect(process.env[envKey]).toBeUndefined();
       } finally {
         restore();
       }
@@ -230,7 +313,6 @@ describe("Gateway catalog worker pool", () => {
     expectGeneration(catalog, "v2");
     expect(observed.spawned).toHaveLength(2);
     expect(observed.peakWorkers).toBe(1);
-    // The replacement pool restarts its own counters; the failure survives it.
     expectPool({ workerFailures: workerFailures + 1 });
     expect(workerFailureWarnings().slice(warnings)).toEqual([
       expect.stringContaining("worker exited with code 1"),
@@ -255,8 +337,6 @@ describe("Gateway catalog worker pool", () => {
       const worker = observed.spawned[0]!;
       const entered = observeCatalogEntry(fixture.marker, original!.agentDir);
       fs.writeFileSync(`${fixture.marker}.hold`, "");
-      // This case orders pool failure before the foreground fallback. Keep its clock
-      // fixed while real worker entry and recovery run under variable host pressure.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       const renewal = work.track(renew(original!));
       await entered(renewal, signal);
@@ -320,7 +400,6 @@ describe("Gateway catalog worker pool", () => {
     const hold = `${fixture.marker}.hold`;
     fs.writeFileSync(hold, "");
     await using work = pendingCatalogWork(hold);
-    // Worker transport keeps real timers; only the expiry-read clock advances.
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(1_000_000);
@@ -402,7 +481,6 @@ describe("Gateway catalog worker pool", () => {
               clearTimeout(timer);
               callback(...args);
             };
-            // Retain the native fallback so an earlier assertion cannot strand cleanup.
             const timer = schedule(expire, ms);
             foregroundDeadlines.push(expire);
             return timer;
@@ -416,7 +494,6 @@ describe("Gateway catalog worker pool", () => {
         await entered(renewal, signal);
         expect(foregroundDeadlines).toHaveLength(1);
         foregroundDeadlines[0]!();
-        // The foreground deadline returns retained data while acquisition stays behind the barrier.
         await expect(renewal).resolves.toBe(accepted);
         const worker = observed.spawned[0]!;
         expect(original.readFullModelCatalog!()).toBe(accepted);
@@ -486,7 +563,6 @@ describe("Gateway catalog worker pool", () => {
         resume();
         fs.rmSync(`${fixture.marker}.hold`);
         await expect(loadAuth(original)).rejects.toThrow("superseded");
-        // A real request on the replacement joins recovery before checking its publication.
         const auth = await loadAuth(replacement);
         expect(auth?.authStore.profiles[`${PROVIDER_ID}:default`]).toEqual(
           originalStore.profiles[`${PROVIDER_ID}:default`],
@@ -534,7 +610,6 @@ describe("Gateway catalog worker pool", () => {
       );
       await withinTest(receipts.waitFor(fixture.marker, "start"), signal);
       const original = fixture.snapshots[0]!;
-      // Join automatic discovery so its detached warning handler settles before inspection.
       discovery = original.loadFullModelCatalog!({ changedOnly: true });
       void discovery.catch(() => undefined);
       const { workerFailures } = getPreparedModelCatalogWorkerPoolSnapshot();
@@ -673,7 +748,6 @@ describe("Gateway catalog worker pool", () => {
           fs.rmSync(`${fixture.marker}.hold`);
           await expect(previousCatalog).rejects.toThrow("superseded");
         } else {
-          // The successor selected this registry before capturing its credentials.
           await predecessor?.[Symbol.asyncDispose]();
         }
         resume.resolve();
@@ -776,16 +850,12 @@ describe("Gateway catalog worker pool", () => {
     signal,
   }) => {
     const fixture = await createFleetFixture();
-    // Startup discovery must finish before the pool is expected to drain.
     await loadFleetCatalogs(fixture);
     await loadFleetAuth(fixture);
     const work = holdFleet(fixture);
     const first = work.track(loadCompletedFullCatalog(fixture.snapshots[0]!, { refresh: true }));
     try {
       await work.entered(first, signal);
-      // The already-created pool owns native timers. Advance only the queued caller's outer
-      // deadline while the sibling's worker and its admitted execution budget remain live.
-      // The deadline counts running time from `performance.now()`, so it advances with the timers.
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
       const expired = work.track(loadAuth(fixture.snapshots[1]!));
       const duplicate = work.track(
