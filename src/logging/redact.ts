@@ -219,7 +219,10 @@ function parsePattern(raw: RedactPattern): ResolvedRedactPattern | null {
   return pattern;
 }
 
-function resolvePatterns(value?: readonly RedactPattern[]): ResolvedRedactPattern[] {
+function resolvePatterns(
+  value?: readonly RedactPattern[],
+  onResolved?: (pattern: ResolvedRedactPattern, index: number) => void,
+): ResolvedRedactPattern[] {
   if (usesBuiltInRedactPatterns(value)) {
     defaultResolvedPatterns ??= DEFAULT_REDACT_PATTERNS.map(parsePattern).filter(
       (re): re is ResolvedRedactPattern => Boolean(re),
@@ -228,10 +231,11 @@ function resolvePatterns(value?: readonly RedactPattern[]): ResolvedRedactPatter
   }
   const combined = new Set<ResolvedRedactPattern>();
   let invalid = !Array.isArray(value);
-  for (const raw of Array.isArray(value) ? value : []) {
+  for (const [index, raw] of (Array.isArray(value) ? value : []).entries()) {
     const resolved = parsePattern(raw);
     if (resolved) {
       combined.add(resolved);
+      onResolved?.(resolved, index);
     } else {
       invalid = true;
     }
@@ -743,8 +747,18 @@ export function redactDiagnosticSupportBundleFile(
     return { ...file, content: redactToolPayloadText(file.content) };
   }
   const loggingConfig = readLoggingConfig();
-  const { patterns } = resolveRedactOptions(resolveToolPayloadRedaction(loggingConfig ?? {}));
-  const configured = new Set((loggingConfig?.redactPatterns ?? []).map(parsePattern));
+  const configuredCount = Array.isArray(loggingConfig?.redactPatterns)
+    ? loggingConfig.redactPatterns.length
+    : 0;
+  const configured = new Set<ResolvedRedactPattern>();
+  const patterns = resolvePatterns(
+    resolveToolPayloadRedaction(loggingConfig ?? {}).patterns,
+    (pattern, index) => {
+      if (index < configuredCount) {
+        configured.add(pattern);
+      }
+    },
+  );
   const configuredPatterns = patterns.filter((pattern) => configured.has(pattern));
   const builtinPatterns = patterns.filter((pattern) => !configured.has(pattern));
   const isValuePattern = (pattern: ResolvedRedactPattern) =>

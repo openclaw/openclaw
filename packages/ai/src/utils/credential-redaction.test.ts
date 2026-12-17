@@ -5,6 +5,32 @@ import {
   redactDiagnosticText,
 } from "./credential-redaction.js";
 
+it("bounds source-context scans across a long computed mapping line", () => {
+  const input = `return [${Array.from({ length: 1_000 }, () => '{"token": lexicon.tokens[index]}').join(",")}]`;
+  // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the original string receiver below.
+  const original = String.prototype.lastIndexOf;
+  let scannedUnits = 0;
+  const scan = vi.spyOn(String.prototype, "lastIndexOf").mockImplementation(function (
+    this: string,
+    search,
+    position,
+  ) {
+    const result = original.call(this, search, position);
+    if (this === input && search === "\n") {
+      scannedUnits += Math.max(0, Math.min(position ?? input.length, input.length - 1) - result);
+    }
+    return result;
+  });
+  let output: unknown;
+  try {
+    output = project(input, { unbounded: true });
+  } finally {
+    scan.mockRestore();
+  }
+  expect(scannedUnits).toBeLessThanOrEqual(input.length * 4);
+  expect(output).toBe(input);
+});
+
 it("preserves declared Python token types and computed mapping values", () => {
   const sources = [
     "class DecoderState(NamedTuple):\n    previous_token: int\n    window: tuple[int, ...]\n",

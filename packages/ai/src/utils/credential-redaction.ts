@@ -189,50 +189,78 @@ function isSymbolicTokenizerValue(name: string, value: unknown): boolean {
   );
 }
 
-function sourceParentLines(text: string): Map<number, string> {
-  const parents = new Map<number, string>();
-  const stack: Array<{ indentation: number; line: string }> = [];
+type SourceLineContext = {
+  start: number;
+  parentAllowsAnnotation: boolean;
+  parentOpensMapping: boolean;
+  parameterStart: number;
+  parameterEnd: number;
+  firstMappingOpener: number;
+};
+
+function sourceLineContexts(text: string): SourceLineContext[] {
+  const lines: SourceLineContext[] = [];
+  const stack: Array<{ indentation: number; allowsAnnotation: boolean; opensMapping: boolean }> =
+    [];
   let offset = 0;
   for (const original of text.split("\n")) {
     const line = original.replace(/\r$/u, "");
-    if (line.trim()) {
-      const indentation = line.length - line.trimStart().length;
+    const content = line.trim();
+    const indentation = line.length - line.trimStart().length;
+    if (content) {
       while ((stack.at(-1)?.indentation ?? -1) >= indentation) {
         stack.pop();
       }
-      parents.set(offset, stack.at(-1)?.line ?? "");
-      stack.push({ indentation, line });
+    }
+    const parent = stack.at(-1);
+    const parameters = /^[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*\(/u.exec(line);
+    const parameterStart = parameters ? parameters[0].length : -1;
+    const closing = parameterStart < 0 ? -1 : line.indexOf(")", parameterStart);
+    const mapping = /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=)[^\r\n]*?[[{]/u.exec(line);
+    lines.push({
+      start: offset,
+      parentAllowsAnnotation: parent?.allowsAnnotation ?? false,
+      parentOpensMapping: parent?.opensMapping ?? false,
+      parameterStart,
+      parameterEnd: closing < 0 ? line.length : closing,
+      firstMappingOpener: mapping ? mapping[0].length - 1 : Number.POSITIVE_INFINITY,
+    });
+    if (content) {
+      stack.push({
+        indentation,
+        allowsAnnotation:
+          /^[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*\([^)]*$/u.test(line) ||
+          /^[ \t]*class[ \t]+[A-Za-z_]\w*\((?:typing\.)?NamedTuple\):[ \t]*$/u.test(line),
+        opensMapping: /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=)[ \t]*[[{][ \t]*$/u.test(line),
+      });
     }
     offset += original.length + 1;
   }
-  return parents;
+  return lines;
 }
 
 function isSourceCredentialValue(
   text: string,
   offset: number,
   raw: string,
-  parents: Map<number, string>,
+  lineAt: (text: string, offset: number) => SourceLineContext,
 ): boolean {
-  const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
-  const prefix = text.slice(lineStart, offset);
-  const parent = parents.get(lineStart) ?? "";
   const annotation = SOURCE_ANNOTATION_VALUE_RE.test(raw);
-  if (
-    annotation &&
-    (/^[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*\([^)]*$/u.test(prefix) ||
-      /^[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*\([^)]*$/u.test(parent) ||
-      /^[ \t]*class[ \t]+[A-Za-z_]\w*\((?:typing\.)?NamedTuple\):[ \t]*$/u.test(parent))
-  ) {
-    return true;
-  }
   const mapping =
-    /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=).*[[{]/u.test(prefix) ||
-    /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=)[ \t]*[[{][ \t]*$/u.test(parent);
-  if (!mapping) {
+    raw.trim() === "(" || /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\[[A-Za-z_]\w*\][ \t]*$/u.test(raw);
+  if (!annotation && !mapping) {
     return false;
   }
-  return raw.trim() === "(" || /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\[[A-Za-z_]\w*\][ \t]*$/u.test(raw);
+  const line = lineAt(text, offset);
+  const column = offset - line.start;
+  return (
+    (annotation &&
+      (line.parentAllowsAnnotation ||
+        (line.parameterStart >= 0 &&
+          column >= line.parameterStart &&
+          column <= line.parameterEnd))) ||
+    (mapping && (line.parentOpensMapping || line.firstMappingOpener < column))
+  );
 }
 
 function preserveCredentialTextValue(
@@ -240,29 +268,42 @@ function preserveCredentialTextValue(
   offset: number,
   key: string,
   raw: string,
-  parents: (text: string) => Map<number, string>,
+  lineAt: (text: string, offset: number) => SourceLineContext,
 ): boolean {
   const quoted = /^(["'])([^"']*)\1[ \t]*$/u.exec(raw);
   const symbolic = quoted?.[2] ?? raw.trim();
-  const prefix =
-    key === "token" && /^<(?:pad|bos|eos|unk)>$/u.test(symbolic)
-      ? (/[A-Za-z][A-Za-z0-9_.-]*[_.-]$/u.exec(
-          text.slice(text.lastIndexOf("\n", offset - 1) + 1, offset),
-        )?.[0] ?? "")
-      : "";
+  let prefix = "";
+  if (key === "token" && /^<(?:pad|bos|eos|unk)>$/u.test(symbolic)) {
+    let start = offset;
+    while (start > 0 && /[A-Za-z0-9_.-]/u.test(text[start - 1] ?? "")) {
+      start--;
+    }
+    prefix = text.slice(start, offset);
+  }
   return (
     isSymbolicTokenizerValue(prefix + key, symbolic) ||
-    (!quoted && isSourceCredentialValue(text, offset, raw, parents(text)))
+    (!quoted && isSourceCredentialValue(text, offset, raw, lineAt))
   );
 }
 
 function redactCredentialText(value: string): string {
-  let sourceContext: { text: string; parents: Map<number, string> } | undefined;
-  const parents = (text: string) => {
+  let sourceContext: { text: string; lines: SourceLineContext[] } | undefined;
+  const lineAt = (text: string, offset: number) => {
     if (sourceContext?.text !== text) {
-      sourceContext = { text, parents: sourceParentLines(text) };
+      sourceContext = { text, lines: sourceLineContexts(text) };
     }
-    return sourceContext.parents;
+    const lines = sourceContext.lines;
+    let low = 0;
+    let high = lines.length - 1;
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (expectDefined(lines[middle], "source line").start <= offset) {
+        low = middle;
+      } else {
+        high = middle - 1;
+      }
+    }
+    return expectDefined(lines[low], "source line");
   };
   return value
     .replace(AUTHORIZATION_VALUE_RE, "$1 <redacted>")
@@ -271,14 +312,14 @@ function redactCredentialText(value: string): string {
     .replace(
       QUOTED_CREDENTIAL_HEADER_RE,
       (match: string, quote: string, key: string, raw: string, offset: number, text: string) =>
-        preserveCredentialTextValue(text, offset, key, raw, parents)
+        preserveCredentialTextValue(text, offset, key, raw, lineAt)
           ? match
           : `${quote}${key}${quote}: <redacted>`,
     )
     .replace(
       CREDENTIAL_HEADER_RE,
       (match: string, key: string, raw: string, offset: number, text: string) =>
-        preserveCredentialTextValue(text, offset, key, raw, parents) ? match : `${key}: <redacted>`,
+        preserveCredentialTextValue(text, offset, key, raw, lineAt) ? match : `${key}: <redacted>`,
     )
     .replace(LOOSE_QUOTED_CREDENTIAL_PAIR_RE, "$1=$2<redacted>$2")
     .replace(LOOSE_CREDENTIAL_PAIR_RE, "$1=<redacted>");
