@@ -17,14 +17,18 @@ describe("matrix message-tool threading", () => {
     });
     const toolContext = { currentChannelId: target, currentThreadTs: threadId };
     expect(threading.resolveAutoThreadId!({ ...base, toolContext })).toBe(threadId);
-    expect(threading.resolveAutoThreadId!({ ...base, to: "room:!other:example.org", toolContext })).toBeUndefined();
+    expect(
+      threading.resolveAutoThreadId!({ ...base, to: "room:!other:example.org", toolContext }),
+    ).toBeUndefined();
     expect(() => reply.resolveTarget({ target, threadId, replyTo: "17" })).toThrow("--reply-to");
   });
 
   it.each([undefined, "$", "other", "$bad event", "$" + "é".repeat(128)])(
     "rejects a missing or malformed root %s even with a reply target",
     (threadId) => {
-      expect(() => threading.operations!.reply!.resolveTarget({ target, threadId, replyTo: "$child" })).toThrow("--thread-id");
+      expect(() =>
+        threading.operations!.reply!.resolveTarget({ target, threadId, replyTo: "$child" }),
+      ).toThrow("--thread-id");
       const toolContext = { currentChannelId: target, currentThreadTs: threadId };
       expect(threading.resolveAutoThreadId!({ ...base, toolContext })).toBeUndefined();
     },

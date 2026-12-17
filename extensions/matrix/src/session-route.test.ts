@@ -182,13 +182,27 @@ describe("resolveMatrixOutboundSessionRoute", () => {
   });
 
   it("does not promote a reply event to a session root", async () => {
-    const input={cfg:{},agentId:"main",target:"room:!ops:example.org",replyToId:"$ReplyChild:Example.Org"};
-    const room="agent:main:matrix:channel:!ops:example.org";
-    const currentSessionKey=room+":thread:$ThreadRoot:Example.Org";
+    const input = {
+      cfg: {},
+      agentId: "main",
+      target: "room:!ops:example.org",
+      replyToId: "$ReplyChild:Example.Org",
+    };
+    const room = "agent:main:matrix:channel:!ops:example.org";
+    const currentSessionKey = room + ":thread:$ThreadRoot:Example.Org";
     expect(expectRoute(await resolveMatrixOutboundSessionRoute(input)).sessionKey).toBe(room);
-    expect(expectRoute(await resolveMatrixOutboundSessionRoute({...input,currentSessionKey})).sessionKey).toBe(currentSessionKey);
-    expect(expectRoute(await resolveMatrixOutboundSessionRoute({...input,currentSessionKey,threadId:null})).sessionKey).toBe(room);
-    await expect(resolveMatrixOutboundSessionRoute({...input,threadId:"missing-prefix"})).rejects.toThrow("--thread-id");
+    expect(
+      expectRoute(await resolveMatrixOutboundSessionRoute({ ...input, currentSessionKey }))
+        .sessionKey,
+    ).toBe(currentSessionKey);
+    expect(
+      expectRoute(
+        await resolveMatrixOutboundSessionRoute({ ...input, currentSessionKey, threadId: null }),
+      ).sessionKey,
+    ).toBe(room);
+    await expect(
+      resolveMatrixOutboundSessionRoute({ ...input, threadId: "missing-prefix" }),
+    ).rejects.toThrow("--thread-id");
   });
 
   it("uses the Matrix thread root when replying to a child event", async () => {

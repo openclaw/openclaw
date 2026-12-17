@@ -98,7 +98,8 @@ export async function resolveMatrixOutboundSessionRoute(params: ChannelOutboundS
     precedence: ["threadId", "currentSession"],
     normalizeThreadId: (threadId) => threadId,
     canRecoverCurrentThread: ({ route, currentThreadId }) =>
-      params.threadId !== null && isMatrixEventId(currentThreadId) &&
+      params.threadId !== null &&
+      isMatrixEventId(currentThreadId) &&
       (route.peer.kind !== "direct" || (params.cfg.session?.dmScope ?? "main") !== "main"),
   });
 }

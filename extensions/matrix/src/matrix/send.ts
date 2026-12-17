@@ -15,7 +15,11 @@ import {
 } from "./delivery-plan.js";
 import { buildPollStartContent, ORG_POLL_START } from "./poll-types.js";
 import { buildMatrixReactionContent } from "./reaction-common.js";
-import { buildMatrixMessageRelation, resolveMatrixReplyToEventId, resolveMatrixThreadRootId } from "./relations.js";
+import {
+  buildMatrixMessageRelation,
+  resolveMatrixReplyToEventId,
+  resolveMatrixThreadRootId,
+} from "./relations.js";
 import type { MatrixClient, MatrixRawEvent } from "./sdk.js";
 import { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 import {
@@ -35,7 +39,6 @@ import {
 import { prepareImageInfo, uploadMediaWithEncryption } from "./send/media.js";
 import { createMatrixSendReceipt, type MatrixReceiptEvent } from "./send/receipt.js";
 import { resolveMatrixRoomId } from "./send/targets.js";
-import { normalizeThreadId } from "./target-ids.js";
 import {
   EventType,
   MSC4357_LIVE_KEY,
@@ -48,6 +51,7 @@ import {
   type MatrixSendResult,
   type MatrixTextMsgType,
 } from "./send/types.js";
+import { normalizeThreadId } from "./target-ids.js";
 
 export { chunkMatrixText, prepareMatrixSingleText } from "./send/chunking.js";
 export { resolveMatrixMentionsForBody } from "./send/formatting.js";

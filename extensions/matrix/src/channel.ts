@@ -678,7 +678,9 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
           action: "send",
           resolveTarget: ({ target, threadId, replyTo }) => {
             if (replyTo && !isMatrixEventId(replyTo)) {
-              throw new Error("Set --reply-to to the selected Matrix event ID, including the $ prefix.");
+              throw new Error(
+                "Set --reply-to to the selected Matrix event ID, including the $ prefix.",
+              );
             }
             return { target, threadId: requireMatrixThreadRoot(threadId) };
           },
@@ -702,7 +704,9 @@ export const matrixPlugin: ChannelPlugin<ResolvedMatrixAccount, MatrixProbe> =
         const currentTarget = context.To;
         return {
           currentChannelId: normalizeOptionalString(currentTarget),
-          currentThreadTs: isMatrixEventId(context.MessageThreadId) ? context.MessageThreadId : undefined,
+          currentThreadTs: isMatrixEventId(context.MessageThreadId)
+            ? context.MessageThreadId
+            : undefined,
           currentDirectUserId: resolveMatrixDirectUserId({
             from: context.From,
             to: context.To,
