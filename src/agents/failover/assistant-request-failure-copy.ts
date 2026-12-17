@@ -377,7 +377,7 @@ export function appendProviderErrorDetail(
     ? watchdogDetail
     : genericTimeout
       ? "Timeout stage and duration were not reported."
-      : shared
+      : shared || reason === "timeout"
         ? parseApiErrorInfo(raw)?.message
         : readProviderErrorMessage(raw, false);
   return appendSanitizedErrorDetail(copy, message, shared);
