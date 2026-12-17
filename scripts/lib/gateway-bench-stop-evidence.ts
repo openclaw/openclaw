@@ -131,11 +131,15 @@ export function stopReadCoverage<T>(
 ) {
   assert(Number.isFinite(issue) && release >= issue && maximumGapMs > 0);
   let previous = issue;
+  let previousIssue = issue;
   let maximumGap = 0;
+  let maximumIssueGap = 0;
   for (const read of reads) {
     assert(read.issuedAt >= previous && read.completedAt >= read.issuedAt, "Invalid read ordering");
     maximumGap = Math.max(maximumGap, read.completedAt - previous);
+    maximumIssueGap = Math.max(maximumIssueGap, read.issuedAt - previousIssue);
     previous = read.completedAt;
+    previousIssue = read.issuedAt;
   }
   const positive = reads.find((read) => read.matched && !read.error);
   const negative = reads.findLast(
@@ -150,6 +154,10 @@ export function stopReadCoverage<T>(
     commitObservationBounds: positive
       ? { after: lower?.issuedAt ?? issue, by: positive.completedAt }
       : null,
+    stopRelativeCommitBounds: positive
+      ? { L: (lower?.issuedAt ?? issue) - issue, U: positive.completedAt - issue }
+      : null,
+    maximumIssueGapMs: maximumIssueGap,
     maximumPollGapMs: maximumGap,
     maximumAllowedGapMs: maximumGapMs,
     baselineCoverage:
@@ -158,7 +166,8 @@ export function stopReadCoverage<T>(
       !negative ||
       positive.completedAt < release ||
       release - negative.issuedAt > maximumGapMs ||
-      maximumGap > maximumGapMs
+      maximumGap > maximumGapMs ||
+      maximumIssueGap > maximumGapMs
         ? ("indeterminate" as const)
         : ("covered-bound-only" as const),
     candidateVisibleBeforeRelease: Boolean(positive && positive.completedAt < release),
@@ -432,7 +441,15 @@ export function assertStopWarmupEvidence(sample: {
   assert(sample.reply?.ok && sample.reply.kind === "positive", "Warmup Stop was not successful");
   assert(sample.postgres?.coverage.complete, "Warmup PostgreSQL attribution incomplete");
   assert(sample.host?.coverage.complete, "Warmup host attribution incomplete");
-  const { releaseScheduled, releaseIssued, releaseCompleted } = sample.timestamps;
+  assertStopReleaseTiming(sample.timestamps);
+}
+
+export function assertStopReleaseTiming(timestamps: {
+  releaseScheduled?: number;
+  releaseIssued?: number;
+  releaseCompleted?: number;
+}) {
+  const { releaseScheduled, releaseIssued, releaseCompleted } = timestamps;
   assert(
     typeof releaseScheduled === "number" &&
       Number.isFinite(releaseScheduled) &&
@@ -440,11 +457,11 @@ export function assertStopWarmupEvidence(sample: {
       Number.isFinite(releaseIssued) &&
       typeof releaseCompleted === "number" &&
       Number.isFinite(releaseCompleted),
-    "Warmup release timing incomplete",
+    "Release timing incomplete",
   );
-  assert(Math.abs(releaseIssued - releaseScheduled) <= 250, "Warmup release issue outside bound");
+  assert(Math.abs(releaseIssued - releaseScheduled) <= 250, "Release issue outside bound");
   assert(
     releaseCompleted >= releaseIssued && releaseCompleted - releaseIssued <= 250,
-    "Warmup release acknowledgment outside bound",
+    "Release acknowledgment outside bound",
   );
 }

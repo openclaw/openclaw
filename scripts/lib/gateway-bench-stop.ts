@@ -23,6 +23,7 @@ import {
 } from "./gateway-bench-runtime.ts";
 import {
   assertStopWarmupEvidence,
+  assertStopReleaseTiming,
   latestCompletedStopRead,
   isStopInjectAdmissionRefusal,
   observeIndependentStopAppend,
@@ -209,6 +210,7 @@ type StopSample = {
   durableReads: StopRead<StopRow>[];
   appendReads: StopRead<{ session_id: string; event_id: string }[]>[];
   appendBefore?: { session_id: string; event_id: string }[];
+  appendPostReleaseReads: StopRead<{ session_id: string; event_id: string }[]>[];
   appendReply?: { sessionId: string; messageId: string };
   drainReads: StopRead<Drain>[];
   appendCorrelation?: { messageId: string; matched: true };
@@ -632,6 +634,7 @@ export async function runGatewayStopBenchmark(
         startupReads: [],
         durableReads: [],
         appendReads: [],
+        appendPostReleaseReads: [],
         drainReads: [],
         waiterReads: [],
         failures: [],
@@ -748,7 +751,9 @@ export async function runGatewayStopBenchmark(
               (
                 await appendReader.query<{ session_id: string; event_id: string }>(
                   "append-row",
-                  `SELECT session_id,event_id FROM ${schema}.transcript_event_identities WHERE session_id=$1`,
+                  `SELECT i.session_id,i.event_id FROM ${schema}.transcript_event_identities i
+JOIN ${schema}.transcript_events e USING (session_id,seq)
+WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`,
                   [otherId],
                 )
               ).rows;
@@ -784,10 +789,14 @@ export async function runGatewayStopBenchmark(
               signal: AbortSignal.any([controller.signal, setupRefusal.signal]),
               deadlineAt,
             });
-            void observations.start("append-visibility", async () => {
-              await append.visible;
-              sample.timestamps.appendDurable = sample.appendReads.at(-1)!.completedAt;
-            });
+            void observations.start(
+              "append-visibility",
+              async () => {
+                await append.visible;
+                sample.timestamps.appendDurable = sample.appendReads.at(-1)!.completedAt;
+              },
+              { cancelPeersOnFailure: false },
+            );
             void observations.start(
               "append-correlation",
               async () => {
@@ -881,27 +890,31 @@ export async function runGatewayStopBenchmark(
                 });
               }
             });
-            void observations.start("waiter-history", async () => {
-              const signal = AbortSignal.any([observations.signal, waiterPolling.signal]);
-              try {
-                while (!signal.aborted) {
-                  await readStopEvidence(
-                    readWaiters,
-                    (rows) =>
-                      rows.length === 1 &&
-                      rows[0]?.pid === sample.blocker?.waiter &&
-                      rows[0]?.blockers.length === 1 &&
-                      rows[0]?.blockers[0] === holder,
-                    sample.waiterReads,
-                  );
-                  await delay(20, undefined, { signal });
+            void observations.start(
+              "waiter-history",
+              async () => {
+                const signal = AbortSignal.any([observations.signal, waiterPolling.signal]);
+                try {
+                  while (!signal.aborted) {
+                    await readStopEvidence(
+                      readWaiters,
+                      (rows) =>
+                        rows.length === 1 &&
+                        rows[0]?.pid === sample.blocker?.waiter &&
+                        rows[0]?.blockers.length === 1 &&
+                        rows[0]?.blockers[0] === holder,
+                      sample.waiterReads,
+                    );
+                    await delay(20, undefined, { signal });
+                  }
+                } catch (error) {
+                  if (!waiterPolling.signal.aborted || controller.signal.aborted) {
+                    throw error;
+                  }
                 }
-              } catch (error) {
-                if (!waiterPolling.signal.aborted || controller.signal.aborted) {
-                  throw error;
-                }
-              }
-            });
+              },
+              { cancelPeersOnFailure: false },
+            );
             void observations.start("stop-reply", async () => {
               sample.reply = await stoppedRequest;
               sample.timestamps.replySettled = sample.reply.settledAt;
@@ -929,6 +942,40 @@ export async function runGatewayStopBenchmark(
               }),
             );
             await observations.settle();
+            if (sample.timestamps.releaseCompleted !== undefined && sample.appendReply) {
+              const { messageId } = sample.appendReply;
+              void observations.start(
+                "append-post-release",
+                async () => {
+                  await readStopEvidence(
+                    readAppendRows,
+                    (rows) =>
+                      rows.filter(
+                        (appendRow) =>
+                          appendRow.session_id === otherId && appendRow.event_id === messageId,
+                      ).length === 1,
+                    sample.appendPostReleaseReads,
+                  );
+                  const fresh = sample.appendPostReleaseReads.at(-1)!;
+                  assert(
+                    fresh.issuedAt >= sample.timestamps.releaseCompleted!,
+                    "Append verification preceded rollback acknowledgment",
+                  );
+                  assert(fresh.matched, "Post-release assistant append missing or ambiguous");
+                  assert(
+                    sample.timestamps.appendReply! >= sample.timestamps.releaseIssued!,
+                    "Append reply received before release",
+                  );
+                  const first = sample.appendReads.find((read) => read.matched && !read.error);
+                  assert(
+                    first && first.completedAt >= sample.timestamps.releaseIssued!,
+                    "Append became visible before release",
+                  );
+                },
+                { cancelPeersOnFailure: false },
+              );
+              await observations.settle();
+            }
             sample.failures.push(...observations.failures);
             sample.timestamps.observationsJoined = performance.now();
             suspensionRequested = true;
@@ -1107,6 +1154,12 @@ export async function runGatewayStopBenchmark(
           assertStopWarmupEvidence(sample);
         } catch (error) {
           sample.failures.push({ operation: "warmup-admission", error: stopError(error) });
+        }
+      } else {
+        try {
+          assertStopReleaseTiming(sample.timestamps);
+        } catch (error) {
+          sample.failures.push({ operation: "release-admission", error: stopError(error) });
         }
       }
       if (sample.failures.length || sample.cleanupFailures.length) {

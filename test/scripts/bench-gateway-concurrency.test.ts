@@ -3300,3 +3300,39 @@ it("joins a healthy worker before reporting another worker's startup refusal", a
     });
   });
 });
+
+it("rejects issue-to-issue polling gaps even with dense completion times", () => {
+  const reads = [
+    { issuedAt: 0, completedAt: 90, matched: false },
+    ...[110, 130, 150, 170, 190].map((issuedAt) => ({
+      issuedAt,
+      completedAt: issuedAt + 1,
+      matched: false,
+    })),
+    { issuedAt: 210, completedAt: 211, matched: true },
+  ];
+  expect(stopReadCoverage(reads, 0, 195)).toMatchObject({
+    baselineCoverage: "indeterminate",
+    maximumIssueGapMs: 110,
+    maximumPollGapMs: 90,
+  });
+});
+
+it.each([
+  { reads: [{ issuedAt: 1539, completedAt: 1540, matched: true }], expected: { L: 0, U: 40 } },
+  {
+    reads: [
+      { issuedAt: 1510, completedAt: 1512, matched: false },
+      { issuedAt: 1520, completedAt: 1522, matched: true },
+    ],
+    expected: { L: 10, U: 22 },
+  },
+])(
+  "exports Stop-relative bounds while retaining absolute reads: $expected",
+  ({ reads, expected }) => {
+    expect(stopReadCoverage(reads, 1500, 1750)).toMatchObject({
+      stopRelativeCommitBounds: expected,
+      commitObservationBounds: { after: expected.L + 1500, by: expected.U + 1500 },
+    });
+  },
+);

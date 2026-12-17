@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { performance } from "node:perf_hooks";
 import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { GatewayBenchResponseError } from "../../scripts/lib/gateway-bench-probes.ts";
@@ -67,7 +68,16 @@ type Fault =
   | "foreign-provider"
   | "historical-marker"
   | "assistant-continuation"
-  | "preclosed-provider";
+  | "preclosed-provider"
+  | "valid-held"
+  | "late-release-issue"
+  | "late-release-ack"
+  | "append-read-failure"
+  | "waiter-read-failure"
+  | "early-inject-reply"
+  | "early-append-row"
+  | "stale-post-release"
+  | "wrong-append-role";
 async function runFault(fault: Fault) {
   const dir = await mkdtemp("/tmp/session-stop-");
   const nonce = "a".repeat(32);
@@ -106,6 +116,14 @@ async function runFault(fault: Fault) {
     waiterReads = 0;
   let rejectLost: ((error: Error) => void) | undefined;
   const calls: string[] = [];
+  const releaseObserved = Promise.withResolvers<void>();
+  let injected = false;
+  let appendFailed = false;
+  let waiterFailed = false;
+  let positives = 0;
+  let clockOffset = 0;
+  const nativeNow = performance.now.bind(performance);
+  vi.spyOn(performance, "now").mockImplementation(() => nativeNow() + clockOffset);
   io.query.mockImplementation(async (sql) => {
     const rows = (() => {
       if (sql.includes("session_proof_owner")) {
@@ -139,7 +157,13 @@ async function runFault(fault: Fault) {
         return [
           {
             sid: "s1",
-            status: released && stopped ? "killed" : null,
+            status:
+              released &&
+              stopped &&
+              (fault !== "append-read-failure" || appendFailed) &&
+              (fault !== "waiter-read-failure" || waiterFailed)
+                ? "killed"
+                : null,
             run: released && stopped ? run : null,
             writer: run,
           },
@@ -149,12 +173,32 @@ async function runFault(fault: Fault) {
         return [{ pid: 11 }];
       }
       if (sql.includes("transcript_event_identities")) {
-        return released
-          ? [{ session_id: "s2", event_id: fault === "wrong-event" ? "wrong" : "m2" }]
-          : [];
+        if (fault === "append-read-failure" && stopped) {
+          appendFailed = true;
+          throw new Error("append observer unavailable");
+        }
+        if (
+          fault === "wrong-append-role" &&
+          sql.includes("transcript_events") &&
+          /message_role\s*=\s*'assistant'/.test(sql) &&
+          /event_type\s*=\s*'message'/.test(sql)
+        ) {
+          return [];
+        }
+        if (released || (fault === "early-append-row" && injected)) {
+          if (fault === "stale-post-release" && positives++ > 0) {
+            return [];
+          }
+          return [{ session_id: "s2", event_id: fault === "wrong-event" ? "wrong" : "m2" }];
+        }
+        return [];
       }
       if (sql.includes("pg_blocking_pids")) {
         waiterReads++;
+        if (fault === "waiter-read-failure" && stopped) {
+          waiterFailed = true;
+          throw new Error("waiter observer unavailable");
+        }
         if (fault === "admission-refusal") {
           // A second query is a deterministic failure, not a wall-clock oracle.
           if (waiterReads > 1) {
@@ -169,6 +213,10 @@ async function runFault(fault: Fault) {
       if (sql === "ROLLBACK") {
         calls.push("rollback");
         released = true;
+        if (fault === "late-release-ack") {
+          clockOffset += 300;
+        }
+        releaseObserved.resolve();
         return [];
       }
       if (sql === "BEGIN") {
@@ -184,7 +232,17 @@ async function runFault(fault: Fault) {
       entry: path.resolve("dist/entry.js"),
       gatewayRuntime: process.execPath,
       gatewayCpus: undefined,
-      holdMs: 0,
+      holdMs: [
+        "valid-held",
+        "append-read-failure",
+        "waiter-read-failure",
+        "early-inject-reply",
+        "early-append-row",
+        "stale-post-release",
+        "wrong-append-role",
+      ].includes(fault)
+        ? 40
+        : 0,
       warm: false,
       timeoutMs: 2000,
       connect: async ({ onEvent }) => ({
@@ -229,6 +287,7 @@ async function runFault(fault: Fault) {
               value = { runId: run, status: "started" };
               break;
             case "chat.inject":
+              injected = true;
               if (fault === "admission-refusal") {
                 throw Object.assign(new GatewayBenchResponseError("injection was refused"), {
                   cause: {
@@ -242,10 +301,16 @@ async function runFault(fault: Fault) {
                   rejectLost = reject;
                 });
               }
+              if (fault !== "early-inject-reply") {
+                await releaseObserved.promise;
+              }
               value = { messageId: "m2" };
               break;
             case "chat.abort":
               stopped = true;
+              if (fault === "late-release-issue") {
+                clockOffset += 300;
+              }
               rejectLost?.(new Error("transport closed"));
               response.emit("close");
               onEvent({
@@ -408,5 +473,92 @@ it.skipIf(process.platform !== "linux")(
     expect(sample.providerClosures).toMatchObject([
       { phase: "setup", matched: true, selectedAtIssue: false },
     ]);
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "records fresh post-release assistant correlation on a held append",
+  async () => {
+    const { sample } = await runFault("valid-held");
+    expect(sample.failures).toEqual([]);
+    expect(sample).toMatchObject({
+      appendCorrelation: { messageId: "m2", matched: true },
+      appendPostReleaseReads: [{ matched: true, value: [{ session_id: "s2", event_id: "m2" }] }],
+    });
+  },
+);
+
+it.skipIf(process.platform !== "linux").each(["late-release-issue", "late-release-ack"] as const)(
+  "rejects a measured %s while retaining SQL release timestamps",
+  async (fault) => {
+    const { sample } = await runFault(fault);
+    expect(sample.phase).toBe("sample");
+    expect(sample.failures).toContainEqual({
+      operation: "release-admission",
+      error: expect.stringMatching(/release .*outside bound/i),
+    });
+    const rollback = sample.queryRecords!.find((query) => query.operation === "release-holder")!;
+    expect(rollback.outcome).toBe("ok");
+    expect(sample.timestamps.releaseIssued).toBe(rollback.issuedAt);
+    expect(sample.timestamps.releaseCompleted).toBe(rollback.completedAt);
+  },
+);
+
+it
+  .skipIf(process.platform !== "linux")
+  .each(["append-read-failure", "waiter-read-failure"] as const)(
+  "keeps an issued target observation alive after %s",
+  async (fault) => {
+    const { sample } = await runFault(fault);
+    expect(sample.failures.map((entry) => entry.error)).toContainEqual(
+      expect.stringContaining("observer unavailable"),
+    );
+    expect(sample.durableReads.at(-1)).toMatchObject({
+      matched: true,
+      value: { status: "killed", run: sample.runId },
+    });
+    expect(sample.timestamps.releaseCompleted).toBeGreaterThanOrEqual(
+      sample.timestamps.releaseIssued!,
+    );
+  },
+);
+
+it.skipIf(process.platform !== "linux").each(["early-inject-reply", "early-append-row"] as const)(
+  "rejects %s as contradictory held-append evidence",
+  async (fault) => {
+    const { sample } = await runFault(fault);
+    expect(sample.failures).toContainEqual({
+      operation: "append-post-release",
+      error: expect.stringMatching(/before release/i),
+    });
+    expect(sample.appendReply).toEqual({ sessionId: "s2", messageId: "m2" });
+    expect(sample).toMatchObject({ appendPostReleaseReads: [{ matched: true }] });
+    expect(sample.timestamps.releaseCompleted).toBeGreaterThanOrEqual(
+      sample.timestamps.releaseIssued!,
+    );
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "rejects a post-release row missing after first visibility",
+  async () => {
+    const { sample } = await runFault("stale-post-release");
+    expect(sample.appendCorrelation).toEqual({ messageId: "m2", matched: true });
+    expect(sample.failures).toContainEqual({
+      operation: "append-post-release",
+      error: expect.stringMatching(/post-release assistant/i),
+    });
+    expect(sample).toMatchObject({ appendPostReleaseReads: [{ matched: false, value: [] }] });
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "does not correlate a non-assistant transcript identity",
+  async () => {
+    const { sample } = await runFault("wrong-append-role");
+    expect(sample.appendReply).toEqual({ sessionId: "s2", messageId: "m2" });
+    expect(sample.appendCorrelation).toBeUndefined();
+    expect(sample.appendReads.every((read) => !read.matched)).toBe(true);
+    expect(sample.failures.length).toBeGreaterThan(0);
   },
 );
