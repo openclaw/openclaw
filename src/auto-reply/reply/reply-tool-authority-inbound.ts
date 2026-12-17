@@ -287,11 +287,6 @@ export function projectReplyToolAuthorityInput(
           ...incoming.run,
           config: captureRuntimeConfig(continuation.config),
           traceAuthorized: snapshot.run.traceAuthorized,
-          clientCaps: (snapshot.run.clientCaps ?? []).every((cap) =>
-            incoming.run.clientCaps?.includes(cap),
-          )
-            ? snapshot.run.clientCaps
-            : incoming.run.clientCaps,
           gatewayUiCommandTarget: snapshot.run.gatewayUiCommandTarget
             ? incoming.run.gatewayUiCommandTarget
             : undefined,
@@ -374,7 +369,9 @@ function applyReplyToolAuthorityCaller(
       gitContributorProfileId: overlay.gitContributorProfileId,
       traceAuthorized: overlay.traceAuthorized,
       approvalReviewerDeviceId: overlay.approvalReviewerDeviceId,
-      clientCaps: overlay.clientCaps,
+      clientCaps: (snapshot.run.clientCaps ?? []).every((cap) => overlay.clientCaps?.includes(cap))
+        ? snapshot.run.clientCaps
+        : overlay.clientCaps,
       gatewayUiCommandTarget: overlay.gatewayUiCommandTarget,
       toolBindings: overlay.toolBindings,
     },
