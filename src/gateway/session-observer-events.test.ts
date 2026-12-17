@@ -81,3 +81,41 @@ it("releases saturated progress slots on rejection without dropping lifecycle bo
   send(event({ stream: "assistant", data: { phase: 300 } }));
   expect(delivered.at(-1)).toBe(300);
 });
+
+it.each(["usage", "thinking"])(
+  "keeps room for another session's status during a burst of %s events",
+  async (stream) => {
+    const gate = Promise.withResolvers<void>();
+    const delivered: string[] = [];
+    const overflow = vi.fn();
+    const send = createSessionObserverEventSink(
+      {
+        handleEventAsync(evt) {
+          delivered.push(evt.stream);
+          return gate.promise;
+        },
+      },
+      vi.fn(),
+      overflow,
+    );
+    for (let i = 0; i < 256; i++) {
+      send(event({ stream, data: {} }));
+    }
+    const other = { sessionKey: "agent:main:other", runId: "other" };
+    send(event({ ...other, stream: "approval", data: { status: "pending" } }));
+    send(event({ ...other, stream: "item", data: { title: "Build", status: "failed" } }));
+    send(
+      event({
+        ...other,
+        stream: "plan",
+        data: { steps: [{ step: "Build", status: "completed" }] },
+      }),
+    );
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(delivered[0]).toBe(stream);
+    expect(delivered.slice(-3)).toEqual(["approval", "item", "plan"]);
+    expect(delivered.length).toBeLessThanOrEqual(256);
+    expect(overflow).toHaveBeenCalledWith(259 - delivered.length);
+  },
+);

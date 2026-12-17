@@ -2,6 +2,8 @@ import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import type { SessionObserverEvent, SessionObserverService } from "./session-observer-contract.js";
 
 const MAX_PENDING_PROGRESS = 256;
+// Usage and thinking refresh activity but add no observer notes. Leave the last quarter for other updates.
+const ACTIVITY_ONLY_LIMIT = (MAX_PENDING_PROGRESS * 3) / 4;
 
 function requiresDelivery({ stream, data }: SessionObserverEvent) {
   if (stream === "lifecycle") {
@@ -32,7 +34,11 @@ export function createSessionObserverEventSink(
   };
   return (event: SessionObserverEvent) => {
     const progress = !requiresDelivery(event);
-    if (progress && pending >= MAX_PENDING_PROGRESS) {
+    const limit =
+      event.stream === "usage" || event.stream === "thinking"
+        ? ACTIVITY_ONLY_LIMIT
+        : MAX_PENDING_PROGRESS;
+    if (progress && pending >= limit) {
       skipped++;
       return;
     }
