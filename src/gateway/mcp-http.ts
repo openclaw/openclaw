@@ -610,7 +610,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
               if (callerIdentity) {
                 if (
                   requestContext.nativeWebSearch?.tools.length &&
-                  requestContext.nativeCronCreatorToolAllowlist?.includes("web_search")
+                  requestContext.nativeCronCreatorToolAllowlist?.includes("web_search") &&
+                  (!executionAllow || isToolExecutionAllowed(executionAllow, "web_search"))
                 ) {
                   callerIdentity.nativeWebSearch = requestContext.nativeWebSearch;
                 }

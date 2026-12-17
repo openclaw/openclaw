@@ -380,12 +380,12 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               });
             await startServices();
             await setSessionMcpRuntimeScheduler(scheduler);
-            cli = await withPluginRuntimeGatewayRequestScope(
-              { client, isWebchatConnect: () => false },
-              () =>
+            const prepareTurn = (toolExecutionAllow?: string[]) =>
+              withPluginRuntimeGatewayRequestScope({ client, isWebchatConnect: () => false }, () =>
                 prepareCliRunContext({
                   config: cfg,
                   admittedRunContext: admitted,
+                  ...(toolExecutionAllow ? { toolExecutionAllow } : {}),
                   agentId: "main",
                   sessionKey,
                   sessionId,
@@ -406,11 +406,12 @@ if (!process.argv.includes("--permission-prompt-tool")) {
                   messageProvider: "webchat",
                   trigger: "user",
                   skillsSnapshot: { prompt: "", skills: [] },
-                  runId: "native-research-run",
+                  runId: toolExecutionAllow ? "native-capped-run" : "native-research-run",
                   timeoutMs: 60_000,
                   abortSignal: signal,
                 }),
-            );
+              );
+            cli = await prepareTurn();
             const { rpc } = await connectPreparedCliTurn(cli, signal);
             const capture = cli.preparedBackend.mcpClientGrantCapture;
             assert.ok(capture?.captureNativeTools);
@@ -605,6 +606,39 @@ if (!process.argv.includes("--permission-prompt-tool")) {
               { model: analysisModel, tools: "", profile: "other" },
               { model: analysisModel, tools: "", profile: "other" },
             ]);
+            if (scenario === "native") {
+              const beforeCappedCalls = await readCalls();
+              await cli?.preparedBackend.cleanup?.();
+              cli = undefined;
+              prepared.close();
+              prepared = prepareSystemAgentRunAdmission(
+                cfg,
+                "native-capped-run",
+                "main",
+                "native-research-test",
+                undefined,
+                captured.authority,
+              );
+              admitted = await prepared.admit("embedded");
+              bindGatewayContextResolver(admitted, context.resolveGatewayContext);
+              cli = await prepareTurn(["deep_research", "web_fetch"]);
+              const capped = await connectPreparedCliTurn(cli, signal);
+              const cappedCapture = cli.preparedBackend.mcpClientGrantCapture;
+              assert.ok(cappedCapture?.captureNativeTools);
+              cappedCapture.captureNativeTools(["WebSearch"]);
+              const cappedReply = await capped.rpc("tools/call", {
+                name: "deep_research",
+                arguments: { ...startArgs, idempotencyKey: "native-capped" },
+              });
+              const cappedCalls = (await readCalls()).slice(beforeCappedCalls.length);
+              expect(cappedCalls).toEqual([]);
+              expect(cappedReply.status).toBe(200);
+              expect(cappedReply.body.result?.isError, JSON.stringify(cappedReply.body)).toBe(true);
+              expect(JSON.stringify(cappedReply.body)).toContain(
+                "web_search is not allowed by this conversation's tool policy",
+              );
+              expect(fetches).toBe(1);
+            }
           } finally {
             await cli?.preparedBackend.cleanup?.();
             await disposeAllSessionMcpRuntimes();
