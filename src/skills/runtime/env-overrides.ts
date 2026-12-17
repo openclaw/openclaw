@@ -115,7 +115,10 @@ function sanitizeSkillEnvOverrides(params: {
   }
 
   for (const key of result.blocked) {
-    if (isAlwaysBlockedSkillEnvKey(key) || !params.allowedSensitiveKeys.has(key)) {
+    if (
+      isAlwaysBlockedSkillEnvKey(key) ||
+      !params.allowedSensitiveKeys.has(resolveActiveSkillEnvEntryKey(key))
+    ) {
       blocked.add(key);
       continue;
     }
@@ -163,12 +166,12 @@ function applySkillConfigEnvOverrides(params: {
   const allowedSensitiveKeys = new Set<string>();
   const normalizedPrimaryEnv = normalizeValidSkillEnvName(primaryEnv);
   if (normalizedPrimaryEnv) {
-    allowedSensitiveKeys.add(normalizedPrimaryEnv);
+    allowedSensitiveKeys.add(resolveActiveSkillEnvEntryKey(normalizedPrimaryEnv));
   }
   for (const envName of requiredEnv ?? []) {
     const normalizedEnv = normalizeValidSkillEnvName(envName);
     if (normalizedEnv) {
-      allowedSensitiveKeys.add(normalizedEnv);
+      allowedSensitiveKeys.add(resolveActiveSkillEnvEntryKey(normalizedEnv));
     }
   }
 

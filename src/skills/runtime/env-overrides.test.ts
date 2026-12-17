@@ -177,3 +177,48 @@ it("preserves the first acquired skill value and host precedence for Windows cas
     }
   }
 });
+
+it("uses Windows case equivalence when admitting declared skill secrets", () => {
+  const upperSecretKey = "OPENCLAW_WIN_SERVICE_API_KEY";
+  const lowerSecretKey = "openclaw_win_service_api_key";
+  const originalDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+  Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+  try {
+    withEnv({ [upperSecretKey]: undefined, [lowerSecretKey]: undefined }, () => {
+      const restore = applySkillEnvOverridesFromSnapshot({
+        snapshot: {
+          prompt: "",
+          skills: [
+            {
+              name: "win-secret-skill",
+              primaryEnv: upperSecretKey,
+              requiredEnv: [upperSecretKey],
+            },
+          ],
+        },
+        config: {
+          skills: {
+            entries: {
+              "win-secret-skill": {
+                apiKey: "fallback-key", // pragma: allowlist secret
+                env: { [lowerSecretKey]: "override-key" }, // pragma: allowlist secret
+              },
+            },
+          },
+        },
+      });
+      try {
+        expect(getActiveSkillEnvOverlay()).toEqual({ [lowerSecretKey]: "override-key" });
+        for (const env of childEnvs()) {
+          expect(env[lowerSecretKey]).toBe("override-key");
+        }
+      } finally {
+        restore();
+      }
+    });
+  } finally {
+    if (originalDescriptor) {
+      Object.defineProperty(process, "platform", originalDescriptor);
+    }
+  }
+});
