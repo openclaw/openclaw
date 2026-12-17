@@ -230,7 +230,7 @@ export async function materializeRepositoryWorktree(
       env,
       now: Date.now,
       waitBudget: params.waitBudget,
-      enabled: accelerationEnabled(),
+      enabled: config.worktreeAcceleration !== false,
       repoRoot: repository.repoRoot,
       commonDir: repository.commonDir,
       worktreeRoot: path.dirname(root),
