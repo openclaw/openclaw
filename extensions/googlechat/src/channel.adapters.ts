@@ -115,7 +115,15 @@ export const googlechatThreadingAdapter = {
   operations: {
     reply: {
       action: "send" as const,
-      resolveTarget({ target, threadId, replyTo }: {target: string; threadId?: string; replyTo?: string}) {
+      resolveTarget({
+        target,
+        threadId,
+        replyTo,
+      }: {
+        target: string;
+        threadId?: string;
+        replyTo?: string;
+      }) {
         const space = normalizeGoogleChatTarget(target);
         if (!space || !space.startsWith("spaces/")) {
           throw new Error("Target the named Google Chat space that owns the thread.");
@@ -146,7 +154,12 @@ export const googlechatThreadingAdapter = {
   }): ChannelThreadingToolContext => {
     const currentChannelId = normalizeGoogleChatTarget(context.To);
     const replyToId = currentChannelId
-      ? resolveGoogleChatThread(currentChannelId, undefined, normalizeOptionalString(context.ReplyToIdFull) ?? normalizeOptionalString(context.ReplyToId))
+      ? resolveGoogleChatThread(
+          currentChannelId,
+          undefined,
+          normalizeOptionalString(context.ReplyToIdFull) ??
+            normalizeOptionalString(context.ReplyToId),
+        )
       : undefined;
 
     return {

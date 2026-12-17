@@ -75,7 +75,11 @@ export async function handleGoogleChatAction({
       account,
       space,
       text: content,
-      thread: resolveGoogleChatThread(space, readStringParam(params, "threadId"), readStringParam(params, "replyTo")),
+      thread: resolveGoogleChatThread(
+        space,
+        readStringParam(params, "threadId"),
+        readStringParam(params, "replyTo"),
+      ),
       assertDirectAdapterHandoff,
       onPlatformSendDispatch,
     });

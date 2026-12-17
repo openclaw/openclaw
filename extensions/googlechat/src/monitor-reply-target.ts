@@ -8,8 +8,9 @@ export function normalizeGoogleChatReplyTarget(params: {
   replyThreadName?: string;
 }): ReplyPayload {
   const replyTo = params.payload.replyToId;
-  const replyToId = params.sourceMessageName && replyTo === params.sourceMessageName
-    ? params.replyThreadName
-    : resolveGoogleChatThread(params.space, undefined, replyTo);
+  const replyToId =
+    params.sourceMessageName && replyTo === params.sourceMessageName
+      ? params.replyThreadName
+      : resolveGoogleChatThread(params.space, undefined, replyTo);
   return replyToId === replyTo ? params.payload : { ...params.payload, replyToId };
 }

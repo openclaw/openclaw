@@ -170,84 +170,95 @@ describe("Google Chat real guarded transport", () => {
           thread: "spaces/AAA/threads/missing",
         }),
       ).rejects.toMatchObject({ status: 404 });
-      expect(requests).toEqual(["POST /v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_OR_FAIL"]);
+      expect(requests).toEqual([
+        "POST /v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_OR_FAIL",
+      ]);
     });
   });
 
-  it.each([undefined, "spaces/AAA/threads/root"])("delivers every task-list chunk through the SDK to the selected destination (%s)", async (threadId) => {
-    const thread = threadId ? { thread: { name: threadId } } : {};
-    const path = threadId ? "/v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_OR_FAIL" : "/v1/spaces/AAA/messages";
-    const { withDurableGoogleChatTransport } = await import("./durable-transport.test-support.js");
-    await withDurableGoogleChatTransport(
-      "googlechat-markdown-delivery",
-      async (sendDurableMessageBatch) => {
-        const requests: Array<{
-          method: string | undefined;
-          path: string | undefined;
-          body: string;
-        }> = [];
-        const server = createServer((request, response) => {
-          let body = "";
-          request.setEncoding("utf8");
-          request.on("data", (chunk: string) => {
-            body += chunk;
+  it.each([undefined, "spaces/AAA/threads/root"])(
+    "delivers every task-list chunk through the SDK to the selected destination (%s)",
+    async (threadId) => {
+      const thread = threadId ? { thread: { name: threadId } } : {};
+      const path = threadId
+        ? "/v1/spaces/AAA/messages?messageReplyOption=REPLY_MESSAGE_OR_FAIL"
+        : "/v1/spaces/AAA/messages";
+      const { withDurableGoogleChatTransport } =
+        await import("./durable-transport.test-support.js");
+      await withDurableGoogleChatTransport(
+        "googlechat-markdown-delivery",
+        async (sendDurableMessageBatch) => {
+          const requests: Array<{
+            method: string | undefined;
+            path: string | undefined;
+            body: string;
+          }> = [];
+          const server = createServer((request, response) => {
+            let body = "";
+            request.setEncoding("utf8");
+            request.on("data", (chunk: string) => {
+              body += chunk;
+            });
+            request.on("end", () => {
+              requests.push({ method: request.method, path: request.url, body });
+              response.writeHead(200, { "Content-Type": "application/json" });
+              response.end(
+                JSON.stringify(
+                  request.method === "GET" && request.url === "/v1/spaces/AAA"
+                    ? { name: "spaces/AAA", spaceType: "SPACE" }
+                    : { name: `spaces/AAA/messages/${requests.length}`, ...thread },
+                ),
+              );
+            });
           });
-          request.on("end", () => {
-            requests.push({ method: request.method, path: request.url, body });
-            response.writeHead(200, { "Content-Type": "application/json" });
-            response.end(
-              JSON.stringify(
-                request.method === "GET" && request.url === "/v1/spaces/AAA"
-                  ? { name: "spaces/AAA", spaceType: "SPACE" }
-                  : { name: `spaces/AAA/messages/${requests.length}`, ...thread },
-              ),
-            );
-          });
-        });
 
-        await withTransportServer(server, async () => {
-          const paragraph = "A".repeat(31_998);
-          const result = await sendDurableMessageBatch({
-            cfg: {
-              channels: {
-                googlechat: {
-                  serviceAccount: {
-                    client_email: "transport@example.test",
-                    private_key: "not-a-real-key",
+          await withTransportServer(server, async () => {
+            const paragraph = "A".repeat(31_998);
+            const result = await sendDurableMessageBatch({
+              cfg: {
+                channels: {
+                  googlechat: {
+                    serviceAccount: {
+                      client_email: "transport@example.test",
+                      private_key: "not-a-real-key",
+                    },
                   },
                 },
               },
-            },
-            channel: "googlechat",
-            accountId: "default",
-            to: "spaces/AAA",
-            threadId,
-            payloads: [{ text: `**${paragraph}**\n\n- [x] done` }],
+              channel: "googlechat",
+              accountId: "default",
+              to: "spaces/AAA",
+              threadId,
+              payloads: [{ text: `**${paragraph}**\n\n- [x] done` }],
+            });
+            expect(result).toMatchObject({
+              status: "sent",
+              deliveryIntent: { queuePolicy: "required" },
+              receipt: {
+                platformMessageIds: ["spaces/AAA/messages/1", "spaces/AAA/messages/2"],
+                ...(threadId ? { threadId } : {}),
+              },
+            });
+            expect(requests.map(({ method, path }) => ({ method, path }))).toEqual([
+              { method: "POST", path },
+              { method: "POST", path },
+              { method: "GET", path: "/v1/spaces/AAA" },
+            ]);
+            const messages: Array<{ text: string }> = requests
+              .filter(({ method }) => method === "POST")
+              .map(({ body }) => JSON.parse(body));
+            expect(messages).toEqual([
+              { text: `*${paragraph}*`, ...thread },
+              { text: "\n\n[x] done", ...thread },
+            ]);
+            expect(messages.every(({ text }) => Buffer.byteLength(text, "utf8") <= 32_000)).toBe(
+              true,
+            );
           });
-          expect(result).toMatchObject({
-            status: "sent",
-            deliveryIntent: { queuePolicy: "required" },
-            receipt: {
-              platformMessageIds: ["spaces/AAA/messages/1", "spaces/AAA/messages/2"],
-              ...(threadId ? { threadId } : {}),
-            },
-          });
-          expect(requests.map(({ method, path }) => ({ method, path }))).toEqual([
-            { method: "POST", path },
-            { method: "POST", path },
-            { method: "GET", path: "/v1/spaces/AAA" },
-          ]);
-          const messages: Array<{ text: string }> = requests
-            .filter(({ method }) => method === "POST")
-            .map(({ body }) => JSON.parse(body));
-          expect(messages).toEqual([{ text: `*${paragraph}*`, ...thread }, { text: "\n\n[x] done", ...thread }]);
-          expect(messages.every(({ text }) => Buffer.byteLength(text, "utf8") <= 32_000)).toBe(
-            true,
-          );
-        });
-      },
-    );
-  });
+        },
+      );
+    },
+  );
 
   it("cancels a streaming authenticated DELETE before releasing its real dispatcher", async () => {
     let socketClosed = false;

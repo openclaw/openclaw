@@ -56,7 +56,10 @@ it("supports only send actions", () => {
 
 it("stops a thread reply for a disabled account or a different space before dispatch", async () => {
   const params = { to: "spaces/AAA", message: "reply", threadId: "spaces/BBB/threads/root" };
-  resolveGoogleChatAccount.mockReturnValueOnce({ enabled: false, credentialSource: "service-account" });
+  resolveGoogleChatAccount.mockReturnValueOnce({
+    enabled: false,
+    credentialSource: "service-account",
+  });
   await expect(send(params)).rejects.toThrow("Enable");
   expect(resolveGoogleChatOutboundSpace).not.toHaveBeenCalled();
   await expect(send(params)).rejects.toThrow("--thread-id");

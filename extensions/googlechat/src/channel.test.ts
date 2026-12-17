@@ -204,10 +204,14 @@ describe("googlechatPlugin threading", () => {
     const threadId = "spaces/AAA/threads/Root";
     expect(reply.action).toBe("send");
     expect(reply.resolveTarget({ target, threadId })).toEqual({ target: "spaces/AAA", threadId });
-    expect(() => reply.resolveTarget({ target, threadId, replyTo: "spaces/AAA/threads/root" })).toThrow("--reply-to");
+    expect(() =>
+      reply.resolveTarget({ target, threadId, replyTo: "spaces/AAA/threads/root" }),
+    ).toThrow("--reply-to");
     expect(() => reply.resolveTarget({ target: "users/123", threadId })).toThrow("space");
     expect(() => reply.resolveTarget({ target: "spaces/aaa", threadId })).toThrow("--thread-id");
-    expect(() => reply.resolveTarget({ target, threadId: "spaces/AAA/messages/msg-1" })).toThrow("--thread-id");
+    expect(() => reply.resolveTarget({ target, threadId: "spaces/AAA/messages/msg-1" })).toThrow(
+      "--thread-id",
+    );
   });
 
   it.each(["msg-1", "spaces/AAA/messages/msg-1", "spaces/BBB/threads/root"])(
