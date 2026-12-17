@@ -178,57 +178,221 @@ function markerSourceOffsets(input: string, folded: string) {
   };
 }
 
-const MARKER_TAIL = /(?:[^>]|>(?!>>))*>>>/;
+const MARKER_HEAD_PATTERN = /<<<\s*(END[\s_]+)?EXTERNAL[\s_]+UNTRUSTED[\s_]+CONTENT/gi;
 
-const MARKER_BOUNDARIES = [
-  [
-    new RegExp(`<<<\\s*EXTERNAL[\\s_]+UNTRUSTED[\\s_]+CONTENT${MARKER_TAIL.source}`, "gi"),
-    "[[MARKER_SANITIZED]]",
-  ],
-  [
-    new RegExp(
-      `<<<\\s*END[\\s_]+EXTERNAL[\\s_]+UNTRUSTED[\\s_]+CONTENT${MARKER_TAIL.source}`,
-      "gi",
-    ),
-    "[[END_MARKER_SANITIZED]]",
-  ],
-] as const;
+type MarkerScanResult = { kind: "complete"; end: number } | { kind: "truncated" } | { kind: "invalid" };
 
-const TRUNCATE_MARKER_PATTERN = new RegExp(
-  `<<<\\s*(?:END[\\s_]+)?EXTERNAL[\\s_]+UNTRUSTED[\\s_]+CONTENT(${MARKER_TAIL.source})?`,
-  "giu",
-);
+type QuoteMissCache = {
+  doubleQuoteMissUntil: number;
+  singleQuoteMissUntil: number;
+};
+
+function isHorizontalWhitespace(code: number): boolean {
+  return code === 0x20 || code === 0x09;
+}
+
+function isAttrNameStart(code: number): boolean {
+  return (
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    code === 0x5f // _
+  );
+}
+
+function isAttrNameChar(code: number): boolean {
+  return (
+    isAttrNameStart(code) ||
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    code === 0x2d || // -
+    code === 0x3a // :
+  );
+}
+
+// Single-pass linear-time parser for marker attribute tails (`[ attrs ] >>>`).
+// Rejects unclosed prefixes locally at prose, newlines, or `<` so malformed
+// candidates neither trigger quadratic suffix rescanning nor erase intervening
+// text before a subsequent marker.
+function scanMarkerTail(text: string, start: number, cache: QuoteMissCache): MarkerScanResult {
+  const len = text.length;
+  let pos = start;
+
+  while (pos < len) {
+    const wsStart = pos;
+    while (pos < len && isHorizontalWhitespace(text.charCodeAt(pos))) {
+      pos += 1;
+    }
+    if (pos >= len) {
+      return { kind: "truncated" };
+    }
+    if (text.startsWith(">>>", pos)) {
+      return { kind: "complete", end: pos + 3 };
+    }
+    if (text.charCodeAt(pos) === 0x3e) {
+      const remaining = text.slice(pos);
+      if (remaining === ">" || remaining === ">>") {
+        return { kind: "truncated" };
+      }
+      return { kind: "invalid" };
+    }
+    if (pos === wsStart || !isAttrNameStart(text.charCodeAt(pos))) {
+      return { kind: "invalid" };
+    }
+    while (pos < len && isAttrNameChar(text.charCodeAt(pos))) {
+      pos += 1;
+    }
+    if (pos >= len) {
+      return { kind: "truncated" };
+    }
+    while (pos < len && isHorizontalWhitespace(text.charCodeAt(pos))) {
+      pos += 1;
+    }
+    if (pos >= len) {
+      return { kind: "truncated" };
+    }
+    if (text.charCodeAt(pos) !== 0x3d) {
+      return { kind: "invalid" };
+    }
+    pos += 1;
+    while (pos < len && isHorizontalWhitespace(text.charCodeAt(pos))) {
+      pos += 1;
+    }
+    if (pos >= len) {
+      return { kind: "truncated" };
+    }
+
+    let quoteStart = pos;
+    while (quoteStart < len && text.charCodeAt(quoteStart) === 0x5c) {
+      quoteStart += 1;
+    }
+    if (quoteStart >= len) {
+      return { kind: "truncated" };
+    }
+    const maybeQuote = text.charCodeAt(quoteStart);
+    if (maybeQuote === 0x22 || maybeQuote === 0x27) {
+      const openEscapes = quoteStart - pos;
+      const isDouble = maybeQuote === 0x22;
+      const missUntil = isDouble ? cache.doubleQuoteMissUntil : cache.singleQuoteMissUntil;
+      pos = quoteStart + 1;
+      if (openEscapes === 0 && pos < missUntil) {
+        return { kind: "invalid" };
+      }
+      let closed = false;
+      let consecutiveEscapes = 0;
+      while (pos < len) {
+        const ch = text.charCodeAt(pos);
+        if (ch === 0x0a || ch === 0x0d) {
+          if (openEscapes === 0) {
+            if (isDouble) {
+              cache.doubleQuoteMissUntil = Math.max(cache.doubleQuoteMissUntil, pos);
+            } else {
+              cache.singleQuoteMissUntil = Math.max(cache.singleQuoteMissUntil, pos);
+            }
+          }
+          return { kind: "invalid" };
+        }
+        if (ch === 0x5c) {
+          consecutiveEscapes += 1;
+          pos += 1;
+          continue;
+        }
+        if (ch === maybeQuote) {
+          if (openEscapes === 0) {
+            if (consecutiveEscapes % 2 === 0) {
+              pos += 1;
+              closed = true;
+              break;
+            }
+          } else {
+            if (consecutiveEscapes === openEscapes) {
+              pos += 1;
+              closed = true;
+              break;
+            }
+            if (consecutiveEscapes < openEscapes) {
+              return { kind: "invalid" };
+            }
+          }
+        }
+        consecutiveEscapes = 0;
+        pos += 1;
+      }
+      if (!closed) {
+        if (openEscapes === 0) {
+          if (isDouble) {
+            cache.doubleQuoteMissUntil = len;
+          } else {
+            cache.singleQuoteMissUntil = len;
+          }
+        }
+        return { kind: "truncated" };
+      }
+      continue;
+    }
+
+    const valStart = pos;
+    while (pos < len) {
+      const ch = text.charCodeAt(pos);
+      if (
+        isHorizontalWhitespace(ch) ||
+        ch === 0x0a ||
+        ch === 0x0d ||
+        ch === 0x3c ||
+        ch === 0x3e ||
+        ch === 0x22 ||
+        ch === 0x27
+      ) {
+        break;
+      }
+      pos += 1;
+    }
+    if (pos === valStart) {
+      return { kind: "invalid" };
+    }
+  }
+
+  return { kind: "truncated" };
+}
 
 function replaceMarkers(content: string): string {
   const folded = foldPotentialMarkerText(content);
-  if (folded === undefined || !/external[\s_]+untrusted[\s_]+content/i.test(folded)) {
+  if (
+    folded === undefined ||
+    !folded.includes(">>>") ||
+    !/external[\s_]+untrusted[\s_]+content/i.test(folded)
+  ) {
     return content;
   }
   const replacements: Array<{ start: number; end: number; value: string }> = [];
-  for (const [regex, value] of MARKER_BOUNDARIES) {
-    for (const match of folded.matchAll(regex)) {
-      replacements.push({ start: match.index, end: match.index + match[0].length, value });
+  const cache: QuoteMissCache = { doubleQuoteMissUntil: 0, singleQuoteMissUntil: 0 };
+  let scanCursor = 0;
+  for (const match of folded.matchAll(MARKER_HEAD_PATTERN)) {
+    if (match.index < scanCursor) {
+      continue;
     }
+    const tail = scanMarkerTail(folded, match.index + match[0].length, cache);
+    if (tail.kind !== "complete") {
+      continue;
+    }
+    replacements.push({
+      start: match.index,
+      end: tail.end,
+      value: match[1] ? "[[END_MARKER_SANITIZED]]" : "[[MARKER_SANITIZED]]",
+    });
+    scanCursor = tail.end;
   }
 
   if (replacements.length === 0) {
     return content;
   }
-  replacements.sort((a, b) => a.start - b.start);
 
   const sourceOffset = markerSourceOffsets(content, folded);
   let sourceCursor = 0;
-  let cursor = 0;
   let output = "";
   for (const replacement of replacements) {
-    if (replacement.start < cursor) {
-      continue;
-    }
     const start = sourceOffset?.(replacement.start) ?? replacement.start;
     output += content.slice(sourceCursor, start);
     output += replacement.value;
-    cursor = replacement.end;
-    sourceCursor = (sourceOffset?.(cursor - 1) ?? cursor - 1) + 1;
+    sourceCursor = (sourceOffset?.(replacement.end - 1) ?? replacement.end - 1) + 1;
   }
   output += content.slice(sourceCursor);
   return output;
@@ -257,8 +421,18 @@ export function truncateSanitizedExternalContent(
     let retained = candidate;
     const folded = retained.length < value.length ? foldPotentialMarkerText(retained) : undefined;
     if (folded !== undefined) {
-      for (const match of folded.matchAll(TRUNCATE_MARKER_PATTERN)) {
-        if (!match[1]) {
+      const cache: QuoteMissCache = { doubleQuoteMissUntil: 0, singleQuoteMissUntil: 0 };
+      let scanCursor = 0;
+      for (const match of folded.matchAll(MARKER_HEAD_PATTERN)) {
+        if (match.index < scanCursor) {
+          continue;
+        }
+        const tail = scanMarkerTail(folded, match.index + match[0].length, cache);
+        if (tail.kind === "complete") {
+          scanCursor = tail.end;
+          continue;
+        }
+        if (tail.kind === "truncated") {
           const sourceOffset = markerSourceOffsets(retained, folded);
           retained = retained.slice(0, sourceOffset?.(match.index) ?? match.index);
           break;
