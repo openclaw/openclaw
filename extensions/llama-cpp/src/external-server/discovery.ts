@@ -9,11 +9,7 @@ import {
   type LlamaServerIdentity,
 } from "./defaults.js";
 import { resolveLlamaServerEndpoint } from "./endpoint.js";
-import {
-  isLlamaServerCatalogModel,
-  mapLlamaServerModel,
-  readLlamaServerParameterCount,
-} from "./models.js";
+import { isLlamaServerCatalogModel, mapLlamaServerModel } from "./models.js";
 
 export type LlamaServerDiscoveryResult = Awaited<ReturnType<typeof discoverLlamaServer>>;
 
@@ -95,16 +91,11 @@ export async function discoverLlamaServer(params: {
         props,
         params.useRuntimeDefaults,
         configuredModelIds,
+        peers,
       );
       const entry = mapped && catalogById.get(mapped.config.id);
       if (!mapped || !entry) {
         return [];
-      }
-      if (
-        mapped.config.parameterCount !== undefined &&
-        peers?.some((peer) => readLlamaServerParameterCount(peer) !== mapped.config.parameterCount)
-      ) {
-        delete mapped.config.parameterCount;
       }
       if (result.matchedLocalListener && entry.name) {
         mapped.config.name = entry.name;

@@ -442,6 +442,19 @@ independent staging writer to finish and record its closure receipt. It returns
 as soon as the writer closes. A timeout or receipt failure leaves the source
 protected. If the receipt arrives later, use the per-ID recovery command below.
 
+When that writer runs a provider with SSH transport to a non-Windows target, the
+wrapper first starts the selected Crabbox binary's SSH transport owner outside
+the writer, in the run's working directory and environment, with the run options
+the owner lists. Persistent SSH connections then belong to that owner instead of
+the writer, so later runs can reuse them without delaying the closure receipt.
+The owner stops after the writer closes; the connections keep their normal idle
+expiry and lease cleanup. If the owner does not start, or checking for it times
+out, the wrapper stops before the run. Crabbox releases without this owner still
+run one-shot commands as before, but the wrapper stops before a run on a lease
+that can outlive it (`--id`, `--lease-id`, `--keep`, `--keep-on-failure`,
+`--pool`, or a `--stop-after` policy other than `always`) and asks for a newer
+release.
+
 Cleanup errors are reported and make an otherwise successful invocation fail;
 an existing nonzero command or cancellation status is preserved. If child
 termination cannot be verified, the wrapper retains its local inputs and reports

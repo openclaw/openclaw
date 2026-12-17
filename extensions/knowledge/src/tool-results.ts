@@ -264,6 +264,7 @@ function leanHit(hit: FullHit, withSnippet: boolean): LeanHit {
 }
 
 const leanSearch = (o: SearchOutput): Static<typeof LeanSearchOutput> => ({
+  ...(o.writeFences ? { writeFences: o.writeFences } : {}),
   ...(o.queryMode === "any" ? { queryMode: o.queryMode } : {}),
   hits: o.hits.map((h) => leanHit(h, true)),
   resultCount: o.resultCount,
