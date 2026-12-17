@@ -650,19 +650,6 @@ const releasePathPluginRuntimeServiceLanes = scheduledLaneList(
   "live-plugin-tool",
 );
 
-const releasePathPluginRuntimeCoreLanes = [
-  ...releasePathPluginRuntimePluginLanes,
-  ...releasePathPluginRuntimeServiceLanes,
-];
-
-const releasePathPluginRuntimeLanes = [
-  ...releasePathPluginRuntimePluginLanes,
-  ...bundledPluginInstallUninstallLanes,
-  ...releasePathPluginRuntimeServiceLanes,
-];
-
-const releasePathBundledChannelLanes = scheduledLaneList("plugin-update");
-
 export const publicInstallerLanes: DockerE2eLane[] = [
   liveLane("install-e2e-openai", {
     command: liveDockerScriptCommand(
@@ -711,13 +698,7 @@ const releasePathPackageSelfUpgradeLanes = scheduledLaneList(
   "release-update-survivor",
   ...updateFirstHopCompatLanes.map((entry) => entry.name),
 );
-const releasePathPackageUpdateCoreLanes = [
-  ...releasePathPackageOnboardingLanes,
-  ...releasePathPackageMigrationLanes,
-  ...releasePathPackageSelfUpgradeLanes,
-];
-
-const primaryReleasePathChunks: Record<string, DockerE2eLane[]> = {
+const releasePathChunks: Record<string, DockerE2eLane[]> = {
   core: [
     scheduledLane("qr", { command: "OPENCLAW_SKIP_DOCKER_BUILD=1 pnpm test:docker:qr" }),
     ...scheduledLaneList(
@@ -755,15 +736,6 @@ const betaReleasePathChunks = new Set([
   "package-update-self-upgrade",
 ]);
 
-const legacyReleasePathChunks: Record<string, DockerE2eLane[]> = {
-  "package-update": [...releasePathPackageUpdateOpenAiLanes, ...releasePathPackageUpdateCoreLanes],
-  "package-update-core": releasePathPackageUpdateCoreLanes,
-  "plugins-runtime-core": releasePathPluginRuntimeCoreLanes,
-  "plugins-runtime": releasePathPluginRuntimeLanes,
-  "plugins-integrations": [...releasePathPluginRuntimeLanes, ...releasePathBundledChannelLanes],
-  "bundled-channels": releasePathBundledChannelLanes,
-};
-
 export function normalizeReleaseProfile(raw: string | null | undefined): DockerE2eReleaseProfile {
   const profile = (raw ?? "stable").trim() || "stable";
   if (profile === "minimum") {
@@ -792,42 +764,29 @@ export function releasePathChunkLanes(
   chunk: string,
   options: { includeOpenWebUI?: boolean; releaseProfile?: DockerE2eReleaseProfileInput } = {},
 ): DockerE2eLane[] {
-  const base = primaryReleasePathChunks[chunk] ?? legacyReleasePathChunks[chunk];
+  const base = releasePathChunks[chunk];
   if (!base) {
     throw new Error(
-      `OPENCLAW_DOCKER_ALL_CHUNK must be one of: ${[
-        ...Object.keys(primaryReleasePathChunks),
-        ...Object.keys(legacyReleasePathChunks),
-      ].join(", ")}. Got: ${JSON.stringify(chunk)}`,
+      `OPENCLAW_DOCKER_ALL_CHUNK must be one of: ${Object.keys(releasePathChunks).join(
+        ", ",
+      )}. Got: ${JSON.stringify(chunk)}`,
     );
   }
   const releaseProfile = normalizeReleaseProfile(options.releaseProfile);
-  if (
-    releaseProfile === "beta" &&
-    Object.hasOwn(primaryReleasePathChunks, chunk) &&
-    !betaReleasePathChunks.has(chunk)
-  ) {
+  if (releaseProfile === "beta" && !betaReleasePathChunks.has(chunk)) {
     return [];
   }
   if (chunk === "openwebui") {
     return options.includeOpenWebUI ? [openWebUILane(RELEASE_OPENWEBUI_COMMAND)] : [];
   }
-  if (
-    (chunk !== "plugins-runtime-core" &&
-      chunk !== "plugins-runtime" &&
-      chunk !== "plugins-integrations") ||
-    !options.includeOpenWebUI
-  ) {
-    return base;
-  }
-  return [...base, openWebUILane(RELEASE_OPENWEBUI_COMMAND)];
+  return base;
 }
 
 export function allReleasePathLanes(
   options: Parameters<typeof releasePathChunkLanes>[1] = {},
 ): DockerE2eLane[] {
   const releaseProfile = normalizeReleaseProfile(options.releaseProfile);
-  return Object.keys(primaryReleasePathChunks).flatMap((chunk) =>
+  return Object.keys(releasePathChunks).flatMap((chunk) =>
     releasePathChunkLanes(chunk, {
       includeOpenWebUI: options.includeOpenWebUI,
       releaseProfile,

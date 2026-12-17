@@ -106,8 +106,7 @@ With multiple published baselines, `package-update-migrations` runs one
 isolated upgrade job per baseline. Every job reuses
 the exact candidate package and images, retains the existing weighted npm limit,
 and uploads a separate shard artifact. This avoids serializing all published
-upgrades behind one runner's npm pool without increasing per-host concurrency. `package-update-core` and `package-update` remain aggregate
-manual chunk names. Rerun the seven checks removed from release-path Docker via
+upgrades behind one runner's npm pool without increasing per-host concurrency. Rerun the seven checks removed from release-path Docker via
 `rerun_group=package` (typed onboarding, Doctor install switching, skill
 installation, update-channel switching, root-managed VPS upgrade, authenticated
 Gateway restart, and plugin-bound slash commands).
