@@ -470,7 +470,8 @@ export function reconcileSessionRow(
   admittedRow = observation?.project?.(admittedRow, existing) ?? admittedRow;
   const retained = sessionMatchesArchivedFilter(admittedRow, options.archivedFilter ?? "active");
   if (existing && isShallowEqualSessionRow(admittedRow, existing) && retained) {
-    const confirmRead = isShallowEqualSessionRow(session, existing);
+    // A projected copy can match using borrowed fields that the read did not confirm.
+    const confirmRead = admittedRow === session || isShallowEqualSessionRow(session, existing);
     if (confirmRead) {
       observation?.observe?.(existing);
     }

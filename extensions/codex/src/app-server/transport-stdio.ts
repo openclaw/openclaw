@@ -131,8 +131,9 @@ export async function createStdioTransport(
   }
   const register = await prepareCodexAppServerProcessRegistration();
   await assertCurrent?.();
+  const reason = options.launchReason ?? "direct";
   embeddedAgentLog.debug("Codex app-server spawn", {
-    reason: options.launchReason ?? "direct",
+    reason,
     command: invocation.command,
     launcher: options.command,
     ...(options.cwd ? { cwd: options.cwd } : {}),
@@ -158,6 +159,14 @@ export async function createStdioTransport(
     throw recordCodexAppServerSpawnFailure(error, invocation.command, launchKey);
   }
   try {
+    const admission = options.boundedTurnAdmission;
+    if (admission) {
+      child.once("spawn", () => {
+        embeddedAgentLog.info(
+          `Codex bounded app-server started purpose=${reason} admission=${admission}`,
+        );
+      });
+    }
     if (nativeCommand && invocation.resolution === "node-entrypoint") {
       observeManagedCodexLauncherFailure(child, nativeCommand);
     }

@@ -42,7 +42,9 @@ import {
   createSystemAgentTranscriptStore,
   readTranscriptTailAsync,
 } from "../../system-agent/transcript-store.js";
+import type { SystemAgentWorkerSession } from "../../system-agent/worker-session.js";
 import { WizardSession } from "../../wizard/session.js";
+import { createSystemAgentWorkerSession } from "../system-agent-worker-session.js";
 import { openFirstRunWelcome, startFirstRunWelcome } from "./first-run-welcome.js";
 import {
   authenticatedProfileUnavailableError,
@@ -344,6 +346,36 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       }
       assertSessionStoresCurrent();
     };
+    let workerSession: SystemAgentWorkerSession | undefined;
+    const signals = [options.signal, ...(approvalSignals ?? [])].filter(
+      (signal): signal is AbortSignal => Boolean(signal),
+    );
+    const workerSignal = signals.length ? AbortSignal.any(signals) : undefined;
+    let requestEnded = false;
+    const askWorker = async (message?: string) => {
+      if (!workerSession) {
+        throw new Error("This Ask OpenClaw chat has no required worker.");
+      }
+      const assertCurrent = () => {
+        if (requestEnded) {
+          throw new Error("This Ask OpenClaw request has ended.");
+        }
+        authority.assertCurrent();
+        assertInitializationCurrent();
+      };
+      const worker = await workerSession
+        .prepareRun(assertCurrent, workerSignal)
+        .catch(async (error: unknown) => {
+          const { redactSetupInferenceError } =
+            await import("../../system-agent/setup-inference-core.js");
+          throw new SystemAgentInferenceUnavailableError("conversation", [
+            await redactSetupInferenceError(error),
+          ]);
+        });
+      const { runSystemAgentWorkerConversation } =
+        await import("../../system-agent/worker-conversation.js");
+      return runSystemAgentWorkerConversation({ worker, message });
+    };
     const pending = await runSystemAgentGatewayTask(async () => {
       ownedSession = context.systemAgentSessions.get(params.sessionId);
       authority.assertCurrent();
@@ -397,22 +429,45 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         );
         return undefined;
       }
+      workerSession = session?.workerSession;
+      if (
+        session &&
+        !workerSession &&
+        !params.delegation &&
+        context.getRuntimeConfig().cloudWorkers?.requiredProfile
+      ) {
+        reject(
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            "The required worker profile changed. Start a new Ask OpenClaw session.",
+            { details: buildSystemAgentSessionInvalidatedErrorDetails() },
+          ),
+        );
+        return undefined;
+      }
       let greetingAuditSequence: number | undefined;
       const welcomeOnly =
         params.wizardAnswer === undefined &&
         params.wizardCancel === undefined &&
         (params.message === undefined || !params.message.trim());
       if (!session) {
-        const { verifySystemAgentInferenceWithFallback } =
-          await import("../../system-agent/inference-fallback.js");
-        const verifyInference = () =>
-          verifySystemAgentInferenceWithFallback({
+        const requiredProfile = params.delegation
+          ? undefined
+          : context.getRuntimeConfig().cloudWorkers?.requiredProfile;
+        workerSession = requiredProfile
+          ? createSystemAgentWorkerSession(context, requiredProfile)
+          : undefined;
+        const verifyInference = async () => {
+          const { verifySystemAgentInferenceWithFallback } =
+            await import("../../system-agent/inference-fallback.js");
+          return verifySystemAgentInferenceWithFallback({
             ...(params.delegation ? { requestingAgentId: params.delegation.agentId } : {}),
             runtime: defaultRuntime,
           });
+        };
         const exactConfig =
           params.message !== undefined && parseSystemAgentConfigCommand(params.message) !== null;
-        const inference = exactConfig ? undefined : await verifyInference();
+        const inference = exactConfig || workerSession ? undefined : await verifyInference();
         if (inference && !inference.ok) {
           reject(
             errorShape(
@@ -431,19 +486,21 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
             gatewayHostLifecycle: context.hostLifecycle,
             applyPluginRuntime: context.applyPluginLifecycleChange,
           },
-          ...(inference?.ok
-            ? { verifiedInference: inference.binding }
-            : {
-                prepareInference: async () => {
-                  const prepared = await verifyInference();
-                  if (!prepared.ok) {
-                    throw new SystemAgentInferenceUnavailableError("conversation", [
-                      prepared.error,
-                    ]);
-                  }
-                  return prepared.binding;
-                },
-              }),
+          ...(workerSession
+            ? { disposeWorkerSession: workerSession.dispose }
+            : inference?.ok
+              ? { verifiedInference: inference.binding }
+              : {
+                  prepareInference: async () => {
+                    const prepared = await verifyInference();
+                    if (!prepared.ok) {
+                      throw new SystemAgentInferenceUnavailableError("conversation", [
+                        prepared.error,
+                      ]);
+                    }
+                    return prepared.binding;
+                  },
+                }),
           operatorApprovalOnly: params.delegation !== undefined,
           ...(params.delegation?.agentId ? { requesterAgentId: params.delegation.agentId } : {}),
         });
@@ -457,7 +514,12 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
             engine.seedHistory(turns.map(({ role, text }) => ({ role, text })));
           }
           const welcomeHistoryStart = engine.historyLength();
-          if (exactConfig) {
+          if (workerSession) {
+            const guidance =
+              "Your required worker can answer setup questions. To inspect or change this Gateway, use Settings or enter an exact config command here.";
+            welcome = welcomeOnly ? [await askWorker(), guidance].join("\n\n") : guidance;
+            engine.noteAssistantMessage(welcome);
+          } else if (exactConfig) {
             welcome =
               "Ready for exact config commands. Natural-language setup requires working inference.";
           } else if (params.welcomeVariant === "onboarding") {
@@ -497,13 +559,22 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
           if (!isSystemAgentInferenceUnavailableError(error)) {
             throw error;
           }
-          reject(errorShape(ErrorCodes.UNAVAILABLE, error.message));
+          reject(
+            errorShape(
+              ErrorCodes.UNAVAILABLE,
+              error.message,
+              workerSession
+                ? { details: buildSystemAgentInferenceUnavailableErrorDetails() }
+                : undefined,
+            ),
+          );
           return undefined;
         }
         session = {
           engine,
+          workerSession,
           welcome,
-          optionalWelcome: params.welcomeVariant === undefined && !persistWelcome,
+          optionalWelcome: !workerSession && params.welcomeVariant === undefined && !persistWelcome,
           ...(!exactConfig && params.welcomeVariant === "new-agent"
             ? { newAgentWelcome: welcome }
             : {}),
@@ -534,7 +605,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       }
       session.lastUsedAt = Date.now();
       if (welcomeOnly) {
-        if (params.welcomeVariant === "new-agent") {
+        if (params.welcomeVariant === "new-agent" && !session.workerSession) {
           const interaction = session.engine.decorateRejoinReply({ text: "", action: "none" });
           if (
             !interaction.wizardInputPending &&
@@ -585,6 +656,7 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
         const turnReply = await runSystemAgentChatInput({
           engine: session.engine,
           input: params,
+          ...(workerSession ? { askWorker } : {}),
         });
         if (!turnReply) {
           reject(errorShape(ErrorCodes.INVALID_REQUEST, "OpenClaw chat input is missing."));
@@ -632,6 +704,8 @@ export const systemAgentHandlers: GatewayRequestHandlers = {
       assertSessionStoresCurrent();
       respond(true, buildSystemAgentChatResult({ sessionId, reply }), undefined);
       return undefined;
+    }).finally(() => {
+      requestEnded = true;
     });
     if (pending) {
       const reply = await racePromiseWithAbortSignal(pending.completion, getAsyncWorkSignal());
