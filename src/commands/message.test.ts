@@ -612,6 +612,28 @@ describe("messageCommand", () => {
     expect(json).toHaveProperty("payload", sendResult);
   });
 
+  it("preserves topic icon identifiers and names in JSON", async () => {
+    const payload = {
+      ok: true,
+      topicIcons: [{ identifier: "5519256872244739201", name: "⭐" }],
+      total: 1,
+    };
+    runMessageActionMock.mockResolvedValueOnce({
+      kind: "action",
+      action: "emoji-list",
+      channel: "telegram",
+      handledBy: "plugin",
+      dryRun: false,
+      payload,
+    });
+    await messageCommand(
+      { action: "emoji-list", channel: "telegram", channelId: "-1001", topicIcons: true, json: true },
+      makeDeps(),
+      runtime,
+    );
+    expect(jsonOutput()).toHaveProperty("payload", payload);
+  });
+
   it("reports rejected polls truthfully in JSON output", async () => {
     const payload = { ok: false, error: "Poll rejected" };
     runMessageActionMock.mockResolvedValueOnce({
