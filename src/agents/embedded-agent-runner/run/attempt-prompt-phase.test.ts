@@ -39,6 +39,7 @@ import {
 } from "../session-prompt-state.js";
 import { runEmbeddedAttemptPromptPhase } from "./attempt-prompt-phase.js";
 import type { PromptSubmissionCall } from "./attempt-prompt-phase.test-support.js";
+import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
@@ -353,6 +354,64 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       messages,
     );
   });
+
+  it.each([true, false])(
+    "retains only the latest foreground overflow facts (system hook: %s)",
+    async (hooked) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      const state = createEmbeddedRunContextRecoveryState();
+      const accounting = state.beginAttempt(undefined);
+      input.attempt.onCompactionRequestBudget = accounting.onCompactionRequestBudget;
+      input.attempt.authProfileId = "one";
+      if (hooked) {
+        const assemble = expectDefined(
+          mocks.preparePromptAssembly.getMockImplementation(),
+          "prompt assembly",
+        );
+        mocks.preparePromptAssembly.mockImplementationOnce(async (...args) => ({
+          ...(await assemble(...args)),
+          hasSystemPromptHook: true as const,
+        }));
+      }
+      mocks.submitPrompt.mockImplementationOnce(async (call: PromptSubmissionCall) => {
+        expect(state.readOverflowSystemPrompt?.(input.attempt.model, "one")).toBe(
+          hooked ? "system" : undefined,
+        );
+        const pressure = expectDefined(call.prepareRequestTokenPressure, "foreground pressure");
+        pressure({ messages: [], systemPrompt: "After refresh" }, testModel);
+        const budget = state.compactionRequestBudget;
+        expect(budget).toBeDefined();
+        pressure({ messages: [], systemPrompt: "Nested checkpoint" });
+        expect(state.compactionRequestBudget).toBe(budget);
+      });
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+      expect(mocks.handlePromptError).not.toHaveBeenCalled();
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      const read = state.readOverflowSystemPrompt;
+      expect(read?.(testModel, "one")).toBe(hooked ? "After refresh" : undefined);
+      expect(read?.(testModel, "two")).toBeUndefined();
+      expect(read?.({ ...testModel, id: "fallback" }, "one")).toBeUndefined();
+      expect(read?.({ ...testModel, provider: "other" }, "one")).toBeUndefined();
+      expect(read?.({ ...testModel, baseUrl: "https://other.invalid" }, "one")).toBeUndefined();
+      expect(
+        read?.(
+          {
+            ...testModel,
+            api: testModel.api === "openai-responses" ? "openai-completions" : "openai-responses",
+          },
+          "one",
+        ),
+      ).toBeUndefined();
+
+      accounting.close();
+      const controller = new AbortController();
+      const next = state.beginAttempt(controller.signal);
+      accounting.onCompactionRequestBudget(undefined, read);
+      controller.abort();
+      next.onCompactionRequestBudget(undefined, read);
+      expect(state.readOverflowSystemPrompt).toBeUndefined();
+    },
+  );
 
   it("withholds prompt hooks and submission after its owner retires during context lookup", async () => {
     const fixture = createFixture();

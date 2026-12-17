@@ -31,7 +31,7 @@ beforeEach(() => {
   run.mockReset();
   prepare.mockReset();
 });
-function fallback(overrides: Partial<Parameters<typeof runWithModelFallback>[0]> = {}) {
+function fallback(overrides: Partial<Parameters<typeof runWithModelFallback>[0]>) {
   return runWithModelFallback({
     ...fallbackOptions,
     operatorAuthority: source(),

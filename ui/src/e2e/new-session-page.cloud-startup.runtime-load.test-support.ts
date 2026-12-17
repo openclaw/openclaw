@@ -230,15 +230,17 @@ async function recoverStartup(
     if (escape === "toast") {
       const automaticReload = page.waitForEvent("domcontentloaded");
       await button(page.locator("openclaw-toast-host"), discardStarts).click();
-      const dialog = page.locator('openclaw-modal-dialog[label="Unsent Incognito draft"]');
+      const review = button(page, "Review private draft");
       const outcome = await Promise.race([
         automaticReload.then(() => "reloaded" as const),
-        dialog.waitFor().then(() => "held" as const),
+        review.waitFor().then(() => "held" as const),
       ]);
       expect(outcome, "discarding a pending start must preserve a separate private draft").toBe(
         "held",
       );
       expect(await page.evaluate(() => performance.timeOrigin)).toBe(timeOrigin);
+      await review.click();
+      const dialog = page.locator('openclaw-modal-dialog[label="Unsent Incognito draft"]');
       expect(
         await dialog.getByRole("textbox", { name: "Draft text", exact: true }).inputValue(),
       ).toBe(separateDraft);

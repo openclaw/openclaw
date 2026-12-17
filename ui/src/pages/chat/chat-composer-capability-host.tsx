@@ -15,10 +15,10 @@ import { LoadingState } from "../../components/solid/loading-state.tsx";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
 import { buildToolsEffectiveRequestKey } from "../../lib/agents/tools-effective.ts";
 import { currentDisplayRuntimeConfig } from "../../lib/config/config-state-model.ts";
-import type { parseMcpTarget } from "../../lib/config/mcp-server-editor.ts";
 import {
   buildAddMcpServerPatch,
   MCP_SERVER_NAME_PATTERN,
+  parseMcpTarget,
   patchMcpServers,
 } from "../../lib/config/mcp-servers.ts";
 import { formatUiError, formatUiExternalText } from "../../lib/format-error.ts";
@@ -327,7 +327,6 @@ export class ChatComposerCapabilityHost {
     state: ComposerCapabilityState,
     session: GatewaySessionRow | undefined,
     form: McpServerForm,
-    parseTarget: typeof parseMcpTarget,
   ): Promise<void> {
     if (this.addBusy) {
       return;
@@ -344,7 +343,7 @@ export class ChatComposerCapabilityHost {
       this.publish();
       return;
     }
-    const config = parseTarget(form.target, form.transport);
+    const config = parseMcpTarget(form.target, form.transport);
     if (!config) {
       this.addError = t("mcpServers.targetInvalid");
       this.publish();
@@ -410,8 +409,8 @@ export class ChatComposerCapabilityHost {
         this.addError = null;
         this.publish();
       },
-      onSubmit: (form: McpServerForm, parseTarget: typeof parseMcpTarget) => {
-        void this.submitAddServer(context, state, session, form, parseTarget);
+      onSubmit: (form: McpServerForm) => {
+        void this.submitAddServer(context, state, session, form);
       },
       library: this.library.read
         ? {

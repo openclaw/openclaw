@@ -10,6 +10,7 @@ import {
   writeSessionPlacementRecovery,
 } from "../lib/sessions/session-placement-recovery.ts";
 import * as toast from "../lib/toast.ts";
+import { reviewPrivateComposerDraft } from "../pages/chat/components/private-composer-recovery-dialog.tsx";
 import { PendingSessionPlacementRecoveryState } from "../pages/new-session/session-placement-recovery-state.ts";
 import { restoreMocksAndGlobals } from "../test-helpers/mock-cleanup.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
@@ -691,8 +692,7 @@ describe("placement startup reload", () => {
         loadRuntime,
       });
       const handoff = createChatAttachmentHandoff(gateway);
-      const review = vi.fn(async () => false);
-      vi.spyOn(toast, "showToast").mockReturnValue(false);
+      const show = vi.spyOn(toast, "showToast").mockReturnValue(false);
       try {
         startup.start({ ...input, persistRecovery: false });
         await flushStartupMicrotasks();
@@ -707,7 +707,7 @@ describe("placement startup reload", () => {
             message: "Keep this separate private draft",
             attachments: [],
             fallbacks: {},
-            reviewPrivateDraft: review,
+            reviewPrivateDraft: reviewPrivateComposerDraft,
           });
         } else if (change === "start") {
           startup.start({
@@ -730,9 +730,7 @@ describe("placement startup reload", () => {
           expect(startup.hasPendingTurn(key)).toBe(false);
         }
         if (change === "private draft") {
-          expect(review).toHaveBeenCalledWith(
-            expect.objectContaining({ text: "Keep this separate private draft" }),
-          );
+          expect(show.mock.lastCall?.[0].actionLabel).toBe("Review private draft");
           expect(
             handoff.consume({
               owner: gateway.snapshot.client,

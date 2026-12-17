@@ -234,18 +234,23 @@ it("preserves authored false and an alternate verbosity on the OpenAI child", as
   const source = "extensions/openai/model-profiles/gpt-5.yml";
   const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
   const defaults = { tools: { parallelCalls: false }, generation: { verbosity: "high" } };
-  put(source, { ...profile, spec: { common: common(defaults) } });
+  const updated = { ...profile, spec: { common: common(defaults) } };
+  put(source, updated);
   const outputs = await generateModelProfileModules();
-  expect(outputs.get("src/agents/model-profiles/openai-gpt-5.generated.ts")).toContain(
-    JSON.stringify(defaults),
+  expect(outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts")).toContain(
+    JSON.stringify(updated),
   );
 });
 
 function setBuiltinLevel(plugin: string, leafName: string, level: string) {
   const source = `extensions/${plugin}/model-profiles/${leafName}.yml`;
   const profile = parseAgentProfileV2Yaml(readFileSync(new URL(source, root), "utf8"));
-  put(source, { ...profile, spec: { ...profile.spec, common: common({ reasoning: { level } }) } });
-  return `src/agents/model-profiles/${profile.metadata.name}.generated.ts`;
+  const updated = {
+    ...profile,
+    spec: { ...profile.spec, common: common({ reasoning: { level } }) },
+  };
+  put(source, updated);
+  return updated;
 }
 
 it.each([
@@ -277,9 +282,10 @@ it("keeps alternate supported levels and defaults normalized by the provider", a
   const muse = setBuiltinLevel("meta", "muse-spark-1.3", "minimal");
   const flash = setBuiltinLevel("qwen", "qwen-3-8-flash", "high");
   const outputs = await generateModelProfileModules();
-  expect(outputs.get(binary)).toContain('"level":"low"');
-  expect(outputs.get(muse)).toContain('"level":"minimal"');
-  expect(outputs.get(flash)).toContain('"level":"high"');
+  const hostProfiles = outputs.get("src/agents/model-profiles/plugin-bindings.generated.ts");
+  expect(hostProfiles).toContain(JSON.stringify(binary));
+  expect(hostProfiles).toContain(JSON.stringify(muse));
+  expect(hostProfiles).toContain(JSON.stringify(flash));
 });
 
 it.each([
@@ -321,13 +327,14 @@ it.each([
   async ({ providerId, slug, ids }) => {
     files.clear();
     const original = await generateModelProfileModules();
-    const host = setBuiltinLevel(providerId, slug, "low");
+    const updated = setBuiltinLevel(providerId, slug, "low");
+    const host = "src/agents/model-profiles/plugin-bindings.generated.ts";
     const plugin = `extensions/${providerId}/model-profiles/${slug}.generated.ts`;
     const outputs = await generateModelProfileModules();
     expect(
       [...outputs.keys()].filter((path) => outputs.get(path) !== original.get(path)).toSorted(),
     ).toEqual([plugin, host]);
-    expect(outputs.get(host)).toContain('"level":"low"');
+    expect(outputs.get(host)).toContain(JSON.stringify(updated));
     const fallback = expectDefined(outputs.get(plugin), "plugin fallback");
     for (const model of ids) {
       expect(fallback).toContain(`["${model}", "low"]`);

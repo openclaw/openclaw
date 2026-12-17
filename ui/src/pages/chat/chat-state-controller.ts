@@ -292,7 +292,13 @@ export function createChatState<TState extends ChatPageHost>(
           () => stateValue !== state || (!state.chatQueuedEdit && !hasPrivateDraft(state)),
           () => {
             if (!state.chatQueuedEdit && hasPrivateDraft(state)) {
-              void reviewPrivateDraft(state);
+              showToast({
+                severity: "error",
+                actionPrimary: true,
+                message: t("chat.privateDraftReload.blocked"),
+                actionLabel: t("chat.privateDraftReload.review"),
+                onAction: () => void reviewPrivateDraft(state),
+              });
               return;
             }
             const edit = state.chatQueuedEdit;
@@ -441,8 +447,8 @@ export function createChatState<TState extends ChatPageHost>(
     }
     const owner = captureChatComposerOwner(state);
     const fallback = hasPrivateComposerInput(state) ? undefined : privateFallback(state);
-    const draft = chatDraftForPersistence(state);
     const { sessionKey, connectionEpoch } = state;
+    const draft = chatDraftForPersistence(state);
     const chatMessage = fallback?.[1].message ?? draft.chatMessage;
     const chatMentions = fallback ? fallback[1].mentions : draft.chatMentions;
     const chatGoalDraftMode = fallback ? fallback[1].goalMode : state.chatGoalDraftMode;
@@ -453,22 +459,26 @@ export function createChatState<TState extends ChatPageHost>(
     const retryReload = state.captureComposerRecoveryReload?.();
     const review = {
       controller: new AbortController(),
-      isCurrent: () =>
-        stateValue === state &&
-        state.client === owner.client &&
-        isChatComposerOwnerCurrent(state, owner) &&
-        state.sessionKey === sessionKey &&
-        state.connectionEpoch === connectionEpoch &&
-        (fallback
-          ? state.chatComposerFallbackByScope[fallback[0]] === fallback[1]
-          : chatDraftForPersistence(state).chatMessage === chatMessage &&
-            chatDraftForPersistence(state).chatMentions === chatMentions &&
-            state.chatGoalDraftMode === chatGoalDraftMode &&
-            state.chatReplyTarget === chatReplyTarget &&
-            attachmentReadsValue === reads &&
-            reads.pendingReads === pendingReads &&
-            state.chatAttachments.length === attachments.length &&
-            attachments.every((attachment, index) => state.chatAttachments[index] === attachment)),
+      isCurrent: () => {
+        const current = chatDraftForPersistence(state);
+        return (
+          stateValue === state &&
+          state.client === owner.client &&
+          isChatComposerOwnerCurrent(state, owner) &&
+          state.sessionKey === sessionKey &&
+          state.connectionEpoch === connectionEpoch &&
+          (fallback
+            ? state.chatComposerFallbackByScope[fallback[0]] === fallback[1]
+            : current.chatMessage === chatMessage &&
+              current.chatMentions === chatMentions &&
+              state.chatGoalDraftMode === chatGoalDraftMode &&
+              state.chatReplyTarget === chatReplyTarget &&
+              attachmentReadsValue === reads &&
+              reads.pendingReads === pendingReads &&
+              state.chatAttachments.length === attachments.length &&
+              attachments.every((attachment, index) => state.chatAttachments[index] === attachment))
+        );
+      },
     };
     privateDraftReview = review;
     try {
@@ -506,7 +516,6 @@ export function createChatState<TState extends ChatPageHost>(
         ],
       );
       publishStateEffects();
-      privateDraftReview = undefined;
       await retryReload?.();
     } catch {
       if (review.isCurrent()) {
@@ -515,21 +524,21 @@ export function createChatState<TState extends ChatPageHost>(
     } finally {
       if (privateDraftReview === review) {
         privateDraftReview = undefined;
-        if (
-          !review.isCurrent() &&
-          stateValue === state &&
-          state.client === owner.client &&
-          state.sessionKey === sessionKey &&
-          hasPrivateDraft(state)
-        ) {
-          showToast({
-            severity: "error",
-            actionPrimary: true,
-            message: t("chat.privateDraftReload.changed"),
-            actionLabel: t("chat.privateDraftReload.review"),
-            onAction: () => void reviewPrivateDraft(state),
-          });
-        }
+      }
+      if (
+        !review.isCurrent() &&
+        stateValue === state &&
+        state.client === owner.client &&
+        state.sessionKey === sessionKey &&
+        hasPrivateDraft(state)
+      ) {
+        showToast({
+          severity: "error",
+          actionPrimary: true,
+          message: t("chat.privateDraftReload.changed"),
+          actionLabel: t("chat.privateDraftReload.review"),
+          onAction: () => void reviewPrivateDraft(state),
+        });
       }
     }
   }

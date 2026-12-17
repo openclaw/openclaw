@@ -1646,8 +1646,12 @@ const startupEnglish = {
     outboxRecoveryDeleteConfirm: {},
     outboxRecoveryDeleteConflict: {},
     privateDraftReload: {
+      blocked: "An unsent Incognito draft is keeping this tab open. Review it before refreshing.",
+      review: "Review private draft",
+      changed:
+        "The draft changed while you were reviewing it. It has not been discarded; review the current draft before refreshing.",
       unavailable:
-        "The private draft could not be opened. It remains in this tab; choose Reload to try again.",
+        "The private draft could not be opened. It remains in this tab; try Review private draft again.",
     },
     incognitoExpiredTitle: "Incognito session expired",
     incognitoExpiredBody:

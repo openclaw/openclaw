@@ -168,7 +168,6 @@ export function createChatAttachmentHandoff(
       }
       const retained = retainedPayloadIds();
       releaseChatAttachmentPayloads(attachments.filter((item) => !retained.has(item.id)));
-      activeReview = undefined;
       await retryStaleChunkReloadWhenReachable({ timeoutMs: 0, ...reloadOptions });
     } catch {
       if (current()) {
@@ -182,7 +181,14 @@ export function createChatAttachmentHandoff(
   };
   const unregister = registerControlUiReloadGuard(
     () => !privateEntry(),
-    () => void review(),
+    () =>
+      showToast({
+        severity: "error",
+        actionPrimary: true,
+        message: t("chat.privateDraftReload.blocked"),
+        actionLabel: t("chat.privateDraftReload.review"),
+        onAction: () => void review(),
+      }),
   );
 
   return {

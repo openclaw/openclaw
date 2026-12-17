@@ -241,6 +241,29 @@ it("separates Vercel prefix admission from exact profile selection", () => {
     if (profileId === leaf) {
       expect(before.defaultLevel).toBe("adaptive");
       expect(before.requestedDefaultLevel).toBeUndefined();
+      for (const [canonicalModelId, adaptive, admitted] of [
+        ["claude-opus-4-6", true, true],
+        ["claude-sonnet-4-6", true, false],
+        ["claude-haiku-4-5", false, false],
+      ] as const) {
+        const params = { ...row.params, canonicalModelId };
+        const backed = prepareCandidateModelProfile({
+          provider: id,
+          modelId: ref.model,
+          wireModelId: row.id,
+          runtime: "openclaw",
+          modelParams: params,
+          previous: prepared,
+        });
+        expect(backed.modelProfile.resolved.profileId).toBe(leaf);
+        const effective = resolveThinkingProfile({
+          ...query,
+          catalog: [{ ...row, params }],
+          preparedModelProfile: backed,
+        });
+        expect(effective.levels.some((level) => level.id === "adaptive")).toBe(adaptive);
+        expect(effective.requestedDefaultLevel).toBe(admitted ? "adaptive" : undefined);
+      }
       expect(
         resolveThinkingProfile({
           ...query,

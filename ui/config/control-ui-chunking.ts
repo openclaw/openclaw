@@ -99,6 +99,11 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/widget-sandbox-host.ts":
     case "ui/src/lib/reactive/window-message.ts":
       return "widget-sandbox-runtime";
+    case "ui/src/components/modal-dialog.tsx":
+    case "ui/src/components/solid/modal-dialog.tsx":
+    case "ui/src/components/solid/modal-dialog.css":
+    case "ui/src/components/solid/modal-scroll-lock.css":
+      return "route-controls-runtime";
     case "ui/src/app/control-ui-environment-presentation.runtime.ts":
       return "control-ui-environment-presentation";
     case "ui/src/pages/chat/chat-view-notices-content.tsx":
@@ -153,31 +158,40 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/chat/components/widget-preview-layout.ts":
     case "ui/src/lib/chat/youtube-video.ts":
     case "ui/src/lib/gateway-client-kind.ts":
+    case "ui/src/components/session-git-diff.tsx":
+    case "ui/src/lib/sessions/usage.ts":
     case "src/shared/weak-owner-map.ts":
     case "src/shared/agent-run-status.ts":
     case "ui/src/app/assistant-media.ts":
     case "ui/src/lib/image-download.ts":
+    case "ui/src/lib/download.ts":
     case "src/shared/html-escape.ts":
     case "src/utils/message-channel-constants.ts":
     case "src/utils/string-readers.ts":
     // Shared path helpers must stay neutral or settings pull in the chat bundle.
     case "ui/src/components/file-kind.ts":
     case "ui/src/lib/shortest-suffix-labels.ts":
+    case "ui/src/lib/reactive/application-native.ts":
     case "ui/src/lib/chat/follow-up-mode.ts":
     case "ui/src/lib/sessions/session-archive-reason.ts":
     case "ui/src/lib/sessions/session-message-subscriptions.runtime.ts":
     case "packages/gateway-client/src/session-subscriptions.ts":
+    case "ui/src/i18n/locales/en-session-skill-library.ts":
     case "ui/src/pages/plugins/detail-tabs.ts":
     case "ui/src/components/confirm-dialog.ts":
     case "ui/src/components/confirm-dialog-loading.tsx":
     case "ui/src/components/menu-surface.ts":
     case "ui/src/components/session-menu-data.ts":
     case "ui/src/components/session-placement-action.ts":
+    case "ui/src/lib/editor-links.ts":
+    case "ui/src/lib/sessions/session-menu-navigation.ts":
     case "src/config/required-worker-profile.ts":
+    case "ui/src/app/native-editor-locality.runtime.ts":
     case "ui/src/app/native-gateways.runtime.ts":
     case "ui/src/pages/plugins/icon-loader.ts":
     case "ui/src/components/desktop/desktop-source.ts":
     case "ui/src/components/solid/panel-loading-skeleton.tsx":
+    case "ui/src/components/solid/sanitized-html.tsx":
     case "ui/src/components/solid/checkbox.tsx":
     case "ui/src/lib/session-progress-cards.ts":
     case "ui/src/pages/templates/creator-publication.ts":
@@ -263,7 +277,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/pages/config/settings-section-header.tsx":
     case "ui/src/lib/reactive/live-checked.ts":
     case "ui/src/lib/reactive/observe-state.ts":
-    case "ui/src/lib/config-setting-id.ts":
       return "settings-controls-runtime";
     case "ui/src/lib/gateway-page-binding.ts":
     case "ui/src/lib/reactive/gateway-page.ts":
@@ -395,7 +408,6 @@ export function controlUiStableChunkName(id: string): string | undefined {
     case "ui/src/lib/skills-grouping.ts":
     case "ui/src/lib/skills/index.ts":
     case "ui/src/i18n/locales/en-skill-library.ts":
-    case "ui/src/i18n/locales/en-session-skill-library.ts":
     case "ui/src/i18n/locales/en-skills-browser.ts":
     case "ui/src/pages/skills/skill-status.tsx":
       return "skills-shared";

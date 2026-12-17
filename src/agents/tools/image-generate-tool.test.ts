@@ -2090,6 +2090,50 @@ describe("createImageGenerateTool", () => {
     expect(openaiProvider.authEnvVars).toEqual(["OPENAI_API_KEY"]);
   });
 
+  it("distinguishes per-mode geometry rejections from model-dependent option lists", async () => {
+    const provider: ImageGenerationProvider = createFalEditProvider();
+    const { generate, edit } = provider.capabilities;
+    generate.supportsGeometryByModel = { direct: true, variant: false };
+    edit.supportsGeometryByModel = { variant: false, direct: false };
+    generate.supportsSize = false;
+    edit.supportsResolution = false;
+    generate.supportsResolution = false;
+    provider.capabilities.geometry = {
+      sizes: ["1024x1024"],
+      sizesByModel: { other: [] },
+      aspectRatios: ["1:1"],
+      resolutions: ["1K"],
+    };
+    provider.capabilities.output = {
+      qualities: ["auto"],
+      formats: ["png"],
+      formatsByModel: { other: ["jpeg"] },
+      backgroundsByModel: { other: ["opaque"] },
+    };
+    vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+      provider,
+    ]);
+    const tool = createToolWithPrimaryImageModel("fal/fal-ai/flux/dev");
+    const list = async () => resultText(await tool.execute("call-geometry", { action: "list" }));
+    const text = await list();
+    expect(text).toContain("generate: no size, aspectRatio or resolution for variant");
+    expect(text).toContain("edit: no size, aspectRatio or resolution for direct, variant");
+    expect(text).toContain("sizes (edit only) 1024x1024 (varies by model)");
+    expect(text).toContain("aspect ratios (generate only) 1:1");
+    expect(text).not.toContain("resolutions 1K");
+    expect(text).toContain(
+      "qualities auto; formats png (varies by model); backgrounds (varies by model)",
+    );
+    edit.supportsGeometryByModel = { direct: false, variant: false };
+    expect(await list()).toBe(text);
+    edit.enabled = false;
+    const generateOnly = await list();
+    expect(generateOnly).not.toContain("edit: no size");
+    expect(generateOnly).not.toContain("1024x1024");
+    generate.supportsGeometryByModel = { ["model".repeat(60)]: false };
+    expect(await list()).toContain("generate: no size, aspectRatio or resolution for some models");
+  });
+
   it("reports model-specific edit limits in provider listings", async () => {
     vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
       createFalEditProvider({
@@ -2108,6 +2152,38 @@ describe("createImageGenerateTool", () => {
 
     expect(resultText(result)).toContain("editing up to 14 refs depending on model");
   });
+
+  it.each([false, true])(
+    "lists editing on the correct model when the base supports editing: %s",
+    async (baseEdit) => {
+      const provider = createFalEditProvider({ defaultModel: "base", models: ["base", "variant"] });
+      const { generate, edit } = provider.capabilities;
+      edit.enabled = baseEdit;
+      vi.spyOn(imageGenerationRuntime, "listRuntimeImageGenerationProviders").mockReturnValue([
+        {
+          ...provider,
+          capabilitiesByModel: { variant: { generate, edit: { ...edit, enabled: !baseEdit } } },
+        },
+      ]);
+      const tool = createToolWithPrimaryImageModel("fal/base");
+      const result = await tool.execute("call-list-edit-modes", { action: "list" });
+      const generationOnly = baseEdit ? "variant" : "base";
+      const editable = baseEdit ? "base" : "variant";
+      expect(resultText(result)).toContain(`model ${generationOnly}: modes=generate`);
+      expect(resultText(result)).not.toContain(`model ${generationOnly}: modes=generate/edit`);
+      expect(resultDetails(result)).toMatchObject({
+        providers: [
+          {
+            modes: ["generate", "edit"],
+            catalog: expect.arrayContaining([
+              expect.objectContaining({ model: generationOnly, modes: ["generate"] }),
+              expect.objectContaining({ model: editable, modes: ["generate", "edit"] }),
+            ]),
+          },
+        ],
+      });
+    },
+  );
 
   it("surfaces capabilitiesByModel overrides in list summary and catalog entries", async () => {
     const baseCapabilities: ImageGenerationProvider["capabilities"] = {

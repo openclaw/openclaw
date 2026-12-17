@@ -5,6 +5,7 @@ import {
   registerControlUiReloadGuard as registerGuard,
   canReloadControlUiDocument,
 } from "../../app/document-reload-guard.ts";
+import type { ReviewPrivateComposerDraft } from "../../lib/chat/private-composer-recovery-types.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { createInitializationContext } from "./chat-application-context.test-support.ts";
@@ -14,11 +15,10 @@ import { chatOfflineQueueStorageError as storageError } from "./chat-send-suppor
 import { createChatState } from "./chat-state-controller.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createPageState } from "./chat-state-page.ts";
-import { handleChatInputHistoryKey } from "./input-history.ts";
 import { QUEUED_MESSAGE_EDIT_CONFLICT_ERROR as conflict } from "./queued-message-edit.ts";
 
 const recovery = vi.hoisted(() => ({
-  review: vi.fn<() => Promise<boolean>>(),
+  review: vi.fn<ReviewPrivateComposerDraft>(),
   toast: vi.fn<(options: { onAction?: () => void; message: string }) => boolean>(() => true),
 }));
 const historyError = "History could not be refreshed";
@@ -72,71 +72,38 @@ it.each([
   },
 );
 
-it.each(["edit", "guard", "discard", "fallback", "remaining fallback"] as const)(
+it.each(["edit", "guard", "discard", "fallback"] as const)(
   "keeps private-draft discard scoped during %s",
   async (scenario) => {
     const { state, dispose } = createControllerFixture();
     const sessionKey = "agent:main:dashboard:incognito-private-review";
     state.sessionKey = sessionKey;
     state.chatMessage = "captured private text";
-    if (scenario === "edit" || scenario === "discard") {
-      state.chatMessages = [{ role: "user", content: "earlier prompt" }];
-      expect(
-        handleChatInputHistoryKey(state, {
-          key: "ArrowUp",
-          selectionStart: 0,
-          selectionEnd: 0,
-        }),
-      ).toBe(true);
-      expect(state.chatMessage).toBe("earlier prompt");
-    }
-    if (scenario === "fallback" || scenario === "remaining fallback") {
+    if (scenario === "fallback") {
       const fallback = { message: "fallback", attachments: [] };
       storeChatComposerMemoryFallback(state, { sessionKey }, fallback);
-      if (scenario === "fallback") {
-        state.chatMessage = "";
-      }
+      state.chatMessage = "";
     }
     const pending = createDeferred<boolean>();
-    const nextReview = createDeferred<boolean>();
-    recovery.review.mockReturnValueOnce(pending.promise).mockReturnValueOnce(nextReview.promise);
-    const reload = vi.fn(async () => canReloadControlUiDocument(true));
+    recovery.review.mockReturnValue(pending.promise);
+    const reload = vi.fn(async () => canReloadControlUiDocument());
     state.captureComposerRecoveryReload = () => reload;
     const releaseOther = scenario === "guard" ? registerGuard(() => false, noop) : noop;
     onTestFinished(releaseOther);
     expect(canReloadControlUiDocument(true)).toBe(false);
+    recovery.toast.mock.lastCall?.[0].onAction?.();
     expect(recovery.review).toHaveBeenCalledOnce();
-    expect(recovery.review).toHaveBeenCalledWith(
-      expect.objectContaining({
-        text: scenario === "fallback" ? "fallback" : "captured private text",
-      }),
-    );
     if (scenario === "edit") {
       state.handleChatDraftChange("newer private edit", []);
     }
     pending.resolve(true);
     await pending.promise;
     expect(state.chatMessage).toBe(scenario === "edit" ? "newer private edit" : "");
-    if (scenario === "remaining fallback") {
-      expect(recovery.review).toHaveBeenLastCalledWith(
-        expect.objectContaining({ text: "fallback" }),
-      );
-      expect(canReloadControlUiDocument()).toBe(false);
-      nextReview.resolve(true);
-      await nextReview.promise;
-      expect(recovery.toast).not.toHaveBeenCalled();
-    }
-    if (scenario === "fallback" || scenario === "remaining fallback") {
+    if (scenario === "fallback") {
       expect(state.chatComposerFallbackByScope).toEqual({});
     }
     const outcomes = await Promise.all(reload.mock.results.map(({ value }) => value));
-    expect(outcomes).toEqual(
-      scenario === "edit"
-        ? []
-        : scenario === "remaining fallback"
-          ? [false, true]
-          : [scenario !== "guard"],
-    );
+    expect(outcomes).toEqual(scenario === "edit" ? [] : [scenario !== "guard"]);
     if (scenario === "edit") {
       expect(recovery.toast.mock.lastCall?.[0].message).toContain("draft changed");
     }
@@ -146,13 +113,34 @@ it.each(["edit", "guard", "discard", "fallback", "remaining fallback"] as const)
   },
 );
 
-it("does not treat browsing an earlier private prompt as an unsent draft", () => {
+it("reviews the reserved Incognito draft during prompt recall", async () => {
   const { state } = createControllerFixture();
-  state.sessionKey = "agent:main:dashboard:incognito-history";
-  state.chatMessages = [{ role: "user", content: "earlier prompt" }];
+  state.sessionKey = "agent:main:dashboard:incognito-private-review";
+  const earlier = "earlier prompt";
+  state.chatMessages = [{ role: "user", content: [{ type: "text", text: earlier }] }];
+  const draft = "@Alex keep this draft";
+  const mentions = [{ profileId: "alex", start: 0, end: 5 }];
+  state.handleChatDraftChange(draft, mentions);
   expect(
-    handleChatInputHistoryKey(state, { key: "ArrowUp", selectionStart: 0, selectionEnd: 0 }),
+    state.handleChatInputHistoryKey({ key: "ArrowUp", selectionStart: 0, selectionEnd: 0 }),
   ).toBe(true);
-  expect(state.chatMessage).toBe("earlier prompt");
-  expect(canReloadControlUiDocument()).toBe(true);
+  expect(state.chatMessage).toBe(earlier);
+
+  const pending = createDeferred<boolean>();
+  recovery.review.mockReturnValue(pending.promise);
+  expect(canReloadControlUiDocument(true)).toBe(false);
+  recovery.toast.mock.lastCall?.[0].onAction?.();
+  expect(recovery.review).toHaveBeenCalledOnce();
+  const [review] = recovery.review.mock.lastCall!;
+  expect(review.text).toBe(draft);
+
+  expect(
+    state.handleChatInputHistoryKey({ key: "ArrowDown", selectionStart: 0, selectionEnd: 0 }),
+  ).toBe(true);
+  expect(state).toMatchObject({ chatMessage: draft, chatMentions: mentions });
+  expect(review.isCurrent()).toBe(true);
+  state.handleChatDraftChange(draft, []);
+  expect(review.isCurrent()).toBe(false);
+  pending.resolve(false);
+  await pending.promise;
 });

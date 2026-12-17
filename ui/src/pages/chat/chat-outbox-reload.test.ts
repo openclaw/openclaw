@@ -26,6 +26,7 @@ import { beginQueuedMessageEdit, cancelQueuedMessageEdit } from "./queued-messag
 vi.mock("./components/private-composer-recovery-dialog.tsx", async (original) => ({
   ...(await original<typeof import("./components/private-composer-recovery-dialog.tsx")>()),
   reviewPrivateComposerDraft: vi.fn(),
+  preloadPrivateComposerRecovery: vi.fn(async () => undefined),
 }));
 vi.mock("../../lib/toast.ts", async (original) => ({
   ...(await original<typeof import("../../lib/toast.ts")>()),
@@ -121,6 +122,9 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
   events.publish({ ...events.gateway.snapshot, phase: "reload-required" });
   const open = async () => {
     expect(canReloadControlUiDocument(true)).toBe(false);
+    const action = vi.mocked(showToast).mock.calls.at(-1)?.[0].onAction;
+    expect(action).toBeTypeOf("function");
+    action!();
     await Promise.resolve();
     await Promise.resolve();
   };
@@ -174,20 +178,15 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
     },
     true,
   );
-  const nextReview = createDeferred<boolean>();
-  vi.mocked(retryStaleChunkReloadWhenReachable).mockImplementation(async () =>
-    canReloadControlUiDocument(true),
-  );
-  review.mockResolvedValueOnce(true).mockReturnValueOnce(nextReview.promise);
+  review.mockResolvedValueOnce(true);
   await open();
   expect(owner.hasVolatile(host, item.id)).toBe(false);
   expect(retryStaleChunkReloadWhenReachable).toHaveBeenCalledOnce();
-  expect(review).toHaveBeenLastCalledWith(expect.objectContaining({ text: another.text }));
   expect(owner.hasVolatile(replacement, another.id)).toBe(true);
   expect(canReloadControlUiDocument()).toBe(false);
   expect(getChatAttachmentDataUrl(attachment)).not.toBeNull();
-  nextReview.resolve(true);
-  await nextReview.promise;
+  review.mockResolvedValueOnce(true);
+  await open();
   expect(owner.hasVolatile(replacement, another.id)).toBe(false);
   expect(canReloadControlUiDocument()).toBe(true);
   expect(getChatAttachmentDataUrl(attachment)).toBeNull();
