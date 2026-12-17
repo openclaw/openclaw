@@ -230,7 +230,8 @@ async function resolveCliThreadRequest(action: CliThreadAction, args: Record<str
   );
   try {
     return await withPluginRuntimeRegistryScope(inspection.registry, async () => {
-      const requestedChannel = channel ?? resolveMessageTargetChannel(args.target, inspection.registry);
+      const requestedChannel =
+        channel ?? resolveMessageTargetChannel(args.target, inspection.registry);
       const selected = await selectMessageChannel(config, requestedChannel);
       if ("disabled" in selected) {
         const [only] = selected.disabled;
