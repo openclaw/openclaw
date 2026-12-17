@@ -706,6 +706,8 @@ jobs:
         env:
           ADMISSION_SELECTED_ROOT: ${{ github.workspace }}/target
           ADMISSION_SELECTED_SHA: ${{ steps.resolve.outputs.sha }}
+          PUBLICATION_REQUIRED: ${{ steps.publication_request.outputs.required }}
+          RELEASE_TAG: ${{ steps.release_inputs.outputs.release_tag }}
         run: |
           set -euo pipefail
           if [[ "$(jq -r '.sourceHistory' "$RUNNER_TEMP/frozen-admission-selection.json")" == true ]]; then
@@ -718,6 +720,13 @@ jobs:
           import { readFileSync } from 'node:fs';
           import { execFileSync } from 'node:child_process';
           const paths = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/frozen-admission-selection.json`, 'utf8')).sourcePaths;
+          const stable = process.env.RELEASE_TAG?.match(/^v([0-9]{4}\.[1-9][0-9]*\.[1-9][0-9]*)(-[1-9][0-9]*)?$/u);
+          if (stable && process.env.PUBLICATION_REQUIRED === 'true') {
+            paths.push('CHANGELOG.md');
+            for (const version of new Set([stable[1], stable[0].slice(1)])) {
+              paths.push('CHANGELOG/' + version + '.md', 'CHANGELOG/records/' + version + '.md');
+            }
+          }
           const git = (...args) => execFileSync('git', ['-C', process.env.ADMISSION_SELECTED_ROOT, ...args], { timeout: 120000, maxBuffer: 64 * 1024 * 1024 });
           if (!paths.length) process.exit(0);
           const objects = git('ls-tree', '-r', '--format=%(objectname)', process.env.ADMISSION_SELECTED_SHA, '--', ...paths).toString().trim().split('\n').filter(Boolean);
@@ -987,6 +996,20 @@ jobs:
               echo "- Codex plugin spec: \`${CODEX_PLUGIN_SPEC}\`"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check previous stable patch carry
+        if: steps.publication_request.outputs.required == 'true'
+        working-directory: workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLICATION_TARGET_ROOT: ${{ github.workspace }}/target
+          PUBLICATION_TARGET_SHA: ${{ steps.resolve.outputs.sha }}
+          PUBLICATION_TARGET_VERSION: ${{ steps.release_inputs.outputs.target_version }}
+          RELEASE_TAG: ${{ steps.release_inputs.outputs.release_tag }}
+        run: |
+          node scripts/check-release-stable-carry.mts --qualify \
+            "$RUNNER_TEMP/publication-admission.json" "$RELEASE_TAG" \
+            "$PUBLICATION_TARGET_SHA" "$PUBLICATION_TARGET_ROOT"
 
   plugin_compatibility_readiness:
     name: Check release source readiness

@@ -1,8 +1,11 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
+import { parse } from "yaml";
+import { createPublicationAdmission } from "../../scripts/full-release-publication-contract.mjs";
 import { releaseManifestChildEvidence } from "../../scripts/lib/full-release-manifest.mjs";
 import {
   evaluateReleaseBootstrapGate,
@@ -10,6 +13,7 @@ import {
   evaluateStableRollbackDrill,
 } from "../../scripts/lib/release-publish-gates.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
+import { registryRecord, sourceFact } from "./full-release-validation-state.test-support.js";
 import { expectGate, fixtureGit } from "./release-publish.test-support.js";
 
 const tempRoots = useAutoCleanupTempDirTracker(afterEach);
@@ -198,19 +202,196 @@ it("refuses promotion when the record predates the observed npm latest", () => {
     manifestPath,
     JSON.stringify({ publicationAdmission: { observations: { npm: [core] } } }),
   );
-  const result = spawnSync(
-    process.execPath,
-    [
-      resolve("scripts/check-release-stable-carry.mts"),
-      manifestPath,
-      "v2099.1.3",
-      git("rev-parse", "HEAD"),
-      "v2099.1.2",
-    ],
-    { cwd: root, encoding: "utf8" },
-  );
+  const check = (latest: string) =>
+    spawnSync(
+      process.execPath,
+      [
+        resolve("scripts/check-release-stable-carry.mts"),
+        manifestPath,
+        "v2099.1.3",
+        git("rev-parse", "HEAD"),
+        latest,
+      ],
+      { cwd: root, encoding: "utf8" },
+    );
+  const result = check("v2099.1.2");
   expect(result.status).toBe(1);
   expect(result.stderr).toContain("contribution record does not name v2099.1.2");
+  expect(check("v2099.1.1").stderr).toContain("npm latest moved from v2099.1.2 to v2099.1.1");
+  expect(check("v2099.1.3").status).toBe(0);
+});
+
+it("checks the admitted stable predecessor against the frozen candidate in FRV", () => {
+  const root = tempRoots.make("frv-stable-carry-");
+  const remote = join(root, "remote");
+  mkdirSync(join(remote, "src"), { recursive: true });
+  const git = fixtureGit(remote, "Release Fixture", "fixture@example.com", true);
+  git("init", "-q");
+  git("config", "uploadpack.allowFilter", "true");
+  git("config", "uploadpack.allowReachableSHA1InWant", "true");
+  writeFileSync(join(remote, "src/example.ts"), "export const fixed = false;\n");
+  writeFileSync(join(remote, "package.json"), '{"files":["src/"]}\n');
+  git("add", ".");
+  git("commit", "-qm", "base");
+  for (let i = 0; i < 4; i++) {
+    git("commit", "--allow-empty", "-qm", "shared history " + i);
+  }
+  const base = git("rev-parse", "HEAD").trim();
+  git("tag", "v2026.9.7");
+  writeFileSync(join(remote, "src/example.ts"), "export const fixed = true;\n");
+  git("commit", "-qam", "fix: preserve previous behavior (#42)");
+  const previous = git("rev-parse", "HEAD").trim();
+  git("tag", "-a", "v2026.9.8", "-m", "published stable");
+  git("checkout", "-qb", "candidate", base);
+  mkdirSync(join(remote, "CHANGELOG/records"), { recursive: true });
+  writeFileSync(join(remote, "CHANGELOG.md"), "<!-- openclaw:split-changelog -->\n");
+  const freeze = (baseline: string, exception = "") => {
+    const record = `### Complete contribution record
+
+This audited record covers the complete ${baseline}..${base} history: 0 merged PRs.
+${exception}`;
+    writeFileSync(join(remote, "CHANGELOG/2026.9.9.md"), "## 2026.9.9\n\n" + record);
+    writeFileSync(join(remote, "CHANGELOG/records/2026.9.9.md"), "## 2026.9.9\n\n" + record);
+    git("add", "CHANGELOG", "CHANGELOG.md");
+    git("commit", "-qm", "freeze notes");
+    return git("rev-parse", "HEAD").trim();
+  };
+  const stale = freeze("v2026.9.7");
+  const missing = freeze("v2026.9.8");
+  const excepted = freeze("v2026.9.8", "Not carried from v2026.9.8 #42: superseded.\n");
+  mkdirSync(join(root, "bin"));
+  writeFileSync(
+    join(root, "bin/gh"),
+    `#!/bin/sh
+case "$2" in
+  "repos/openclaw/openclaw/commits/refs%2Ftags%2Fv$LATEST") echo "$LATEST_SHA" ;;
+  "repos/openclaw/openclaw/compare/$LATEST_SHA...$PUBLICATION_TARGET_SHA?per_page=1&page=2") echo "$COMPARISON" ;;
+  *) exit 64 ;;
+esac
+`,
+    { mode: 0o700 },
+  );
+  const workflow: { jobs: { resolve_target: { steps: Array<{ name: string; run?: string }> } } } =
+    parse(readFileSync(".github/workflows/full-release-validation.yml", "utf8"));
+  const commands = ["Acquire selected contract objects", "Check previous stable patch carry"].map(
+    (name) => {
+      const run = workflow.jobs.resolve_target.steps.find((step) => step.name === name)?.run;
+      if (!run) {
+        throw new Error("Missing workflow step: " + name);
+      }
+      return run;
+    },
+  );
+  writeFileSync(join(root, "frozen-admission-selection.json"), '{"sourcePaths":[]}');
+
+  const qualify = (
+    candidate: string,
+    label: string,
+    {
+      admittedSha = candidate,
+      shallow = true,
+      latest = "2026.9.8",
+      latestSha = previous,
+      releaseTag = "v2026.9.9",
+      packageVersion = "2026.9.9",
+    } = {},
+  ) => {
+    const target = join(root, label);
+    git("branch", label, candidate);
+    git(
+      "clone",
+      "-q",
+      "--no-tags",
+      "--single-branch",
+      ...(shallow ? ["--depth=1", "--filter=blob:none"] : []),
+      "--sparse",
+      "--branch=" + label,
+      pathToFileURL(remote).href,
+      target,
+    );
+    const source = sourceFact({ candidateSha: admittedSha });
+    const record = registryRecord(source);
+    const { binding, observations } = record.publicationAdmission;
+    const npm = observations.npm.map((row) =>
+      row.outcome === "observed"
+        ? {
+            ...row,
+            state: {
+              ...row.state,
+              latestVersion: latest,
+              selectedVersionExists: latest === row.version,
+            },
+          }
+        : row,
+    );
+    record.publicationAdmission = createPublicationAdmission(
+      source,
+      { ...observations, npm },
+      binding.artifact,
+      binding.admittedAt,
+    );
+    writeFileSync(join(root, "publication-admission.json"), JSON.stringify(record));
+    const ahead = Number(git("rev-list", "--count", previous + ".." + candidate));
+    const trace = join(root, label + ".trace");
+    const result = spawnSync("bash", ["-e", "-c", commands.join("\n")], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: join(root, "bin") + delimiter + process.env.PATH,
+        GITHUB_REPOSITORY: "openclaw/openclaw",
+        GITHUB_SHA: source.workflow.sha,
+        GIT_TRACE: trace,
+        RUNNER_TEMP: root,
+        RELEASE_TAG: releaseTag,
+        PUBLICATION_TARGET_VERSION: packageVersion,
+        PUBLICATION_REQUIRED: "true",
+        ADMISSION_SELECTED_ROOT: target,
+        ADMISSION_SELECTED_SHA: candidate,
+        PUBLICATION_TARGET_ROOT: target,
+        PUBLICATION_TARGET_SHA: candidate,
+        LATEST: latest,
+        LATEST_SHA: latestSha,
+        COMPARISON: JSON.stringify({
+          ahead_by: ahead,
+          behind_by: 1,
+          merge_base_commit: { sha: base },
+        }),
+      },
+    });
+    if (!shallow) {
+      const targetGit = fixtureGit(target, "Release Fixture", "fixture@example.com", true);
+      expect.soft(targetGit("rev-parse", "--is-shallow-repository").trim()).toBe("false");
+      const predecessorFetch = readFileSync(trace, "utf8")
+        .split("\n")
+        .find((line) => line.includes("built-in: git fetch ") && line.includes(previous));
+      expect.soft(predecessorFetch ?? "").toContain(previous);
+      expect.soft(predecessorFetch ?? "").not.toMatch(/--(?:depth|filter)(?:=|\s)/u);
+    }
+    return result;
+  };
+  expect(qualify(stale, "stale").stderr).toContain("contribution record does not name v2026.9.8");
+  const omitted = qualify(missing, "missing");
+  expect(omitted.status).toBe(1);
+  expect(omitted.stderr).toContain("- #42 fix: preserve previous behavior");
+  const recorded = qualify(excepted, "excepted");
+  expect(recorded.status, recorded.stderr).toBe(0);
+  const unshallowed = qualify(excepted, "nonshallow", { shallow: false });
+  expect(unshallowed.status, unshallowed.stderr).toBe(0);
+  const mismatch = qualify(excepted, "wrong-sha", { admittedSha: missing });
+  expect(mismatch.status).toBe(1);
+  expect(mismatch.stderr).toMatch(/candidate|target/i);
+  const promoted = qualify(excepted, "promoted", { latest: "2026.9.9", latestSha: excepted });
+  expect(promoted.status, promoted.stderr).toBe(0);
+  const wrongTagTarget = qualify(excepted, "retagged", { latest: "2026.9.9" });
+  expect(wrongTagTarget.status).toBe(1);
+  expect(wrongTagTarget.stderr).toContain("does not match the exact candidate");
+  const correction = qualify(excepted, "correction", { releaseTag: "v2026.9.9-2" });
+  expect.soft(correction.status, correction.stderr).toBe(0);
+  const wrongVersion = qualify(excepted, "wrong-version", {
+    releaseTag: "v2026.9.9-2",
+    packageVersion: "2026.9.9-2",
+  });
+  expect(wrongVersion.stderr).toContain("package version");
 });
 
 it("runs without installed dependencies", () => {

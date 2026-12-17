@@ -1,24 +1,44 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import {
+  validatePublicationAdmissionBinding,
+  type PublicationSourceFact,
+} from "./full-release-publication-contract.mjs";
 import { isRecord } from "./lib/record-shared.mjs";
 import { frozenStableBaseline, validateStableCarry } from "./lib/release-stable-carry.mts";
 import { classifyReleaseTrain, parseReleaseVersion } from "./lib/release-version.mjs";
+import { runReleaseToolingGh } from "./release-tooling-identity.mjs";
 import { loadPublicationReleaseNotes } from "./render-github-release-notes.mts";
 
-export function checkPublishedStableCarry(
-  manifest: unknown,
+function resolveStableTagSha(tag: string) {
+  const ref = encodeURIComponent("refs/tags/" + tag);
+  const sha = runReleaseToolingGh([
+    "api",
+    "repos/" + process.env.GITHUB_REPOSITORY + "/commits/" + ref,
+    "--jq",
+    ".sha",
+  ]).trim();
+  if (!/^[a-f0-9]{40}$/u.test(sha)) {
+    throw new Error("The stable tag " + tag + " did not resolve to an exact commit.");
+  }
+  return sha;
+}
+
+function checkStableCarry(
+  evidence: unknown,
   tag: string,
   targetSha: string,
-  currentLatest: string,
+  currentLatest: string | null,
   historyRoot = process.cwd(),
   toolingRoot?: string,
   candidateRoot = historyRoot,
   fetchHistory = false,
+  packageVersion = tag.slice(1),
 ) {
   if (currentLatest === tag) {
     return;
   }
-  const admission = isRecord(manifest) && manifest.publicationAdmission;
+  const admission = isRecord(evidence) && evidence.publicationAdmission;
   const observations = isRecord(admission) && admission.observations;
   const rows = isRecord(observations) && observations.npm;
   const core = Array.isArray(rows)
@@ -28,7 +48,7 @@ export function checkPublishedStableCarry(
           (row) =>
             row.name === "openclaw" &&
             row.required === true &&
-            row.version === tag.slice(1) &&
+            row.version === packageVersion &&
             row.outcome === "observed",
         )
     : undefined;
@@ -37,8 +57,17 @@ export function checkPublishedStableCarry(
   if (!parsed || classifyReleaseTrain(parsed) !== "stable") {
     throw new Error("Publication evidence has no observed previous stable for openclaw@latest.");
   }
-  const previous = `v${parsed.version}`;
-  if (currentLatest !== previous) {
+  const previous = "v" + parsed.version;
+  let previousSha: string | undefined;
+  if (currentLatest === null) {
+    previousSha = resolveStableTagSha(previous);
+    if (previous === "v" + packageVersion) {
+      if (previousSha !== targetSha) {
+        throw new Error("The already-promoted stable tag does not match the exact candidate.");
+      }
+      return;
+    }
+  } else if (currentLatest !== previous) {
     throw new Error(
       `npm latest moved from ${previous} to ${currentLatest}. Refresh publication evidence.`,
     );
@@ -56,6 +85,7 @@ export function checkPublishedStableCarry(
     tag,
     targetSha,
     previous,
+    previousSha,
     record,
     fetchHistory,
   })) {
@@ -63,23 +93,68 @@ export function checkPublishedStableCarry(
   }
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const args = process.argv.slice(2);
-  const fetchHistory = args[0] === "--fetch-history";
-  const [path, tag, sha, latest, historyRoot, toolingRoot, candidateRoot] = args.slice(
-    fetchHistory ? 1 : 0,
-  );
-  if (!path || !tag || !sha || !latest) {
-    throw new Error("Pass the manifest, release tag, target SHA and current npm latest tag.");
+export { checkStableCarry as checkPublishedStableCarry };
+
+function checkQualificationStableCarry(
+  record: { sourceAdmission: PublicationSourceFact },
+  tag: string,
+  targetSha: string,
+  root: string,
+) {
+  const admission = validatePublicationAdmissionBinding(record, {
+    publicationAdmissionContract: "1",
+    targetSha,
+  });
+  const { repository, publicationSelection, projection, workflow } = record.sourceAdmission;
+  if (publicationSelection?.npmDistTag !== "latest" || !publicationSelection.publishOpenclawNpm) {
+    return;
   }
-  checkPublishedStableCarry(
-    JSON.parse(readFileSync(path, "utf8")),
+  if (
+    !admission ||
+    !projection ||
+    projection.version !== process.env.PUBLICATION_TARGET_VERSION ||
+    repository !== process.env.GITHUB_REPOSITORY ||
+    workflow.sha !== process.env.GITHUB_SHA
+  ) {
+    throw new Error(
+      "Stable carry requires publication admission bound to this repository, workflow and package version.",
+    );
+  }
+  checkStableCarry(
+    record,
     tag,
-    sha,
-    latest,
-    historyRoot,
-    toolingRoot,
-    candidateRoot,
-    fetchHistory,
+    targetSha,
+    null,
+    root,
+    process.cwd(),
+    root,
+    true,
+    projection.version,
   );
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const mode = process.argv[2];
+  const [path, tag, sha, latestOrRoot, historyRoot, toolingRoot, candidateRoot] =
+    process.argv.slice(mode === "--qualify" || mode === "--fetch-history" ? 3 : 2);
+  if (!path || !tag || !sha || !latestOrRoot) {
+    throw new Error(
+      "Pass publication evidence, release tag, target SHA and npm latest tag (or FRV target root with --qualify).",
+    );
+  }
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  if (mode === "--qualify") {
+    checkQualificationStableCarry(record, tag, sha, latestOrRoot);
+  } else {
+    checkStableCarry(
+      record,
+      tag,
+      sha,
+      latestOrRoot,
+      historyRoot,
+      toolingRoot,
+      candidateRoot,
+      mode === "--fetch-history",
+    );
+  }
 }
