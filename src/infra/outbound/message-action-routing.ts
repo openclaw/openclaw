@@ -208,8 +208,14 @@ export async function prepareMessageAgentBinding(params: {
     // lookup, then apply the destination rules to the selected sender.
     const directoryAccountId = binding();
     if (params.telegramPostingRestrictions?.length) {
-      const sender = normalizeAccountId(directoryAccountId ?? resolveChannelDefaultAccountId({ plugin, cfg }));
-      if (params.telegramPostingRestrictions.some((rule) => rule.accountId === sender && !rule.conversations)) {
+      const sender = normalizeAccountId(
+        directoryAccountId ?? resolveChannelDefaultAccountId({ plugin, cfg }),
+      );
+      if (
+        params.telegramPostingRestrictions.some(
+          (rule) => rule.accountId === sender && !rule.conversations,
+        )
+      ) {
         throw telegramPostingDenied(sender);
       }
     }
@@ -331,7 +337,9 @@ export async function prepareMessageRoute(params: {
       action,
       normalized,
       plugin: channelPlugin,
-      deferTarget: Boolean(input.messageActionAuthorization?.scheduled && isScheduledMessageWriteAction(action)),
+      deferTarget: Boolean(
+        input.messageActionAuthorization?.scheduled && isScheduledMessageWriteAction(action),
+      ),
       telegramPostingRestrictions: postingRestrictions,
       assertCurrent: input.messageActionAuthorization?.scheduled
         ? captureMessageDeliveryAuthority(input)
@@ -355,13 +363,16 @@ export async function prepareMessageRoute(params: {
     const sender = normalizeAccountId(accountId);
     telegramPostingRestrictions = postingRestrictions.filter((rule) => rule.accountId === sender);
     if (preparedThreadTarget) {
-      assertTelegramPostingAllowed({
-        accountId,
-        args: actionParams,
-        plugin: channelPlugin,
-        toolContext: input.toolContext,
-        telegramPostingRestrictions,
-      }, preparedThreadTarget);
+      assertTelegramPostingAllowed(
+        {
+          accountId,
+          args: actionParams,
+          plugin: channelPlugin,
+          toolContext: input.toolContext,
+          telegramPostingRestrictions,
+        },
+        preparedThreadTarget,
+      );
     }
   }
   if (accountId) {
@@ -450,11 +461,11 @@ export async function prepareMessageRoute(params: {
 }
 
 function telegramPostingDenied(accountId?: string | null) {
-      return new MessageActionDeniedError(
-        `This scheduled run cannot post to this destination through Telegram account "${accountId}". Choose a chat or topic bound to this agent, its own bot, or a shared bot.`,
-        "message_account_mismatch",
-        "message-account:scheduled-telegram",
-      );
+  return new MessageActionDeniedError(
+    `This scheduled run cannot post to this destination through Telegram account "${accountId}". Choose a chat or topic bound to this agent, its own bot, or a shared bot.`,
+    "message_account_mismatch",
+    "message-account:scheduled-telegram",
+  );
 }
 
 function assertTelegramPostingAllowed(

@@ -263,7 +263,8 @@ export function formatMessageCliText(
       return [muted("No topic icons.")];
     }
     const total = payload.total;
-    const count = typeof total === "number" && total > icons.length ? ` (${icons.length} of ${total})` : "";
+    const count =
+      typeof total === "number" && total > icons.length ? ` (${icons.length} of ${total})` : "";
     return [heading(`Topic icons${count}`), ...icons];
   }
 

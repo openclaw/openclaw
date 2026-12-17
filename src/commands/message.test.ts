@@ -627,7 +627,13 @@ describe("messageCommand", () => {
       payload,
     });
     await messageCommand(
-      { action: "emoji-list", channel: "telegram", channelId: "-1001", topicIcons: true, json: true },
+      {
+        action: "emoji-list",
+        channel: "telegram",
+        channelId: "-1001",
+        topicIcons: true,
+        json: true,
+      },
       makeDeps(),
       runtime,
     );

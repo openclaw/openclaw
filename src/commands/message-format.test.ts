@@ -293,8 +293,14 @@ describe("topic icon identifiers", () => {
   });
 
   it("reports an empty result without hiding errors", () => {
-    expect(render(actionResult("emoji-list", { ok: true, topicIcons: [] }))).toContain("No topic icons.");
-    const refusal = actionResult("emoji-list", { ok: false, error: "Not available", topicIcons: [] });
+    expect(render(actionResult("emoji-list", { ok: true, topicIcons: [] }))).toContain(
+      "No topic icons.",
+    );
+    const refusal = actionResult("emoji-list", {
+      ok: false,
+      error: "Not available",
+      topicIcons: [],
+    });
     expect(render(refusal)).toContain("Not available");
   });
 
