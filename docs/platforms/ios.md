@@ -404,10 +404,10 @@ Use a fenced `mermaid` block to display a diagram. A diagram renders when its
 closing fence arrives or the response finishes; an incomplete streaming fence
 stays readable as code. Ordinary code fences keep their usual presentation.
 
-Tap the diagram to open a full-screen preview with pinch-to-zoom. The corner menu
-lets you switch between the diagram and its source, and the copy button copies
-the complete source. If rendering fails, the source remains available; temporary
-failures offer **Retry diagram**.
+Tap the diagram or its expand button for a full-screen preview with pinch-to-zoom.
+Switch between **Diagram** and **Source** at the bottom of the preview. Either
+copy button copies the complete source. While a diagram is rendering, its source
+remains readable. Temporary failures offer **Try again** below the code.
 
 Local source builds generate the bundled renderer during `pnpm ios:gen`. Run
 `pnpm install` from the repository root before generating the Xcode project so
