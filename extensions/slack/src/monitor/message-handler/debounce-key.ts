@@ -1,4 +1,12 @@
+import { resolveSlackThreadContext } from "../../threading.js";
 import type { SlackMessageEvent } from "../../types.js";
+
+function resolveSlackDebounceThreadTs(message: SlackMessageEvent): string | undefined {
+  return message.channel.startsWith("D") ||
+    resolveSlackThreadContext({ message, replyToMode: "off" }).isThreadReply
+    ? message.thread_ts
+    : undefined;
+}
 
 function resolveSlackSenderId(message: SlackMessageEvent): string | null {
   return message.user ?? message.bot_id ?? null;
@@ -9,7 +17,7 @@ export function buildTopLevelSlackConversationKey(
   accountId: string,
   teamId?: string,
 ): string | null {
-  if (message.thread_ts || message.parent_user_id) {
+  if (resolveSlackDebounceThreadTs(message) || message.parent_user_id) {
     return null;
   }
   const senderId = resolveSlackSenderId(message);
@@ -29,12 +37,13 @@ export function buildSlackDebounceKey(
     return null;
   }
   const messageTs = message.ts ?? message.event_ts;
-  const threadKey = message.thread_ts
-    ? `${message.channel}:${message.thread_ts}`
+  const threadTs = resolveSlackDebounceThreadTs(message);
+  const threadKey = threadTs
+    ? `${message.channel}:${threadTs}`
     : message.parent_user_id && messageTs
       ? `${message.channel}:maybe-thread:${messageTs}`
       : messageTs && !message.channel.startsWith("D")
-        ? `${message.channel}:${messageTs}`
+        ? `${message.channel}:root:${messageTs}`
         : message.channel;
   return `slack:${accountId}:${teamId ? `${teamId}:` : ""}${threadKey}:${senderId}`;
 }

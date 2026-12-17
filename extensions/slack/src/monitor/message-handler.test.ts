@@ -17,7 +17,10 @@ import {
   withQueue,
 } from "./ingress.test-support.js";
 import * as dedupe from "./message-dispatch-dedupe.js";
-import { buildSlackDebounceKey } from "./message-handler/debounce-key.js";
+import {
+  buildSlackDebounceKey,
+  buildTopLevelSlackConversationKey,
+} from "./message-handler/debounce-key.js";
 import { createInboundSlackTestContext } from "./message-handler/prepare.test-helpers.js";
 import type { PreparedSlackMessage } from "./message-handler/types.js";
 import * as sessionRuns from "./session-run-targets.js";
@@ -941,6 +944,25 @@ describe("createSlackMessageHandler", () => {
     await handler({ ...message, ts: "300.002" }, { awaitDispatch: true });
     expect(prepareMock).toHaveBeenCalledOnce();
     expect(dispatchMock).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, "1.200"])("separates room roots from their replies (%s)", (threadTs) => {
+    const root = makeMessage("1.200", "Summarize the plan", {
+      channel: "C123",
+      thread_ts: threadTs,
+    });
+    const reply = makeMessage("1.201", "In three bullets", {
+      channel: root.channel,
+      thread_ts: root.ts,
+      parent_user_id: root.user,
+    });
+    expect(buildSlackDebounceKey(root, "default")).not.toBe(
+      buildSlackDebounceKey(reply, "default"),
+    );
+    expect(buildTopLevelSlackConversationKey(root, "default")).not.toBeNull();
+    expect(buildTopLevelSlackConversationKey(root, "default")).toBe(
+      buildTopLevelSlackConversationKey({ ...root, thread_ts: undefined }, "default"),
+    );
   });
 
   it.each([
