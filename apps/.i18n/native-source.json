@@ -1827,6 +1827,7 @@
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.a992740b3d82b95b","source":"Check connection"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.1db6eb7f1b398182","source":"Choose another claw"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.0077b2412d4b584e","source":"Choose kit file…"},
+    {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.78a9f0cee9f14ba3","source":"Choose route file…"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.50ae97042e9ad1b0","source":"Close"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.de870e436fc0160a","source":"Compare the code"},
     {"path":"apps/macos/Sources/OpenClaw/OnboardingOpenClawIDView.swift","kind":"ui-call","surface":"apple","id":"native.apple.d4e00533e17e0ddb","source":"Continue chat setup"},

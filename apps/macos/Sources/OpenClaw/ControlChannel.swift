@@ -165,7 +165,9 @@ final class ControlChannel {
     private var browserRoute: GatewayConnection.BrowserOnly?
 
     var gatewayStatus: ConnectionState {
-        guard let browserRoute, browserRoute.revision == self.gateway.selectedEndpointRevision else { return self.state }
+        guard let browserRoute, browserRoute.revision == self.gateway.selectedEndpointRevision else {
+            return self.state
+        }
         return browserRoute.isConnected ? .connected : .disconnected
     }
 

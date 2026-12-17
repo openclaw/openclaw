@@ -76,11 +76,18 @@ final class MacOpenClawIDDeviceStore {
         return pending
     }
 
-    func stageRecovery(_ device: MacOpenClawIDDevice) throws {
-        guard device.approvedWith == .recoveryV2, self.pendingRecovery() == nil else {
-            throw OpenClawIDNodeEnrollmentError.notAdmitted
+    func stageRecovery(_ device: MacOpenClawIDDevice, replacing previousID: UUID? = nil) throws {
+        try Task.checkCancellation()
+        let pending = self.pendingRecovery()
+        guard device.approvedWith == .recoveryV2, pending?.deviceEnrollmentID == previousID,
+              device.deviceEnrollmentID != previousID else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+        if let pending {
+            guard pending.hostname == device.hostname, pending.clawID == device.clawID,
+                  pending.discoveryOrigin == device.discoveryOrigin
+            else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
         }
         self.writeDevice(device, key: self.pendingRecoveryKey)
+        if let previousID { OpenClawIDV2Credential.forget(enrollmentID: previousID) }
     }
 
     func clearPendingRecovery(_ id: UUID) {

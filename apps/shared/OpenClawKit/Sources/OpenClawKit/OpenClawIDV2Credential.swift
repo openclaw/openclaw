@@ -177,52 +177,41 @@ extension OpenClawIDV2Enrollment {
         idToken: String,
         discovery: OpenClawIDDiscoveryAccount,
         databaseURL: URL,
-        onStaged: @escaping @MainActor @Sendable (UUID) throws -> Void) async throws -> UUID
+        onStaged: @escaping @MainActor @Sendable (_ id: UUID, _ replacing: UUID?) throws -> Void) async throws -> UUID
     {
-        let id = UUID()
-        let store = OpenClawIDNodeNativeTrustStore(databaseURL: databaseURL, enrollmentID: id, assertCurrent: {})
-        let save: @Sendable (JSON) async throws -> Void = { record in
-            let evidence = record.encoded
-            let credential = try OpenClawIDV2Credential.restore(
-                evidence: evidence,
-                secret: self.secret,
-                hostname: self.hostname,
-                clawID: self.clawID)
-            try await store.saveV2Evidence(
-                .init(
+        try await self.enroll(
+            kit: kit,
+            session: session,
+            idToken: idToken,
+            discovery: discovery,
+            stage: { record, id, previous in
+                let evidence = record.encoded
+                let credential = try OpenClawIDV2Credential.restore(
+                    evidence: evidence,
+                    secret: self.secret,
+                    hostname: self.hostname,
+                    clawID: self.clawID)
+                let store = OpenClawIDNodeNativeTrustStore(
+                    databaseURL: databaseURL,
                     enrollmentID: id,
-                    discoveryOrigin: discovery.origin,
-                    relayURL: credential.relayURL,
-                    serverKey: credential.serverKey,
-                    peerKey: self.peerKey,
-                    evidence: evidence),
-                hostname: self.hostname)
-            try OpenClawIDV2Credential.retain(secret: self.secret, evidence: evidence, enrollmentID: id)
-        }
-        do {
-            let record = try await self.enroll(
-                kit: kit,
-                session: session,
-                idToken: idToken,
-                discovery: discovery,
-                stage: { record in
-                    try await save(record)
-                    do {
-                        try await onStaged(id)
-                    } catch {
-                        OpenClawIDV2Credential.forget(enrollmentID: id)
-                        throw error
-                    }
-                })
-            if case let .object(fields) = record, fields["route"] != .string(self.target.route.text) {
-                try await save(record)
-            }
-            try Task.checkCancellation()
-            await store.close()
-            return id
-        } catch {
-            await store.close()
-            throw error
-        }
+                    assertCurrent: {})
+                try await store.saveV2Evidence(
+                    .init(
+                        enrollmentID: id,
+                        discoveryOrigin: discovery.origin,
+                        relayURL: credential.relayURL,
+                        serverKey: credential.serverKey,
+                        peerKey: self.peerKey,
+                        evidence: evidence),
+                    hostname: self.hostname)
+                await store.close()
+                try OpenClawIDV2Credential.retain(secret: self.secret, evidence: evidence, enrollmentID: id)
+                do {
+                    try await onStaged(id, previous)
+                } catch {
+                    OpenClawIDV2Credential.forget(enrollmentID: id)
+                    throw error
+                }
+            })
     }
 }

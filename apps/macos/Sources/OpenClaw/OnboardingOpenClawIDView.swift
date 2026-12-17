@@ -141,6 +141,7 @@ struct OnboardingOpenClawIDContent: View {
             self.heading("Check access to \(claw)", subtitle: "This Mac saved its keys but hasn’t confirmed access.")
             self.note("Sign in to check the same device. You don’t need to submit the kit again.")
             Button("Check access") { self.action(.resumeV2) }.buttonStyle(.borderedProminent)
+            Button("Choose route file…") { self.action(.importPendingRoute) }
             Button("Forget pending keys and start over", role: .destructive) { self.action(.discardV2) }
         case let .connectedV2(claw):
             self.heading("Opening \(claw)", subtitle: "This Mac can use chat and the dashboard without running tools.")

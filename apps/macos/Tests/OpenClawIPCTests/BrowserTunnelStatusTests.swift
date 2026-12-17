@@ -9,10 +9,10 @@ struct BrowserTunnelStatusTests {
     @Test func `Connection follows the admitted browser tunnel without a native operator hello`() async throws {
         let url = try #require(URL(string: "wss://claw.example.test/"))
         let endpoint = StatusEndpoint()
-        let tunnel = OpenClawIDNodeTunnel(
+        let tunnel = try OpenClawIDNodeTunnel(
             endpoint: endpoint,
             verifiedServerKey: { "server" },
-            relayURL: try #require(URL(string: "https://relay.example.test/")),
+            relayURL: #require(URL(string: "https://relay.example.test/")),
             clock: .init(),
             admission: { _ in })
         try await tunnel.authenticate()

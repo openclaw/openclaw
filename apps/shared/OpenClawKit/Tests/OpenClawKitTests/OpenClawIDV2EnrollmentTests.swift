@@ -79,10 +79,12 @@ struct OpenClawIDV2EnrollmentTests {
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     private actor Relay: OpenClawIDNodeEnrollmentHTTP {
-        enum Mode { case accept, differentGrant, changedRequest, badRoute, wrongStatus, lostResult }
+        enum Mode { case accept, differentGrant, changedRequest, badRoute, wrongStatus, lostResult, successor }
         let mode: Mode
         let enrollment: OpenClawIDV2Enrollment
         var staged: JSON?
+        var stagedID: UUID?
+        var replacement: UUID?
         var calls = 0
         var challenge: JSON?
 
@@ -91,7 +93,14 @@ struct OpenClawIDV2EnrollmentTests {
             self.mode = mode
         }
 
-        func stage(_ record: JSON) {
+        func stage(_ record: JSON, id: UUID, replacing previous: UUID?) throws {
+            #expect(previous == self.stagedID)
+            if let previous {
+                #expect(previous != id)
+                self.replacement = id
+                throw Failure.unavailable
+            }
+            self.stagedID = id
             self.staged = record
         }
 
@@ -139,6 +148,14 @@ struct OpenClawIDV2EnrollmentTests {
                 #expect(request.url?.path == path + "/req")
                 var result: [String: JSON] = ["ok": .bool(true)]
                 if self.mode == .badRoute { result["route"] = .string("{}") }
+                if self.mode == .successor {
+                    let current = self.enrollment.target.route
+                    let signing = try OpenClawIDV2RouteTests.Target()
+                    result["route"] = try .string(signing.sign([
+                        "bindingDigest": .string(current.bindingDigest), "revision": .integer(1),
+                        "predecessorDigest": .string(current.routeDigest),
+                    ]))
+                }
                 guard let challenge = self.challenge else { throw Failure.malformed }
                 return .init(status: 200, body: JSON.object([
                     "request": self.mode == .changedRequest ? .object([:]) : challenge,
@@ -152,14 +169,17 @@ struct OpenClawIDV2EnrollmentTests {
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
     private func enroll(_ relay: Relay, kit: String, account: String = "owner") async throws -> JSON {
         let origin = try #require(URL(string: "https://discovery.example.test"))
-        return try await relay.enrollment.enroll(
+        let id = try await relay.enrollment.enroll(
             kit: kit,
             session: .init(token: "ds_session", accountID: account, email: nil, expiresAt: 300),
             idToken: "fresh",
             discovery: .init(origin: origin, http: relay),
             now: { 1000 },
             wait: { throw Failure.timeout },
-            stage: { await relay.stage($0) })
+            stage: { try await relay.stage($0, id: $1, replacing: $2) })
+        #expect(await relay.stagedID == id)
+        let record = await relay.staged
+        return try #require(record)
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
@@ -203,6 +223,23 @@ struct OpenClawIDV2EnrollmentTests {
         #expect(restored.channel.device.keys == enrollment.device.keys)
         #expect(restored.identity.peerKey == enrollment.peerKey)
         #expect(await relay.calls == 4)
+    }
+
+    @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
+    @Test func `a failed route successor write leaves the staged credential independently restorable`() async throws {
+        let (enrollment, kit) = try Self.target()
+        let relay = Relay(enrollment, mode: .successor)
+        await #expect(throws: Failure.unavailable) { try await self.enroll(relay, kit: kit) }
+        let staged = await relay.staged
+        let original = try #require(staged)
+        #expect(await relay.replacement != nil)
+        let restored = try OpenClawIDV2Credential.restore(
+            evidence: original.encoded,
+            secret: enrollment.secret,
+            hostname: enrollment.hostname,
+            clawID: enrollment.clawID)
+        #expect(restored.identity.peerKey == enrollment.peerKey)
+        #expect(restored.channel.route.revision == 0)
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)

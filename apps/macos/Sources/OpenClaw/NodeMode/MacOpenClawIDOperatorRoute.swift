@@ -195,11 +195,16 @@ final class MacOpenClawIDOperatorRoute {
                     await proxy.shutdown()
                     throw error
                 }
+                let transport: GatewayConnection.OpenClawIDTransport = if credential.channel != nil {
+                    .browser(tunnel)
+                } else {
+                    .native(WebSocketSessionBox(session: OpenClawIDNodeWebSocketSession(
+                        tunnel: tunnel, logicalOrigin: origin, role: .operator)))
+                }
                 let live = MacOpenClawIDOperatorLive(
                     generation: generation,
                     logicalOrigin: origin,
-                    transport: credential.channel != nil ? .browser(tunnel) : .native(WebSocketSessionBox(
-                        session: OpenClawIDNodeWebSocketSession(tunnel: tunnel, logicalOrigin: origin, role: .operator))),
+                    transport: transport,
                     dashboardURL: proxy.baseURL,
                     dashboardCookie: proxy.cookie,
                     tunnel: tunnel)

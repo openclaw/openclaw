@@ -21,7 +21,7 @@ extension OnboardingOpenClawIDService {
 enum OnboardingOpenClawIDIntent { case makeReachable, connect, joinNode }
 
 enum OnboardingOpenClawIDAction {
-    case importV2Approval, recoverV2, cancelV2, resumeV2, discardV2
+    case importV2Approval, recoverV2, cancelV2, resumeV2, importPendingRoute, discardV2
     case signIn, switchAccount, selectClaw(String), saveRecoveryKit, confirmRecoveryKit, requestNode, checkApproval,
          requestChat
     case pasteNodeInvitation(discoveryOrigin: String)

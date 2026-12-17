@@ -144,7 +144,7 @@ public struct OpenClawIDV2Enrollment: Sendable {
         discovery: OpenClawIDDiscoveryAccount,
         now: @escaping @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1000) },
         wait: @escaping @Sendable () async throws -> Void = { try await Task.sleep(for: .seconds(1)) },
-        stage: @Sendable (JSON) async throws -> Void) async throws -> JSON
+        stage: @Sendable (JSON, UUID, UUID?) async throws -> Void) async throws -> UUID
     {
         let context = self.target.context
         guard session.accountID.utf8.elementsEqual(context.accountID.utf8), session.token.hasPrefix("ds_"),
@@ -167,18 +167,22 @@ public struct OpenClawIDV2Enrollment: Sendable {
             "keys": self.device.keys, "peerKey": .string(self.peerKey), "route": .string(self.target.route.text),
             "operationId": fields["operationId"]!,
         ]
-        try await stage(.object(record))
+        let stagedID = UUID()
+        try await stage(.object(record), stagedID, nil)
         let end = min(deadline, expiry)
         try relay.check(end)
         try await relay.submit(path: path, proof: proof)
         let response = try await relay.poll(path: path, deadline: end, expected: request)
         let result = try response.fields(["ok"], optional: ["route"])
         guard result["ok"] == .bool(true) else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
-        if let route = try result["route"]?.text() {
-            record["route"] = try .string(self.target.verifiedRoute(route).text)
-        }
         try relay.check(end)
-        return .object(record)
+        guard let text = try result["route"]?.text(), !text.utf8.elementsEqual(self.target.route.text.utf8) else {
+            return stagedID
+        }
+        record["route"] = try .string(self.target.verifiedRoute(text).text)
+        let successorID = UUID()
+        try await stage(.object(record), successorID, stagedID)
+        return successorID
     }
 }
 
