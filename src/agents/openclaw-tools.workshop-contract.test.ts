@@ -169,6 +169,7 @@ describe("Workshop through the OpenClaw tool set", () => {
           agentDir: state.agentDir(),
           workspaceDir: state.workspaceDir,
           agentSessionKey: sessionKey,
+          assertInvocationCurrent: () => {},
           pluginToolAllowlist: ["skill_workshop"],
         }),
     );
