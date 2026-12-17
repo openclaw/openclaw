@@ -315,3 +315,19 @@ it("runs the Notion checkpoint instructions against the store without a page-cou
   expect(run({ operation: "read", scribe: "notion", keys: otherKeys })).toEqual(others);
   expect(others.entries).toHaveLength(6);
 });
+
+it("keeps Slack scribe guidance safe for Slackbot DMs, workspace staging and retryable reads", async () => {
+  const skill = await fs.readFile(
+    new URL("../skills/knowledge-source-ingest/references/scribe-runs.md", import.meta.url),
+    "utf8",
+  );
+  const slack = skill.split("## Learn from Slack")[1]?.split("## Learn from Mail")[0];
+  assert(slack);
+  const slackText = slack.replace(/\s+/g, " ");
+  expect(slackText).toContain("USLACKBOT");
+  expect(slackText).toContain(".knowledge-slack.XXXXXX");
+  expect(slackText).toContain("knowledge_attach_file");
+  expect(slackText).toContain("Hidden helper sub-agents lose the `message` tool");
+  expect(slackText).toContain("unread-root placeholder");
+  expect(slackText).toContain("`channel_not_found` or `not_in_channel`");
+});

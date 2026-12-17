@@ -33,6 +33,17 @@ The prompt names how far back to start (today, or the last 7 or 30 days, in the
 owner's time zone), whether the Slack user token may be used, and whether
 direct messages and group DMs are included.
 
+**Working files.** The Slack captures and generated files hold the owner's
+messages. Before step 1, make a private folder with `mktemp -d` and run every
+generated command from inside it. `knowledge_attach_file` reads only inside
+the agent workspace, so the run's manifest goes in a second folder made there
+with `mktemp -d .knowledge-slack.XXXXXX`; first remove any `.knowledge-slack.*`
+folder in the workspace that is more than two hours old (left by a run that
+was killed). When the run ends, whether it finished, stopped early or failed,
+remove both folders with `rm -rf`. Call this skill's `scripts/` by their full
+path. In a sandboxed session `knowledge_attach_file` is refused: retain with
+`knowledge_attach` instead ([sources](sources.md)).
+
 1. **Plugin.** Tool search for the `message` tool and check that the Slack
    channel offers the `read` and `channel-list` actions. If `read` is missing,
    or Slack says no account is configured or running, stop with
@@ -48,7 +59,10 @@ direct messages and group DMs are included.
      none was).
    - `thread/<channel id>/<root ts>`: `{newest, read}`, the newest reply `ts`
      ingested and the date the thread was last read, with `expiresAt` 90 days
-     after that newest reply. Only threads with at least one reply.
+     after that newest reply. When a root is deferred unread, record a
+     placeholder with `read` set to today, no `newest` value and no
+     `expiresAt`, so the next run revisits it as read longest ago. Only threads
+     with at least one reply.
 
    Read `channel/` once per run, and a channel's `thread/<channel id>/` when
    you read that channel.
@@ -61,6 +75,8 @@ direct messages and group DMs are included.
    If file output is unavailable or a capture cannot be read, stop with
    `Scribe status: failed — Slack source capture is unavailable` before
    creating manifests, uploading attachments or advancing checkpoints.
+   Run every `channel-list` and `read` call in this run itself. Hidden helper
+   sub-agents lose the `message` tool and cannot read Slack.
    Call `channel-list` with `limit: 200` and, while the captured result has
    `nextPageToken`, again with it as `pageToken`. A page can be
    short or empty and still have a `nextPageToken`. Archived conversations are
@@ -79,7 +95,9 @@ direct messages and group DMs are included.
    - Only when the settings include direct messages: pass
      `types: ["public_channel", "private_channel", "im", "mpim"]` to the
      listings above. Read each DM with the `readAs` of the listing that
-     returned it. Otherwise keep the default types (channels only).
+     returned it. Omit every `im` entry whose `userId` is `USLACKBOT` before
+     ordering or reading; neither token can read that Slackbot DM. Otherwise
+     keep the default types (channels only).
 
    Each listing's top-level `teamId` is the workspace of its channel IDs; the
    source key is `slack:<teamId>/<channel id>`.
@@ -101,7 +119,11 @@ direct messages and group DMs are included.
      new reply, so threads are read by root. Read every thread whose root is in
      the history read and has `reply_count` above 0; every thread with an entry
      whose newest reply is less than 14 days old; and up to 10 more threads
-     with entries, those read longest ago. `read` with `threadId` set
+     with entries, those read longest ago. On a channel's first read, read at
+     most 10 new-root threads in this run and record an unread-root placeholder
+     for every root left for later runs, as described in step 2. The channel
+     may be published and finished while those roots remain outstanding.
+     `read` with `threadId` set
      to the root `ts` and `after` set to 3 days before its newest ingested
      reply (or the root `ts` for a new thread). Replies come oldest first: while
      `hasMore` is true, `read` again with `after` set to the newest reply
@@ -126,8 +148,9 @@ direct messages and group DMs are included.
 7. **Snapshot and plan.** Follow steps 1, 3 and 4 of the procedure: find the
    canonical source page and prior snapshots by `slack:<team>/<channel>`, run
    `scripts/source-manifest.mjs snapshot` over the normalized JSONL for the
-   interval read (`--completeness partial`), and `plan` it against
-   overlapping prior manifests. Learn from Slack snapshots are always
+   interval read (`--completeness partial`), write the manifest into the
+   workspace folder, and `plan` it against overlapping prior manifests. Learn
+   from Slack snapshots are always
    `partial`: thread reads start at different points than the history read,
    and replies under roots without an entry are never read, so Slack
    reads can't prove a message is gone. A missing message is never treated as
@@ -139,17 +162,21 @@ direct messages and group DMs are included.
    and chatter carry nothing to save. Publish and verify (steps 6 and 7) before
    the channel counts as done.
 9. **Record.** Only after the channel's ingestion is published and verified,
-   `record` the thread entries read, then its channel entry (today's date, the
-   newest `ts`) last, so an interrupted run never advances a channel past
-   threads it did not save. A channel that failed keeps its old entries, so
-   the next run reads it again. A channel you start, you finish:
+   `record` the thread entries read and unread-root placeholders, then its
+   channel entry (today's date, the newest `ts`) last, so an interrupted run
+   never advances a channel past threads it did not save. A channel whose read
+   failed for any reason other than the omitted Slackbot DM keeps its old
+   entries and is not marked finished, so the next run retries it. Do not treat
+   `channel_not_found` or `not_in_channel` on another conversation as
+   completed. A channel you start, you finish:
    reading or digesting it is not a stopping point. A scheduled run's message
    sets how many channels with new messages it ingests; without one, ingest
    every channel. That number is a target, not a limit: compaction keeps what
    you published, so a long run is no reason to stop early.
 10. Count channels read and left for a later run, messages read, discussions
     ingested, and pages and claims written. The status line gives counts only:
-    never a channel name, author or message text.
+    never a channel name, author or message text. Remove both working folders
+    before writing the status line.
 
 ## Learn from Mail
 
