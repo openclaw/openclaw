@@ -680,7 +680,6 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[8] = recipientView?.invitedAccess;
     recipientFacts[9] = recipientView?.invitedPermission;
     recipientFacts[10] = personalPin;
-    recipientFacts[11] = childActivity.hasActiveSubagentRun;
     const placement = record.entry.sidebarParentKey;
     const hideParent = Boolean(
       placement &&
@@ -698,7 +697,7 @@ export function prepareProjectedSessionPresentation(
               )),
         ),
     );
-    const added = options.omitSentinelChildren
+    const movedChildren = options.omitSentinelChildren
       ? undefined
       : projection
           .readSidebarChildren?.(record.key)
@@ -716,8 +715,17 @@ export function prepareProjectedSessionPresentation(
                   child.agentId,
                   child.storeTarget.storePath,
                 )),
-          )
-          .map((child) => child.key);
+          );
+    if (
+      !childActivity.hasActiveSubagentRun &&
+      movedChildren?.some(
+        (child) => child.entry.archivedAt === undefined && subagentDescendants(child, true).active,
+      )
+    ) {
+      childActivity = { ...childActivity, hasActiveSubagentRun: true };
+    }
+    recipientFacts[11] = childActivity.hasActiveSubagentRun;
+    const added = movedChildren?.map((child) => child.key);
     const removed = options.omitSentinelChildren
       ? undefined
       : record.materialized.source.childLinks

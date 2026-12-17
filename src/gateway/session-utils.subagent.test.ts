@@ -209,6 +209,40 @@ describe("session list subagent metadata", () => {
       ...overrides,
     });
 
+  test("projects work under a moved chat when only its destination is on the page", async () => {
+    const now = Date.now(),
+      origin = "agent:main:dashboard:original",
+      dest = "agent:main:dashboard:destination",
+      chat = "agent:main:dashboard:chat",
+      worker = "agent:main:subagent:task";
+    await addSubagentRunForTests(
+      pausedChildRun(worker, chat, now, { endedAt: undefined, outcome: undefined }),
+    );
+    const store = {
+      [dest]: { sessionId: "destination", updatedAt: now },
+      [origin]: { sessionId: "original", updatedAt: now - 1 },
+      [chat]: {
+        sessionId: "chat",
+        updatedAt: now - 2,
+        parentSessionKey: origin,
+        sidebarParentKey: dest,
+      },
+      [worker]: childEntry("task", now - 3, { spawnedBy: chat }),
+    };
+    const all = await listSubagentSessions(store);
+    expect(all.sessions.find((row) => row.key === chat)?.hasActiveSubagentRun).toBe(true);
+    expect(all.sessions.find((row) => row.key === origin)?.hasActiveSubagentRun).not.toBe(true);
+    const page = await listSubagentSessions(store, {
+      limit: 1,
+      source: "sidebar",
+      rowMode: "sidebar",
+      excludeSubagents: true,
+    });
+    expect(page.sessions.map((row) => row.key)).toEqual([dest]);
+    expect(page.sessions[0]?.sidebarMoves?.added).toEqual([chat]);
+    expect(page.sessions[0]?.hasActiveSubagentRun).toBe(true);
+  });
+
   test("keeps the parent of a paused child working on the resident row path", () =>
     withRegistry(async () => {
       const now = Date.now();
