@@ -710,25 +710,37 @@ describe("runMessageAction plugin dispatch", () => {
       });
       const gateway = { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI };
       const operator = {
-        cfg: { bindings: [{ agentId: "agent-b", match: {channel:"accountchat", accountId:"ops"} }] },
+        cfg: {
+          bindings: [{ agentId: "agent-b", match: { channel: "accountchat", accountId: "ops" } }],
+        },
         agentId: "agent-b",
         conversationReadOrigin: "direct-operator" as const,
       };
-      mocks.callGatewayLeastPrivilege.mockResolvedValue({ok:true});
-      for (const accountId of [undefined,"default"]) {
-        await sendAccountAction({threadId:"77",accountId},{...operator, gateway});
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      for (const accountId of [undefined, "default"]) {
+        await sendAccountAction({ threadId: "77", accountId }, { ...operator, gateway });
         const rpc = requireRecord(readLastPluginCall(mocks.callGatewayLeastPrivilege).params);
         expect.soft(rpc.accountId).toBe(accountId);
         expect.soft(requireRecord(rpc.params).accountId).toBe(accountId);
-        expect(rpc).toMatchObject({agentId:"agent-b",action:"send"});
+        expect(rpc).toMatchObject({ agentId: "agent-b", action: "send" });
       }
       expect(handleAction).not.toHaveBeenCalled();
-      const {prepareMessageRoute}=await import("./message-action-routing.js");
-      for (const options of [{}, {gateway, forceCoreDelivery:true}, {gateway,requireQueuePersistence:true}, {gateway,dryRun:true}]) {
+      const { prepareMessageRoute } = await import("./message-action-routing.js");
+      for (const options of [
+        {},
+        { gateway, forceCoreDelivery: true },
+        { gateway, requireQueuePersistence: true },
+        { gateway, dryRun: true },
+      ]) {
         const route = await prepareMessageRoute({
-          agentId:operator.agentId,
-          input:{...operator,...options,action:"send",params:{}},
-          actionParams:{channel:"accountchat",target:"channel:123",threadId:"77",message:"hi"},
+          agentId: operator.agentId,
+          input: { ...operator, ...options, action: "send", params: {} },
+          actionParams: {
+            channel: "accountchat",
+            target: "channel:123",
+            threadId: "77",
+            message: "hi",
+          },
         });
         expect(route.accountId).toBe("ops");
       }

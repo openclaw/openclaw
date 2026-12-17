@@ -23,7 +23,10 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
-import { requiresCoreMessageDelivery, type MessageActionInput } from "./message-action-contracts.js";
+import {
+  requiresCoreMessageDelivery,
+  type MessageActionInput,
+} from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
   normalizeMessageActionInput,
