@@ -7,6 +7,7 @@ import {
   registerChatAttachmentPayload,
   generateAttachmentId,
 } from "../pages/chat/attachment-payload-store.ts";
+import type { ChatPageHost } from "../pages/chat/chat-state-host.ts";
 import {
   resolveChatAttachmentLimits,
   admitAttachmentFiles,
@@ -95,5 +96,28 @@ export function mcpAppMessageInput(
   } catch (error) {
     releaseChatAttachmentPayloads(attachments);
     throw error;
+  }
+}
+
+export async function sendMcpAppActiveMessage(
+  state: Pick<ChatPageHost, "handleSendChat">,
+  context: ApplicationContext,
+  content: ContentBlock[],
+) {
+  const turn = mcpAppMessageInput(content, context);
+  let admitted = false;
+  try {
+    await state.handleSendChat(turn.text, {
+      attachmentsOverride: turn.attachments,
+      widgetPrompt: true,
+      onOutboxAdmitted: () => {
+        admitted = true;
+      },
+    });
+    return admitted;
+  } finally {
+    if (!admitted) {
+      releaseChatAttachmentPayloads(turn.attachments);
+    }
   }
 }
