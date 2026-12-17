@@ -381,9 +381,6 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               await admission.expectedActiveReplyOperation.prepareWorkspace();
             }
             workspacePreparation = prepareSessionWorkspace({
-              requiresCheckout:
-                request.normalizedAttachments.length > 0 ||
-                Boolean(admission.expectedActiveReplyOperation),
               admission,
               client,
               context,
@@ -391,6 +388,9 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             });
             using promptReadyWait = diagnostics.scope("detail.dispatch.workspace_prompt_ready");
             await workspacePreparation.promptReady;
+            if (request.normalizedAttachments.length || admission.expectedActiveReplyOperation) {
+              await workspacePreparation.waitUntilReady();
+            }
             promptReadyWait?.finish();
           }
           await using _ = workspacePreparation?.preview;

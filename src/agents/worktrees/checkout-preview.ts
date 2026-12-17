@@ -89,6 +89,9 @@ export async function prepareCheckoutPreview(params: {
     name,
     defaultRef: repository.originUrl ? recordRef : undefined,
     localOnly: !repository.originUrl,
+    get disposed() {
+      return files.disposed;
+    },
     [Symbol.asyncDispose]: () => files.disposeAsync(),
     retainRead(): Disposable {
       const read = createDeferredCore();

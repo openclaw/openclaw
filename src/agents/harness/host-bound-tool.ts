@@ -81,7 +81,12 @@ export function gateBoundTool(
       return undefined;
     }
     const view = workspaceReadiness.preview;
-    if (view && (toolName === "ls" || toolName === "read") && !getPluginToolMeta(tool)) {
+    if (
+      view &&
+      !view.disposed &&
+      (toolName === "ls" || toolName === "read") &&
+      !getPluginToolMeta(tool)
+    ) {
       using reads = new DisposableStack();
       reads.use(view.retainRead());
       const input = getToolParamsRecord(args);

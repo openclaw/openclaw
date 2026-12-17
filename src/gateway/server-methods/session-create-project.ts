@@ -228,7 +228,6 @@ export function prepareSessionWorkspace(params: {
   client: GatewayRequestHandlerOptions["client"];
   context: GatewayRequestHandlerOptions["context"];
   session: PreparedChatSendSession;
-  requiresCheckout: boolean;
 }): AgentWorkspaceReadiness & { promptReady: Promise<void> } {
   const { admission, client, context, session } = params;
   const { entry, clientRunId, sessionKey } = session;
@@ -273,18 +272,15 @@ export function prepareSessionWorkspace(params: {
         assertCurrent: assertRunOwnership,
         runSetupScript: client?.connect?.scopes?.includes(ADMIN_SCOPE) === true,
         promote,
-        onPreview:
-          promote || params.requiresCheckout
-            ? undefined
-            : (view) => {
-                preview = view;
-              },
+        onPreview: (view) => {
+          preview = view;
+        },
         onPromptReady:
           session.cfg.cloudWorkers?.requiredProfile || promote
             ? undefined
             : () => promptReady.resolve(),
       });
-      if (preview) {
+      if (preview && !promote) {
         promptReady.resolve();
         return;
       }
@@ -326,10 +322,8 @@ export function prepareSessionWorkspace(params: {
       return preview;
     },
     waitUntilReady: (purpose) => {
-      if (preview && purpose !== "settle") {
-        const view = preview;
-        preview = undefined;
-        ready = prepare(view);
+      if (preview && !preview.disposed && purpose !== "settle") {
+        ready = prepare(preview);
       }
       return ready;
     },
