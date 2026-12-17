@@ -14,6 +14,7 @@ import {
   measureControlUiBudgetAsset,
   shouldPrecompressControlUiAsset,
 } from "../ui/config/control-ui-asset-compression.ts";
+import { gzipControlUiAsset } from "../ui/config/control-ui-gzip.ts";
 import { extractControlUiStartupAssetPaths } from "../ui/config/control-ui-startup-assets.ts";
 import { limitsAreAdvisory, reportLimitViolations } from "./lib/check-limits.mts";
 import { CONTROL_UI_LOCALE_ENTRIES } from "./lib/control-ui-i18n-config.ts";
@@ -119,14 +120,22 @@ function readAssetMetrics(
   entry: fs.Dirent,
   normalize: (source: string) => string,
   bootAssets: ReadonlySet<string>,
+  gzipAssets: ReadonlySet<string> | undefined,
 ) {
   const file = `assets/${entry.name}`;
   const sourcePath = path.join(assetsDir, entry.name);
   const gzipPath = `${sourcePath}.gz`;
   const brotliPath = `${sourcePath}.br`;
-  const rawBytes = fs.statSync(sourcePath).size;
+  const body = fs.readFileSync(sourcePath);
+  const rawBytes = body.byteLength;
   const type = entry.name.endsWith(".js") ? "js" : "css";
-  const gzipSize = fs.statSync(gzipPath, { throwIfNoEntry: false })?.size;
+  const indexedGzip = gzipAssets?.has(file);
+  const gzipSize =
+    indexedGzip !== undefined
+      ? indexedGzip
+        ? gzipControlUiAsset(body).byteLength
+        : undefined
+      : fs.statSync(gzipPath, { throwIfNoEntry: false })?.size;
   const brotliSize = fs.statSync(brotliPath, { throwIfNoEntry: false })?.size;
   const servedGzipBytes = gzipSize ?? rawBytes;
   const servedBrotliBytes = brotliSize ?? rawBytes;
@@ -137,10 +146,11 @@ function readAssetMetrics(
     servedGzipBytes,
     servedBrotliBytes,
     ...measureControlUiBudgetAsset(
-      fs.readFileSync(sourcePath, "utf8"),
+      body.toString("utf8"),
       type === "js" ? (source) => normalize(normalizePluginDistributions(source)) : normalize,
       { gzipBytes: servedGzipBytes, brotliBytes: servedBrotliBytes },
       {
+        indexedGzip,
         eligible: shouldPrecompressControlUiAsset(file, rawBytes, bootAssets.has(file)),
         boot: bootAssets.has(file),
       },
@@ -207,10 +217,15 @@ export function collectControlUiPerformanceMetrics(distDir: string) {
   const normalize = createControlUiBudgetNormalizer(
     entries.filter((entry) => entry.isFile()).map((entry) => entry.name),
   );
+  const gzipAssets = entries.some((entry) => entry.name === "gzip.list")
+    ? new Set(fs.readFileSync(path.join(assetsDir, "gzip.list"), "utf8").split("\n"))
+    : undefined;
   const compressionBootAssets = new Set(extractControlUiStartupAssetPaths(html));
   const assets = entries
     .filter((entry) => entry.isFile() && /\.(?:css|js)$/u.test(entry.name))
-    .map((entry) => readAssetMetrics(assetsDir, entry, normalize, compressionBootAssets));
+    .map((entry) =>
+      readAssetMetrics(assetsDir, entry, normalize, compressionBootAssets, gzipAssets),
+    );
   const assetsByFile = new Map(assets.map((asset) => [asset.file, asset]));
   const collectBootAssets = (document: string) => {
     const bootAssets = extractControlUiStartupAssetPaths(document).map((file) => {
@@ -526,7 +541,7 @@ export function formatControlUiPerformanceReport(
   );
   const lines = [
     "Control UI performance:",
-    `  measurement: generated asset hashes normalized for budgets; served sizes retain sidecars with identity fallback; Node ${process.version}`,
+    `  measurement: generated asset hashes normalized for budgets; served sizes use indexed gzip or sidecars with identity fallback; Node ${process.version}`,
     `  document: ${metrics.document.rawBytes} B raw, ${metrics.document.gzipBytes} B gzip (limit: ${budgets.documentGzipBytes} B)`,
     `  startup JS: ${formatAssetSummary(metrics.startup.js)} (limits: ${formatRequestCount(budgets.startupJsRequests)}, ${formatControlUiPerformanceBytes(startupJsLimits.enforcementLimit)} gzip / ${startupJsLimits.enforcementLimit} B)`,
   ];
