@@ -308,6 +308,9 @@ it.each([
 it.each(["telegram", "discord", "slack"] as const)(
   "records a %s owner's origin when creating a job within the visible tool cap",
   async (channel) => {
+    // Use the fixture's channel registry without scanning unrelated bundled
+    // providers during tool construction inside the trigger deadline.
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     await persistAuthProfileBatch({
       stateDir: expectDefined(stateDir, "test state"),
       profiles: [
