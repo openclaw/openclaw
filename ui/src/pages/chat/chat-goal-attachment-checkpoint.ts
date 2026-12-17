@@ -40,7 +40,7 @@ export function copyGoalComposerAttachments(
   if (reads) {
     goalEditAttachmentReads.set(
       copy,
-      reads.map((slot) => ({ ...slot, id: copyId(slot.id) })),
+      reads.map(({ id, file, reservedBytes }) => ({ id: copyId(id), file, reservedBytes })),
     );
   }
   return { attachments: visible, goalMode: copy };
