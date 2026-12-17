@@ -22,6 +22,7 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
+import { captureOpenClawStateDatabaseReadAdmission } from "../../state/openclaw-state-db-cache.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { WorktreeRemovalLockError } from "./removal-errors.js";
 import { IDLE_GC_MS } from "./retention.js";
@@ -33,6 +34,34 @@ import type {
 
 export type WorktreeOwnerCleanup = { terminalBefore: number };
 
+function prepareConditionalPlacements(statePath: string, env?: NodeJS.ProcessEnv) {
+  const admission = captureOpenClawStateDatabaseReadAdmission(statePath);
+  const matches = (path: string) => {
+    if (path === statePath) {
+      return true;
+    }
+    const identity = captureOpenClawStateDatabaseReadAdmission(path).identity;
+    return (
+      identity.key === admission.identity.key && identity.birthtime === admission.identity.birthtime
+    );
+  };
+  const scopeChanged = () =>
+    !matches(resolveOpenClawStateSqlitePath()) || !matches(resolveOpenClawStateSqlitePath(env));
+  if (scopeChanged()) {
+    throw new WorktreeRemovalLockError("busy", "worker placement state directory differs");
+  }
+  const context = resolveSessionWorkerPlacementContext();
+  const store = context.workerSessionPlacementService;
+  const hasChanged = () => {
+    admission.assertCurrent();
+    return scopeChanged() || !store?.usesMaintenanceDatabase?.(admission.identity);
+  };
+  if (hasChanged()) {
+    throw new WorktreeRemovalLockError("busy", "worker placement database differs");
+  }
+  return { context, hasChanged };
+}
+
 export function createManagedWorktreeOwnerPolicy(
   cfg: OpenClawConfig,
   conditional?: WorktreeOwnerCleanup,
@@ -41,10 +70,6 @@ export function createManagedWorktreeOwnerPolicy(
   Pick<WorktreeCleanupOwnerPolicy, "prepareOwners" | "readOwnerState" | "withOwnerCleanup">
 > {
   const statePath = conditional ? resolveOpenClawStateSqlitePath(env) : undefined;
-  const placementScopeChanged = () =>
-    statePath !== undefined &&
-    (statePath !== resolveOpenClawStateSqlitePath() ||
-      statePath !== resolveOpenClawStateSqlitePath(env));
   type PlacementFacts = {
     context: SessionWorkerPlacementContext;
     current: (target: ResolvedSessionEntryStoreTarget) => Iterable<WorkerSessionPlacementRecord>;
@@ -245,9 +270,7 @@ export function createManagedWorktreeOwnerPolicy(
         }
         return await run((mutation) => mutation());
       }
-      if (placementScopeChanged()) {
-        throw new WorktreeRemovalLockError("busy", "worker placement state directory differs");
-      }
+      const guarded = statePath ? prepareConditionalPlacements(statePath, env) : undefined;
       const ownerId = record.ownerId;
       const expected = preparedOwners.get(ownerId);
       let target = expected;
@@ -288,11 +311,11 @@ export function createManagedWorktreeOwnerPolicy(
           record,
           scope,
           target,
-          hasChanged: () => changed || placementScopeChanged(),
+          hasChanged: () => changed || (guarded?.hasChanged() ?? false),
           entry: entry && { ...entry, worktree: entry.worktree && { ...entry.worktree } },
         };
         const identities = [target.canonicalKey, ownerId, owner.entry?.sessionId];
-        const context = resolveSessionWorkerPlacementContext();
+        const context = guarded?.context ?? resolveSessionWorkerPlacementContext();
         const store = context.workerSessionPlacementService;
         if (!store?.prepareMaintenancePlacements || !store.prepareSessionPlacement) {
           throw new WorktreeRemovalLockError("busy", "worker placement preparation is unavailable");

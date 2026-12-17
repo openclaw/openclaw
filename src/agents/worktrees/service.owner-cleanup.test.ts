@@ -12,6 +12,7 @@ import { replaceSessionEntry } from "../../config/sessions/session-accessor.sqli
 import { deleteSessionEntryLifecycle } from "../../config/sessions/session-accessor.sqlite-lifecycle.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { worktreesHandlers } from "../../gateway/server-methods/worktrees.js";
+import { resolveSessionWorkerPlacementContext } from "../../gateway/session-worker-placement-context.js";
 import { createSessionWorktreeBinding } from "../../gateway/session-worktree-binding.js";
 import { createWorkerSessionPlacementStore } from "../../gateway/worker-environments/placement-store.js";
 import { controllerGate } from "../../sessions/controller-core.test-support.js";
@@ -306,6 +307,42 @@ it("retains a checkout before reading owners from another placement store", asyn
   expect(registry()?.runEndCleanup?.outcome).toBe("retained-busy");
   await expect(fs.stat(record.path)).resolves.toBeDefined();
   await noPendingRemoval();
+});
+
+it("retains a checkout when the cached placement store missed its active dispatch", async () => {
+  await placements.startDispatch({ sessionId: "terminal-owner", sessionKey: key, agentId: "main" });
+  const other = temps.make("worktree-other-placement-");
+  try {
+    vi.stubEnv("OPENCLAW_STATE_DIR", other);
+    const cached = resolveSessionWorkerPlacementContext().workerSessionPlacementService;
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    expect(resolveSessionWorkerPlacementContext().workerSessionPlacementService).toBe(cached);
+    await expect(remove()).resolves.toBe(false);
+    expect(registry()?.runEndCleanup?.outcome).toBe("retained-busy");
+    await expect(fs.stat(record.path)).resolves.toBeDefined();
+    await noPendingRemoval();
+  } finally {
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+    await cleanupSessionStateForTest({ stateDir: other });
+  }
+});
+
+it("allows a directory alias for the same placement database", async () => {
+  const owner = new ManagedWorktreeService({ env: { ...process.env }, getConfig: () => ({}) });
+  const alias = path.join(temps.make("worktree-placement-alias-"), "alias");
+  await fs.symlink(
+    await fs.realpath(stateDir),
+    alias,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  vi.stubEnv("OPENCLAW_STATE_DIR", alias);
+  try {
+    await expect(
+      owner.removeIfLossless(record.id, { ownerCleanup: { terminalBefore: cutoff } }),
+    ).resolves.toBe(true);
+  } finally {
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  }
 });
 
 it("retains a checkout when the owner and registry name a different same-origin clone", async () => {
