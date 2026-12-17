@@ -53,6 +53,7 @@ import { cacheSticker, describeStickerImage } from "./sticker-cache.js";
 import { resolveStickerVisionSupport } from "./sticker-vision.js";
 import {
   getTopicMetadata,
+  isAutomaticTelegramTopicName,
   resolveTelegramTopicNameCacheScope,
   updateTopicMetadata,
 } from "./topic-name-cache.js";
@@ -356,10 +357,8 @@ export const dispatchTelegramMessage = async (
           !entry?.label?.trim() &&
           dispatchContext.topicNameSource !== "created" &&
           entry?.topicNameSource !== "explicit" &&
-          (intent === "automatic" ||
-            (!intent &&
-              (topicNameBeforeLabel === "New Thread" ||
-                (!topicNameBeforeLabel && !entry?.systemSent))));
+          (isAutomaticTelegramTopicName(topicNameBeforeLabel, intent) ||
+            (!intent && !topicNameBeforeLabel && !entry?.systemSent));
       } else {
         logVerbose("auto-topic-label: SessionKey is absent, skipping first-turn detection");
       }
@@ -560,10 +559,13 @@ export const dispatchTelegramMessage = async (
         }
         logVerbose(`auto-topic-label: generated label (len=${label.length})`);
         const sessionKey = dispatchContext.ctxPayload.SessionKey;
-        loadFreshSessionEntry.clear();
-        const current = sessionKey
-          ? (await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey)).entry
-          : undefined;
+        const readTitle = async () => {
+          loadFreshSessionEntry.clear();
+          return sessionKey
+            ? (await loadFreshSessionEntry(dispatchContext.route.agentId, sessionKey)).entry
+            : undefined;
+        };
+        const current = await readTitle();
         const observed = await getTopicMetadata(
           dispatchContext.chatId,
           topicThreadId,
@@ -588,12 +590,33 @@ export const dispatchTelegramMessage = async (
             throw err;
           }
         }
-        await updateTopicMetadata(
-          dispatchContext.chatId,
-          topicThreadId,
-          { name: label },
-          topicNameScope,
-        );
+        try {
+          const saved = await updateTopicMetadata(
+            dispatchContext.chatId,
+            topicThreadId,
+            { name: label },
+            topicNameScope,
+            { generatedFrom: observed },
+          );
+          if (!saved) {
+            logVerbose("auto-topic-label: cached title changed during rename");
+            return;
+          }
+        } catch (err) {
+          // Telegram already accepted the edit. A failed cache must not strand
+          // the session on its automatic title or trigger another remote edit.
+          logVerbose(`auto-topic-label: topic cache write failed: ${String(err)}`);
+        }
+        const latest = await readTitle();
+        if (
+          latest?.label?.trim() ||
+          latest?.sessionId !== current?.sessionId ||
+          latest?.topicName !== current?.topicName ||
+          latest?.topicNameSource !== current?.topicNameSource
+        ) {
+          logVerbose("auto-topic-label: session title changed during rename");
+          return;
+        }
         await context.turn.recordInboundSession({
           storePath: context.turn.storePath,
           sessionKey: dispatchContext.ctxPayload.SessionKey,

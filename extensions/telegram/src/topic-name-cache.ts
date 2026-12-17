@@ -15,6 +15,11 @@ const DEFAULT_TOPIC_NAME_CACHE_SCOPE = "default";
 
 export type TelegramTopicNameSource = "automatic" | "created" | "explicit" | "quoted";
 
+export function isAutomaticTelegramTopicName(name: string | undefined, source?: TelegramTopicNameSource) {
+  // Older sessions have no source. Only Telegram's original placeholder is safe to rename.
+  return source === "automatic" || (source === undefined && name === "New Thread");
+}
+
 type TopicEntry = {
   name?: string;
   nameSource?: TelegramTopicNameSource;
@@ -154,12 +159,19 @@ export async function updateTopicMetadata(
   threadId: number | string,
   patch: Partial<Omit<TopicEntry, "updatedAt">>,
   scope?: string,
-  source: "edit" | "creation" = "edit",
-): Promise<void> {
+  source: "edit" | "creation" | { generatedFrom: Readonly<TopicEntry> | undefined } = "edit",
+): Promise<Readonly<TopicEntry> | undefined> {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
+  // A service edit can arrive while a generated rename is in flight.
+  // Compare title facts here, before publishing, since reads also advance updatedAt.
+  if (typeof source === "object" &&
+    (source.generatedFrom?.name !== existing?.name ||
+      source.generatedFrom?.nameSource !== existing?.nameSource)) {
+    return undefined;
+  }
   const applyTitle =
     patch.name !== undefined &&
     (source !== "creation" ||
@@ -184,7 +196,7 @@ export async function updateTopicMetadata(
     updatedAt: nextUpdatedAt(scope),
   };
   if (!isTopicEntry(merged)) {
-    return;
+    return undefined;
   }
   state.store.set(key, merged);
   await state.persistentStore.register(key, merged);
@@ -192,6 +204,7 @@ export async function updateTopicMetadata(
   if (evictedKey) {
     await state.persistentStore.delete(evictedKey);
   }
+  return merged;
 }
 
 export async function getTopicMetadata(
