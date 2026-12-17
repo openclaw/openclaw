@@ -273,13 +273,18 @@ describe("approved OpenClaw ID account menu", () => {
       expect(warning()).toBeNull();
       await waitForSolid(() => expect(replacement).toHaveBeenCalledWith("openclawId.people", {}));
       const replacementCalls = replacement.mock.calls.length;
-      const nonOwner = vi.fn(async () => ({ ...current, owner: false }));
+      const nonOwner = vi.fn(async (method: string) =>
+        method === "openclawId.reset" ? { state: "idle" } : { ...current, owner: false },
+      );
       h.update({ client: createTestGatewayClient(nonOwner) });
       await waitForSolid(() => expect(stopEvents).toHaveBeenCalledTimes(2));
       h.emitEvent("openclawId.people.changed", {});
       flush();
       expect(warning()).toBeNull();
-      expect(nonOwner).toHaveBeenCalledExactlyOnceWith("openclawId.status", {});
+      await waitForSolid(() =>
+        expect(nonOwner).toHaveBeenCalledWith("openclawId.reset", { action: "status" }),
+      );
+      expect(nonOwner).toHaveBeenCalledWith("openclawId.status", {});
       const calls = request.mock.calls.length;
       view.unmount();
       expect(stopEvents).toHaveBeenCalledTimes(2);
@@ -287,7 +292,7 @@ describe("approved OpenClaw ID account menu", () => {
       flush();
       expect(request).toHaveBeenCalledTimes(calls);
       expect(replacement).toHaveBeenCalledTimes(replacementCalls);
-      expect(nonOwner).toHaveBeenCalledOnce();
+      expect(nonOwner).toHaveBeenCalledTimes(2);
     },
   );
 

@@ -133,6 +133,28 @@ it("resumes an active reset without replacing it", async () => {
   expect(output).toContain(approval.code);
 });
 
+it.each([true, false])(
+  "reports a new publication error once even when the state does not change (JSON: %s)",
+  async (json) => {
+    const blocked = { state: "publication_pending", error: "Discovery is unavailable" };
+    gateway
+      .mockResolvedValueOnce({ state: "publication_pending" })
+      .mockResolvedValueOnce(blocked)
+      .mockResolvedValueOnce(blocked)
+      .mockResolvedValueOnce({ state: "published" });
+    await reset(...(json ? ["--json"] : []));
+    expect(output.split(blocked.error)).toHaveLength(2);
+    if (json) {
+      expect(
+        output
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line)),
+      ).toEqual([{ state: "publication_pending" }, blocked, { state: "published" }]);
+    }
+  },
+);
+
 it("checks status only once", async () => {
   gateway.mockResolvedValueOnce({ state: "publication_pending" });
   expect(await reset("--status")).toEqual([{ action: "status" }]);
