@@ -1,6 +1,7 @@
 import { subscribe } from "node:diagnostics_channel";
 import { appendFileSync } from "node:fs";
 import { monitorEventLoopDelay } from "node:perf_hooks";
+import { isMainThread } from "node:worker_threads";
 
 const output = process.env.OPENCLAW_QA_PERFORMANCE_PROVIDER_TIMINGS;
 const origin = process.env.OPENCLAW_QA_PERFORMANCE_PROVIDER_ORIGIN;
@@ -42,7 +43,7 @@ if (output && origin) {
 }
 
 const runtimeOutput = process.env.OPENCLAW_QA_PERFORMANCE_RUNTIME_SAMPLES;
-if (runtimeOutput) {
+if (runtimeOutput && isMainThread) {
   const delay = monitorEventLoopDelay({ resolution: 10 });
   delay.enable();
   let collectionOverheadMs = 0;

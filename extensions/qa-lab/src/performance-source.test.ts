@@ -6,9 +6,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { QaGatewayChildParams } from "./gateway-child-setup.js";
 
 const owner = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn() }));
-vi.mock("./gateway-child.js", () => ({ createQaGatewayChild: () => owner }));
+vi.mock("./gateway-child.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gateway-child.js")>()),
+  createQaGatewayChild: () => owner,
+}));
 const processOwner = vi.hoisted(() => ({ run: vi.fn() }));
-vi.mock("./test-file-scenario-command-lifecycle.js", () => ({
+vi.mock("./test-file-scenario-command-lifecycle.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./test-file-scenario-command-lifecycle.js")>()),
   runQaScenarioCommandLifecycle: processOwner.run,
 }));
 import {
@@ -25,13 +29,16 @@ let health: () => Promise<unknown> = async () => ({ ok: true });
 
 beforeEach(async () => {
   root = await fs.mkdtemp(path.join(process.env.TMPDIR ?? "/tmp", "qa-source-owner-"));
-  await fs.mkdir(path.join(root, "src/config"), { recursive: true });
   configPath = path.join(root, "gateway.json");
   health = async () => ({ ok: true });
   owner.start.mockImplementation(async (params: QaGatewayChildParams) => {
     captured = params;
     child = spawn(process.execPath, ["-e", "setInterval(()=>{},1000)"], { stdio: "ignore" });
     const config = params.mutateConfig?.({
+      agents: {
+        entries: { qa: { model: { primary: "mock-openai/fixture-model" } } },
+        defaults: { model: { primary: "mock-openai/fixture-model" } },
+      },
       gateway: { port: 43123, auth: { mode: "token", token: "fixture-token" } },
     });
     await fs.writeFile(configPath, JSON.stringify(config));
@@ -63,49 +70,37 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-it.each([false, true])(
-  "writes isolated source Gateway config for older schema=%s",
-  async (older) => {
-    await fs.writeFile(
-      path.join(root, "src/config/zod-schema.core.ts"),
-      older ? "" : "catalogRefresh:",
-    );
-    await fs.writeFile(
-      path.join(root, "src/config/zod-schema.agent-defaults.ts"),
-      older ? "heartbeat:" : "",
-    );
-    let called = false;
-    await withQaSourceGateway(root, root, async () => {
-      called = true;
-    });
-    expect(called).toBe(true);
-    const config = JSON.parse(await fs.readFile(configPath, "utf8"));
-    expect(config).toMatchObject({
-      browser: { enabled: false },
-      update: { checkOnStart: false },
-      gateway: {
-        mode: "local",
-        bind: "loopback",
-        port: 43123,
-        auth: { mode: "token", token: "fixture-token" },
-        controlUi: { enabled: false },
-        tailscale: { mode: "off" },
-      },
-      plugins: { enabled: true, entries: { browser: { enabled: false } } },
-    });
-    expect(config.models).toEqual(older ? undefined : { catalogRefresh: { enabled: false } });
-    expect(config.agents).toEqual(older ? { defaults: { heartbeat: { every: "0m" } } } : undefined);
-    expect(captured.runtimeEnvPatch).toMatchObject({
-      OPENCLAW_SKIP_CHANNELS: "1",
-      OPENCLAW_SKIP_CRON: "1",
-      OPENCLAW_TEST_FAST: undefined,
-    });
-    expect(child?.signalCode).toBe("SIGKILL");
-    expect(await fs.readFile(path.join(root, "cli-gateway.log"), "utf8")).toContain(
-      "fixture source Gateway",
-    );
-  },
-);
+it("preserves the QA agent and model while applying isolated source Gateway settings", async () => {
+  await withQaSourceGateway(root, root, async () => {});
+  const config = JSON.parse(await fs.readFile(configPath, "utf8"));
+  expect(config.agents).toMatchObject({
+    entries: { qa: { model: { primary: "mock-openai/fixture-model" } } },
+    defaults: { model: { primary: "mock-openai/fixture-model" } },
+  });
+  expect(config).toMatchObject({
+    browser: { enabled: false },
+    update: { checkOnStart: false },
+    models: { catalogRefresh: { enabled: false } },
+    gateway: {
+      mode: "local",
+      bind: "loopback",
+      port: 43123,
+      auth: { mode: "token", token: "fixture-token" },
+      controlUi: { enabled: false },
+      tailscale: { mode: "off" },
+    },
+    plugins: { enabled: true, entries: { browser: { enabled: false } } },
+  });
+  expect(captured.runtimeEnvPatch).toMatchObject({
+    OPENCLAW_SKIP_CHANNELS: "1",
+    OPENCLAW_SKIP_CRON: "1",
+    OPENCLAW_TEST_FAST: undefined,
+  });
+  expect(child?.signalCode).toBe("SIGKILL");
+  expect(await fs.readFile(path.join(root, "cli-gateway.log"), "utf8")).toContain(
+    "fixture source Gateway",
+  );
+});
 
 it.each(["startup", "health", "benchmark", "artifact"])(
   "drains the owned Gateway after %s failure",
@@ -173,9 +168,21 @@ it("selects only advertised startup cases and requires the default", () => {
   );
 });
 
-it.each([false, true])(
-  "preserves source workloads and failure evidence with transported=%s",
-  async (transported) => {
+it.each([
+  { transported: false, cleanupFails: false },
+  { transported: true, cleanupFails: false },
+  { transported: false, cleanupFails: true },
+  { transported: true, cleanupFails: true },
+])(
+  "preserves failure evidence and stops after uncertain cleanup: %j",
+  async ({ transported, cleanupFails }) => {
+    if (cleanupFails) {
+      const stop = owner.stop.getMockImplementation()!;
+      owner.stop.mockImplementationOnce(async () => {
+        await stop();
+        return { process: "unconfirmed", errors: [] };
+      });
+    }
     const transport = {
       prefix: ["/fixture/sudo", "-u", "openclaw-sut", "--"],
       binary: "/candidate/node",
@@ -282,15 +289,14 @@ it.each([false, true])(
       model: "fixture-model",
     });
     expect(report.status, JSON.stringify(report.errors)).toBe("fail");
-    expect(report.errors).toHaveLength(1);
+    expect(report.errors).toHaveLength(cleanupFails ? 2 : 1);
     expect(report.probes.map((probe) => probe.id)).toEqual([
       "gateway-cpu",
       "extension-memory",
       "mock-hello-1",
       "mock-hello-2",
       "cli-startup",
-      "sqlite-perf-smoke",
-      "source-summary",
+      ...(cleanupFails ? [] : ["sqlite-perf-smoke", "source-summary"]),
     ]);
     expect(
       commands.filter((execution) => execution.args[0] === "test:extensions:memory"),
@@ -303,9 +309,12 @@ it.each([false, true])(
     expect(
       JSON.parse(await fs.readFile(path.join(output, "qa-performance.json"), "utf8")),
     ).toMatchObject({ status: "fail", repeat: 2 });
-    expect(await fs.readFile(path.join(output, "qa-performance.md"), "utf8")).toContain(
-      "Detailed metrics from the maintained projection",
-    );
+    expect(commands.some(({ args }) => args[0] === "test:sqlite:perf:smoke")).toBe(!cleanupFails);
+    if (!cleanupFails) {
+      expect(await fs.readFile(path.join(output, "qa-performance.md"), "utf8")).toContain(
+        "Detailed metrics from the maintained projection",
+      );
+    }
     if (transported) {
       expect(captured.command?.executablePath).toBe("/trusted/proxy");
       expect(captured.command?.argsPrefix?.[0]).toBe("gateway");

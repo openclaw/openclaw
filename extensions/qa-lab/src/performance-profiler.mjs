@@ -11,10 +11,9 @@ const directory = process.env.OPENCLAW_QA_PERFORMANCE_PROFILE_DIR;
 if (!directory) {
   throw new Error("QA performance profiler requires an isolated output directory");
 }
-const args = process.argv.slice(1);
+const args = new Set(process.argv.slice(1));
 const selected =
-  (args.includes("gateway") && args.includes("run")) ||
-  (args.includes("agent") && args.includes("--local"));
+  (args.has("gateway") && args.has("run")) || (args.has("agent") && args.has("--local"));
 if (selected) {
   await fs.mkdir(directory, { recursive: true, mode: 0o700 });
   const session = new inspector.Session();

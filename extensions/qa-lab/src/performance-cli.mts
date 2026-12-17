@@ -1,7 +1,6 @@
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { QA_PERFORMANCE_LANES, QA_PERFORMANCE_PROFILES } from "./performance-contract.js";
-import type { QaPerformanceLane, QaPerformanceProfile } from "./performance-contract.js";
 
 const { values } = parseArgs({
   options: {
@@ -24,48 +23,33 @@ if (values.help) {
   if (!values["target-root"] || !values["output-dir"]) {
     throw new Error("--target-root and --output-dir are required");
   }
-  if (!QA_PERFORMANCE_PROFILES.includes(values.profile as QaPerformanceProfile)) {
+  const profile = QA_PERFORMANCE_PROFILES.find((candidate) => candidate === values.profile);
+  if (!profile) {
     throw new Error("unknown performance profile");
   }
-  if (
-    values.lane !== "source" &&
-    !QA_PERFORMANCE_LANES.includes(values.lane as QaPerformanceLane)
-  ) {
+  const lane = QA_PERFORMANCE_LANES.find((candidate) => candidate === values.lane);
+  if (!lane) {
     throw new Error("unknown performance lane");
   }
   const repeat = Number(values.repeat);
   if (!Number.isSafeInteger(repeat) || repeat < 1 || repeat > 100) {
     throw new Error("--repeat must be an integer from 1 to 100");
   }
-  if (values.lane === "source") {
-    if (!values.model) {
-      throw new Error("source lane requires --model");
-    }
-    const { runQaSourcePerformance } = await import("./performance-source.js");
-    const report = await runQaSourcePerformance({
-      targetRoot: path.resolve(values["target-root"]),
-      outputDir: path.resolve(values["output-dir"]),
-      repeat,
-      model: values.model,
-    });
-    process.exitCode = report.status === "fail" ? 1 : 0;
-  } else {
-    if (values.lane === "live-openai-candidate" && !values.model) {
-      throw new Error("live lane requires an explicit --model");
-    }
-    const { runQaPerformance } = await import("./performance-runner.js");
-    const report = await runQaPerformance({
-      targetRoot: path.resolve(values["target-root"]),
-      outputDir: path.resolve(values["output-dir"]),
-      profile: values.profile as QaPerformanceProfile,
-      lane: values.lane as QaPerformanceLane,
-      repeat,
-      gate: values.gate,
-      model: values.model,
-    });
-    process.stdout.write(
-      `QA performance ${report.status}: ${path.join(values["output-dir"], "qa-performance.json")}\n`,
-    );
-    process.exitCode = report.status === "pass" ? 0 : 1;
+  if (lane === "live-openai-candidate" && !values.model) {
+    throw new Error("live lane requires an explicit --model");
   }
+  const { runQaPerformance } = await import("./performance-runner.js");
+  const report = await runQaPerformance({
+    targetRoot: path.resolve(values["target-root"]),
+    outputDir: path.resolve(values["output-dir"]),
+    profile,
+    lane,
+    repeat,
+    gate: values.gate,
+    model: values.model,
+  });
+  process.stdout.write(
+    `QA performance ${report.status}: ${path.join(values["output-dir"], "qa-performance.json")}\n`,
+  );
+  process.exitCode = report.status === "pass" ? 0 : 1;
 }

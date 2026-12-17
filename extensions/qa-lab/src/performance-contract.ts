@@ -8,7 +8,10 @@ import {
   QA_PERFORMANCE_SCENARIO_LIMITS,
   QA_PERFORMANCE_SURFACE_LIMITS,
 } from "./performance-policy.js";
-import { qaPerformanceObservedCpuPercentMax } from "./performance-sampling.js";
+import {
+  qaPerformanceObservedCpuPercentMax,
+  type QaPerformancePhase,
+} from "./performance-resource-contract.js";
 
 export const QA_PERFORMANCE_SCHEMA = "qa-performance.v1" as const;
 export const QA_PERFORMANCE_METHOD = "qa-owned-process-tree-v1" as const;
@@ -25,30 +28,6 @@ export type QaPerformanceCell = {
   scenario: string;
   fixture: string;
   boundary: "gateway-process" | "local-cli" | "gateway-session";
-};
-export type QaPerformanceResource = {
-  atMs: number;
-  rootPid: number;
-  rssBytes: number | null;
-  cpuMs: number | null;
-  rootRssBytes: number | null;
-  rootCpuMs: number | null;
-  collectionMs: number;
-  harnessRssBytes: number;
-};
-export type QaPerformancePhase = {
-  name: string;
-  role: "gateway-tree" | "agent-cli-tree" | "command-tree";
-  durationMs: number;
-  metrics: Record<string, number | null>;
-  resources: QaPerformanceResource[];
-  sampling: {
-    requestedIntervalMs: number;
-    observedMaxGapMs: number | null;
-    collectionMs: number;
-    observedPeakRssBytes: number | null;
-    observedMaxCpuMs: number | null;
-  };
 };
 export type QaPerformanceSample = {
   scenario: string;

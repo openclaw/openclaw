@@ -12,11 +12,11 @@ import {
   selectQaPerformanceCells,
   validateQaPerformanceReport,
   verifyQaPerformanceArtifacts,
-  type QaPerformancePhase,
   type QaPerformanceReport,
   type QaPerformanceSample,
 } from "./performance-contract.js";
 import { qaPerformanceFixtureIdentity } from "./performance-fixtures.js";
+import type { QaPerformancePhase } from "./performance-resource-contract.js";
 
 const mib = 1024 * 1024;
 

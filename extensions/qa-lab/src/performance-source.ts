@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createQaGatewayChild } from "./gateway-child.js";
 import {
   renderQaSourcePerformance,
@@ -37,6 +38,8 @@ export function selectQaSourceStartupCases(help: string) {
   return selected;
 }
 
+class QaSourceCleanupError extends AggregateError {}
+
 export async function withQaSourceGateway<T>(
   targetRoot: string,
   outputDir: string,
@@ -48,12 +51,6 @@ export async function withQaSourceGateway<T>(
   const lifetime = createQaGatewayChild();
   const transport = readQaSourceTransport();
   const runtimeId = randomUUID();
-  const schema = await fs
-    .readFile(path.join(targetRoot, "src/config/zod-schema.core.ts"), "utf8")
-    .catch(() => "");
-  const defaults = await fs
-    .readFile(path.join(targetRoot, "src/config/zod-schema.agent-defaults.ts"), "utf8")
-    .catch(() => "");
   let timeout: ReturnType<typeof setTimeout> | undefined;
   let gateway: Awaited<ReturnType<typeof lifetime.start>> | undefined;
   let completed: { value: T } | undefined;
@@ -83,11 +80,13 @@ export async function withQaSourceGateway<T>(
             OPENCLAW_TEST_FAST: undefined,
           },
           mutateConfig: (cfg) => ({
+            ...cfg,
             browser: { enabled: false },
             update: { checkOnStart: false },
-            ...(schema.includes("catalogRefresh:")
-              ? { models: { catalogRefresh: { enabled: false } } }
-              : {}),
+            models: {
+              ...cfg.models,
+              catalogRefresh: { ...cfg.models?.catalogRefresh, enabled: false },
+            },
             gateway: {
               ...cfg.gateway,
               mode: "local",
@@ -97,17 +96,6 @@ export async function withQaSourceGateway<T>(
             },
             plugins: { enabled: true, entries: { browser: { enabled: false } } },
           }),
-          prepareState: async ({ configPath }) => {
-            if (!defaults.includes("heartbeat:")) {
-              return;
-            }
-            const config = JSON.parse(await fs.readFile(configPath, "utf8")) as Record<
-              string,
-              unknown
-            >;
-            config.agents = { defaults: { heartbeat: { every: "0m" } } };
-            await fs.writeFile(configPath, JSON.stringify(config), { mode: 0o600 });
-          },
         })
         .then(async (ready) => {
           gateway = ready;
@@ -168,11 +156,11 @@ export async function withQaSourceGateway<T>(
       errors.push(error);
     }
   }
-  if (cleanupFailed || errors.length > 1) {
-    throw new AggregateError(
-      errors,
-      cleanupFailed ? "source Gateway cleanup unconfirmed" : "source Gateway execution failed",
-    );
+  if (cleanupFailed) {
+    throw new QaSourceCleanupError(errors, "source Gateway cleanup unconfirmed");
+  }
+  if (errors.length > 1) {
+    throw new AggregateError(errors, "source Gateway execution failed");
   }
   if (errors.length) {
     throw errors[0];
@@ -275,6 +263,9 @@ export async function runQaSourcePerformance(options: QaSourcePerformanceOptions
     } catch (error) {
       record.status = "fail";
       record.reason = error instanceof Error ? error.message : String(error);
+      if (error instanceof QaSourceCleanupError) {
+        throw error;
+      }
       report.errors.push(`${id}: ${record.reason}`);
     }
   };
@@ -296,18 +287,25 @@ export async function runQaSourcePerformance(options: QaSourcePerformanceOptions
       }
       report[key] = result.stdout.trim();
     }
-    const manifest = JSON.parse(
+    const manifest: unknown = JSON.parse(
       await fs.readFile(path.join(targetRoot, "package.json"), "utf8"),
-    ) as { scripts?: Record<string, string> };
+    );
+    const scripts = isRecord(manifest) && isRecord(manifest.scripts) ? manifest.scripts : {};
+    const hasSourceScripts = [
+      "test:gateway:cpu-scenarios",
+      "test:extensions:memory",
+      "openclaw",
+    ].every((name) => {
+      const command = scripts[name];
+      return typeof command === "string" && command.length > 0;
+    });
     const exists = async (relative: string) =>
       fs.access(path.join(targetRoot, relative)).then(
         () => true,
         () => false,
       );
     if (
-      !manifest.scripts?.["test:gateway:cpu-scenarios"] ||
-      !manifest.scripts["test:extensions:memory"] ||
-      !manifest.scripts.openclaw ||
+      !hasSourceScripts ||
       !(await exists("openclaw.mjs")) ||
       !(
         (await exists("scripts/profile-extension-memory.mts")) ||
@@ -407,10 +405,7 @@ export async function runQaSourcePerformance(options: QaSourcePerformanceOptions
           );
         });
       });
-      if (
-        manifest.scripts["test:sqlite:perf:smoke"] &&
-        (await exists("scripts/bench-sqlite-state.ts"))
-      ) {
+      if (scripts["test:sqlite:perf:smoke"] && (await exists("scripts/bench-sqlite-state.ts"))) {
         await probe("sqlite-perf-smoke", ["sqlite-perf-smoke.json"], async () => {
           await run("sqlite-perf-smoke", "pnpm", ["test:sqlite:perf:smoke"]);
           if (transport) {

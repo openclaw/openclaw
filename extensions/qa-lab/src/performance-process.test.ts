@@ -265,3 +265,37 @@ describe("QA performance real process boundaries", () => {
     ).not.toThrow();
   });
 });
+
+it(
+  "does not report worker event loops as the root process event loop",
+  { timeout: 20_000 },
+  async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qa-performance-worker-"));
+    cleanups.push(() => fs.rm(dir, { recursive: true, force: true }));
+    const output = path.join(dir, "worker-observations.jsonl");
+    const worker = path.join(dir, "worker.mjs");
+    const main = path.join(dir, "main.mjs");
+    await fs.writeFile(worker, "await new Promise(resolve => setTimeout(resolve, 300));");
+    await fs.writeFile(
+      main,
+      `import { Worker } from "node:worker_threads";
+    const worker = new Worker(${JSON.stringify(worker)}, { env: { ...process.env, OPENCLAW_QA_PERFORMANCE_RUNTIME_SAMPLES: ${JSON.stringify(output)} } });
+    await new Promise((resolve, reject) => { worker.once("exit", resolve); worker.once("error", reject); });`,
+    );
+    const lifetime = new QaGatewayChildLifecycle();
+    cleanups.push(() => lifetime.stop());
+    await runQaGatewayCliCommand({
+      lifetime,
+      executablePath: await resolveQaNodeExecPath(),
+      cwd: dir,
+      env: { ...process.env, OPENCLAW_QA_PERFORMANCE_RUNTIME_SAMPLES: undefined },
+      argsPrefix: [
+        "--import",
+        fileURLToPath(new URL("./performance-observer.mjs", import.meta.url)),
+        main,
+      ],
+      args: [],
+    });
+    await expect(fs.stat(output)).rejects.toMatchObject({ code: "ENOENT" });
+  },
+);

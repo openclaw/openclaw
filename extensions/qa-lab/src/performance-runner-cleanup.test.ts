@@ -6,10 +6,19 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 const transport = vi.hoisted(() => ({
   create: vi.fn<typeof import("./performance-transport.js").createQaPerformanceTransport>(),
 }));
-vi.mock("./performance-transport.js", () => ({ createQaPerformanceTransport: transport.create }));
+vi.mock("./performance-transport.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./performance-transport.js")>()),
+  createQaPerformanceTransport: transport.create,
+}));
 const owner = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn() }));
-vi.mock("./gateway-child.js", () => ({ createQaGatewayChild: () => owner }));
-vi.mock("./providers/server-runtime.js", () => ({ startQaProviderServer: async () => null }));
+vi.mock("./gateway-child.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./gateway-child.js")>()),
+  createQaGatewayChild: () => owner,
+}));
+vi.mock("./providers/server-runtime.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./providers/server-runtime.js")>()),
+  startQaProviderServer: async () => null,
+}));
 import { runQaPerformance, runQaPerformanceCell } from "./performance-runner.js";
 
 let root: string;
@@ -112,12 +121,12 @@ it("keeps sampling the candidate rather than the launcher after a transported wa
       stop: async () => {},
     };
   });
-  const restart = vi.fn(async () => {});
+  const restartAfterStateMutation = vi.fn(async () => {});
   owner.start.mockResolvedValue({
     pid: candidatePid + 1,
     baseUrl: "http://127.0.0.1",
     logs: () => "",
-    restart,
+    restartAfterStateMutation,
     runCli: async () =>
       JSON.stringify({ current: { plugins: [{ pluginId: "openai", enabled: true }] } }),
   });
@@ -135,7 +144,7 @@ it("keeps sampling the candidate rather than the launcher after a transported wa
     1,
     AbortSignal.timeout(10_000),
   );
-  expect(restart).toHaveBeenCalledOnce();
+  expect(restartAfterStateMutation).toHaveBeenCalledOnce();
   const resources = sample.phases.find((phase) => phase.name === "health-tail")?.resources;
   expect(resources?.length).toBeGreaterThan(0);
   expect(resources?.every((row) => row.rootPid === candidatePid)).toBe(true);

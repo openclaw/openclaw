@@ -6,6 +6,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { runQaGatewayCliCommand, type QaGatewayChildCommand } from "./gateway-child-command.js";
 import { QaGatewayChildLifecycle } from "./gateway-child-lifecycle.js";
@@ -24,7 +25,6 @@ import {
   selectQaPerformanceCells,
   type QaPerformanceCell,
   type QaPerformanceLane,
-  type QaPerformancePhase,
   type QaPerformanceProfile,
   type QaPerformanceReport,
   type QaPerformanceSample,
@@ -33,6 +33,7 @@ import {
   prepareQaPerformanceFixture,
   qaPerformanceFixtureIdentity,
 } from "./performance-fixtures.js";
+import type { QaPerformancePhase } from "./performance-resource-contract.js";
 import { createQaPerformanceSampler } from "./performance-sampling.js";
 import { createQaPerformanceTransport } from "./performance-transport.js";
 import { getQaProvider } from "./providers/index.js";
@@ -53,7 +54,7 @@ type PerformanceGateway = Pick<
   | "runCli"
   | "call"
   | "logs"
-  | "restart"
+  | "restartAfterStateMutation"
 >;
 type Options = {
   targetRoot: string;
@@ -64,6 +65,21 @@ type Options = {
   gate: boolean;
   model?: string;
 };
+
+async function probeQaPerformanceHealth(url: string) {
+  const { response, release } = await fetchWithSsrFGuard({
+    url,
+    init: { method: "GET", headers: { connection: "close" }, signal: AbortSignal.timeout(2_000) },
+    policy: { allowPrivateNetwork: true },
+    auditContext: "qa-performance-gateway-health",
+  });
+  try {
+    await response.arrayBuffer();
+    return response.ok;
+  } finally {
+    await release();
+  }
+}
 
 export function normalizeQaPerformanceModel(lane: QaPerformanceLane, model?: string) {
   const live = lane === "live-openai-candidate";
@@ -227,9 +243,7 @@ export async function runQaPerformanceCell(
   let activeRole: QaPerformancePhase["role"] | undefined;
   let activePhase: string | undefined;
   let activeSampler: ReturnType<typeof createQaPerformanceSampler> | undefined;
-  let stream:
-    | { sessionKey: string; runId: string; startedAt: number; firstMs: number | null }
-    | undefined;
+  let stream: { sessionKey: string; startedAt: number; firstMs: number | null } | undefined;
   const assertion = (name: string, passed: boolean) => {
     sample.assertions.push({ name, passed });
     if (!passed) {
@@ -435,11 +449,7 @@ export async function runQaPerformanceCell(
           return;
         }
         const payload = event.payload;
-        if (
-          payload.state !== "delta" ||
-          payload.sessionKey !== stream.sessionKey ||
-          payload.runId !== stream.runId
-        ) {
+        if (payload.state !== "delta" || payload.sessionKey !== stream.sessionKey) {
           return;
         }
         const text =
@@ -556,7 +566,7 @@ export async function runQaPerformanceCell(
           await stopGateway();
         }
       };
-      assertion("real-gateway-ready", (await fetch(`${gateway.baseUrl}/readyz`)).ok);
+      assertion("real-gateway-ready", await probeQaPerformanceHealth(`${gateway.baseUrl}/readyz`));
       if (cell.boundary === "gateway-session") {
         await measure(
           "settled",
@@ -590,10 +600,8 @@ export async function runQaPerformanceCell(
         ) {
           throw new Error("session answer stream subscription unavailable");
         }
-        const runId = randomUUID();
         stream = {
           sessionKey: subscription.key,
-          runId,
           startedAt: performance.now(),
           firstMs: null,
         };
@@ -606,12 +614,14 @@ export async function runQaPerformanceCell(
               message: `Reply exactly \`${expectedAnswer}\``,
               thinking: "off",
               timeoutMs: 120_000,
-              idempotencyKey: runId,
+              idempotencyKey: randomUUID(),
             });
-            assertion("sessions-send-run-association", isRecord(sent) && sent.runId === runId);
+            if (!isRecord(sent) || typeof sent.runId !== "string") {
+              throw new Error("sessions.send returned no run receipt");
+            }
             const waited = await gateway.call(
               "agent.wait",
-              { runId, timeoutMs: 120_000 },
+              { runId: sent.runId, timeoutMs: 120_000 },
               { timeoutMs: 125_000 },
             );
             assertion("sessions-send-run-completed", isRecord(waited) && waited.status === "ok");
@@ -637,17 +647,18 @@ export async function runQaPerformanceCell(
           () => ({ firstStreamMs: stream?.firstMs ?? null }),
         );
       } else {
-        for (const [name, args] of [
+        const commands: Array<[string, string[]]> = [
           ["status", ["status", "--json"]],
           ["plugins-list", ["plugins", "list", "--json"]],
           ["models-list", ["models", "list", "--json"]],
-          ...(cell.scenario === "fresh-install"
-            ? [["plugins-update", ["plugins", "update", "--all", "--dry-run"]]]
-            : []),
-          ...(cell.scenario === "bundled-plugin-startup"
-            ? [["plugins-registry", ["plugins", "registry", "--json"]]]
-            : []),
-        ] as Array<[string, string[]]>) {
+        ];
+        if (cell.scenario === "fresh-install") {
+          commands.push(["plugins-update", ["plugins", "update", "--all", "--dry-run"]]);
+        }
+        if (cell.scenario === "bundled-plugin-startup") {
+          commands.push(["plugins-registry", ["plugins", "registry", "--json"]]);
+        }
+        for (const [name, args] of commands) {
           await measure(name, "command-tree", async () => {
             const output = await gateway.runCli(args);
             const parsed = name === "plugins-update" ? null : parseQaCliJsonOutput(output, args);
@@ -687,18 +698,24 @@ export async function runQaPerformanceCell(
                 ),
               );
             }
-            assertion(`${name}:gateway-still-ready`, (await fetch(`${gateway.baseUrl}/readyz`)).ok);
+            assertion(
+              `${name}:gateway-still-ready`,
+              await probeQaPerformanceHealth(`${gateway.baseUrl}/readyz`),
+            );
           });
         }
         if (cell.scenario !== "fresh-install") {
           await measure("warm-start", "gateway-tree", async () => {
-            await gateway.restart();
+            await gateway.restartAfterStateMutation(async () => {});
             if (!candidateTransport) {
               gatewayPid = gateway.pid;
             }
             currentPid = gatewayPid;
           });
-          assertion("warm-restart-ready", (await fetch(`${gateway.baseUrl}/readyz`)).ok);
+          assertion(
+            "warm-restart-ready",
+            await probeQaPerformanceHealth(`${gateway.baseUrl}/readyz`),
+          );
         }
         await measure(
           "health-tail",
@@ -707,9 +724,10 @@ export async function runQaPerformanceCell(
             const latencies: number[] = [];
             for (let index = 0; index < 20; index++) {
               const started = performance.now();
-              const response = await fetch(`${gateway.baseUrl}/healthz`);
-              assertion(`health-tail-${index}`, response.ok);
-              await response.arrayBuffer();
+              assertion(
+                `health-tail-${index}`,
+                await probeQaPerformanceHealth(`${gateway.baseUrl}/healthz`),
+              );
               latencies.push(performance.now() - started);
               await sleep(50, undefined, { signal });
             }

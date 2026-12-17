@@ -132,10 +132,7 @@ pnpm test:perf:groups:compare .artifacts/test-perf/baseline-before.json .artifac
 pnpm test:startup:memory
 pnpm test:extensions:memory -- --json .artifacts/openclaw-performance/source/mock-provider/extension-memory.json
 pnpm perf:kova:summary --report .artifacts/kova/reports/mock-provider/report.json --output .artifacts/kova/summary.md
-pnpm perf:qa --target-root . --profile smoke --repeat 1 --lane mock-provider --output-dir .artifacts/qa-performance/local
 ```
-
-`perf:qa` uses isolated QA-owned processes and state; it does not install or modify native services.
 
 Native locale checks remain strict locally. With `CI=true` or `CI=1`, the native
 check warns about obsolete translation IDs, Android generated rows, and Apple catalog

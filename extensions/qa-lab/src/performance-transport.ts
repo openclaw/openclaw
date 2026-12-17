@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { extractErrorCode } from "openclaw/plugin-sdk/error-runtime";
+import { resolvePreferredOpenClawTmpDir } from "openclaw/plugin-sdk/temp-path";
+import { z } from "zod";
 import type { QaGatewayChildCommand } from "./gateway-child-command.js";
 import { readQaSourceTransport, type QaSourceTransport } from "./performance-source-transport.js";
 
@@ -276,7 +278,9 @@ export async function createQaPerformanceTransport(params: {
   ) {
     throw new Error("candidate transport requires a secretless minimal environment");
   }
-  const controlDir = await fs.mkdtemp(path.join(os.tmpdir(), "qa-performance-transport-"));
+  const controlDir = await fs.mkdtemp(
+    path.join(resolvePreferredOpenClawTmpDir(), "qa-performance-transport-"),
+  );
   const modulePath = path.join(controlDir, "transport.mjs");
   const launcher = path.join(controlDir, "launch");
   const config = {
@@ -289,6 +293,7 @@ export async function createQaPerformanceTransport(params: {
     imports: params.imports,
   };
   await fs.writeFile(modulePath, hostSource, { mode: 0o600 });
+  // SAFETY: This private module is written above from the fixed hostSource owned here, never from candidate-supplied code.
   const { Transport } = (await import(pathToFileURL(modulePath).href)) as {
     Transport: new (options: typeof config) => Omit<
       QaPerformanceTransport,
@@ -314,18 +319,22 @@ export async function createQaPerformanceTransport(params: {
     ].join("\n"),
     { mode: 0o700 },
   );
+  const processIdentitySchema = z.object({
+    pid: z.number().int().min(2),
+    kind: z.enum(["gateway", "cli"]),
+  });
   let offset = 0;
   const timer = setInterval(() => {
     try {
       const text = readFileSync(path.join(controlDir, "pids.jsonl"), "utf8");
       const lines = text.split("\n").slice(0, -1);
       for (const line of lines.slice(offset)) {
-        const identity = JSON.parse(line) as { pid: number; kind: "gateway" | "cli" };
+        const identity = processIdentitySchema.parse(JSON.parse(line));
         params.onProcessSpawn(identity.pid, identity.kind);
       }
       offset = lines.length;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      if (extractErrorCode(error) !== "ENOENT") {
         clearInterval(timer);
       }
     }

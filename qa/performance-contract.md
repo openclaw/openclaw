@@ -1,6 +1,12 @@
 # QA performance pack
 
-Run the co-versioned trusted harness against a built source target:
+For a local built checkout:
+
+```sh
+pnpm perf:qa --target-root . --output-dir .artifacts/qa-performance/local
+```
+
+Run the co-versioned trusted harness against a separate built source target:
 
 ```sh
 node --import <trusted>/scripts/tsx.mjs \
@@ -9,7 +15,7 @@ node --import <trusted>/scripts/tsx.mjs \
   --profile smoke --repeat 3 --lane mock-provider
 ```
 
-Profiles are `smoke`, `diagnostic`, `soak`, and `release`. Lanes are `mock-provider`, `mock-deep-profile`, `live-openai-candidate`, and `gateway-cold-turn-calibration`. The advisory `source` lane calls the existing source-probe owners separately. Use `--gate` to make measured threshold regressions blocking. Correctness, missing selected measurements, failed setup, and unconfirmed cleanup always fail.
+Profiles are `smoke`, `diagnostic`, `soak`, and `release`. Lanes are `mock-provider`, `mock-deep-profile`, `live-openai-candidate`, and `gateway-cold-turn-calibration`. The separate source job calls the existing source-probe owners. Use `--gate` to make measured threshold regressions blocking. Correctness, missing selected measurements, failed setup, and unconfirmed cleanup always fail.
 
 Gateway workloads use QA Lab's existing owned foreground lifecycle with isolated config, state, ports, process-tree cleanup, and real HTTP/WebSocket readiness. Cold startup measures Gateway launch-to-ready after fixture preparation; warm startup measures stop/relaunch-to-ready. These are not native service-manager timings. No OCM service is installed or changed.
 
