@@ -222,6 +222,7 @@ export function openClawIdMenuEntries(
   if (!status || status.status.state === "off") {
     return [];
   }
+  const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
     const blocker = !status.accountSignIn
       ? t("openclawId.signInLocalOnly")
@@ -229,6 +230,16 @@ export function openClawIdMenuEntries(
         ? t("openclawId.signInUnconfigured")
         : undefined;
     return [
+      ...(standbyWarning
+        ? [
+            {
+              kind: "group" as const,
+              id: "openclaw-id-standby",
+              class: "sidebar-openclaw-id__card",
+              items: [standbyWarning],
+            },
+          ]
+        : []),
       {
         id: SIGN_IN,
         label: t("openclawId.signIn"),
@@ -270,9 +281,8 @@ export function openClawIdMenuEntries(
     ];
   }
   const card: MenuEntry[] = [];
-  const standby = status.channel === "local_operator" ? standbyRow(status) : null;
-  if (standby) {
-    card.push(standby);
+  if (standbyWarning) {
+    card.push(standbyWarning);
   } else if (status.channel === "tunnel") {
     const connection = status.connection;
     const detail =

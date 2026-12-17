@@ -380,6 +380,33 @@ describe("approved OpenClaw ID account menu", () => {
     );
   });
 
+  it("puts a standby copy's explanation first, signed in or not", async () => {
+    const current = status({
+      status: { state: "standby", reason: "held_elsewhere", hostname: "studio-e61zr.crabd.xyz" },
+    });
+    const text = menu(current).text;
+    expect(text).toContain("Another copy of this claw is running");
+    expect(text).toContain("studio-e61zr.crabd.xyz");
+    expect(text).toContain("stop the Gateway on the old computer");
+    const ids = createRoot((dispose) => {
+      const flat = (items: readonly MenuEntry[]): string[] =>
+        items.flatMap((item) =>
+          "kind" in item && item.kind === "group" ? flat(item.items) : [item.id],
+        );
+      const result = flat(openClawIdMenuEntries(current));
+      dispose();
+      return result;
+    });
+    expect(ids.indexOf("openclaw-id-standby")).toBe(0);
+    expect(ids).toContain("openclaw-id:sign-in");
+    expect(menu(status({ status: { state: "standby", reason: "checking" } })).text).not.toContain(
+      "Another copy",
+    );
+    expect(
+      menu(status({ channel: "tunnel", status: { state: "standby", reason: "stale" } })).text,
+    ).not.toContain("out of date");
+  });
+
   it.each([
     [status(), null],
     [
