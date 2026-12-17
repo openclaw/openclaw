@@ -102,31 +102,6 @@ function isUtilityModelOffered(
   }
 }
 
-export function resolveUtilityDeclaration(
-  snapshot: AutomaticUtilityModelParams["metadataSnapshot"],
-  provider: string,
-  primaryModelId?: string,
-) {
-  let declaredModelId: string | undefined;
-  let routed = false;
-  for (const plugin of snapshot?.plugins ?? []) {
-    const declared = plugin.modelCatalog?.providers?.[provider];
-    declaredModelId = declared?.defaultUtilityModel?.trim();
-    if (declaredModelId) {
-      break;
-    }
-    if (declared?.defaultUtilityModels) {
-      routed = true;
-      const vendor = primaryModelId?.includes("/")
-        ? primaryModelId.slice(0, primaryModelId.indexOf("/")).toLowerCase()
-        : undefined;
-      declaredModelId = vendor ? declared.defaultUtilityModels[vendor]?.trim() : undefined;
-      break;
-    }
-  }
-  return { declaredModelId, routed };
-}
-
 export function resolveAutomaticUtilityModel(
   params: AutomaticUtilityModelParams,
 ):
@@ -155,7 +130,23 @@ export function resolveAutomaticUtilityModel(
       : undefined);
   const withProfile = (modelId: string) =>
     provider + "/" + modelId + (primary?.profile ? "@" + primary.profile : "");
-  const { declaredModelId, routed } = resolveUtilityDeclaration(snapshot, provider, primaryModelId);
+  let declaredModelId: string | undefined;
+  let routed = false;
+  for (const plugin of snapshot?.plugins ?? []) {
+    const declared = plugin.modelCatalog?.providers?.[provider];
+    declaredModelId = declared?.defaultUtilityModel?.trim();
+    if (declaredModelId) {
+      break;
+    }
+    if (declared?.defaultUtilityModels) {
+      routed = true;
+      const vendor = primaryModelId?.includes("/")
+        ? primaryModelId.slice(0, primaryModelId.indexOf("/")).toLowerCase()
+        : undefined;
+      declaredModelId = vendor ? declared.defaultUtilityModels[vendor]?.trim() : undefined;
+      break;
+    }
+  }
   const catalog = params.catalog ?? params.readCatalog?.();
   const declaredRef = declaredModelId ? withProfile(declaredModelId) : undefined;
   const offered = declaredModelId

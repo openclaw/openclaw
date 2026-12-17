@@ -4,6 +4,7 @@ import { resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
+import { resolveConfiguredSubagentSpawnModelSelection } from "../agents/model-selection-config.js";
 import {
   resolvePreparedModelFallbackRefs,
   resolveFallbackModelSelection,
@@ -14,11 +15,9 @@ import {
   listModelAliasCandidates,
   resolveConfiguredModelRef,
   resolveSimpleCompletionRef,
+  resolveModelRefWithConfiguredAliases,
 } from "../agents/model-selection-shared.js";
-import {
-  resolveUtilityDeclaration,
-  resolveUtilityRefs,
-} from "../agents/utility-model-selection.js";
+import { resolveUtilityRefs } from "../agents/utility-model-selection.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import { getCurrentPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolveAgentModelFallbackValues, resolveAgentModelPrimaryValue } from "./model-input.js";
@@ -95,6 +94,13 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
   const native = agentId
     ? resolveNativeModelPrimary(cfg, agentId)
     : resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model);
+  const spawn = agentId
+    ? resolveConfiguredSubagentSpawnModelSelection({
+        cfg,
+        agentId,
+        defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
+      })
+    : undefined;
   const utility = readUtilityModelSetting(cfg, agentId);
   const fallbacks = resolvePreparedModelFallbackRefs(cfg, agentId);
   const utilityRefs = utility.kind === "disabled" ? [] : utility.fallbacks;
@@ -113,6 +119,14 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
         ? resolveConfiguredModelRef(params, "acp")
         : undefined,
     completion: native ? completion(native) : undefined,
+    spawn: spawn
+      ? resolveModelRefWithConfiguredAliases({
+          cfg,
+          agentId,
+          defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
+          raw: spawn,
+        })?.ref
+      : undefined,
     utility: utility.kind === "explicit" ? completion(utility.modelRef) : undefined,
     utilityChoices: utilityRefs.length
       ? resolveUtilityRefs({
@@ -128,36 +142,40 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
   };
 }
 
-function declaredUtilityTarget(cfg: OpenClawConfig, agentId?: string) {
+function declaredUtilityTargets(cfg: OpenClawConfig, agentId?: string) {
   if (readUtilityModelSetting(cfg, agentId).kind !== "auto") {
-    return undefined;
+    return [];
   }
   const snapshot = getCurrentPluginMetadataSnapshot({
     config: cfg,
     allowWorkspaceScopedSnapshot: true,
   });
-  if (!snapshot) {
-    return undefined;
+  const targets = [];
+  for (const plugin of snapshot?.plugins ?? []) {
+    for (const [provider, declaration] of Object.entries(plugin.modelCatalog?.providers ?? {})) {
+      for (const id of [
+        declaration.defaultUtilityModel,
+        ...Object.values(declaration.defaultUtilityModels ?? {}),
+      ]) {
+        if (!id?.trim()) {
+          continue;
+        }
+        const raw = `${provider}/${id.trim()}`;
+        if (!hasConfiguredProviderModelRef(cfg, raw, true)) {
+          targets.push(
+            resolveSimpleCompletionRef({
+              cfg,
+              agentId,
+              defaultProvider: provider,
+              raw,
+              manifestPlugins: snapshot,
+            }).resolved?.ref,
+          );
+        }
+      }
+    }
   }
-  const primary = resolveConfiguredModelRef({
-    cfg,
-    agentId,
-    defaultProvider: DEFAULT_PROVIDER,
-    manifestPlugins: snapshot,
-  });
-  if (!primary) {
-    return undefined;
-  }
-  const { declaredModelId } = resolveUtilityDeclaration(snapshot, primary.provider, primary.model);
-  return declaredModelId
-    ? resolveSimpleCompletionRef({
-        cfg,
-        agentId,
-        defaultProvider: primary.provider,
-        raw: `${primary.provider}/${declaredModelId}`,
-        manifestPlugins: snapshot,
-      }).resolved?.ref
-    : undefined;
+  return targets;
 }
 
 function aliasSelectionChanged(
@@ -202,8 +220,8 @@ function aliasSelectionChanged(
       unverified.has(undefined) ||
       unverified.has(agentId) ||
       !isDeepStrictEqual(
-        declaredUtilityTarget(before, agentId),
-        declaredUtilityTarget(after, agentId),
+        declaredUtilityTargets(before, agentId),
+        declaredUtilityTargets(after, agentId),
       ) ||
       ((scopes.has(undefined) || scopes.has(agentId)) &&
         !isDeepStrictEqual(modelTargets(before, agentId), modelTargets(after, agentId)))

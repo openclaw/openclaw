@@ -231,58 +231,81 @@ it.each(["native", "explicit", "automatic"] as const)(
   },
 );
 
-it("refreshes an automatic provider route even with a literal primary", () => {
-  const config = (alias: string, disabled = false): OpenClawConfig => ({
-    models: {
-      providers: {
-        fixture: providerEntry("https://fixture.example/v1", {
-          api: "openai-completions",
-          models: [modelDefinition("main")],
-        }),
-      },
-    },
+it("refreshes the expanded model selected for a subagent spawn", () => {
+  const config = (alias: string): OpenClawConfig => ({
     agents: {
-      defaults: { model: "fixture/main" },
+      defaults: { model: "audit/one" },
       entries: {
         worker: {
-          ...(disabled ? { utilityModel: "" } : {}),
-          models: { "fixture/backup": { alias } },
+          subagents: { model: "quick" },
+          models: { "audit/backup": { alias: "quick" }, "audit/alternate": { alias } },
         },
       },
     },
   });
-  const before = config("small");
-  const after = config("renamed");
-  const snapshot = createPluginMetadataSnapshotFixture(
-    {
-      plugins: [
-        {
-          id: "fixture",
-          providers: ["fixture"],
-          modelCatalog: {
-            providers: { fixture: { defaultUtilityModel: "small", models: [{ id: "small" }] } },
-          },
-        },
-      ],
-    },
-    resolveInstalledPluginIndexPolicyHash(before),
-  );
-  setCurrentPluginMetadataSnapshot(snapshot, { config: before });
-  try {
-    for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
-      expect(reload.refreshContextWindows).toBe(true);
-      expect(reload.scope.preservePluginGenerations).not.toBe(true);
-    }
-    expect(
-      prepareReload(config("small", true), config("renamed", true)).refreshContextWindows,
-    ).toBe(false);
-    const unrelated = prepareReload(after, config("other"));
-    expect(unrelated.refreshContextWindows).toBe(false);
-    expect(unrelated.scope.preservePluginGenerations).toBe(true);
-  } finally {
-    setCurrentPluginMetadataSnapshot(undefined);
+  const before = config("backup");
+  const after = config("other");
+  for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
+    expect(reload.refreshContextWindows).toBe(true);
+    expect(reload.scope.preservePluginGenerations).not.toBe(true);
   }
 });
+
+it.each(["fixture/main", "another/main"])(
+  "checks provider-declared session routes with primary %s",
+  (primary) => {
+    const config = (alias: string, disabled = false): OpenClawConfig => ({
+      models: {
+        providers: {
+          fixture: providerEntry("https://fixture.example/v1", {
+            api: "openai-completions",
+            models: [modelDefinition("main")],
+          }),
+        },
+      },
+      agents: {
+        defaults: { model: primary },
+        entries: {
+          worker: {
+            ...(disabled ? { utilityModel: "" } : {}),
+            models: { "fixture/backup": { alias } },
+          },
+        },
+      },
+    });
+    const before = config("small");
+    const after = config("renamed");
+    const snapshot = createPluginMetadataSnapshotFixture(
+      {
+        plugins: [
+          {
+            id: "fixture",
+            providers: ["fixture"],
+            modelCatalog: {
+              providers: { fixture: { defaultUtilityModel: "small", models: [{ id: "small" }] } },
+            },
+          },
+        ],
+      },
+      resolveInstalledPluginIndexPolicyHash(before),
+    );
+    setCurrentPluginMetadataSnapshot(snapshot, { config: before });
+    try {
+      for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
+        expect(reload.refreshContextWindows).toBe(true);
+        expect(reload.scope.preservePluginGenerations).not.toBe(true);
+      }
+      expect(
+        prepareReload(config("small", true), config("renamed", true)).refreshContextWindows,
+      ).toBe(false);
+      const unrelated = prepareReload(after, config("other"));
+      expect(unrelated.refreshContextWindows).toBe(false);
+      expect(unrelated.scope.preservePluginGenerations).toBe(true);
+    } finally {
+      setCurrentPluginMetadataSnapshot(undefined);
+    }
+  },
+);
 
 it("retains native inventory when a worker shadows the renamed default alias", () => {
   const config = (alias: string): OpenClawConfig => ({
