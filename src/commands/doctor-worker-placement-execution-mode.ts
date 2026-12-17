@@ -5,6 +5,7 @@ import {
   jsonSetPath,
 } from "../infra/database-engine/json-values.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
+import { normalizeSqliteNumber } from "../infra/sqlite-number.js";
 import type { MigrationMessages } from "../infra/state-migrations.types.js";
 import { withExistingOpenClawStateDatabaseArtifactPreservingReadOnlyAsync } from "../state/openclaw-state-db-readonly.js";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
@@ -21,7 +22,7 @@ const LEGACY_EXECUTION_MODE = "worker-turn";
 const UNSETTLED_ENVIRONMENT_STATES = ["requested", "provisioning"];
 
 function environmentPinnedByClaim(environmentId: Expression<string | null>): Expression<SqlBool> {
-  const eb = expressionBuilder<MigrationDatabase, never>();
+  const eb = expressionBuilder<MigrationDatabase>();
   return eb.exists(
     eb
       .selectFrom("worker_session_placements as claimed")
@@ -45,7 +46,7 @@ function environmentHeld(
   if (!hasEnvironments) {
     return pinned;
   }
-  const eb = expressionBuilder<MigrationDatabase, never>();
+  const eb = expressionBuilder<MigrationDatabase>();
   return eb.or([
     pinned,
     eb.exists(
@@ -98,23 +99,24 @@ async function inspectRows(env: NodeJS.ProcessEnv): Promise<{ work: number; malf
         db,
         kysely
           .selectFrom("worker_session_placements")
-          .select((eb) => eb.fn.countAll<number>().as("count"))
+          .select((eb) => eb.fn.countAll<number | bigint>().as("count"))
           .where(migratablePlacement(hasEnvironments)),
       ).rows[0]!.count;
       const environmentCount = (predicate: EnvironmentPredicate) =>
         hasEnvironments
-          ? Number(
+          ? (normalizeSqliteNumber(
               executeSqliteQuerySync(
                 db,
                 kysely
                   .selectFrom("worker_environments")
-                  .select((eb) => eb.fn.countAll<number>().as("count"))
+                  .select((eb) => eb.fn.countAll<number | bigint>().as("count"))
                   .where(predicate),
               ).rows[0]!.count,
-            )
+            ) ?? 0)
           : 0;
       return {
-        work: Number(placements) + environmentCount(migratableEnvironment(db)),
+        work:
+          (normalizeSqliteNumber(placements) ?? 0) + environmentCount(migratableEnvironment(db)),
         malformed: environmentCount(malformedEnvironment(db)),
       };
     },
