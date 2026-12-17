@@ -1343,19 +1343,25 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it.each(["consumed predecessor", "unbound fork"])(
-    "delivers the exact follow-up after a wait for an identical %s",
+  it.each(["consumed predecessor", "unbound fork", "single reservation", "different follow-up"])(
+    "delivers the saved follow-up after a wait during %s",
     async (scenario) => {
       const f = await detachedAssignment(false);
       const [first] = (await f.assignments()) ?? [];
       assert(first && !first.nativeTurnId);
       const next = { ...first, runId: first.runId + ":turn:later", nativeTurnId: "later" };
-      await f.record(next);
+      const replace = scenario === "single reservation" || scenario === "different follow-up";
+      if (!replace) {
+        await f.record(next);
+      }
       const client = createClient();
       client.setThreadRead("child-thread", new Error("history not ready"));
       const parent = await f.register(client);
       const full = prependHistory(
-        finalHistory("later", "Same result"),
+        finalHistory(
+          "later",
+          scenario === "different follow-up" ? "Different result" : "Same result",
+        ),
         finalHistory("earlier", "Same result"),
       );
       try {
@@ -1368,13 +1374,18 @@ describe("native pending assignment inventory through registered monitor admissi
             agentsStates: { "child-thread": { status: "completed", message: "Same result" } },
           }),
         );
-        if (scenario === "consumed predecessor") {
-          await parent.unregister();
+        if (scenario === "consumed predecessor" || replace) {
+          if (!replace) {
+            await parent.unregister();
+          }
           await f.store.mutate(
             f.identity,
             { kind: "consume-native-subagent-assignment", owner: first.owner, assignment: first },
             () => {},
           );
+          if (replace) {
+            await f.record(next);
+          }
           expect(await f.assignments()).toEqual([next]);
         } else {
           full.thread.forkedFromId = "parent-thread";
@@ -1418,81 +1429,100 @@ describe("native pending assignment inventory through registered monitor admissi
     }
   });
 
-  it.each(["wait", "early receipt", "exact alias", "warm release"])(
-    "binds an unbound first turn across a %s during backoff",
-    async (scenario) => {
-      const f = await detachedAssignment(false);
-      const [saved] = (await f.assignments()) ?? [];
-      assert(saved && !saved.nativeTurnId);
-      const client = createClient();
-      client.setThreadRead("child-thread", new Error("history not ready"));
-      const parent = await f.register(client);
-      const full = prependHistory(
-        finalHistory("later-turn", "Unrelated result"),
-        finalHistory("child-turn", "First result"),
-      );
-      try {
-        await parent.ready;
-        parent.bindTurn("parent-turn");
-        if (scenario === "wait") {
-          await client.item(
-            collabItem("wait", ["child-thread"], { id: "start", status: "inProgress" }),
-            "parent-turn",
-            "parent-thread",
-            "started",
-          );
-        } else if (scenario === "warm release") {
+  it.each([
+    "wait",
+    "early receipt",
+    "exact alias",
+    "warm release",
+    "renamed first turn",
+    "renamed fork turn",
+  ])("binds an unbound first turn across a %s during backoff", async (scenario) => {
+    const f = await detachedAssignment(false);
+    const [saved] = (await f.assignments()) ?? [];
+    assert(saved && !saved.nativeTurnId);
+    const client = createClient();
+    client.setThreadRead("child-thread", new Error("history not ready"));
+    const parent = await f.register(client);
+    const full = prependHistory(
+      finalHistory("later-turn", "Unrelated result"),
+      finalHistory("child-turn", "First result"),
+    );
+    try {
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      if (scenario === "wait") {
+        await client.item(
+          collabItem("wait", ["child-thread"], { id: "start", status: "inProgress" }),
+          "parent-turn",
+          "parent-thread",
+          "started",
+        );
+      } else if (scenario === "warm release" || scenario.startsWith("renamed")) {
+        if (scenario === "warm release") {
           await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {});
-          await client.item(
-            collabItem("wait", ["child-thread"], {
-              id: "wait-before-release",
-              agentsStates: { "child-thread": { status: "completed", message: "First result" } },
-            }),
-          );
-          await parent.unregister();
-        } else if (scenario === "exact alias") {
-          await f.record({
-            ...saved,
-            nativeTurnId: "child-turn",
-            runId: saved.runId + ":turn:child-turn",
-          });
-        } else {
-          await client.notify({
-            method: "rawResponseItem/completed",
-            params: {
-              threadId: "parent-thread",
-              turnId: "parent-turn",
-              item: {
-                type: "agent_message",
-                author: "child-thread",
-                recipient: "/root",
-                content: [
-                  {
-                    type: "input_text",
-                    text: "Message Type: FINAL_ANSWER\nTask name: /root\nSender: child-thread\nPayload:\nFirst result",
-                  },
-                ],
-              },
-            },
-          });
         }
-        client.setThreadRead("child-thread", full);
-        await vi.advanceTimersByTimeAsync(2_000);
-        await parent.unregister();
-        const expected =
-          scenario === "early receipt" || scenario === "warm release" ? [] : ["First result"];
-        expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(expected);
-        expect(await f.assignments()).toEqual([]);
-        const restart = createClient();
-        restart.setThreadRead("child-thread", full);
-        await f.settle(restart);
-        expect(f.deliver).toHaveBeenCalledTimes(expected.length);
-        restart.close();
-      } finally {
-        await closeAssignment(parent, client);
+        await client.item(
+          collabItem("wait", ["child-thread"], {
+            id: "wait-before-release",
+            agentsStates: { "child-thread": { status: "completed", message: "First result" } },
+          }),
+        );
+        if (scenario === "warm release") {
+          await parent.unregister();
+        } else {
+          const bound = { ...saved, nativeTurnId: "child-turn" };
+          await f.record(bound);
+          await f.record({ ...bound, runId: saved.runId + ":turn:child-turn" });
+          if (scenario === "renamed fork turn") {
+            full.thread.forkedFromId = "parent-thread";
+          }
+        }
+      } else if (scenario === "exact alias") {
+        await f.record({
+          ...saved,
+          nativeTurnId: "child-turn",
+          runId: saved.runId + ":turn:child-turn",
+        });
+      } else {
+        await client.notify({
+          method: "rawResponseItem/completed",
+          params: {
+            threadId: "parent-thread",
+            turnId: "parent-turn",
+            item: {
+              type: "agent_message",
+              author: "child-thread",
+              recipient: "/root",
+              content: [
+                {
+                  type: "input_text",
+                  text: "Message Type: FINAL_ANSWER\nTask name: /root\nSender: child-thread\nPayload:\nFirst result",
+                },
+              ],
+            },
+          },
+        });
       }
-    },
-  );
+      client.setThreadRead("child-thread", full);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await parent.unregister();
+      const expected =
+        scenario === "early receipt" ||
+        scenario === "warm release" ||
+        scenario === "renamed first turn"
+          ? []
+          : ["First result"];
+      expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(expected);
+      expect(await f.assignments()).toEqual([]);
+      const restart = createClient();
+      restart.setThreadRead("child-thread", full);
+      await f.settle(restart);
+      expect(f.deliver).toHaveBeenCalledTimes(expected.length);
+      restart.close();
+    } finally {
+      await closeAssignment(parent, client);
+    }
+  });
 
   it.each([
     ["first", false],

@@ -104,26 +104,27 @@ export class CodexNativeSubagentHistoryRecovery {
         };
       }
     }
-    let initialTurnId: string | undefined;
-    if (options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion) {
-      const forkedFromId = readString(thread, "forkedFromId");
-      initialTurnId = forkedFromId
-        ? undefined
-        : readString(
-            rawTurns.find((turn) => readString(turn, "id")),
-            "id",
-          );
-      if (!initialTurnId) {
-        return {
-          parentThreadId: readThreadParentThreadId(thread),
-          awaitingTurn: forkedFromId ? "fork" : "history",
-          resumable: false,
-          threadState: "unavailable",
-          observedPendingTurns: [],
-        };
-      }
+    const needsInitial =
+      options.initialAssignment && !assignment.nativeTurnId && !recordedCompletion;
+    const forkedFromId = readString(thread, "forkedFromId");
+    // A fork can start with inherited parent turns. Only original child history
+    // can identify a previously unbound assignment after its run ID changes.
+    const initialTurnId = forkedFromId
+      ? undefined
+      : readString(
+          rawTurns.find((turn) => readString(turn, "id")),
+          "id",
+        );
+    if (needsInitial && !initialTurnId) {
+      return {
+        parentThreadId: readThreadParentThreadId(thread),
+        awaitingTurn: forkedFromId ? "fork" : "history",
+        resumable: false,
+        threadState: "unavailable",
+        observedPendingTurns: [],
+      };
     }
-    const turnId = assignment.nativeTurnId ?? initialTurnId;
+    const turnId = assignment.nativeTurnId ?? (needsInitial ? initialTurnId : undefined);
     const pendingTurnIds = new Set(
       this.knownChildren.get(childThreadId)?.pendingTurns.map((turn) => turn.turnId) ?? [],
     );
@@ -253,6 +254,7 @@ export class CodexNativeSubagentHistoryRecovery {
       nativeTurnState: recovery.nativeTurnState,
       observedPendingTurns,
       followsTurnId,
+      initialTurnId,
       interruptedTurnIds,
       completion: recovery.completion,
       fallbackCompletion,

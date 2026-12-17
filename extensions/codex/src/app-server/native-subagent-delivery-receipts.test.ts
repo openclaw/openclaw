@@ -48,6 +48,35 @@ describe("native subagent delivery receipts", () => {
     },
   );
 
+  it.each([false, true])("keeps a wait with its only reserved match (prior=%s)", (prior) => {
+    const receipts = new CodexNativeSubagentDeliveryReceipts();
+    const childThreadId = "child-thread";
+    if (prior) {
+      receipts.record("older", [childThreadId], "unrelated");
+    }
+    receipts.reserve([{ runId: "first", childThreadId }]);
+    expect(receipts.observe(waitReceipt("earlier"))).toEqual([]);
+    receipts.reserve([{ runId: "second", childThreadId }]);
+    expect(receipts.track("second", [childThreadId])).toEqual([]);
+    expect(receipts.record("second", [childThreadId], prior ? "earlier" : "different")).toEqual([]);
+  });
+
+  it.each([false, true])(
+    "keeps a live successor after a saved predecessor (received=%s)",
+    (received) => {
+      const receipts = new CodexNativeSubagentDeliveryReceipts();
+      const childThreadId = "child-thread";
+      receipts.record("first", [childThreadId], "same");
+      if (received) {
+        expect(receipts.observe(waitReceipt("same", "initial"))).toEqual(["first"]);
+      }
+      receipts.track("second", [childThreadId]);
+      receipts.reserve([{ runId: "first", childThreadId }]);
+      expect(receipts.observe(waitReceipt("same"))).toEqual(received ? [] : ["first"]);
+      expect(receipts.record("second", [childThreadId], "same")).toEqual([]);
+    },
+  );
+
   it("holds an early wait for a recovered predecessor and releases retired positions", () => {
     const receipts = new CodexNativeSubagentDeliveryReceipts();
     const childThreadId = "child-thread";
@@ -121,6 +150,31 @@ describe("native subagent delivery receipts", () => {
     expect(next.record(canonical.runId, [childThreadId], "saved")).toEqual([canonical.runId]);
     expect(next.record("unrelated", ["unrelated"], "different")).toEqual([]);
   });
+
+  it.each([true, false])(
+    "keeps an early wait across release until the first turn is verified (first=%s)",
+    (first) => {
+      const receipts = new CodexNativeSubagentDeliveryReceipts();
+      const childThreadId = "child-thread";
+      const initial = { runId: "codex-thread:child-thread", childThreadId };
+      const named = {
+        runId: initial.runId + ":turn:identified",
+        childThreadId,
+        nativeTurnId: "identified",
+      };
+      receipts.reserve([initial]);
+      expect(receipts.observe(waitReceipt("same"))).toEqual([]);
+      receipts.reserve([named]);
+      const detached = receipts.retainUnresolved();
+      detached.reserve([named]);
+      if (first) {
+        detached.bindInitialTurn(childThreadId, named.runId);
+      }
+      expect(detached.record(named.runId, [childThreadId], "same")).toEqual(
+        first ? [named.runId] : [],
+      );
+    },
+  );
 
   it.each(["missing", "missing before alias", "different", "same"])(
     "keeps the original receipt order when a predecessor is %s across releases",

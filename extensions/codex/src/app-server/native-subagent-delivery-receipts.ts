@@ -56,7 +56,12 @@ type Outcome = {
   received: boolean;
   receiptResults: Set<string | undefined>;
 };
-type ReceiptPosition = { paths: Set<string>; canonicalRunId?: string; outcome?: Outcome };
+type ReceiptPosition = {
+  paths: Set<string>;
+  canonicalRunId?: string;
+  unboundChild?: string;
+  outcome?: Outcome;
+};
 export type SavedReceiptAssignment = {
   runId: string;
   childThreadId: string;
@@ -67,7 +72,33 @@ export type SavedReceiptAssignment = {
 export class CodexNativeSubagentDeliveryReceipts {
   private readonly seen = new Set<string>();
   private readonly pending: Receipt[] = [];
-  private readonly positions = new Map<string, ReceiptPosition>();
+  private positions = new Map<string, ReceiptPosition>();
+
+  // The store may bind and rename an initial run between scans. Keep its wait
+  // pending only while an unresolved row could still prove the original turn.
+  private awaitingInitial(position: ReceiptPosition): boolean {
+    const child = position.unboundChild;
+    if (child && !position.outcome) {
+      for (const entry of this.positions.values()) {
+        if (!entry.outcome && entry.paths.has(child)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  bindInitialTurn(childThreadId: string, runId: string): void {
+    const saved = this.positions.get(runId);
+    if (!saved || this.positions.has(codexNativeSubagentRunId(childThreadId))) {
+      return;
+    }
+    for (const receipt of this.pending) {
+      receipt.candidates = receipt.candidates?.map((entry) =>
+        entry.unboundChild === childThreadId && !entry.outcome ? saved : entry,
+      );
+    }
+  }
 
   retainUnresolved(): CodexNativeSubagentDeliveryReceipts {
     const next = new CodexNativeSubagentDeliveryReceipts();
@@ -81,7 +112,9 @@ export class CodexNativeSubagentDeliveryReceipts {
       const candidates =
         receipt.candidates ??
         [...unresolved].filter((position) => position.paths.has(receipt.agentPath));
-      if (candidates.some((position) => unresolved.has(position))) {
+      if (
+        candidates.some((position) => unresolved.has(position) || next.awaitingInitial(position))
+      ) {
         next.pending.push({ ...receipt, candidates });
       } else if (!candidates.length && unresolved.size && receipt.agentPath.startsWith("/")) {
         next.pending.push({ ...receipt, candidates: [...unresolved], requiresResult: true });
@@ -91,28 +124,49 @@ export class CodexNativeSubagentDeliveryReceipts {
   }
 
   reserve(assignments: readonly SavedReceiptAssignment[]): string[] {
-    const previous = new Map<string, ReceiptPosition>();
-    for (const [id, position] of this.positions) {
-      if (!position.outcome) {
-        previous.set(id, position);
-        if (position.canonicalRunId) {
-          previous.set(position.canonicalRunId, position);
-        }
-        this.positions.delete(id);
+    const previous = new Map(this.positions);
+    for (const position of this.positions.values()) {
+      const canonical = position.canonicalRunId;
+      if (!position.outcome && canonical && !previous.has(canonical)) {
+        previous.set(canonical, position);
       }
     }
-    for (const { runId, childThreadId, agentPaths, nativeTurnId } of assignments) {
-      const position: ReceiptPosition = this.positions.get(runId) ??
-        previous.get(runId) ?? { paths: new Set([childThreadId]) };
+    const order = new Map<ReceiptPosition, number>();
+    const saved = assignments.map(({ runId, childThreadId, agentPaths, nativeTurnId }, index) => {
+      const position: ReceiptPosition = previous.get(runId) ?? { paths: new Set([childThreadId]) };
       if (nativeTurnId) {
         position.canonicalRunId = codexNativeSubagentRunId(childThreadId, nativeTurnId);
+        position.unboundChild = undefined;
+      } else if (runId === codexNativeSubagentRunId(childThreadId)) {
+        position.unboundChild = childThreadId;
       }
       for (const path of agentPaths ?? []) {
         position.paths.add(path);
       }
-      this.positions.delete(runId);
-      this.positions.set(runId, position);
+      order.set(position, index);
+      return { runId, position };
+    });
+
+    // Live follow-ups can start before admission writes them to the inventory.
+    // Insert saved predecessors at each shared position without moving those follow-ups ahead.
+    const next = new Map<string, ReceiptPosition>();
+    let cursor = 0;
+    const appendThrough = (index: number) => {
+      while (cursor <= index) {
+        const { runId, position } = saved[cursor++]!;
+        next.set(runId, position);
+      }
+    };
+    for (const [runId, position] of this.positions) {
+      const index = order.get(position);
+      if (index !== undefined) {
+        appendThrough(index);
+      } else if (position.outcome) {
+        next.set(runId, position);
+      }
     }
+    appendThrough(saved.length - 1);
+    this.positions = next;
     return this.match();
   }
 
@@ -191,16 +245,23 @@ export class CodexNativeSubagentDeliveryReceipts {
         position.paths.has(receipt.agentPath),
       );
       receipt.requiresResult ||= matches.length > 1;
-      if (matches.length > 1 && matches.every(({ outcome }) => outcome?.result === undefined)) {
-        receipt.candidates ??= matches;
-      }
-      const match = matches.find(
+      const eligible = matches.filter(
         ({ outcome }) =>
           outcome?.result === undefined ||
           outcome.result === receipt.result ||
           outcome.receiptResults.has(receipt.result),
       );
+      const match = eligible[0];
+      // A wait can outlive even one unresolved assignment. A new run on the
+      // same worker must not inherit that wait when the saved row disappears.
+      if (match && eligible.every(({ outcome }) => outcome?.result === undefined)) {
+        receipt.candidates ??= eligible;
+      }
       const id = match && live.get(match);
+      if (!id && match && this.awaitingInitial(match)) {
+        index += 1;
+        continue;
+      }
       if (
         receipt.candidates &&
         (match ? !id : !receipt.candidates.some((position) => live.has(position)))
