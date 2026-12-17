@@ -132,6 +132,69 @@
       "jobName": "Kova mock provider performance",
       "step": "Run Kova",
       "reason": "Approved Kova-only exception for this stable patch. Retain raw performance evidence and all other gates."
+    },
+    {
+      "targetVersion": "2026.12.14",
+      "targetSha": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "checks-node-extensions-shard-2 (node)",
+      "reason": "Approved FRV 49956867663 exception: Hosted runner lost communication in both attempts; no passing result claimed."
+    },
+    {
+      "targetVersion": "2026.12.14",
+      "targetSha": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+      "childRole": "pluginPrereleaseIndependent",
+      "jobName": "plugin-prerelease-suite",
+      "reason": "Approved FRV 49956867663 exception: Dependent summary for the explicitly accepted failures in this child only."
+    },
+    {
+      "targetVersion": "2026.12.14",
+      "targetSha": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live models (Google)",
+      "reason": "Approved FRV 49956867663 exception: Google live dependency returned HTTP 402 for depleted prepaid credits."
+    },
+    {
+      "targetVersion": "2026.12.14",
+      "targetSha": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live ACP bind)",
+      "reason": "Approved FRV 49956867663 exception: Google live dependency returned HTTP 402 for depleted prepaid credits."
+    },
+    {
+      "targetVersion": "2026.12.14",
+      "targetSha": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Docker live suites (Docker live gateway Google)",
+      "reason": "Approved FRV 49956867663 exception: Google gateway profile prompt timed out; no live coverage claimed."
+    },
+    {
+      "targetVersion": "2026.12.14",
+      "targetSha": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live agents)",
+      "reason": "Approved FRV 49956867663 exception: Google live dependency returned HTTP 402 for depleted prepaid credits."
+    },
+    {
+      "targetVersion": "2026.12.14",
+      "targetSha": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live gateway profiles Google)",
+      "reason": "Approved FRV 49956867663 exception: Google gateway profile prompt timed out; no live coverage claimed."
+    },
+    {
+      "targetVersion": "2026.12.14",
+      "targetSha": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Run repo/live E2E validation / Native live suites (Native live test harnesses)",
+      "reason": "Approved FRV 49956867663 exception: Google live dependency returned HTTP 402 for depleted prepaid credits."
+    },
+    {
+      "targetVersion": "2026.12.14",
+      "targetSha": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
+      "childRole": "releaseChecksIndependent",
+      "jobName": "Verify release checks",
+      "reason": "Approved FRV 49956867663 exception: Dependent summary for the explicitly accepted failures in this child only."
     }
   ]
 }
