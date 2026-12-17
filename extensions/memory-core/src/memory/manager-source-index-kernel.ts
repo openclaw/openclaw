@@ -26,16 +26,13 @@ const MAX_VECTOR_POINT_DELETES = 32;
 
 export type MemorySourceIndexReplacement = {
   entry: { path: string; hash: string; mtimeMs: number; size: number };
-  /** Final file metadata when an atomic save superseded the discovery snapshot. */
   verifiedFile?: { mtimeMs: number; size: number };
   chunks: IndexedMemoryChunk[];
   embeddings: number[][];
   model: string;
   now: number;
   vectorReady: boolean;
-  /** Retained chunks whose recall metadata or provenance changed. */
   retained?: IndexedMemoryChunk[];
-  /** Present for a delta; computed with retained rows in the owner's planning read. */
   removedIds?: string[];
 } & ({ source: "memory" } | { source: "sessions"; agentId: string; sessionId: string });
 
@@ -46,7 +43,6 @@ export type MemorySourceIndexHeader = Omit<
     | { source: "memory" }
     | { source: "sessions"; agentId: string; sessionId: string }
   );
-/** A retained row refreshes metadata without replacing indexed text or embeddings. */
 export type MemorySourceIndexRow =
   | { removedId: string }
   | {
@@ -101,7 +97,6 @@ export function memoryChunkRowId(
   );
 }
 
-/** Indexed row ids of one source and whether each row stores an embedding. */
 export function readMemorySourceChunks(db: EngineConnection, source: MemorySource, path: string) {
   return executeSqliteQuerySync(
     db,
@@ -148,16 +143,12 @@ export function readMemorySourceHash(
   )?.hash;
 }
 
-// The caller retains transaction admission and repeats file validation before
-// each BEGIN attempt. This kernel runs only inside that admitted native transaction.
 export class MemorySourceIndexKernel {
   private readonly search: ReturnType<typeof admitMemoryVectorIndex> | undefined;
   constructor(
     private readonly database: EngineConnection,
     private readonly state: SourceIndexState,
   ) {
-    // PostgreSQL admission installs projections on the canonical source rows.
-    // Only SQLite needs explicit vector writes and cleanup beside those rows.
     this.search = isPostgresSqlConnection(database) ? undefined : admitMemoryVectorIndex(database);
   }
 
@@ -200,7 +191,6 @@ export class MemorySourceIndexKernel {
       pendingSources.clear();
     };
     const writeRows = (rows: MemoryChunkWrite[], defer: boolean) => {
-      // Only final tails can wait; later rows must observe intermediate writes.
       if (!defer) {
         flush();
         writeMemoryChunks(this.database, rows);
@@ -215,15 +205,12 @@ export class MemorySourceIndexKernel {
       }
     };
     for (const { header, rows } of sources) {
-      // A repeated source must observe its earlier replacement in this group.
       if (pendingSources.has(`${header.source}:${header.entry.path}`)) {
         flush();
       }
       this.replaceSourceRows(header, rows, writeRows);
       const { entry, source, verifiedFile } = header;
       if (verifiedFile && verifiedFile.mtimeMs !== entry.mtimeMs) {
-        // A delta may omit unchanged chunks completely. Apply the file observation
-        // after pending inserts, to every surviving chunk in this same transaction.
         flush();
         const db = getNodeSqliteKysely<SourceIndexDatabase>(this.database);
         const observedAt = Math.max(0, Math.floor(verifiedFile.mtimeMs));
@@ -260,7 +247,6 @@ export class MemorySourceIndexKernel {
       } else {
         headerBytes -= replacedBytes;
       }
-      // PostgreSQL cannot update one conflict key twice in a statement.
       headers.set(key, row);
       headerBytes += bytes;
       if (headers.size === SOURCE_WRITE_BATCH_SIZE || headerBytes >= SOURCE_HEADER_BATCH_BYTES) {
@@ -280,8 +266,6 @@ export class MemorySourceIndexKernel {
     const context = { path: entry.path, source, model, now };
     const db = getNodeSqliteKysely<SourceIndexDatabase>(this.database);
     const { delta } = params;
-    // Re-read mutable rebuild debt in this transaction; table presence is an
-    // admitted fact. Only a clean index relates stored embeddings to vectors.
     const reuse =
       !delta &&
       vectorReady &&
@@ -319,7 +303,6 @@ export class MemorySourceIndexKernel {
       removedIds = [];
       writeRows(batch, defer);
       if (vectorReady && this.search) {
-        // Explicit embeddings are authoritative; PostgreSQL owns its projection.
         const vectors = [
           ...new Map(
             batch.flatMap((row) =>
@@ -398,7 +381,6 @@ export class MemorySourceIndexKernel {
       return;
     }
     this.deleteVectors(pathname, source, ids, cleanup);
-    // Recall metadata and provenance cascade; the body FTS trigger follows rowids.
     for (let offset = 0; offset < ids.length; offset += SOURCE_WRITE_BATCH_SIZE) {
       executeSqliteQuerySync(
         this.database,
@@ -426,7 +408,6 @@ export class MemorySourceIndexKernel {
       markMemoryVectorRebuildRequired(this.database);
       return;
     }
-    // Planning-read failures belong to the outer transaction, not best-effort cleanup.
     const sparse =
       ids ??
       executeSqliteQuerySync(
@@ -442,15 +423,11 @@ export class MemorySourceIndexKernel {
       return;
     }
     try {
-      // Keep cleanup atomic before recording rebuild debt on a caught failure.
       runSqliteImmediateTransactionSync(this.database, () => {
         if (
           (ids === undefined || cleanup === "complete-replacement") &&
           sparse.length > MAX_VECTOR_POINT_DELETES
         ) {
-          // Dense complete replacements may scan once, restricted to stale IDs:
-          // retained and newly written rows are already present in this source.
-          // Session deltas always keep indexed scalar deletes, at every size.
           search.capability.remove(
             search.index,
             ids === undefined

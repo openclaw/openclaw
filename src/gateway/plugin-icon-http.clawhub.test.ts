@@ -53,8 +53,8 @@ const iconFixtureDir = fixtureDirs.make("openclaw-plugin-clawhub-icon-");
 const localIconPath = path.join(iconFixtureDir, "icon.png");
 const localSource = { kind: "file", path: localIconPath, rootPath: iconFixtureDir };
 const imageResult = { buffer: PNG_BYTES, contentType: "image/png" };
-const metadata = (icon: string | null = packageUrl, image = publisherUrl) =>
-  Response.json({ package: { name: packageName, icon }, owner: { image } });
+const metadata = (icon: string | null = packageUrl) =>
+  Response.json({ package: { name: packageName, icon }, owner: { image: publisherUrl } });
 const server = createTestGatewayHttpServer((req, res) =>
   handlePluginIconHttpRequest(req, res, {
     auth: { mode: "token", token: "test-token", allowTailscale: false },

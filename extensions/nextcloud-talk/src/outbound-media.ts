@@ -180,7 +180,6 @@ function echoIdentity(accountId: string, roomToken: string, actor: string, fileI
   };
 }
 
-/** The bounded cache handles webhook-before-ack; exact history handles restart/backlog. */
 export async function isNextcloudTalkOutboundFileEcho(params: {
   account: ResolvedNextcloudTalkAccount;
   message: NextcloudTalkInboundMessage;
@@ -234,7 +233,6 @@ export async function isNextcloudTalkOutboundFileEcho(params: {
     );
   } catch {
     params.signal?.throwIfAborted();
-    // A failed proof of authorship must not drop a human re-share.
     return false;
   }
 }
@@ -268,7 +266,6 @@ export async function sendMediaNextcloudTalk(
     assertCurrent();
     const spreed =
       isRecord(data) && isRecord(data.capabilities) ? data.capabilities.spreed : undefined;
-    // Talk gates silent file metadata on media-caption, not silent-send.
     if (
       !isRecord(spreed) ||
       !Array.isArray(spreed.features) ||
@@ -293,7 +290,6 @@ export async function sendMediaNextcloudTalk(
     optimizeImages: false,
   });
   assertCurrent();
-  // Talk only keeps native voice metadata for these server-supported audio MIME types.
   const asVoice =
     ctx.audioAsVoice === true &&
     (media.contentType === "audio/mpeg" || media.contentType === "audio/wav");
@@ -302,7 +298,6 @@ export async function sendMediaNextcloudTalk(
   const prefix = `openclaw-${uploadId}-`;
   const filename = sanitizeUntrustedFileName(media.fileName ?? "attachment.bin", "attachment.bin");
   const nameBudget = 250 - Buffer.byteLength(prefix);
-  // Reserve room for a complete stem code point even for an oversized extension.
   const extension = truncateUtf8Prefix(path.extname(filename), nameBudget - 4);
   const stem = truncateUtf8Prefix(
     filename.slice(0, filename.length - path.extname(filename).length),
@@ -326,7 +321,6 @@ export async function sendMediaNextcloudTalk(
       },
       options,
     );
-    // Only a positively created private collection proves ownership after a lost PUT ack.
     await client.request(
       uploadFolder,
       { method: "MKCOL" },
@@ -352,7 +346,6 @@ export async function sendMediaNextcloudTalk(
       },
       async (response) => {
         if (response.status !== 201) {
-          // A concurrent pre-existing file is not ours, even inside the private collection.
           if (response.status === 412) {
             uploadFolderOwned = false;
           }
@@ -438,8 +431,6 @@ export async function sendMediaNextcloudTalk(
       }
       publicationError = error;
     }
-    // A share response contains a share ID, not a chat ID. Even a failed POST
-    // may have published; reconcile once without retrying or deleting its file.
     let history: unknown[];
     try {
       history = await client.history(roomToken);

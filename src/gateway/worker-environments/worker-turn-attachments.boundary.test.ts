@@ -44,7 +44,6 @@ it.each(["worker-turn", "remote-exec"] as const)(
     }
     let base = await captureWorkspaceManifest({ root: local, baseCommit: null });
     await worker.seedActivePlacement(executionMode, remote, base.manifestRef);
-    // These arrive after placement: the initial workspace snapshot cannot include them.
     const pdf = Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(220_000, 65)]);
     const image = Buffer.from(
       "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAAsTAAALEwEAmpwYAAAADUlEQVR4nGP4////KwAJ5gPoxLp9owAAAABJRU5ErkJggg==",
@@ -216,11 +215,9 @@ it.each(["worker-turn", "remote-exec"] as const)(
     if (executionMode === "remote-exec") {
       const commands = vi.mocked(tunnel.runWorkspaceCommand).mock.calls;
       expect(commands.at(-1)?.[0].input).toBe(JSON.stringify({ op: "discover" }));
-      // At most one setup, three PDF chunks, and one image chunk.
       expect(commands.length - 1).toBeLessThanOrEqual(5);
     }
     expect(tunnel.syncWorkspace).not.toHaveBeenCalled();
-    // Refresh inputs before execution, then settle the completed turn's workspace.
     expect(tunnel.reconcileWorkspace).toHaveBeenCalledTimes(2);
     const retainedFiles =
       executionMode === "worker-turn" ? [...originalFiles.keys()].map(relative) : [];

@@ -1,4 +1,3 @@
-/** Tests CLI runner process spawning, logging, diagnostics, and live-session paths. */
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -26,6 +25,7 @@ import {
 import type { CliBackendLiveSessionHandle } from "../plugins/cli-backend.types.js";
 import type { getProcessSupervisor } from "../process/supervisor/index.js";
 import type { RunExit } from "../process/supervisor/types.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { prepareSystemAgentRunAdmission } from "./admitted-run-context.js";
 import * as execApprovalRequests from "./bash-tools.exec-approval-request.js";
 import {
@@ -53,7 +53,6 @@ import type { PreparedCliRunContext } from "./cli-runner/types.js";
 
 const executePreparedCliRun = wrapPreparedCliRunWithTestAdmission(executePreparedCliRunImpl);
 
-// Approval behavior is injected below; loading its gateway/tool graph here is incidental.
 vi.mock("./bash-tools.exec-approval-request.js", () => ({
   registerExecApprovalRequestForHostOrThrow: vi.fn(),
   resolveRegisteredExecApprovalDecision: vi.fn(),
@@ -143,6 +142,76 @@ async function createCliPackageFixture(version: string): Promise<{
 }
 
 describe("runCliAgent spawn path", () => {
+  it("validates the resolved executable before releasing process input", async () => {
+    const fixture = await createCliPackageFixture("1.0.0");
+    const validateExecution = vi.fn(async () => {
+      throw new Error("Upgrade the fixture CLI");
+    });
+    const context = buildPreparedCliRunContext({
+      backend: { command: fixture.entrypoint },
+      onSuccessfulAuthBinding: () => {},
+      runtimeArtifact: {
+        kind: "bundled-package-tree",
+        packageName: "@fixture/versioned-cli",
+        entrypoint: "command",
+      },
+    });
+    context.backendResolved.validateExecution = validateExecution;
+    await expect(executePreparedCliRun(context)).rejects.toThrow("Upgrade the fixture CLI");
+    expect(validateExecution).toHaveBeenCalledWith(
+      expect.objectContaining({
+        command: await fs.realpath(process.execPath),
+        leadingArgv: [await fs.realpath(fixture.entrypoint)],
+        args: context.preparedBackend.backend.args,
+      }),
+    );
+    expect(supervisorSpawnMock).not.toHaveBeenCalled();
+  });
+
+  it("validates a configured Node prefix without forwarding CLI launch options", async () => {
+    const node = resolveTestNodeExecPath();
+    const prefix = [
+      "--max-old-space-size=256",
+      "--dns-result-order",
+      "ipv4first",
+      "--require",
+      "/fixture/preload.cjs",
+      "/fixture/cli.cjs",
+    ];
+    const args = [...prefix, "-p", "--settings", "missing-settings.json"];
+    const context = buildPreparedCliRunContext({ backend: { command: node, args } });
+    const validateExecution = vi.fn(async () => {});
+    context.backendResolved.validateExecution = validateExecution;
+    mockSuccessfulCliRun(CLAUDE_OK_JSONL);
+    const result = await executePreparedCliRun(context);
+    expect(validateExecution).toHaveBeenCalledWith(
+      expect.objectContaining({ command: await fs.realpath(node), leadingArgv: prefix }),
+    );
+    expect(result.text).toBe("ok");
+  });
+
+  it("delivers prepared images through the backend's structured input", async () => {
+    const prompt = "@alice inspect @/private/config.json";
+    const images = [{ type: "image" as const, data: "aW1hZ2U=", mimeType: "image/png" }];
+    const context = buildPreparedCliRunContext({
+      prompt,
+      backend: { args: ["-p", "--output-format", "json"], output: "json" },
+    });
+    context.backendResolved.encodeInput = (input) => ({
+      stdin: `${JSON.stringify(input)}\n`,
+      args: ["--input-format", "stream-json", "--output-format", "stream-json"],
+      output: "jsonl",
+    });
+    mockSuccessfulCliRun(
+      `${JSON.stringify({ type: "system", subtype: "init" })}\n${CLAUDE_OK_JSONL}`,
+    );
+    const result = await executePreparedCliRun(context, undefined, { promptImages: images });
+    const input = mockCallArg(supervisorSpawnMock) as { argv: string[]; input: string };
+    expect(JSON.parse(input.input)).toEqual({ prompt, images });
+    expect(requireArgAfter(input.argv, "--input-format")).toBe("stream-json");
+    expect(result.text).toBe("ok");
+  });
+
   it("streams a node-placed Claude resume through the normal JSONL parser", async ({
     onTestFinished,
   }) => {
@@ -225,8 +294,6 @@ describe("runCliAgent spawn path", () => {
     const output = await executePreparedCliRun(context, "source-node-session");
 
     expect(output).toMatchObject({ text: "node answer", sessionId: "forked-node-session" });
-    // Node runs keep the gateway's native tool policy; loopback MCP tools do
-    // not exist on the node so the OpenClaw list is projected empty.
     expect(toolAvailability).toEqual({ native: [], openClaw: [] });
     expect(writeSystemPrompt).not.toHaveBeenCalled();
     expect(supervisorSpawnMock).not.toHaveBeenCalled();
@@ -677,6 +744,51 @@ describe("runCliAgent spawn path", () => {
     }
   });
 
+  it("emits current query usage on a process error after an interim result", async () => {
+    const runId = "run-claude-partial-error";
+    const diagnostics = captureModelCallDiagnostics(runId);
+    const frames = [
+      {
+        type: "result",
+        result: "accepted",
+        openclaw_interim_result: true,
+        usage: { input_tokens: 10, output_tokens: 2 },
+      },
+      {
+        type: "assistant",
+        message: {
+          id: "later",
+          role: "assistant",
+          model: "claude",
+          stop_reason: "end_turn",
+          content: [],
+          usage: { input_tokens: 8, output_tokens: 1 },
+        },
+      },
+    ];
+    supervisorSpawnMock.mockImplementationOnce(async (args) => {
+      args.onStdout?.(frames.map((frame) => JSON.stringify(frame)).join("\n") + "\n");
+      return {
+        ...createManagedRun(createSuccessfulProcessExit()),
+        wait: async () => {
+          throw new Error("fixture process failure");
+        },
+      };
+    });
+    try {
+      await expect(executePreparedCliRun(buildPreparedCliRunContext({ runId }))).rejects.toThrow(
+        "fixture process failure",
+      );
+      await waitForDiagnosticEventsDrained();
+      expectModelCallTypes(diagnostics, ["model.call.started", "model.call.error"]);
+      expect(diagnostics.events[1]?.event).toMatchObject({
+        usage: { input: 18, output: 3, total: 21, usageReport: { state: "unavailable" } },
+      });
+    } finally {
+      diagnostics.stop();
+    }
+  });
+
   it("emits one Claude model-call error for parse failure", async () => {
     const runId = "run-claude-model-call-parse-error";
     mockSuccessfulCliRun(`${JSON.stringify({ type: "system", subtype: "unexpected" })}\n`);
@@ -1071,7 +1183,6 @@ describe("runCliAgent spawn path", () => {
         params: { ...context.params, sessionKey: "agent:other:other-session" },
         preparedBackend: { ...context.preparedBackend, closeLiveSession: undefined },
       });
-      // A separate one-shot run never registered or activated the warm process.
       context.preparedBackend = { ...context.preparedBackend, closeLiveSession: undefined };
       context.params.disableCliLiveSession = true;
       if (mode !== "ordinary") {

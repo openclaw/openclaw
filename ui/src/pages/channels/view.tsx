@@ -144,7 +144,6 @@ export function ChannelsView(props: ChannelsProps) {
   }
 
   const snapshot = createMemo(() => props.channels.channelsSnapshot);
-  // Keep channel IDs as row keys so status updates cannot retarget an in-flight click.
   const groups = createMemo(() => {
     const current = snapshot();
     return Object.groupBy(resolveChannelOrder(current), (key) =>
@@ -184,7 +183,7 @@ export function ChannelsView(props: ChannelsProps) {
     >
       <SettingsPage>
         <ChannelStatusFeedback channels={props.channels} />
-        {/* An open channel shows this above its own footer instead. */}
+        {}
         {props.wizardHost.blockedByDirtyConfig() &&
         !props.selectedChannel &&
         (props.config.configFormDirty || Object.keys(props.configEdits).length > 0) ? (
@@ -203,7 +202,7 @@ export function ChannelsView(props: ChannelsProps) {
         >
           {!groups().connected && snapshot() ? (
             <div class="channels-empty">
-              {/* No configured transports is a true empty state, so Clawd rests here. */}
+              {}
               <openclaw-mascot mood="sleepy" prop:size={80} />
               <SettingsEmpty message={t("channels.hub.noneConnected")} />
             </div>
@@ -319,7 +318,6 @@ function ConnectedRow(params: ChannelRowParams) {
   const description = createMemo(() => {
     const issue = statusIssue() ? formatUiExternalText(statusIssue()?.message) : null;
     if (settingsDraftFor(params.props.configEdits, params.channelId)) {
-      // Unsaved edits never hide what is wrong with the channel.
       return issue
         ? t("channels.config.unsavedWithDetail", { detail: issue })
         : t("channels.config.unsaved");
@@ -563,7 +561,6 @@ function WizardDialog(props: { controls: ChannelsProps }) {
     const current = wizard();
     return current.phase === "step" ? current : undefined;
   };
-  // Keep same-ID controls through action settlement and fresh validation replies.
   const steps = createMemo(() => {
     const current = step();
     return current ? [current] : [];

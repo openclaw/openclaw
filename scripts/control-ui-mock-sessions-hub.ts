@@ -1,6 +1,5 @@
 import { createControlUiMockSessionRow as sessionRow } from "../ui/src/test-helpers/control-ui-mock-session-row.ts";
 
-/** Sessions hub fixture: realistic work sessions across agents, people, groups and origins. */
 function portrait(sky: string, ground: string, figure: string): string {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><defs><linearGradient id="g" x2="0" y2="1"><stop offset="0" stop-color="${sky}"/><stop offset="1" stop-color="${ground}"/></linearGradient></defs><rect width="64" height="64" fill="url(#g)"/><circle cx="32" cy="26" r="11" fill="${figure}"/><path d="M10 64c2-14 11-21 22-21s20 7 22 21Z" fill="${figure}"/></svg>`;
 }
@@ -44,6 +43,67 @@ const DAY = 24 * HOUR;
 function worktree(branch: string) {
   return { id: "wt-" + branch.replaceAll("/", "-"), branch, repoRoot: "~/Code/openclaw" };
 }
+
+export const SESSIONS_HUB_ROLES = {
+  design: {
+    agents: ["lumen"],
+    scopes: ["operator.sessions.write"],
+    projects: ["carapace", "openclaw", "openclaw-ai"],
+  },
+  family: { agents: ["main"], scopes: ["operator.sessions.write"] },
+  maintainers: {
+    agents: ["beaker", "pine"],
+    scopes: ["operator.sessions.write"],
+    projects: ["clawhub", "openclaw"],
+  },
+  research: {
+    agents: ["scout"],
+    scopes: ["operator.sessions.write"],
+    projects: ["clawhub", "openclaw"],
+  },
+};
+
+const HOME = "/Users/maya";
+const PROJECTS = [
+  {
+    id: "carapace",
+    displayName: "carapace",
+    repositoryIdentity: "openclaw/carapace",
+    repoRoot: HOME + "/.openclaw/projects/carapace",
+    source: "cloned",
+  },
+  {
+    id: "clawhub",
+    displayName: "clawhub",
+    repositoryIdentity: "openclaw/clawhub",
+    repoRoot: HOME + "/Code/clawhub",
+    source: "registered",
+  },
+  {
+    id: "openclaw",
+    displayName: "openclaw",
+    repositoryIdentity: "openclaw/openclaw",
+    repoRoot: HOME + "/Code/openclaw",
+    source: "registered",
+  },
+  {
+    id: "openclaw-ai",
+    displayName: "openclaw.ai",
+    repositoryIdentity: "openclaw/openclaw.ai",
+    repoRoot: HOME + "/.openclaw/projects/openclaw.ai",
+    source: "cloned",
+  },
+  ...(["main", "lumen", "scout"] as const).map((agentId) => {
+    const folder = agentId === "main" ? "workspace" : "workspace-" + agentId;
+    return {
+      id: "workspace:" + agentId,
+      displayName: folder,
+      repoRoot: HOME + "/.openclaw/" + folder,
+      source: "workspace",
+      agentId,
+    };
+  }),
+] as const;
 
 export function buildSessionsHubFixture(now: number) {
   const by = (person: keyof typeof PEOPLE) => ({
@@ -222,7 +282,6 @@ export function buildSessionsHubFixture(now: number) {
         ...by("jonas"),
       },
     ),
-    // The agent's main chat exists in every install; it sits with older work.
     sessionRow("agent:main:main", "Molty", now - 9 * DAY, { isMain: true }),
   ];
   const checkout = (
@@ -325,6 +384,7 @@ export function buildSessionsHubFixture(now: number) {
       provider: modelProvider,
       available: true,
     })),
+    projects: PROJECTS,
     sessions,
     worktrees,
     owners: Object.values(PEOPLE),

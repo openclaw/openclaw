@@ -128,6 +128,44 @@ it("keeps a pinned community tool ahead of official and more-downloaded communit
   expect(find("[data-plugin-state]", shelf).textContent).toBe("Installed");
 });
 
+it("keeps every shelf navigable without requesting offscreen artwork", async () => {
+  container.className = "content";
+  Object.assign(container.style, { height: "240px", width: "960px", overflow: "auto" });
+  const categories = Array.from({ length: 12 }, (_, order) => ({
+    slug: `shelf-${order}`,
+    label: `Category ${order}`,
+    description: "Category",
+    icon: "package",
+    order,
+  }));
+  const items = categories.map(({ slug }) =>
+    plugin(slug, {
+      catalog: { categories: [slug], imageUrl: `https://cdn.example.com/${slug}.png` },
+    }),
+  );
+  const registered: string[] = [];
+  await renderCatalog({
+    query: "",
+    categories,
+    result: { items },
+    registerIcon: (readId) => {
+      registered.push(readId());
+      return () => {};
+    },
+  });
+  const cards = container.querySelectorAll<HTMLElement>("article[data-plugin-id]");
+  expect(cards).toHaveLength(items.length);
+  const first = items[0]!.id;
+  const last = items.at(-1)!.id;
+  await waitForSolid(() => expect(registered).toContain(first));
+  expect(registered).not.toContain(last);
+  cards[cards.length - 1]!.scrollIntoView({ block: "center" });
+  await waitForSolid(() => expect(registered).toContain(last));
+  cards[0]!.scrollIntoView({ block: "center" });
+  await nextFrame();
+  expect(registered.filter((id) => id === first)).toHaveLength(1);
+});
+
 it("windows large catalogs without losing keyboard traversal, reordered cards, or resized rows", async () => {
   container.className = "content";
   Object.assign(container.style, { height: "500px", width: "1100px", overflow: "auto" });
@@ -200,8 +238,6 @@ it("windows large catalogs without losing keyboard traversal, reordered cards, o
   setItems(entries);
   await nextFrame();
   expect(card(boundary)).toBe(retainedCard);
-  // Native keyed moves also blur on the unwindowed catalog; preserve the node
-  // without adding a separate focus-restoration policy to the windowing owner.
   focused.focus();
   expect(document.activeElement).toBe(focused);
 
@@ -250,7 +286,6 @@ it("windows large catalogs without losing keyboard traversal, reordered cards, o
     expect(first.height).toBeCloseTo(compactHeight);
     expect(nextRow.getBoundingClientRect().top).toBeGreaterThanOrEqual(first.bottom);
   });
-  // Focus traversal leaves a later row active. Measure the first two rows from the top.
   find('input[type="search"]').focus({ preventScroll: true });
   container.style.width = "360px";
   await page.viewport(390, 844);
@@ -405,7 +440,6 @@ it.each([263, 362])(
       }
       expect(name.textContent).toBe(entry.catalog.name);
       expect(publisher.textContent).toBe("@" + entry.catalog.author);
-      // A large progress button moves to the next line rather than reducing the name to a column of letters.
       if (button.top < text.bottom) {
         expect(text.right).toBeLessThanOrEqual(button.left);
       } else {
@@ -650,9 +684,7 @@ it.each([390, 768, 1366, 1440])(
     }
     expect(gap()).toBeGreaterThanOrEqual(20);
     expect(gap()).toBeLessThanOrEqual(32);
-    await expect
-      .element(page.getByRole("heading", { name: "MCP servers", exact: true }))
-      .toBeVisible();
+    await expect.element(page.getByRole("heading", { name: "Apps", exact: true })).toBeVisible();
     expect(container.querySelector("details")).toBeNull();
     expect(container.textContent).not.toContain("OAuth");
     const closedGap = gap();
@@ -662,7 +694,7 @@ it.each([390, 768, 1366, 1440])(
     const dialog = page.getByRole("dialog", { name: "workspace", exact: true });
     await expect.element(dialog.getByText("OAuth", { exact: true })).toBeVisible();
     for (const value of [
-      "streamable-http",
+      "Streamable HTTP",
       "documents.read documents.write",
       "Connect your workspace in OpenClaw.",
     ]) {

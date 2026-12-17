@@ -44,8 +44,6 @@ export function createSqliteReadOnlyWorkerPool(
     launch: SqliteReadOnlyWorkerLaunch & { pooledRead: true },
   ) => SqliteReadOnlyWorkerSession,
 ) {
-  // Process reuse is bounded independently of request scopes. Each slot serializes
-  // its requests; cancellation retires only the active child, never another slot.
   const scopedReadWorkers: Array<{
     launch?: SqliteReadOnlyWorkerLaunch;
     session?: SqliteReadOnlyWorkerSession;
@@ -126,8 +124,6 @@ export function createSqliteReadOnlyWorkerPool(
     try {
       await worker?.close();
       if (slot.session === worker) {
-        // Only a confirmed exit frees physical capacity during overlapping pressure
-        // retirements. A vacant slot from an earlier burst supplies no such capacity.
         if (slot.pressureRetirement !== undefined && !slot.queued && !slot.leased) {
           slot.releasedInBatch = slot.pressureRetirement;
         }
@@ -135,8 +131,6 @@ export function createSqliteReadOnlyWorkerPool(
         settleSlot(slot);
       }
     } catch (error) {
-      // An unconfirmed native exit still occupies capacity, but must not poison
-      // compatible reads that can use another healthy slot.
       slot.quarantined = { error };
       throw error;
     } finally {
@@ -199,14 +193,10 @@ export function createSqliteReadOnlyWorkerPool(
               isSameSqliteReadOnlyWorkerHost(candidate.launch, launch),
           );
           if (idle && isMemoryPressureHigh()) {
-            // Reserve the replacement environment while the old child exits. Matching
-            // arrivals share the close promise in its tail before a fresh child starts.
             void retireIdleSlot(idle, true);
             idle.launch = launch;
             slot = idle;
           } else if (batch !== undefined) {
-            // Grow only after an actual exit. An idle replacement can itself make
-            // room without waiting for another, slower retirement in this batch.
             await waitForWorkerRelease(options.signal);
             continue;
           }
@@ -223,18 +213,14 @@ export function createSqliteReadOnlyWorkerPool(
         undefined,
       );
       if (slot) {
-        // A selected read is no longer idle, even before its awaiting caller resumes.
         clearTimeout(slot.idle);
         slot.idleSince = undefined;
-        // Reserve a vacant slot before run() resumes so simultaneous matching reads share its tail.
         slot.launch ??= launch;
         if (stateful && scope) {
           const retained = slot;
           const lease = { started: false };
           retained.leased = lease;
           statefulReadWorkers.set(scope, retained);
-          // Stateful iterators span requests; their scope joins native retirement
-          // before making the slot available to another launch or caller.
           scope.releaseReadWorker = async () => {
             try {
               if (lease.started) {
@@ -267,7 +253,6 @@ export function createSqliteReadOnlyWorkerPool(
       return;
     }
     if (!slot.session) {
-      // Keep the slot and its queue: a selector may already be resuming with it.
       slot.launch = undefined;
       if (slot.releasedInBatch !== undefined && slot.pressureRetirement === undefined) {
         notifyWorkerRelease();
@@ -275,7 +260,6 @@ export function createSqliteReadOnlyWorkerPool(
     } else if (!slot.session.isRetired()) {
       slot.session.setIdle(true);
       armScopedReadWorkerIdle(slot);
-      // A waiter can now reclaim this reader while another native close is pending.
       notifyWorkerRelease();
     }
   }
@@ -287,14 +271,11 @@ export function createSqliteReadOnlyWorkerPool(
     clearTimeout(slot.idle);
     slot.idleSince = undefined;
     refreshPressureSubscription();
-    // Leave the retiring session in the slot until its native close has joined.
     const closing = runInDetachedAsyncContext(() => closeSlot(slot));
     slot.tail = closing.catch(() => {
       log.warn("Idle SQLite read-only worker cleanup failed");
     });
     if (pressure && slot.launch) {
-      // Quarantine belongs to this slot. Other environments reselect healthy
-      // capacity after the close attempt settles, including when cleanup fails.
       slot.pressureRetirement = pressureBatchFor(slot.launch) ?? ++nextPressureBatch;
     }
     return closing;
@@ -363,7 +344,6 @@ export function createSqliteReadOnlyWorkerPool(
         options.signal?.throwIfAborted();
         selected.launch = launch;
         if (!selected.session) {
-          // Retirement can outlast broker admission. Never open a replacement on a closing owner.
           assertBrokerOpen(launch);
           selected.session = createSession({ ...launch, pooledRead: true });
           selected.releasedInBatch = undefined;
@@ -387,7 +367,6 @@ export function createSqliteReadOnlyWorkerPool(
           }
           return value;
         } catch (error) {
-          // Confirm native retirement before releasing a failed request's bytes.
           try {
             await closeSlot(selected);
           } catch (cleanupError) {
@@ -414,7 +393,6 @@ export function createSqliteReadOnlyWorkerPool(
     run,
     async closeBroker(broker: SpawnBrokerHost): Promise<void> {
       closingBrokers.add(broker);
-      // In-flight reads retire on settlement; broker shutdown may cancel them first.
       const outcomes = await Promise.allSettled(
         scopedReadWorkers
           .filter(

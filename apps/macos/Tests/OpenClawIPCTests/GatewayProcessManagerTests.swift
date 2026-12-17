@@ -42,6 +42,9 @@ struct GatewayProcessManagerTests {
             profile: AppProfile(environment: [:]),
             listenerPID: 1402,
             managedServicePID: nil))
+        #expect(!GatewayProcessManager.serviceOwnsListener(listenerPID: 1402, managedServicePID: nil))
+        #expect(!GatewayProcessManager.serviceOwnsListener(
+            listenerPID: 1402, managedServicePID: 2380, parentPID: { _ in 1 }))
     }
 
     @Test(arguments: [(false, false), (false, true), (true, true)])
@@ -817,6 +820,9 @@ struct GatewayProcessManagerTests {
                 if arguments.first == "uninstall" { try? FileManager.default.removeItem(at: plist) }
             })
 
+            if definition == "outside-entrypoint" {
+                #expect(manager.installation == .external)
+            }
             manager.stop()
             await manager.waitForStartupAttempt()
 
@@ -830,6 +836,10 @@ struct GatewayProcessManagerTests {
             #expect((try? Data(contentsOf: plist)) == original)
             #expect(!GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().contains { $0.first == "uninstall" })
             #expect(AppDefaults.standard.object(forKey: GatewayLaunchAgentManager.resumeCommandKey) == nil)
+            if definition == "outside-entrypoint" {
+                #expect(manager.status == .stopped)
+                return
+            }
             guard case .failed = manager.status else { Issue.record("Pause must explain why the service was preserved")
                 return
             }
@@ -1380,7 +1390,7 @@ struct GatewayProcessManagerTests {
             let serviceDirectoryContents = try FileManager.default.contentsOfDirectory(
                 atPath: runtime.serviceBun.deletingLastPathComponent().path)
             #expect(serviceDirectoryContents == ["bun"])
-            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().map { $0.first } ==
+            #expect(GatewayLaunchAgentManager.testingDaemonCommandCallsSnapshot().map(\.first) ==
                 ["status", "install"])
         }
     }

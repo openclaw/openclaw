@@ -58,7 +58,6 @@ it("admits a Doctor-renamed legacy key into an already resident store without re
     const options = { agentId: "main", env: state.env };
     runOpenClawAgentWriteTransaction((database) => {
       writeSessionEntry(database, existingKey, { sessionId: "existing", updatedAt: 1 });
-      // The migration writer can represent pre-incognito durable keys in the ordinary store.
       writeSessionEntry(
         database,
         oldKey,
@@ -82,7 +81,6 @@ it("admits a Doctor-renamed legacy key into an already resident store without re
       ).resolves.toEqual({ found: 1, repaired: 1 });
       await projection.ensureMaterialized();
 
-      // No JSON key references changed, so the ordinary entry rewrite emits nothing.
       expect(storedEntry.get(newKey)).toEqual(originalEntry);
       expect(scans).not.toHaveBeenCalled();
       const prepares = vi.spyOn(DatabaseSync.prototype, "prepare");

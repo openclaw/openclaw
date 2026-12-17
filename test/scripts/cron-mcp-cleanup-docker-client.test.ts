@@ -1,4 +1,3 @@
-// Cron Mcp Cleanup Docker Client tests cover cron mcp cleanup docker client script behavior.
 import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";

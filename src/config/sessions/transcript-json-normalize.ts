@@ -2,7 +2,6 @@ import { isProxy } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { isOwnedTranscriptPayload, retainOwnedTranscriptPayload } from "./transcript-json.js";
 
-// V8's SlicedString and ConsString minimum length is 13 code units; Bun has no such guarantee.
 const MIN_DETACH_STRING_LENGTH = process.versions.bun ? 0 : 13;
 
 function needsStringDetachment(value: unknown): value is string {
@@ -15,7 +14,6 @@ type TranscriptJsonAdmission = {
   detachedText: string;
 };
 
-/** Preserve ordinary transcript objects while admitting their JSON storage shape. */
 export function normalizeTranscriptJsonValue(value: unknown, key: string): unknown {
   if (value && typeof value === "object" && isOwnedTranscriptPayload(value)) {
     return value;
@@ -23,8 +21,6 @@ export function normalizeTranscriptJsonValue(value: unknown, key: string): unkno
   const objects = new Map<object, object>();
   const admission = { objects, sourceText: "", detachedText: "" };
   if (requiresNativeJson(value, objects)) {
-    // SDK v2026.9.8 accepts arbitrary custom data. Finish its observable serialization
-    // before changing any sibling that a getter or toJSON could inspect.
     // oxlint-disable-next-line unicorn/prefer-structured-clone -- Preserve native JSON/toJSON semantics.
     const projected: unknown = JSON.parse(JSON.stringify({ __proto__: null, [key]: value }));
     const normalized =
@@ -38,7 +34,6 @@ function requiresNativeJson(value: unknown, ancestors: Map<object, object>): boo
   if (value === null || typeof value !== "object") {
     return typeof value === "bigint" || typeof value === "function";
   }
-  // Admission already checked and sealed the entire payload, including its descendants.
   if (isOwnedTranscriptPayload(value)) {
     return false;
   }
@@ -92,8 +87,6 @@ function normalizePlainJson(
 ): unknown {
   if (value === null || typeof value !== "object") {
     if (copyStrings && needsStringDetachment(value)) {
-      // A small slice can otherwise pin an entire tool output. Preserve lone surrogates.
-      // Tool output can be mirrored in details. Reuse it without hashing large strings.
       if (value !== admitted.sourceText) {
         admitted.sourceText = value;
         admitted.detachedText = Buffer.from(value, "utf16le").toString("utf16le");
@@ -132,7 +125,6 @@ function normalizePlainJson(
         retainOwnedTranscriptPayload(retained);
       }
     }
-    // Equal string contents do not imply equal backing-store ownership.
     if (
       !(copyStrings && needsStringDetachment(current)) &&
       Object.is(current, retained) &&
@@ -157,7 +149,6 @@ function normalizePlainJson(
       });
     }
   }
-  // Key by the source so aliases into frozen containers share the same replacement.
   admitted.objects.set(value, normalized);
   return normalized;
 }

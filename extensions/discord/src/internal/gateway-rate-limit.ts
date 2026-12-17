@@ -21,14 +21,11 @@ export class GatewaySendLimiter {
   ) {}
 
   send(serialized: string, options?: { critical?: boolean }): void {
-    // Critical sends bypass capacity, not expiration of the shared send window.
     if (this.canSend(Date.now()) || options?.critical) {
       this.sendSerialized(serialized);
       return;
     }
     let shouldEmitOverflowWarning = false;
-    // Keep the newest deferred state within one additional send window. Warn once per
-    // saturation episode so an overload cannot turn into a synchronous log flood.
     if (this.outboundQueue.length >= GATEWAY_SEND_QUEUE_LIMIT) {
       this.outboundQueue.shift();
       this.droppedEvents += 1;

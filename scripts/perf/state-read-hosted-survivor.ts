@@ -1,8 +1,3 @@
-/**
- * Linux/Node, one fresh process per sample. Use the same file on both revisions:
- * node --import ./scripts/tsx.mjs scripts/perf/state-read-hosted-survivor.ts reversed
- * Use "ordered" for the control. The post-burst checkpoint precedes 200 warm reads.
- */
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdtempSync, readdirSync, readlinkSync, rmSync } from "node:fs";
@@ -174,8 +169,6 @@ try {
     }
   }
   const cost = cleanup();
-  // The profile logged through the file worker; tsx also started esbuild's sync service.
-  // Join these process-wide owners outside the measured reader teardown.
   await drainGlobalSingletonLifecycleState();
   await stopEsbuild();
   const deadline = performance.now() + 10_000;

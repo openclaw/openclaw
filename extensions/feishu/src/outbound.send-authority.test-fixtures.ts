@@ -14,7 +14,7 @@ export const FILE_PATH = "/open-apis/im/v1/files";
 export const COMMENT_PATH = "/open-apis/drive/v1/files/doc_fixture/comments";
 export const TARGET = "oc_delivery";
 
-type WireRequest = { method: string; path: string; body: string };
+type WireRequest = { method: string; path: string; receiveIdType: string | null; body: string };
 
 export async function withFeishuTransport(
   run: (fixture: {
@@ -40,9 +40,11 @@ export async function withFeishuTransport(
     (request, response) => {
       void (async () => {
         const bodyBuffer = await consumeBuffer(request);
+        const url = new URL(request.url ?? "/", "http://127.0.0.1");
         const record: WireRequest = {
           method: request.method ?? "",
-          path: new URL(request.url ?? "/", "http://127.0.0.1").pathname,
+          path: url.pathname,
+          receiveIdType: url.searchParams.get("receive_id_type"),
           body: bodyBuffer.toString("utf8"),
         };
         requests.push(record);

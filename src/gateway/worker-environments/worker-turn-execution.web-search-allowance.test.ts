@@ -90,7 +90,6 @@ describe("worker inference hosted web search follows the turn's allowance", () =
       }
       let inference: unknown;
       const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async (launch) => {
-        // The worker asks the Gateway to run its model call for this admitted turn.
         const identity = createWorkerConnectionIdentity(launch.turnClaim, {
           protocolFeatures: ["worker-inference-v1"],
           credentialExpiresAtMs: Date.now() + 60_000,

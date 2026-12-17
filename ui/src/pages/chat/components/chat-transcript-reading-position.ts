@@ -7,6 +7,7 @@ import type { TranscriptLayoutOwner } from "./chat-transcript-layout-owner.ts";
 import type { ChatTranscriptRenderer } from "./chat-transcript-layout-solid.tsx";
 import type { TranscriptOffsetState } from "./chat-transcript-offset-observer.ts";
 import { extractTranscriptRange, focusedTranscriptRowKey } from "./chat-transcript-range.ts";
+import { writeTranscriptScroll } from "./chat-transcript-scroll-events.ts";
 
 type TranscriptVirtualizer = Virtualizer<HTMLDivElement, HTMLElement>;
 type ReadingPositionHost = {
@@ -36,6 +37,7 @@ type Anchor = {
   messageOffset: number;
   nextOffset: number;
   rowOffset: number;
+  awaitingReadingLine?: true;
   top: number;
   logical: number;
   pinned: false | "control" | "message";
@@ -138,16 +140,38 @@ export class TranscriptReadingPosition {
   extractRange(range: Range, indexes: ReadonlyMap<string, number>): number[] {
     const { anchor } = this;
     const element = this.host.scrollElement;
-    const current =
-      anchor?.pinned ||
-      (anchor &&
-        element &&
-        this.ownsReader &&
-        Math.abs(this.logicalOffset(element) - anchor.logical) < 2 * element.clientHeight);
-    return extractTranscriptRange(range, indexes, [
-      this.focusedRowKey,
-      current ? anchor.rowKey : null,
-    ]);
+    const index = anchor?.rowKey ? indexes.get(anchor.rowKey) : undefined;
+    let readerRange = range;
+    let retainAnchor = anchor?.pinned ? anchor.rowKey : null;
+    if (
+      anchor &&
+      !anchor.pinned &&
+      index !== undefined &&
+      element &&
+      this.ownsReader &&
+      Math.abs(this.logicalOffset(element) - anchor.logical) < 2 * element.clientHeight
+    ) {
+      const startIndex = Math.min(range.startIndex, index + range.overscan);
+      const endIndex = Math.max(range.endIndex, index - range.overscan);
+      const rangeSize = range.endIndex - range.startIndex + 1;
+      if (endIndex - startIndex + 1 <= 2 * rangeSize) {
+        readerRange = { ...range, startIndex, endIndex };
+      } else if (
+        range.startIndex === 0 &&
+        anchor.index === 0 &&
+        anchor.logical === 0 &&
+        element.scrollTop === 0
+      ) {
+        readerRange = {
+          ...range,
+          startIndex: index,
+          endIndex: Math.min(range.count - 1, index + rangeSize - 1),
+        };
+      } else {
+        retainAnchor = anchor.rowKey;
+      }
+    }
+    return extractTranscriptRange(readerRange, indexes, [this.focusedRowKey, retainAnchor]);
   }
 
   get ownsReader(): boolean {
@@ -216,7 +240,14 @@ export class TranscriptReadingPosition {
       return;
     }
     const top = element.getBoundingClientRect().top;
+    const bottom = top + element.clientHeight;
     const { virtualizer } = this.host;
+    const current = this.anchor?.rowKey
+      ? virtualizer.elementsCache.get(this.anchor.rowKey)
+      : undefined;
+    const currentRect = painted(current) ? current.getBoundingClientRect() : undefined;
+    const needsVisibleAnchor =
+      !currentRect || currentRect.top >= bottom || currentRect.bottom <= top;
     const unanchored =
       !this.anchor ||
       !this.ownsReader ||
@@ -227,13 +258,16 @@ export class TranscriptReadingPosition {
           painted(row) &&
           element.contains(row) &&
           (unanchored ||
+            row === current ||
+            (needsVisibleAnchor && inFlow(row)) ||
             virtualizer.itemSizeCache.has(row.dataset.virtualRowKey ?? "") ||
             this.rowsMeasured([Number(row.dataset.index)])),
       )
       .toSorted((left, right) => Number(left.dataset.index) - Number(right.dataset.index));
     for (const line of [top + element.clientHeight / 3, top]) {
       for (const row of rows) {
-        if (row.getBoundingClientRect().bottom <= line + 0.5) {
+        const rect = row.getBoundingClientRect();
+        if (rect.top > line + 0.5 || rect.bottom <= line + 0.5) {
           continue;
         }
         const content = readingContent(row, line) ?? row;
@@ -241,7 +275,22 @@ export class TranscriptReadingPosition {
         return;
       }
     }
-    if (rows.length) {
+    let fallback: HTMLElement | undefined;
+    for (const row of rows) {
+      const rect = row.getBoundingClientRect();
+      if (rect.top >= top && rect.top < bottom && rect.height > 0) {
+        if (inFlow(row)) {
+          fallback = row;
+          break;
+        }
+        fallback ??= row;
+      }
+    }
+    if (fallback) {
+      this.anchor = { ...this.locate(fallback, fallback, top, element), awaitingReadingLine: true };
+      return;
+    }
+    if (unanchored && rows.length) {
       this.anchor = null;
     }
   }
@@ -401,14 +450,20 @@ export class TranscriptReadingPosition {
       }
     }
     anchor.pinned = false;
-    const measure = () =>
-      actual -
-      (element.getBoundingClientRect().top +
-        anchor.top -
-        (this.logicalOffset(element) - anchor.logical));
+    const top = element.getBoundingClientRect().top;
+    const expected = () => top + anchor.top - (this.logicalOffset(element) - anchor.logical);
+    const measure = () => actual - expected();
+    if (!pinned && Math.min(actual, expected()) - anchor.rowOffset >= top + element.clientHeight) {
+      this.capture();
+      return;
+    }
     if (Math.abs(measure()) < 0.5) {
-      const top = element.getBoundingClientRect().top;
-      if (!pinned && (actual < top - 0.5 || actual >= top + element.clientHeight)) {
+      if (
+        !pinned &&
+        ((anchor.awaitingReadingLine && this.host.layout.rowShift === 0) ||
+          actual < top - 0.5 ||
+          actual >= top + element.clientHeight)
+      ) {
         this.capture();
       }
       return;
@@ -442,8 +497,9 @@ export class TranscriptReadingPosition {
       this.syncColumn();
       this.syncVirtual();
     } else {
+      const target = element.scrollTop + drift;
       this.syncVirtual();
-      this.scrollBy(drift);
+      this.scrollTo(target);
     }
     const applied = this.logicalOffset(element) - logical;
     anchor.logical += applied;
@@ -485,7 +541,9 @@ export class TranscriptReadingPosition {
   }
 
   onScroll(): void {
-    const own = this.host.scrollElement?.scrollTop === this.writtenOffset;
+    const offset = this.host.scrollElement?.scrollTop;
+    const own =
+      offset === this.writtenOffset || offset === this.host.offsetState.maintenanceScrollOffset;
     this.writtenOffset = null;
     this.reconcile();
     this.settle();
@@ -519,7 +577,7 @@ export class TranscriptReadingPosition {
     this.syncColumn();
     this.syncVirtual(true);
     if (shift < 0 || offset > 0 || !this.host.offsetState.inputTargetsStart) {
-      this.scrollBy(shift);
+      this.scrollTo(offset + shift);
     }
   }
 
@@ -564,17 +622,16 @@ export class TranscriptReadingPosition {
     }
   }
 
-  private scrollBy(delta: number): void {
+  private scrollTo(target: number): void {
     const element = this.host.scrollElement;
     if (!element) {
       return;
     }
     const before = element.scrollTop;
-    const target = before + delta;
     if (target > (maxTranscriptScrollOffset(element) ?? 0)) {
       this.commitRange(target + element.clientHeight + this.host.layout.rowShift);
     }
-    element.scrollTo({ top: target, behavior: "instant" });
+    writeTranscriptScroll(element, target, "instant");
     this.writtenOffset = element.scrollTop;
     this.host.offsetState.recordProgrammaticScroll?.(before, element.scrollTop, true);
     this.host.offsetState.syncNativeOffset?.();

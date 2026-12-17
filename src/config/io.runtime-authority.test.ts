@@ -75,7 +75,6 @@ it.each(
         }
         const pending = refreshSecrets(params);
         if (revoke && !cached) {
-          // Revoke during preparation, before synchronous compare-and-activate.
           revokeExecutor();
         }
         if (revoke) {

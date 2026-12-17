@@ -30,10 +30,9 @@ type DispatchRepositoryOptions = {
   workflowSource?: string;
   targetSource?: Record<string, string>;
   targetAlreadyRemote?: boolean;
-  // Records a PR-branch head that the release branch only received as a squash.
   unreachableContributionRecord?: boolean;
-  // Replaces the candidate-owned release-notes prose line.
   releaseNotes?: string;
+  notesBaseline?: string;
 };
 const repositoryTemplateDirs = useAutoCleanupTempDirTracker(afterAll);
 const dispatchRepositoryTemplates = new Map<string, ReturnType<typeof createDispatchRepository>>();
@@ -59,7 +58,6 @@ function createDispatchRepository(root: string, options: DispatchRepositoryOptio
   execFileSync("git", ["init", "-b", "main"], { cwd: checkout, stdio: "ignore" });
   runGit(checkout, ["config", "user.email", "release-test@openclaw.invalid"]);
   runGit(checkout, ["config", "user.name", "OpenClaw Release Test"]);
-  // Historical diagnostics use root-only sources; candidate qualification includes AI.
   write("package.json", '{"version":"2026.7.9"}\n');
   write("config/test-mock-exports-baseline.txt", "# No grandfathered factories.\n");
   write("CHANGELOG.md", "## 2026.8.1\n\nRelease notes for the selected candidate.\n");
@@ -89,13 +87,22 @@ console.log(JSON.stringify({ valid: true, current: { runId: "123" }, root: { run
 `,
   );
   const oldWorkflowSha = commit("test: legacy workflow");
+  if (options.notesBaseline) {
+    runGit(checkout, ["tag", options.notesBaseline, oldWorkflowSha]);
+  }
   write(workflowPath, options.workflowSource ?? CURRENT_WORKFLOW_SOURCE);
   write("package.json", '{"version":"2026.8.1"}\n');
+  write(
+    "apps/macos/Sources/OpenClaw/Resources/Info.plist",
+    "<key>CFBundleShortVersionString</key><string>2026.8.1</string>\n" +
+      "<key>CFBundleVersion</key><string>2026080100</string>\n",
+  );
   if (options.candidateOwned) {
     writePackage("package.json", "openclaw", { "@openclaw/ai": "workspace:*" });
     writePackage("packages/ai/package.json", "@openclaw/ai", {});
     for (const path of [
       ".github/workflows/openclaw-release-prepare.yml",
+      "scripts/lib/full-release-publication-inputs.mjs",
       "scripts/lib/release-qualification-coverage.json",
       "scripts/lib/upgrade-survivor-scenarios.json",
       "scripts/lib/release-validation-waivers.json",
@@ -137,7 +144,7 @@ ${options.releaseNotes ?? "Release notes for the selected candidate."}
 
 ### Complete contribution record
 
-This audited record covers the complete ${oldWorkflowSha}..${options.unreachableContributionRecord ? recordTarget : auditedTarget} history: 1 in-range PR + 0 retained seed-only PRs = 1 unique PR.
+This audited record covers the complete ${options.notesBaseline ?? oldWorkflowSha}..${options.unreachableContributionRecord ? recordTarget : auditedTarget} history: 1 in-range PR + 0 retained seed-only PRs = 1 unique PR.
 
 #### Pull requests
 
@@ -162,6 +169,7 @@ export function prepareDispatchRepository(root: string, options: DispatchReposit
     options.candidateOwned === true,
     options.unreachableContributionRecord === true,
     options.releaseNotes ?? null,
+    options.notesBaseline ?? null,
   ]);
   let template = dispatchRepositoryTemplates.get(key);
   if (!template) {
@@ -169,14 +177,12 @@ export function prepareDispatchRepository(root: string, options: DispatchReposit
       repositoryTemplateDirs.make("openclaw-release-dispatch-template-"),
       options,
     );
-    // Copy packed immutable history, while every case retains its own object store.
     runGit(template.origin, ["repack", "-ad"]);
     runGit(template.checkout, ["repack", "-ad"]);
     dispatchRepositoryTemplates.set(key, template);
   }
   const origin = join(root, "origin.git");
   const checkout = join(root, "checkout");
-  // The sibling-relative origin follows the copy; Git state is never shared.
   const copyOptions = { recursive: true, mode: fsConstants.COPYFILE_FICLONE };
   cpSync(template.origin, origin, copyOptions);
   cpSync(template.checkout, checkout, copyOptions);

@@ -41,7 +41,6 @@ export type HeaderSessionMenuPage = {
   resizable?: boolean;
 };
 
-/** The pane's mobile host owns navigation, visibility, Back and focus restoration. */
 export type HeaderSessionMenuMobileHost = {
   open(
     destination: MobileHostDestination & { page: HeaderSessionMenuPage },
@@ -96,12 +95,16 @@ export function createHeaderMenuPresentation(
           : layout.actions.filter((x) => x.id === "close-pane"),
         viewContent: phone ? headerActions : undefined,
         versions:
-          phone || h.catalog || !(h.hasVersions ?? h.branches.length > 1)
+          phone || h.catalog
             ? undefined
             : {
                 branches: h.branches,
                 disabledReason: h.branchSwitchDisabledReason,
                 onSelect: h.onBranchSelect,
+                hidden: h.hasVersions === false,
+                query: h.mobileVersions?.query,
+                onOpenChange: h.onVersionsOpenChange,
+                onRetry: h.mobileVersions?.onRetry,
               },
       };
     },
@@ -306,7 +309,6 @@ export function createMobileHeaderSessionMenu(options: {
   const body = (name: "assign-owner" | "group" | "advanced" | "icon") =>
     options.view
       .compact(name)
-      // This sheet owns its search field; the shared row belongs to regular menus.
       .filter(
         (entry) =>
           !entry.id.startsWith("compact:back") &&
@@ -314,7 +316,6 @@ export function createMobileHeaderSessionMenu(options: {
           entry.id !== "groups-search",
       );
   const select = (item: MenuItem) => {
-    // Restore the trigger before pane removal starts its survivor-focus handoff.
     const closeBeforeAction = item.id === "open-command-palette" || item.id === "layout:close-pane";
     if (closeBeforeAction) {
       options.host()?.close();
@@ -328,7 +329,6 @@ export function createMobileHeaderSessionMenu(options: {
       options.host()?.close();
     }
   };
-  // Keep Back pages alive under the menu owner until their navigation chain is replaced.
   const pageViews = mapArray(pageRequests, (request) => {
     const { kind, page, host, source, keyboardSource } = request;
     const [focusArmed, setFocusArmed] = createSignal(false);
@@ -518,7 +518,6 @@ export function createMobileHeaderSessionMenu(options: {
           focus: () => options.view.appearance.focusFirst(canFocus),
         },
       );
-      // Navigation and the picker ref settle before this one entry request is armed.
       onSettled(() => {
         setFocusArmed(true);
         return () => {
@@ -580,7 +579,6 @@ export function createMobileHeaderSessionMenu(options: {
     };
     options.closeMenu();
     host.open(headerMenuDestination(page), source);
-    // The host receives navigation synchronously; its getters render under keyed page owners.
     const retained = new Set<HeaderSessionMenuPage>();
     for (let current: HeaderSessionMenuPage | undefined = page; current; current = current.backTo) {
       retained.add(current);

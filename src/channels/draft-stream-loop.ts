@@ -1,21 +1,17 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 
-/** Throttled draft-stream sender used by channels that edit in-progress replies. */
 export type DraftStreamLoop<T = string> = Omit<
   ReturnType<typeof createDraftStreamLoop<T>>,
   "takePending"
 > & {
-  /** Removes queued (not in-flight) text atomically and cancels its scheduled flush. */
   takePending?: () => T;
 };
 
 export function createDraftStreamLoop<T = string>(params: {
   throttleMs: number;
-  /** Keep background updates arriving during a send in the next throttle window. */
   coalesceInFlight?: boolean;
   isStopped: () => boolean;
   sendOrEditStreamMessage: (value: T) => Promise<void | boolean>;
-  /** Empty sentinel and predicate for non-string payloads. */
   emptyValue?: T;
   isEmpty?: (value: T) => boolean;
   onBackgroundFlushError?: (err: unknown) => void;
@@ -24,8 +20,6 @@ export function createDraftStreamLoop<T = string>(params: {
   const emptyValue = params.emptyValue ?? ("" as T);
   const isEmpty =
     params.isEmpty ?? ((value: T) => typeof value === "string" && value.trim().length === 0);
-  // String callers historically treated only "" as absent between sends,
-  // while trim-empty text is discarded at the top of the next flush.
   const hasPendingValue = (value: T) =>
     typeof value === "string" ? value.length > 0 : !isEmpty(value);
   let lastSentAt = 0;
@@ -38,11 +32,10 @@ export function createDraftStreamLoop<T = string>(params: {
     timer = undefined;
   };
 
-  const retainUnsentValue = (value: T, background: boolean) => {
+  const retainUnsentValue = (value: T) => {
     if (!hasPendingValue(pendingValue)) {
       pendingValue = value;
-    } else if (background && params.coalesceInFlight) {
-      // Only newer work owns another attempt; never retry the failed/rejected value.
+    } else if (params.coalesceInFlight && !params.isStopped()) {
       schedule();
     }
   };
@@ -70,11 +63,11 @@ export function createDraftStreamLoop<T = string>(params: {
         });
         sent = await inFlightPromise;
       } catch (err) {
-        retainUnsentValue(value, background);
+        retainUnsentValue(value);
         throw err;
       }
       if (sent === false) {
-        retainUnsentValue(value, background);
+        retainUnsentValue(value);
         return;
       }
       lastSentAt = Date.now();

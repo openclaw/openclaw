@@ -152,8 +152,6 @@ async function resolvePatchTarget(
   const isRequesterSession =
     resolved.key === context.effectiveRequesterKey && agentId === requesterAgentId;
   if (!isRequesterSession) {
-    // Session controls require status visibility, never an outbound-only send grant.
-    // Owner gating remains separate.
     const authorizationKey =
       agentId !== requesterAgentId && !parseAgentSessionKey(resolved.key)
         ? `agent:${agentId}:${resolved.key}`
@@ -191,7 +189,6 @@ async function resolvePatchTarget(
 }
 
 export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool {
-  // Absence is the existing senderless system surface, not an explicit non-owner.
   const sandboxRenameOnly = opts.sandboxSessionRenameOnly === true;
   const controlOnly = opts.senderIsOwner === false || sandboxRenameOnly;
   const renameAllowed = controlOnly && hasSessionWriteAuthority(opts.sessionControlAuthority);
@@ -206,8 +203,6 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
   return {
     label: "Sessions",
     name: "sessions",
-    // Only session-stable facts pick the definition, so every turn of a session
-    // offers the same tool; per-turn authority is enforced when it runs.
     description: sandboxRenameOnly
       ? "Rename a session created by the requesting operator with patch and label (empty string clears it). Default target: current session. Another session requires sessionKey and expectedSessionId from sessions_list. Archive and restore are unavailable in this authority context. No other session actions or settings."
       : `cloud_profiles lists configured cloud profiles; pass profileId for their OS and machine choices. owner_profiles lists canonical human profile IDs; optional githubAccountIds resolves verified account mappings. Session settings, ownership, ${stopAllowed ? "stop, " : ""}reset, delete, and custom sidebar groups: patch label/icon/group/status, pin, archive/restore, snooze/wake, model/thinking override. patch with group files sessions into a group; targets applies the same patch to up to 100 visible sessions; group_list shows the catalog; group_set replaces the whole ordered catalog; group_rename/group_delete change one group everywhere. assign_owner hands responsibility to a human or agent, not access. Report unresolved ownership separately and continue independently authorized work. reset/delete visible sessions. Turns without owner authority are limited when the action runs.`,
@@ -234,7 +229,6 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         throw new ToolAuthorizationError("Only assign_owner is available to non-owner callers");
       }
       if (restrictedRename) {
-        // Policy hooks can supply prototype defaults; retain only the declared rename fields.
         params = Object.fromEntries(
           Object.keys(SessionRenameToolSchema.properties).map((key) => [key, params[key]]),
         );
@@ -244,8 +238,6 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
           );
         }
       } else if (controlOnly && action !== "assign_owner") {
-        // Discovery is not a grant: retained tools cannot fall back to System
-        // dispatch after their human caller or invocation has gone away.
         if (!hasSessionControlAuthority()) {
           throw new ToolAuthorizationError(
             "Session control requires a current operator write grant",
@@ -312,10 +304,6 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         const agentScope = parseAgentSessionKey(key) ? {} : { agentId };
         let mutationParams: Record<string, unknown> = { key, ...agentScope, reason: "reset" };
         if (action === "delete") {
-          // Archive returns the exact row generation. Carry it into the locked
-          // delete so a concurrent reset cannot delete a replacement session.
-          // A worker this session spawned is pinned to the incarnation its run record saved,
-          // so the caller can remove it without listing it first.
           const expectedSessionId =
             readToolStringParam(params, "expectedSessionId") ??
             latestSubagentRun(
@@ -374,8 +362,6 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         });
         recordSessionToolActionFact({
           operation: action,
-          // Delete's archive is part of this action and already committed.
-          // A delete miss therefore cannot make the whole operation a no-op.
           fact: "committed",
           targetAgentId: agentId,
           targetSessionKey: key,
@@ -392,7 +378,6 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
         return jsonResult(await callGateway("sessions.groups.list", {}));
       }
       if (action === "assign_owner") {
-        // Responsibility assignment uses the live agent caller, not the assignee authority.
         if (
           opts.senderIsOwner !== true &&
           !getGatewayToolCallerIdentity()?.operationalRunInstance
@@ -428,7 +413,6 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
           },
         });
       }
-      // Group catalog is global by contract. The action-level owner gate protects mutations.
       if (action === "group_set") {
         const requestedNames = params.names;
         if (!Array.isArray(requestedNames)) {
@@ -514,7 +498,6 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
           ? patchGateway({
               method: "sessions.patch",
               params: sessionPatch,
-              // Even broader non-owner operators use the canonical creator-only guard for rename.
               scopes: ["operator.sessions.write"],
             })
           : controlOnly
@@ -581,11 +564,6 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
               });
             }
 
-            // Archive only after the final tool result, transcript, and every
-            // admitted owner have settled. Gateway-owned compare-and-swap
-            // keeps a reset replacement from being archived between checks.
-            // Accepted work retains its source authority, not the request/turn
-            // lifetime that must end before the archive can commit.
             const archiveGatewayContext = getInProcessGatewayToolContext();
             void runWithGatewayToolContinuationContext(
               () =>
@@ -618,8 +596,6 @@ export function createSessionsTool(opts: SessionsToolOptions = {}): AnyAgentTool
                           : callGateway("sessions.patch", archivePatch));
                         return;
                       } catch (error) {
-                        // A tracked competing turn can delay archival. Untracked
-                        // races and transport failures are best effort: warn below.
                         const retryableGatewayFailure =
                           error instanceof GatewayTransportError ||
                           isTransientNetworkError(error) ||

@@ -112,6 +112,11 @@ history or proof that a parent consumed the child's result.
 
 ### Fresh native thread seeds
 
+The bundled Codex and ACPX harnesses do not call this capability on a model switch or
+eligible fallback into them; they seed the bounded switch history described in
+[History after a switch](/concepts/model-failover#history-after-a-switch), which needs no
+compaction. Other fresh seeds keep the contract below.
+
 The optional `hostCapabilities.prepareBoundedSeed({ assertCurrent, signal, tokenBudget })`
 returns a readonly `AgentMessage[]`. Call it after native reuse fails, before
 injecting history; older version-1 hosts keep their bounded selection.

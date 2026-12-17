@@ -22,7 +22,6 @@ function channelConfig(
   channels: SlackConfig["channels"],
   overrides: Partial<SlackConfig> = {},
 ): OpenClawConfig {
-  // Expected policy constants must not share objects with the config under test.
   return { channels: { slack: { ...overrides, channels: structuredClone(channels) } } };
 }
 
@@ -187,7 +186,6 @@ describe("slack group policy", () => {
         "*": fallbackPolicy,
       });
       try {
-        // Ordinary messages can lose caller group facts; native slash keeps the team.
         const groupId = "team:t11111111:channel:c01234567";
         for (const groupSpace of [undefined, "T11111111", "T22222222"]) {
           expectPolicies({ cfg: policyCfg, groupId, groupSpace }, false, allowed, senderAllowed);

@@ -133,7 +133,6 @@ test("guarded Archive Undo restores only the committed shared pin and refuses su
       expect(row("personal")).toMatchObject({ archived_at: null, pinned_at: null });
       await checkOrder(names);
 
-      // An unused receipt and a consumed receipt must both leave the replacement redeemable.
       const tick = Date.now();
       using clock = vi.spyOn(Date, "now");
       clock.mockReturnValue(tick);

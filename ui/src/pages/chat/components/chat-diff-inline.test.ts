@@ -1,8 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { mountCard } from "./chat-tool-cards.test-support.tsx";
 
-// Covers the tool-result adapter and syntax overlay; pairing is owned by the
-// line-presentation tests, and the Review panel owns browser navigation proof.
 describe("tool-card inline diff", () => {
   it.each(["example.ts", "example.unknown"])(
     "retains escaped source and inline edits in %s previews",
