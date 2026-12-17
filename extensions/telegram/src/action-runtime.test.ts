@@ -38,7 +38,10 @@ import {
 } from "./send.telegram-http.test-support.js";
 import { telegramThreadBindingSupport } from "./thread-bindings-channel.js";
 import { loadBindingsFromStore, persistBindingMutation } from "./thread-bindings-persistence.js";
-import { createTelegramThreadBindingManager, getTelegramThreadBindingManager } from "./thread-bindings.js";
+import {
+  createTelegramThreadBindingManager,
+  getTelegramThreadBindingManager,
+} from "./thread-bindings.js";
 import {
   acknowledgeTelegramThreadNotice,
   prepareTelegramThreadListing,
@@ -340,7 +343,7 @@ describe("Telegram registered action authority and input contracts", () => {
   it("checks Telegram deletion rights, preserves an uncertain outcome and records a confirmed deletion once", async () => {
     cfg.channels!.telegram!.actions = { deleteForumTopic: true, deleteMessage: false };
     const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
-    await recordTopicCreation("-1001",77,{name:"Planning",creatorUserId:654321},scope);
+    await recordTopicCreation("-1001", 77, { name: "Planning", creatorUserId: 654321 }, scope);
     let allowed = false;
     let loseResponse = false;
     fixture.responseFor = (method) => {
@@ -376,7 +379,10 @@ describe("Telegram registered action authority and input contracts", () => {
     await expect(remove()).rejects.toThrow(/did not confirm/);
     expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(1);
     expect(await readDeletedTelegramTopics("default", "-1001", cfg)).toEqual(new Set());
-    expect(await getTopicMetadata("-1001",77,scope)).toMatchObject({name:"Planning",creatorUserId:654321});
+    expect(await getTopicMetadata("-1001", 77, scope)).toMatchObject({
+      name: "Planning",
+      creatorUserId: 654321,
+    });
     loseResponse = false;
     expect((await remove()).details).toMatchObject({
       deleted: true,
@@ -388,7 +394,7 @@ describe("Telegram registered action authority and input contracts", () => {
       fields: { chat_id: "-1001", message_thread_id: 77 },
     });
     resetTelegramTopicNameCacheForTest();
-    expect(await getTopicMetadata("-1001",77,scope)).toBeUndefined();
+    expect(await getTopicMetadata("-1001", 77, scope)).toBeUndefined();
     expect((await remove()).details).toMatchObject({ alreadyDeleted: true });
     expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(2);
     expect(await readDeletedTelegramTopics("default", "-1001", cfg)).toEqual(new Set([77]));
@@ -480,9 +486,15 @@ describe("Telegram registered action authority and input contracts", () => {
       } finally {
         await manager?.stop();
       }
-      const restarted = await createTelegramThreadBindingManager({ cfg, accountId, enableSweeper: false });
+      const restarted = await createTelegramThreadBindingManager({
+        cfg,
+        accountId,
+        enableSweeper: false,
+      });
       try {
-        expect(restarted.listBindings().map((binding) => binding.conversationId)).toEqual([sibling]);
+        expect(restarted.listBindings().map((binding) => binding.conversationId)).toEqual([
+          sibling,
+        ]);
       } finally {
         await restarted.stop();
       }
