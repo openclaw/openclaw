@@ -18,7 +18,7 @@ describe("memory search provenance enrichment", () => {
 
   it("repairs unchanged file quarantine metadata on restart without embedding again", async () => {
     const cfg = fixture.createConfig({ vectorEnabled: false });
-    using _archive = vi
+    using archive = vi
       .spyOn(memoryRuntime, "listHistoricalMemoryArtifactWrites")
       .mockResolvedValue([
         {
@@ -57,6 +57,9 @@ describe("memory search provenance enrichment", () => {
     await manager.close();
     manager = await fixture.getFreshManager(cfg);
     await manager.sync({ reason: "test" });
+    expect(archive).toHaveBeenCalledWith(
+      expect.objectContaining({ workspaceDir: fixture.paths.workspace }),
+    );
     writer = memoryIndexFixtureWriter(manager);
     expect(
       writer.prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id").all(),
