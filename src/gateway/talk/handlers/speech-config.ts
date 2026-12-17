@@ -1,5 +1,8 @@
 import { filterStringRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import {
+  normalizeLowercaseStringOrEmpty,
+  normalizeOptionalString,
+} from "@openclaw/normalization-core/string-coerce";
 import { resolveActiveTalkProviderConfig } from "../../../config/talk.js";
 import type { TalkProviderConfig } from "../../../config/types.gateway.js";
 import type { OpenClawConfig, TtsConfig, TtsProviderConfigMap } from "../../../config/types.js";
@@ -71,19 +74,21 @@ export function resolveTalkSpeechProviderConfig(
     return context.talkProviderConfig;
   }
   const prepared = resolveSpeechProviderRawConfig({
-    rawConfig: provider.resolveTalkConfig
-      ? context.baseTtsConfig
-      : { providers: { [provider.id]: context.talkProviderConfig } },
+    rawConfig: context.baseTtsConfig,
     providerId: provider.id,
     provider,
     cfg: context.cfg,
   });
+  const modelConfig =
+    normalizeOptionalString(context.talkProviderConfig.model) ||
+    normalizeOptionalString(context.talkProviderConfig.modelId)
+      ? context.talkProviderConfig
+      : prepared.providerConfig;
   return (
     provider.resolveTalkConfig?.({ ...context, baseTtsConfig: prepared.rawConfig }) ?? {
       ...context.talkProviderConfig,
-      ...(prepared.voiceModelApplied
-        ? { model: prepared.providerConfig.model, modelId: prepared.providerConfig.modelId }
-        : {}),
+      model: modelConfig.model,
+      modelId: modelConfig.modelId,
     }
   );
 }

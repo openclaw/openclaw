@@ -719,26 +719,36 @@ describe("talk.config handler", () => {
     });
   });
 
-  it("reports the saved model for providers without a Talk config hook", async () => {
-    const voices = {
-      speakerVoice: "saved-voice",
-      voice: "explicit-voice",
-      speakerVoiceId: "saved-voice-id",
-      voiceId: "explicit-voice-id",
-    };
-    const config = {
-      ...voiceModelConfig("acme/saved-model"),
-      talk: { provider: "acme", providers: { acme: voices } },
-    };
-    setSourceConfig(config);
-    providerMocks.getSpeechProvider.mockReturnValue({ id: "acme", models: ["saved-model"] });
-    const respond = await invokeTalkHandler("talk.config", { client: readClient(), config });
-    expect(expectRespondOk(respond)).toMatchObject({
-      config: {
-        talk: { resolved: { provider: "acme", config: { ...voices, modelId: "saved-model" } } },
-      },
-    });
-  });
+  it.each([
+    ["saved", {}, {}, "saved-model"],
+    ["TTS pin", { model: "tts-model" }, {}, "tts-model"],
+    ["Talk pin", { model: "tts-model" }, { modelId: "talk-model" }, "talk-model"],
+    ["Talk model alias", { modelId: "tts-model" }, { model: "talk-model" }, "talk-model"],
+  ] as const)(
+    "reports the %s model without a Talk config hook",
+    async (_source, ttsModel, talkModel, expected) => {
+      const voices = {
+        speakerVoice: "saved-voice",
+        voice: "explicit-voice",
+        speakerVoiceId: "saved-voice-id",
+        voiceId: "explicit-voice-id",
+      };
+      const config = {
+        ...voiceModelConfig("acme/saved-model"),
+        tts: { providers: { acme: ttsModel } },
+        talk: { provider: "acme", providers: { acme: { ...voices, ...talkModel } } },
+      };
+      setSourceConfig(config);
+      providerMocks.getSpeechProvider.mockReturnValue({ id: "acme", models: ["saved-model"] });
+      const respond = await invokeTalkHandler("talk.config", { client: readClient(), config });
+      const response = expectRespondOk(respond) as {
+        config: { talk: { resolved: { config: Record<string, unknown> } } };
+      };
+      const resolved = response.config.talk.resolved.config;
+      expect(resolved).toMatchObject(voices);
+      expect(resolved.model ?? resolved.modelId).toBe(expected);
+    },
+  );
 
   it.each(["refs", "raw", "resolver"])("projects Talk credentials safely from %s", async (kind) => {
     const multiProvider = kind === "refs" || kind === "raw";
