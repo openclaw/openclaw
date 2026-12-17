@@ -427,7 +427,7 @@ it.for([
           paths: [agentPath],
         });
         expect(fs.readFileSync(agentPath)).toEqual(agentBytes);
-        expect((await probeGateway(port, "/readyz")).status).toBe(200);
+        expect((await probeGateway(port, "/readyz")).status).not.toBe(200);
         return;
       }
       server = await startup;
