@@ -96,7 +96,7 @@ function message(index: number): SessionEntry {
     message: { role: "user", content: `Synthetic message ${index}`, timestamp: index },
   };
 }
-function snapshot(
+function createSnapshot(
   length: number,
 ): SessionManagerBoundedContext & SessionTranscriptBoundedActiveContext {
   while (events.length <= length) {
@@ -121,9 +121,9 @@ function snapshot(
     limits,
   });
 }
-const before = snapshot(count);
-const foreign = snapshot(count + 1);
-const committed = snapshot(count + 2);
+const before = createSnapshot(count);
+const foreign = createSnapshot(count + 1);
+const committed = createSnapshot(count + 2);
 const sameVersion = freezeTranscriptSnapshot(
   structuredClone({
     ...before,
@@ -186,9 +186,22 @@ function settleAppend(prior: typeof before, next: typeof before) {
   assert(replica.beginCommand().settle(outcome));
 }
 
+let residentEntryLookups = 0;
+
 class Manager extends SessionManagerAppend {
   constructor(snapshot: typeof before) {
     super("/synthetic", target, snapshot.events, snapshot);
+    if (values.counts) {
+      const get = this.byId.get.bind(this.byId);
+      Object.defineProperty(this.byId, "get", {
+        value(key: string) {
+          if (key.startsWith("entry-")) {
+            residentEntryLookups++;
+          }
+          return get(key);
+        },
+      });
+    }
   }
 
   reload(snapshot: typeof before): void {
@@ -259,12 +272,12 @@ const operations = [
 ] as const;
 
 async function countWork(operation: () => unknown) {
-  const counts = { indexed: 0, resolvedParents: 0, entryLookups: 0, maps: 0, sets: 0 };
+  const counts = { indexed: 0, resolvedParents: 0, maps: 0, sets: 0 };
+  residentEntryLookups = 0;
   const globals = { Map, Set };
   const navigation = SessionEntryNavigation.prototype;
   const index = Reflect.get(navigation, "appendCanonicalNavigationEntry");
   const resolve = Reflect.get(navigation, "resolveCanonicalParentId");
-  const get = Map.prototype.get;
   Reflect.set(
     navigation,
     "appendCanonicalNavigationEntry",
@@ -277,12 +290,6 @@ async function countWork(operation: () => unknown) {
     counts.resolvedParents++;
     return Reflect.apply(resolve, this, args);
   });
-  Map.prototype.get = function (key: unknown) {
-    if (typeof key === "string" && key.startsWith("entry-")) {
-      counts.entryLookups++;
-    }
-    return Reflect.apply(get, this, [key]);
-  };
   globalThis.Map = new Proxy(Map, {
     construct(constructor, args, newTarget) {
       counts.maps++;
@@ -296,10 +303,9 @@ async function countWork(operation: () => unknown) {
     },
   });
   try {
-    await operation();
-    return counts;
+    await Promise.resolve(operation());
+    return { ...counts, entryLookups: residentEntryLookups };
   } finally {
-    Map.prototype.get = get;
     Object.assign(globalThis, globals);
     Reflect.set(navigation, "appendCanonicalNavigationEntry", index);
     Reflect.set(navigation, "resolveCanonicalParentId", resolve);
@@ -320,7 +326,7 @@ try {
       const allocation = getHeapStatistics().total_allocated_bytes;
       assert(Number.isFinite(allocation));
       const started = performance.now();
-      await operation();
+      await Promise.resolve(operation());
       const ms = performance.now() - started;
       const bytes = getHeapStatistics().total_allocated_bytes - allocation;
       if (index >= 0) {
