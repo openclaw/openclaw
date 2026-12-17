@@ -380,6 +380,17 @@ it("auto-reviews an absolute direct command through real node preparation and ex
   expect(invokeCount).toBe(1);
 });
 
+it("keeps directory-changing node payloads one-shot inside the prepared shell", async () => {
+  resolveDecision({ decision: "deny" });
+  savePolicy({ security: "allowlist", ask: "on-miss" });
+  await expect(executeWithApproval({ command: "cd /tmp && /bin/pwd" })).rejects.toThrow(
+    "user-denied",
+  );
+  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
+  expect(approval?.unavailableDecisions).toContain("allow-always");
+  expect(invokeCount).toBe(0);
+});
+
 it("lets a human make a reviewer-ineligible bare command durable", async () => {
   resolveDecision({ decision: "allow-always" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
