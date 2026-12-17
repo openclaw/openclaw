@@ -57,6 +57,8 @@ it("settles the real repair turn without closing a parent lease before Doctor ad
     );
     fixture.handoff.assertPath(resolveManagedUpdateLeaseDatabasePath());
     vi.stubEnv("OPENCLAW_SERVICE_REPAIR_POLICY", "external");
+    // Match plugins.enabled=false during discovery, before the fixture config is loaded.
+    vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "1");
     const agentDir = state.agentDir("owner");
     const auth = await createRepairAuthRuntime();
     const save = (profiles: AuthProfileStore["profiles"], dir = agentDir) =>
@@ -109,6 +111,9 @@ it("settles the real repair turn without closing a parent lease before Doctor ad
     await Promise.all([
       import("../agents/embedded-agent.js"),
       import("../agents/embedded-agent-runner/run-entry.js"),
+      // The public runner defers both the attempt and tool catalog until the turn.
+      import("../agents/embedded-agent-runner/run/attempt.js"),
+      import("../agents/openclaw-tools.js"),
     ]);
     const parent = createMaintenanceScope();
     try {
