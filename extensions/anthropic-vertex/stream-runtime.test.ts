@@ -288,6 +288,14 @@ describe("createAnthropicVertexStreamFn", () => {
       effort: "medium",
     },
     { id: "claude-mythos-5", effort: "high" },
+    { id: "claude-opus-5", effort: "high" },
+    { id: "claude-opus-5-5", effort: "medium" },
+    {
+      id: "production-opus",
+      params: { canonicalModelId: "claude-opus-5.5" },
+      reasoning: false,
+      effort: "medium",
+    },
   ])("sends the shared Vertex default for $id", async ({ effort, ...modelOptions }) => {
     const payload = await capturePayload(
       { ...modelOptions, maxTokens: 128000 },
@@ -323,6 +331,17 @@ describe("createAnthropicVertexStreamFn", () => {
       }
     },
   );
+
+  it("preserves explicit Opus 5.5 effort on Vertex", async () => {
+    const payload = await capturePayload(
+      { id: "production-opus", params: { canonicalModelId: "claude-opus-5-5" } },
+      { reasoning: "xhigh" },
+    );
+    expect(payload).toMatchObject({
+      thinking: { type: "adaptive" },
+      output_config: { effort: "xhigh" },
+    });
+  });
 
   it("uses canonical Claude policy for Vertex deployment aliases", async () => {
     const payload = await capturePayload(

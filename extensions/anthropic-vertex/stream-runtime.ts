@@ -62,16 +62,13 @@ export function resolveAnthropicVertexOptions(model: Model, options?: Parameters
   const transportModel = (
     model.api === "anthropic-messages" ? model : { ...model, api: "anthropic-messages" as const }
   ) as Model<"anthropic-messages">;
-  const adaptiveDefaultClaude5 =
+  // Let the shared transport select effort per generation. Vertex keeps
+  // reasoning off by default on other optional models, including Haiku.
+  const useModelDefault =
+    requiresClaudeMandatoryAdaptiveThinking(transportModel) ||
     resolveClaudeSonnet5ModelIdentity(transportModel) !== undefined ||
     resolveClaudeOpus5ModelIdentity(transportModel) !== undefined;
-  const reasoning =
-    options?.reasoning ??
-    (adaptiveDefaultClaude5
-      ? "high"
-      : requiresClaudeMandatoryAdaptiveThinking(transportModel)
-        ? undefined
-        : "off");
+  const reasoning = options?.reasoning ?? (useModelDefault ? undefined : "off");
   const opts: Parameters<typeof applyAnthropicThinkingOptions>[1] = {
     maxTokens: Math.floor(
       clampMaxTokensToModel(transportModel, options?.maxTokens ?? transportModel.maxTokens),
