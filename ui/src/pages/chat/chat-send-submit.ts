@@ -114,11 +114,12 @@ export async function handleSendChat(
   }
   const previousDraft = host.chatMessage;
   const rawMessage = messageOverride ?? previousDraft;
+  const rawStop = isChatStopCommand(rawMessage);
   const fromComposer = messageOverride == null;
   const submittedAttachments = () =>
     fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []);
   const isStop =
-    isChatStopCommand(rawMessage) &&
+    rawStop &&
     isChatStopCommand(foldPastedTextAttachments(rawMessage, submittedAttachments()).text);
   const review = chatProviderReviewRow(host);
   if (review?.providerReview && !isStop) {
@@ -227,7 +228,8 @@ export async function handleSendChat(
   const editIsCurrent = () =>
     !inlineEdit ||
     (activeQueuedMessageEdit(host) === inlineEdit && inlineEdit.revision === editRevision);
-  let rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
+  let rawParsedCommand =
+    intent || (rawStop && !isChatStopCommand(userMessage)) ? null : parseSlashCommand(userMessage);
   if (submitted.mentions?.length && rawParsedCommand) {
     setChatError(host, t("chat.mentions.unsupported"));
     return undefined;

@@ -251,25 +251,25 @@ export class DurableChatComposerPersistence {
         }
       }
     };
-    this.restoring = (async () => {
+    this.restoring = (async (): Promise<"unavailable" | undefined> => {
       const { readDurableComposerDraft, prepareDurableComposerRecovery } =
         await loadDurableComposerStore();
       if (baseline.scope.scopeKey.startsWith("chat:v3:")) {
         const recovery = await prepareDurableComposerRecovery(baseline.scope);
         if (recovery.status === "storage-failed") {
           restoreFailed();
-          return "unavailable" as const;
+          return "unavailable";
         }
       }
       const result = await readDurableComposerDraft(baseline.scope);
       if (result.status === "storage-failed") {
         restoreFailed();
-        return "unavailable" as const;
+        return "unavailable";
       }
       const revision = result.status === "found" ? result.draft.revision : result.revision;
       const draft = result.status === "found" ? result.draft : undefined;
       if (!ownsRestore(current())) {
-        return;
+        return undefined;
       }
       const hasAttachments = Boolean(draft?.attachments.length || draft?.goalAttachments?.length);
       const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
@@ -300,10 +300,10 @@ export class DurableChatComposerPersistence {
         if (isCurrent(active)) {
           onCurrentWins(revision ?? 0, writeId);
         }
-        return;
+        return undefined;
       }
       if (!isCurrent(active)) {
-        return;
+        return undefined;
       }
       let attachments: ChatAttachment[] = [];
       const requested = baseline.attachmentManifest;
@@ -323,11 +323,11 @@ export class DurableChatComposerPersistence {
           );
         } catch {
           restoreFailed();
-          return;
+          return undefined;
         }
       }
       if (!isCurrent(current())) {
-        return;
+        return undefined;
       }
       const legacyIds =
         draft?.attachments.map((attachment, index) =>
@@ -348,6 +348,7 @@ export class DurableChatComposerPersistence {
         ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
         attachments,
       });
+      return undefined;
     })().finally(() => {
       admission.pending = false;
     });
