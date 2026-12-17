@@ -84,15 +84,16 @@ export function groupHistoryScope(
       ? target
       : undefined;
   const originalCaption = replyTarget?.body;
-  const senderIds = getComparableIdentityValues(replyTarget?.sender, authDir);
+  const senderIds = replyId ? getComparableIdentityValues(replyTarget?.sender, authDir) : undefined;
   const restored =
+    senderIds &&
     savedReplyTarget &&
     savedReplyTarget.messageId === replyId &&
     savedReplyTarget.senderIds.some((sender) => senderIds.includes(sender))
       ? savedReplyTarget
       : undefined;
   const quoteSource: GroupHistoryEntry | undefined =
-    replyId && replyTarget && senderIds.length
+    replyId && replyTarget && senderIds?.length
       ? {
           quoteOnly: true,
           id: restored?.body === null ? undefined : replyId,
@@ -121,7 +122,7 @@ export function groupHistoryScope(
     key: scope,
     senders,
     replyTarget:
-      quoteSource && quoteEntry && replyId && replyTarget
+      quoteSource && quoteEntry && replyId && replyTarget && senderIds
         ? {
             entry: entries[targetIndex] ?? quoteEntry,
             retainedEntry: quoteEntry,
