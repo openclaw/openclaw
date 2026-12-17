@@ -506,7 +506,7 @@ export type InternalSessionEntryCore = SessionEntryCore & {
   titleFallbackReady?: true;
   otherThreadTitles?: Record<
     string,
-    { topicName: string; topicNameSource?: SessionEntryCore["topicNameSource"] }
+    { topicName: string; topicNameSource?: SessionEntryCore["topicNameSource"] } | null
   >;
   skillLibraryAuthoringPresentation?: SavedSkillPresentation;
   scheduledMemoryParent?: SessionScheduledMemoryParent;

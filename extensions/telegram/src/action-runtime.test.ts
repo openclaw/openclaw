@@ -416,15 +416,26 @@ describe("Telegram registered action authority and input contracts", () => {
       const runtime = getTelegramRuntime();
       const accountId = "default";
       const sibling = "-1001:topic:78";
-      for (const conversationId of [deletion.to, sibling]) {
+      const keep = [sibling, "-1001:direct-topic:77", "-1002:topic:77", "telegram:other:-1001:77"];
+      const aliases = [
+        deletion.to,
+        "-1001:77",
+        "telegram:group:-1001:topic:77",
+        "tg:default:group:-1001:Topic:77",
+      ];
+      const all = [...keep, ...aliases];
+      for (const [owner, conversationId] of [
+        ...all.map((id) => [accountId, id] as const),
+        ["other", deletion.to] as const,
+      ]) {
         await persistBindingMutation({
           runtime,
-          accountId,
+          accountId: owner,
           persist: true,
           reason: "bind",
           throwOnError: true,
           binding: {
-            accountId,
+            accountId: owner,
             conversationId,
             targetKind: "subagent",
             targetSessionKey: "agent:main:subagent:task",
@@ -443,7 +454,7 @@ describe("Telegram registered action authority and input contracts", () => {
         expect(Boolean(manager)).toBe(running);
         if (manager) {
           expect(manager.shouldPersistMutations()).toBe(mode === "persistent");
-          expect(manager.listBindings()).toHaveLength(2);
+          expect(manager.listBindings()).toHaveLength(all.length);
           const failOnce = vi
             .spyOn(manager, "unbindConversation")
             .mockRejectedValueOnce(new Error("binding store unavailable"));
@@ -461,11 +472,16 @@ describe("Telegram registered action authority and input contracts", () => {
         expect(settled.details).not.toHaveProperty("warning");
         expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(1);
         if (manager) {
-          expect(manager.listBindings().map((b) => b.conversationId)).toEqual([sibling]);
+          expect(new Set(manager.listBindings().map((b) => b.conversationId))).toEqual(
+            new Set(keep),
+          );
         }
         expect(
-          (await loadBindingsFromStore(runtime, accountId)).map((b) => b.conversationId),
-        ).toEqual([sibling]);
+          new Set((await loadBindingsFromStore(runtime, accountId)).map((b) => b.conversationId)),
+        ).toEqual(new Set(keep));
+        expect(
+          (await loadBindingsFromStore(runtime, "other")).map((b) => b.conversationId),
+        ).toEqual([deletion.to]);
         expect(
           await listTelegramDirectoryGroupsLive({
             cfg,
@@ -492,9 +508,9 @@ describe("Telegram registered action authority and input contracts", () => {
         enableSweeper: false,
       });
       try {
-        expect(restarted.listBindings().map((binding) => binding.conversationId)).toEqual([
-          sibling,
-        ]);
+        expect(new Set(restarted.listBindings().map((binding) => binding.conversationId))).toEqual(
+          new Set(keep),
+        );
       } finally {
         await restarted.stop();
       }
@@ -896,6 +912,54 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(page.entries).toEqual([{ kind: "group", id: target, name: undefined }]);
       expect(page.resolve({ target })).toMatchObject({ source: "binding", observedAt: undefined });
     }
+  });
+
+  it("resolves account-qualified Telegram topics only for their owning account", async () => {
+    cfg.channels!.telegram!.accounts = {
+      staff: { botToken: "789013:topic-list-fixture" },
+      other: { botToken: "789014:topic-list-fixture" },
+    };
+    cfg.channels!.telegram!.groups = { "-1001": { topics: { "34": { enabled: false } } } };
+    cfg.bindings = [
+      "tg:staff:group:-1001:7",
+      "telegram:other:-1001:topic:8",
+      "telegram:staff:-1001:topic:34",
+    ].map((id) => ({
+      agentId: "main",
+      match: { channel: "telegram", accountId: "staff", peer: { kind: "group" as const, id } },
+    }));
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: -1001, type: "supergroup", is_forum: true } : undefined;
+    const scope = { cfg, accountId: "staff", agentId: "main", assertCurrent: () => {} };
+    const forum = await prepareTelegramThreadListing({ ...scope, parent: "-1001" });
+    expect.soft(forum.entries.map((e) => e.id)).toEqual(["-1001:topic:7"]);
+    for (const target of [
+      "telegram:staff:-1001:topic:7",
+      "tg:STAFF:group:-1001:7",
+      "group:telegram:staff:-1001:Topic:7",
+      "telegram:staff:-1001",
+    ]) {
+      expect
+        .soft(forum.resolve({ target, threadId: "7" }))
+        .toMatchObject({ target: "-1001:topic:7", threadId: "7", source: "binding" });
+    }
+    for (const target of [
+      "telegram:other:-1001:topic:7",
+      "telegram:staff:other:-1001:topic:7",
+      "tg:*:-1001:7",
+      "tg:staff:-1001:direct-topic:7",
+      "tg:staff:-1001:topic:34",
+      "tg:staff:-1002:topic:7",
+      "tg:staff:-1001:8",
+    ]) {
+      expect(forum.resolve({ target, threadId: "7" })).toBeUndefined();
+    }
+    const dm = await prepareTelegramThreadListing({ ...scope, parent: "12345" });
+    expect(dm.resolve({ target: "telegram:staff:12345:topic:7" })).toMatchObject({
+      target: "12345:topic:7",
+    });
+    expect(dm.resolve({ target: "telegram:other:12345:topic:7" })).toBeUndefined();
+    expect(dm.resolve({ target: "12345:7" })).toMatchObject({ target: "12345:topic:7" });
   });
 
   it("keeps forum metadata separate when two accounts share a configured topic and store", async () => {

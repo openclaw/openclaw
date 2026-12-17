@@ -20,7 +20,7 @@ import {
   projectSessionMetaPatch,
   type PreparedSessionMetaPatch,
 } from "./metadata-projection.js";
-import { directThreadTitleRef } from "./thread-title.js";
+import { directThreadTitleRef, supportsPrivateThreadTitles } from "./thread-title.js";
 import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js";
 
 export function deriveSessionOrigin(
@@ -135,7 +135,7 @@ export function prepareSessionMetaPatch(params: {
   const privateTitle =
     params.ctx.ChatType === "direct" &&
     params.ctx.MessageThreadId != null &&
-    sourceChannel === "telegram"
+    supportsPrivateThreadTitles(sourceChannel)
       ? {
           name: normalizeOptionalString(params.ctx.ThreadLabel),
           source: params.ctx.ThreadLabelSource,
