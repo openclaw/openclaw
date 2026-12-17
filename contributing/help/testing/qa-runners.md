@@ -20,7 +20,7 @@ manual aggregate of both groups. Stable/full, soak-enabled, and explicit
 beta-publish `all` without soak runs parity but defers those live lanes to
 postpublish-confidence. `QA-Lab - All Lanes` runs nightly on `main`.
 You can still run Discord and WhatsApp manually while their
-[nightly checks](/ci/scheduled-workflows#qa-lab) are paused.
+[nightly checks](https://docs.openclaw.ai/ci/scheduled-workflows#qa-lab) are paused.
 Scheduled QA and selected release checks run the
 catalog-derived Matrix selection through the shared live adapter. Release
 transport checks use `mock-openai/gpt-5.6-luna` so they use fixed responses and
@@ -319,7 +319,7 @@ gh workflow run package-acceptance.yml --ref main \
     homeserver. Source-checkout only - packaged installs do not ship
     `qa-lab`.
   - Full CLI, profile/scenario catalog, env vars, and artifact layout:
-    [Matrix smoke lanes](/concepts/qa-e2e-automation#matrix-live-lane).
+    [Matrix smoke lanes](https://docs.openclaw.ai/concepts/qa-e2e-automation#matrix-live-lane).
 - `pnpm openclaw qa telegram`
   - Runs the Telegram live QA lane on Telegram's Test Server with one
     Convex-leased SUT bot and one independent TDLib user session.
@@ -341,7 +341,7 @@ gh workflow run package-acceptance.yml --ref main \
 
 Live transport lanes share one standard contract so new transports do not
 drift; the per-lane coverage matrix lives in
-[QA overview - Live transport coverage](/concepts/qa-e2e-automation#buzz%2C-discord%2C-slack%2C-telegram%2C-and-whatsapp-qa-reference).
+[QA overview - Live transport coverage](https://docs.openclaw.ai/concepts/qa-e2e-automation#buzz%2C-discord%2C-slack%2C-telegram%2C-and-whatsapp-qa-reference).
 `qa-channel` is the broad synthetic suite and is not part of that matrix.
 
 ### Shared Telegram credentials via Convex (v1)
@@ -442,7 +442,7 @@ for Slack rows.
 ### Adding a channel to QA
 
 The architecture and scenario-helper names for new channel adapters live in
-[QA overview - Adding a channel](/concepts/qa-e2e-automation#adding-a-channel).
+[QA overview - Adding a channel](https://docs.openclaw.ai/concepts/qa-e2e-automation#adding-a-channel).
 The minimum bar: implement the transport runner on the shared `qa-lab` host
 API, add an `adapterFactory` for shared scenarios, declare `qaRunners` in the
 plugin manifest, mount as `openclaw qa <runner>`, and author scenarios under

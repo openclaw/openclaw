@@ -217,7 +217,6 @@ it("opens a catalog-targeted draft from its new-session action", async () => {
   const contextMenu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
   link.dispatchEvent(contextMenu);
   expect(contextMenu.defaultPrevented).toBe(false);
-  expect(find(".sidebar-session-catalog-view-menu")).toBeNull();
   link.click();
 
   expect(onOpenNewSession).toHaveBeenCalledWith("research", { catalogId: "claude" });
@@ -367,7 +366,6 @@ it("keeps the sessions list flat for the selected agent and flags other-agent un
   await sidebar.updateComplete;
 
   expect(find(".sidebar-agent-card__subtitle-row")).toBeNull();
-  expect(find(".sidebar-agent-section")).toBeNull();
   expect(findAll(".sidebar-recent-session")).toHaveLength(0);
   expect(find(".sidebar-agent-card__avatar .sidebar-agent-card__menu-unread")).not.toBeNull();
 

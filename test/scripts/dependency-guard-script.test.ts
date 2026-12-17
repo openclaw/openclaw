@@ -354,6 +354,124 @@ describe("dependency guard script", () => {
     }
   });
 
+  it("allows Maintain authors to update existing workspace override versions", () => {
+    const selector = "@agentclientprotocol/codex-acp@2.3.0>@openai/codex";
+    const removed = "patches/example.patch";
+    for (const test of [
+      { name: "Codex refresh", before: "0.177.3", after: "0.178.0", manifest: true },
+      { name: "override only", before: "^1.0.0", after: "~2.0.0-beta.1" },
+      { name: "same alias", before: "npm:@example/package@1", after: "npm:@example/package@2" },
+      { name: "with patch removal", before: "1", after: "2", patch: true },
+    ]) {
+      const files = [
+        { filename: "pnpm-workspace.yaml", status: "modified" },
+        ...(test.manifest
+          ? [
+              { filename: "package.json", status: "modified" },
+              { filename: "pnpm-lock.yaml", status: "modified" },
+            ]
+          : []),
+        ...(test.patch ? [{ filename: removed, status: "removed" }] : []),
+      ];
+      const workspace = (version: string, patch = false) =>
+        JSON.stringify({
+          minimumReleaseAge: 10080,
+          overrides: { [selector]: version, unchanged: "link:local" },
+          ...(patch ? { patchedDependencies: { "example@1": removed } } : {}),
+        });
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: "maintain" },
+        [`GET ${comparisonPath}`]: comparison(staleSha, mergeBaseSha),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${mergeBaseSha}`]: contentFile(
+          workspace(test.before, test.patch),
+        ),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
+          workspace(test.after),
+        ),
+        [`GET ${manifestPath}?ref=${mergeBaseSha}`]: manifestContent(test.before),
+        [`GET ${manifestPath}?ref=${headSha}`]: manifestContent(test.after),
+      });
+      expectGuard(result, ["pending", "success"], 0, test.name);
+      expect(result.stdout).toContain("override version updates");
+      if (test.patch) {
+        expect(result.stdout).toContain("These dependency patches were removed:");
+        expect(result.stdout).toContain("example@1");
+      }
+      expect(result.writes).toEqual([]);
+    }
+  });
+
+  it("keeps override additions, removals, source changes, and mixed policy edits gated", () => {
+    const base = { minimumReleaseAge: 10080, overrides: { example: "1" } };
+    const head = { ...base, overrides: { example: "2" } };
+    const cases: Array<{
+      name: string;
+      role?: string;
+      commenter?: boolean;
+      base?: object;
+      head?: object;
+      manifest?: boolean;
+    }> = [
+      { name: "external author", role: "write" },
+      { name: "Maintain commenter", role: "write", commenter: true },
+      { name: "new override", head: { ...head, overrides: { ...head.overrides, added: "1" } } },
+      { name: "removed override", head: { ...head, overrides: {} } },
+      { name: "renamed selector", head: { ...head, overrides: { "parent>example": "2" } } },
+      ...[
+        "latest",
+        "git+https://example.com/package.git",
+        "file:../package",
+        "npm:other@2",
+        "-",
+        "$example",
+      ].map((version) => ({
+        name: `source changed to ${version}`,
+        head: { ...head, overrides: { example: version } },
+      })),
+      {
+        name: "source changed from Git",
+        base: { ...base, overrides: { example: "git+https://example.com/package.git" } },
+      },
+      {
+        name: "alias target changed",
+        base: { ...base, overrides: { example: "npm:original@1" } },
+        head: { ...head, overrides: { example: "npm:replacement@2" } },
+      },
+      { name: "age policy", head: { ...head, minimumReleaseAge: 0 } },
+      { name: "age exception", head: { ...head, minimumReleaseAgeExclude: ["example"] } },
+      { name: "invalid mapping", head: { ...head, overrides: [] } },
+      { name: "new declaration", manifest: true },
+    ];
+    for (const test of cases) {
+      const files = [
+        { filename: "pnpm-workspace.yaml", status: "modified" },
+        { filename: "pnpm-lock.yaml", status: "modified" },
+        ...(test.manifest ? [{ filename: "package.json", status: "modified" }] : []),
+      ];
+      const result = runDependencyGuard({
+        [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
+        [`GET ${pullPath}/files`]: files,
+        [`GET ${contributorPermission}`]: { role_name: test.role ?? "maintain" },
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${staleSha}`]: contentFile(
+          JSON.stringify(test.base ?? base),
+        ),
+        [`GET ${contentsPath}/pnpm-workspace.yaml?ref=${headSha}`]: contentFile(
+          JSON.stringify(test.head ?? head),
+        ),
+        [`GET ${manifestPath}?ref=${staleSha}`]: manifestContent("1"),
+        [`GET ${manifestPath}?ref=${headSha}`]: contentFile(
+          JSON.stringify({ devDependencies: { example: "2", added: "1" } }),
+        ),
+        [`GET ${issuePath}/comments`]: test.commenter ? [approvalNotice, approval] : [],
+        [`GET ${maintainerPermission}`]: { role_name: "maintain" },
+      });
+      expectGuard(result, ["pending", "pending"], 0, test.name);
+      expect(result.writes).toEqual([]);
+    }
+  });
+
   it("allows Maintain authors to remove patches against the PR merge base", () => {
     const removed = "patches/example.patch";
     const retained = "patches/retained.patch";

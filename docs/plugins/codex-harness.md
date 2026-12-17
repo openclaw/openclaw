@@ -1069,6 +1069,6 @@ nine child pages below. The anchors from the single-page version still resolve h
 - [Plugin hooks](/plugins/hooks)
 - [Diagnostics export](/gateway/diagnostics)
 - [Status](/cli/status)
-- [Testing](/help/testing-live#live-codex-app-server-harness-smoke)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md#live-codex-app-server-harness-smoke)
 - [ACP agents](/tools/acp-agents) — how ACP agents are configured and bound
 - [ACP agents — setup](/tools/acp-agents-setup) — configuring this harness as an ACP agent

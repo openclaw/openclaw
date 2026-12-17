@@ -6,6 +6,7 @@ import {
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { iterateSessionContextEntries } from "../../../packages/agent-core/src/harness/session/session.js";
 import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
+import { retireRuntimeContextPromptUpdate } from "../../../packages/agent-core/src/operator-messages.js";
 import { readCacheTtlCheckpoint } from "../../agents/embedded-agent-runner/cache-ttl-checkpoint.js";
 import type { TranscriptEvent } from "./session-accessor.types.js";
 import type {
@@ -23,12 +24,17 @@ import type { SessionTranscriptContextVersion } from "./session-transcript-conte
 
 export function collectSessionModelContextRequests(entries: ContextEntry[]): ModelContextRequest[] {
   const requests: ModelContextRequest[] = [];
-  for (const { entry, placement } of iterateSessionContextEntries(entries)) {
+  for (const { entry, placement, beforePromptBoundary } of iterateSessionContextEntries(entries)) {
     const omitCheckpoint =
       entry.type === "message" &&
       entry.message.role === "assistant" &&
       isRetiredCompactionReplay(entry.message.providerReplay);
-    requests.push({ entry, ...(placement ? { placement } : {}), omitCheckpoint });
+    requests.push({
+      entry,
+      ...(placement ? { placement } : {}),
+      omitCheckpoint,
+      ...(beforePromptBoundary ? { beforePromptBoundary } : {}),
+    });
   }
   return requests;
 }
@@ -89,6 +95,20 @@ export function projectSessionModelContext(
       )
     : requests;
   const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
+  const retired = new Set<ContextEntry>();
+  for (const { entry, beforePromptBoundary } of selected) {
+    const payload = beforePromptBoundary ? payloads.get(entry) : undefined;
+    if (payload?.type !== "custom_message") {
+      continue;
+    }
+    const kept = retireRuntimeContextPromptUpdate(payload);
+    if (kept) {
+      payloads.set(entry, kept);
+    } else {
+      payloads.delete(entry);
+      retired.add(entry);
+    }
+  }
   if (!limits) {
     for (const entry of entries.toReversed()) {
       if (entry.type === "reset") {
@@ -186,8 +206,8 @@ export function projectSessionModelContext(
       return entry;
     });
   } else {
-    contextEntries = entries.flatMap(
-      (entry) => placedPayload(entry) ?? [payloads.get(entry) ?? { ...entry }],
+    contextEntries = entries.flatMap((entry) =>
+      retired.has(entry) ? [] : (placedPayload(entry) ?? [payloads.get(entry) ?? { ...entry }]),
     );
     for (const entry of contextEntries) {
       if (entry.type === "compaction" || entry.type === "reset") {
