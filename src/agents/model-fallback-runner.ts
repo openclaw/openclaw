@@ -8,6 +8,7 @@ import {
 } from "./admitted-run-context.js";
 import { externalCliDiscoveryScoped } from "./auth-profiles/external-cli-discovery.js";
 import { hasAnyAuthProfileStoreSourceAsync } from "./auth-profiles/source-check.js";
+import { hasPendingWhamProfilePreparation } from "./auth-profiles/usage.js";
 import {
   FailoverError,
   coerceToFailoverError,
@@ -27,11 +28,8 @@ import {
 import { isAgentHarnessPreflightError, isMissingAgentHarnessError } from "./harness/errors.js";
 import { LiveSessionModelSwitchError } from "./live-model-switch-error.js";
 import {
-  resolveProviderEntryApiKeyProfileReference,
-  shouldPreferExplicitConfigApiKeyAuth,
-} from "./model-auth-provider-config.js";
-import {
   appendFailedCandidateAttempt,
+  canForecastModelFallbackProviderAuthCooldown,
   hasDifferentLiveSessionAuthProfileSelection,
   hasDifferentLiveSessionRuntimeSelection,
   isTranscriptNotContinuableError,
@@ -58,6 +56,8 @@ import {
 import {
   isKnownPreDispatchProbeFailure,
   prepareCooldownProbeAttempt,
+  resolveCooldownProbeDecision,
+  resolveModelFallbackAuthProfiles,
   releaseProbeAttempt,
 } from "./model-fallback-cooldown.js";
 import {
@@ -224,6 +224,43 @@ async function runWithModelFallbackInternal<T>(
 
   const hasFallbackCandidates = candidates.length > 1;
   const requestedCandidate = candidates.find((candidate) => candidate.routeOrigin === "requested");
+  const isCandidateCooldownEligible = (candidate: ModelFallbackCandidate): boolean | undefined => {
+    if (
+      !authRuntime ||
+      !authStore ||
+      !canForecastModelFallbackProviderAuthCooldown({ ...params, ...candidate })
+    ) {
+      return undefined;
+    }
+    const { profileIds } = resolveModelFallbackAuthProfiles({
+      ...params,
+      candidate,
+      authRuntime,
+      authStore,
+      userLockedAuthProfileId,
+    });
+    if (
+      hasPendingWhamProfilePreparation({ store: authStore, profileIds, forModel: candidate.model })
+    ) {
+      return undefined;
+    }
+    const decision = resolveCooldownProbeDecision({
+      candidate,
+      isPrimary: candidate.routeOrigin === "requested",
+      requestedModel:
+        requestedCandidate !== undefined &&
+        candidate.provider === requestedCandidate.provider &&
+        candidate.model === requestedCandidate.model,
+      hasFallbackCandidates,
+      authRuntime,
+      authStore,
+      candidateAuthProfileIds: profileIds,
+      transientProbeAlreadyUsed: cooldownProbeUsedProviders.has(candidate.provider),
+      agentDir: params.agentDir,
+      now: Date.now(),
+    });
+    return decision === undefined || decision.type === "attempt";
+  };
   const runAttribution = { runId: params.runId, sessionId: params.sessionId, lane: params.lane };
   const runObs = {
     ...runAttribution,
@@ -305,46 +342,22 @@ async function runWithModelFallbackInternal<T>(
     let quotaRequiresAuthPreparation = false;
     let eligiblePin: string | undefined;
     if (authRuntime && authStore) {
-      const aliasParams = { config: params.cfg, workspaceDir: params.workspaceDir };
-      const authSelection = {
-        cfg: params.cfg,
-        store: authStore,
-        provider: candidate.provider,
-        authAliasLookupParams: aliasParams,
-      };
-      eligiblePin = [userLockedAuthProfileId, candidate.configuredFallbackProfileId].find(
-        (profileId) =>
-          profileId &&
-          authRuntime.resolveAuthProfileEligibility({
-            ...authSelection,
-            profileId,
-            includePendingOAuthRefresh: true,
-          }).eligible,
-      );
-      const usesExplicitApiKey =
-        !eligiblePin &&
-        shouldPreferExplicitConfigApiKeyAuth(params.cfg, candidate.provider) &&
-        !candidate.configuredFallbackProfileId &&
-        !params.resolveConfiguredAuthProfileId?.(candidate.provider, candidate.model) &&
-        resolveProviderEntryApiKeyProfileReference(authSelection).kind === "literal";
-      const profileOrder = usesExplicitApiKey
-        ? undefined
-        : authRuntime.resolveAuthProfileOrderWithMetadata({
-            ...authSelection,
-            forModel: candidate.model,
-            includePendingOAuthRefresh: true,
-          });
-      let profileIds = profileOrder?.profileIds ?? [];
+      const profiles = resolveModelFallbackAuthProfiles({
+        ...params,
+        candidate,
+        authRuntime,
+        authStore,
+        userLockedAuthProfileId,
+      });
+      eligiblePin = profiles.eligiblePin;
+      const profileIds = profiles.profileIds;
       candidateAuthProfileReason =
-        profileOrder?.unavailableReason &&
+        profiles.unavailableReason &&
         !eligiblePin &&
         !candidateHarnessAuth.skipsProviderAuthCooldown &&
-        !authRuntime.hasRuntimeAvailableProviderAuth(authSelection)
-          ? profileOrder.unavailableReason
+        !authRuntime.hasRuntimeAvailableProviderAuth(profiles.authSelection)
+          ? profiles.unavailableReason
           : undefined;
-      if (eligiblePin) {
-        profileIds = [...new Set([eligiblePin, ...profileIds])];
-      }
       const quota = await authRuntime.maybeReprobeWhamBlockedProfiles({
         store: authStore,
         profileIds,
@@ -477,7 +490,12 @@ async function runWithModelFallbackInternal<T>(
           ...(candidate.configuredFallbackProfileId
             ? { configuredFallbackProfileId: candidate.configuredFallbackProfileId }
             : {}),
-          isFinalFallbackAttempt: rateLimit.isFinalAttempt(candidates, i, tlsFailedProviders),
+          isFinalFallbackAttempt: rateLimit.isFinalAttempt(
+            candidates,
+            i,
+            tlsFailedProviders,
+            isCandidateCooldownEligible,
+          ),
           modelRoutingProvenance: {
             requestedProvider: params.provider,
             requestedModel: params.model,

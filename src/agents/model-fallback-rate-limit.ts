@@ -116,12 +116,19 @@ export function prepareModelFallbackRateLimit(
       }
       return {};
     },
-    isFinalAttempt(chain: ModelFallbackCandidate[], index: number, excluded: ReadonlySet<string>) {
+    isFinalAttempt(
+      chain: ModelFallbackCandidate[],
+      index: number,
+      excluded: ReadonlySet<string>,
+      isCandidateEligible?: (candidate: ModelFallbackCandidate) => boolean | undefined,
+    ) {
       return !chain
         .slice(index + 1)
         .some(
           (candidate) =>
-            !excluded.has(candidate.provider) && snapshot.get(candidate)?.eligible !== false,
+            !excluded.has(candidate.provider) &&
+            snapshot.get(candidate)?.eligible !== false &&
+            isCandidateEligible?.(candidate) !== false,
         );
     },
   };

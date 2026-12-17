@@ -44,6 +44,7 @@ import type {
   AuthProfileStore,
   OAuthCredential,
   ProfileUsageStats,
+  RuntimeAuthProfileStore,
 } from "./types.js";
 import { runAuthProfileUsage } from "./usage-lifecycle.js";
 import {
@@ -177,7 +178,14 @@ const WHAM_DEAD_ACCOUNT_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const WHAM_HALF_OPEN_REPROBE_INTERVAL_MS = 5 * 60 * 1000;
 type WhamReprobeResult = { requiresAuthPreparation: true } | undefined;
 
-const whamReprobesInFlight = new Map<string, Promise<WhamReprobeResult>>();
+const whamReprobesInFlight = new Map<
+  string,
+  {
+    task: Promise<WhamReprobeResult>;
+    profileId: string;
+    profile: OAuthCredential;
+  }
+>();
 
 function isWhamOAuthProfile(
   profile: AuthProfileCredential | undefined,
@@ -318,6 +326,28 @@ function shouldHalfOpenProbeWhamBlock(params: {
   return sinceLastProbeMs >= WHAM_HALF_OPEN_REPROBE_INTERVAL_MS;
 }
 
+export function hasPendingWhamProfilePreparation(params: {
+  store: RuntimeAuthProfileStore;
+  profileIds: string[];
+  forModel?: string;
+  now?: number;
+}): boolean {
+  const now = params.now ?? Date.now();
+  return params.profileIds.some((profileId) => {
+    if (shouldHalfOpenProbeWhamBlock({ ...params, profileId, now })) {
+      return true;
+    }
+    const source = params.store.runtimeCredentialSources?.[profileId];
+    const profile = params.store.profiles[profileId];
+    return [...whamReprobesInFlight].some(
+      ([key, pending]) =>
+        pending.profileId === profileId &&
+        (!source || key === `${source.databasePath}\u0000${profileId}`) &&
+        isSameWhamCredential(pending.profile, profile),
+    );
+  });
+}
+
 async function runWhamHalfOpenReprobe(params: {
   store: AuthProfileStore;
   profileId: string;
@@ -426,7 +456,7 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
         ? resolveAuthProfileDatabasePath(ownerAgentDir)
         : resolveSharedAuthStorePath();
       const probeKey = `${ownerPath}\u0000${profileId}`;
-      let task = whamReprobesInFlight.get(probeKey);
+      let task = whamReprobesInFlight.get(probeKey)?.task;
       if (!task) {
         if (!shouldProbe) {
           return undefined;
@@ -447,7 +477,7 @@ export async function maybeReprobeWhamBlockedProfiles(params: {
           .finally(() => {
             whamReprobesInFlight.delete(probeKey);
           });
-        whamReprobesInFlight.set(probeKey, task);
+        whamReprobesInFlight.set(probeKey, { task, profileId, profile });
       }
       let outcome: WhamReprobeResult;
       try {
