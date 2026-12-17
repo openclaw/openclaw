@@ -26,7 +26,7 @@ import {
 import { resolveAgentHarnessPolicy } from "../harness/policy.js";
 import { ensureSelectedAgentHarnessPlugin } from "../harness/runtime-plugin.js";
 import { selectAgentHarness } from "../harness/selection.js";
-import { clearLiveModelSwitchPending } from "../live-model-switch.js";
+import { clearLiveModelSwitchPending, LiveSessionModelSwitchError } from "../live-model-switch.js";
 import { runWithModelFallback } from "../model-fallback-runner.js";
 import { forgetStickyRefusalFallback } from "../model-fallback-sticky.js";
 import {
@@ -297,7 +297,18 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
   const canFallback = committedSideEffect
     ? () => !committedSideEffect()
     : readChannelDeliveryEvidence
-      ? () => {
+      ? ({ error }: { error?: unknown } = {}) => {
+          if (
+            error instanceof LiveSessionModelSwitchError &&
+            resolveCandidateRoute(
+              error.provider,
+              error.model,
+              error.agentRuntimeOverride,
+              error.authProfileId,
+            ).kind === "cli"
+          ) {
+            return false;
+          }
           const evidence = readChannelDeliveryEvidence();
           return (
             !evidence.hasDirectlySentBlockReply &&

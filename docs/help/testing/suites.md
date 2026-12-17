@@ -30,7 +30,7 @@ unknown ones, then use `pnpm test:ci-failed <pr> --run` until the selected tests
 pass locally and push once. Do not run the full local suite or use
 `gh run rerun` to chase green. Pre-existing failures follow the
 [failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures).
-See [failed CI test selection](/reference/scripts/pr-tooling#rerun-failed-ci-tests)
+See [failed CI test selection](https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-tooling.md#rerun-failed-ci-tests)
 for targets, classification, and command options.
 
 ## Released mobile apps against a candidate Gateway
@@ -359,7 +359,7 @@ Native dependency policy:
     - `pnpm test:perf:profile:runner` writes runner CPU+heap profiles for
       the unit suite with file parallelism disabled. Profiles span each worker's
       files and finish before teardown acknowledgement, including failed runs.
-      Both commands print their output directory; see [Test performance tooling](/reference/test/performance#test-performance-tooling)
+      Both commands print their output directory; see [Test performance tooling](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/performance.md#test-performance-tooling)
       for output selection, capture boundaries, and supported runners.
 
   </Accordion>
@@ -612,7 +612,7 @@ The transport check uses a synthetic conversation; the live agent scenario adds
 persisted prompt-projection rehydration. The separate
 `pnpm test:docker:live-anthropic-cache` lane checks the installed candidate
 package's Anthropic builders in the stable/full Docker `core` chunk. See
-[Docker cache proof](/reference/test/docker#anthropic-runtime-context-cache-regression)
+[Docker cache proof](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/docker.md#anthropic-runtime-context-cache-regression)
 for that package boundary.
 
 ### Advisory Bun release checks

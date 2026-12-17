@@ -126,7 +126,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
     await startGatewayWizard({
       request,
       sessionId: params.sessionId,
-      connectionBound: true,
+      connectionBound: { externalUrlTarget: identity.storeKey },
       assertCurrent: assertServerCurrent,
       createSession: (assertCurrent) =>
         new WizardSession(async (prompter, signal, runner) => {
@@ -136,10 +136,7 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
           let attemptState: string | undefined;
           let saved = false;
           const browser = createProviderBrowserAuthSession({
-            signal: AbortSignal.any([
-              signal,
-              ...(client.connectionSignal ? [client.connectionSignal] : []),
-            ]),
+            signal,
             browserOrigin: client.browserOrigin,
             authPolicy: client.authPolicy,
             onRefusal: (failure) =>

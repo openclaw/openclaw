@@ -88,11 +88,13 @@ vi.mock("openai/resources/responses/ws.js", () => ({
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { createOpenAIResponsesTransportStreamFn } from "./openai-responses-client.js";
+import * as responsesContinuation from "./openai-responses-continuation.js";
 import type { OpenAIResponsesOptions } from "./openai-responses-contracts.js";
 import {
   preserveCompactedTransition,
   responsesInputFingerprint,
 } from "./openai-responses-input-replay.js";
+import * as responsesJsonProjection from "./openai-responses-json-projection.js";
 
 const initialHost = getAiTransportHost();
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-responses-transcript-");
@@ -310,6 +312,58 @@ describe("native OpenAI Responses SSE continuation", () => {
     });
     expect(sseState.requests[2]?.input).toHaveProperty("0.content.0.text", "hook edit");
     expect(sseState.requests[0]?.input).toHaveProperty("0.content.0.text", text);
+  });
+
+  it("only fingerprints once when a cold SSE turn keeps its saved effort", async () => {
+    sseState.outcomes.push(
+      sdkUncitedCompletion("resp_cold_1", "first answer"),
+      sdkUncitedCompletion("resp_cold_2", "second answer"),
+    );
+    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
+    const firstUser = userMessage("first question", 1);
+    configureAiTransportHost({ ...getAiTransportHost(), requiresManagedTransport: () => true });
+    const first = await run({ messages: [firstUser] }, { onPayload }, astra);
+    expect(first).toHaveProperty("openclawResponsesInputReplay.reasoning.prefixHash");
+    cleanupSessionResources();
+    configureAiTransportHost({ ...getAiTransportHost(), requiresManagedTransport: () => false });
+    const fingerprint = vi.spyOn(responsesContinuation, "responsesContinuationPrefixFingerprint");
+    try {
+      const result = await run(
+        { messages: [firstUser, first, userMessage("second question", 2)] },
+        { onPayload },
+        astra,
+      );
+      expect(result.stopReason).toBe("stop");
+      expect(fingerprint).toHaveBeenCalledTimes(1);
+      expect(result).toHaveProperty("openclawResponsesInputReplay.reasoning.prefixHash");
+      expect(sseState.requests[1]?.input).toHaveLength(3);
+    } finally {
+      fingerprint.mockRestore();
+    }
+  });
+
+  it("skips history comparison for an unchanged effort on unstored SSE", async () => {
+    sseState.outcomes.push(
+      sdkUncitedCompletion("resp_unstored_1", "first answer"),
+      sdkUncitedCompletion("resp_unstored_2", "second answer"),
+    );
+    const onPayload = (payload: Record<string, unknown>) => ({ ...payload, store: false });
+    const firstUser = userMessage("first question", 1);
+    const first = await run({ messages: [firstUser] }, { onPayload }, astra);
+    const project = vi.spyOn(responsesJsonProjection, "projectJsonPair");
+    try {
+      const result = await run(
+        { messages: [firstUser, first, userMessage("second question", 2)] },
+        { onPayload },
+        astra,
+      );
+      expect(result.stopReason).toBe("stop");
+      expect(project).not.toHaveBeenCalled();
+      expect(sseState.requests[1]).not.toHaveProperty("previous_response_id");
+      expect(sseState.requests[1]?.input).toHaveLength(3);
+    } finally {
+      project.mockRestore();
+    }
   });
 
   it.each([

@@ -991,6 +991,31 @@ it("reports successful native eviction and restores accepted workspace contents"
   expect((await readProjection())?.pending_ref).toBeNull();
 });
 
+it("checks an archived sandbox without a receipt only once it is eligible for expiry", async () => {
+  const { service, registry, retentionMs } = await archiveFixture();
+  const projection = await prepare();
+  const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
+  expect(removed.removed).toBe(true);
+  expect(await readProjection()).toMatchObject({ pending_ref: null, baseline_json: null });
+  const gitWorker = await import("../../infra/git-worker.js");
+  using operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+  const manifestReads = () =>
+    operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.local");
+  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(0);
+  expect(manifestReads()).toHaveLength(0);
+
+  await registry.updateRegistryWorktree(process.env, owner.worktree.id, {
+    removedAt: Date.now() - retentionMs - 1,
+  });
+  await writeText(projection, "source.txt", "unaccepted edit\n");
+  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(0);
+  expect(await readText(projection, "source.txt")).toBe("unaccepted edit\n");
+  await writeText(projection, "source.txt", "original\n");
+  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(1);
+  expect(manifestReads()).toHaveLength(2);
+  expect(await readProjection()).toBeUndefined();
+});
+
 it.each([
   "legacy decoder",
   "failed restore retry",
@@ -1078,7 +1103,7 @@ it.each([
           expect(retireSnapshot).not.toHaveBeenCalled();
           expect(
             operations.mock.calls.filter(
-              ([command]) => command.type === "workspace.manifest.document",
+              ([command]) => command.type === "workspace.manifest.local",
             ),
           ).toHaveLength(0);
           await expect(fs.stat(projection)).resolves.toBeDefined();
@@ -1097,17 +1122,26 @@ it.each([
       const sql = observeLocalWorkspaceStoreSql();
       const gitWorker = await import("../../infra/git-worker.js");
       const operations = vi.spyOn(gitWorker, "runGitWorkerOperation");
+      const manifests = await import("./workspace-manifest.js");
+      const parse = vi.spyOn(manifests, "parseWorkerWorkspaceManifest");
+      const serialize = vi.spyOn(manifests, "serializeWorkerWorkspaceManifest");
       try {
         sql.calibrate();
         expect((await service.gc()).snapshotsPruned).toBe(1);
         sql.expectIdle();
+        expect(parse).toHaveBeenCalledTimes(0);
+        expect(serialize).toHaveBeenCalledTimes(0);
         expect(
           operations.mock.calls.filter(([command]) => command.type === "workspace.manifest.paths"),
-        ).toHaveLength(mode === "legacy retention" ? 1 : 0);
+        ).toHaveLength(0);
         expect(
-          operations.mock.calls.some(([command]) => command.type === "workspace.manifest.document"),
-        ).toBe(true);
+          operations.mock.calls.filter(
+            ([command]) => command.type === "workspace.manifest.document",
+          ),
+        ).toHaveLength(0);
       } finally {
+        parse.mockRestore();
+        serialize.mockRestore();
         operations.mockRestore();
         sql.restore();
       }
