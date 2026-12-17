@@ -8,7 +8,7 @@ read_when:
 title: "Rollback and recovery"
 ---
 
-Downgrades, automatic rollback, verified pre-update backups, and triage when an update leaves you stuck. Part of the [Updating](/install/updating) guide.
+Backups, rollback, and recovery. Part of the [Updating](/install/updating) guide.
 
 ## Before you upgrade
 
@@ -510,12 +510,11 @@ The failed update retains its nonzero exit code even if the agent repairs it.
 
 ### Recover an older Linux user service
 
-Follow the [legacy profile recovery steps](/install/updating/legacy-linux-profiles#recover-an-older-linux-user-service).
-Reinstalling briefly stops the Gateway; preserve its port and back up first.
+See [recovery steps](/install/updating/legacy-linux-profiles#recover-an-older-linux-user-service).
 
 #### Restore the service after a failed reinstall
 
-Before starting the update, follow [failed-reinstall recovery](/install/updating/legacy-linux-profiles#restore-the-service-after-a-failed-reinstall).
+See [restore steps](/install/updating/legacy-linux-profiles#restore-the-service-after-a-failed-reinstall).
 
 ### Unattended repair on your own inference
 

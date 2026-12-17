@@ -268,8 +268,7 @@ backup.
 
 ## Older Linux user services for named profiles
 
-See [older Linux profile services](/install/updating/legacy-linux-profiles) for updates
-that preserve an existing unit and recovery from an older updater’s saved-name refusal.
+See [legacy profile updates and recovery](/install/updating/legacy-linux-profiles).
 
 ## Linux system service run by another account
 
