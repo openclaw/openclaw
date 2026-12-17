@@ -3224,7 +3224,8 @@ not establish btrfs I/O behavior.
 
 For either account mode, add `--entry src/entry.ts --github-options-observe` to
 record handler, admission, shared identity, native token lookup, credential
-verification, target discovery, receipt-read, and response-serialization durations in
+verification, target discovery, receipt-read, receipt child-session listing
+(`receipt-children`), and response-serialization durations in
 `dashboardRpc.githubObservation.stages`. A benchmark-only loader wraps the source
 owners and refuses missing source shapes; production imports remain unchanged.
 The nested `session-preparation` stage covers options admission's session reader,
