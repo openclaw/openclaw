@@ -171,6 +171,7 @@ it.each([
   { evidence: "linked correction", delivered: true },
   { evidence: "committed input", delivered: true },
   { evidence: "private successor", delivered: true },
+  { evidence: "public successor", delivered: true },
   { evidence: "empty successor", delivered: false },
   { evidence: "different child", delivered: false },
   { evidence: "waiting", delivered: false },
@@ -181,6 +182,9 @@ it.each([
       const original = openChat("settled-before-restart");
       const child = owedChild(original, "settled-child", Date.now());
       child.spawnMode = "run";
+      if (evidence === "public successor") {
+        delete child.completionTarget;
+      }
       const chat = evidence.endsWith("successor")
         ? { ...original, sessionId: "successor", lifecycleRevision: "successor-rev" }
         : original;
@@ -213,6 +217,7 @@ it.each([
       if (
         evidence === "committed input" ||
         evidence === "private successor" ||
+        evidence === "public successor" ||
         evidence === "different child"
       ) {
         await sessionAccessor.appendTranscriptMessage(

@@ -227,7 +227,7 @@ async function recoverRequesterCompletionCustody(params: {
   sessionKey: string;
   storePath: string;
   env?: NodeJS.ProcessEnv;
-  entry: PreparedRestartStore["entries"][number]["entry"];
+  entry: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision" | "archivedAt">;
   assertCurrent: () => void;
   log: RestartResumeParams["log"];
 }): Promise<{ recovered: SubagentRunRecord[]; settledWithoutNotice: number }> {
@@ -300,15 +300,6 @@ async function recoverRequesterCompletionCustody(params: {
           return false;
         }
         batch.push(member);
-      }
-      const followsRequesterChat = batch.some(
-        (member) => member.completionTarget === "parent" && member.spawnMode !== "session",
-      );
-      if (
-        !followsRequesterChat &&
-        !batch.every((member) => matchesCorrectionRequester(member, entry, storePath))
-      ) {
-        return false;
       }
       const input = await readSessionSubmittedInput(
         { agentId, sessionKey, sessionId: entry.sessionId, storePath, env: params.env },
