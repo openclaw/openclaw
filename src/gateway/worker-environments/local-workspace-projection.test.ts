@@ -906,7 +906,7 @@ it("reports successful native eviction and restores accepted workspace contents"
   expect((await readProjection())?.pending_ref).toBeNull();
 });
 
-it("checks an archived sandbox without a receipt only once it is eligible for expiry", async () => {
+it("waits between failed scheduled expiry checks but allows immediate manual recovery", async () => {
   const { service, registry, retentionMs } = await archiveFixture();
   const projection = await prepare();
   const removed = await service.remove({ id: owner.worktree.id, reason: "retention" });
@@ -923,11 +923,21 @@ it("checks an archived sandbox without a receipt only once it is eligible for ex
     removedAt: Date.now() - retentionMs - 1,
   });
   await writeText(projection, "source.txt", "unaccepted edit\n");
-  expect((await service.collectArtifacts({})).snapshotsPruned).toBe(0);
+  const scheduled = () => service.collectArtifacts({ admitOrphanRemoval: () => true });
+  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
+  const deferred = await scheduled();
+  expect(deferred.issues).toContainEqual(
+    expect.objectContaining({ id: owner.worktree.id, stage: "snapshots", outcome: "deferred" }),
+  );
+  expect(manifestReads()).toHaveLength(1);
+  const now = performance.now.bind(performance);
+  using clock = vi.spyOn(performance, "now");
+  clock.mockImplementation(() => now() + 31 * 60_000);
+  expect(await scheduled()).toMatchObject({ failedCount: 1, snapshotsPruned: 0 });
   expect(await readText(projection, "source.txt")).toBe("unaccepted edit\n");
   await writeText(projection, "source.txt", "original\n");
   expect((await service.collectArtifacts({})).snapshotsPruned).toBe(1);
-  expect(manifestReads()).toHaveLength(2);
+  expect(manifestReads()).toHaveLength(3);
   expect(await readProjection()).toBeUndefined();
 });
 
