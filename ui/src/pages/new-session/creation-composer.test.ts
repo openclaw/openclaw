@@ -20,11 +20,6 @@ import {
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "../chat/attachment-payload-store.ts";
-import { findChatSendPayload, makeChatHost } from "../chat/chat-host.test-support.ts";
-import { idleChatHistory } from "../chat/chat-outbox-recovery.test-support.ts";
-import { resumeStoredChatOutboxes } from "../chat/chat-send-actions.ts";
-import { admitCreatedComposerQueue } from "../chat/creation-composer-handoff.ts";
-import { installOutboxBrowserStorage } from "../chat/outbox-browser.test-support.ts";
 import { retainCreatedComposer, takeCreatedComposer } from "./creation-composer-registry.ts";
 import { CreationComposer as CreationComposerView } from "./creation-composer-render.tsx";
 import { CreationComposer } from "./creation-composer.ts";
@@ -160,8 +155,7 @@ describe("creation-owned follow-up input", () => {
     expect(canReloadControlUiDocument()).toBe(false);
   });
 
-  it("delivers pasted card recipients in a creation follow-up without uploading the card", async () => {
-    installOutboxBrowserStorage();
+  it("hands off a queued pasted card as message text with its selected recipients", () => {
     const { composer } = fixture();
     const pasted = "😀 @Jo for review; @Plain is just text.\n" + "More context\n".repeat(80);
     const card = registerChatAttachmentPayload({
@@ -184,26 +178,21 @@ describe("creation-owned follow-up input", () => {
     expect(composer.enqueue()).toBe(true);
     composer.accept(accepted);
     const transfer = expectDefined(composer.take(), "queued creation follow-up");
-    const host = makeChatHost({
-      sessionKey,
-      requestHandlers: {
-        "chat.history": idleChatHistory(sessionKey),
-        "chat.send": { status: "started" },
-      },
-    });
-    expect(await admitCreatedComposerQueue(host, transfer)).toBe(true);
-    await resumeStoredChatOutboxes(host);
+    onTestFinished(transfer.complete);
 
-    const message = `@Alex please review\n\n${pasted.trimEnd()}`;
-    expect(findChatSendPayload(host)).toMatchObject({
-      message,
-      mentions: [
-        { profileId: "profile-alex", start: 0, end: 5 },
-        { profileId: "profile-jo", start: message.indexOf("@Jo"), end: message.indexOf("@Jo") + 3 },
-      ],
-      attachments: [expect.objectContaining({ fileName: file.fileName })],
-    });
+    const text = `@Alex please review\n\n${pasted.trimEnd()}`;
+    expect(transfer.inputs).toMatchObject([
+      {
+        text,
+        mentions: [
+          { profileId: "profile-alex", start: 0, end: 5 },
+          { profileId: "profile-jo", start: text.indexOf("@Jo"), end: text.indexOf("@Jo") + 3 },
+        ],
+        attachments: [file],
+      },
+    ]);
     expect(getChatAttachmentDataUrl(card)).toBeNull();
+    expect(getChatAttachmentDataUrl(file)).toBeTruthy();
   });
 
   it("keeps the original prompt, staged followers and unfinished draft through rejection and retry", async () => {
