@@ -19,9 +19,9 @@ export function matchesSidebarParent(
     return true;
   }
   if (expected && typeof expected === "object") {
-    return Boolean(entry?.sidebarParentKey && entry.updatedAt === expected.hiddenAt);
+    return Boolean(entry?.$sidebarParentKey && entry.updatedAt === expected.hiddenAt);
   }
-  return (entry?.sidebarParentKey ?? null) === expected;
+  return (entry?.$sidebarParentKey ?? null) === expected;
 }
 
 export async function prepareSessionPatchSidebarAncestors(params: {
@@ -49,7 +49,7 @@ export async function prepareSessionPatchSidebarAncestors(params: {
   const origin = (entry: SessionEntry) =>
     normalizeOptionalString(entry.parentSessionKey) ?? normalizeOptionalString(entry.spawnedBy);
   const parentKey = (entry: SessionEntry) =>
-    entry.sidebarRoot ? undefined : (entry.sidebarParentKey ?? origin(entry));
+    entry.sidebarRoot ? undefined : (entry.$sidebarParentKey ?? origin(entry));
   const moving = params.destination !== undefined;
   const release = () => {
     active = false;

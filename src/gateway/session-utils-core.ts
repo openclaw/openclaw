@@ -73,13 +73,13 @@ export function prepareGatewaySessionBackgroundProcessScope(params: {
 }
 
 export function sidebarChildPlacement(
-  entry: Pick<SessionEntry, "sidebarRoot" | "sidebarParentKey">,
+  entry: Pick<SessionEntry, "sidebarRoot" | "$sidebarParentKey">,
   parent: string,
 ): boolean | undefined {
   if (entry.sidebarRoot) {
     return false;
   }
-  return entry.sidebarParentKey ? entry.sidebarParentKey === parent : undefined;
+  return entry.$sidebarParentKey ? entry.$sidebarParentKey === parent : undefined;
 }
 
 export function matchesSessionArchiveFilter(

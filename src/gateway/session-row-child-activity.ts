@@ -150,7 +150,7 @@ export function createSessionRowChildActivity(
       );
       activeDescendant ||=
         (descendant.included ||
-          (placement !== undefined && child.entry.sidebarParentKey === link.key)) &&
+          (placement !== undefined && child.entry.$sidebarParentKey === link.key)) &&
         descendant.active === true;
       expires = Math.min(expires, descendant.expires);
       volatile ||= descendant.volatile;
@@ -238,7 +238,7 @@ export function createSessionRowChildActivity(
         );
         active ||=
           (child.included ||
-            (placement !== undefined && link.entry.sidebarParentKey === parent.key)) &&
+            (placement !== undefined && link.entry.$sidebarParentKey === parent.key)) &&
           child.active === true;
         expiresAt = Math.min(expiresAt, child.expires);
         if (active && publishedLinks) {

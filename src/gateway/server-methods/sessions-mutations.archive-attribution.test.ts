@@ -141,8 +141,8 @@ it("rejects a cycle and a stale drag out after another client moves the chat", a
       sidebarRoot: true,
     }),
   );
-  expect(readSession(key)?.sidebarParentKey).toBe(parent);
-  expect(readSession(parent)?.sidebarParentKey).toBeUndefined();
+  expect(readSession(key)?.$sidebarParentKey).toBe(parent);
+  expect(readSession(parent)?.$sidebarParentKey).toBeUndefined();
 });
 
 it("drains an archive behind an unrelated writer, then commits after that writer settles", async ({
@@ -573,9 +573,9 @@ it.each([true, false])(
       b = "agent:main:dashboard:b",
       c = "agent:main:dashboard:c",
       d = "agent:main:dashboard:d";
-    await seedSession(a, { sidebarParentKey: d });
+    await seedSession(a, { $sidebarParentKey: d });
     await seedSession(b, { sidebarRoot: true, parentSessionKey: a });
-    await seedSession(c, cycle ? { sidebarParentKey: b } : {});
+    await seedSession(c, cycle ? { $sidebarParentKey: b } : {});
     await seedSession(d, { sidebarRoot: true, parentSessionKey: c });
     const result = await invokePatchSession(
       {
@@ -597,10 +597,10 @@ it("accepts a surviving chat but not its deleted parent as a destination", async
     survivor = "agent:main:dashboard:survivor",
     missing = "agent:main:dashboard:deleted";
   await seedSession(key);
-  await seedSession(survivor, { sidebarParentKey: missing });
+  await seedSession(survivor, { $sidebarParentKey: missing });
   const move = (sidebarParentKey: string) =>
     invokePatchSession({ key, expectedSessionId: key, sidebarParentKey });
   expect((await move(missing))[0]?.[0]).toBe(false);
   expect((await move(survivor))[0]?.[0]).toBe(true);
-  expect(readSession(key)?.sidebarParentKey).toBe(survivor);
+  expect(readSession(key)?.$sidebarParentKey).toBe(survivor);
 });

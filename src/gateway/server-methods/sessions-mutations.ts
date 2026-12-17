@@ -270,7 +270,7 @@ function createSessionPatchHandler(
         modelCatalog: catalog?.entries,
         modelCatalogRouteVariants: catalog?.routeVariants,
       });
-      const parentKey = result.entry.sidebarParentKey;
+      const parentKey = result.entry.$sidebarParentKey;
       if (parentKey) {
         const projection = getSessionRowProjection(context);
         const parent = projection?.sharingTargetState({ key: parentKey, agentId });
@@ -282,7 +282,7 @@ function createSessionPatchHandler(
             parent.target,
           );
         if (!readable) {
-          delete result.entry.sidebarParentKey;
+          delete result.entry.$sidebarParentKey;
         }
       }
       if (!usesLegacySessionPins(client)) {

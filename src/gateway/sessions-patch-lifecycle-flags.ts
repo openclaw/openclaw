@@ -98,7 +98,7 @@ export function applySessionPatchLifecycleFlags(params: {
         "Move an active ungrouped chat under another active session in the same agent.",
       ).error;
     }
-    next.sidebarParentKey = parent;
+    next.$sidebarParentKey = parent;
     delete next.sidebarRoot;
   }
   if ("sidebarRoot" in patch) {
@@ -108,7 +108,7 @@ export function applySessionPatchLifecycleFlags(params: {
           .error;
       }
       next.sidebarRoot = true;
-      delete next.sidebarParentKey;
+      delete next.$sidebarParentKey;
     } else {
       delete next.sidebarRoot;
     }

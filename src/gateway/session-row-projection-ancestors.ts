@@ -216,7 +216,7 @@ function readSessionRowAncestors<T extends records.Row>(
   const ancestors: T[] = [];
   for (const child of pending) {
     const parents = new Set(child.parents);
-    const sidebarParent = child.sharingEntry?.sidebarParentKey;
+    const sidebarParent = child.sharingEntry?.$sidebarParentKey;
     if (sidebarParent) {
       parents.add(
         records.parentReference(

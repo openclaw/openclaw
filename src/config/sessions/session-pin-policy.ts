@@ -9,7 +9,7 @@ import type { SessionEntry } from "./types.js";
 export function isPinnableSessionEntry(
   storeKey: string,
   entry:
-    | Pick<SessionEntry, "spawnedBy" | "parentSessionKey" | "sidebarRoot" | "sidebarParentKey">
+    | Pick<SessionEntry, "spawnedBy" | "parentSessionKey" | "sidebarRoot" | "$sidebarParentKey">
     | undefined,
   parsed = parseAgentSessionKey(storeKey),
 ): boolean {
@@ -19,7 +19,7 @@ export function isPinnableSessionEntry(
   if (entry?.sidebarRoot === true) {
     return true;
   }
-  if (entry?.sidebarParentKey || normalizeOptionalString(entry?.spawnedBy)) {
+  if (entry?.$sidebarParentKey || normalizeOptionalString(entry?.spawnedBy)) {
     return false;
   }
   const parentSessionKey = normalizeOptionalString(entry?.parentSessionKey);

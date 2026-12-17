@@ -21,7 +21,7 @@ const maintenanceFields = [
   "sessionStartedAt",
   "pinnedAt",
   "sidebarRoot",
-  "sidebarParentKey",
+  "$sidebarParentKey",
   "spawnedBy",
   "parentSessionKey",
   "modelSelectionLocked",

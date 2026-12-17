@@ -62,7 +62,7 @@ export async function publishSessionPatchEffects(params: {
         target.fullPatch.agentRuntime !== undefined ||
         target.fullPatch.sidebarParentKey !== undefined ||
         target.fullPatch.sidebarRoot !== undefined ||
-        (entry.sidebarParentKey && target.fullPatch.archived !== undefined)
+        (entry.$sidebarParentKey && target.fullPatch.archived !== undefined)
           ? { catalogChanged: true }
           : {}),
       },

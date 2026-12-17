@@ -695,7 +695,7 @@ it("reads a moved grandchild once across overlapping original and displayed bran
   const middle = { key: b, entry: { sessionId: b, updatedAt: 1, parentSessionKey: a } };
   const leaf = {
     key: c,
-    entry: { sessionId: c, updatedAt: 1, parentSessionKey: b, sidebarParentKey: a },
+    entry: { sessionId: c, updatedAt: 1, parentSessionKey: b, $sidebarParentKey: a },
   };
   const reads: string[] = [];
   const activity = createSessionRowChildActivity(({ key }) => {

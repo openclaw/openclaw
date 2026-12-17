@@ -142,7 +142,7 @@ export type SessionsPatchResult = SessionsPatchResultBase<{
   color?: GatewaySessionRow["color"];
   category?: GatewaySessionRow["category"];
   sidebarRoot?: GatewaySessionRow["sidebarRoot"];
-  sidebarParentKey?: GatewaySessionRow["sidebarParentKey"];
+  $sidebarParentKey?: GatewaySessionRow["sidebarParentKey"];
   snoozedUntil?: GatewaySessionRow["snoozedUntil"];
   updatedAt?: number;
   createdAt?: number;

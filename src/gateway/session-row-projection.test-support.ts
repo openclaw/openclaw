@@ -295,9 +295,9 @@ export function createSessionRowProjectionFixture(params: {
   };
   const projection: SessionRowProjection = {
     readRestoredCompletion: () => undefined,
-    hasSidebarMoves: () => [...rows.values()].some((row) => row.entry.sidebarParentKey),
+    hasSidebarMoves: () => [...rows.values()].some((row) => row.entry.$sidebarParentKey),
     readSidebarChildren: (key) =>
-      [...rows.values()].filter((row) => row.entry.sidebarParentKey === key),
+      [...rows.values()].filter((row) => row.entry.$sidebarParentKey === key),
     readChildVisibility: (...args) => childVisibility.read(...args),
     readLinkedSubagentWork: childActivity.readLinkedSubagentWork,
     readChildActivity: (record, now, excluded, token) =>

@@ -207,7 +207,7 @@ async function prepareSessionPatchArchive(
         ? ["sidebarRoot" as const]
         : []),
       ...(params.target.fullPatch.expectedSidebarParentKey !== undefined
-        ? ["sidebarParentKey" as const]
+        ? ["$sidebarParentKey" as const]
         : []),
       ...(params.target.fullPatch.expectedCategory !== undefined ? ["category" as const] : []),
     ],

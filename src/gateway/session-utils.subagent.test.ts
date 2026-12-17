@@ -225,7 +225,7 @@ describe("session list subagent metadata", () => {
         sessionId: "chat",
         updatedAt: now - 2,
         parentSessionKey: origin,
-        sidebarParentKey: dest,
+        $sidebarParentKey: dest,
       },
       [worker]: childEntry("task", now - 3, { spawnedBy: chat }),
     };
@@ -245,8 +245,8 @@ describe("session list subagent metadata", () => {
     const deep = await listSubagentSessions(
       {
         ...store,
-        [chat]: { ...store[chat], sidebarParentKey: middle },
-        [middle]: { sessionId: "middle", updatedAt: now - 4, sidebarParentKey: dest },
+        [chat]: { ...store[chat], $sidebarParentKey: middle },
+        [middle]: { sessionId: "middle", updatedAt: now - 4, $sidebarParentKey: dest },
       },
       { limit: 1, source: "sidebar", rowMode: "sidebar", excludeSubagents: true },
     );
@@ -256,7 +256,7 @@ describe("session list subagent metadata", () => {
     const mixed = await listSubagentSessions(
       {
         ...store,
-        [chat]: { ...store[chat], sidebarParentKey: middle },
+        [chat]: { ...store[chat], $sidebarParentKey: middle },
         [middle]: { sessionId: "middle", updatedAt: now - 4, parentSessionKey: dest },
       },
       { limit: 1, source: "sidebar", rowMode: "sidebar", excludeSubagents: true },
@@ -464,7 +464,7 @@ describe("session list subagent metadata", () => {
       ...childSessionIdentity,
       updatedAt: now,
       parentSessionKey: origin,
-      sidebarParentKey: parent,
+      $sidebarParentKey: parent,
     };
     expect(shouldPropagateChildActivity(key, entry, parent)).toBe(true);
     expect(shouldPropagateChildActivity(key, entry, origin)).toBe(false);

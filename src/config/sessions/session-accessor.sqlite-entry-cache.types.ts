@@ -70,7 +70,7 @@ function selectSessionSharingEntry(entry: InternalSessionEntry) {
     snoozedUntil: entry.snoozedUntil,
     category: entry.category,
     sidebarRoot: entry.sidebarRoot,
-    sidebarParentKey: entry.sidebarParentKey,
+    $sidebarParentKey: entry.$sidebarParentKey,
     ...(entry.repositoryWorkspaceId === undefined
       ? {}
       : { repositoryWorkspaceId: entry.repositoryWorkspaceId }),

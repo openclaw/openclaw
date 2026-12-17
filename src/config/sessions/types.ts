@@ -268,7 +268,7 @@ type SessionEntryCore = SessionEntryProvenance &
     archiveReason?: SessionEntryArchiveReason;
     pinnedAt?: number;
     sidebarRoot?: boolean;
-    sidebarParentKey?: string;
+    $sidebarParentKey?: string;
     snoozedUntil?: number;
     snoozedAt?: number;
     lastReadAt?: number;

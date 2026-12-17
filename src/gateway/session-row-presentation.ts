@@ -680,7 +680,7 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[8] = recipientView?.invitedAccess;
     recipientFacts[9] = recipientView?.invitedPermission;
     recipientFacts[10] = personalPin;
-    const placement = record.entry.sidebarParentKey;
+    const placement = record.entry.$sidebarParentKey;
     const hideParent = Boolean(
       placement &&
       !projection

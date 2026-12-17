@@ -35,11 +35,15 @@ describe("persistent sidebar roots", () => {
     const { patch } = child({ sidebarRoot: true });
     const sidebarParentKey = "agent:main:dashboard:second";
     const moved = expectPatchOk(await patch({ sidebarParentKey }));
-    expect(moved).toMatchObject({ ...lineage, sessionId: "child", sidebarParentKey });
+    expect(moved).toMatchObject({
+      ...lineage,
+      sessionId: "child",
+      $sidebarParentKey: sidebarParentKey,
+    });
     expect(moved.sidebarRoot).not.toBe(true);
     const promoted = expectPatchOk(await patch({ sidebarRoot: true }));
     expect(promoted).toMatchObject({ ...lineage, sessionId: "child", sidebarRoot: true });
-    expect(promoted.sidebarParentKey).toBeUndefined();
+    expect(promoted.$sidebarParentKey).toBeUndefined();
   });
   test("promotes and pins atomically without changing lineage or execution authority", async () => {
     const { patch } = child();
