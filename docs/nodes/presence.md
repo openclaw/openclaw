@@ -146,9 +146,11 @@ OpenClaw waits 750 milliseconds so the connecting Mac can submit its first
 activity sample. It then tries the connected notification-capable Mac with the
 freshest activity.
 
+- A Mac never gets an alert about its own connection. If the Mac that just
+  connected has the freshest activity, you are already on it, so no alert is sent.
 - If primary delivery succeeds, no other Mac receives the alert.
 - If no active Mac is available or primary delivery fails, OpenClaw waits five
-  seconds and tries every remaining connected Mac that exposes `system.notify`.
+  seconds and tries every other connected Mac that exposes `system.notify`.
 - Later reconnects are silent. The Gateway records the successful connection
   in pairing metadata, so a Gateway restart does not replay alerts for every
   previously connected node.

@@ -1,12 +1,3 @@
-/**
- * Pure OpenAI Responses `call_*`/`fc_*` tool-call-id shape helpers.
- *
- * Moved out of embedded-agent-helpers/openai.ts (the AgentMessage[]-walking
- * caller lives in src/agents and imports from packages/ai, so the reverse
- * import direction is not available) so the continuation transport can
- * recognize its own cached raw ids after this same reshaping and restore
- * them on a replayed wire request -- see openai-responses-continuation.ts.
- */
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 
 export const OPENAI_RESPONSES_ID_MAX_LENGTH = 64;
@@ -45,13 +36,11 @@ function normalizeOpenAIResponsesIdPart(value: string, prefix: "call_" | "fc_"):
   return `${prefix}${tail}`;
 }
 
-/** Same shaping `normalizeOpenAIResponsesToolCallIds` applies to a replayed `call_id`/`call_id|fc_id` pair. */
 export function normalizeOpenAIResponsesFunctionCallId(id: string): string {
   const { callId, itemId } = splitOpenAIFunctionCallPairing(id);
-  const normalizedCallId = normalizeOpenAIResponsesIdPart(
-    itemId ? `${callId}|${itemId}` : callId,
-    "call_",
-  );
+  const normalizedCallId = OPENAI_RESPONSES_CALL_ID_RE.test(callId)
+    ? callId
+    : normalizeOpenAIResponsesIdPart(id, "call_");
 
   if (!itemId) {
     return normalizedCallId;

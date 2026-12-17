@@ -26,7 +26,6 @@ export const NODE_HOST_FIELD_LABELS: Record<string, string> = {
 
 export const BrowserSnapshotDefaultsSchema = z
   .strictObject({
-    /** Default snapshot mode (applies when mode is not provided). */
     mode: z.literal("efficient").optional(),
   })
   .optional();
@@ -44,7 +43,6 @@ export const NodeHostAgentRunsSchema = z
 export const NodeHostWorkerRunsSchema = z
   .strictObject({
     enabled: z.boolean().optional(),
-    // Unset allows existing directories; [] explicitly disables device-folder sessions.
     folders: z
       .array(
         z
@@ -63,7 +61,7 @@ export const NodeHostWorkerRunsSchema = z
       )
       .optional(),
     capacity: z.number().int().min(1).max(NODE_WORKER_CAPACITY_MAX).optional(),
-    isolation: z.enum(["none", "container"]).optional(),
+    isolation: z.enum(["none", "container", "filesystem"]).optional(),
     containerImage: z.string().trim().min(1).optional(),
   })
   .optional();

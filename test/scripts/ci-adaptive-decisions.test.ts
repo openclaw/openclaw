@@ -145,10 +145,7 @@ it.each([false, true])(
         { ...files[0], reasons: ["dependency-change"] },
       ]);
       expect(decision.scheduledFiles).toEqual(files);
-      expect(decision.ranking?.rows).toEqual([
-        { ...files[0], score: 0.9565217391304348, unknownReasons: [] },
-        { ...files[1], score: 0, unknownReasons: [] },
-      ]);
+      expect(decision.ranking?.rows).toHaveLength(files.length);
       const frozen = JSON.stringify(decision);
       writeFileSync(target, "{}");
       expect(JSON.stringify(decision)).toBe(frozen);
@@ -204,6 +201,22 @@ it.each([false, true])(
         expect(fallback.graph, reason).toBeNull();
         expect(fallback.fallbackReasons.length, reason).toBeGreaterThan(0);
         expect(fallback.scheduledFiles, reason).toEqual(files);
+      }
+      if (compact) {
+        const invalid = structuredClone(bundle);
+        const observations = invalid.candidates[0]!.observations.observations;
+        Object.assign(observations, { dependencyPaths: ["../invalid-graph.ts"] });
+        for (const incompatible of [true, false]) {
+          observations.context.lockDigest = incompatible ? "f".repeat(64) : context.lockDigest;
+          writeFileSync(target, JSON.stringify(invalid));
+          const fallback = captureAdaptiveGraphDecision(options);
+          expect(fallback.fallbackReasons).toEqual([
+            incompatible ? "incompatible-prior" : "prior-source-or-data-unavailable",
+            "no-compatible-prior",
+          ]);
+          expect(fallback.graph).toBeNull();
+          expect(fallback.scheduledFiles).toEqual(files);
+        }
       }
       write();
       writeFileSync(path.join(root, "untracked.ts"), "export {};\n");

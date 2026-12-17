@@ -25,6 +25,10 @@
   margin-top: 28px;
 }
 
+.subagents-desktop__group > [role="list"] {
+  display: grid;
+}
+
 .subagents-desktop__heading {
   display: flex;
   align-items: center;
@@ -54,8 +58,6 @@
 }
 
 .subagents-desktop__row {
-  /* Rows step by 24px. The avatar centerline is 20px from the row edge:
-     8px inset plus 12px to the center of a 1px stroke on the 25px avatar. */
   --tree-step: 24px;
   --tree-offset: calc(var(--subagent-depth) * var(--tree-step));
   --subagent-divider: var(--border);
@@ -111,7 +113,6 @@
 
 .subagents-desktop__row:has(+ [data-depth="0"])::after {
   position: absolute;
-  /* Keep the divider aligned with the root title (8px + 25px + 12px). */
   inset-inline: calc(45px - var(--tree-offset)) 8px;
   inset-block-end: 0;
   height: 1px;
@@ -181,7 +182,6 @@
   animation: btn-spinner-spin 1.5s linear infinite;
 }
 
-/* The disc behind the ring stays opaque, so only this layer takes the mask. */
 .subagents-desktop__spinner::before {
   content: "";
   position: absolute;
@@ -212,6 +212,13 @@
   font-size: calc(12px * var(--control-ui-text-scale));
   font-variant-numeric: tabular-nums;
   line-height: 18px;
+}
+
+.subagents-desktop__status {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  white-space: nowrap;
 }
 
 .subagents-desktop__elapsed {
@@ -276,6 +283,23 @@
 .subagents-desktop__row[data-group="done"] .subagents-desktop__open {
   min-height: 43px;
   padding: 9px 0;
+}
+
+.subagents-desktop__row[data-family] > .subagents-desktop__open {
+  min-height: 44px;
+  padding-block: 6px;
+}
+
+.subagents-desktop__row[data-family="first"] {
+  margin-block-start: 9px;
+}
+
+.subagents-desktop__row[data-family="last"] {
+  margin-block-end: 9px;
+
+  &::after {
+    inset-block-end: -9px;
+  }
 }
 
 .subagents-desktop__more {

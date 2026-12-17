@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import type { ProviderModelRouteCandidate } from "../plugin-sdk/provider-model-types.js";
+import { resolveProviderModelRoutes } from "../plugins/provider-model-routes.js";
 import {
   buildProviderModelAuthSourcePlan,
   type ProviderModelAuthDirectSource,
@@ -115,7 +116,11 @@ it.each<[string, Plan, RouteOptions, object]>([
   [
     "wrong-route profile cannot hide cooldown",
     {
-      profiles: [subscription, profile("openai:platform", "api_key", "ready", "active")],
+      profiles: [
+        subscription,
+        profile("openai:other-sub", "oauth", "ready", "active"),
+        profile("openai:platform", "api_key", "ready", "active"),
+      ],
       fallback: direct(),
     },
     { resolution: singleRoute(0) },
@@ -123,6 +128,7 @@ it.each<[string, Plan, RouteOptions, object]>([
       kind: "rejected",
       reason: "all-cooldown",
       source: { profileId: "openai:platform" },
+      cooldownProfiles: [{ profileId: "openai:platform" }],
     },
   ],
   [
@@ -174,6 +180,87 @@ it.each(["remembered", "explicit-order", "profile-priority"])(
     );
   },
 );
+
+it.each([
+  ["automatic billing fence", true, false],
+  ["explicit auth order", true, true],
+  ["unfenced subscription backup", false, false],
+] as const)("keeps cooldown billing policy for %s", (_name, keepAuthRequirement, explicitOrder) => {
+  const decision = selectRoute(
+    {
+      profiles: [profile("openai:chatgpt", "oauth", "ready", "active"), api],
+      fallback: { ...direct(), evidence: "environment" },
+      explicitOrder,
+    },
+    {
+      resolution: {
+        ...routes,
+        preferredAuthRequirement: "subscription",
+        keepAuthRequirement,
+      },
+    },
+  );
+  if (keepAuthRequirement && !explicitOrder) {
+    expect(decision).toMatchObject({
+      kind: "rejected",
+      reason: "all-cooldown",
+      source: { profileId: "openai:chatgpt" },
+    });
+    expect(decision).not.toHaveProperty("attempts");
+  } else {
+    expect(
+      decision.kind === "selected" && decision.attempts.map((attempt) => attempt.kind),
+    ).toEqual(["profile", "direct"]);
+    expect(decision).toMatchObject(selected("openai:platform", "api-key"));
+  }
+});
+
+it.each([
+  [true, false, ["subscription"]],
+  [true, true, ["subscription", "api-key", "api-key"]],
+  [false, false, ["subscription", "api-key", "api-key"]],
+] as const)(
+  "allows cross-class attempts only when authorized (fence=%s, order=%s)",
+  (keepAuthRequirement, explicitOrder, requirements) => {
+    const decision = selectRoute(
+      { profiles: [subscription, api], fallback: direct(), explicitOrder },
+      { resolution: { ...routes, keepAuthRequirement } },
+    );
+    expect(
+      decision.kind === "selected" &&
+        decision.attempts.map((attempt) => attempt.route.authRequirement),
+    ).toEqual(requirements);
+  },
+);
+
+it("does not append a direct paid retry to a plan-only auth order", () => {
+  const decision = selectRoute(
+    { profiles: [subscription], explicitOrder: true, fallback: direct() },
+    { resolution: { ...routes, keepAuthRequirement: true } },
+  );
+  expect(decision).toMatchObject({
+    kind: "selected",
+    attempts: [{ kind: "profile", source: subscription }],
+  });
+});
+
+it("does not replace an unavailable preferred class with a direct API key", () => {
+  expect(
+    selectRoute(
+      { profiles: [api, profile("openai:chatgpt", "oauth", "unavailable")], fallback: direct() },
+      {
+        resolution: {
+          ...routes,
+          keepAuthRequirement: true,
+          preferredAuthRequirement: "subscription",
+        },
+      },
+    ),
+  ).toMatchObject({
+    kind: "rejected",
+    source: { profileId: "openai:chatgpt" },
+  });
+});
 
 it.each([
   ["api-key", "api-key", "api_key"],
@@ -291,4 +378,47 @@ it.each([
     }),
   });
   expect(decision.kind === "selected" && decision.attempts).toMatchObject(attempts);
+});
+
+const googleKey = profile("google:key", "api_key");
+const googlePlan = profile("google:plan", "oauth");
+
+it.each([
+  "gemini-4-hydrogen",
+  "gemini-4-neon",
+  "gemini-4-carbon",
+  "gemini-3.5-flash-lite",
+  "gemini-flash-lite-latest",
+])("routes Google plan model %s by the account the user has", (modelId) => {
+  const resolution = resolveProviderModelRoutes({ provider: "google", modelId });
+  if (resolution?.kind !== "routes") {
+    throw new Error(`expected Google routes for ${modelId}`);
+  }
+  const select = (plan: Plan) =>
+    selectProviderModelRouteAuth({
+      provider: "google",
+      resolution,
+      sourcePlan: buildProviderModelAuthSourcePlan({ profiles: [], ...plan }),
+    });
+  const requirements = (plan: Plan) => {
+    const decision = select(plan);
+    return decision.kind === "selected"
+      ? decision.attempts.map((attempt) => attempt.route.authRequirement)
+      : decision;
+  };
+
+  expect(select({ profiles: [googleKey] })).toMatchObject(selected("google:key", "api-key"));
+  expect(select({ ownership: { reason: "provider-binding", source: googleKey } })).toMatchObject(
+    selected("google:key", "api-key"),
+  );
+  expect(requirements({ fallback: { ...direct(), evidence: "environment" } })).toEqual(["api-key"]);
+  expect(select({ profiles: [googlePlan] })).toMatchObject(selected("google:plan", "subscription"));
+  expect(requirements({ profiles: [googleKey, googlePlan] })).toEqual(["subscription"]);
+  expect(select({ profiles: [googleKey, googlePlan] })).toMatchObject(
+    selected("google:plan", "subscription"),
+  );
+  expect(requirements({ profiles: [googleKey, googlePlan], explicitOrder: true })).toEqual([
+    "api-key",
+    "subscription",
+  ]);
 });

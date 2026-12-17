@@ -14,7 +14,6 @@ export type AttachmentFixtureOperations = {
   };
 };
 
-/** Minimal native owner so the real broker can pin its physical identity. */
 export function createSqliteWorkerBackend(
   _input: undefined,
   context: { databasePath: string },

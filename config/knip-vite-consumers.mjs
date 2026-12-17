@@ -12,16 +12,22 @@ export function compileViteConfigConsumers(source, filePath) {
   const imports = [];
   const controlUiVitePath = path.resolve("ui/vite.config.ts");
   const controlUiViteSource = fs.readFileSync(controlUiVitePath, "utf8");
+  const controlUiChunkingPath = path.resolve("ui/config/control-ui-chunking.ts");
   // The script-export pass deliberately excludes the UI workspace. Preserve
-  // ordinary UI-to-script imports without pulling the UI source tree into it.
-  for (const [, names, specifier] of controlUiViteSource.matchAll(
-    /^\s*import\s*\{([^}]+)\}\s*from\s*["'](\.\.\/scripts\/[^"'\r\n]+)["'];?/gmu,
-  )) {
-    const target = path.resolve(path.dirname(controlUiVitePath), specifier);
-    const relative = path
-      .relative(path.dirname(path.resolve(filePath)), target)
-      .replaceAll("\\", "/");
-    imports.push(`import {${names}} from ${JSON.stringify(relative)};`);
+  // imports from the build configs without pulling the UI source tree into it.
+  for (const [configPath, configSource] of [
+    [controlUiVitePath, controlUiViteSource],
+    [controlUiChunkingPath, fs.readFileSync(controlUiChunkingPath, "utf8")],
+  ]) {
+    for (const [, names, specifier] of configSource.matchAll(
+      /^\s*import\s*\{([^}]+)\}\s*from\s*["']((?:\.\.\/)+scripts\/[^"'\r\n]+)["'];?/gmu,
+    )) {
+      const target = path.resolve(path.dirname(configPath), specifier);
+      const relative = path
+        .relative(path.dirname(path.resolve(filePath)), target)
+        .replaceAll("\\", "/");
+      imports.push(`import {${names}} from ${JSON.stringify(relative)};`);
+    }
   }
   for (const [sourcePath, moduleSpecifier] of [
     ["ui/vite.config.ts", "./src/app-route-paths.ts"],

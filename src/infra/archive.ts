@@ -1,10 +1,8 @@
-// Exposes archive extraction helpers after applying fs-safe defaults.
 import {
   extractArchive as extractArchiveWithFsSafe,
   type ExtractArchiveOptions,
 } from "@openclaw/fs-safe/archive";
 
-// Archive extraction facade for size limits, staged writes, and traversal checks.
 export {
   ARCHIVE_LIMIT_ERROR_CODE,
   ArchiveLimitError,
@@ -23,9 +21,7 @@ export {
   type ExtractArchiveOptions,
 } from "@openclaw/fs-safe/archive";
 
-/** Retain OpenClaw's durable publication default; disposable extraction opts out explicitly. */
 export async function extractArchive(params: ExtractArchiveOptions): Promise<void> {
-  // Read declared fields so inherited options and class getters survive this adapter.
   return await extractArchiveWithFsSafe({
     archivePath: params.archivePath,
     destDir: params.destDir,

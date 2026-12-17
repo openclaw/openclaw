@@ -585,8 +585,6 @@ describe("scripts/docker/setup.sh", () => {
     expect(log).toContain(noFollowOwnershipRepair("/home/node/.openclaw/workspace/.openclaw"));
     expect(stateRepair).toContain("-execdir /usr/bin/chown -h node:node {} +");
 
-    // Execute the generated traversal, replacing only the ownership side effect.
-    // Same-device workspace mounts are not excluded by find's -xdev option.
     const selection = stateRepair
       .replaceAll("/home/node/.openclaw", '"$repair_root"')
       .replace(/-execdir \/usr\/bin\/chown -h node:node \{\} \+$/u, "-print");
@@ -790,7 +788,6 @@ describe("scripts/docker/setup.sh", () => {
       pid: "service:openclaw-gateway",
       depends_on: ["openclaw-gateway"],
     });
-    // docker-init warns on every run when it is not PID 1 in a shared PID namespace.
     expect(services["openclaw-cli"]).not.toHaveProperty("init");
     const listenerPort = gateway.command[gateway.command.indexOf("--port") + 1];
     expect(listenerPort).toBe("18789");
@@ -817,7 +814,6 @@ describe("scripts/docker/setup.sh", () => {
   });
 
   it("Dockerfile ARG OPENCLAW_IMAGE_APT_PACKAGES must not have a default value", async () => {
-    // A default makes the ARG set, suppressing the legacy build-arg fallback.
     const dockerfile = await readFile(join(repoRoot, "Dockerfile"), "utf8");
     const argLine = dockerfile
       .split("\n")

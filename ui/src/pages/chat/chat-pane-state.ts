@@ -14,12 +14,11 @@ import type {
   SessionCapability,
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
+import { chatGoalResumeBusy } from "./chat-goals.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
-import type { ChatState } from "./chat-state-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
-import { dismissChatRunError, hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 registerChatSessionEnglish();
 registerChatComposerEnglish();
@@ -74,55 +73,6 @@ export function createSessionObservationRefresh(
         refresh();
       }
     },
-  };
-}
-
-export function createChatPaneRunRecoveryActions(
-  state: Pick<
-    ChatPageHost,
-    | "sessionKey"
-    | "connected"
-    | "chatRunId"
-    | "chatSending"
-    | "handleSendChat"
-    | "chatRunError"
-    | "chatDismissedRunErrorId"
-  >,
-  options: {
-    canSend: boolean;
-    isCurrent: () => boolean;
-    latestFailedRunId: () => string | undefined;
-    onStartNewSession?: (summary: string) => Promise<boolean>;
-  },
-): Pick<ChatProps, "onRetryRun" | "onStartNewSession" | "onDismissRunError"> {
-  const sessionKey = state.sessionKey;
-  const ownsFailure = (runId: string) =>
-    options.isCurrent() &&
-    state.sessionKey === sessionKey &&
-    state.connected &&
-    !state.chatRunId &&
-    !state.chatSending &&
-    options.latestFailedRunId() === runId;
-  return {
-    onRetryRun: options.canSend
-      ? (runId) => {
-          if (ownsFailure(runId)) {
-            // Continue with the existing history, rather than replaying a prompt
-            // whose tools may already have completed side effects.
-            void state.handleSendChat(t("chat.recovery.continuePrompt"));
-          }
-        }
-      : undefined,
-    onStartNewSession:
-      options.canSend && options.onStartNewSession
-        ? (runId, summary) => {
-            if (ownsFailure(runId)) {
-              void options.onStartNewSession?.(summary);
-            }
-          }
-        : undefined,
-    // Reply failures can be dismissed; placement failures keep their recovery action.
-    onDismissRunError: state.chatRunError ? () => dismissChatRunError(state) : undefined,
   };
 }
 
@@ -221,14 +171,6 @@ export class SessionParticipationTracker {
       }
       return blocked;
     }
-    // The selected session has no row. Absence is NOT a revocation signal:
-    // filtering, search, pagination, and deletion all remove a row the caller
-    // can still write to, so inferring a block would wrongly disable a valid
-    // session. Block only on a positively observed restricted state above.
-    // During an in-flight refresh, hold the last known block so a restricted
-    // session does not flicker enabled; a completed absence never blocks. The
-    // redaction case (a session hidden from a non-owner) is handled once the
-    // explicit revocation signal lands (openclaw/openclaw#112760).
     return params.listLoading && this.lastBlocked.get(params.sessionKey) === true;
   }
 }
@@ -239,7 +181,7 @@ export function dismissChatError(state: { chatError?: string | null; lastError: 
 }
 
 export function chatSubmitState(
-  state: ChatState & Pick<ChatPageHost, "handleChatDraftChange" | "sessionsResult">,
+  state: ChatPageHost,
   unavailable: boolean,
   nativeChat: boolean,
   session?: GatewaySessionRow,
@@ -260,7 +202,9 @@ export function chatSubmitState(
       Boolean(
         state.chatSubmissions?.readInitial(state.sessionKey, state.client, state.currentSessionId),
       ),
-    goalResumeBusy: isChatBusy(state) || hasDirectSessionRun(state),
+    goalResumeBusy:
+      (session?.goal?.status === "active" && (!nativeChat || unavailable)) ||
+      chatGoalResumeBusy(state, session),
     ...(workspaceRemoved || routePending || (connectionPendingReason && !controlCommand)
       ? { canSend: false }
       : {}),

@@ -83,8 +83,6 @@ function call(
 }
 beforeAll(async () => {
   state = await createOpenClawTestState({ layout: "state-only", label: "agent-avatar-policy" });
-  // Standalone IO publishes its runtime snapshot before this notification. Upload
-  // authority stays separately injected so a concurrent revocation remains current.
   releaseConfigWriteListener = registerRuntimeConfigWriteListener((event) => {
     if (event.configPath === state.configPath) {
       getRuntimeConfigWriteApplication(event)
@@ -106,8 +104,6 @@ beforeEach(async () => {
   await fs.writeFile(identityPath, originalIdentity);
   configureIdentity();
   await state.writeConfig(config);
-  // Workspace bootstrap has its own authority tests. Keep this boundary fixture on
-  // the existing, already-hatched workspace and the real identity/config writers.
   vi.spyOn(workspaceOwner, "ensureAgentWorkspace").mockImplementation(async () => workspaceState());
 });
 

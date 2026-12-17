@@ -55,7 +55,6 @@ function extractBalancedJsonAt(
   return null;
 }
 
-/** Extracts the first balanced JSON object/array from text. */
 export function extractBalancedJsonPrefix(
   raw: string,
   opts: { openers?: readonly JsonOpeningDelimiter[]; skipQuotedOpeners?: boolean } = {},
@@ -63,7 +62,6 @@ export function extractBalancedJsonPrefix(
   return extractBalancedJsonAt(raw, opts, 0);
 }
 
-/** Extracts every balanced JSON object/array fragment from arbitrary text. */
 export function extractBalancedJsonFragments(
   raw: string,
   opts: { openers?: readonly JsonOpeningDelimiter[]; skipQuotedOpeners?: boolean } = {},

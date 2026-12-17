@@ -69,6 +69,7 @@ export function baseProps(
     onQueryChange: vi.fn(),
     onOpenEntry: vi.fn(),
     onInstall: vi.fn(),
+    onRetryInstall: vi.fn(),
     onLoadMore: vi.fn(),
     onRetry: vi.fn(),
     ...overrides,

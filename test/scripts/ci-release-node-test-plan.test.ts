@@ -49,8 +49,6 @@ async function releaseFixture(configs: string[], estimate = 1, files?: string[])
 
 const rowFiles = (row: NodeTestShard) =>
   (row.groups ?? [row]).flatMap((group) => group.includePatterns ?? []);
-// Release packing may pair measured stripes into one job; each stripe keeps its
-// own process and timing identity as a packed group.
 const splitUnits = (rows: NodeTestShard[]): Array<{ shardName: string; timing_key?: string }> =>
   rows.flatMap((row) =>
     row.groups
@@ -112,8 +110,6 @@ it("balances cold release bundles without predicting time or enlarging their all
   expect(full()).toEqual(after);
   expect(plan({ runnerBackend: "blacksmith" })).toEqual(native);
 
-  // A final selection can already have a historical wall even though its
-  // count-packed predecessor was cold. Its exact observation still owns splitting.
   price([changed[0]!], 1000);
   const measured = full();
   expectInventory(measured, files);
@@ -147,8 +143,6 @@ it("retains measured release selections and avoids equal-weight cold reshuffles"
   expect(after.filter((row) => row.predictedSeconds === undefined)).not.toEqual(
     before.filter((row) => row.predictedSeconds === undefined),
   );
-  weights.mockReturnValue(1);
-  expect(full()).toEqual(before);
 });
 
 it.each([

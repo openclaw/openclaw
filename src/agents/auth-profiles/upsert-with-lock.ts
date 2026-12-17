@@ -1,4 +1,3 @@
-/** Locked auth profile writes and attempt-scoped compensation. */
 import { isDeepStrictEqual } from "node:util";
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
@@ -8,7 +7,8 @@ import { normalizeAuthProfileCredential } from "./credential-normalize.js";
 import { readAuthProfileDatabaseIdentityAsync } from "./file-state.js";
 import { withOAuthProfileLock, withOAuthProfileLocks } from "./oauth-profile-lock.js";
 import { isOAuthRefreshFence, isSameOAuthRefreshGeneration } from "./oauth-refresh-marker.js";
-import { prepareSharedAuthStoreOwnership, resolveSharedAuthStorePath } from "./path-resolve.js";
+import { prepareSharedAuthStoreOwnership } from "./path-resolve.async.js";
+import { resolveSharedAuthStorePath } from "./path-resolve.js";
 import { mergePersistedAuthProfileState } from "./persisted.js";
 import { resolveSharedMainAuthAgentDir } from "./shared-main-dir.js";
 import { isSharedAuthProfileWrite } from "./shared-store-bootstrap.js";
@@ -40,7 +40,6 @@ function resolveAuthProfileWriteEnv(params: { stateDir?: string }): NodeJS.Proce
     : (getScopedAuthProfileEnv() ?? process.env);
 }
 
-/** `agentDir` is the directory the write passes to the store updater, as that writer resolves it. */
 async function loadAuthProfileWriteAuthorities(
   params: { agentDir?: string; stateDir?: string },
   profileIds: readonly string[],
@@ -48,7 +47,6 @@ async function loadAuthProfileWriteAuthorities(
   if (profileIds.length === 0) {
     return new Map();
   }
-  // Select the owner the store update selects: its write env, then shared vs agent target.
   const env = prepareAuthProfileWriteEnvironment({
     stateDir: params.stateDir,
     env: params.stateDir ? undefined : getScopedAuthProfileEnv(),
@@ -60,13 +58,11 @@ async function loadAuthProfileWriteAuthorities(
   })
     ? undefined
     : params.agentDir;
-  // The inherited-credential fallback without stateDir reads the runtime-resolved directory.
   const readDirs = !agentDir
     ? []
     : params.stateDir
       ? [agentDir]
       : [agentDir, resolveRuntimeAuthProfileAgentDir(agentDir) ?? agentDir];
-  // Include both possible shared owners before cold ownership discovery can yield.
   const paths = [
     ...new Set([
       resolveOpenClawStateSqlitePath(env),
@@ -130,7 +126,6 @@ async function loadAuthProfileWriteAuthorities(
         }
       }
     }
-    // A rare concurrent legacy sync commit makes admission unknown: refuse conservatively, retryably.
     return watches.every((watch) => watch.unchanged()) ? observed : new Map();
   } finally {
     for (const watch of watches) {
@@ -198,9 +193,7 @@ function rejectsOAuthRefreshGenerationReplacement(params: {
 }
 
 type PersistAuthProfileBatchParams = {
-  /** Revalidate the calling operation after lock acquisition, at the write boundary. */
   beforeWrite?: () => void;
-  /** Revalidate a targeted profile identity under the same transaction as the write. */
   validateCurrentCredential?: (
     profileId: string,
     credential: AuthProfileCredential | undefined,
@@ -221,7 +214,6 @@ type AuthProfileBatchRollbackResult = {
   unrevertedProfileIds: ReadonlySet<string>;
 };
 
-/** Atomically persists a batch and returns conditional attempt-scoped compensation. */
 export async function persistAuthProfileBatch(
   params: PersistAuthProfileBatchParams,
 ): Promise<{ rollback: () => Promise<AuthProfileBatchRollbackResult> }> {
@@ -241,7 +233,6 @@ export async function persistAuthProfileBatch(
   const authorityProfileIds = [...profiles.entries()]
     .filter(([, entry]) => needsOAuthRefreshAuthority(entry.credential))
     .map(([profileId]) => profileId);
-  // Capture before the lock wait so a queued batch cannot restore a consumed OAuth generation.
   const observedProfiles =
     authorityProfileIds.length > 0
       ? await loadAuthProfileWriteAuthorities(params, authorityProfileIds)
@@ -360,8 +351,6 @@ export async function persistAuthProfileBatch(
                     continue;
                   }
                   const previous = previousProfiles.get(profileId);
-                  // Nonportable OAuth generations can be consumed after this batch
-                  // commits. A delayed rollback must never make one replayable.
                   if (previous?.type === "oauth" && previous.copyToAgents !== true) {
                     unrevertedProfileIds.add(profileId);
                     continue;
@@ -431,7 +420,6 @@ type AuthProfileUpsertParams = {
   stateDir?: string;
 };
 
-/** Upserts an auth profile under the store lock, returning null on store write failure. */
 export async function upsertAuthProfileWithLock(
   params: AuthProfileUpsertParams,
 ): Promise<AuthProfileStore | null> {
@@ -461,7 +449,6 @@ export async function upsertAuthProfileWithLock(
           (owner && owner.databasePath !== owner.sharedDatabasePath
             ? sharedStore?.profiles[params.profileId]
             : undefined);
-        // Consumers can reject a changed profile kind under the same lock as the write.
         params.validateCurrentCredential?.(store.profiles[params.profileId]);
         if (
           rejectsOAuthRefreshGenerationReplacement({
@@ -510,7 +497,6 @@ export async function upsertAuthProfileWithLock(
   return rejectedFencedGeneration ? null : updated;
 }
 
-/** Upserts an auth profile under the store lock, failing when the store cannot be written. */
 export async function upsertAuthProfileWithLockOrThrow(
   params: Parameters<typeof upsertAuthProfileWithLock>[0],
 ): Promise<void> {

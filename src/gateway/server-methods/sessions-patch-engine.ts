@@ -3,9 +3,15 @@ import type {
   ErrorShape,
   SessionsPatchParams,
 } from "../../../packages/gateway-protocol/src/index.js";
-import { resolveSessionSubmittedModelRef } from "../../agents/session-model-ref.js";
+import { resolveConfiguredCyberAccessProgram } from "../../agents/model-extra-params.js";
+import {
+  resolveSessionModelRef,
+  resolveSessionSubmittedModelRef,
+} from "../../agents/session-model-ref.js";
+import { getGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import type { SessionEntry } from "../../config/sessions.js";
 import { isInternalSessionEffectsKey } from "../../config/sessions/internal-session-key.js";
+import { isSessionPermissionSelectionTarget } from "../../config/sessions/permission-selection.js";
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { SessionLabelOwnerIndex } from "../../config/sessions/session-entry-selection.js";
@@ -23,11 +29,18 @@ import {
   resolveCanonicalSessionEntryFromStoreKeys,
 } from "../session-utils.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
+import { isSyntheticGatewayCaller } from "./gateway-personal-caller.js";
 import { createSessionModelCatalogWait } from "./session-model-catalog-wait.js";
 import * as sessionUnreadAck from "./session-unread-ack.js";
 import {
-  prepareSessionPatchArchive,
+  bindArchiveUndoToReplacement,
+  prepareArchiveUndo,
+  supportsArchiveUndoTarget,
+} from "./sessions-patch-archive-undo.js";
+import {
+  prepareSessionPatchArchives,
   prepareSessionPatchArchiveTransition,
+  prepareTargetArchiveTransition,
   releaseSessionPatchArchive,
   validateSessionPatchArchiveProjection,
 } from "./sessions-patch-archive.js";
@@ -51,6 +64,7 @@ import {
   createSessionPatchGroupWriter,
 } from "./sessions-patch-replacement.js";
 import type { PreparedSessionPatchExecutionPermission } from "./sessions-patch-sandbox.runtime.js";
+import { cancelSupersededSnooze } from "./sessions-patch-self-snooze.js";
 import type {
   ExecuteSessionPatchMutationsParams,
   GroupMutationOperation,
@@ -58,7 +72,6 @@ import type {
   PreparedPatchTarget,
 } from "./sessions-patch-types.js";
 import { prepareSessionWorkerPlacementPatchValidation } from "./sessions-shared.js";
-import type { SessionMutationAuthorization } from "./types.js";
 import { preparePersonalModelSelection } from "./users-model-account-access.js";
 
 const { resolveSessionUnreadAck, validateSessionUnreadAck } = sessionUnreadAck;
@@ -82,8 +95,10 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
   const archiveActor = gatewayClientSessionCreator(client);
   const callerScopes = client?.connect.scopes ?? [];
   const callerIsAdmin = client === null || callerScopes.includes(ADMIN_SCOPE);
+  const directPermissionSelection = client !== null && !isSyntheticGatewayCaller(client);
+  const commandSelection = getGatewayToolCallerIdentity();
   const pluginOwnerId = client?.internal?.pluginRuntimeOwnerId;
-  const discovery = await discoverSessionPatchTargets(cfg, params.targets);
+  const discovery = await discoverSessionPatchTargets(cfg, params);
   if (!discovery.ok) {
     return discovery;
   }
@@ -109,8 +124,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     length: params.targets.length,
   });
   for (const [index, { input, key, requestedAgent, resolved }] of discovery.value.entries()) {
-    // Commit guards are core control state; construct the protocol patch from
-    // its public identity fields so closures can never reach hooks or entries.
     const { commitGuard: _commitGuard, ...identity } = input;
     const fullPatch: SessionsPatchParams = { ...params.patch, ...identity };
     const unreadAckError = validateSessionUnreadAck(fullPatch, input);
@@ -187,6 +200,12 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
       storePath: resolved.storePath,
       targetAgentId: resolved.agentId,
     };
+    if (params.archiveUndo && !supportsArchiveUndoTarget(preparedTarget)) {
+      outcomes[index] = invalidSessionRequest(
+        "Archive Undo is unavailable for this session store.",
+      );
+      continue;
+    }
     prepared.push(preparedTarget);
     preparedByIndex[index] = preparedTarget;
   }
@@ -231,38 +250,23 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
       );
     };
     try {
-      // Cloud reclaim precedes every mutation mutex; an earlier Move may need one.
       timing?.mark("archive");
-      await Promise.all(
-        activePrepared
-          .filter((target) => target.fullPatch.archived === true)
-          .map(async (target) => {
-            try {
-              const result = await prepareSessionPatchArchive({
-                cfg,
-                commitGuard: mutationTargets[target.index]!.commitGuard,
-                context: params.context,
-                loadGatewayModelCatalogSnapshot: () => catalogs.load(target.targetAgentId),
-                personalModelSelection,
-                ...(pluginOwnerId ? { pluginOwnerId } : {}),
-                target,
-              });
-              if (result.ok) {
-                target.archivePreparation = result.value;
-              } else {
-                outcomes[target.index] = result;
-              }
-            } catch (error) {
-              outcomes[target.index] = {
-                ok: false,
-                error: unexpectedPatchError(target.key, error),
-              };
-            }
-          }),
-      );
+      await prepareSessionPatchArchives({
+        assertDrainStartAllowed: params.archiveUndo?.assertCurrent,
+        targets: activePrepared,
+        mutationTargets,
+        outcomes,
+        cfg,
+        context: params.context,
+        personalModelSelection,
+        pluginOwnerId,
+        loadCatalog: catalogs.load,
+      });
       timing?.mark("lifecycleAdmission");
+      const { kind, byPatch } = patchGroups.resolveSessionPatchLifecycleTargets(activePrepared);
       await runSessionMutation({
-        ...patchGroups.resolveSessionPatchLifecycleTargets(activePrepared),
+        kind,
+        targets: [...byPatch.values()],
         prepare: async () => {
           for (const target of activePrepared) {
             target.archivePreparation?.drain.handoffToMutation();
@@ -290,17 +294,13 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 }
               };
               try {
-                // Keep every resolver candidate for queued alias revalidation. Label
-                // uniqueness needs only the requested label's owners, not the full store.
                 const selectedSessionKeys = group.flatMap((target) => [
                   target.key,
                   target.canonicalKey,
                   ...target.initialTarget.storeKeys,
                 ]);
                 const archiveTransitions = new Map<number, ArchiveTransition>();
-                const createdSessions: Parameters<
-                  NonNullable<SessionMutationAuthorization["recordCreatedSession"]>
-                >[0][] = [];
+                const afterLifecycleCommit: Array<() => void> = [];
                 const originalGuards = group.map(({ index }) =>
                   expectDefined(originalCommitGuards[index], "original patch guard"),
                 );
@@ -318,7 +318,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   catalogPreparation?: SessionPatchCatalogResult,
                 ): Promise<GroupMutationOperation> => {
                   releaseRuntimeSelections();
-                  createdSessions.length = 0;
+                  afterLifecycleCommit.length = 0;
                   const workingStore = Object.fromEntries(
                     entries.flatMap(({ entry, sessionKey }) =>
                       isInternalSessionEffectsKey(sessionKey) ? [] : [[sessionKey, entry] as const],
@@ -327,6 +327,8 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   const labelOwners = new SessionLabelOwnerIndex(workingStore);
                   const replacements: SessionEntryCanonicalReplacement[] = [];
                   const projectedOutcomes: MutationOutcome[] = [];
+                  const archiveReceipts: NonNullable<GroupMutationOperation["archiveReceipts"]> =
+                    new Map();
                   for (const target of group) {
                     try {
                       if (params.operatorAuthority) {
@@ -341,8 +343,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           archiveTransitions: [],
                         });
                       }
-                      // Preflight facts can stale behind the writer queue; resolve this snapshot
-                      // again so a new legacy alias is rejected rather than promoted or deleted.
                       const {
                         entry: existingEntry,
                         primaryKey,
@@ -368,8 +368,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         continue;
                       }
                       const candidateKeys = currentTarget.storeKeys;
-                      // Compare tool policy against the captured snapshot; the final
-                      // commit rejects a selection changed during preparation.
                       const projectionError =
                         sessionPatchExpectations.resolveSessionPatchTargetError(
                           existingEntry,
@@ -391,6 +389,17 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         projectedOutcomes.push({ ok: false, error: projectionError });
                         continue;
                       }
+                      const archive = prepareArchiveUndo(
+                        params.archiveUndo,
+                        target,
+                        primaryKey,
+                        existingEntry,
+                        entries,
+                      );
+                      if (!archive.ok) {
+                        projectedOutcomes.push(archive);
+                        continue;
+                      }
                       const unreadAck = resolveSessionUnreadAck(existingEntry, target.fullPatch);
                       if (unreadAck.kind === "missing") {
                         projectedOutcomes.push({
@@ -405,7 +414,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           projectedOutcomes.push({ ok: false, error: authorizationFailure });
                           continue;
                         }
-                        // A newer explicit marker owns the session until a later activation.
                         projectedOutcomes.push({
                           ok: true,
                           applied: false,
@@ -414,10 +422,12 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         });
                         continue;
                       }
+                      let archivedLabelConflict: Extract<
+                        MutationOutcome,
+                        { ok: false }
+                      >["archivedLabelConflict"];
                       const projection = await catalogs.project({
                         agentId: target.targetAgentId,
-                        // Detached preparation must not replay earlier restoration or
-                        // permission owners when a later target needs the catalog.
                         mode:
                           admission === "admitted" || group.length === 1 ? "prepare" : "ordered",
                         catalog: catalogPreparation,
@@ -425,23 +435,50 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           cfg,
                           creation,
                           existingEntry,
-                          isLabelInUse: (label) => labelOwners.isLabelInUse(label, candidateKeys),
+                          isLabelInUse: (label) => {
+                            let inUse = false;
+                            let hasActiveOwner = false;
+                            const archivedKeys: string[] = [];
+                            for (const key of labelOwners.findOwners(label, candidateKeys)) {
+                              inUse = true;
+                              if (workingStore[key]?.archivedAt !== undefined) {
+                                archivedKeys.push(key);
+                              } else {
+                                hasActiveOwner = true;
+                              }
+                            }
+                            if (!hasActiveOwner && archivedKeys.length > 0) {
+                              archivedLabelConflict = { label, keys: archivedKeys };
+                            }
+                            return inUse;
+                          },
                           storeKey: primaryKey,
                           agentId: target.requestedAgentId,
                           patch: target.fullPatch,
+                          recordFullAccessConsent:
+                            callerIsAdmin &&
+                            (directPermissionSelection ||
+                              isSessionPermissionSelectionTarget(
+                                commandSelection,
+                                target.targetAgentId,
+                                existingEntry,
+                              )),
                           archivedBy: archiveActor,
+                          deferredSelfSnooze: params.deferredSelfSnooze,
                           personalModelSelection,
                           operatorAuthority,
                         },
                       });
                       if (projection.kind === "model-catalog") {
-                        // Nothing has committed. Release provisional permission handles
-                        // with this writer snapshot, then project again from fresh rows.
                         return { result: projection };
                       }
                       const projected = projection.result;
                       if (!projected.ok) {
-                        projectedOutcomes.push(projected);
+                        projectedOutcomes.push(
+                          archivedLabelConflict
+                            ? { ...projected, archivedLabelConflict }
+                            : projected,
+                        );
                         continue;
                       }
                       groupTiming?.mark("runtimeSelection");
@@ -452,7 +489,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                           patch: target.fullPatch,
                           entry: projected.entry,
                           expectedEntry: existingEntry,
-                          callerCanConsent: callerIsAdmin,
+                          callerCanConsent: callerIsAdmin && !isSyntheticGatewayCaller(client),
                           operatorAuthority,
                           catalog: (await catalogs.available(target.targetAgentId))?.entries,
                           validateModelSelection: projected.validateModelSelection,
@@ -464,6 +501,30 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         continue;
                       }
                       runtimeSelections.push(runtimeSelection);
+                      target.accessProgramChange = undefined;
+                      if (
+                        existingEntry &&
+                        typeof target.fullPatch.cyberAccessProgram === "string" &&
+                        projected.entry.cyberAccessProgram !== existingEntry.cyberAccessProgram
+                      ) {
+                        const previousModel = resolveSessionModelRef(
+                          cfg,
+                          existingEntry,
+                          target.targetAgentId,
+                        );
+                        target.accessProgramChange = {
+                          previous:
+                            existingEntry.cyberAccessProgram ??
+                            (previousModel
+                              ? resolveConfiguredCyberAccessProgram({
+                                  config: cfg,
+                                  agentId: target.targetAgentId,
+                                  provider: previousModel.provider,
+                                  modelId: previousModel.model,
+                                })
+                              : undefined),
+                        };
+                      }
                       if (
                         params.participationOnly &&
                         !(await isParticipationPermissionTightening({
@@ -487,7 +548,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         projected.entry.sandboxMode !== existingEntry?.sandboxMode ||
                         projected.entry.nativeRuntimeConsent !==
                           existingEntry?.nativeRuntimeConsent;
-                      // Keep execution runtimes lazy for ordinary metadata patches.
                       const executionPermissions: PreparedSessionPatchExecutionPermission =
                         permissionChanged ||
                         sandboxChanged ||
@@ -521,33 +581,16 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         projectedOutcomes.push({ ok: false, error: authorizationFailure });
                         continue;
                       }
-                      if (
-                        existingEntry &&
-                        typeof target.fullPatch.archived === "boolean" &&
-                        (existingEntry.worktree ||
-                          existingEntry.archivedAt !== undefined ||
-                          target.fullPatch.archived)
-                      ) {
-                        const worktreeTiming = params.diagnostics?.scope(
-                          target.fullPatch.archived ? "archivePlacement" : "worktree",
-                        );
-                        let transition: ArchiveTransition;
-                        try {
-                          transition = await prepareSessionPatchArchiveTransition({
-                            archived: target.fullPatch.archived,
-                            entry: existingEntry,
-                            context: params.context,
-                            scope: {
-                              agentId: target.targetAgentId,
-                              sessionKey: primaryKey,
-                              storePath: target.storePath,
-                            },
-                            authorize: mutationTargets[target.index]!.commitGuard,
-                            preparation: target.archivePreparation,
-                          });
-                        } finally {
-                          worktreeTiming?.finish();
-                        }
+                      const transition = await prepareTargetArchiveTransition({
+                        target,
+                        entry: existingEntry,
+                        primaryKey,
+                        context: params.context,
+                        diagnostics: params.diagnostics,
+                        authorize: mutationTargets[target.index]!.commitGuard,
+                        existingCheckoutOnly: archive.intent?.kind === "undo",
+                      });
+                      if (transition) {
                         archiveTransitions.set(target.index, transition);
                       }
                       commitGuards.add(mutationTargets[target.index]!.commitGuard);
@@ -576,16 +619,26 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                         assertCurrent: assertCommitAllowed,
                       });
                       if (replacement.replacement) {
+                        bindArchiveUndoToReplacement(
+                          archiveReceipts,
+                          archive,
+                          replacement.replacement,
+                          replacement.outcome,
+                        );
                         replacements.push(replacement.replacement);
+                        const { entry } = replacement.outcome;
+                        afterLifecycleCommit.push(() => cancelSupersededSnooze(target, params));
                         if (!existingEntry && params.onCreatedSessionCommitted) {
-                          createdSessions.push({
-                            agentId: target.targetAgentId,
-                            sessionKey: primaryKey,
-                            storePath: target.storePath,
-                            sessionId: replacement.outcome.entry.sessionId,
-                            entry: replacement.outcome.entry,
-                            lifecycleRevision: replacement.outcome.entry.lifecycleRevision,
-                          });
+                          afterLifecycleCommit.push(() =>
+                            params.onCreatedSessionCommitted?.({
+                              agentId: target.targetAgentId,
+                              sessionKey: primaryKey,
+                              storePath: target.storePath,
+                              sessionId: entry.sessionId,
+                              entry,
+                              lifecycleRevision: entry.lifecycleRevision,
+                            }),
+                          );
                         }
                       }
                       projectedOutcomes.push(replacement.outcome);
@@ -598,16 +651,14 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                   }
                   return {
                     replacements,
+                    archiveReceipts,
                     result: { kind: "complete", outcomes: projectedOutcomes },
                   };
                 };
                 const groupStore = {
+                  includeArchiveUndoMarkers: Boolean(params.archiveUndo),
                   ...(storage ? { env: storage.env, retainedExecution: storage.execution } : {}),
-                  onLifecycleCommitted: () => {
-                    for (const created of createdSessions) {
-                      params.onCreatedSessionCommitted?.(created);
-                    }
-                  },
+                  onLifecycleCommitted: () => afterLifecycleCommit.forEach((apply) => apply()),
                   afterCommitted: patchEffects.createSessionPatchCategoryRegistration(params),
                   assertCommitAllowed,
                   sessionKeys: selectedSessionKeys,
@@ -647,7 +698,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                       cfg,
                       entry: outcome.entry,
                       patch: target.fullPatch,
-                      sessionKey: target.canonicalKey,
+                      target: byPatch.get(target)!,
                       agentId: target.targetAgentId,
                       catalog: (await catalogs.available(target.targetAgentId))?.entries,
                     });
@@ -665,8 +716,6 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
                 groupTiming?.finish();
               }
             });
-            // Keep runtime acknowledgement in the mutation lane. A second browser
-            // must not persist a newer mode and then have this older update win.
             timing?.mark("permissions");
             for (const target of activePrepared) {
               const outcome = outcomes[target.index];
@@ -675,6 +724,7 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
               }
               const error = await target.permissionChange.apply(
                 outcome.entry.permissionMode ?? null,
+                outcome.entry.fullAccessConsentSessionId,
               );
               if (error) {
                 permissionErrors.set(target.index, error);
@@ -700,18 +750,29 @@ export async function executeSessionPatchMutations(params: ExecuteSessionPatchMu
     context: params.context,
     callerScopes,
     callerCanManageCron: callerIsAdmin,
+    requesterProfileId: operatorAuthority?.profileId,
     diagnostics: params.diagnostics,
     targets: activePrepared.flatMap((target) => {
       const outcome = outcomes[target.index];
       return outcome?.ok && outcome.applied
-        ? [{ target, entry: outcome.entry, accessChanged: outcome.accessChanged }]
+        ? [
+            {
+              target,
+              entry: outcome.entry,
+              accessChanged: outcome.accessChanged,
+              assertCurrent: () =>
+                assertSessionPatchCommitAllowed({
+                  personalModelSelection,
+                  guards: [mutationTargets[target.index]!.commitGuard],
+                  archiveTransitions: [],
+                }),
+            },
+          ]
         : [];
     }),
   });
   timing?.finish();
 
-  // Runtime application can fail after commit. Publish every saved field's
-  // normal effects before returning the application error to the caller.
   for (const [index, error] of permissionErrors) {
     outcomes[index] = { ok: false, error };
   }

@@ -21,7 +21,7 @@ import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import * as oauth from "./github-oauth-lifecycle.js";
 import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
-import { handleGatewayRequest } from "./server-methods.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { initializeSessionReadContext } from "./server-methods/sessions-read-cache.test-support.js";
 import { identifiedClient } from "./server-methods/sessions-sharing.test-support.js";
 import { createGatewayWorkerDispatchAdmission } from "./server-worker-placement-dispatch-admission.js";
@@ -35,10 +35,11 @@ import { coordinateWorkerPlacementDispatch } from "./worker-environments/placeme
 import { createHarness } from "./worker-environments/placement-dispatch-test-harness.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 import { writePlacementEnvironmentFixture } from "./worker-environments/placement-test-fixtures.js";
-import { createRepositoryPolicySource } from "./worker-environments/repository-policy-node.test-support.js";
+import {
+  createRepositoryPolicyReconciler,
+  createRepositoryPolicySource,
+} from "./worker-environments/repository-policy-node.test-support.js";
 import { deriveEnvironmentIntent } from "./worker-environments/service-contract.js";
-import { captureWorkspaceManifest } from "./worker-environments/workspace-manifest-worker.js";
-import { serializeWorkerWorkspaceManifest } from "./worker-environments/workspace-manifest.js";
 
 const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
 afterEach(() => {
@@ -48,8 +49,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Actual RPC admission/creation and dispatch owners, with native Git/checkpoint effects.
-// Provider allocation and remote transport/account responses remain synthetic.
 test.each(["allowed", "policy", "source", "stop"] as const)(
   "required repository sessions.create retains authority after ACK: %s",
   async (scenario) => {
@@ -144,7 +143,6 @@ test.each(["allowed", "policy", "source", "stop"] as const)(
       await resume.promise;
       expect(request).toMatchObject({ imageReserve: true });
       expect(request).not.toHaveProperty("readNativeCredential");
-      // Delay runtime allocation only; real repository startup owns identity admission.
       return originalIntent(selected, request);
     };
     const originalCreate = harness.environments.createWithRequest;
@@ -205,37 +203,7 @@ test.each(["allowed", "policy", "source", "stop"] as const)(
           baseManifestRef: prepared.result.manifestRef,
         };
       },
-      reconcileWorkspace: async (input) => {
-        if (input.source.kind !== "repository") {
-          throw new Error("Expected repository");
-        }
-        const manifest = await captureWorkspaceManifest({
-          root: input.remoteWorkspaceDir,
-          baseCommit,
-        });
-        const checkpoint = await input.source.prepareCheckpoint({
-          stagingRoot: input.remoteWorkspaceDir,
-          baseManifestRaw: serializeWorkerWorkspaceManifest(base.manifest),
-          currentManifestRaw: serializeWorkerWorkspaceManifest(manifest.manifest),
-          baseManifestRef: base.manifestRef,
-          currentManifestRef: manifest.manifestRef,
-        });
-        return {
-          manifestRef: manifest.manifestRef,
-          changed: false,
-          verifyStable: async () => {
-            expect(
-              (await captureWorkspaceManifest({ root: input.remoteWorkspaceDir, baseCommit }))
-                .manifestRef,
-            ).toBe(manifest.manifestRef);
-          },
-          verifyLocalStable: () => checkpoint.verify(),
-          publishStagedResult: async () => {
-            await checkpoint.publish();
-          },
-          discardPreparedStagedResult: () => checkpoint.discard(),
-        };
-      },
+      reconcileWorkspace: createRepositoryPolicyReconciler({ base, baseCommit }),
     });
     const originalDispatch = harness.service.dispatch;
     harness.service.dispatch = (...args) => {
@@ -272,14 +240,11 @@ test.each(["allowed", "policy", "source", "stop"] as const)(
     context.workerSessionPlacementService = placements;
     await initializeSessionReadContext(context);
     const rpc = async (method: string, params: Record<string, unknown>) => {
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: { type: "req", id: method, method, params },
+      const { request, respond } = startExactAuthorizationRequest(method, params, {
         client,
         context,
-        respond,
-        isWebchatConnect: () => false,
       });
+      await request;
       expect(respond.mock.calls[0]?.[0], JSON.stringify(respond.mock.calls)).toBe(true);
       return respond.mock.calls[0]?.[1];
     };
@@ -304,7 +269,6 @@ test.each(["allowed", "policy", "source", "stop"] as const)(
         );
       }
       if (scenario === "stop") {
-        // Targeted Stop uses the real controller effect owner after RPC creation settled.
         const target = captureSessionTarget({
           agentId: "main",
           storeScope: storePath,

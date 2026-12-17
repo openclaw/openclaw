@@ -1,13 +1,3 @@
-// Run from the revision under test:
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/session-projection-stream-measure.ts \
-//   --output .local/session-projection-timing.json
-// Add --allocations for a separate 4 KiB collected-object sampling pass; sampled
-// timing is diagnostic only. Six browser projection owners retain 199 completed
-// runs and one active run each. After 1,000 warm-up deltas, measure 3,000 deltas
-// round-robin through the public Gateway event reducer. --iterations and --retained
-// vary those counts. Compare identical fixtures and Node versions, interleaving
-// base/candidate runs. This is owner CPU/allocation proof, not browser/Gateway
-// latency proof. Keep natural GC enabled and report absolute GC deltas.
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { Session } from "node:inspector/promises";
@@ -144,7 +134,6 @@ try {
   }
   const allocatedBytes = profile ? sumSampledHeapBytes(profile.head) : undefined;
   const elapsedMs = ended - started;
-  // Compare retained heap outside timing, without retaining an allocation profile.
   if (!values.allocations) {
     global.gc();
   }

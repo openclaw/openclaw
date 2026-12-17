@@ -191,7 +191,6 @@ it.each([
   const abort = new AbortController();
   const adopted = vi.fn(async () => {});
   armed = true;
-  // Stable controls cancel at the real owner-read barrier; raced requests remain active.
   const settled = getReplyFromConfig(
     ctx,
     {
@@ -218,7 +217,6 @@ it.each([
     changes ? { code: "SESSION_WORK_START_CHANGED" } : { name: "AbortError" },
   );
   if (scenario === "child-over-base-stable") {
-    // Reply admission uses the final observation as the selected binding.
     expect(admissionReads).toEqual([childConversation, baseConversation]);
   } else if (direct) {
     expect(admissionReads).toEqual(

@@ -4,6 +4,7 @@ import { reloadDismissingUnloadPrompt } from "../test-helpers/browser-page.ts";
 import {
   defaultControlUiFeatureMethods,
   installMockGateway,
+  pauseVirtualClock,
 } from "../test-helpers/control-ui-e2e.ts";
 import { selectFileAction } from "./chat-file-actions.test-support.ts";
 import { chatMessage } from "./chat-flow.test-support.ts";
@@ -160,12 +161,14 @@ suite.define(() => {
   });
   it("reloads a missing editor chunk only after the gateway becomes reachable", async () => {
     await suite.withPage(editorContext, async ({ page }) => {
+      await page.clock.install();
       let reachable = false;
       let chunkRequests = 0;
       let documentProbes = 0;
       const errors: string[] = [];
       page.on("pageerror", (error) => errors.push(error.message));
-      await page.route(new URL("index.html", suite.server.baseUrl).href, async (route) => {
+      const documentUrl = new URL("index.html", suite.server.baseUrl).href;
+      await page.route(documentUrl, async (route) => {
         if (route.request().headers()["x-openclaw-reachability-probe"] === "1") {
           documentProbes += 1;
           await route.fulfill({ status: reachable ? 200 : 503, body: "" });
@@ -175,23 +178,31 @@ suite.define(() => {
       });
       await page.route(fileEditorRequest, async (route) => {
         chunkRequests += 1;
-        await (reachable
-          ? route.continue()
-          : route.fulfill({ status: 404, contentType: "text/javascript", body: "" }));
+        if (reachable) {
+          await route.continue();
+          return;
+        }
+        await pauseVirtualClock(page);
+        await route.fulfill({ status: 404, contentType: "text/javascript", body: "" });
       });
-      await openFilePreview(page);
+      const [firstProbe] = await Promise.all([
+        page.waitForResponse(documentUrl),
+        openFilePreview(page),
+      ]);
+      expect(firstProbe.status()).toBe(503);
       const failure = page.locator(".lazy-view-error--stale");
       await failure.waitFor();
-      await expect.poll(() => documentProbes).toBe(1);
+      expect(documentProbes).toBe(1);
       expect(chunkRequests).toBe(1);
       expect(errors).toEqual([]);
       reachable = true;
       const navigation = page.waitForEvent("framenavigated", (frame) => frame === page.mainFrame());
       await exactButton(failure, "Reload").click();
       await navigation;
+      await page.clock.resume();
       await page.locator('a.markdown-file-link[data-file-path="notes.txt"]').click();
       await expectEditor(page, "notes.txt");
-      expect(chunkRequests).toBe(2);
+      expect(chunkRequests).toBe(3);
       expect(documentProbes).toBe(2);
       expect(errors).toEqual([]);
     });

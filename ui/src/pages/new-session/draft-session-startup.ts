@@ -6,6 +6,7 @@ import { t } from "../../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import type { SessionMethodAccess } from "../../lib/session-method-access.ts";
 import type { SessionCreateOutcome, SessionCreateParams } from "../../lib/sessions/create.ts";
+import type { GatewaySpeechPlayback } from "../../lib/speech-playback.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import {
   formatTerminalChatSendAckError,
@@ -37,11 +38,11 @@ type DraftSessionStartupIntent = DraftStartupResumption & {
   preparedDictation?: PreparedDictationSession;
 };
 
-/** A creation attempt the submission flow resumes after reconnecting. */
 export type DraftStartupResumption = {
   params: SessionCreateParams;
   startedAt: number;
   background: boolean;
+  talkPlayback?: GatewaySpeechPlayback;
 };
 
 export class DraftSessionStartup {
@@ -152,10 +153,9 @@ export class DraftSessionStartup {
   create(
     context: ApplicationContext,
     params: SessionCreateParams,
-    options: {
+    options: Pick<DraftStartupResumption, "background" | "talkPlayback"> & {
       pendingKey?: string;
       resumedParams?: SessionCreateParams;
-      background: boolean;
       allowPrepared: boolean;
       signal: AbortSignal;
     },
@@ -163,13 +163,12 @@ export class DraftSessionStartup {
     if (options.pendingKey) {
       return Promise.resolve({ key: options.pendingKey, initialRun: { status: "idle" } });
     }
-    const requestParams = options.resumedParams ?? this.start(params, options.background);
+    const requestParams = options.resumedParams ?? this.start(params, options);
     const prepared = options.allowPrepared ? this.currentDictationPreparation() : null;
     if (options.allowPrepared && this.pending?.preparedDictation && !prepared) {
       return Promise.resolve(null);
     }
     if (prepared && this.pending) {
-      // The target belongs to the retry intent, not just the editable draft cache.
       this.pending.preparedDictation = prepared;
     }
     return prepared
@@ -184,7 +183,12 @@ export class DraftSessionStartup {
     return this.pending !== null;
   }
 
-  start(params: SessionCreateParams, background = false): SessionCreateParams {
+  start(
+    params: SessionCreateParams,
+    { background, talkPlayback }: Pick<DraftStartupResumption, "background" | "talkPlayback"> = {
+      background: false,
+    },
+  ): SessionCreateParams {
     const scope = this.gateway.sessionCreateScope;
     if (!scope) {
       return params;
@@ -197,6 +201,7 @@ export class DraftSessionStartup {
         startedAt,
         interrupted: false,
         background,
+        talkPlayback,
       };
     }
     return this.pending.params;
@@ -246,6 +251,7 @@ export class DraftSessionStartup {
       params: this.pending.params,
       startedAt: this.pending.startedAt,
       background: this.pending.background,
+      talkPlayback: this.pending.talkPlayback,
     };
   }
 

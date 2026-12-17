@@ -1,13 +1,3 @@
-/**
- * Usage: node --expose-gc scripts/perf/subagent-mutation-clone-measure.ts BASE_ROOT CANDIDATE_ROOT [CALLS=3000] [PAIRS=5]
- * Exact owner-planning microbenchmark, not SQLite, transport, authorization, or Gateway proof.
- * Extracts the three production owner functions unchanged; admission and persistence are
- * in-memory stubs returning their planned postimages. Frozen fixtures model 64 retained
- * subagent rows with 2 KiB tasks, 16 KiB results, and pending delivery payloads.
- * Counterbalanced CPU passes run without sampling; separate allocation passes include
- * collected objects. JSON lines report source hashes, host load, CPU/work, bytes/work,
- * GC and RSS/heap. TMPDIR owns temporary modules, removed when the process exits.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -70,7 +60,7 @@ async function load(root: string, side: Side): Promise<Owner> {
   const code = stripTypeScriptTypes(`
 ${between(text.admit!, "export async function admitCorrelatedSubagentSessionDelivery(", "export function resolveCorrelatedSubagentDelivery(")}
 ${between(text.settle!, "export async function settleSubagentCompletionDelivery(", "export async function settleSubagentCompletionInHistory(")}
-${between(text.cleanup!, "export function mutateCleanup(")}
+${between(text.cleanup!, "function mutateCleanup(")}
 ${between(text.delivery!, "export function ensureDeliveryState(", "export function clearDeliveryState(")}
 const Date = { now: () => 1000000 };
 const CLAIM_LEASE_MS = 125000;
@@ -114,7 +104,6 @@ export async function run(flow, row) {
   const file = path.join(generatedRoot, `${side}.mjs`);
   writeFileSync(file, code);
   const url = pathToFileURL(file).href;
-  // The generated module exports the exact typed owners behind the synthetic adapters above.
   const module: Pick<Owner, "run"> = await import(url);
   return { run: module.run, url, hashes };
 }

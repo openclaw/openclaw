@@ -11,7 +11,7 @@ describe("subagentCompletionForOutcome", () => {
       outcome: "timeout",
     });
     expect(subagentCompletionForOutcome(child, "error")).toEqual({ ...child, outcome: "failed" });
-    expect(subagentCompletionForOutcome(child, "ok", true)).toEqual({
+    expect(subagentCompletionForOutcome(child, "killed")).toEqual({
       ...child,
       outcome: "killed",
     });

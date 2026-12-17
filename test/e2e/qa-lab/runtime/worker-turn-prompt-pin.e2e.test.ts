@@ -27,10 +27,8 @@ type ChatRequest = { messages: Array<{ role: string; content?: unknown; tool_cal
 const text = (content: unknown) =>
   typeof content === "string" ? content : JSON.stringify(content);
 
-// A workspace instruction change between worker turns must reach the provider as an appended
-// prompt update; the session's system prompt, and so the cached prefix, stays unchanged.
 it.skipIf(process.platform === "win32")(
-  "keeps a worker session's system prompt across a workspace instruction change",
+  "replaces a worker session's system prompt after a workspace instruction change",
   async (context) => {
     const gatewayOwner = createQaGatewayChild();
     const requests: ChatRequest[] = [];
@@ -141,7 +139,6 @@ it.skipIf(process.platform === "win32")(
             deliver: false,
             idempotencyKey: runId,
           });
-          // agent.wait reports queue admission as "pending" before the terminal result.
           let result: { status: string };
           do {
             result = await operator!.request<{ status: string }>(
@@ -160,17 +157,20 @@ it.skipIf(process.platform === "win32")(
         await turn("pin-4", "Reply OK once more");
         const system = requests.map((request) => text(request.messages[0]?.content));
         expect(system[0]).toContain("Be brief.");
-        expect(new Set(system).size).toBe(1);
-        // The update rides turn 3's user message and replays unchanged on turn 4.
+        expect(system[0]).not.toContain("PIN-RULE");
+        expect(new Set(system.slice(0, third - 1)).size).toBe(1);
+        const edited = system[third - 1]!;
+        expect(edited).toContain("Be brief.");
+        expect(edited.split("PIN-RULE")).toHaveLength(2);
+        expect(system.at(-1)).toBe(edited);
         const sent = requests[third - 1]!.messages;
         expect(
-          sent.some(
+          sent.filter(
             (message) =>
               message.role === "user" &&
-              text(message.content).includes("System prompt update") &&
-              text(message.content).includes("PIN-RULE"),
+              /System prompt update|PIN-RULE/.test(text(message.content)),
           ),
-        ).toBe(true);
+        ).toEqual([]);
         expect(requests.at(-1)!.messages.slice(0, sent.length)).toEqual(sent);
       },
       async () => {

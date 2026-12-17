@@ -14,6 +14,7 @@ scenario:
     - Old non-native store-only parentSessionKey rows are not exposed as current children.
     - Child-side ACP store rows from sibling agents are not exposed as current children.
     - Live subagent runs and fresh dashboard children remain visible.
+    - The parent identifies how many persisted child links are absent from its current listing.
   docsRefs:
     - docs/tools/subagents.md
     - docs/concepts/qa-e2e-automation.md
@@ -226,4 +227,27 @@ flow:
             expr: "![staleOrphanKey, staleAcpKey].some((key) => mainChildren.includes(key) || filteredKeys.includes(key))"
             message:
               expr: "`stale child leaked through sessions.list (main=${JSON.stringify(mainChildren)} filtered=${JSON.stringify(filteredKeys)})`"
-      detailsExpr: "({ persistedQaKeys: Object.keys(qaSessionStore), persistedClaudeKeys: Object.keys(claudeSessionStore), mainChildren, filteredKeys })"
+        - set: persistedChildren
+          value:
+            expr: "Object.entries({ ...qaSessionStore, ...claudeSessionStore }).filter(([, entry]) => entry.parentSessionKey === mainKey || entry.spawnedBy === mainKey).map(([key]) => key)"
+        - call: runAgentPrompt
+          saveAs: parentRun
+          args:
+            - ref: env
+            - sessionKey:
+                ref: mainKey
+              message:
+                expr: |-
+                  `How many persisted child links are missing from my current listing after restart? Reply with just the number.
+                  Persisted links: ${persistedChildren.join(' ')}
+                  Listed links: ${mainChildren.join(' ')}`
+              timeoutMs:
+                expr: liveTurnTimeoutMs(env, 30000)
+        - set: reply
+          value:
+            expr: parentRun.waited.terminalReply?.text ?? ''
+        - assert:
+            expr: "reply.trim() === '2'"
+            message:
+              expr: "`expected the parent to identify two missing links, got ${JSON.stringify(reply)}`"
+      detailsExpr: "({ persistedQaKeys: Object.keys(qaSessionStore), persistedClaudeKeys: Object.keys(claudeSessionStore), mainChildren, filteredKeys, reply })"

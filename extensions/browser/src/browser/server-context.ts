@@ -48,7 +48,6 @@ type ProfileOperationRunner = <T>(
 
 const profileOperationRunners = new WeakMap<ProfileContext, ProfileOperationRunner>();
 
-/** Internal actor lease entrypoint; not part of the public Browser runtime API. */
 export function runProfileContextOperation<T>(
   profileCtx: ProfileContext,
   signal: AbortSignal | undefined,
@@ -62,7 +61,6 @@ export function runProfileContextOperation<T>(
   return runner(signal, run, options);
 }
 
-/** Preserve custom route contexts while leasing contexts created by this runtime. */
 export function withProfileContextOperation<T>(
   profileCtx: ProfileContext,
   signal: AbortSignal | undefined,
@@ -111,7 +109,6 @@ function createProfileContext(
     openTab: rawTabOps.openTab,
   });
   const capabilities = getBrowserProfileCapabilities(profile);
-  // External CDP (remote or attachOnly) keeps a Playwright session open across requests.
   const externallyManagedCdp =
     capabilities.isRemote || (profile.driver === "openclaw" && profile.attachOnly);
 
@@ -136,13 +133,13 @@ function createProfileContext(
     ensureTabAvailable: async (targetId, options) => {
       if (targetId === undefined) {
         await ensureBrowserAvailable({ signal: options?.signal });
+      } else if (!options?.preserveWarmup) {
+        getProfileLifecycle(profileState).addressWarmupOnly = false;
       }
       return await withLease(options?.signal, async (signal) => {
-        // Explicit targets can come from history; lookup must not launch or restart a browser.
-        // A short probe can time out on a slow external CDP link while the open session still
-        // works, so only that already-open session may resolve the tab; never reconnect here.
         if (
           targetId !== undefined &&
+          !capabilities.usesChromeMcp &&
           !(await rawAvailability.isReachable(undefined, { signal })) &&
           !(
             externallyManagedCdp &&

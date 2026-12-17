@@ -1,4 +1,3 @@
-// Qa Lab tests cover coverage report plugin behavior.
 import { expectDefined } from "@openclaw/normalization-core";
 import { describe, expect, it, vi } from "vitest";
 import YAML from "yaml";
@@ -515,6 +514,32 @@ describe("qa coverage report", () => {
       "--scenario instruction-profile-artifact-followthrough-live --scenario instruction-followthrough-repo-contract",
     );
     expect(report).not.toContain("--provider-mode live-frontier");
+  });
+
+  it("groups matching model pins while keeping partial requirements separate", () => {
+    const scenarios = [
+      { requiredProvider: "test-provider" },
+      { requiredModel: "test-model" },
+      {},
+      { requiredProvider: "test-provider", requiredModel: "test-model" },
+      { requiredProvider: "test-provider", requiredModel: "test-model" },
+    ].map((config, index) => {
+      const scenario = scenarioWithCoverage({ primary: [TEST_EXECUTABLE_COVERAGE_ID] });
+      scenario.id = `model-lane-${index}`;
+      scenario.execution.config = config;
+      return scenario;
+    });
+    const report = renderQaScenarioMatchesMarkdownReport({
+      query: "model-lane",
+      matches: findQaScenarioMatches(scenarios, "model-lane"),
+    });
+
+    for (const scenario of scenarios.slice(0, 3)) {
+      expect(report).toContain(`\`pnpm openclaw qa suite --scenario ${scenario.id}\``);
+    }
+    expect(report).toContain(
+      "`pnpm openclaw qa suite --model 'test-provider/test-model' --scenario model-lane-3 --scenario model-lane-4`",
+    );
   });
 
   it("splits flow commands across channel lanes", () => {

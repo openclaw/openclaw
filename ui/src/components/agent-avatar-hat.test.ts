@@ -19,7 +19,7 @@ afterEach(() => {
 const branding = resolveThemeBranding({ mascot: "none", critters: [], avatarHat: "fedora" });
 const chat = (agentId: string, avatar: string) =>
   createComponent(ChatAvatar, { role: "assistant", assistant: { agentId, name: "Scout", avatar } });
-const identity = (id = "agent-5", pending = false) =>
+const identity = (id: string, pending: boolean) =>
   createComponent(AgentIdentityAvatar, { agent: { id, pending, textAvatar: "🦀" } });
 function mount(view: Parameters<typeof mountSolid>[0]) {
   const mounted = mountSolid(view, { container: document.createElement("div") });

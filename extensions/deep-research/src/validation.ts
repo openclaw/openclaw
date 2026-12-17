@@ -10,7 +10,6 @@ export class ResearchValidationError extends Error {
   }
 }
 
-/** Untrusted inputs are checked against owned TypeBox schemas once at ingress. */
 export function parseValue<S extends TSchema>(schema: S, value: unknown): Static<S> {
   if (!Check(schema, value)) {
     const errors = [...Errors(schema, value)];

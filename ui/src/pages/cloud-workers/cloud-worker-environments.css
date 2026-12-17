@@ -33,6 +33,7 @@
   color: var(--muted);
   font-size: 13px;
 }
+.cloud-environments > .settings-empty,
 .cloud-environments__sheet,
 .cloud-environments__snapshot {
   overflow-wrap: anywhere;

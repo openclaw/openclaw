@@ -6,8 +6,10 @@ import type { AttachmentSidebarContent } from "./chat-sidebar-content-types.ts";
 import { createChatSidebarContainer } from "./chat-sidebar.test-support.ts";
 import "./chat-detail-panel.tsx";
 
-// mock-isolation: Observe browser delivery while the real panel owns each download.
-vi.mock("../../../lib/download.ts", () => ({ downloadBlobFile: vi.fn() }));
+vi.mock("../../../lib/download.ts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../lib/download.ts")>()),
+  downloadBlobFile: vi.fn(),
+}));
 afterEach(() => {
   document.body.replaceChildren();
   vi.clearAllMocks();
@@ -74,7 +76,6 @@ it.each([
     panel.attachmentRuntime = { connectionEpoch: 2 };
   } else {
     panel.remove();
-    // Same-turn reparenting retains the bridge; actual disconnection must retire it.
     await Promise.resolve();
   }
   expect(download.mock.calls[0]![0].aborted).toBe(true);

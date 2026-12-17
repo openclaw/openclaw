@@ -6,6 +6,7 @@ import type { AdmittedRunOperatorAuthority } from "../../agents/admitted-run-con
 import type { SessionEntry } from "../../config/sessions.js";
 import type { SqliteLifecycleTargetSnapshot } from "../../config/sessions/session-accessor.sqlite-entry-equality.js";
 import type { SessionEntryCanonicalReplacement } from "../../config/sessions/session-accessor.sqlite-replacement-projection.js";
+import type { ChatRef } from "../../sessions/chat-ref.js";
 import type { SessionPatchTargetIdentity } from "./session-unread-ack.js";
 import type {
   SessionPatchArchivePreparation,
@@ -19,6 +20,13 @@ import type {
   SessionMutationAuthorization,
 } from "./types.js";
 
+export type ArchiveUndoCaller = {
+  profileId: string;
+  connId: string;
+  token?: string;
+  assertCurrent: () => void;
+};
+
 export type MutationTarget = SessionPatchTargetIdentity & {
   commitGuard: () => ErrorShape | undefined;
 };
@@ -28,6 +36,7 @@ export type PreparedPatchTarget = SessionPatchArchiveTarget & {
   index: number;
   targetAgentId: string;
   permissionChange?: ActiveSessionPermissionChange;
+  accessProgramChange?: { previous: SessionEntry["cyberAccessProgram"] };
 };
 
 export type MutationOutcome =
@@ -36,11 +45,13 @@ export type MutationOutcome =
       applied: boolean;
       accessChanged: boolean;
       entry: SessionEntry;
+      archiveUndoToken?: string;
     }
-  | { ok: false; error: ErrorShape };
+  | { ok: false; error: ErrorShape; archivedLabelConflict?: { label: string; keys: string[] } };
 
 export type GroupMutationOperation = {
   replacements?: SessionEntryCanonicalReplacement[];
+  archiveReceipts?: Map<string, { token: string; outcome: Extract<MutationOutcome, { ok: true }> }>;
   result: GroupMutationResult;
 };
 
@@ -57,6 +68,8 @@ export type ExecuteSessionPatchMutationsParams = {
   participationOnly?: boolean;
   context: GatewayRequestContext;
   signal?: AbortSignal;
+  archiveUndo?: ArchiveUndoCaller;
+  deferredSelfSnooze?: ChatRef;
   diagnostics?: SessionPatchDiagnostics;
   operatorAuthority?: Promise<{ authority: AdmittedRunOperatorAuthority } | undefined>;
   followSharingRegistration?: SessionMutationAuthorization["followRegistration"];

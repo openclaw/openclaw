@@ -21,7 +21,6 @@ export const SourceAdmissionReceiptSchema = z.object({
       sourceDirectory: z.string().min(1),
       capturedRoot: z.string().min(1),
       managed: z.boolean(),
-      /** Original immutable npm directory, retained by the install-generation owner. */
       referenceRoot: z.string().min(1).optional(),
       members: z.record(
         z.string(),

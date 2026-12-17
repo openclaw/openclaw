@@ -1,4 +1,3 @@
-// Imported by agent.test.ts to share its established Gateway mock graph.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createAgentRunDirectAbortError,
@@ -17,7 +16,7 @@ describe("gateway run-owned cancellation", () => {
     {
       name: "direct cancellation without Gateway abort",
       gatewayReason: undefined,
-      error: createAgentRunDirectAbortError(),
+      error: createAgentRunDirectAbortError("rpc"),
       ok: true,
       status: "timeout",
       stopReason: "rpc",
@@ -33,7 +32,7 @@ describe("gateway run-owned cancellation", () => {
     {
       name: "Gateway timeout takes precedence",
       gatewayReason: Object.assign(new Error("deadline reached"), { name: "TimeoutError" }),
-      error: createAgentRunDirectAbortError(),
+      error: createAgentRunDirectAbortError("rpc"),
       ok: true,
       status: "timeout",
       stopReason: "timeout",
@@ -41,7 +40,7 @@ describe("gateway run-owned cancellation", () => {
     {
       name: "Gateway restart takes precedence",
       gatewayReason: createAgentRunRestartAbortError(),
-      error: createAgentRunDirectAbortError(),
+      error: createAgentRunDirectAbortError("rpc"),
       ok: true,
       status: "timeout",
       stopReason: "restart",

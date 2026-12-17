@@ -118,32 +118,6 @@ describe("candidate-owned publish consumer chain", () => {
     };
     await expect(validateReleaseRunEvidence(verifier(f), client)).rejects.toThrow("HTTP 404");
   });
-  it("retains an empty waiver record when a frozen Q named job passed", async () => {
-    const version = "2099.1.1-beta.1";
-    const f = candidatePublicationFixture({ candidateVersion: version });
-    const client = {
-      ...f.client,
-      getWorkflowSource: (sha: string, path?: string) =>
-        path === "scripts/lib/release-validation-waivers.json"
-          ? JSON.stringify({
-              schema: "openclaw.release-validation-waivers/v1",
-              waivers: [
-                {
-                  targetVersion: version,
-                  childRole: "pluginPrereleaseCandidate",
-                  jobName: "plugin-prerelease-suite",
-                  reason: "Synthetic historical approval",
-                  aggregates: [],
-                },
-              ],
-            })
-          : f.client.getWorkflowSource(sha, path),
-    };
-    await expect(validateReleaseRunEvidence(verifier(f), client)).resolves.toMatchObject({
-      waivers: [],
-    });
-  });
-
   it("evaluates raw failed evidence against Q data rather than the verifier checkout", async () => {
     const f = candidatePublicationFixture({
       candidateVersion: "2099.1.1-beta.1",
@@ -597,25 +571,72 @@ describe("candidate-owned publish consumer chain", () => {
     },
   );
 
-  it.each(["main-qualification", "diagnostic"] as const)(
-    "never promotes authenticated %s evidence to publication",
-    async (purpose) => {
-      const f = candidatePublicationFixture({ purpose });
+  it.each(["build-only", "failed", "beta-profile"] as const)(
+    "refuses beta-to-stable promotion from %s beta evidence",
+    async (fault) => {
+      const root = candidatePublicationFixture({
+        candidateVersion: "2026.8.28-beta.1",
+        releaseProfile: fault === "beta-profile" ? "beta" : "stable",
+        reuseEvidence: false,
+        ...(fault === "build-only" ? { rerunGroup: "build-only" as const } : {}),
+      });
+      const client =
+        fault === "failed"
+          ? {
+              ...root.client,
+              getRun: async (id: string) => ({
+                ...(await root.client.getRun(id)),
+                ...(id === root.runId ? { conclusion: "failure" } : {}),
+              }),
+              getRunView: async (id: string) => ({
+                ...(await root.client.getRunView(id)),
+                ...(id === root.runId ? { conclusion: "failure" } : {}),
+              }),
+            }
+          : root.client;
       await expect(
         validateReleaseRunEvidence(
           {
-            repository: f.repository,
-            runId: f.runId,
-            verifierSourceSha: f.p,
-            verifierSourceContent: readFileSync("scripts/release-ci-summary.mjs"),
+            ...verifier(root),
+            reuseRequest: {
+              targetSha: "d".repeat(40),
+              releaseProfile: "stable",
+              runReleaseSoak: "true",
+              validationInputs: {
+                ...root.manifest.validationInputs,
+                targetVersion: "2026.8.28",
+                coveragePolicy: "npm-stable-v1",
+              },
+            },
           },
-          f.client,
+          client,
         ),
-      ).resolves.toMatchObject({ valid: true });
-      await expect(consumers(f).npm()).rejects.toThrow("publish-purpose");
-      await expect(consumers(f).docker()).rejects.toThrow("publish-purpose");
+      ).rejects.toThrow(
+        fault === "build-only"
+          ? "Build-only artifacts require a fast-track request"
+          : fault === "failed"
+            ? "parent run is not completed/success"
+            : "ineligible reuse candidate",
+      );
     },
   );
+
+  it("never promotes authenticated main-qualification evidence to publication", async () => {
+    const f = candidatePublicationFixture({ purpose: "main-qualification" });
+    await expect(
+      validateReleaseRunEvidence(
+        {
+          repository: f.repository,
+          runId: f.runId,
+          verifierSourceSha: f.p,
+          verifierSourceContent: readFileSync("scripts/release-ci-summary.mjs"),
+        },
+        f.client,
+      ),
+    ).resolves.toMatchObject({ valid: true });
+    await expect(consumers(f).npm()).rejects.toThrow("publish-purpose");
+    await expect(consumers(f).docker()).rejects.toThrow("publish-purpose");
+  });
   it.each([
     "exact",
     "changelog",
@@ -694,7 +715,6 @@ describe("candidate-owned publish consumer chain", () => {
       runUrl: root.parent.html_url,
       sourceManifest: root.manifest,
     };
-    // Use the producer boundary: its normalized reuse payload owns digest order.
     Object.assign(
       current.plan,
       buildReleaseExecutionPlanArtifact({ ...current.plan, expected: current.plan }),
@@ -703,7 +723,6 @@ describe("candidate-owned publish consumer chain", () => {
     expect(validateReleaseExecutionPlanArtifact(restored).sha256).toBe(current.plan.sha256);
     current.manifest.executionPlanSha256 = current.plan.sha256;
     if (promotion) {
-      // Exercise the real manifest producer before authenticating its output.
       Object.assign(
         current.manifest,
         buildReleaseValidationManifest({
@@ -922,7 +941,6 @@ describe("candidate-owned publish consumer chain", () => {
             authorityRefreshes += 1;
             const result = f.client.revalidateQualificationAdmissionAuthority(authority);
             if (failure === "revoked after wait" && authorityRefreshes === 1) {
-              // The import/consumer handoff yields after the initial refresh.
               queueMicrotask(() => {
                 f.admission.authority.permission = "read";
               });

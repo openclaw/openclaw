@@ -1,9 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
 import { resolveGatewayStartupMaintenanceReason } from "../cli/gateway-cli/startup-maintenance.js";
+import { SqliteIntegrityError } from "../infra/sqlite-integrity.js";
 import { OpenClawStateDatabaseSchemaMigrationRequiredError } from "../state/openclaw-state-db-schema-migration-required.js";
 import { rethrowStartupConfigFailure } from "./doctor-startup-migration-refusal.js";
 
 describe("startup refusal handoff", () => {
+  it("adds preservation steps only to the Gateway refusal for native corruption", () => {
+    const message = "SQLite integrity_check failed for state/openclaw.sqlite: malformed";
+    const damage = new SqliteIntegrityError(message, Object.assign(new Error(), { errcode: 779 }));
+    const locked = new SqliteIntegrityError(
+      "database is locked",
+      Object.assign(new Error(), { errcode: 5 }),
+    );
+    using output = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(() => rethrowStartupConfigFailure(locked)).toThrow(locked);
+    expect(output).not.toHaveBeenCalled();
+    expect(() => rethrowStartupConfigFailure(damage)).toThrow(
+      expect.objectContaining({ code: 78, cause: damage }),
+    );
+    expect(output).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /state\/openclaw\.sqlite.*Stop the Gateway.*preserve.*-wal.*-shm.*restore a verified backup/,
+      ),
+    );
+    expect(damage.message).toBe(message);
+  });
+
   it("preserves maintenance classification after the preflight exit", () => {
     const cause = new OpenClawStateDatabaseSchemaMigrationRequiredError(
       "audit-events-v2",

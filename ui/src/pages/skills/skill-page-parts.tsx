@@ -2,12 +2,11 @@ import type { JSX } from "@solidjs/web";
 import { For, Show } from "solid-js";
 import type { SkillStatusEntry } from "../../api/types.ts";
 import { Icon } from "../../components/solid/icon.tsx";
-import { SettingsToggle } from "../../components/solid/settings-ui.tsx";
+import { MiddleTruncated, splitTail } from "../../components/solid/middle-truncated.tsx";
+import { Switch } from "../../components/solid/switch.tsx";
 import { t } from "../../lib/reactive/i18n.ts";
-import { MiddleTruncated, splitTail } from "../plugins/middle-truncated.tsx";
 import type { SkillsProps } from "./view-types.ts";
 
-/** A section of the reading column, labelled like the plugin page's README. */
 export function SkillPageSection(props: { title: JSX.Element; children: JSX.Element }) {
   return (
     <section class="plugin-catalog-detail__readme-section skill-page__section">
@@ -17,7 +16,6 @@ export function SkillPageSection(props: { title: JSX.Element; children: JSX.Elem
   );
 }
 
-/** An installed skill's switch, the same wherever the skill's page shows it. */
 export function SkillEnabledSwitch(props: { skill: SkillStatusEntry; view: SkillsProps }) {
   const saving = () => props.view.toggleSavingSkillKey === props.skill.skillKey;
   const locked = () =>
@@ -27,7 +25,7 @@ export function SkillEnabledSwitch(props: { skill: SkillStatusEntry; view: Skill
       <span aria-hidden="true">
         {t(props.skill.disabled ? "skillsPage.disabled" : "skillsPage.enabled")}
       </span>
-      <SettingsToggle
+      <Switch
         checked={!props.skill.disabled}
         saving={saving()}
         disabled={
@@ -44,7 +42,6 @@ export function SkillEnabledSwitch(props: { skill: SkillStatusEntry; view: Skill
 
 export type SkillSecurityTone = "pass" | "warning" | "danger" | "unknown";
 
-/** Security state as plain text with three bars, and the report as one quiet link beside it. */
 export function SkillSecurityFact(props: {
   label: string;
   tone: SkillSecurityTone;
@@ -89,9 +86,7 @@ export function SkillSecurityFact(props: {
   );
 }
 
-/** A long id or path on one line: the start gives way, the identifying end stays whole. */
 export function SkillMonoFact(props: { value: string; segments?: number }) {
-  // Keep the last folder with the file name only while that end stays short enough to show whole.
   const parts = () => {
     const wide = splitTail(props.value, props.segments);
     return wide.tail.length > 24 ? splitTail(props.value) : wide;
@@ -103,7 +98,6 @@ export function SkillMonoFact(props: { value: string; segments?: number }) {
   );
 }
 
-/** A link that leaves the app, shown as its host and path with the leaving arrow. */
 export function SkillLinkFact(props: { href: string }) {
   const text = () => {
     const url = new URL(props.href);
@@ -112,7 +106,7 @@ export function SkillLinkFact(props: { href: string }) {
   return (
     <dd class="plugin-metadata__link-value">
       <a class="plugin-metadata__link" href={props.href} target="_blank" rel="noopener noreferrer">
-        <MiddleTruncated {...splitTail(text())} />
+        <span>{text()}</span>
         <Icon name="arrowUpRight" />
       </a>
     </dd>

@@ -199,7 +199,6 @@ describe("GPT-Live offer broker", () => {
   );
 
   it("survives a connecting socket that errors during retry teardown", async () => {
-    // ws emits an unhandled `error` asynchronously when a CONNECTING socket closes.
     class ErrorOnCloseSocket extends FakeSocket {
       constructor() {
         super("manual");
@@ -339,6 +338,22 @@ describe("GPT-Live offer broker", () => {
       );
       expect(response.setHeader).toHaveBeenCalledWith("Access-Control-Allow-Origin", origin);
     }
+  });
+
+  it("passes operator instructions through the client-owned WebRTC request", async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => createCallResponse());
+    const { realtime, runAgentConsult } = makeBroker({ fetchImpl });
+    const reservation = await reserve(realtime, {
+      providerConfig: {},
+      model: "gpt-live-test",
+      runAgentConsult,
+      instructions: "Keep my answers brief.",
+    });
+    expect((await post(realtime, { token: reservation.clientSecret })).res.statusCode).toBe(200);
+    const body = fetchImpl.mock.calls[0]?.[1]?.body;
+    assert(typeof body === "string");
+    const { session } = JSON.parse(body);
+    expect(session.instructions).toContain("Keep my answers brief.");
   });
 
   it("uses a relative single-use offer route and normalizes voice", async () => {
@@ -511,7 +526,7 @@ describe("GPT-Live browser session lifecycle", () => {
         classified ? { type: "client", ack_filler: false } : { type: "client" },
       );
       if (!classified) {
-        expect(session.instructions).toBe("Keep my answers brief.");
+        expect(session.instructions).toContain("Keep my answers brief.");
         expect(session.initial_items).toEqual(
           request.initialItems.map(({ role, text }) => ({
             type: "message",

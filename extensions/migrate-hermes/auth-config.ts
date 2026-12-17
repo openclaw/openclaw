@@ -54,9 +54,7 @@ export function hasCurrentAuthProfileConfigConflict(
   try {
     config =
       (resolveMigrationConfigRuntime(ctx)?.current?.() as OpenClawConfig | undefined) ?? config;
-  } catch {
-    // Fall back to the planning snapshot; apply still rechecks inside mutate.
-  }
+  } catch {}
   return hasAuthProfileConfigConflict(config, profile, Boolean(ctx.overwrite));
 }
 
@@ -87,7 +85,6 @@ export async function applyAuthProfileConfigWithConflictCheck(params: {
           mode: params.profile.mode,
           ...(params.profile.email ? { email: params.profile.email } : {}),
           ...(params.profile.displayName ? { displayName: params.profile.displayName } : {}),
-          preferProfileFirst: false,
         });
         replaceConfigDraft(draft, next);
       },

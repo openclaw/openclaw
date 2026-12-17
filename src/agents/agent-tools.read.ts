@@ -2,7 +2,6 @@ import path from "node:path";
 import { asPositiveFiniteNumber } from "@openclaw/normalization-core/number-coercion";
 import type { Static, TSchema } from "typebox";
 import { Value } from "typebox/value";
-import { toErrorObject } from "../infra/errors.js";
 import { sniffMimeFromBase64 } from "../media/sniff-mime-from-base64.js";
 import { clampNumber } from "../utils.js";
 import {
@@ -20,9 +19,9 @@ import {
   createSandboxReadOperations,
 } from "./agent-tools.read.operations.js";
 import type { AnyAgentTool } from "./agent-tools.types.js";
+import { assertSandboxPathWithinAnyRoot } from "./agent-tools.workspace-roots.js";
 import {
   type ApplyPatchContainmentSource,
-  isSandboxRootEscapeError,
   withWorkspaceRecoveryHint,
 } from "./apply-patch-containment-hint.js";
 import { collectTextContentBlocks } from "./content-blocks.js";
@@ -31,6 +30,7 @@ import {
   type HostWorkspaceMutationOptions,
 } from "./host-mutation-operations.js";
 import type { ImageSanitizationLimits } from "./image-sanitization.js";
+import { getMemoryReadFooterForBudget } from "./knowledge-memory-scribe.js";
 import type { MemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import {
   mapContainerPathToWorkspaceRoot,
@@ -38,7 +38,6 @@ import {
   resolveSandboxPathMapping,
 } from "./path-policy.js";
 import type { AgentTool, AgentToolResult } from "./runtime/index.js";
-import { assertSandboxPath } from "./sandbox-paths.js";
 import type { SandboxFsBridge } from "./sandbox/fs-bridge.js";
 import {
   createEditTool,
@@ -61,13 +60,12 @@ import {
 } from "./skill-instruction-result.js";
 import { sanitizeToolResultImages } from "./tool-images.js";
 import {
+  DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS,
   resolveToolResultBudget,
   toolResultFitsBudget,
   type ToolResultBudget,
 } from "./tool-result-limits.js";
 
-// NOTE(steipete): Upstream read now does file-magic MIME detection; we keep the wrapper
-// to sanitize oversized images before they hit providers.
 type ToolContentBlock = AgentToolResult<unknown>["content"][number];
 type ImageContentBlock = Extract<ToolContentBlock, { type: "image" }>;
 type TextContentBlock = Extract<ToolContentBlock, { type: "text" }>;
@@ -92,7 +90,6 @@ type SkillReadContent = {
 
 export type SkillInstructionDeliveryCache = Map<string, Promise<boolean>>;
 
-/** Erase a schema-specific session tool only after its input passes that owned schema. */
 function eraseSessionFileTool<TParameters extends TSchema, TDetails>(
   tool: AgentTool<TParameters, TDetails>,
 ): AnyAgentTool<TDetails> {
@@ -226,8 +223,6 @@ async function executeReadWithAdaptivePaging(params: {
   modelBudget?: ToolResultBudget;
 }): Promise<AgentToolResult<ReadToolDetails>> {
   const userLimit = params.args.limit;
-  // Presence owns the slice: the native reader clamps non-positive limits to
-  // one line, which must not become permission to follow additional pages.
   const hasExplicitLimit = typeof userLimit === "number";
   const initialOffset = Math.floor(asPositiveFiniteNumber(params.args.offset) ?? 1);
   const initialLimit = hasExplicitLimit
@@ -254,6 +249,12 @@ async function executeReadWithAdaptivePaging(params: {
       delete pageArgs.cursor;
     }
     const pageResult = await params.base.execute(params.toolCallId, pageArgs, params.signal);
+    const receiptFooter = getMemoryReadFooterForBudget();
+    const modelBudget =
+      params.modelBudget ??
+      (receiptFooter
+        ? { maxChars: DEFAULT_MAX_LIVE_TOOL_RESULT_CHARS, maxContextChars: Infinity }
+        : undefined);
     firstResult ??= pageResult;
 
     const rawText = getToolResultText(pageResult);
@@ -270,7 +271,6 @@ async function executeReadWithAdaptivePaging(params: {
     const pageContinuation = truncation?.continuation;
     const pageText =
       pageContinuation || reachedEof ? stripReadContinuationNotice(rawText) : rawText;
-    // File data is independent of display notices; image/missing outcomes have only display text.
     const structuredContent = getReadResultContent(pageResult);
     const pageContent = structuredContent ?? pageText;
     const delimiter = page > 0 && next.kind === "line" ? "\n" : "";
@@ -278,15 +278,15 @@ async function executeReadWithAdaptivePaging(params: {
     const candidateContent = `${aggregatedContent}${delimiter}${pageContent}`;
     const continuationNotice = pageContinuation
       ? formatReadContinuationNotice(pageContinuation, params.maxBytes)
-      : "";
+      : receiptFooter;
 
     if (
       candidateBytes + Buffer.byteLength(continuationNotice, "utf8") > params.maxBytes ||
       Buffer.byteLength(candidateContent, "utf8") > params.maxBytes ||
-      !toolResultFitsBudget(candidateContent, params.modelBudget) ||
+      !toolResultFitsBudget(candidateContent, modelBudget) ||
       !toolResultFitsBudget(
         `${aggregatedText}${delimiter}${pageText}${continuationNotice}`,
-        params.modelBudget,
+        modelBudget,
       )
     ) {
       if (page > 0) {
@@ -303,6 +303,7 @@ async function executeReadWithAdaptivePaging(params: {
         structuredContent === undefined || !pageText.endsWith(pageContent)
           ? ""
           : pageText.slice(0, pageText.length - pageContent.length);
+      const budgetPrefix = displayPrefix + (pageContinuation ? "" : receiptFooter);
       const bounded = createBoundedReadTextPage({
         content: pageContent,
         startLine: next.offset,
@@ -313,9 +314,9 @@ async function executeReadWithAdaptivePaging(params: {
         limit: next.limit,
         maxBytes: params.maxBytes,
         pageMaxBytes:
-          Math.min(DEFAULT_MAX_BYTES, params.maxBytes) - Buffer.byteLength(displayPrefix, "utf8"),
-        prefix: displayPrefix,
-        modelBudget: params.modelBudget,
+          Math.min(DEFAULT_MAX_BYTES, params.maxBytes) - Buffer.byteLength(budgetPrefix, "utf8"),
+        prefix: budgetPrefix,
+        modelBudget,
         adaptive: true,
       });
       if (bounded.details.kind === "text") {
@@ -360,7 +361,6 @@ async function executeReadWithAdaptivePaging(params: {
 }
 
 function rewriteReadImageHeader(text: string, mimeType: string): string {
-  // session runtime uses: "Read image file [image/png]"
   if (text.startsWith("Read image file [") && text.endsWith("]")) {
     return `Read image file [${mimeType}]`;
   }
@@ -415,7 +415,6 @@ function normalizeReadResultDetails(
   if (result.details.kind !== "image") {
     return result;
   }
-  // Sanitization may resize an image or replace it with a diagnostic text block.
   const displayText = getToolResultText(result) ?? "";
   const image = result.content.find((block): block is ImageContentBlock => block.type === "image");
   if (image) {
@@ -428,44 +427,6 @@ function normalizeReadResultDetails(
   return { ...result, details: { kind: "text", content: displayText } };
 }
 
-async function assertSandboxPathWithinAnyRoot(params: {
-  cwd?: string;
-  filePath: string;
-  roots: readonly string[];
-  allowLinkedWorktrees?: boolean;
-}) {
-  let firstRootEscapeError: unknown;
-  const seen = new Set<string>();
-  for (const [index, candidateRoot] of params.roots.entries()) {
-    if (!candidateRoot) {
-      continue;
-    }
-    const root = path.resolve(candidateRoot);
-    if (seen.has(root)) {
-      continue;
-    }
-    seen.add(root);
-    try {
-      return await assertSandboxPath({
-        filePath: params.filePath,
-        cwd: index === 0 ? (params.cwd ?? root) : root,
-        root,
-        ...(index === 0 && params.allowLinkedWorktrees ? { allowLinkedWorktrees: true } : {}),
-      });
-    } catch (error) {
-      if (!isSandboxRootEscapeError(error)) {
-        throw error;
-      }
-      firstRootEscapeError ??= error;
-    }
-  }
-  throw toErrorObject(
-    firstRootEscapeError ?? new Error("Path guard has no configured roots."),
-    "Non-Error thrown",
-  );
-}
-
-/** Wrap a file tool with workspace guards and optional container path mapping. */
 export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
   tool: AnyAgentTool<TDetails>,
   root: string,
@@ -483,10 +444,9 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
     containmentSource?: ApplyPatchContainmentSource;
     bridge?: SandboxFsBridge;
     readPathValidation?: "bridge";
+    ownFile?: (resolvedHostPath: string) => Promise<string | undefined>;
   },
 ): AnyAgentTool<TDetails> {
-  // v2026.9.4 exposed bridges without descriptors. Preserve their host-root
-  // admission until a future breaking SDK contract can require pathMappings.
   const declaredMappings = options?.bridge?.pathMappings;
   const legacyBridge = options?.bridge && declaredMappings === undefined;
   const mounts =
@@ -519,10 +479,6 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
           normalizedRecord ??= { ...record };
           normalizedRecord[key] = filePath;
         }
-        // The bridge owns relative/host aliases and effective mount selection.
-        // Admission still uses this tool's allowed roots. Reads delegate the
-        // physical boundary to the bridge, which resolves container aliases;
-        // mutation/list guards retain their selected host boundary check.
         const guardPath =
           options?.bridge && !legacyBridge
             ? options.bridge.resolvePath({
@@ -535,14 +491,20 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
         const guardedRoot = workspaceMapping?.mapping.hostRoot ?? root;
         const sandboxPath = workspaceMapping?.hostPath ?? candidate;
         const additionalRoots = workspaceMapping ? [] : (options?.additionalRoots ?? []);
-        let sandboxResult: Awaited<ReturnType<typeof assertSandboxPathWithinAnyRoot>> | undefined;
+        let sandboxResult: { resolved: string } | undefined;
+        const ownPath = options?.bridge
+          ? undefined
+          : await options?.ownFile?.(path.resolve(sandboxPath));
         try {
           if (options?.bridge && !legacyBridge && !workspaceMapping) {
             throw new Error(
               `Path escapes sandbox root (${options.containerWorkdir ?? root}): ${guardPath}`,
             );
           }
-          if (!options?.bridge || legacyBridge || options.readPathValidation !== "bridge") {
+          if (
+            !ownPath &&
+            (!options?.bridge || legacyBridge || options.readPathValidation !== "bridge")
+          ) {
             sandboxResult = await assertSandboxPathWithinAnyRoot({
               cwd: !workspaceMapping ? options?.resolutionCwd : undefined,
               filePath: sandboxPath,
@@ -560,7 +522,7 @@ export function wrapToolWorkspaceRootGuardWithOptions<TDetails>(
         if (options?.normalizeGuardedPathParams && record) {
           normalizedRecord ??= { ...record };
           normalizedRecord[key] =
-            options.bridge && !legacyBridge ? guardPath : sandboxResult!.resolved;
+            options.bridge && !legacyBridge ? guardPath : (sandboxResult?.resolved ?? ownPath);
         }
       }
       return tool.execute(toolCallId, normalizedRecord ?? args, signal, onUpdate);
@@ -594,7 +556,6 @@ function withSandboxToolAbortSignal<TDetails>(
   };
 }
 
-/** Preserve the sandbox namespace before session tools use host path resolution. */
 export function wrapSandboxFileToolPath(
   tool: AnyAgentTool,
   params: Pick<SandboxToolParams, "root" | "bridge"> & { defaultPath?: string },
@@ -616,8 +577,6 @@ export function wrapSandboxFileToolPath(
         filePath: resolveContainerPathCandidate(normalized),
         cwd: params.root,
       });
-      // Session write/edit/list resolve relative inputs with host path APIs.
-      // Preserve container intent so a second lookup cannot choose another bind.
       return tool.execute(
         toolCallId,
         { ...record, path: resolved.containerPath },
@@ -709,7 +668,6 @@ export function createOpenClawReadTool(
       assertRequiredParams(normalizedRecord, REQUIRED_PARAM_GROUPS.read, base.name);
       const filePath =
         typeof normalizedRecord?.path === "string" ? normalizedRecord.path : "<unknown>";
-      // Daily journals may not exist yet; let the concrete reader own filesystem errors.
       const implicitlyOptional =
         normalizedRecord?.optional === undefined && isDailyMemoryReadPath(filePath);
       const result = await executeReadWithAdaptivePaging({
@@ -733,7 +691,6 @@ export function createOpenClawReadTool(
   };
 }
 
-/** Serve exact non-filesystem skill locators before workspace path guards run. */
 export function wrapReadToolWithSkillContent(
   tool: AnyAgentTool<ReadToolDetails>,
   skills: readonly SkillReadContent[] | undefined,
@@ -813,8 +770,6 @@ export function wrapReadToolWithSkillContent(
         delivery = new Promise<boolean>((resolve) => {
           settleDelivery = resolve;
         });
-        // The resolved promise covers sequential and concurrent reads without
-        // changing prior transcript bytes. The compaction owner clears it.
         instructionDeliveryCache.set(instructionPath, delivery);
       }
       const resetDelivery = () => {
@@ -840,8 +795,6 @@ export function wrapReadToolWithSkillContent(
               options,
             ))
           : tool;
-      // Instructions that fit are served whole, ignoring stray paging arguments. Larger
-      // ones page through the normal read continuation, whose notice fits the budget.
       const readArgs: Record<string, unknown> = { ...record, path: normalizedPath };
       const { offset, limit, cursor, ...instructionArgs } = readArgs;
       try {
@@ -869,5 +822,3 @@ export function wrapReadToolWithSkillContent(
     },
   };
 }
-
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

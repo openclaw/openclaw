@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { pauseVirtualClock } from "../test-helpers/control-ui-e2e.ts";
 import { createControlUiSessionRow as sessionRow } from "../test-helpers/control-ui-session-fixtures.ts";
+import { controlUiE2eBuiltModuleRequest } from "./control-ui-built-module.test-support.ts";
+import { holdModuleResponse } from "./control-ui-e2e-suite.test-support.ts";
 import * as ui from "./session-management.compact.test-support.ts";
 import * as support from "./session-management.test-support.ts";
 
@@ -57,15 +59,27 @@ suite.define(() => {
         await gateway.resolveDeferred("connect");
         await sidebar.and(page.locator('[data-snapshot-state="live"]')).waitFor();
 
-        await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, peerKey));
-        await gateway.waitForRequest("connect");
-        await sidebar.and(page.locator('[data-snapshot-state="cached"]')).waitFor();
-        await toggle.waitFor();
-        await support.captureUiProof(suite, page, "sidebar-disclosure-reload.png");
-        expect(await toggle.getAttribute("aria-expanded")).toBe("false");
-        expect(await childRow.count()).toBe(0);
+        const route = await holdModuleResponse(
+          page,
+          controlUiE2eBuiltModuleRequest("ui/src/pages/chat/route-loader.ts"),
+        );
+        try {
+          await page.goto(support.controlUiSessionUrl(suite.server.baseUrl, peerKey), {
+            waitUntil: "domcontentloaded",
+          });
+          await route.request;
+          await gateway.waitForRequest("connect");
+          await sidebar.and(page.locator('[data-snapshot-state="cached"]')).waitFor();
+          await toggle.waitFor();
+          await support.captureUiProof(suite, page, "sidebar-disclosure-reload.png");
+          expect(await toggle.getAttribute("aria-expanded")).toBe("false");
+          expect(await childRow.count()).toBe(0);
+        } finally {
+          route.release();
+        }
         await gateway.resolveDeferred("connect");
         await sidebar.and(page.locator('[data-snapshot-state="live"]')).waitFor();
+        await ui.sessionRows(sidebar)(peerKey).locator('[aria-current="page"]').waitFor();
         expect(await toggle.getAttribute("aria-expanded")).toBe("false");
       },
       { colorScheme: "dark", serviceWorkers: "block" },

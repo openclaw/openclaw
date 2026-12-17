@@ -480,7 +480,6 @@ describe("owned plugin inspections", () => {
         const rejected = expect(release).rejects.toMatchObject({
           errors: fixtures.flatMap((fixture) => disposalError(fixture).errors),
         });
-        // Neither paused disposer may prevent its sibling from starting.
         await Promise.all(fixtures.map((fixture) => fixture.state.disposalStarted.promise));
         for (const fixture of fixtures) {
           expect(fixture.connection().database.isOpen).toBe(true);

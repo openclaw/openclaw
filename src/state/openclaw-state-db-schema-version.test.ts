@@ -25,6 +25,8 @@ import {
   assertSupportedStateSchemaVersion,
   CONTENT_VERSION_KEY,
   readStateSchemaContentVersion,
+  readStateSchemaContentVersionRow,
+  readStateSchemaVersionMetadata,
 } from "./openclaw-state-db-schema-version.js";
 import { closeOpenClawStateDatabaseAsync, openOpenClawStateDatabase } from "./openclaw-state-db.js";
 import { reconcileOpenClawStateSchemaPublicationAsync } from "./openclaw-state-schema-publication.async.js";
@@ -78,6 +80,32 @@ const read = (database: DatabaseSync, published?: number) =>
   runSqliteReadOperationSync(database, () => readStateSchemaContentVersion(database, published));
 
 describe("shared-state content version facts", () => {
+  it.each(["absent table", "absent row", "present row"] as const)(
+    "reads the previous writer with content metadata (%s) without caching row values",
+    (content) => {
+      const database = openDatabase(content === "present row" ? { marker: 11 } : {});
+      if (content === "absent table") {
+        database.exec("DROP TABLE config_machine_state");
+      }
+      database.exec(`
+        CREATE TABLE schema_meta (meta_key TEXT PRIMARY KEY, app_version TEXT);
+        INSERT INTO schema_meta VALUES ('primary', '2026.11.6');
+      `);
+      const beforeAdmission = readStateSchemaVersionMetadata(database);
+      expect(beforeAdmission?.app_version).toBe("2026.11.6");
+      if (content === "present row") {
+        expect(readStateSchemaContentVersionRow(database)?.value_json).toBe("11");
+      } else if (content === "absent row") {
+        expect(readStateSchemaContentVersionRow(database)).toBeUndefined();
+      } else {
+        expect(() => readStateSchemaContentVersionRow(database)).toThrow(/no such table/);
+      }
+      database.exec("UPDATE schema_meta SET app_version = '2026.11.13'");
+      expect(readStateSchemaVersionMetadata(database)?.app_version).toBe("2026.11.13");
+      expect(beforeAdmission?.app_version).toBe("2026.11.6");
+    },
+  );
+
   it.each([
     { marker: undefined, expected: [13, 7, 5] },
     { marker: 11, expected: [13, 11, 11] },
@@ -289,7 +317,6 @@ async function createDeferredState() {
   const options = { env: { OPENCLAW_STATE_DIR: tempDirs.make("state-publication-worker-") } };
   const { db } = openOpenClawStateDatabase(options);
   const run = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } }, options);
-  // Model completed content migration while the running legacy updater retains its version floor.
   db.prepare(
     "INSERT INTO config_machine_state (state_key, value_json, updated_at_ms) VALUES (?, ?, ?)",
   ).run("state.schema.contentVersion", String(OPENCLAW_STATE_SCHEMA_VERSION), Date.now());
@@ -317,7 +344,6 @@ describe("shared state schema publication worker", () => {
       });
       sql.expectIdle();
 
-      // Use persisted times, not fake worker clocks or a real grace-period wait.
       const finishedAtMs = Date.now() - 10 * 60_000;
       db.prepare(
         "UPDATE update_runs SET status = 'succeeded', phase = 'finished', finished_at_ms = ?, updated_at_ms = ? WHERE run_id = ?",
@@ -336,7 +362,6 @@ describe("shared state schema publication worker", () => {
       sql.clear();
       expect(await reconcileOpenClawStateSchemaPublicationAsync(options)).toBeUndefined();
       sql.expectIdle();
-      // Keep the original connection: reopening would hide a missing fact publication.
       expect(db.prepare("PRAGMA user_version").get()).toEqual({
         user_version: OPENCLAW_STATE_SCHEMA_VERSION,
       });

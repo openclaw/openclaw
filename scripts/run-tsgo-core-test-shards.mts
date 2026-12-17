@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-// Run bounded test graphs in fresh processes so one shard's checker heap cannot
-// accumulate while the next shard loads.
 import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import path from "node:path";
@@ -9,6 +7,7 @@ import type { CoreTsgoGraph } from "./check-tsgo-core-boundary.mts";
 import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { withDistArtifactOwnership } from "./lib/dist-artifact-ownership.mts";
 import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
+import { hasUnjoinedWork } from "./lib/managed-child-process.mts";
 import { resolveRepoRoot } from "./lib/repo-root.mjs";
 import {
   expandTsgoExecutionGraphs,
@@ -27,24 +26,25 @@ import { isCiLikeEnv } from "./lib/vitest-local-scheduling.mts";
 import { prepareTsgoCommand, runPreparedTsgoCommand } from "./run-tsgo.mts";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
-async function runShard(config: string, env: NodeJS.ProcessEnv, evidenceId: string) {
-  const command = prepareTsgoCommand(
-    // These graphs have no project references. Project mode rechecks root
-    // membership even when a restored build-info file is newer than a new root.
+async function runShard(
+  config: string,
+  env: NodeJS.ProcessEnv,
+  evidenceId: string,
+  concurrency: number,
+) {
+  const command = await prepareTsgoCommand(
     [
       "-p",
       config,
       "--incremental",
-      // The package command pins this config's cache at the repository root.
       ...(config === "test/tsconfig/tsconfig.test.root.json"
         ? ["--tsBuildInfoFile", ".artifacts/tsgo-cache/test-root.tsbuildinfo"]
         : []),
     ],
     env,
     repoRoot,
+    concurrency,
   );
-  // One owner joins each native compiler. A second wrapper's escalation deadline
-  // can kill the cleanup owner before it releases its artifact claim.
   let verified = false;
   const code = command
     ? await runPreparedTsgoCommand(command, {
@@ -57,25 +57,23 @@ async function runShard(config: string, env: NodeJS.ProcessEnv, evidenceId: stri
   return { code, verified };
 }
 
-/** Runs selected canonical graphs under the same output and child-process owner. */
 async function runTsgoCoreTestShards(
   shards: readonly { name: string; config: string }[],
   options: { concurrency?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<number> {
   const executionGraphs = expandTsgoExecutionGraphs(shards);
-  // Root partitions bound one large checker heap. Concurrent partitions would
-  // reconstruct that aggregate peak, including callers that request CI overlap.
   const isRootPartition = (graph: { config: string }) =>
     TSGO_ROOT_TEST_SHARDS.some((root) => root.config === graph.config);
   const hasRootPartitions = executionGraphs.some(isRootPartition);
-  const concurrency = hasRootPartitions ? 1 : (options.concurrency ?? 1);
+  const concurrency = Math.min(
+    hasRootPartitions ? 1 : (options.concurrency ?? 1),
+    executionGraphs.length,
+  );
   const env = resolveLocalCheckEnv(options.env ?? process.env);
   const evidenceMode = env.OPENCLAW_CI_STATIC_EVIDENCE === "1" && process.platform !== "win32";
   const ci = isCiLikeEnv(env);
   const id = randomUUID();
   const leaves: string[] = [];
-  // The batch owns outputs once; its existing compiler concurrency stays intact
-  // without children waiting to reacquire their parent's lock.
   const resultCode = await withDistArtifactOwnership(repoRoot, async () => {
     const queue = executionGraphs.map((shard, index) => ({
       ...shard,
@@ -83,31 +81,32 @@ async function runTsgoCoreTestShards(
     }));
     let failureCode = 0;
     let stopped = false;
-    const workers = Array.from({ length: Math.min(concurrency, queue.length) }, async () => {
+    const workers = Array.from({ length: concurrency }, async () => {
       for (;;) {
         const shard = queue.shift();
         if (!shard || stopped) {
           return;
         }
         const startedAt = performance.now();
-        const { code, verified } = await runShard(shard.config, env, shard.evidenceId).catch(
-          (error: unknown) => {
-            stopped = true;
-            failureCode = 1;
-            throw error;
-          },
-        );
+        const { code, verified } = await runShard(
+          shard.config,
+          env,
+          shard.evidenceId,
+          concurrency,
+        ).catch((error: unknown) => {
+          stopped = true;
+          failureCode = 1;
+          throw error;
+        });
         console.error(
           `[tsgo:${shard.name}] ${code === 0 ? "passed" : `failed (exit ${code})`} in ${((performance.now() - startedAt) / 1000).toFixed(1)}s`,
         );
-        // Preserve stop statuses so outer CI collectors also stop admitting work.
         if (code !== 0 && (failureCode === 0 || code === 124 || code >= 128)) {
           failureCode = code;
         }
         if (verified) {
           leaves.push(shard.evidenceId);
         }
-        // Watchdogs and termination do not admit another compiler graph.
         if (
           code === 124 ||
           code >= 128 ||
@@ -136,7 +135,6 @@ async function runTsgoCoreTestShards(
   return resultCode;
 }
 
-/** Owns one changed-check execution; plans never retain compiler inventories. */
 export function createChangedCoreTestCheck(
   paths: readonly string[],
   env: NodeJS.ProcessEnv,
@@ -179,7 +177,6 @@ export function createChangedCoreTestCheck(
   };
 }
 
-/** Preflight selects compiler consumers once; executing rows retain their existing owners. */
 export async function createChangedCiTypeCheckPlan(
   paths: readonly string[],
   options: { cwd?: string; coreBoundaryOwner?: "additional-checks" } = {},
@@ -196,9 +193,7 @@ export async function createChangedCiTypeCheckPlan(
     compilerPaths.every((file) => file.startsWith("extensions/"))
       ? "noncore"
       : "all";
-  // Only ordinary extension paths can rely on the parallel core boundary.
-  // Aliases can have different names in compiler inventories; retain all graphs.
-  const physicalExtensionInputs = () => {
+  const physicalInputs = () => {
     try {
       return compilerPaths.every((file) => {
         const absolute = path.resolve(cwd, file);
@@ -212,23 +207,21 @@ export async function createChangedCiTypeCheckPlan(
       return false;
     }
   };
-  if (scope === "noncore" && !physicalExtensionInputs()) {
+  if (scope === "noncore" && !physicalInputs()) {
     return { mode: "full", graphs: TSGO_CI_GRAPHS };
   }
   const { inspectCiTsgoCheckGraphs } = await import("./check-tsgo-core-boundary.mts");
   const inspected = await inspectCiTsgoCheckGraphs({ cwd, scope });
   const selected =
     compilerPaths.every((file) => existsSync(path.resolve(cwd, file))) &&
-    (scope !== "noncore" || physicalExtensionInputs())
+    (!(scope === "noncore" || compilerPaths.some((file) => file.endsWith(".json"))) ||
+      physicalInputs())
       ? selectChangedCiTsgoGraphs(paths, inspected, { scope })
       : undefined;
   return { mode: selected ? "changed" : "full", graphs: selected ?? TSGO_CI_GRAPHS };
 }
 
 if (isDirectRunUrl(process.argv[1], import.meta.url)) {
-  // Each graph is a serial single-project build, so tsgo gains little past four
-  // cores; CI stripe jobs opt into overlapping fresh child processes to use the
-  // idle cores. Local runs stay serial to keep the heap-bounded default.
   const concurrencyFlagIndex = process.argv.indexOf("--concurrency");
   let concurrency = 1;
   if (concurrencyFlagIndex >= 0) {
@@ -240,7 +233,6 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     }
   }
 
-  // Stripe ownership is defined by the complete registry, before consumer narrowing.
   const stripeFlagIndex = process.argv.indexOf("--stripe");
   let stripeShards;
   if (stripeFlagIndex >= 0) {
@@ -291,11 +283,12 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     try {
       boundaryCode = await check.checkBoundary();
     } catch (error) {
+      if (hasUnjoinedWork(error)) {
+        throw error;
+      }
       console.error(error);
       boundaryCode = 1;
     }
-    // Termination does not admit another compiler; ordinary boundary failures
-    // still leave the canonical graphs available for independent type diagnostics.
     if (boundaryCode >= 128) {
       process.exitCode = boundaryCode;
     } else {
@@ -304,8 +297,6 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
         typesCode === 124 || typesCode >= 128 ? typesCode : boundaryCode || typesCode;
     }
   } else {
-    // CI stripes split the serial shard sequence across parallel jobs; the
-    // stripe union is exactly the full shard list, so coverage is unchanged.
     let shards = stripeShards;
     if (!shards) {
       const requestedGroup = process.argv[2];
