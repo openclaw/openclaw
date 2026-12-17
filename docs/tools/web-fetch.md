@@ -142,9 +142,9 @@ exists. If cancellation occurs during fetching, fallback processing, or
 connection cleanup, OpenClaw rejects the call instead of returning success or
 adding a result to the fetch cache.
 
-Readability extraction stops waiting when the fetch is canceled or its request
-timeout expires. Extraction already admitted to a worker finishes under the
-existing HTML limits; its late result is discarded.
+Readability extraction stops when the fetch is canceled or its request timeout
+expires. The worker running it is stopped too, so a page that is slow to
+extract does not keep using CPU after the fetch ends.
 
 ## Config
 
@@ -246,8 +246,19 @@ If Readability extraction fails, `web_fetch` can fall back to
 ```
 
 `plugins.entries.firecrawl.config.webFetch.apiKey` is optional and supports SecretRef objects.
-Legacy `tools.web.fetch.firecrawl.*` config auto-migrates to
-`plugins.entries.firecrawl.config.webFetch` via `openclaw doctor --fix`.
+`openclaw doctor --fix` moves legacy `tools.web.fetch.firecrawl` options to
+`plugins.entries.firecrawl.config.webFetch`. Existing plugin values take precedence.
+
+<Warning>
+  The old `tools.web.fetch.firecrawl.enabled: false` switch disabled only the fetch
+  fallback. Doctor removes the switch. Migrating Firecrawl search settings or
+  other fetch options can enable the plugin. If `plugins.entries.firecrawl.enabled`
+  is unset, doctor can also enable Firecrawl from existing `webFetch` settings.
+
+Review `tools.web.fetch.provider` before applying the repair. Omitting the provider
+allows automatic selection. To disable Firecrawl entirely, set
+`plugins.entries.firecrawl.enabled: false`. This also disables Firecrawl search and scrape.
+</Warning>
 
 <Note>
   If you configure a Firecrawl API-key SecretRef and it is unresolved with no

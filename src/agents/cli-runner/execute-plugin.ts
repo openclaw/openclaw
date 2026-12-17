@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { stripSystemPromptCacheBoundary } from "@openclaw/ai/internal/shared";
 import { clampPositiveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { CliBackendTurnStatus } from "../../plugins/cli-backend-turn-status.types.js";
 import type {
   CliBackendExecuteV2,
@@ -292,6 +293,7 @@ export async function executePluginOwnedProcess(params: {
   sessionId?: string;
   noOutputTimeoutMs: number;
   consumeStdout: (chunk: string) => void;
+  parsedTerminalCount?: () => number;
   onOutstandingWorkChange?: (active: boolean) => void;
   activeToolCount?: () => number;
   compactionActive?: () => boolean;
@@ -454,6 +456,10 @@ export async function executePluginOwnedProcess(params: {
       context: params.context,
       signal,
     });
+    const prepare = scheduledNoticePrompt(run.runId);
+    if (prepare) {
+      await prepare("transport");
+    }
     const execution = params.execute({
       command,
       argv0: params.executionArgv0,
@@ -531,14 +537,6 @@ export async function executePluginOwnedProcess(params: {
         outstanding.replayUnsafe = true;
         throw new Error("CLI plugin runtime emitted an invalid structured stream event.");
       }
-      if (next.value.type === "result" && next.value.openclaw_interim_result !== true) {
-        terminalResult =
-          terminalResult === "error" ||
-          next.value.is_error === true ||
-          (typeof next.value.subtype === "string" && next.value.subtype.startsWith("error_"))
-            ? "error"
-            : "success";
-      }
       if (
         next.value.type === "system" &&
         next.value.subtype === "background_tasks_changed" &&
@@ -547,7 +545,17 @@ export async function executePluginOwnedProcess(params: {
         outstanding.background = next.value.tasks.filter(isRecord).length;
         reportOutstandingWork();
       }
+      const before = params.parsedTerminalCount?.();
       params.consumeStdout(`${JSON.stringify(next.value)}\n`);
+      const accepted = before === undefined || params.parsedTerminalCount?.() !== before;
+      if (next.value.type === "result" && next.value.openclaw_interim_result !== true && accepted) {
+        terminalResult =
+          terminalResult === "error" ||
+          next.value.is_error === true ||
+          (typeof next.value.subtype === "string" && next.value.subtype.startsWith("error_"))
+            ? "error"
+            : "success";
+      }
       outstanding.observed = true;
       if (
         !(next.value.type === "system" && next.value.subtype === "init") &&

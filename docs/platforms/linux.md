@@ -17,9 +17,8 @@ installation.
 
 The OpenClaw Linux companion is a Tauri desktop app for local and remote
 Gateways. On Windows, the native [Windows Hub](/platforms/windows#recommended-windows-hub)
-is recommended; this cross-platform [Tauri app](/platforms/windows#backup-tauri-desktop-app)
-is the backup, available in regular OpenClaw releases with bundled Bun for a local
-Windows Gateway. On Linux, it:
+is recommended; stable Windows downloads for this cross-platform
+[Tauri app](/platforms/windows#backup-tauri-desktop-app) are paused. On Linux, it:
 
 - automatically sets up a local Gateway for fresh installs, with manual local,
   discovered remote, direct URL, and SSH choices available if setup fails
@@ -155,8 +154,8 @@ streaming only. Other device commands belong to the [CLI node host](/cli/node) a
 [Linux Node plugin](/platforms/linux#node-capabilities).
 
 The [native macOS app](/platforms/macos) and [Windows Hub](/platforms/windows)
-are separate applications. Windows Hub is the recommended Windows app; this
-Tauri shell is the backup. The macOS Tauri build remains an opt-in test bundle.
+are separate applications. Windows Hub is the recommended Windows app; stable
+Windows Tauri downloads are paused. The macOS Tauri build remains an opt-in test bundle.
 See the platform pages for requirements and capabilities.
 
 ### Gateway selection
@@ -522,6 +521,7 @@ draft. If the queued message was canceled in another window, press Send after
 reconnecting to send it again without editing it. Reconnecting alone does not resend it.
 If the message had already started and was then stopped, pressing Send recovers
 the stopped reply and clears the draft without starting another turn.
+After a confirmed failure, press **Send** again to retry without editing the draft.
 
 To stop a streaming reply, type `/stop` and press Return. Quick Chat clears the
 composer once the Gateway acknowledges the command, including when there was

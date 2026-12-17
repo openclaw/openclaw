@@ -43,6 +43,7 @@ type GuestGatewayOptions = {
     state: Awaited<ReturnType<typeof createOpenClawTestState>>,
   ) => Promise<OpenClawConfig["plugins"]>;
   tools?: OpenClawConfig["tools"];
+  worktreeMaxCount?: OpenClawConfig["worktreeMaxCount"];
   onInvitedEvent?: (event: GatewayEvent) => void;
   onSenderEvent?: (event: GatewayEvent) => void;
 };
@@ -186,6 +187,7 @@ async function startInvitedGuestGateway(
     scopes: guestScopes,
     onEvent: (event) => events.guest.push(event),
     cfg: {
+      worktreeMaxCount: options.worktreeMaxCount,
       agents: {
         defaults: {
           workspace: state.workspaceDir,

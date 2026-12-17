@@ -15,6 +15,7 @@ import {
 import { nativeTypeScriptToolchainFiles } from "./native-typescript-toolchain.mts";
 import { resolveInstalledNativeTypeScriptCompiler } from "./native-typescript.mts";
 import { isRecord } from "./record-shared.mjs";
+import type { NativeDeclarationScratch } from "./tsdown-declaration-inputs.mts";
 import {
   TSDOWN_MAX_OLD_SPACE_MB_ENV,
   tsdownBudgetAdmitsParallelNativeWork,
@@ -34,6 +35,7 @@ type NativeCompilationOptions = {
   compilerRoot?: string;
   assertInput?: (file: string) => string;
   emit?: boolean;
+  scratch?: NativeDeclarationScratch;
 };
 
 type NativeApiModule = typeof import("typescript/async");
@@ -109,6 +111,7 @@ export async function compileNativeProject({
   compilerRoot,
   assertInput,
   emit = true,
+  scratch,
 }: NativeCompilationOptions) {
   const boundary = assertInput ? createDeclarationInputBoundary(cwd) : undefined;
   const root = boundary?.root ?? path.resolve(cwd);
@@ -119,7 +122,9 @@ export async function compileNativeProject({
   const admittedConfig = admit(configFile);
   const artifacts = admit(path.join(root, ".artifacts"));
   fs.mkdirSync(artifacts, { recursive: true });
-  const stage = fs.mkdtempSync(path.join(artifacts, "native-declarations-"));
+  const stage = scratch
+    ? admit(scratch.stage)
+    : fs.mkdtempSync(path.join(artifacts, "native-declarations-"));
   let api: API | undefined;
   let view: ReturnType<typeof createDeclarationFileSystem> | undefined;
   try {
@@ -127,7 +132,9 @@ export async function compileNativeProject({
     const binary = compiler.executable;
     const compilerPackage = admit(compiler.packageJson);
     nativeTypeScriptToolchainFiles(compilerPackage, admit);
-    const config = path.join(path.dirname(admittedConfig), `${path.basename(stage)}.tsconfig.json`);
+    const config = scratch
+      ? admit(scratch.configFile)
+      : path.join(path.dirname(admittedConfig), `${path.basename(stage)}.tsconfig.json`);
     const virtualFiles = new Map([
       [config, JSON.stringify({ extends: admittedConfig, compilerOptions })],
     ]);
@@ -261,7 +268,9 @@ export async function compileNativeProject({
     try {
       await api?.close();
     } finally {
-      fs.rmSync(stage, { recursive: true, force: true });
+      if (!scratch) {
+        fs.rmSync(stage, { recursive: true, force: true });
+      }
     }
   }
 }
@@ -278,6 +287,7 @@ async function compileDeclarationsWithCompilerCli({
   compilerOptions,
   compilerRoot,
   assertInput,
+  scratch,
 }: Omit<NativeCompilationOptions, "roots" | "emit" | "diagnostics"> & { roots: string[] }) {
   const boundary = createDeclarationInputBoundary(cwd);
   const root = boundary.root;
@@ -289,7 +299,9 @@ async function compileDeclarationsWithCompilerCli({
   readNativeTypeScriptConfig({ cwd: root, configFileName: config, assertInput: admit });
   const artifacts = admit(path.join(root, ".artifacts"));
   fs.mkdirSync(artifacts, { recursive: true });
-  const stage = fs.mkdtempSync(path.join(artifacts, "native-declarations-"));
+  const stage = scratch
+    ? admit(scratch.stage)
+    : fs.mkdtempSync(path.join(artifacts, "native-declarations-"));
   let leaf: string | undefined;
   try {
     const compiler = await resolveNativeCompiler(compilerRoot);
@@ -322,7 +334,9 @@ async function compileDeclarationsWithCompilerCli({
       .filter((file) => /\.d\.[cm]?ts$/u.test(file))
       .map((file) => admit(path.resolve(path.dirname(config), file)));
     const output = path.join(stage, "out");
-    leaf = path.join(path.dirname(config), `${path.basename(stage)}.tsconfig.json`);
+    leaf = scratch
+      ? admit(scratch.configFile)
+      : path.join(path.dirname(config), `${path.basename(stage)}.tsconfig.json`);
     fs.writeFileSync(
       leaf,
       JSON.stringify({
@@ -349,6 +363,7 @@ async function compileDeclarationsWithCompilerCli({
             : { singleThreaded: true }),
         },
       }),
+      { flag: "wx" },
     );
     const compiled = await run(["-p", leaf, "--listFiles"]);
     const lines = compiled.output.replace(/\r?\n$/u, "").split(/\r?\n/u);
@@ -375,10 +390,12 @@ async function compileDeclarationsWithCompilerCli({
     }
     return { inputs, outputFiles };
   } finally {
-    if (leaf) {
-      fs.rmSync(leaf, { force: true });
+    if (!scratch) {
+      if (leaf) {
+        fs.rmSync(leaf, { force: true });
+      }
+      fs.rmSync(stage, { recursive: true, force: true });
     }
-    fs.rmSync(stage, { recursive: true, force: true });
   }
 }
 

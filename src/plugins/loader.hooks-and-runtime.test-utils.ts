@@ -14,6 +14,8 @@ import {
   writePlugin,
 } from "./loader.test-fixtures.js";
 import {
+  writeSimplePlugin,
+  loadAllowedPlugin,
   withStateDir,
   loadRegistryFromSinglePlugin,
   expectDiagnosticContaining,
@@ -631,11 +633,7 @@ ${channelPluginSource({
       useBundledSetupEntryContract: true,
       bundledSetupRuntimeError: "broken setup runtime setter",
     });
-    const helperPlugin = writePlugin({
-      id: "setup-runtime-helper-test",
-      filename: "setup-runtime-helper-test.cjs",
-      body: `module.exports = { id: "setup-runtime-helper-test", register() {} };`,
-    });
+    const helperPlugin = writeSimplePlugin("setup-runtime-helper-test");
 
     const registry = loadSetupPlugins({
       paths: [built.pluginDir, helperPlugin.file],
@@ -672,11 +670,7 @@ ${channelPluginSource({
       bundledSetupRuntimeRoutePath: "/setup-runtime-route-error",
       bundledSetupRuntimeRegisterError: "broken setup-runtime registrar",
     });
-    const helperPlugin = writePlugin({
-      id: "setup-runtime-route-helper-test",
-      filename: "setup-runtime-route-helper-test.cjs",
-      body: `module.exports = { id: "setup-runtime-route-helper-test", register() {} };`,
-    });
+    const helperPlugin = writeSimplePlugin("setup-runtime-route-helper-test");
 
     const registry = loadSetupPlugins({
       paths: [built.pluginDir, helperPlugin.file],
@@ -803,7 +797,6 @@ ${channelPluginSource({
 
     const healthy = writePlugin({
       id: "healthy-channel",
-      filename: "healthy-channel.cjs",
       body: channelPluginSource({
         pluginId: "healthy-channel",
         channelId: "healthy-chat",
@@ -874,7 +867,6 @@ ${channelPluginSource({
 
     const healthy = writePlugin({
       id: "healthy-after-register-throw",
-      filename: "healthy-after-register-throw.cjs",
       body: channelPluginSource({
         pluginId: "healthy-after-register-throw",
         channelId: "healthy-after-register-throw-chat",
@@ -1103,7 +1095,6 @@ ${channelPluginSource({
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "hook-policy",
-      filename: "hook-policy.cjs",
       registration: `api.on("before_prompt_build", () => ({ prependContext: "prepend" }));
       api.on("before_model_resolve", () => ({
         modelOverride: "demo-model",
@@ -1146,7 +1137,6 @@ ${channelPluginSource({
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "next-turn-policy",
-      filename: "next-turn-policy.cjs",
       registration: `void api.session.workflow.enqueueNextTurnInjection({
         sessionKey: "global",
         agentId: "work",
@@ -1185,7 +1175,6 @@ ${channelPluginSource({
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "hook-policy-default",
-      filename: "hook-policy-default.cjs",
       registration: `api.on("before_prompt_build", () => ({ prependContext: "prepend" }));`,
     });
 
@@ -1210,7 +1199,6 @@ ${channelPluginSource({
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "hook-timeouts",
-      filename: "hook-timeouts.cjs",
       registration: `api.on("before_prompt_build", () => ({ prependContext: "prepend" }), { timeoutMs: 5000 });
       api.on("before_model_resolve", () => ({ providerOverride: "demo-provider" }));`,
     });
@@ -1383,7 +1371,6 @@ ${channelPluginSource({
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "tool-result-middleware-no-timeout",
-      filename: "tool-result-middleware-no-timeout.cjs",
       registration: `api.registerAgentToolResultMiddleware(() => new Promise(() => {}), {
         runtimes: ["openclaw"],
       });`,
@@ -1391,10 +1378,7 @@ ${channelPluginSource({
     updatePluginManifest(plugin, {
       contracts: { agentToolResultMiddleware: ["openclaw"] },
     });
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: { allow: ["tool-result-middleware-no-timeout"] },
-    });
+    const registry = loadAllowedPlugin(plugin);
     const middleware = registry.agentToolResultMiddlewares[0];
     if (!middleware) {
       throw new Error("expected tool-result middleware registration");
@@ -1429,13 +1413,9 @@ ${channelPluginSource({
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "after-tool-call-option-timeout",
-      filename: "after-tool-call-option-timeout.cjs",
       registration: `api.on("after_tool_call", () => new Promise(() => {}), { timeoutMs: 30 });`,
     });
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: { allow: ["after-tool-call-option-timeout"] },
-    });
+    const registry = loadAllowedPlugin(plugin);
     const logger = { debug: vi.fn(), error: vi.fn(), warn: vi.fn() };
     const runner = createHookRunner(registry, { logger });
 
@@ -1457,7 +1437,6 @@ ${channelPluginSource({
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "conversation-hooks",
-      filename: "conversation-hooks.cjs",
       registration: `api.on("before_model_resolve", () => undefined);
       api.on("agent_turn_prepare", () => undefined);
       api.on("before_prompt_build", () => undefined);
@@ -1469,12 +1448,7 @@ ${channelPluginSource({
       api.on("before_agent_run", () => undefined);`,
     });
 
-    const registry = loadRegistryFromSinglePlugin({
-      plugin,
-      pluginConfig: {
-        allow: ["conversation-hooks"],
-      },
-    });
+    const registry = loadAllowedPlugin(plugin);
 
     expect(registry.typedHooks).toStrictEqual([]);
     const blockedDiagnostics = registry.diagnostics.filter((diag) =>
@@ -1489,7 +1463,6 @@ ${channelPluginSource({
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "conversation-hooks-allowed",
-      filename: "conversation-hooks-allowed.cjs",
       registration: `api.on("before_model_resolve", () => undefined);
       api.on("agent_turn_prepare", () => undefined);
       api.on("before_prompt_build", () => undefined);
@@ -1532,7 +1505,6 @@ ${channelPluginSource({
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "reply-hook-trigger-eligibility",
-      filename: "reply-hook-trigger-eligibility.cjs",
       registration: `api.on("before_agent_reply", () => undefined, { eligibleTriggers: ["heartbeat", "cron", "heartbeat"] });
       api.on("before_agent_reply", () => undefined);
       api.on("before_agent_reply", () => undefined, { eligibleTriggers: [] });

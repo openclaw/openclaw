@@ -1,3 +1,7 @@
+import {
+  computerUseForGateway,
+  GATEWAY_SERVER_CAPS,
+} from "../../../packages/gateway-protocol/src/frame-guards.js";
 import { WORKER_COMPUTER_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-computer.js";
 import type { AnyAgentTool } from "../../agents/agent-tools.types.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
@@ -26,7 +30,15 @@ export async function prepareWorkerDesktopLaunchPlan(params: {
       config: params.turn.config,
       onlyPluginIds: ["browser"],
     }).includes("browser");
-  const computer = preparedComputer?.descriptor;
+  const computer = preparedComputer
+    ? {
+        ...preparedComputer.descriptor,
+        computerUse: computerUseForGateway(
+          preparedComputer.descriptor.computerUse,
+          params.protocolFeatures.includes(GATEWAY_SERVER_CAPS.COMPUTER_RUN_STEPS),
+        ),
+      }
+    : undefined;
   const browser = browserAvailable
     ? {
         cdpUrl: `http://127.0.0.1:${browserApp.cdpPort}`,

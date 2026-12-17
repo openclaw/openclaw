@@ -1,5 +1,6 @@
 import { text } from "node:stream/consumers";
 import { expectDefined } from "@openclaw/normalization-core";
+import { AuthStorage, ModelRegistry } from "openclaw/plugin-sdk/agent-sessions";
 import type { ProviderAuthContext } from "openclaw/plugin-sdk/plugin-entry";
 import {
   capturePluginRegistration,
@@ -7,10 +8,18 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
 import { withServer } from "openclaw/plugin-sdk/test-env";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { createModel } from "./model.test-support.js";
 import type { OllamaTagModel } from "./src/provider-models.js";
+
+const { recommendedStarter } = vi.hoisted(() => ({
+  recommendedStarter: vi.fn<() => Promise<string | undefined>>(),
+}));
+vi.mock("openclaw/plugin-sdk/provider-catalog-live-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-catalog-live-runtime")>()),
+  resolveRecommendedStarterModel: recommendedStarter,
+}));
 
 const selected = "setup-tools:latest";
 const showInfo = {
@@ -184,6 +193,51 @@ describe("Ollama app-guided setup HTTP discovery", () => {
     );
   });
 
+  it.each([
+    [4096, undefined, 4096],
+    [49_152, undefined, 32_768],
+    [4096, 8192, 8192],
+  ] as const)(
+    "respects app-guided output limits (provider %s, model %s)",
+    async (providerCap, modelCap, expected) => {
+      const id = "bare-alias";
+      await withOllamaServer({ models: [id], loaded: [id] }, async (baseUrl) => {
+        const result = await setup.prepare(
+          setupContext(baseUrl, id, {
+            maxTokens: providerCap,
+            models: modelCap === undefined ? [] : [{ ...model, id, maxTokens: modelCap }],
+          }),
+        );
+        expect(result?.configPatch?.models?.providers?.ollama).toMatchObject({
+          maxTokens: providerCap,
+          models: [{ id, contextTokens: 32_768, maxTokens: expected }],
+        });
+      });
+    },
+  );
+
+  it.each([
+    ["same endpoint", false, false, 6144],
+    ["other endpoint", true, false, 2048],
+    ["exact id after alias", false, true, 4096],
+  ] as const)("selects the model limit for %s", async (_, foreign, exact, expected) => {
+    await withOllamaServer({}, async (baseUrl) => {
+      const alias = {
+        ...model,
+        id: "setup-tools",
+        baseUrl: foreign ? "https://other.example.invalid" : `${baseUrl}/v1/`,
+        maxTokens: 6144,
+      };
+      const models = [alias, ...(exact ? [{ ...model, id: selected, maxTokens: 4096 }] : [])];
+      const result = await setup.prepare(
+        setupContext(baseUrl, selected, { maxTokens: 2048, models }),
+      );
+      const provider = result?.configPatch?.models?.providers?.ollama;
+      expect(provider?.models?.find((row) => row.id === selected)?.maxTokens).toBe(expected);
+      expect(provider?.models?.[0]).toEqual(alias);
+    });
+  });
+
   it.each(["local", "cloud"] as const)("handles %s models absent from tags", async (kind) => {
     const configured = { ...model, id: kind === "cloud" ? "setup-tools:cloud" : selected };
     await withOllamaServer({ models: [], loaded: [], show: {} }, async (baseUrl) => {
@@ -208,7 +262,7 @@ function unexpectedAuthFlow(): never {
 }
 
 function authContext(
-  options: Partial<Pick<ProviderAuthContext, "env" | "opts" | "secretInputMode">>,
+  options: Partial<Pick<ProviderAuthContext, "config" | "env" | "opts" | "secretInputMode">>,
 ): ProviderAuthContext {
   return {
     config: {},
@@ -228,6 +282,10 @@ function authContext(
 }
 
 describe("Ollama Cloud API key setup", () => {
+  beforeEach(() => {
+    recommendedStarter.mockReset().mockResolvedValue(undefined);
+  });
+
   it.each([
     ["flag", { opts: { ollamaCloudApiKey: "ollama-local" } }],
     ["prompt", {}],
@@ -251,18 +309,146 @@ describe("Ollama Cloud API key setup", () => {
     expect(ctx.toApiKeyCredential).not.toHaveBeenCalled();
   });
 
-  it("preserves a hosted key and the Cloud default model", async () => {
+  it.each([
+    "http://127.0.0.1:19111",
+    "https://ollama-proxy.example/v1",
+    "https://ollama.com.proxy.example",
+  ])("keeps the key for %s away from ollama.com", async (baseUrl) => {
+    const result = await cloudAuth.run(
+      authContext({
+        config: { models: { providers: { "ollama-cloud": { baseUrl, models: [] } } } },
+        opts: { ollamaCloudApiKey: "custom-endpoint-key" },
+      }),
+    );
+    expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m2.7" });
+    expect(recommendedStarter).not.toHaveBeenCalled();
+  });
+
+  it("keeps the first model a compatible endpoint configures", async () => {
+    const result = await cloudAuth.run(
+      authContext({
+        config: {
+          models: {
+            providers: {
+              "ollama-cloud": {
+                baseUrl: "http://127.0.0.1:19111",
+                models: [
+                  { ...createModel("  ", "Blank id") },
+                  createModel("minimax-m2.7", "MiniMax M2.7"),
+                ],
+              },
+            },
+          },
+        },
+        opts: { ollamaCloudApiKey: "custom-endpoint-key" },
+      }),
+    );
+    expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m2.7" });
+    expect(recommendedStarter).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    undefined,
+    "https://ollama.com",
+    "HTTPS://OLLAMA.COM/",
+    "https://ollama.com/v1",
+    "http://ollama.com",
+    "https://ollama.com:8443",
+    "https://api.ollama.com",
+  ])(
+    "defaults to the first recommended model the key can use when the endpoint is %s",
+    async (baseUrl) => {
+      recommendedStarter.mockResolvedValue("ollama-cloud/deepseek-v4.1-flash");
+      const result = await cloudAuth.run(
+        authContext({
+          ...(baseUrl
+            ? {
+                config: {
+                  models: {
+                    providers: {
+                      "ollama-cloud": { baseUrl, models: [{ ...model, id: "minimax-m2.7" }] },
+                    },
+                  },
+                },
+              }
+            : {}),
+          opts: { ollamaCloudApiKey: "hosted-test-key" },
+        }),
+      );
+      expect(result).toMatchObject({
+        profiles: [
+          {
+            profileId: "ollama-cloud:default",
+            credential: { provider: "ollama-cloud", type: "api_key", key: "hosted-test-key" },
+          },
+        ],
+        defaultModel: "ollama-cloud/deepseek-v4.1-flash",
+      });
+      expect(recommendedStarter).toHaveBeenCalledWith(
+        expect.objectContaining({
+          providerId: "ollama-cloud",
+          endpoint: "https://ollama.com/v1/models",
+          apiKey: "hosted-test-key",
+        }),
+      );
+    },
+  );
+
+  it.each([
+    ["no recommendation is served", async () => undefined],
+    [
+      "the live lookup fails",
+      async () => {
+        throw new Error("offline");
+      },
+    ],
+  ])("falls back to minimax-m3 when %s", async (_case, lookup) => {
+    recommendedStarter.mockImplementation(lookup);
     const result = await cloudAuth.run(
       authContext({ opts: { ollamaCloudApiKey: "hosted-test-key" } }),
     );
-    expect(result).toMatchObject({
-      profiles: [
-        {
-          profileId: "ollama-cloud:default",
-          credential: { provider: "ollama-cloud", type: "api_key", key: "hosted-test-key" },
-        },
-      ],
-      defaultModel: "ollama-cloud/minimax-m2.7",
+    expect(result).toMatchObject({ defaultModel: "ollama-cloud/minimax-m3" });
+  });
+});
+
+describe("Ollama Cloud cold model resolution", () => {
+  const cloudProvider = expectDefined(
+    providers.find((provider) => provider.id === "ollama-cloud"),
+    "Ollama Cloud provider",
+  );
+  const context = (modelId: string, baseUrl: string) => ({
+    config: { models: { providers: { "ollama-cloud": { baseUrl, models: [] } } } },
+    provider: "ollama-cloud",
+    modelId,
+    modelRegistry: ModelRegistry.inMemory(AuthStorage.inMemory()),
+  });
+
+  it("resolves a model the endpoint serves before discovery has run", async () => {
+    await withOllamaServer({}, async (baseUrl, inspected) => {
+      const resolved = await cloudProvider.prepareDynamicModel?.(
+        context("deepseek-v4.1-flash", baseUrl),
+      );
+      expect(resolved).toMatchObject({
+        provider: "ollama-cloud",
+        id: "deepseek-v4.1-flash",
+        contextWindow: 262_144,
+      });
+      expect(inspected).toEqual(["deepseek-v4.1-flash"]);
     });
   });
+
+  it.each(["minimax-m3", "minimax-m2.7"])(
+    "resolves bundled %s without a request",
+    async (modelId) => {
+      await withOllamaServer({}, async (baseUrl, inspected) => {
+        await expect(
+          cloudProvider.prepareDynamicModel?.(context(modelId, baseUrl)),
+        ).resolves.toBeUndefined();
+        expect(cloudProvider.resolveDynamicModel?.(context(modelId, baseUrl))).toMatchObject({
+          id: modelId,
+        });
+        expect(inspected).toEqual([]);
+      });
+    },
+  );
 });

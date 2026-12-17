@@ -65,13 +65,13 @@ import {
   getHistoryLimitFromSessionKey,
   limitHistoryTurns,
 } from "./embedded-agent-runner/history.js";
-import { parseCacheRetention } from "./embedded-agent-runner/prompt-cache-retention.js";
+import { resolvePromptCacheInputs } from "./embedded-agent-runner/prompt-cache-retention.js";
 import { projectGenericReplayHistory } from "./embedded-agent-runner/replay-history.js";
 import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapshot.js";
 import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { resolveFastModeState } from "./fast-mode.js";
-import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
+import { resolveHandoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
 import {
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
@@ -256,8 +256,7 @@ async function readPlan(
   const { model } = resolveSessionForkModel({ cfg, agentId: candidate.agentId, entry });
   const contextEngine = normalizePluginsConfig(cfg.plugins).slots.contextEngine;
   const idleEnabled =
-    cfg.agents?.defaults?.compaction?.idle !== false &&
-    cfg.agents?.defaults?.compaction?.enabled !== false &&
+    !isIdleSummaryDisabled(cfg) &&
     (!contextEngine || contextEngine === defaultSlotIdForKey("contextEngine")) &&
     !(entry.chatType === "direct" && getMemoryProviderRuntime());
   if (
@@ -349,7 +348,7 @@ async function readPlan(
     modelId: route.model,
     agentId: candidate.agentId,
   });
-  const retention = parseCacheRetention(extraParams?.cacheRetention);
+  const { retention, promptCacheTtl } = resolvePromptCacheInputs(extraParams);
   const refusal = resolvePromptCachePrewarmRefusal(resolved.model, {
     ...extraParams,
     cacheRetention: retention,
@@ -363,7 +362,7 @@ async function readPlan(
     route,
     readBranch: () => branch,
     retention,
-    promptCacheTtl: extraParams?.promptCacheTtl,
+    promptCacheTtl,
   });
   if (ttlMs === undefined || ttlMs < MIN_WARM_TTL_MS || ttlMs > MAX_WARM_TTL_MS) {
     return "no known warmable lifetime";
@@ -475,7 +474,11 @@ async function readPlan(
     replaysWholeHistory({
       messages: (await project(messages)).windowed,
       route: `${route.provider}/${route.model}`,
-      maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
+      maxBytes: resolveHandoffMaxBytes({
+        contextTokens: contextWindow,
+        config: cfg,
+        maxActiveTranscriptBytes,
+      }),
       recorded: messages,
       now: Date.now(),
       cacheLifetimeMs: (history) =>
@@ -483,8 +486,8 @@ async function readPlan(
           model: replayModel,
           route,
           history,
-          retention: parseCacheRetention(extraParams?.cacheRetention),
-          promptCacheTtl: extraParams?.promptCacheTtl,
+          retention,
+          promptCacheTtl,
         }),
     });
   const contextMessages = manager.buildSessionContext().messages;

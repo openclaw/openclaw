@@ -1,3 +1,4 @@
+import { assertCurrentSessionTranscriptHeader } from "../../config/sessions/session-entry-codec.js";
 import {
   resolveOpaqueSessionFirstKeptEntryId,
   SessionEntryNavigation,
@@ -18,13 +19,18 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
   protected boundedFirstKeptById = new Map<string, string>();
   protected pendingDeliberateAppend = false;
 
-  constructor(input?: { events: readonly unknown[]; bounded: SessionManagerBoundedView }) {
+  constructor(input?: { events: readonly unknown[]; bounded?: SessionManagerBoundedView }) {
     super();
     if (!input) {
       return;
     }
     const { events, bounded } = input;
     const partitioned = prepareSessionManagerEntries(events);
+    if (!bounded && events.length > 0) {
+      assertCurrentSessionTranscriptHeader(
+        partitioned.fileEntries.find((entry) => entry.type === "session"),
+      );
+    }
     this.fileEntries = partitioned.fileEntries;
     this.opaqueFileEntries = partitioned.opaqueEntries;
     this.migrated = migrateToCurrentVersion(
@@ -32,6 +38,10 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
       partitioned.fileEntriesByOriginalIndex,
     );
     this.buildIndex();
+    if (!bounded) {
+      this.adoptLoadedTranscriptPath();
+      return;
+    }
     for (const [id, parentId] of bounded.opaqueParents) {
       this.opaqueParentsById.set(id, parentId);
     }
@@ -42,6 +52,13 @@ export class SessionManagerNavigation extends SessionEntryNavigation<SessionEntr
       () => this.getBranch(),
       this.byId,
     ).boundedFirstKeptById;
+  }
+
+  protected adoptLoadedTranscriptPath(): void {
+    this.adoptSelectedTranscriptPath(
+      this.appendParentId,
+      [...this.byId].map(([id, entry]) => [id, entry.parentId]),
+    );
   }
 
   protected adoptSelectedTranscriptPath(
