@@ -315,7 +315,7 @@ export async function enqueueCronNotification(
     ...(sessionKey ? {} : { createIfMissing: true as const }),
     ...(deliveryContext ? { deliveryContext } : {}),
   });
-  const generation = state.lifecycleGeneration;
+  const lifecycleSignal = state.schedulerScope.signal;
   const reportFailure = (error: unknown) => {
     state.deps.log.warn(
       { jobId: job.id, kind, error: formatErrorMessage(error) },
@@ -335,7 +335,7 @@ export async function enqueueCronNotification(
         notification.receiptSettlement &&
         (await notification.receiptSettlement) === false &&
         !state.stopped &&
-        state.lifecycleGeneration === generation
+        !lifecycleSignal.aborted
       ) {
         await enqueueCronNotification(
           state,

@@ -348,6 +348,7 @@ describe("cron outcome receipt finalization", () => {
     "handover-failed-effects",
     "fallback-missing",
     "fallback-missing-effects",
+    "fallback-missing-scope-closed",
   ] as const)("honors a changed repair policy before settlement (%s)", async (policy) => {
     const { storePath } = fixtures.makeStorePath();
     const startedAt = Date.now();
@@ -456,11 +457,19 @@ describe("cron outcome receipt finalization", () => {
     }
     if (policy.startsWith("fallback-missing")) {
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+      if (policy === "fallback-missing-scope-closed") {
+        state.schedulerScope.beginClose();
+      }
     }
     settled.resolve({ hadPotentialSideEffects: policy.endsWith("-effects") });
     await Promise.all(settlements);
     expect(repair).toHaveBeenCalledTimes(policy === "keep" || policy === "repair-route" ? 1 : 0);
     if (policy.startsWith("fallback-missing")) {
+      if (policy === "fallback-missing-scope-closed") {
+        await vi.advanceTimersByTimeAsync(0);
+        expect(enqueue).toHaveBeenCalledOnce();
+        return;
+      }
       await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
       expect(enqueue.mock.calls[0]?.[1]?.skipRepairAfterPost).toBe(true);
       expect(enqueue.mock.calls[1]?.[1]?.skipRepairAfterPost).toBe(
