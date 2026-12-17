@@ -29,6 +29,7 @@ const VALUE_PREFIX = "openclaw-id:";
 const SIGN_IN = `${VALUE_PREFIX}sign-in`;
 const MAKE_REACHABLE = `${VALUE_PREFIX}make-reachable`;
 const APPROVE_DEVICE = `${VALUE_PREFIX}approve-device`;
+const ENROLL = `${VALUE_PREFIX}enroll`;
 const DEVICES = `${VALUE_PREFIX}devices`;
 const SIGN_OUT = `${VALUE_PREFIX}sign-out`;
 const COPY_LINK = `${VALUE_PREFIX}copy-link`;
@@ -220,15 +221,19 @@ export function openClawIdMenuEntries(
   status: OpenClawIdStatusResult | null,
   publication?: OpenClawIdPublication | null,
   copied: () => boolean = () => false,
-  canReset = false,
+  canManageDevices = false,
 ): MenuEntry[] {
   if (!status || status.status.state === "off") {
     return [];
   }
   const reset =
-    canReset && status.channel === "local_operator"
+    canManageDevices && status.channel === "local_operator"
       ? renderSidebarMenuAction(RESET, t("openclawId.resetRemoteAccess"), "key")
       : null;
+  const enrollment =
+    canManageDevices && status.channel
+      ? [renderSidebarMenuAction(ENROLL, t("openclawId.approveAnotherDevice"), "plus")]
+      : [];
   const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
     const blocker = !status.accountSignIn
@@ -284,11 +289,12 @@ export function openClawIdMenuEntries(
           </button>
         ),
       },
+      ...enrollment,
       ...(reset ? [reset] : unlinkEntries(status)),
     ];
   }
   if (reset && !status.link.linked && !standbyWarning) {
-    return [reset];
+    return [...enrollment, reset];
   }
   const card: MenuEntry[] = [];
   if (standbyWarning) {
@@ -392,6 +398,7 @@ export function openClawIdMenuEntries(
           : "sidebar-openclaw-id__card",
       items: card,
     },
+    ...enrollment,
   ];
   if (reset) {
     entries.push(reset);
@@ -508,7 +515,7 @@ export function selectOpenClawIdMenuValue(
     status: OpenClawIdStatusResult | null;
     client: GatewayBrowserClient | null | undefined;
     basePath: string;
-    resetGateway?: ApplicationGateway;
+    deviceGateway?: ApplicationGateway;
     onKeysChanged?: () => void;
     onLinkCopied?: () => void;
   },
@@ -517,7 +524,16 @@ export function selectOpenClawIdMenuValue(
     return false;
   }
   const { client, status } = context;
-  if ((value === APPROVE_DEVICE || value === DEVICES) && isTunnelMember(status)) {
+  if (value === ENROLL && client && context.deviceGateway) {
+    const gateway = context.deviceGateway;
+    const revision = gateway.connectionRevision;
+    openDialog(async () => {
+      const { showEnrollmentDialog } = await retryControlUiImport(
+        () => import("./enrollment-dialog.tsx"),
+      );
+      await showEnrollmentDialog({ client, gateway, revision });
+    });
+  } else if ((value === APPROVE_DEVICE || value === DEVICES) && isTunnelMember(status)) {
     window.location.assign(
       `/_loader/?stay=1&view=${value === APPROVE_DEVICE ? "approve" : "devices"}`,
     );
@@ -580,9 +596,9 @@ export function selectOpenClawIdMenuValue(
     value === RESET &&
     client &&
     status.channel === "local_operator" &&
-    context.resetGateway
+    context.deviceGateway
   ) {
-    const gateway = context.resetGateway;
+    const gateway = context.deviceGateway;
     const revision = gateway.connectionRevision;
     openDialog(async () => {
       const { showResetDialog } = await retryControlUiImport(() => import("./reset-dialog.tsx"));

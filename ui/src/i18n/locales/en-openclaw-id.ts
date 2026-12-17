@@ -77,6 +77,7 @@ const enOpenClawId = {
     error_open: "Could not open this. Try again.",
     menuTitle: "OpenClaw ID",
     approveNewDevice: "Approve a new device",
+    approveAnotherDevice: "Approve another device",
     approvalNotice: "A new device is asking for owner access",
     approvalMemberClaim: "This request says it’s from {member}.",
     browserRequestClaim: "Browser request from {name}",

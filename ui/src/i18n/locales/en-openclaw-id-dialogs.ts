@@ -3,6 +3,16 @@ import { en } from "./en.ts";
 
 const enOpenClawIdDialogs = {
   openclawId: {
+    enrollmentEmpty:
+      "No device is waiting for approval. Once the new device shows a code, refresh to check again.",
+    enrollmentScope: "Owner access",
+    enrollmentCompare: "Only approve a device you’re setting up. Never share this code.",
+    enrollmentConfirm:
+      "The new device shows this exact code, including uppercase and lowercase letters.",
+    enrollmentApprove: "Approve device",
+    enrollmentApproved: "Device approved. Continue on the new device.",
+    enrollmentReadError: "Couldn’t check for a device. Refresh to try again.",
+    enrollmentApprovalError: "Couldn’t confirm approval. Check the new device before trying again.",
     resetLoading: "Checking remote access…",
     resetImpact:
       "All OpenClaw ID devices, including yours, will lose access. Memberships, recovery kits, invites, pending approvals, nodes and OpenClaw ID sessions will no longer be valid.",

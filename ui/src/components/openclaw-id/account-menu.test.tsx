@@ -57,13 +57,13 @@ function status(overrides: Partial<OpenClawIdStatusResult> = {}): OpenClawIdStat
 function menu(
   current: OpenClawIdStatusResult | null,
   publication?: OpenClawIdPublication,
-  canReset = false,
+  canManageDevices = false,
 ) {
   return createRoot((dispose) => {
     const flatten = (items: readonly MenuEntry[]): MenuEntry[] =>
       items.flatMap((item) => (item.kind === "group" ? flatten(item.items) : [item]));
     const entries = flatten([
-      ...openClawIdMenuEntries(current, publication, undefined, canReset),
+      ...openClawIdMenuEntries(current, publication, undefined, canManageDevices),
       ...openClawIdSignOutEntries(current),
     ]);
     const rows = entries.filter((entry): entry is MenuItem => !("kind" in entry));
@@ -151,6 +151,21 @@ describe("approved OpenClaw ID account menu", () => {
     const { labels } = menu(current, undefined, true);
     expect(labels).toContain("Reset remote access");
     expect(labels).not.toContain("Move to new keys");
+  });
+
+  it("offers approval without a legacy link or local sign-in, including beside reset", async () => {
+    const local = status();
+    const tunnel = status({ channel: "tunnel", owner: false, connection: { kind: "none" } });
+    const approve = "Approve another device";
+    expect(menu(local, undefined, true).labels).toContain(approve);
+    expect(menu(tunnel, undefined, true).labels).toEqual([approve]);
+    expect(menu(tunnel).labels).not.toContain(approve);
+    await signIn(local);
+    expect(menu(local, undefined, true).labels).toEqual([
+      approve,
+      "Reset remote access",
+      "Sign out of OpenClaw ID",
+    ]);
   });
 
   it.each([

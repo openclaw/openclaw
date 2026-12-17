@@ -38,12 +38,13 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
         .catch(() => null) ?? null,
     { loadingValue: null },
   );
-  const resetCapability = createMemo(() => {
+  const deviceCapability = createMemo(() => {
     const owner = connection();
     const current = status();
     if (
       !owner ||
-      current?.channel !== "local_operator" ||
+      !current?.channel ||
+      current.connection?.kind === "member" ||
       current.link.rootPub ||
       current.status.state === "off"
     ) {
@@ -51,14 +52,19 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
     }
     return createMemo(
       () =>
-        owner.client.request<{ state: string }>("openclawId.reset", { action: "status" }).then(
-          (result) => Boolean(result.state),
-          () => false,
-        ),
+        current.channel === "local_operator"
+          ? owner.client.request<{ state: string }>("openclawId.reset", { action: "status" }).then(
+              (result) => Boolean(result.state),
+              () => false,
+            )
+          : owner.client.request<{ pending: unknown }>("openclawId.enrollment.pending", {}).then(
+              (result) => result.pending !== undefined,
+              () => false,
+            ),
       { loadingValue: false },
     );
   });
-  const canReset = () => resetCapability()?.() ?? false;
+  const canManageDevices = () => deviceCapability()?.() ?? false;
   const publication = createMemo(() => {
     const owner = connection();
     const current = status();
@@ -90,12 +96,12 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
     }
     return {
       identity: openClawIdMenuIdentity(current),
-      entries: openClawIdMenuEntries(current, publication()?.(), copied, canReset()),
+      entries: openClawIdMenuEntries(current, publication()?.(), copied, canManageDevices()),
       signOut: openClawIdSignOutEntries(current),
       onSelect: (value: string) =>
         selectOpenClawIdMenuValue(value, {
           status: status(),
-          resetGateway: canReset() ? context.gateway : undefined,
+          deviceGateway: canManageDevices() ? context.gateway : undefined,
           client: context.gateway.snapshot.client,
           basePath: props.basePath,
           onLinkCopied: () => {
