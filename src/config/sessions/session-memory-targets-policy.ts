@@ -35,6 +35,7 @@ export function unresolvedMemorySessionTarget(
     channel: null,
     accountId: null,
     chatType: null,
+    group: null,
     participants: [],
   };
 }
@@ -105,6 +106,7 @@ export function selectMemorySessionTargets(
       channel: null,
       accountId: null,
       chatType: null,
+      group: null,
       createdAt: archive.createdAt,
       participants: [],
     });

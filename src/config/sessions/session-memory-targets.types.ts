@@ -10,6 +10,7 @@ export type MemorySessionTarget = {
   channel: string | null;
   accountId: string | null;
   chatType: string | null;
+  group: string | null;
   createdAt?: number;
   participants: SessionParticipantIdentity[];
 };
