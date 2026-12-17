@@ -7,6 +7,7 @@ import {
   getOrCreateAccountThrottler,
   releaseAccountThrottler,
   runAuthorizedTelegramRequest,
+  runTelegramDirectoryRead,
   runReplaceableTelegramRequest,
   TelegramPreviewTurn,
 } from "./account-throttler.js";
@@ -258,6 +259,56 @@ it("spends group edits and new messages from one rolling budget", async () => {
   expect(times).toHaveLength(40);
   expect(busiestMinute(times)).toBe(20);
   expect(times[20]! - times[0]!).toBeGreaterThanOrEqual(60_000);
+});
+
+it("reports a full group window to directory readers without leaving a queued lookup", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("topic-directory-window", () => undefined);
+  const parent = -100123;
+  const writes = Array.from({ length: 19 }, (_, i) => api.sendMessage(parent, String(i)));
+  const lookup = (chat = parent) => runTelegramDirectoryRead(() => api.getChat(chat));
+  finishClock(180_000, () => Promise.allSettled(writes));
+  await tick(19_000);
+  const first = lookup();
+  await tick(1_500);
+  await first;
+  expect(sent).toHaveLength(20);
+  const queued = api.sendMessage(parent, "final");
+  writes.push(queued);
+  const blocked = vi.fn();
+  const pending = lookup().catch(blocked);
+  const sibling = lookup(-100456);
+  await tick(1_500);
+  await sibling;
+  expect(blocked).toHaveBeenCalledWith(expect.objectContaining({
+    message: expect.stringMatching(/Telegram topic lookup is busy\. Retry in \d+ seconds/),
+  }));
+  expect(sent.filter((call) => call.chatId === parent)).toHaveLength(20);
+  await tick(60_000);
+  await Promise.all([queued, pending]);
+  expect(sent.at(-1)?.text).toBe("final");
+  expect(sent.filter((call) => call.chatId === parent && call.method === "getChat")).toHaveLength(1);
+  const resumed = lookup();
+  await tick(2_000);
+  await resumed;
+  expect(sent.filter((call) => call.chatId === parent && call.method === "getChat")).toHaveLength(2);
+});
+
+it("reports token flood waits to directory readers and keeps final replies queued", async () => {
+  vi.useFakeTimers();
+  const { api, sent } = floodApi("topic-directory-flood", (_, count) => count === 1 ? flood(7) : undefined);
+  const final = api.sendMessage(-100111, "final answer");
+  finishClock(60_000, () => Promise.allSettled([final]));
+  await tick(100);
+  const blocked = vi.fn();
+  const lookup = runTelegramDirectoryRead(() => api.getChat(-100222)).catch(blocked);
+  await tick(100);
+  expect(blocked).toHaveBeenCalledWith(expect.objectContaining({
+    message: expect.stringContaining("Retry in 7 seconds"),
+  }));
+  await tick(10_000);
+  await Promise.all([final, lookup]);
+  expect(sent.map(({ method }) => method)).toEqual(["sendMessage", "sendMessage"]);
 });
 
 it("ages a slow group send out of the budget a minute after it settles", async () => {

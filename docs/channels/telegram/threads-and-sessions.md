@@ -31,6 +31,8 @@ Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not pro
 
 The terminal shows a reminder once per operator, account and chat. Concurrent terminal requests share the same reminder. If the first request stops before the terminal acknowledges it, the reminder becomes available again after one minute. JSON output and dry runs leave it unread. If the terminal cannot save the acknowledgement, it keeps the results and warns that the reminder may appear again. No reminder goes to Telegram.
 
+Forum lookups use the same call budget as messages and edits. If a lookup reports that the group is busy, wait for the indicated delay before trying again.
+
 A successful `--json` listing includes `payload.partial: true`. A dry run skips discovery and returns no page. A separate `payload.hasMore` tells you whether another page of known topics exists. Pass `payload.nextPageToken` to `--page-token` with the same account and chat. `thread.observedAt` is the last known observation time in milliseconds since the Unix epoch, when available. Reading the directory does not refresh it.
 
 The agent's `thread-list` action only describes its current authenticated topic. Cross-topic listings require operator access to `conversations.list`.

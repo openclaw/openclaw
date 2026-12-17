@@ -140,6 +140,7 @@ export function createTelegramApi(options: {
   bot: Record<string, unknown>;
   chat: Record<string, unknown>;
   chatDetails?: Record<string, unknown>;
+  otherChats?: ReadonlyArray<Record<string, unknown> & { id: number }>;
   messageId?: (callCount: number) => number;
   topicId?: number;
   now?: () => number;
@@ -162,7 +163,8 @@ export function createTelegramApi(options: {
       } else if (method === "getUpdates") {
         updates.poll(res);
       } else if (method === "getChat") {
-        succeedTelegram(res, { ...options.chat, ...options.chatDetails });
+        const other = options.otherChats?.find((item) => String(item.id) === String(body.chat_id));
+        succeedTelegram(res, other ?? { ...options.chat, ...options.chatDetails });
       } else if (method === "getChatMember" && options.topicId !== undefined) {
         succeedTelegram(res, {
           status: "administrator",

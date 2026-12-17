@@ -57,6 +57,7 @@ type TelegramPreviewScope = {
   dispatched: boolean;
 };
 type TelegramRequestScope = {
+  directoryRead?: true;
   replaceable?: true;
   preview?: TelegramPreviewScope;
   assertCurrent?: () => void;
@@ -72,6 +73,17 @@ type GroupPreviewWaiter = {
   untracked: boolean;
 };
 const requestScopes = new AsyncLocalStorage<TelegramRequestScope>();
+
+// A directory RPC needs a timely result. Keep the shared call budget and
+// report the wait before the caller times out and leaves a queued lookup.
+export function runTelegramDirectoryRead<T>(run: () => Promise<T>): Promise<T> {
+  return requestScopes.run({ ...requestScopes.getStore(), directoryRead: true }, run);
+}
+
+function directoryWaitError(waitMs: number) {
+  const seconds = Math.ceil(waitMs / 1000);
+  return new Error(`Telegram topic lookup is busy. Retry in ${seconds} ${seconds === 1 ? "second" : "seconds"}.`);
+}
 
 export function runReplaceableTelegramRequest<T>(
   run: () => Promise<T>,
@@ -210,6 +222,9 @@ function callThroughFloodGate(
     for (;;) {
       const waitMs = gate.remainingMs();
       if (waitMs > 0) {
+        if (requestScopes.getStore()?.directoryRead) {
+          throw directoryWaitError(waitMs);
+        }
         if (replaceable) {
           return flooded ?? skippedFloodResponse(waitMs, "flood wait active", true);
         }
@@ -264,7 +279,7 @@ type TelegramApiPayload = {
 };
 type QueuedApiRequest<T> = {
   run: () => Promise<T>;
-  skip: ((waitMs: number, reason: string) => T) | undefined;
+  skip: ((waitMs: number) => void) | undefined;
   preview: GroupPreviewRequest | undefined;
   resolve: (value: T) => void;
   reject: (err: unknown) => void;
@@ -419,6 +434,14 @@ class GroupRequestScheduler {
     if (this.retiredReason) {
       return Promise.reject(this.retiredReason);
     }
+    const directoryRead = requestScopes.getStore()?.directoryRead;
+    if (directoryRead) {
+      // A blocked head on this lane would otherwise hide the wait from a later read.
+      const waitMs = this.window.waitMs(Date.now(), TELEGRAM_GROUP_CALLS_PER_WINDOW);
+      if (waitMs > 0) {
+        return Promise.reject(directoryWaitError(waitMs));
+      }
+    }
     const yieldToReply = (
       preview: GroupPreviewRequest,
       skip: (waitMs: number, reason: string) => T,
@@ -437,7 +460,11 @@ class GroupRequestScheduler {
                 ? yieldToReply(replaceable.preview, replaceable.skip)
                 : await run()
           : run,
-        skip: replaceable?.skip,
+        skip: directoryRead
+          ? (waitMs) => reject(directoryWaitError(waitMs))
+          : replaceable
+            ? (waitMs) => resolve(replaceable.skip(waitMs, "group budget wait"))
+            : undefined,
         preview: replaceable?.preview,
         resolve: resolve as (value: unknown) => void,
         reject,
@@ -474,7 +501,7 @@ class GroupRequestScheduler {
         }
         const { request, waitMs } = next;
         if (waitMs > 0 && request.skip) {
-          request.resolve(request.skip(waitMs, "group budget wait"));
+          request.skip(waitMs);
           continue;
         }
         try {
