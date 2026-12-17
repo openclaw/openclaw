@@ -249,15 +249,6 @@ it("preserves an entire series when checkpoint evidence or completed worker prov
     rewrite(rows, "unchanged-context", (event) => {
       record(record(event.message).details).kind = "prompt-update";
     }),
-    rewrite(rows, "a-context", (event) => {
-      Object.assign(record(event.message), {
-        customType: "openclaw.runtime-context",
-        content: updateA.trimStart(),
-        details: {
-          fragments: [{ kind: "runtime-instruction", text: updateA.trimStart() }],
-        },
-      });
-    }),
     rewrite(rows, "unchanged", (event) => {
       metadata(event).modelPromptProjection = { version: 1, text: `Reply OK${updateB}` };
     }),
@@ -289,6 +280,49 @@ it("preserves an entire series when checkpoint evidence or completed worker prov
     expect(candidate.map((row) => row.eventJson)).toEqual(before);
   }
 });
+
+it.each([
+  [false, "framed"],
+  [true, "framed"],
+  [false, "standalone"],
+  [true, "standalone"],
+] as const)(
+  "preserves current updates across checkpoints (unchanged=%s, carrier=%s)",
+  (unchanged, carrier) => {
+    let rows = fixture();
+    if (unchanged) {
+      const after = rows.findIndex(
+        (row) => record(JSON.parse(row.eventJson)).id === "unchanged-answer",
+      );
+      rows.splice(after + 1, 0, {
+        seq: 99,
+        eventJson: JSON.stringify({
+          ...byId(rows, "a-checkpoint"),
+          id: "repeated-checkpoint",
+          parentId: "unchanged-answer",
+        }),
+      });
+      rows = rewrite(rows, "b", (event) => {
+        event.parentId = "repeated-checkpoint";
+      }).map((row, index) => ({ ...row, seq: index + 1 }));
+    }
+    rows = rewrite(rows, unchanged ? "unchanged-context" : "a-context", (event) => {
+      Object.assign(record(event.message), {
+        customType: carrier === "framed" ? "openclaw.runtime-context" : "openclaw.system-update",
+        content: updateA.trimStart(),
+        details:
+          carrier === "framed"
+            ? { fragments: [{ kind: "runtime-instruction", text: updateA.trimStart() }] }
+            : { kind: "prompt-update" },
+      });
+    });
+    const original = rows.map((row) => row.eventJson);
+    const planned = planLegacyWorkerPromptUpdates(rows);
+    expect(planned.updates).toEqual([]);
+    expect(planned.preservedIntervals).toBeGreaterThan(0);
+    expect(rows.map((row) => row.eventJson)).toEqual(original);
+  },
+);
 
 it("discovers unknown projections but does not treat ordinary hook projections as repair candidates", () => {
   const event = (projection: unknown) => ({

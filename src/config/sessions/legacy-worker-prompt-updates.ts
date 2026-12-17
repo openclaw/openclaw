@@ -197,14 +197,16 @@ function planningEvent(event: Record<string, unknown>): Record<string, unknown> 
         hasPromptUpdate:
           message.role === "custom" &&
           isRecord(message.details) &&
-          Array.isArray(message.details.fragments) &&
-          message.details.fragments.some(
-            (fragment) =>
-              isRecord(fragment) &&
-              fragment.kind === "runtime-instruction" &&
-              typeof fragment.text === "string" &&
-              fragment.text.startsWith(UPDATE_HEADER),
-          ),
+          ((message.customType === "openclaw.system-update" &&
+            message.details.kind === "prompt-update") ||
+            (Array.isArray(message.details.fragments) &&
+              message.details.fragments.some(
+                (fragment) =>
+                  isRecord(fragment) &&
+                  fragment.kind === "runtime-instruction" &&
+                  typeof fragment.text === "string" &&
+                  fragment.text.startsWith(UPDATE_HEADER),
+              ))),
         details: {
           kind:
             isRecord(message.details) && typeof message.details.kind === "string"
@@ -290,7 +292,6 @@ function completedTurn(interval: Entry[], route: string[]): Entry | undefined {
     }
     if (
       message.role === "custom" &&
-      message.hasPromptUpdate !== true &&
       (message.customType === "openclaw.runtime-context" ||
         (message.customType === "openclaw.system-update" &&
           isRecord(message.details) &&
@@ -511,7 +512,10 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
           point.data.historyId === first.data.historyId &&
           point.data.historyId === point.historyBoundaryId &&
           !Object.hasOwn(point.data, "permissionNotice"),
-      );
+      ) &&
+      !chain
+        .slice(first.index + 1, end)
+        .some((entry) => messageOf(entry)?.hasPromptUpdate === true);
     let before = first;
     for (const point of remaining) {
       if (before.renderedPrefix === point.renderedPrefix) {
