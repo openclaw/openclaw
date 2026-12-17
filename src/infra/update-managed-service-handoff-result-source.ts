@@ -2,7 +2,6 @@ import { UPDATE_ACTIVATION_TIMEOUT_REASON } from "../shared/update-outcome.js";
 import { MANAGED_HANDOFF_RUNTIME_ENTRY } from "./update-managed-service-handoff-runtime-assets.js";
 import { MANAGED_HANDOFF_SENTINEL_SOURCE } from "./update-managed-service-handoff-sentinel-source.js";
 
-// Terminal recording runs inside the sealed helper with its captured lifecycle owners.
 export const MANAGED_HANDOFF_RESULT_SOURCE =
   MANAGED_HANDOFF_SENTINEL_SOURCE +
   String.raw`

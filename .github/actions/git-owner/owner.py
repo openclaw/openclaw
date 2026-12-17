@@ -427,7 +427,13 @@ def fetch(directory, *refs, prune=False, max_attempts=3, depth=1,
                     start = max(0, stderr.seek(0, os.SEEK_END) - 16384)
                     stderr.seek(start)
                     tail = stderr.read(16384)
-                    retryable = b"\nerror: RPC failed; curl 56 " in (tail if start else b"\n" + tail)
+                    tail = tail if start else b"\n" + tail
+                    # Exclude a potentially clipped first line from the paired diagnostic.
+                    lines = tail.splitlines()[1:]
+                    retryable = b"\nerror: RPC failed; curl 56 " in tail or (
+                        b"fatal: early EOF" in lines
+                        and b"fatal: fetch-pack: invalid index-pack output" in lines
+                    )
                 if not retryable:
                     raise
             finally:
@@ -527,7 +533,8 @@ def checkout_harness(sha):
         "scripts/lib/record-shared.d.mts",
     )
     linux_node_scripts = (
-        *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh",
+        *upgrade_scripts, *npm_lock_scripts, "scripts/ci-additional-checks.sh", "scripts/ci-check-shard.sh",
+        "scripts/ci-install-ui-media.sh",
         "scripts/stage-openclaw-bun.sh", "scripts/lib/openclaw-bun.json",
     )
     if kind == "linux-node" and not os.path.isfile(os.path.join(workspace, action)):

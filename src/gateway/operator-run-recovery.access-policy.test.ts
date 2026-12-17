@@ -150,10 +150,9 @@ it.each([false, true])(
         fixture.setConfig({
           gateway: { auth: { ...auth, identityScopes: { [email]: ["operator.read"] } } },
         });
-        // Current identity scopes narrow the next start to read, which starts no chat-like work.
         await expect(
           restoreGatewayOperatorSource({ snapshot, context: fixture.context, assertCurrent() {} }),
-        ).rejects.toThrow("I did not run your queued request. Your role on this Gateway");
+        ).rejects.toThrow("OpenClaw did not run your queued request. Your role on this Gateway");
         expectCurrent(admitted.authority);
         expect(operatorScopeSatisfied("operator.write", admitted.authority.scopes)).toBe(true);
       } finally {

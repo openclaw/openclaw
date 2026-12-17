@@ -1,14 +1,6 @@
 import { resolveDefaultAgentDir } from "openclaw/plugin-sdk/agent-harness-registration";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/core";
-/**
- * Compatibility tools for the retired Codex Supervisor plugin.
- *
- * Read operations and active-turn controls use the Codex plugin's canonical
- * shared app-server client. Idle threads are never resumed or started here:
- * continuation belongs to the Codex harness, which installs approval and tool
- * handlers before it starts or resumes the harness-owned Codex thread.
- */
 import { coerceErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { expectDefined } from "openclaw/plugin-sdk/expect-runtime";
 import { readStringParam } from "openclaw/plugin-sdk/param-readers";
@@ -137,11 +129,9 @@ type CodexSupervisionToolsOptions = {
     typeof createCodexAppServerConfig
   >["resolveCodexSupervisionAppServerRuntimeOptions"];
   getRuntimeConfig?: () => OpenClawConfig | undefined;
-  /** Trusted owner bit supplied by the plugin tool context. */
   senderIsOwner: boolean;
   assertInvocationCurrent?: () => void;
   env?: NodeJS.ProcessEnv;
-  /** Test seam; production omits this to use the canonical shared client. */
   request?: EndpointRequest;
 };
 
@@ -297,8 +287,6 @@ type EndpointConnectionParams = {
 };
 
 function endpointConnectionContext(params: EndpointConnectionParams) {
-  // Endpoint probes report unsafe connections as unhealthy; the actual request path still
-  // validates security before connecting, while this path only fingerprints live ownership.
   const startOptions = resolveEndpointStartOptions({ ...params, validateSecurity: false });
   const usesNativeAuth =
     params.endpoint.configured !== undefined || startOptions.homeScope === "user";
@@ -364,7 +352,6 @@ function createPolicyGuardedRequest(
         requestParams,
         timeoutMs: runtime.requestTimeoutMs,
         startOptions,
-        // Client acquisition and queued writes can outlive the policy that admitted this request.
         ...guards,
         ...(endpoint.configured || startOptions.homeScope === "user"
           ? { authProfileId: null }
@@ -604,9 +591,8 @@ async function resolveEndpointForThread(params: {
   throw new Error(`Codex thread not found: ${params.threadId}`);
 }
 
-function findInProgressTurnId(thread: Record<string, unknown>): string | undefined {
-  const turns = asRecordArray(thread.turns);
-  for (const turn of turns.toReversed()) {
+function findInProgressTurnId(newestFirst: Record<string, unknown>[]): string | undefined {
+  for (const turn of newestFirst) {
     if (turn.status === "inProgress" && typeof turn.id === "string") {
       return turn.id;
     }
@@ -620,7 +606,7 @@ async function resolveInProgressTurnId(params: {
   thread: Record<string, unknown>;
   threadId: string;
 }): Promise<string | undefined> {
-  const inline = findInProgressTurnId(params.thread);
+  const inline = findInProgressTurnId(asRecordArray(params.thread.turns).toReversed());
   if (inline) {
     return inline;
   }
@@ -629,9 +615,9 @@ async function resolveInProgressTurnId(params: {
       threadId: params.threadId,
       limit: 10,
       sortDirection: "desc",
-      itemsView: "summary",
+      itemsView: "notLoaded",
     });
-    return isRecord(response) ? findInProgressTurnId({ turns: response.data }) : undefined;
+    return isRecord(response) ? findInProgressTurnId(asRecordArray(response.data)) : undefined;
   } catch (error) {
     if (error instanceof CodexSupervisionPolicyError) {
       throw error;
@@ -856,7 +842,6 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
   const request = createPolicyGuardedRequest(options, "enabled");
   const rawTranscriptRequest = createPolicyGuardedRequest(options, "raw-transcripts");
   const writeRequest = createPolicyGuardedRequest(options, "write-controls");
-  // Recheck owner authorization when directly constructed tools execute.
   const controlActiveTurn = async (rawParams: unknown, action: "steer" | "interrupt") => {
     const { endpoints } = await requireLiveToolPolicy(options, "write-controls");
     const params = isRecord(rawParams) ? rawParams : {};
@@ -884,7 +869,7 @@ export function createCodexSupervisionTools(options: CodexSupervisionToolsOption
       request: writeRequest,
       endpoint,
       threadId,
-      includeTurns: true,
+      includeTurns: false,
     });
     await requireCurrentEndpoint(options, "write-controls", endpoint);
     if (statusType(thread) !== "active") {

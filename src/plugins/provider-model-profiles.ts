@@ -2,7 +2,6 @@ import type { ProviderModelProfilePolicy } from "../agents/model-profile.types.j
 import type { ProviderRuntimePluginHandle } from "./provider-hook-runtime.js";
 import { resolveDirectBundledProviderPolicySurface } from "./provider-policy-surface.js";
 
-/** Bind the selected owner's pure policy once; callers carry it through preparation. */
 export function resolveProviderModelProfilePolicy(params: {
   provider: string;
   runtimeHandle?: ProviderRuntimePluginHandle;
@@ -11,8 +10,6 @@ export function resolveProviderModelProfilePolicy(params: {
   if (plugin?.resolveModelProfileClasses || plugin?.prepareModelProfileExtraParams) {
     return plugin;
   }
-  // A missing runtime hook can still use the selected bundled owner's public
-  // artifact. Do not scan manifests or activate providers from this path.
   const owner =
     plugin?.pluginId ?? plugin?.id ?? params.runtimeHandle?.providerOwner ?? params.provider;
   return resolveDirectBundledProviderPolicySurface(owner) ?? undefined;

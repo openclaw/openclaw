@@ -58,20 +58,21 @@ function descriptor(modelId = "model-1", workspace = tempDirs.make("node-native-
 it.each<[string, Partial<ModelProviderConfig>]>([
   ["default provider API", { api: undefined }],
   ["empty provider headers", { headers: {}, models: [model("model-1")] }],
-])("supports %s", (_name, overrides) => {
-  const startup = project(snapshot(overrides)!, descriptor());
+])("supports %s", async (_name, overrides) => {
+  const startup = project((await snapshot(overrides))!, descriptor());
   expect(startup.config.models[0]?.api).toBe("openai-completions");
 });
 
-it("rejects a selected model that is absent from the node config", () => {
-  expect(() => project(snapshot()!, descriptor("missing"))).toThrow(
+it("rejects a selected model that is absent from the node config", async () => {
+  const captured = await snapshot();
+  expect(() => project(captured!, descriptor("missing"))).toThrow(
     "Configure it under models.providers with a usable credential in the node openclaw.json",
   );
 });
 
-it("captures credentials and header bytes for child diagnostics", () => {
+it("captures credentials and header bytes for child diagnostics", async () => {
   const assignment = descriptor();
-  expect(new Set(nodeWorkerLaunchSecrets(assignment, snapshot()))).toEqual(
+  expect(new Set(nodeWorkerLaunchSecrets(assignment, await snapshot()))).toEqual(
     new Set([assignment.admission.credential, credential, providerHeader, modelHeader]),
   );
 });
@@ -82,18 +83,18 @@ it.each<[Partial<ModelProviderConfig>, NodeJS.Platform?]>([
   [{ api: "azure-openai-responses" }],
   [{ api: "google-vertex", apiKey: "gcp-vertex-credentials" }],
   [{}, "win32"],
-])("does not advertise unsupported inference: %j, %s", (overrides, platform) => {
-  expect(snapshot(overrides, platform)).toBeUndefined();
+])("does not advertise unsupported inference: %j, %s", async (overrides, platform) => {
+  expect(await snapshot(overrides, platform)).toBeUndefined();
 });
 
-it("canonicalizes the exact assigned workspace instead of granting a parent tree", () => {
+it("canonicalizes the exact assigned workspace instead of granting a parent tree", async () => {
   const root = tempDirs.make("node-native-workspace-");
   const workspace = path.join(root, "workspace");
   fs.mkdirSync(workspace);
   const link = path.join(root, "workspace-link");
   fs.symlinkSync(workspace, link, "junction");
   const assignment = descriptor("model-1", link);
-  const startup = project(snapshot()!, assignment);
+  const startup = project((await snapshot())!, assignment);
   expect(startup.config.workspace).toBe(fs.realpathSync(workspace));
   expect(() => assertNativeInferenceAssignment(startup, assignment)).not.toThrow();
 });

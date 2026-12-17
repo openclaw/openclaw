@@ -10,7 +10,6 @@ import { resolveModelAsync } from "./model.js";
 
 type ModelResolution = Awaited<ReturnType<typeof resolveModelAsync>>;
 
-/** Resolves embedded-run models through discovery first, then the prepared static catalog. */
 export async function resolveTieredModel(params: {
   abortSignal?: AbortSignal;
   assertCurrent?: () => void;
@@ -66,8 +65,6 @@ export async function resolveTieredModel(params: {
         agentDir: params.agentDir,
         workspaceDir: params.workspaceDir,
       }));
-    // The prepared tier owns the final failure; an earlier discovery miss lacks
-    // the route metadata needed to explain a provider-declared retirement.
     return await resolve({
       allowBundledStaticCatalogFallback: true,
       preparedModelRuntime,

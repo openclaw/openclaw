@@ -118,7 +118,6 @@ describe("release evidence API reads", () => {
 
   it.each([
     { mode: "sync", failures: 1, network: false },
-    // Job-listing 5xx responses fall back to smaller pages instead (covered below).
     { mode: "async", failures: 1, network: true },
     { mode: "sync", failures: 4, network: false },
     { mode: "async", failures: 4, network: true },
@@ -197,8 +196,6 @@ describe("release evidence API reads", () => {
     );
     expect(evidence.children).toHaveLength(7);
     const pageSizes = transport.read.mock.calls.map((call) => call[1][1].split("per_page=")[1]);
-    // Parent admission and coverage each read jobs; the seven children read once.
-    // Every inventory falls back from 100 (502) to 50 without sleeping.
     expect(pageSizes.filter((size) => size === "100")).toHaveLength(9);
     expect(pageSizes.filter((size) => size === "50")).toHaveLength(9);
     expect(pageSizes).toHaveLength(18);
@@ -230,7 +227,6 @@ describe("release evidence API reads", () => {
       } else {
         await expect(read).rejects.toThrow(result);
       }
-      // 100 and 50 each fail once; 30-job pages stop once 1,000 jobs are held (34 pages).
       expect(transport.read).toHaveBeenCalledTimes(2 + 34);
       expect(transport.sleep).not.toHaveBeenCalled();
     },

@@ -61,7 +61,6 @@ export async function assertSpoolTombstoned(params: { stateDir: string; updateId
   expect(await queue.listClaims()).toEqual([]);
   expect(await queue.listPending({ limit: "all" })).toEqual([]);
   expect(await queue.listFailed?.({ limit: "all" })).toEqual([]);
-  // Every member tombstones independently, so a replayed update cannot re-enter.
   for (const updateId of params.updateIds) {
     await expect(queue.enqueue(telegramQueueEventId(updateId), {} as never)).resolves.toMatchObject(
       { kind: "completed" },
@@ -88,7 +87,6 @@ export function createDownstreamTurnFixture(
     return dispatched.promise;
   }
 
-  /** Both members must land in one turn; a second turn is the split this file guards. */
   async function awaitSingleDownstreamTurn(): Promise<MsgContext & Record<string, unknown>> {
     await vi.waitFor(
       () => {
@@ -153,8 +151,6 @@ export function resetTelegramIngressRuntime() {
       openChannelIngressQueue: (
         options?: Omit<Parameters<typeof createChannelIngressQueueForTests>[0], "channelId">,
       ) => createChannelIngressQueueForTests({ ...options, channelId: "telegram" }),
-      // Command-menu locale ledger reads the keyed store during hydration;
-      // an absent store degrades with a warning that breaks watchdog asserts.
       openKeyedStore: ((options) =>
         createPluginStateKeyedStoreForTests(
           "telegram",
@@ -235,7 +231,6 @@ export async function admitAlbum(
   await vi.advanceTimersByTimeAsync(40);
 }
 
-/** Every update is settled except `pending`, which stays retryable in the spool. */
 export async function expectOnlyPending(
   queue: ReturnType<typeof openTelegramIngressQueue>,
   pending: Array<Record<string, unknown>>,
@@ -245,7 +240,6 @@ export async function expectOnlyPending(
   expect(await queue.listPending({ limit: "all" })).toMatchObject(pending);
 }
 
-/** Buffers `first`, then pauses the pump so `second` is durably pending but not yet buffered. */
 export async function spoolBehindPausedPump(params: {
   monitor: ReturnType<typeof createTelegramTransportIngressMonitor>;
   queue: ReturnType<typeof openTelegramIngressQueue>;
@@ -277,12 +271,9 @@ export async function releaseIngressCase(
       await telegramTransport.close();
     }),
   );
-  // Shutdown settles claims without waiting for turns still recording their session;
-  // a late write would bind this case's agent database to the next case's state.
   while (activeTurns.size > 0) {
     await Promise.all(activeTurns);
   }
-  // Session maintenance outlives its writer by design; retire it with this case's databases.
   await closeOpenClawAgentDatabasesAsync(stateDir);
   clearRuntimeConfigSnapshot();
 }
@@ -293,7 +284,6 @@ export function useIngressTimers() {
   });
 }
 
-/** Intercepts durable replay settlement while preserving the real claim and rollback operations. */
 export function interceptReplayGuard(hooks: {
   commit: (count: number, commit: () => Promise<boolean>) => Promise<boolean>;
   forget?: (forget: () => Promise<boolean>) => Promise<boolean>;

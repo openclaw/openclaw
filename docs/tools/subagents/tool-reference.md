@@ -70,7 +70,7 @@ apply the inherited spawn limit.
 - **Model:** same-agent native sub-agents inherit the caller's active model, including session and one-shot overrides, unless you set `agents.defaults.subagents.model` (or per-agent `agents.entries.*.subagents.model`). The inherited model ID is preserved exactly, even when it contains a provider prefix. Cross-agent spawns use the target agent's configured model. ACP runtime spawns use the same configured subagent model when present; otherwise the ACP harness keeps its own default. An explicit `sessions_spawn.model` still wins.
 - **Account:** native children do not inherit the caller's selected account (a `/model ...@profile` pin or personal account), including with `context="fork"`; provider and model inheritance follow the Model rules above. An `@<profile>` suffix on the resolved child model pins its account, including an explicit `sessions_spawn.model`, a configured subagent model, or the target agent's primary model when used for a cross-agent spawn. Without a suffix, the child uses its target agent's [auth order](/tools/subagents/nesting#authentication). The suffix names a shared auth profile. A personal account cannot be selected this way: `visible: true` creation rejects it, because only an authenticated human can select one. Fallback from a pin follows the [pin rules](/concepts/multi-user#pin-and-default-rules), including the Claude CLI exception. ACP runtime spawns reject an `@<profile>` suffix on an explicit `sessions_spawn.model` override.
 - **Thinking:** native sub-agents inherit the caller's explicitly selected thinking level, including one-shot thinking overrides, unless you set `agents.defaults.subagents.thinking` (or per-agent `agents.entries.*.subagents.thinking`). Unselected native children use their own model default. ACP runtime spawns also apply the target agent's `thinkingDefault`, then its per-model `agents.entries.*.models["provider/model"].params.thinking` or the shared `agents.defaults.models["provider/model"].params.thinking`. An explicit `sessions_spawn.thinking` still wins. Native children save this preference at creation and use subsequent session preference edits when they launch.
-- **Fast mode:** with swarm enabled, native sub-agents inherit the requester's setting only when the resolved child provider and model match the requester's active model. A different child model uses its own defaults. Explicit `sessions_spawn.fastMode` values (`true`, `false`, or `"auto"`) take precedence; aliases resolving to the same model preserve inheritance.
+- **Fast mode:** with swarm enabled, an explicit `sessions_spawn.fastMode` (`true`, `false`, `"auto"`, or `"ultrafast"`) applies to hidden and visible native children from their first turn. When omitted, hidden children inherit the requester's setting only if the resolved provider and model match, including through aliases. A different child model uses its own defaults.
 - **Run timeout:** pass `runTimeoutSeconds` to set a timeout for a specific native, ACP, or visible sub-agent run. When omitted, OpenClaw uses `agents.defaults.subagents.runTimeoutSeconds` if configured; otherwise it falls back to `0` (no timeout). An explicit `0` disables the timeout for that run.
 - **Process lifetime:** a detached OpenClaw sub-agent has its own run lifecycle. A background task created inside an external CLI backend is different: it shares the parent CLI subprocess and stops if that parent reaches `agents.defaults.timeoutSeconds`.
 - **Task delivery:** hidden and visible native sub-agents receive their delegated task in a user message appended after any forked history. Model-only runtime context identifies the current assignment; the Control UI displays only the task text. Hidden sub-agents receive exact child and requester session identities (omitted for `blind` children), their label, and requester channel alongside the assignment. Their system prompt carries shared runtime rules, keeping its prefix reusable across equivalent child spawns. Inherited conversation remains background context.
@@ -195,12 +195,12 @@ Selecting a cloud profile or paired device is available only to Gateway-side vis
 
 `agents.defaults.subagents.delegationMode` controls prompt guidance only; it does not change tool policy or enforce delegation. With no explicit setting, OpenClaw uses `prefer` in each agent's main session and `suggest` in every other session.
 
-- `suggest`: keep the standard prompt nudge to use sub-agents for larger or slower work.
-- `prefer`: tell the agent to stay responsive and delegate anything more involved than a direct reply through `sessions_spawn`.
+- `suggest`: keep the standard prompt nudge: work directly, and use sub-agents only when asked, for independent parallel work, or when the agent lacks the tool.
+- `prefer`: add a **Delegation** section that tells the agent to stay responsive, delegate through `sessions_spawn` when asked, for independent parallel work, or when it lacks the tool, and otherwise run its own builds and tests, collecting long ones in the parent.
 
 An explicit default or per-agent setting always wins, including `suggest` in a main session and `prefer` elsewhere. Per-agent overrides use `agents.entries.*.subagents.delegationMode`.
 
-In either mode, delegated work is work that can run in parallel with the parent or would keep its turn busy for long; it uses ordinary subagents and returns its results to the parent task. The parent does sequential work and checks results itself. Use `sessions_spawn` with `visible: true` only when the user requests a separate session or needs to revisit and steer the work independently. A PR or report, long runtime, or isolated worktree alone does not justify a persistent sidebar session. Asking for subagents does not ask for separate sessions.
+In either mode, delegated work is work the user asked to delegate, that can run in parallel with the parent, or that needs a tool the parent lacks; it uses ordinary subagents and returns its results to the parent task. Otherwise the parent does sequential work and runs its own builds and tests (collecting long ones itself); it always checks results itself. Use `sessions_spawn` with `visible: true` only when the user requests a separate session or needs to revisit and steer the work independently. A PR or report, long runtime, or isolated worktree alone does not justify a persistent sidebar session. Asking for subagents does not ask for separate sessions.
 
 ```json5
 {
@@ -392,14 +392,26 @@ appears in the transcript.
 
 Use the optional `message` field for private context that the resumed turn
 should receive. This does not send a message to another session; use
-`sessions_send` when available for inter-session communication. OpenClaw sends
-a waiting reply when an interactive turn would otherwise end silently;
-`acknowledgment` supplies its text.
-This waiting reply is not sent to the user from sub-agent, heartbeat, or silent
-turns, and it does not replace a reply or
-message already delivered during the turn. This host-owned waiting status
-bypasses message-tool-only source suppression; ordinary model replies remain
-private unless the model sends them through the message tool.
+`sessions_send` when available for inter-session communication. When an
+interactive turn yields with an `acknowledgment`, OpenClaw sends that text as a
+waiting reply. A yield without one stays quiet, unless a user message was
+steered into the running turn and has no visible reply yet:
+
+- The first `sessions_yield` call without `acknowledgment` returns
+  `acknowledgment_required`. This is guidance, not an error, and the turn stays
+  active. Reply with the message tool, or call `sessions_yield` again with a
+  short `acknowledgment`. Finished command results and no-wait outcomes are
+  returned normally, without this extra step.
+- If the turn still ends waiting with no reply to that message, OpenClaw sends
+  one generic waiting status so the user knows the work continues.
+
+Sub-agent and cron turns never get this check. Waiting replies are not sent from
+silent turns, or from heartbeat turns that no user message was steered into,
+and they do not replace a reply or message already delivered during the turn
+(for a steered message, delivered after it arrived). Progress-card edits and
+progress-only (`final: false`) sends do not count as a reply. This host-owned waiting status bypasses
+message-tool-only source suppression; ordinary model replies remain private
+unless the model sends them through the message tool.
 
 On native Codex harness turns, `wait_agent` keeps the current turn active and
 is reserved for an intentional same-turn wait when the immediate next step is

@@ -58,8 +58,6 @@ import {
   mockCallArg,
 } from "./responses.test-support.js";
 
-/** Tests for talk gateway methods that coordinate speech and audio providers. */
-
 const mocks = vi.hoisted(() => ({
   getRuntimeConfig: vi.fn<() => OpenClawConfig>(),
   createTalkRealtimeRelaySession: vi.fn(),
@@ -204,7 +202,6 @@ vi.mock("../../../talk/client-voice-session-source.js", async (importOriginal) =
     await importOriginal<typeof import("../../../talk/client-voice-session-source.js")>();
   return {
     ...actual,
-    // Creation is mocked here; expose its supplied source without acquiring a database writer.
     captureClientVoiceSessionWriter: ({
       physicalSource,
     }: Parameters<typeof actual.captureClientVoiceSessionWriter>[0]) => ({
@@ -644,7 +641,6 @@ describe("talk.config handler", () => {
       rawConfig: { apiKey: "runtime-azure-secret", model: "gpt-realtime" },
     });
     expect(JSON.stringify(response)).not.toContain("runtime-azure-secret");
-    // Source values supply the wire projection; provider discovery belongs to runtime config.
     expect(providerMocks.listRealtimeVoiceProviders).not.toHaveBeenCalledWith(sourceConfig);
   });
 
@@ -2064,7 +2060,7 @@ describe("talk.client.toolCall handler", () => {
 });
 
 describe("talk.client.steer handler", () => {
-  const createSteerContext = async (ownerConnId = "conn-1") => {
+  const createSteerContext = async (ownerConnId: string) => {
     const target = await prepareTalkSessionTarget({}, "agent:main:main");
     const source = createRpcSourceForTest(
       {

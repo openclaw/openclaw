@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfigCapture } from "../../config/runtime-config-capture-state.js";
 import { buildActiveNodeContextText } from "../../infra/active-node-context.js";
@@ -10,8 +11,10 @@ import {
 } from "../../infra/installation-target-context.js";
 import { registerMcpToolApprovalBinding } from "../../infra/mcp-tool-approval-binding.js";
 import { prepareSystemRunMutableFileApproval } from "../../infra/system-run-approval-binding.js";
+import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import {
+  bindGatewayContextResolver,
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
@@ -28,6 +31,7 @@ import {
 import type { SkillEntry } from "../../skills/types.js";
 import {
   getAdmittedRunDelegatedAuthority,
+  prepareSystemAgentRunAdmission,
   readAdmittedRunOperatorAuthority,
   retainAdmittedRunBeforeToolCallRecovery,
 } from "../admitted-run-context.js";
@@ -44,7 +48,9 @@ import {
 } from "../knowledge-conversation-scribe.js";
 import { resolvePermittedOperatorCyberAccessPrograms } from "../operator-access-program.js";
 import { throwAgentRunRestartAbortReason } from "../run-termination.js";
+import { resolveEffectiveSessionReadOnly } from "../session-permission-exec-mode.js";
 import { readToolExecutionRefusal } from "../tool-effect-receipt.js";
+import { promptToolsAllowRestrictsTools } from "../tool-policy-scope.js";
 import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { isToolResultError } from "../tool-result-error.js";
 import type { AnyAgentTool } from "../tools/common.js";
@@ -96,16 +102,15 @@ import {
 import { openHarnessToolLoopback } from "./host-tool-loopback.js";
 import { bindHarnessTrajectory } from "./host-trajectory.js";
 import { createSessionNodeAuthorities } from "./node-execution-authority.js";
+import { runWithPromptToolNarrowingSettlement } from "./prompt-tool-narrowing.js";
 
-/** Creates a closure-bound capability before plugin invocation. */
 export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapabilityParams) {
   const attempt = params.attempt;
   const readToolPolicyConfig = captureHostToolPolicyConfigReader(attempt);
-  // Set by host policy preparation; a plugin cannot widen continuation lifetime through options.
   let toolPolicyScope: "conversation" | "turn" | undefined;
+  const sessionEventSteerEligibility = { eligible: false, narrowed: false };
   const prepareContinuationRetryCount = attempt.prepareContinuationRetryCount;
   const requestCustody = captureExecRequestCustody(attempt);
-  // Capture authority by value before any plugin handoff can mutate the attempt.
   const runtimePluginToolGrant = attempt.runtimePluginToolGrant
     ? Object.freeze({
         pluginId: attempt.runtimePluginToolGrant.pluginId,
@@ -122,8 +127,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const attemptSignal = attempt.abortSignal;
   const installationTarget = getInstallationTarget();
   const { sessionKey, onAgentEvent } = attempt;
-  // Capture the selected harness declaration before plugin code can mutate it.
-  // Full must not cover other commands merely because the same plugin owns them.
   const requiredNodeCommands = new Set(params.requiredNodeCommands);
   const nativeModelPolicySupported = params.nativeModelPolicySupport === "exact";
   const denyToolCalls = params.toolCalls === "deny";
@@ -150,16 +153,11 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       : undefined;
   let personalToolParticipants = sourceCaller?.personalToolParticipants;
   const inactiveError = (message: string) => {
-    // Gateway closure can precede the run's abort marker. Keep its captured
-    // reason without replacing an earlier user cancellation or deadline.
     throwAgentRunRestartAbortReason(
       attemptSignal?.aborted ? attemptSignal.reason : workSignal?.reason,
     );
     return new Error(message);
   };
-  // Only a Gateway captured at admission participates in host liveness.
-  // A supplied resolver that currently returns no context is a retired binding;
-  // only a genuinely absent resolver is exempt from the Gateway liveness fence.
   const boundGatewayContext = getGatewayContextResolver(attempt.admittedRunContext);
   const assertActive = bindHarnessHostSourceAuthority({
     attempt,
@@ -173,10 +171,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     !loopbackAttempt.suppressNextUserMessagePersistence && loopbackAttempt.trigger !== "memory"
       ? loopbackAttempt.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
       : undefined;
-  const callerIdentity = createAdmittedGatewayToolCallerIdentity({
-    admittedRunContext: attempt.admittedRunContext,
-    receiptAuthority: assertActive,
-    approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
+  const callerSource = {
     agentId: attempt.agentId,
     sessionKey: attempt.sessionKey,
     userTurnEntryId: userTurnEntryId(),
@@ -185,6 +180,12 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     turnSourceTo: attempt.currentMessagingTarget ?? attempt.currentChannelId,
     turnSourceAccountId: attempt.agentAccountId,
     turnSourceThreadId: attempt.currentThreadTs,
+  };
+  const callerIdentity = createAdmittedGatewayToolCallerIdentity({
+    ...callerSource,
+    admittedRunContext: attempt.admittedRunContext,
+    receiptAuthority: assertActive,
+    approvalSignals: [lifetime.signal, ...(attemptSignal ? [attemptSignal] : [])],
   });
   const workspaceReadiness = prepareHostWorkspaceReadiness(sessionKey, assertActive);
   const observeCoreTtsToolResult = (result: unknown) => {
@@ -193,7 +194,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     }
   };
   const requester = buildHarnessHostRequester(attempt);
-  // Standalone callers and plugin config values can still supply mutable data.
   const config =
     attempt.config &&
     !(getRuntimeConfigCapture(attempt.config) && isDeeplyFrozenPlainData(attempt.config))
@@ -403,6 +403,48 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       release: recovery.release,
       runBeforeToolCall: async (request) =>
         await runBeforeToolCallWithAssertion(assertRecoveryActive, request),
+      withApproval: async (signal, run) => {
+        if (!callerIdentity || sourceCaller?.workerTurnClaim || denyToolCalls) {
+          return undefined;
+        }
+        const assertCurrent = () => {
+          signal.throwIfAborted();
+          assertRecoveryActive();
+        };
+        assertCurrent();
+        const admission = prepareSystemAgentRunAdmission(
+          config ?? {},
+          `native-approval:${randomUUID()}`,
+          callerIdentity.agentId,
+          "native-child-approval",
+          assertCurrent,
+          callerIdentity.operatorAuthority,
+        );
+        try {
+          const admittedRunContext = await admission.admit("plugin-harness");
+          bindGatewayContextResolver(admittedRunContext, callerIdentity.gatewayContextResolver);
+          const caller = createAdmittedGatewayToolCallerIdentity({
+            ...callerSource,
+            admittedRunContext,
+            approvalSignals: [signal],
+          });
+          return await withGatewayToolCallerIdentity(caller, () =>
+            run({
+              ...createGatewayApprovalBroker({
+                pluginId: params.pluginId,
+                assertActive: admission.assertCurrent,
+                withCaller: (operation) => operation(),
+              }),
+              assertActive: admission.assertCurrent,
+              prepareMutableFileApproval: prepareSystemRunMutableFileApproval,
+              runBeforeToolCall: (request) =>
+                runBeforeToolCallWithAssertion(admission.assertCurrent, request),
+            }),
+          );
+        } finally {
+          admission.close();
+        }
+      },
     };
   });
 
@@ -428,7 +470,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     nativeModelPolicySupported
       ? (model) => bindHarnessModelExecution(attempt.admittedRunContext, model, assertActive)
       : undefined;
-  // Sandboxes use their materialized snapshot paths, never host library pins.
   const skillResourceSnapshot = (options: HostToolSurfaceOptions) =>
     !requiredWorkspace &&
     !hostSandboxEnabled &&
@@ -451,12 +492,8 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
       options: {
         ...effectiveOptions,
         readDelegationConfig,
-        // Availability belongs to this prepared host, not mutable plugin inputs.
         ...toolConstructionFacts,
-        // Native harnesses own creation-time listings and have no embedded prompt pin.
         githubPublicationConfigurationAware: undefined,
-        // One host owns selection and launch. A plugin's mutable config or exec
-        // overrides cannot replace the identity captured before its handoff.
         exec: { ...effectiveOptions.exec, preparedRunEnvironment },
         ...(conversationScribeToolBindings
           ? {
@@ -469,6 +506,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
           : {}),
         runtimePluginToolGrant,
         toolPolicyScope,
+        sessionEventSteerEligible: sessionEventSteerEligibility.eligible
+          ? () => sessionEventSteerEligibility.eligible
+          : undefined,
+        sessionEventSteerNarrowed: () => sessionEventSteerEligibility.narrowed,
         skillsSnapshot: options?.skillsSnapshot ?? skillsSnapshot,
         installedSkills: getInstalledSkills(
           effectiveOptions.sandbox,
@@ -481,7 +522,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         assertInvocationCurrent: assertCurrent,
         prepareHostFileMutation: assertActive.prepareSessionSourceStorageEffect,
         nativeHarnessExecution: !denyToolCalls ? nativeLocalExecution : undefined,
-        // Tool creation cannot certify the harness's additional execution gates.
         unverifiedExecutionPolicy: true as const,
       },
       skillReadResources: prepareSkillReadResources(resourceSnapshot, libraryEntries),
@@ -491,8 +531,6 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
     sourceTools: AnyAgentTool[],
     bindingOptions?: Readonly<{ cwd?: string }>,
   ) => {
-    // Only host-created core tools can seed TTS provenance. Plugin-bound tools
-    // must not replay a retained core result into this attempt's authority set.
     const tools = bindTools(sourceTools, bindingOptions, (result, toolName) => {
       observeCoreTtsToolResult(result);
       conversationScribe?.observe(
@@ -506,6 +544,7 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
         scheduledToolSources.set(tool, { targetTool: tool.name, execute: tool.execute });
       }
     }
+    registerTurnObject("prepared_tools", tools);
     return tools;
   };
   const withToolConstructionScope = <T>(run: () => T): T =>
@@ -515,6 +554,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   const capabilities: AgentHarnessHostCapabilities = Object.freeze({
     kind: "agent-harness-host-capability" as const,
     version: 1 as const,
+    readOnly: resolveEffectiveSessionReadOnly({
+      sessionPermissionPolicy: attempt.permissionMode
+        ? { mode: attempt.permissionMode }
+        : undefined,
+      participationCeiling: readAdmittedRunOperatorAuthority(attempt.admittedRunContext)
+        ?.participationCeiling,
+    }),
     assertActive,
     ...bindHostContinuationRetryCount(prepareContinuationRetryCount, assertActive),
     captureRequestCustody: () => {
@@ -725,8 +771,10 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
   return {
     capabilities,
     setInputAttachmentReadAllowed: media.setInputAttachmentReadAllowed,
-    setToolPolicyScope: (scope: "conversation" | "turn" | undefined) => {
+    setToolPolicyScope: (scope: "conversation" | "turn" | undefined, steerEligible?: boolean) => {
       toolPolicyScope = scope;
+      sessionEventSteerEligibility.eligible = scope === "conversation" && steerEligible === true;
+      sessionEventSteerEligibility.narrowed = false;
     },
     runWithScope: async <T>(run: () => Promise<T>) => {
       const preparedCaller = getGatewayToolCallerIdentity();
@@ -750,7 +798,13 @@ export function createAgentHarnessHostCapabilities(params: AgentHarnessHostCapab
             ...getPluginRuntimeGatewayRequestScope(),
             ...nodeAuthorities,
           },
-          run,
+          () =>
+            runWithPromptToolNarrowingSettlement((promptToolsAllow) => {
+              if (promptToolsAllowRestrictsTools(promptToolsAllow)) {
+                sessionEventSteerEligibility.eligible = false;
+                sessionEventSteerEligibility.narrowed = true;
+              }
+            }, run),
         );
       } finally {
         release?.();

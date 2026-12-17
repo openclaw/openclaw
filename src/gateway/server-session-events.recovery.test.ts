@@ -154,7 +154,6 @@ it.each([
   await handler(failedUpdate);
   expect(broadcastToConnIds).not.toHaveBeenCalled();
 
-  // Keeping the idempotency entry is not evidence that execution is still active.
   setRpcSourceProjectSessionActive(activeRun, false);
   await handler(failedUpdate);
   expect(broadcastToConnIds).not.toHaveBeenCalled();
@@ -192,7 +191,6 @@ it.each(["same run", "other run", "other session"])(
         sessionKey: "agent:main:main",
         messageId: "projected-failure",
         messageSeq: 3,
-        // The transcript identity wins over an unrelated update envelope.
         runId,
         message: diagnostic(scenario === "other run" ? "settled-error-run" : runId),
       });

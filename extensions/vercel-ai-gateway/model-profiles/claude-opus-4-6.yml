@@ -1,0 +1,24 @@
+apiVersion: agentprofiles.io/v2
+kind: AgentProfile
+metadata:
+  namespace: openclaw
+  name: vercel-claude-opus-4-6
+  sources:
+    - uri: https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/extensions/vercel-ai-gateway/thinking.ts#L63-L71
+      revision: 28093c2ab78246e82ffa5c3c2423e07d158fc16b
+    - uri: https://github.com/openclaw/openclaw/blob/28093c2ab78246e82ffa5c3c2423e07d158fc16b/src/plugins/provider-claude-thinking.ts#L76-L84
+      revision: 28093c2ab78246e82ffa5c3c2423e07d158fc16b
+extends: openclaw/base
+appliesTo:
+  providers: [vercel-ai-gateway]
+  runtimes: [embedded]
+  tasks: [chat]
+  modelIds:
+    - exact: anthropic/claude-opus-4.6
+spec:
+  common:
+    behavior:
+      chat:
+        defaults:
+          reasoning:
+            level: adaptive

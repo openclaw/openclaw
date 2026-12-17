@@ -11,6 +11,7 @@ import { withPluginMetadataSnapshotScope } from "../plugins/current-plugin-metad
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { rebasePluginMetadataSnapshotManifestRegistry } from "../plugins/plugin-metadata-snapshot.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { resolveBundledWebProviderResolutionConfig } from "../plugins/web-provider-resolution-shared.js";
 import { freezeJsonSnapshot } from "../shared/immutable-data.js";
 import { runWithModelFallback } from "./model-fallback-runner.js";
 import { completionModelDefinition } from "./simple-completion.test-support.js";
@@ -92,6 +93,12 @@ it.each(["published", "frozen"] as const)(
       for (let index = 0; index < 3; index++) {
         await run(first, config, "channel-owner", true);
       }
+      expect(materialize).toHaveBeenCalledTimes(1);
+      withPluginMetadataSnapshotScope(
+        first,
+        () => resolveBundledWebProviderResolutionConfig({ config, contract: "webSearchProviders" }),
+        { config, trustConfigIdentity: true },
+      );
       expect(materialize).toHaveBeenCalledTimes(1);
       const disabledPlugins = {
         ...config.plugins,

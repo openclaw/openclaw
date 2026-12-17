@@ -308,7 +308,6 @@ it("prints the live owner's billing-route notices once beside its profile line",
 
   await runAuth("auth paste-api-key --provider openai");
 
-  // The Gateway logged the notice in its own process; this terminal shows it exactly once.
   expect(error.mock.calls).toEqual([[notice]]);
   expect(log.mock.calls).toEqual([["Auth profile: openai:manual (openai/api_key)"]]);
 });

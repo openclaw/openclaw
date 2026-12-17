@@ -32,7 +32,6 @@ afterEach(() => {
   resetGatewayTestState();
 });
 
-// Search-only owners stay out of the startup plan until they own the selected provider.
 const PINNED = "pinned-search";
 const SWITCHED = "switched-search";
 
@@ -127,7 +126,6 @@ it(
       }
       const body: unknown = JSON.parse(raw);
       const input = isRecord(body) && Array.isArray(body.input) ? body.input : [];
-      // Each turn appends one user message; answer it with a search, then end on its output.
       const output = input.at(-1);
       if (!isRecord(output) || output.type !== "function_call_output") {
         writeWebSearchCall(response, toolOutputs.length);
@@ -173,7 +171,6 @@ it(
           bind: "loopback",
           auth: { mode: "token", token },
           controlUiEnabled: false,
-          // Plugin replacement requires a restart owner; this proof never needs it.
           hotReloadRecovery: () => {
             throw new Error("unexpected recovery restart");
           },
@@ -224,7 +221,6 @@ it(
         expect(fixtureIds()).toEqual([PINNED]);
         expect(await searchTurn()).toContain(`\\"provider\\":\\"${PINNED}\\"`);
 
-        // The Control UI sequence: enable the plugin, save its settings, select its provider.
         await client.request(
           "plugins.setEnabled",
           { pluginId: SWITCHED, enabled: true },
@@ -235,7 +231,6 @@ it(
         expect(fixtureIds()).toEqual([SWITCHED]);
         expect(await searchTurn()).toContain(`\\"provider\\":\\"${SWITCHED}\\"`);
 
-        // A change that keeps the plugin set must not replace plugins.
         const registry = getActivePluginRegistry();
         await patchConfig({ tools: { web: { search: { timeoutSeconds: 31 } } } });
         expect(getActivePluginRegistry()).toBe(registry);

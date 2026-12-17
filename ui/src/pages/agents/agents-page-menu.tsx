@@ -5,7 +5,6 @@ import { copyToClipboard } from "../../lib/clipboard.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
 
-// Holds the selected agent's actions. New agent and Refresh join them on the phone.
 export function AgentsPageMenu(props: {
   agentId: string | null;
   canCreateAgent: boolean;

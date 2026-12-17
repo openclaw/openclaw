@@ -1,14 +1,3 @@
-/**
- * Synthetic history sanitizer owner probe (no Gateway/SQL/network).
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/chat-history-tool-text-measure.mjs \
- *   --base-source <unchanged-sanitizer.ts> --iterations 1000 --pairs 5 [--allocation]
- * Snapshot baseline source with relative imports resolved to this checkout; use current
- * source for A/A. Counterbalanced arms compare 200-message pages with 65 nested tool
- * results, each below the native producer's 32 KiB bound. Timing is untraced; allocation
- * is a separate pass including collected objects. Both sanitizer passes used by history
- * are measured; read/admission, worker transfer and final JSON encoding are excluded.
- * Acceptance: identical output/input bytes and lower CPU or allocation per page.
- */
 import assert from "node:assert/strict";
 import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
@@ -17,6 +6,7 @@ import { setImmediate } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { sanitizeChatHistoryMessages } from "../../src/gateway/chat-display-projection.sanitize.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -76,12 +66,7 @@ for (let pair = 0; pair < pairs; pair++) {
     await setImmediate();
     const inspector = values.allocation ? new Session() : undefined;
     if (inspector) {
-      inspector.connect();
-      await inspector.post("HeapProfiler.startSampling", {
-        samplingInterval: 4096,
-        includeObjectsCollectedByMajorGC: true,
-        includeObjectsCollectedByMinorGC: true,
-      });
+      await startCollectedHeapSampling(inspector, 4096);
     }
     const hostLoad = loadavg();
     const cpuStart = process.threadCpuUsage();

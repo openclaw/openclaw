@@ -6,9 +6,6 @@ import { candidatePublicationFixture } from "./candidate-publication.test-suppor
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Run the actual entry guard/main in Vitest: the authentic candidate fixture
-// imports Vitest and cannot be imported by a plain Node child. Only external
-// GitHub/git transport is replaced, never admission or adoption decisions.
 async function dispatchPrepare(revokeBeforeDispatch: boolean) {
   const qualification = candidatePublicationFixture({ publicationRoute: "prepared" });
   const version = qualification.source.projection?.version;
@@ -181,8 +178,6 @@ describe("dispatch-prepare authentic candidate-owned Q != P CLI", () => {
   it("adopts original Q descriptor and dispatches only ClawHub at P", async () => {
     const result = await dispatchPrepare(false);
     expect(result.qualification.q).not.toBe(result.qualification.p);
-    // On base this reports the CLI's normal exit 1 and descriptor rejection,
-    // not a missing-new-export import error or a mocked authorization result.
     expect(result.status, result.errors.join("\n")).toBe(0);
     expect(result.errors).toEqual([]);
     expect(result.policyReads).toEqual([result.qualification.q]);

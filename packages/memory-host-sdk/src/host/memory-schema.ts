@@ -74,8 +74,6 @@ export {
   MEMORY_INDEX_DERIVED_TABLES,
 } from "./memory-schema-base.js";
 
-// SQLite schema setup for builtin memory index, embedding cache, and FTS.
-
 const LEGACY_MEMORY_INDEX_SOURCE_COLUMNS = ["path", "source", "hash", "mtime", "size"] as const;
 const MEMORY_INDEX_SOURCE_COLUMNS = ["id", ...LEGACY_MEMORY_INDEX_SOURCE_COLUMNS] as const;
 const MEMORY_INDEX_SOURCE_COLUMN_TYPES = new Map<string, string>([
@@ -102,7 +100,6 @@ const memoryIndexSchemaAdmissionKeys = new WeakMap<
   SqliteDatabaseAdmissionKey<MemoryIndexSchemaAdmission>
 >();
 
-/** Derived-index replacements preserve the admitted memory table contracts. */
 export function stageMemoryIndexSchemaExtension(
   db: DatabaseSync | PostgresSqlConnection,
   replacement?: { ftsAvailable: boolean },
@@ -157,7 +154,6 @@ function memoryIndexSchemaAdmissionKey(
   };
 }
 
-/** Reuse completed worker repair only for the same schema, options, and data generation. */
 export function readRepairedMemoryIndexSchema(
   params: Parameters<typeof ensureMemoryIndexSchema>[0],
   writeToken: string | undefined,
@@ -167,13 +163,10 @@ export function readRepairedMemoryIndexSchema(
   if (writeToken === undefined || admitted?.repairWriteToken !== writeToken) {
     return undefined;
   }
-  // A fresh handle can inherit the shared receipt. Later derived-index replacement
-  // still needs its local key to preserve schema admission through commit.
   memoryIndexSchemaAdmissionKeys.set(sqlPublicationAnchor(params.db), key);
   return { ftsAvailable: admitted.ftsAvailable };
 }
 
-/** The worker supplies successful repair's committed receipt; explicit ensure still repairs imports. */
 export function publishRepairedMemoryIndexSchema(
   params: Parameters<typeof ensureMemoryIndexSchema>[0],
   writeToken: string | undefined,
@@ -321,8 +314,6 @@ function tableHasIntegerRowIdPrimaryKey(
   ) {
     return false;
   }
-  // INTEGER PRIMARY KEY DESC and WITHOUT ROWID tables expose a PK index;
-  // neither gives FTS the stable rowid alias this schema requires.
   const primaryKeyIndex = db
     .prepare(`SELECT 1 AS found FROM pragma_index_list(?) WHERE origin = 'pk' LIMIT 1`)
     .get(MEMORY_INDEX_SOURCES_TABLE) as { found?: unknown } | undefined;
@@ -340,12 +331,10 @@ function tableExists(db: DatabaseSync, tableName: string): boolean {
   return row?.found === 1;
 }
 
-/** Upgrade canonical memory sources to stable integer identities. */
 export function migrateMemoryIndexSourcesIdentity(db: DatabaseSync): void {
   if (!tableExists(db, MEMORY_INDEX_SOURCES_TABLE)) {
     return;
   }
-  // These predicates precede all migration writes and share the same transaction snapshot.
   const columns = canReuseSqliteSchemaInTransaction(db)
     ? tableColumnInfo(db, MEMORY_INDEX_SOURCES_TABLE)
     : undefined;
@@ -425,13 +414,8 @@ export function migrateMemoryIndexSourcesIdentity(db: DatabaseSync): void {
   }
 }
 
-/** Ensure canonical memory index tables and the optional FTS table exist. */
 export function ensureMemoryIndexSchema(params: {
   db: DatabaseSync;
-  /**
-   * Caller asserts it just created this empty private shadow database.
-   * Passing this for an existing database skips required migration checks and repair writes.
-   */
   fresh?: true;
   /** @deprecated Omit to use the canonical memory cache table. */
   embeddingCacheTable?: string;
@@ -522,7 +506,6 @@ export function ensureMemoryIndexSchema(params: {
   if (!params.fresh) {
     migrateMemoryIndexSourcesIdentity(params.db);
   }
-  // Migrations can replace these indexes; subsequent FTS/provenance work cannot.
   const indexes = params.fresh ? undefined : getAdmittedSqliteSchemaFacts(params.db)?.indexes;
   if (!params.fresh && indexes?.has("idx_memory_index_chunks_path") !== false) {
     params.db.exec("DROP INDEX IF EXISTS idx_memory_index_chunks_path;");
@@ -560,7 +543,6 @@ export function ensureMemoryIndexSchema(params: {
     }
   }
   if (!params.fresh) {
-    // Worker admission owns BEGIN, foreign-key policy, and the guarded commit.
     const migrateStrict = params.db.isTransaction
       ? migrateSqliteSchemaToStrictInTransaction
       : migrateSqliteSchemaToStrict;
@@ -590,8 +572,6 @@ export function ensureMemoryIndexSchema(params: {
   if (params.ftsEnabled) {
     try {
       const search = memoryTextSearchSchema(tokenizer);
-      // Deprecated custom FTS tables preserve their body-only contract. The
-      // canonical index owns the separate path table and its source triggers.
       if (ftsTable !== MEMORY_INDEX_FTS_TABLE) {
         search.text = { body: { ...search.text!.body!, table: ftsTable } };
       }

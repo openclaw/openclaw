@@ -1,4 +1,3 @@
-// Register shared mocks before loading the real suite modules.
 import "./suite-run-isolated.test-mocks.js";
 import { expect, it, vi } from "vitest";
 import * as scenarioCatalog from "./scenario-catalog.js";

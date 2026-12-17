@@ -4,7 +4,9 @@ import {
   normalizeAccountId,
   resolveNormalizedAccountEntry,
 } from "openclaw/plugin-sdk/account-resolution";
+import type { ChannelPlugin } from "openclaw/plugin-sdk/channel-core";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { normalizeStringEntries } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { resolveTwitchToken } from "./token.js";
 import type { TwitchAccountConfig } from "./types.js";
 import { isAccountConfigured } from "./utils/twitch.js";
@@ -12,6 +14,31 @@ import { isAccountConfigured } from "./utils/twitch.js";
 export { DEFAULT_ACCOUNT_ID };
 
 export type ResolvedTwitchAccount = TwitchAccountConfig & { accountId: string };
+
+export function resolveTwitchGroupAccess(account: TwitchAccountConfig) {
+  const usesRoles = account.allowFrom === undefined && Boolean(account.allowedRoles?.length);
+  const allowFrom = usesRoles
+    ? account.allowedRoles?.map((role) => (role === "all" ? "*" : role))
+    : account.allowFrom;
+  return { usesRoles, allowFrom };
+}
+
+export const twitchSecurity = {
+  resolveOpenGroupAccess: ({ account }) => {
+    const { allowFrom } = resolveTwitchGroupAccess(account);
+    if (allowFrom !== undefined && !normalizeStringEntries(allowFrom).includes("*")) {
+      return null;
+    }
+    return {
+      detail:
+        account.requireMention === false
+          ? "Any chatter can trigger the bot without a mention."
+          : "Any chatter who mentions the bot can trigger it.",
+      remediation:
+        "Set allowFrom to trusted Twitch user IDs, or restrict allowedRoles if allowFrom is unset.",
+    };
+  },
+} satisfies NonNullable<ChannelPlugin<ResolvedTwitchAccount>["security"]>;
 
 const { listAccountIds, resolveDefaultAccountId: resolveDefaultTwitchAccountId } =
   createAccountListHelpers("twitch", {
@@ -29,10 +56,6 @@ const { listAccountIds, resolveDefaultAccountId: resolveDefaultTwitchAccountId }
 
 export { resolveDefaultTwitchAccountId };
 
-/**
- * Root credentials take precedence for the implicit default account; named
- * accounts only read their own account entry.
- */
 export function getAccountConfig(
   coreConfig: unknown,
   accountId: string,
@@ -104,7 +127,6 @@ export function resolveTwitchAccountContext(cfg: OpenClawConfig, accountId?: str
   };
 }
 
-/** Keep runtime and setup on the same normalized, account-scoped credential path. */
 function resolveTwitchAccount(
   cfg: OpenClawConfig,
   accountId?: string | null,
@@ -123,7 +145,6 @@ function resolveTwitchAccount(
       };
 }
 
-/** Share account selection and configured-state checks across both Twitch entrypoints. */
 export const twitchConfigAdapter = {
   listAccountIds,
   resolveAccount: resolveTwitchAccount,

@@ -9,7 +9,6 @@ import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts"
 
 const suite = createControlUiE2eSuite({ name: "Meta Muse source-response picker" });
 
-// Gateway catalog projection; producer semantics stay in models-list-result.muse.test.ts.
 const models = [
   {
     id: "muse-spark-1.2",

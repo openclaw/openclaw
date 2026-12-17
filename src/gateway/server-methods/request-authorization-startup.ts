@@ -20,7 +20,6 @@ import {
 import { resolveAgentIdOrRespondError } from "./agent-id-shared.js";
 import type { GatewayRequestContext } from "./types.js";
 
-/** Agents a request touches while their databases are still admitting at Gateway startup. */
 export const STARTUP_READ_WAIT_MS = 20_000;
 export const startupReadMethods = new Set([
   "sessions.list",

@@ -1,26 +1,3 @@
-/**
- * Synthetic sandbox skill delivery through the real sync/discovery owners.
- * node --import ./scripts/tsx.mjs scripts/perf/sandbox-skills-sync-measure.ts \
- *   --output .local/skills-sync-base.json --iterations 10 --mode cold
- * Alternate baseline/candidate >=5 times; repeat separately with --allocations.
- * --owner selects an alternate workspace-skill-sync.runtime.ts in this checkout.
- * Modes: cold = new destinations, warm = retained snapshot/destination,
- * refreshed = retained destinations after one supporting-file revision change,
- * restarted = retained files without process-local sync records (relocated destinations).
- * evicted = retained destinations after 100 unrelated syncs evict their usage records.
- * Forty skills have nine files each, including hidden instructions and nested
- * references/scripts. Discovery, fixture writes and content verification are
- * outside measurement. This measures skills_sync, not container startup/layout.
- * --skills 96 --custody includes real retained Gateway state ownership checks.
- * --background-files 62000 adds 1.116 GB of unrelated synthetic workspace files.
- * --concurrency 50 --iterations 50 measures a burst across distinct destinations.
- * --payload-bytes sets each of the eight supporting-file sizes (default 4096).
- * Counters cover Node realpathSync.native/lstatSync/fstatSync, not native-internal syscalls.
- * Use --untraced for timings and allocation without the filesystem counters.
- * --worker selects a live compiled discovery worker owned by the invoking harness.
- * Allocation sampling includes collected objects on the main thread only;
- * process CPU and memory also include the discovery worker. No forced GC.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -118,7 +95,6 @@ const { readGatewayLockProcessNamespace } = await import("../../src/infra/gatewa
 const { resolveOpenClawStateSqlitePath } =
   await import("../../src/state/openclaw-state-db.paths.js");
 if (values.custody) {
-  // Custody reads file identity only; keep its path present as on an initialized Gateway.
   await mkdir(path.dirname(resolveOpenClawStateSqlitePath()), { recursive: true });
   await writeFile(resolveOpenClawStateSqlitePath(), "synthetic identity fixture\n");
 }

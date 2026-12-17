@@ -24,7 +24,6 @@ import {
 } from "./github-publication.test-support.js";
 import { createWorkerSessionPlacementStore } from "./worker-environments/placement-store.js";
 
-// Real Git against a local bare remote; only the GitHub REST API is simulated.
 const mocks = githubPublicationTestMocks();
 const WORKTREE_ID = "8a82bd5e-7c41-4f0e-9d2a-3b6f1c0e9a11";
 const FALLBACK = "openclaw/crisp-shrimp-8a82bd";
@@ -33,7 +32,6 @@ const READABLE = "openclaw/fix-the-publish-button-for-renamed-8a82bd";
 
 async function fallbackSession(entry: Partial<SessionEntry>) {
   let persisted: () => SessionEntry | undefined = () => undefined;
-  // The registry records the real checkout root; the session entry must name the same one.
   let repoRoot = "/repo";
   const worktree = { ...publicationWorktree(), id: WORKTREE_ID, branch: FALLBACK };
   mocks.findWorktree.mockImplementation(() => worktree);
@@ -49,7 +47,6 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
           id: WORKTREE_ID,
           branch: FALLBACK,
           repoRoot,
-          // The PR a first publication binds, as the persisted session row carries it.
           githubPullRequest: persisted()?.worktree?.githubPullRequest,
         },
       },
@@ -101,7 +98,6 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
         ? commandResult(`refs/heads/${branch}\n`)
         : { ...commandResult("", 1), stderr: Buffer.from("gh: Not Found (HTTP 404)") };
     }
-    // Binding the PR inspects the repository and the PR as GitHub returns them.
     const repository = { id: 1, full_name: "openclaw/openclaw", private: false };
     if (
       argv.includes("GET") &&
@@ -168,7 +164,6 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
     }
     if (argv.includes("POST") && argv.some((arg) => arg.endsWith("/pulls"))) {
       if (github.stopBeforeCreate) {
-        // The Gateway stops after the push, before GitHub sees the create request.
         github.stopBeforeCreate = false;
         throw Object.assign(new Error("Gateway stopping"), { name: "AbortError" });
       }
@@ -189,15 +184,12 @@ async function fallbackSession(entry: Partial<SessionEntry>) {
       placements: createWorkerSessionPlacementStore({ database: openOpenClawStateDatabase() }),
     });
   const coordinator = start();
-  // The worktree, its session binding and the local branch never change name.
   const recorded = async () => ({
     registry: (await readRegistryWorktrees(process.env)).find((row) => row.id === WORKTREE_ID)
       ?.branch,
     session: session.read().worktree?.branch,
     local: await workspace.git("symbolic-ref", "--short", "HEAD"),
   });
-  // What status and the publish options show for this session. Imported after the harness:
-  // a static import loads the real GitHub identity module before the harness mocks it.
   const shown = async () => {
     const { readSharedGitHubPublication } = await import("./github-publication-shared-read.js");
     return (
@@ -231,7 +223,6 @@ describe("first publication of a generated fallback branch", () => {
 
   it("publishes to the titled branch and reuses it on the next publication", async () => {
     const f = await fallbackSession({ displayName: TITLE });
-    // The Gateway method holds the session across the request and checks it afterwards.
     const { prepareGitHubPublicationSession } =
       await import("./github-publication-availability.js");
     using held = await prepareGitHubPublicationSession(SESSION_KEY, { agentId: "main" });
@@ -241,8 +232,6 @@ describe("first publication of a generated fallback branch", () => {
     expect(await f.remoteRefs()).toEqual([`refs/heads/${READABLE}`]);
     expect(await f.recorded()).toEqual(UNCHANGED);
     expect(f.titles).toEqual([`Publish ${READABLE}`]);
-    // A reload reads the persisted binding: the chat PR panel keeps the PR, not a branch offer
-    // for the fallback checkout.
     expect(f.session.read().worktree?.githubPullRequest).toMatchObject({
       url: f.pulls[0]!.url,
       head: { branch: READABLE },
@@ -300,7 +289,6 @@ describe("first publication of a generated fallback branch", () => {
   });
 
   it("never names a branch from a chat subject, channel or space", async () => {
-    // As group ingress projects it: the group's name also becomes the session's displayName.
     const group = { subject: "Private deal room", space: "acme-internal" };
     const f = await fallbackSession({
       ...group,

@@ -300,8 +300,6 @@ suite.define(() => {
     await publicationAction(second, "Create PR").waitFor();
     await openChatPublication(first);
     await publicationAction(first, "Create PR").waitFor();
-    // Only the focused pane's Details is open. Its sibling must still project the
-    // admitted publication state before another user interaction reconciles it.
     expect(await second.locator(".chat-details-toggle").getAttribute("aria-expanded")).toBe(
       "false",
     );
@@ -320,8 +318,6 @@ suite.define(() => {
     await expectHiddenProjection(second, "Retry publication");
 
     expect(await gateway.getRequests("sessions.github.publish")).toHaveLength(1);
-    // Exercise the normal pointer/focus path separately: it may reconcile a
-    // stale pane, but it must never create another publication identity.
     await second.click({ position: { x: 20, y: 80 } });
     await openChatPublication(second);
     const retry = publicationAction(second, "Retry publication");
@@ -600,7 +596,6 @@ suite.define(() => {
               status: "needs_confirmation",
               publisher: { source: "personal", ...personalAccount },
               message: "Review the original publication before continuing.",
-              // Older Gateways still send this field; the Control UI ignores it.
               effect: { kind: "push", status: "dispatched", headCommit: "4".repeat(40) },
             },
             confirmation,
@@ -673,7 +668,6 @@ suite.define(() => {
     await page
       .getByText("The original publication is still running.", { exact: true })
       .waitFor({ state: "attached" });
-    // The same profile's writer completes the request; this connection only reads it.
     await gateway.setMethodResponse("sessions.github.status", {
       result: published(requestId, "synthetic/publication-demo", "feature/original"),
       confirmation: null,
@@ -723,7 +717,6 @@ suite.define(() => {
     ).length;
     await gateway.setOperatorScopes(["operator.read"]);
     await gateway.closeLatest();
-    // The new subscription proves the replacement handshake has been applied.
     await gateway.waitForRequest(SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, {
       after: previousSubscriptions,
     });

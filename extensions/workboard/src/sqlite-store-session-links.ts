@@ -18,8 +18,6 @@ export function readSessionLinkedCardIds(
   const query = getNodeSqliteKysely<WorkboardCardDatabase>(db);
   const key = normalizeSessionKeyForComparison(scope.sessionKey);
   const folded = key.toLowerCase();
-  // Avoid sending ordinary historical links to JavaScript. SQLite only folds ASCII,
-  // so retain non-ASCII and whitespace candidates for exact shared comparison.
   const ascii = /^[\x20-\x7e]*$/.test(key);
   const selected = new Set<string>();
   let cards = query

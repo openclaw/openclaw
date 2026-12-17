@@ -294,7 +294,10 @@ Follow the [release owner's intake decision](release-owner.md#prepare-and-admit-
 for early diagnostics and the final qualification dispatch.
 
 Porting workers run only targeted checks for their picks; the lead runs
-branch-wide validation once, after integration.
+branch-wide validation once, after integration. For batches touching session
+ownership, the lead repeats the session identity check below on the integrated
+candidate using the pinned pre-batch release SHA as the base. Resolve failures
+before dispatching FRV.
 
 Every porting brief contains these steps for each pick, in order:
 
@@ -311,7 +314,12 @@ Every porting brief contains these steps for each pick, in order:
    record newly discovered validation errors and subsequent repairs as they
    occur, not only when the pick or batch is finished.
 4. Run focused checks for the touched owners and [report what passed](validation.md#hand-off-a-release-fix).
-   Wrap each local command in `timeout`.
+   Wrap each local command in `timeout`. After each port that changes session
+   identity comparisons, ownership checks or their allowlist, run
+   `timeout 120s pnpm check:session-identity-ratchet --base "$pre_port_sha" --no-merge-base`
+   with `pre_port_sha` set to the exact release tip before the pick. If pins disappeared,
+   review the reported paths, rerun with `--prune`, inspect the allowlist diff
+   and verify again without `--prune`. Never expand the allowance to pass.
 5. Commit, then append the pick's result to the lane report before the next
    pick. Time-box a pick to about 40 minutes and report it as blocked rather
    than continuing past that.

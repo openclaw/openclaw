@@ -31,7 +31,7 @@ import { getRegistryWorktree } from "./registry.test-support.js";
 import { resolveRepositoryPaths } from "./repository-paths.js";
 import { IDLE_GC_MS } from "./retention.js";
 import { ManagedWorktreeService, SNAPSHOT_RETENTION_MS } from "./service.js";
-import { useManagedWorktreeTestRepository } from "./service.test-support.js";
+import { removeForExpiry, useManagedWorktreeTestRepository } from "./service.test-support.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -204,7 +204,6 @@ describe("ManagedWorktreeService canonical paths", () => {
       expect(await git(canonicalLiveRepo, "branch", "--list", created.branch)).toBe("");
       expect(await git(repo, "rev-parse", snapshotRef)).toBe(staleHead);
       expect(await git(repo, "rev-parse", created.branch)).toBe(staleHead);
-      // The repaired record no longer depends on the stale repository's continued availability.
       await fs.rename(repo, path.join(root, "stale-repository"));
     } finally {
       admission.mockRestore();
@@ -601,7 +600,7 @@ describe("ManagedWorktreeService canonical paths", () => {
 
     it("preserves unreadable checkout metadata without blocking later cleanup", async () => {
       const expired = await create("expired-snapshot");
-      await service.remove({ id: expired.id, reason: "retention" });
+      await removeForExpiry(service, expired);
       await updateRegistryWorktree(env, expired.id, {
         removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
       });

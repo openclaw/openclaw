@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -188,6 +189,38 @@ it("keeps scribe progress in the private store's database, not the vault", async
   await expect(
     tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" }),
   ).rejects.toThrow(/private store/);
+});
+
+it("replays one claim call and gives an independent save its own receipt", async () => {
+  const { actions, attach, call, context, registeredTools, tool } = await registered();
+  const input = {
+    ...sourcedEvent,
+    expectedOntologyFingerprint: (await tool("knowledge_status")).ontologyFingerprint,
+    title: "Opening",
+    body: "The workshop opened.",
+    attribution: "Minutes",
+    evidence: [await attach("The workshop opened.", "Minutes")],
+  };
+  const save = async (callId: string, extra = {}) =>
+    (await call("knowledge_create_claim", { ...input, ...extra }, callId)).value;
+  await expect(save("invalid", { requestId: "invalid" })).rejects.toMatchObject({
+    code: "INVALID_INPUT",
+  });
+  const first = await save("first");
+  context.toolBindings = { knowledge_remember: () => "first" };
+  expect(await save("redelivered")).toEqual(first);
+  context.toolBindings = {};
+  await expect(save("first", { body: "Changed." })).rejects.toThrow(/different payload/);
+  expect((await save("retry", { requestId: first.requestId })).id).toBe(first.id);
+  expect((await save("new")).id).not.toBe(first.id);
+  const request = { requestId: randomUUID() };
+  const saved = await save("original", request);
+  expect(await save("lost-receipt", request)).toEqual(saved);
+  const claim = registeredTools().find((t) => t.name === "knowledge_create_claim");
+  expect(Check(claim!.parameters, input)).toBe(true);
+  const schema = actions.get("create_claim").schema;
+  expect(Check(schema, { ...input, ...request })).toBe(true);
+  expect(Check(schema, input)).toBe(false);
 });
 
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
@@ -456,10 +489,8 @@ it("agent write receipts carry the new revision, full hash and ontology fingerpr
       hash: expect.stringMatching(/^[a-f0-9]{64}$/),
       ontologyFingerprint: s.status.ontologyFingerprint,
     });
-    // A local Git checkpoint appears only when it needs attention.
     expect(git === undefined || git.state !== "committed").toBe(true);
   }
-  // The targeted recovery tool keeps the complete receipt.
   const full = await s.tool("knowledge_history", { id: s.person.id });
   const snapshot = await s.tool("knowledge_history", { sequence: full.entries[0].sequence });
   expect(snapshot.raw).toContain("Authored text about option B");
@@ -477,7 +508,6 @@ it("agent write receipts carry the new revision, full hash and ontology fingerpr
     indexed: false,
     path: expect.any(String),
   });
-  // Operators and the Control UI always get the complete status.
   expect(await s.ui("status", {})).toMatchObject({
     service: "knowledge",
     limits: expect.any(Object),
@@ -509,7 +539,6 @@ it("connections default to one lean row per connection, with claim text", async 
     revision: 1,
     hash: prefix(s.edge.hash),
   });
-  // The Control UI keeps its complete view through its own operation.
   const full = await s.ui("connections_detail", {
     id: s.project.id,
     view: "full",
@@ -518,10 +547,8 @@ it("connections default to one lean row per connection, with claim text", async 
   const claim = full.connections.find((c: any) => c.record.id === s.claim.id);
   expect(claim.record).toMatchObject({ path: expect.any(String), card: { hash: s.claim.hash } });
   expect(full.snapshot).toMatch(/^[a-f0-9]{64}$/);
-  // A two-row page carries the snapshot needed to compare the next page.
   const paged = await s.tool("knowledge_connections", { id: s.project.id, limit: 1 });
   expect(paged).toMatchObject({ nextOffset: 1, snapshot: full.snapshot });
-  // The last page still carries it, so a change between pages is detectable.
   const last = await s.tool("knowledge_connections", { id: s.project.id, limit: 1, offset: 1 });
   expect(last.nextOffset).toBeNull();
   expect(last.snapshot).toBe(full.snapshot);
@@ -557,13 +584,11 @@ it("records return identity, text and full hash; explicit options add what they 
     },
   });
   const evidence = await s.tool("knowledge_record", { id: s.claim.id, includeEvidence: true });
-  // Verified citations omit the flag; only an unverified one says so.
   expect(evidence.evidence[0]).toMatchObject({
     path: s.evidence.path,
     excerpt: expect.any(String),
   });
   expect(evidence.evidence[0].verified).toBeUndefined();
-  // Agent inputs select data only; presentation options belong to the Control UI.
   for (const option of [
     { metadataView: "full" },
     { includeReferences: true },
@@ -738,9 +763,7 @@ it("write fences accept a 16+ character hash prefix and reject short, wrong or s
   await expect(edit(prefix(s.person.hash), 2)).rejects.toThrow(/Edit conflict/);
   const edited = await edit(prefix(s.person.hash));
   expect(edited).toMatchObject({ id: s.person.id, revision: 2 });
-  // The superseded hash no longer fences the page.
   await expect(edit(prefix(s.person.hash), 2)).rejects.toThrow(/Edit conflict/);
-  // A list row's hash fences annotate and withdraw directly.
   const row = (await s.tool("knowledge_connections", { id: s.project.id, direction: "claims" }))
     .connections[0];
   const annotated = await s.write("knowledge_annotate", {

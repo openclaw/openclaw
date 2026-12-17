@@ -3,7 +3,7 @@ import { onTestFinished } from "vitest";
 import { withEnvAsync } from "../../test-utils/env.js";
 import { createSpawnBrokerHost } from "./host.js";
 
-export function brokerSpawnPreload(onSpawn: string, setup = "", afterPatch = "") {
+export function brokerSpawnPreload(onSpawn: string, setup: string, afterPatch = "") {
   return `
     import childProcess from 'node:child_process';
     import {syncBuiltinESMExports} from 'node:module';

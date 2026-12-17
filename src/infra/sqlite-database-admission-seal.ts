@@ -28,10 +28,7 @@ const sealSchemas: Partial<
 function sealSchema(names: string[]) {
   const agent = names.includes("agent.schema-metadata");
   const state = names.includes("state.schema-version");
-  // Custom paths cannot identify the database family. Its admitted facts can;
-  // unknown or mixed catalogs conservatively depend on both schemas.
   const kind = agent === state ? "other" : agent ? "agent" : "state";
-  // The native runtime probe must finish before a storage identity can be cached.
   return (sealSchemas[kind] ??= sqliteDatabaseSealSchemaFor(kind));
 }
 
@@ -41,14 +38,11 @@ export const integrityVerificationKey: SqliteDatabaseAdmissionKey<number> = {
   read: (value) => (typeof value === "number" && Number.isSafeInteger(value) ? value : undefined),
 };
 
-// Recovery QUICK may survive an orderly close without claiming a FULL verification.
 export const quickIntegrityVerificationKey: SqliteDatabaseAdmissionKey<number> = {
   ...integrityVerificationKey,
   name: "sqlite.quick-verification",
 };
 
-// Only completed validation facts cross a restart. Row caches and live authority
-// are deliberately excluded; their owners reconstruct them from current state.
 const sealedKeys = new Set([
   "sqlite-schema",
   "sqlite.full-verification",
@@ -62,7 +56,6 @@ const sealedKeys = new Set([
 ]);
 
 function isSealedKey(name: string): boolean {
-  // Memory's completed schema proof is keyed by cache/FTS options and revoked by DDL.
   return sealedKeys.has(name) || name.startsWith("memory.index-schema:");
 }
 
@@ -97,9 +90,6 @@ function decodeSealValue(_key: string, value: unknown): unknown {
   return value;
 }
 
-// A checkpoint can include DDL from another process, outside our in-memory revisions.
-// Offset 40 is the schema cookie in SQLite's main file header. Use our retained fd:
-// closing an extra descriptor can release this process's SQLite locks.
 function matchesCheckpointedCatalog(descriptor: number, schema: unknown): boolean {
   const cookie = Buffer.alloc(4);
   return (
@@ -158,8 +148,6 @@ export class SqliteDatabaseCleanCloseSeals {
       checkpointedSchemaVersion?: number;
     },
   ): void {
-    // Only descriptor custody can admit restart proof. Workers consume the host's
-    // shared facts; rereading a seal there could revive an explicitly revoked fact.
     if (threadId !== 0) {
       return;
     }
@@ -222,6 +210,13 @@ export class SqliteDatabaseCleanCloseSeals {
       ) {
         return;
       }
+      const catalog = facts.find(([name]) => name === "sqlite-schema")?.[2];
+      const matchesCatalog = () =>
+        catalog.tableSql instanceof Map &&
+        (prepared
+          ? prepared.checkpointedSchemaVersion === catalog.schemaVersion &&
+            typeof catalog.schemaVersion === "number"
+          : matchesCheckpointedCatalog(record.descriptor, catalog));
       if (isRecord(saved) && typeof saved.sqlite !== "string") {
         if (
           !isRecord(saved.sqlite) ||
@@ -231,10 +226,9 @@ export class SqliteDatabaseCleanCloseSeals {
         ) {
           return;
         }
-        // Version/source changes do not invalidate verified bytes. Compare every
-        // compatibility component even when the runtime or library changed too.
         const schemaChanged = saved.schema !== expected.identity.schema;
         const policyChanged = saved.policy !== expected.identity.policy;
+        const { additivePredecessor } = expected;
         const featuresChanged =
           saved.sqlite.compileOptions !== expected.identity.sqlite.compileOptions;
         if (schemaChanged || policyChanged || featuresChanged) {
@@ -243,15 +237,14 @@ export class SqliteDatabaseCleanCloseSeals {
             : policyChanged
               ? "policy-mismatch"
               : "feature-mismatch";
-          // A version migration checks every relation it changes. The seal reader already
-          // matched this descriptor's file, empty journals and expiry, so the untouched pages
-          // keep their full verification time. Same-version catalog changes do not.
-          const catalog = facts.find(([name]) => name === "sqlite-schema")?.[2];
           if (
             !policyChanged &&
             !featuresChanged &&
-            expected.version !== undefined &&
-            catalog.userVersion < expected.version &&
+            ((expected.version !== undefined && catalog.userVersion < expected.version) ||
+              (additivePredecessor !== undefined &&
+                additivePredecessor.before === saved.schema &&
+                catalog.userVersion === additivePredecessor.version &&
+                matchesCatalog())) &&
             facts.some(
               ([name, , value]) =>
                 name === integrityVerificationKey.name && value === seal.verifiedAt,
@@ -267,20 +260,13 @@ export class SqliteDatabaseCleanCloseSeals {
           return;
         }
       } else if (seal.schemaIdentity !== expected.schemaIdentity) {
-        // Legacy combined hashes cannot prove unchanged features across upgrades.
         record.cleanCloseRefusal = "identity-mismatch";
         return;
       }
-      const schema = facts.find(([name]) => name === "sqlite-schema")?.[2];
-      // Reject old completed-validation receipts before publishing any reader-visible facts.
-      if (!(schema.tableSql instanceof Map)) {
+      if (!(catalog.tableSql instanceof Map)) {
         return;
       }
-      const matchesCatalog = prepared
-        ? typeof prepared.checkpointedSchemaVersion === "number" &&
-          prepared.checkpointedSchemaVersion === schema.schemaVersion
-        : matchesCheckpointedCatalog(record.descriptor, schema);
-      if (!matchesCatalog || hasPendingAgentStartupColumns(schema.tableSql)) {
+      if (!matchesCatalog() || hasPendingAgentStartupColumns(catalog.tableSql)) {
         record.cleanCloseRefusal = "schema-mismatch";
         return;
       }
@@ -295,7 +281,6 @@ export class SqliteDatabaseCleanCloseSeals {
       }
       Atomics.store(new Int32Array(record.generation), SqliteDatabaseGenerationSlot.sealPresent, 1);
     } catch {
-      // A complete envelope with unusable facts is still a cache miss.
     } finally {
       this.references.publish(record);
     }
@@ -315,7 +300,6 @@ export class SqliteDatabaseCleanCloseSeals {
   ): Disposable & { publish(this: void): boolean } {
     const publish = this.preparePublication(database, record, verifiedAt);
     if (record) {
-      // Native close must not retire this generation before its seal is published.
       this.references.retain(record);
     }
     let retained = record;
@@ -389,7 +373,6 @@ export class SqliteDatabaseCleanCloseSeals {
         );
         return written;
       } catch {
-        // Sealing is an optimization after successful native disposal.
         return false;
       }
     };

@@ -34,6 +34,14 @@ const DELETE_BATCH_PAUSE_MS = 100;
 const MAX_DELETE_BATCHES_PER_SWEEP = 128;
 const MAX_ARCHIVE_BATCHES_PER_SWEEP = 128;
 
+function observeCleanupFailure(pending: Promise<void>) {
+  runInDetachedAsyncContext(() => {
+    void pending.catch((error: unknown) => {
+      log.warn(`Trajectory retention cleanup failed: ${String(error)}`);
+    });
+  });
+}
+
 export function recordTrajectoryArchiveAcknowledgement(
   identity: AgentDatabaseExecutionFileIdentity,
   acknowledgedThrough: number,
@@ -45,7 +53,6 @@ export function recordTrajectoryArchiveAcknowledgement(
   );
 }
 
-/** One lifecycle-owned sweep; reads never hold the canonical writer reservation. */
 export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   identity: AgentDatabaseExecutionFileIdentity;
   options: OpenClawAgentDatabaseOptions;
@@ -54,7 +61,6 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   assertCurrent?(this: void): void;
 }): Promise<void> | undefined {
   const { identity, options, readRetentionPolicy, assertCurrent: assertSourceCurrent } = params;
-  // The executor reuses this receipt object until its physical owner retires.
   const state = trajectoryRuntimeRetentionState(identity);
   if (state.pending) {
     return state.pending;
@@ -116,9 +122,6 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
     unregister?.();
     state.pending = undefined;
   };
-  const observeFailure = (error: unknown) => {
-    log.warn(`Trajectory retention cleanup failed: ${String(error)}`);
-  };
   try {
     unregister = registerOpenClawAgentDatabaseAsyncResource({
       agentId: options.agentId,
@@ -137,7 +140,7 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
   } catch (error) {
     log.warn(`Trajectory retention deferred until the next sweep: ${String(error)}`);
     state.pending = cleanup();
-    void state.pending.catch(observeFailure);
+    observeCleanupFailure(state.pending);
     return state.pending;
   }
   const retainedReader = reader;
@@ -289,6 +292,6 @@ export function scheduleSqliteTrajectoryRuntimeRetention(params: {
       await cleanup();
     }
   });
-  void state.pending.catch(observeFailure);
+  observeCleanupFailure(state.pending);
   return state.pending;
 }

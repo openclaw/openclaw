@@ -32,7 +32,6 @@ import {
 
 export type SessionStartupMigrationLogger = Record<"info" | "warn", (message: string) => void>;
 
-/** Maintains existing stores, optionally handing each live database to its runtime owner. */
 export async function runSessionStartupMigration(params: {
   cfg: OpenClawConfig;
   env?: NodeJS.ProcessEnv;
@@ -63,8 +62,6 @@ export async function runSessionStartupMigration(params: {
       return Boolean(readAgentDatabaseAdmissionRefusal(target.agentId, { env }));
     },
   });
-  // Stable installations may still have file-backed history. Only Doctor imports it;
-  // do not serve an empty SQLite history or rewrite those files during startup.
   withEngineStoreAdmission(() =>
     assertSessionStoreMigrationComplete({
       cfg: params.cfg,
@@ -76,7 +73,6 @@ export async function runSessionStartupMigration(params: {
   const { assertAcpSessionKeysMigratedForStartup, assertEmbeddedAcpMetadataMigratedForStartup } =
     await import("../../acp/runtime/session-meta-startup.js");
   const { migrateLegacyMainSessionKeys } = await import("./legacy-main-session-migration.js");
-  // Both inspections are read-only; join them before repair, including on refusal.
   const [, result] = await settleCurrentReadPreparations([
     params.agentIds
       ? undefined
@@ -88,7 +84,6 @@ export async function runSessionStartupMigration(params: {
           params.assertCurrent,
           discovery.excludeTarget,
         ),
-    // Fleet-wide guidance belongs to boot; a deferred agent must not wait on other stores.
     params.agentIds
       ? undefined
       : migrateLegacyMainSessionKeys({ cfg: params.cfg, env, mode: "detect" }),
@@ -118,7 +113,6 @@ export async function runSessionStartupMigration(params: {
       return;
     }
     databases.add(databasePath);
-    // Missing registry entries still need recovery before runtime can discover their lineage.
     if (
       registeredDatabases.has(`${options.agentId}\0${databasePath}`) &&
       !isConfiguredAgentDatabaseTarget(configuredTargets, options.agentId, databasePath)
@@ -155,15 +149,9 @@ export async function runSessionStartupMigration(params: {
           `session: SQLite startup maintenance failed for ${target.agentId}; continuing: ${String(error)}`,
         );
       }
-      let embeddedAcpSessionKey: string | undefined;
       const repaired = await repairLegacyStartupSessionEntries(
         { agentId: options.agentId, env, storePath: databasePath },
         () => params.assertCurrent?.(),
-        (entry, sessionKey) => {
-          if (embeddedAcpSessionKey === undefined && entry?.acp != null) {
-            embeddedAcpSessionKey = sessionKey;
-          }
-        },
         params.log.warn,
       );
       repairedSessions += repaired.repaired;
@@ -173,8 +161,6 @@ export async function runSessionStartupMigration(params: {
           (terminalUnmatched.get(options.agentId) ?? 0) + repaired.terminalUnmatched,
         );
       }
-      // Canonical refusal is readiness failure. Drain before runtime visitors can
-      // otherwise parse a whole migrated store on the main thread.
       const { certifySessionCanonicalValidationPending } =
         await import("./session-canonical-validation-readiness.js");
       const { withSqliteCanonicalValidationWorker } =
@@ -194,11 +180,9 @@ export async function runSessionStartupMigration(params: {
           discovery.excludeTarget,
         );
       }
-      assertEmbeddedAcpMetadataMigratedForStartup(options, embeddedAcpSessionKey);
+      assertEmbeddedAcpMetadataMigratedForStartup(options, repaired.embeddedAcpSessionKey);
       const handoffDatabase = params.handoffDatabase;
       if (handoffDatabase) {
-        // Runtime readiness failures must propagate; only successful handoff
-        // transfers the cold connection beyond this maintenance operation.
         params.assertCurrent?.();
         await handoffDatabase(options);
         params.assertCurrent?.();
@@ -210,8 +194,6 @@ export async function runSessionStartupMigration(params: {
       }
     }
   });
-  // Share preflight's two-agent disk budget: overlap admission without multiplying
-  // SQLite scans and worker heaps across the whole fleet. Drain active work on failure.
   const { withSqliteCanonicalValidationWorkerPool } =
     await import("./session-accessor.sqlite-canonical-worker-pool.js");
   const errors = new Set<unknown>();
@@ -230,8 +212,6 @@ export async function runSessionStartupMigration(params: {
   } catch (error) {
     errors.add(error);
   }
-  // Native lease release writes shared state synchronously; sibling workers must
-  // finish their admission requests before cold handles close on the main thread.
   for (const databasePath of coldCloses) {
     try {
       await closeOpenClawAgentDatabaseByPathAsync(databasePath);

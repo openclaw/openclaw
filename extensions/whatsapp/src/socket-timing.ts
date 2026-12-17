@@ -122,7 +122,6 @@ export function createWhatsAppSocketOperationTimeoutAdapter(
         onTimeout?.(promise);
       });
     };
-    // Key by the raw socket across short-lived adapters; bounded sends release on timeout.
     return operation === "sendMessage"
       ? enqueueKeyedTask({ tails: socketSendMessageQueues, key: sock, task: run })
       : run();

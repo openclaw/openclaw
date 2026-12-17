@@ -40,7 +40,6 @@ beforeEach(() => {
   root = fs.realpathSync(temp.make("openclaw-web-runtime-"));
   cold.records = [];
   vi.clearAllMocks();
-  // Shared test cleanup reinstalls a default registry; this fixture owns both cold and live states.
   resetPluginRuntimeStateForTest();
   setRuntimeConfigSnapshot({});
 });
@@ -176,7 +175,6 @@ it("shares registration state, retains captured lazy modules, and follows the ne
   const first = prepare("one");
   first.entry.default.register("registered-one");
   first.publish();
-  // Public entries and their lazy dependency have not executed when their live files disappear.
   for (const file of ["runtime-api.ts", "light-runtime-api.ts", "lazy.ts"]) {
     fs.rmSync(path.join(root, file));
   }
