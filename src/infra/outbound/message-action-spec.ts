@@ -61,7 +61,11 @@ export function resolveActionDeliveryTargetAlias(
     return normalizeOptionalString(resolved);
   }
   const deliveryAliases = aliases.deliveryTargetAliases ?? [];
+  // A resolver may decline to use the thread ID as a standalone
+  // destination when the caller supplied a parent. Keep that parent.
+  const usesParent = aliases.resolveDeliveryTarget && (hasNonEmptyString(params.target) || hasNonEmptyString(params.to) || hasNonEmptyString(params.channelId));
   const targets = deliveryAliases
+    .filter((alias) => alias !== "threadId" || !usesParent)
     .map((alias) => normalizeOptionalStringifiedId(params[alias]))
     .filter((value): value is string => Boolean(value));
   if (new Set(targets).size > 1) {

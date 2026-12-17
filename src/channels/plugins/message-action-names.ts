@@ -49,7 +49,7 @@ const GUARDED_ACTION = {
   crossContext: "guard",
 } as const;
 const BOUND_THREAD_ACTION = { ...GUARDED_ACTION, bindThreadAccount: true } as const;
-const THREAD_CREATE = { ...BOUND_THREAD_ACTION, threadTarget: "parent" } as const;
+const THREAD_CREATE = { ...BOUND_THREAD_ACTION, threadTarget: "parent", preferChannelId: true } as const;
 const THREAD_CONTROL = { ...BOUND_THREAD_ACTION, threadTarget: "explicit" } as const;
 const TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "to" } as const;
 const CHANNEL_TARGETED_ACTION = { ...NO_CONVERSATION_READ, targetMode: "channelId" } as const;
@@ -82,7 +82,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "unpin", ...PROVIDER_WRITE },
   { name: "list-pins", ...TARGETED_RETRIEVAL },
   { name: "permissions", ...TARGETED_RETRIEVAL },
-  { name: "thread-create", ...THREAD_CREATE, preferChannelId: true },
+  { name: "thread-create", ...THREAD_CREATE },
   { name: "thread-list", ...RETRIEVAL, threadTarget: "no-inherit" },
   { name: "thread-reply", ...CONTENT_SEND, threadTarget: "delivery", preferChannelId: true },
   { name: "thread-close", ...THREAD_CONTROL },
@@ -114,7 +114,7 @@ const CHANNEL_MESSAGE_ACTION_DEFINITIONS = [
   { name: "category-edit", ...NO_CONVERSATION_READ },
   { name: "category-delete", ...NO_CONVERSATION_READ },
   { name: "topic-create", ...THREAD_CREATE },
-  { name: "topic-edit", ...BOUND_THREAD_ACTION },
+  { name: "topic-edit", ...BOUND_THREAD_ACTION, preferChannelId: true },
   { name: "voice-status", ...RETRIEVAL },
   { name: "event-list", ...RETRIEVAL },
   { name: "event-create", ...NO_CONVERSATION_READ },

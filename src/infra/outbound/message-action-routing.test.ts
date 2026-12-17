@@ -122,6 +122,16 @@ describe("runMessageAction plugin dispatch", () => {
     expect(await select("channel:" + parent, thread)).toBe("topic");
     expect(await select("channel:" + parent, other)).toBe("team");
     expect(await select("channel:" + other, "100000000000000004")).toBe("shared");
+    for (const extra of [{}, { verbose: true }]) {
+      for (const [threadId, accountId] of [[thread, "topic"], [other, "team"]] as const) {
+        const reply = await prepareMessageRoute({
+          input: { cfg, action: "thread-reply", params: {}, dryRun: true },
+          agentId: "alpha",
+          actionParams: { channel: "discord", target: "channel:" + parent, threadId, message: "Ready", ...extra },
+        });
+        expect.soft(reply.accountId).toBe(accountId);
+      }
+    }
     const { bindDashboardDiscordRead } = await import("../../cron/discord-read-account.js");
     const accountFor = bindDashboardDiscordRead(cfg, "alpha", {
       version: 1,
