@@ -15,6 +15,7 @@ import {
   configuredBindingPeersForAccount,
   listBindingsForAccount,
 } from "./thread-bindings-state.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 import {
   buildTelegramConversationId,
   resolveTelegramStoredConversation,
@@ -73,7 +74,12 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   if (!kind) {
     throw inputError("Select a Telegram forum or a private chat with topics.");
   }
-  const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
+  const scope = resolveTelegramTopicNameCacheScope({
+    cfg,
+    accountId,
+    ownerAgentId,
+    botUserId: direct ? resolveTelegramAccountBotId(cfg, accountId, "inspect") : undefined,
+  });
   const progress = openTelegramTopicProgress(assertCurrent);
   const inbox = kind === "direct-messages";
   const deleted = inbox
