@@ -634,6 +634,26 @@ it("leaves structured reasoning to the server until off is explicitly requested"
       ]);
       expect(requests[0]?.body).not.toHaveProperty("reasoning_effort");
       expect(requests[1]?.body.reasoning_effort).toBe("none");
+      for (const replace of [false, true]) {
+        const stream = await call(
+          undefined,
+          {
+            responseFormat,
+            onPayload: (payload) => {
+              const body = asRecord(payload);
+              expect(body).not.toHaveProperty("reasoning_effort");
+              if (replace) {
+                return { ...body, reasoning_effort: "high" };
+              }
+              body.reasoning_effort = "high";
+              return undefined;
+            },
+          },
+          selected,
+        );
+        expect(await stream.result()).toMatchObject({ stopReason: "stop" });
+        expect(requests.at(-1)?.body.reasoning_effort).toBe("high");
+      }
     },
     (response) => response.end(structuredReply),
     null,
