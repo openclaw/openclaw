@@ -19,6 +19,7 @@ import {
 } from "../../infra/turn-object-census.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { hasGlobalHooks } from "../../plugins/hook-runner-global.js";
+import { projectToolGrant, readToolGrant } from "../../shared/tool-grant.js";
 import {
   assertOperatorAccessProgramAllowed,
   assertOperatorModelAllowed,
@@ -447,7 +448,8 @@ export async function runAgentHarnessAttempt(
   // A plugin harness runs native tools under the session's own mode, so every sender ceiling
   // holds to the read-only allowlist there.
   if (!selection.builtIn && readRunExecutionGrant(attemptParams)?.permissionCeiling) {
-    attemptParams.toolsAllow = narrowToolsAllowToSenderCeiling(attemptParams.toolsAllow);
+    const grant = narrowToolsAllowToSenderCeiling(readToolGrant(attemptParams));
+    Object.assign(attemptParams, projectToolGrant(grant));
   }
   const pluginAttempt = await withoutInternalHarnessAuthority(
     attemptParams,
