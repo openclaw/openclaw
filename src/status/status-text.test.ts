@@ -32,6 +32,8 @@ import {
 } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { appendTranscriptMessage } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
+import { SESSION_RUN_USAGE_CLEAR_PATCH } from "../config/sessions/session-entry-projection.js";
+import { projectSessionUsageSnapshot } from "../config/sessions/session-entry-usage.js";
 import {
   SessionTranscriptProjectionUnavailableError,
   SessionTranscriptStorageUnavailableError,
@@ -53,6 +55,7 @@ import {
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import * as pluginRuntime from "../plugins/runtime.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db-lifecycle.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
 import {
   createOpenClawTestState,
@@ -1158,6 +1161,44 @@ describe("prepared status", () => {
       }),
       ["fast off"],
     );
+  });
+
+  it.each([false, true])("keeps mixed cache coverage after reopen (clear=%s)", async (clear) => {
+    setRuntimeConfigSnapshot({});
+    const target = {
+      agentId: "main",
+      sessionId: "mixed",
+      sessionKey: "agent:main:mixed",
+      storePath: state.statePath("status.sqlite"),
+    };
+    const usage = {
+      input: 50,
+      output: 4,
+      cacheRead: 90,
+      cacheWrite: 60,
+      cacheTelemetry: { state: "unavailable" as const },
+      cacheUnmeasuredInput: 100,
+    };
+    const committed = {
+      ...entry({ sessionId: target.sessionId }),
+      ...modelEntry(selected),
+      ...tokenUsage,
+      ...projectSessionUsageSnapshot(usage, undefined),
+    };
+    await replaceSessionEntry(target, committed);
+    await appendTranscriptMessage(target, { message: { role: "assistant", content: "ok", usage } });
+    await waitForSessionTranscriptProjection(target);
+    if (clear) {
+      await replaceSessionEntry(target, { ...committed, ...SESSION_RUN_USAGE_CLEAR_PATCH });
+    }
+    await closeOpenClawAgentDatabasesAsync(state.root);
+    const sessionEntry = loadSessionEntryReadOnly(target);
+    expect(sessionEntry).toBeDefined();
+    const read = vi.spyOn(transcriptUsage, "readRecentSessionUsageFromTranscriptAsync");
+    const { text } = await prepared({ ...target, sessionEntry, includeTranscriptUsage: true });
+    expect(read).toHaveBeenCalledTimes(clear ? 1 : 0);
+    expect(text).toContain("Tokens: 50 in / 4 out");
+    expect(text).toContain("Cache: 90% hit");
   });
 
   it("uses the latest transcript until complete committed usage is available", async () => {
