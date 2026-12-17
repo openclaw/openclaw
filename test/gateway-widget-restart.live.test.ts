@@ -57,6 +57,8 @@ it.skipIf(!isLiveTestEnabled() || process.platform === "win32")(
     const instance = await createOpenClawTestInstance({
       name: "gateway-widget-restart-live",
       env: {
+        // sourcePerformance omits the UI. Build it as shipped, not with Vitest's dev Solid runtime.
+        NODE_ENV: "production",
         OPENAI_API_KEY: apiKey,
         OPENAI_BASE_URL: undefined,
         OPENAI_API_BASE: undefined,
