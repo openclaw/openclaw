@@ -72,11 +72,12 @@ export function preserveGenerationPrivateFields(
   const editTitle = !keepTitle && writesTitle && publicPatch.topicName !== topicName;
   const editedRoute = topicName ? topicNameRoute : publicPatch.topicNameRoute;
   const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
-  const nextDelivery = scopedSnapshot && writesDelivery
-    ? deliveryWithoutMirroredTitle(publicPatch)
-    : editTitle
-      ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })
-      : delivery;
+  const nextDelivery =
+    scopedSnapshot && writesDelivery
+      ? deliveryWithoutMirroredTitle(publicPatch)
+      : editTitle
+        ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })
+        : delivery;
   return {
     ...publicPatch,
     ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
