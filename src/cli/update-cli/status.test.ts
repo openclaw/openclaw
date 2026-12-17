@@ -224,7 +224,7 @@ it.each([
     },
   });
   await textStatus();
-  expectOutput("Active release", "resident launcher (selected)", VERSION);
+  expectOutput("Resident launcher", "resident launcher (selected)", VERSION);
   expect(outputText()).not.toMatch(/up to date/i);
   if (fixture.name === "older npm") {
     expect(result.releaseStatus.notice).toContain(
@@ -245,6 +245,55 @@ it.each([
     expect(restartHealthProbe.confirmGatewayReachable).not.toHaveBeenCalled();
     expectOutput("not verified (remote)");
   }
+});
+
+it("shows one Active release row for the selected npm package release", async () => {
+  const state = process.env.OPENCLAW_STATE_DIR!;
+  const prefix = path.join(state, "git-install");
+  const releases = path.join(prefix, "releases");
+  const active = path.join(releases, "active-id", "openclaw");
+  const retained = path.join(releases, "retained-id", "openclaw");
+  for (const [root, version, buildId] of [
+    [active, VERSION, "active-build"],
+    [retained, "2026.9.1", "retained-build"],
+  ] as const) {
+    await fs.mkdir(path.join(root, "dist"), { recursive: true });
+    await fs.writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({ name: "openclaw", version }),
+    );
+    await fs.writeFile(path.join(root, "dist", "build-info.json"), JSON.stringify({ buildId }));
+  }
+  const slot = path.join(prefix, "openclaw");
+  await fs.symlink(active, slot, "dir");
+  vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(slot);
+  vi.spyOn(restartHealthProbe, "confirmGatewayReachable").mockResolvedValue({
+    reachable: false,
+    gatewayVersion: VERSION,
+    gatewayBuildId: "active-build",
+    activatedPluginErrors: [],
+    unavailablePlugins: [],
+    channelProbeErrors: [],
+  });
+  vi.stubEnv("OPENCLAW_PROFILE", "work");
+
+  await textStatus();
+
+  const activeReleaseRows = (outputText().match(/Active release/g) ?? []).length;
+  if (process.env.PROOF_SIDE === "base" || process.env.PROOF_SIDE === "candidate") {
+    await fs.writeFile(
+      path.join(process.cwd(), `openclaw-226064-${process.env.PROOF_SIDE}.txt`),
+      String(activeReleaseRows),
+    );
+  }
+  expect(activeReleaseRows).toBe(1);
+  expectOutput(
+    "Resident launcher",
+    "Active release",
+    "active-id · version",
+    "Retained release",
+    "retained-id · version",
+  );
 });
 
 it.each([
