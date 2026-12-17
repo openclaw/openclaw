@@ -220,7 +220,7 @@ extension DashboardManager {
         mode: AppState.ConnectionMode,
         target: DashboardGatewayTarget,
         token: String?,
-        operatorDashboardProvider: (URL) -> (url: URL, cookie: HTTPCookie)? =
+        operatorDashboardProvider: (URL) -> MacOpenClawIDOperatorRoute.DashboardRoute? =
             MacOpenClawIDOperatorRoute.dashboardRoute) async throws
         -> (configuration: WindowConfiguration, endpoint: GatewayConnection.EndpointSnapshot)
     {
@@ -266,7 +266,8 @@ extension DashboardManager {
         // the released UI contract, but come only from the native accepted binding.
         let dashboardConfig: GatewayConnection.Config = (
             url: operatorDashboard?.url ?? config.url, token: nil, password: nil)
-        let remoteBasePath = mode == .remote && identityURL == nil
+        let usesBrowserChannel = operatorDashboard?.usesBrowserChannel == true
+        let remoteBasePath = mode == .remote && identityURL == nil && !usesBrowserChannel
             ? try await controlUiBasePathProvider(target, config)
             : nil
         let url = try identityURL ?? GatewayEndpointStore.dashboardURL(
@@ -284,15 +285,14 @@ extension DashboardManager {
             await operatorDataStore.httpCookieStore.setCookie(operatorDashboard.cookie)
         }
         try browserSession?.validate(for: url)
-        let legacyCredentials: DashboardNativeGatewayAuth.LegacyCredentials? = if identityURL == nil,
-                                                                                  browserSession == nil
-        {
+        let browserAuth = identityURL != nil || browserSession != nil || usesBrowserChannel
+        let legacyCredentials: DashboardNativeGatewayAuth.LegacyCredentials? = if !browserAuth {
             try await self.legacyCredentialsProvider(target, endpoint)
         } else {
             nil
         }
         guard legacyCredentials?.isCurrent() != false else { throw CancellationError() }
-        let auth: DashboardWindowAuth = if identityURL != nil || browserSession != nil {
+        let auth: DashboardWindowAuth = if browserAuth {
             .browserIdentity(gatewayUrl: Self.websocketURLString(for: url))
         } else {
             // The proxy upgrades only the Gateway root, whatever the Control UI's mount path.

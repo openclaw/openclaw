@@ -231,7 +231,9 @@ The v2 enrollment relay currently accepts only the owner.
    holder and verifies the Gateway signature against its saved binding. A stale or
    skipped revision must be refused. If the Mac missed a revision, use **Choose
    route file…** to import the missing signed routes in order, then check again.
-5. Confirm the remote dashboard loads and chat works. Quit and reopen the app
+5. Confirm the remote dashboard loads through the isolated loopback proxy. The
+   v2 Control UI signs its own browser connection; it must not wait for a native
+   operator hello to discover the dashboard path. Send a chat, quit and reopen the app
    and verify the same device reconnects. Repeat with the old kit, a changed
    route, and a missing device key. None may open a dashboard or try tunnel/1.
 

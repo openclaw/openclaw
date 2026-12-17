@@ -30,6 +30,7 @@ struct MacOpenClawIDOperatorLive: Sendable {
     let sessionBox: WebSocketSessionBox
     let dashboardURL: URL
     let dashboardCookie: HTTPCookie
+    let usesBrowserChannel: Bool
     /// For this device's own signed membership writes (Settings); never handed to the node worker.
     let tunnel: OpenClawIDNodeTunnel
 }
@@ -139,10 +140,12 @@ final class MacOpenClawIDOperatorRoute {
     }
 
     /// The dashboard proxy URL standing in for a Gateway URL on this route, with its cookie.
-    nonisolated static func dashboardRoute(for gatewayURL: URL) -> (url: URL, cookie: HTTPCookie)? {
+    typealias DashboardRoute = (url: URL, cookie: HTTPCookie, usesBrowserChannel: Bool)
+
+    nonisolated static func dashboardRoute(for gatewayURL: URL) -> DashboardRoute? {
         self.published.withLock { published in
             guard let published, gatewayURL.host?.lowercased() == published.host else { return nil }
-            return (published.live.dashboardURL, published.live.dashboardCookie)
+            return (published.live.dashboardURL, published.live.dashboardCookie, published.live.usesBrowserChannel)
         }
     }
 
@@ -195,6 +198,7 @@ final class MacOpenClawIDOperatorRoute {
                         tunnel: tunnel, logicalOrigin: origin, role: .operator)),
                     dashboardURL: proxy.baseURL,
                     dashboardCookie: proxy.cookie,
+                    usesBrowserChannel: credential.channel != nil,
                     tunnel: tunnel)
                 return (live, Resources(tunnel: tunnel, proxy: proxy, credential: credential))
             } catch {
