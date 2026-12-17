@@ -78,6 +78,7 @@ export type ChatComposerDraftSnapshot = {
   awaitingDefaults: boolean;
   sessionKey: string;
   chatMessage: string;
+  contentSignature: string;
   mentions?: readonly HumanMention[];
   goalMode?: ChatGoalDraftMode;
   replyTarget?: ChatReplyTarget;

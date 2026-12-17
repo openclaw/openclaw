@@ -73,6 +73,7 @@ import {
   type ChatSubmitGuard,
 } from "./chat-submit-guard.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
+import { draftMetadata } from "./composer-draft-storage.ts";
 import { recordNonTranscriptInputHistory } from "./input-history.ts";
 import {
   captureOutboxPayloadOwner,
@@ -130,8 +131,16 @@ export async function handleSendChat(
     return undefined;
   }
   const fromComposer = messageOverride == null;
+  const readDisplayedMetadata = () =>
+    draftMetadata(host.chatMentions, host.chatGoalDraftMode, host.chatReplyTarget);
+  const displayedMetadata = fromComposer && readDisplayedMetadata();
   const attachmentRecovery = fromComposer && host.waitForSubmissionAttachments?.();
-  if (attachmentRecovery && !(await attachmentRecovery)) {
+  if (
+    attachmentRecovery &&
+    (!(await attachmentRecovery) ||
+      host.chatMessage !== previousDraft ||
+      readDisplayedMetadata() !== displayedMetadata)
+  ) {
     return undefined;
   }
   const previousMentions = host.chatMentions?.map((mention) => ({ ...mention }));

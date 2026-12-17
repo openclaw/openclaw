@@ -99,6 +99,13 @@ export function captureChatComposerDraftSnapshot(
     awaitingDefaults: !hasUiSessionDefaults(state),
     sessionKey: state.sessionKey,
     chatMessage: text,
+    contentSignature: chatAttachmentDraftSignature(
+      text,
+      attachments,
+      input.goalMode,
+      input.mentions,
+      input.replyTarget,
+    ),
     ...input,
     expectedDraftRevision,
     draftRevision,

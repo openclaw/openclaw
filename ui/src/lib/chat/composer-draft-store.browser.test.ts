@@ -16,6 +16,7 @@ import { handleSendChat } from "../../pages/chat/chat-send-submit.ts";
 import { appendChatAttachmentFiles } from "../../pages/chat/components/chat-attachments.ts";
 import * as composer from "../../pages/chat/composer-persistence.ts";
 import * as chatPersistence from "../../pages/chat/durable-composer-persistence.ts";
+import { recordNonTranscriptInputHistory } from "../../pages/chat/input-history.ts";
 import * as newSession from "../../pages/new-session/draft-persistence.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import * as sessionKeys from "../sessions/session-key.ts";
@@ -114,15 +115,25 @@ it.each(["rewind", "retry", "retry without tab"] as const)(
   },
 );
 
-it.each(["handoff", "checkpoint", "send", "send without tab", "rotation"])(
+const pendingRecoveryCases = [
+  "handoff",
+  "checkpoint",
+  "send",
+  "send without tab",
+  "rotation",
+  "checkpoint retirement",
+  "send after recall",
+] as const;
+
+it.each(pendingRecoveryCases)(
   "keeps the original bytes through %s while durable recovery is pending",
   async (flow) => {
     const request = vi.fn(async (method: string, _params?: unknown) =>
       method === "chat.send" ? { status: "started", runId: "sent" } : { messages: [] },
     );
     const client = createTestGatewayClient(request);
-    const open = (restore = true) => {
-      const { pane, state } = createTestChatPane({ client });
+    const open = (restore = true, browserClient = client) => {
+      const { pane, state } = createTestChatPane({ client: browserClient });
       state.settings = { ...state.settings, gatewayUrl: `${namespace}:${flow}` };
       const owner = getPaneTestRuntime(pane).chatState;
       const persistence = owner.composerPersistence;
@@ -147,9 +158,10 @@ it.each(["handoff", "checkpoint", "send", "send without tab", "rotation"])(
     await first.persistence.restoring;
     const scope = first.persistence.durableScope!;
     first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
-    if (flow === "rotation") {
+    if (flow === "rotation" || flow === "checkpoint retirement") {
       first.state.chatAttachments.push({
         id: "annotation",
+        fileName: "annotation.png",
         mimeType: "image/png",
         dataUrl: added,
         browserAnnotation: {
@@ -161,7 +173,9 @@ it.each(["handoff", "checkpoint", "send", "send without tab", "rotation"])(
         },
       });
     }
-    first.state.handleChatDraftChange("Original caption");
+    const caption = flow === "send after recall" ? "@Rina Original caption" : "Original caption";
+    const mentions = flow === "send after recall" ? [{ profileId: "rina", start: 0, end: 5 }] : [];
+    first.state.handleChatDraftChange(caption, mentions);
     first.persistence.persistNow();
     const waitForAttachments = (names: string[]) =>
       expect
@@ -173,8 +187,41 @@ it.each(["handoff", "checkpoint", "send", "send without tab", "rotation"])(
         })
         .toEqual(names);
     await waitForAttachments(
-      flow === "rotation" ? ["original bytes", "added bytes"] : ["original bytes"],
+      flow === "rotation" || flow === "checkpoint retirement"
+        ? ["original bytes", "added bytes"]
+        : ["original bytes"],
     );
+    if (flow === "checkpoint retirement") {
+      enterGoal(first);
+      first.owner
+        .attachmentInputProps(first.state)
+        .onAttachmentsChange(first.state.chatAttachments.filter((item) => !item.browserAnnotation));
+      first.persistence.persistNow();
+      const hidden = async () => {
+        const result = await draftApi.readDurableComposerDraft(scope);
+        return result.status === "found"
+          ? (result.draft.goalAttachments?.map(({ fileName }) => fileName) ?? [])
+          : null;
+      };
+      await expect.poll(hidden).toEqual(["annotation.png"]);
+      const next = createTestGatewayClient(request);
+      replacePaneStagedAttachmentGatewayOwner(
+        first.pane.context,
+        first.pane.paneId,
+        first.state,
+        client,
+        next,
+        first.persistence,
+      );
+      first.state.client = next;
+      await expect.poll(hidden).toEqual([]);
+      first.persistence.stop();
+      const reloaded = open(true, next);
+      await reloaded.persistence.restoring;
+      reloaded.owner.setGoalDraftMode(null);
+      expect(reloaded.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
+      return;
+    }
     if (flow === "send") {
       enterGoal(first);
       await expect
@@ -198,6 +245,33 @@ it.each(["handoff", "checkpoint", "send", "send without tab", "rotation"])(
     let view = open();
     const release = await held.promise;
     expect(view.state.chatAttachments).toEqual([]);
+    if (flow === "send after recall") {
+      recordNonTranscriptInputHistory(view.state, "Recalled prompt");
+      const recalled = (key: "ArrowUp" | "ArrowDown") =>
+        view.state.handleChatInputHistoryKey({ key, selectionStart: 0, selectionEnd: 0 });
+      expect(view.state.chatMentions).toEqual(mentions);
+      const sent = handleSendChat(view.state);
+      try {
+        expect(await recalled("ArrowUp")).toBe(true);
+        expect(view.state.chatMessage).toBe("Recalled prompt");
+      } finally {
+        release();
+      }
+      await sent;
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toEqual([]);
+      expect(await recalled("ArrowDown")).toBe(true);
+      await handleSendChat(view.state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({
+          message: caption,
+          mentions,
+          attachments: [expect.objectContaining({ content: btoa("original bytes") })],
+        }),
+        expect.anything(),
+      );
+      return;
+    }
     if (flow === "send" || flow === "send without tab") {
       if (flow === "send") {
         expect(view.state.chatGoalDraftMode?.action).toBe("edit");
@@ -603,11 +677,11 @@ it.each(["entry", "remove", "exit", "early cancel"])(
   },
 );
 
-it("recovers saved attachments with a newer caption after an interrupted write, but not after removal", async () => {
+it.each(["reload", "same tab"])("keeps removals after a failed write (%s)", async (recovery) => {
   type State = NonNullable<
     ReturnType<ConstructorParameters<typeof composer.ChatComposerPersistence>[0]>
   >;
-  const gatewayUrl = `${namespace}:caption-reload`;
+  const gatewayUrl = `${namespace}:caption-reload:${recovery}`;
   const scope = {
     gatewayOwner: gatewayUrl,
     recoveryScope: "caption-reload-owner",
@@ -695,8 +769,21 @@ it("recovers saved attachments with a newer caption after an interrupted write, 
   reloaded.persistence.schedule();
   reloaded.persistence.persistNow();
   await expect.poll(() => interrupted).toBe(2);
-  reloaded.close();
   interrupt = false;
+  if (recovery === "same tab") {
+    reloaded.state.chatMessage = "Edited after removal";
+    reloaded.persistence.schedule();
+    reloaded.persistence.persistNow();
+    await expect
+      .poll(() => draftApi.readDurableComposerDraft(scope))
+      .toMatchObject({
+        status: "found",
+        draft: { text: "Edited after removal", attachments: [] },
+      });
+    expect(reloaded.state.chatAttachments).toEqual([]);
+    return;
+  }
+  reloaded.close();
   const removed = open();
   await expect
     .poll(() => draftApi.readDurableComposerDraft(scope))

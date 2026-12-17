@@ -47,6 +47,7 @@ import {
 import { chatDraftForPersistence, resetChatInputHistoryNavigation } from "./input-history.ts";
 
 const CHAT_COMPOSER_DRAFT_PERSIST_DELAY_MS = 200;
+const NO_UNHYDRATED_ATTACHMENTS: ComposerAttachmentManifest = { visible: [] };
 
 type UnresolvedComposerAttachments = {
   scope: string;
@@ -121,7 +122,7 @@ export class ChatComposerPersistence {
   #committedDraftRevision = 0;
   #latestDraftRevision = 0;
   #durableRestoreProtected = false;
-  #unresolvedAttachments?: UnresolvedComposerAttachments;
+  #attachmentMembership?: UnresolvedComposerAttachments | { scope: string; manifest: null };
   #durableOwner: ReturnType<typeof captureChatComposerOwner> | null = null;
   #durableRetiredScopeKey = "";
   #forceDurableOwnerRestore = false;
@@ -341,7 +342,7 @@ export class ChatComposerPersistence {
     const stored = this.#adoptStoredBaseline(state, false, unresolved);
     if (source && unresolved) {
       this.#latestDraftRevision = Math.max(this.#latestDraftRevision, source.#latestDraftRevision);
-      source.#unresolvedAttachments = undefined;
+      source.#attachmentMembership = undefined;
     }
     const draft = chatDraftForPersistence(state);
     this.#durableRestoreProtected =
@@ -393,7 +394,7 @@ export class ChatComposerPersistence {
     this.#latestDraftRevision = revisions.latestAttempt;
     const revision = useLatestAttempt ? revisions.latestAttempt : revisions.committed;
     const scope = this.#resolveDurableScope(state);
-    this.#unresolvedAttachments =
+    this.#attachmentMembership =
       transferred ??
       (scope && (stored?.attachmentManifest || stored?.attachmentVersion)
         ? {
@@ -413,10 +414,12 @@ export class ChatComposerPersistence {
       return;
     }
     const scope =
-      (change === "replace" || this.#unresolvedAttachments) && this.#resolveDurableScope(state);
+      (change === "replace" ||
+        (this.#attachmentMembership && this.#attachmentMembership.manifest !== null)) &&
+      this.#resolveDurableScope(state);
     const supersedesAttachments = change === "replace" && scope && this.#hasUnresolved(scope);
     if (supersedesAttachments) {
-      this.#retainUnresolved(scope).manifest = { visible: [] };
+      this.#retainUnresolved(scope).manifest = NO_UNHYDRATED_ATTACHMENTS;
       this.#durablePersistence.resetRestoreScope();
     }
     const unchanged = !supersedesAttachments && this.#isUnchanged(state);
@@ -615,13 +618,7 @@ export class ChatComposerPersistence {
   ): boolean {
     const draft = chatDraftForPersistence(state);
     return (
-      chatAttachmentDraftSignature(
-        snapshot.chatMessage,
-        snapshot.attachments,
-        snapshot.goalMode,
-        snapshot.mentions,
-        snapshot.replyTarget,
-      ) ===
+      snapshot.contentSignature ===
       this.#currentContentSignature(
         state,
         normalizeChatComposerDraft(draft.chatMessage),
@@ -663,8 +660,23 @@ export class ChatComposerPersistence {
   }
 
   #unresolvedFor(scope: DurableComposerDraftScope | null) {
-    const pending = this.#unresolvedAttachments;
-    return scope && pending?.scope === durableComposerScopeIdentity(scope) ? pending : undefined;
+    const pending = this.#attachmentMembership;
+    return scope &&
+      pending?.manifest !== null &&
+      pending?.scope === durableComposerScopeIdentity(scope)
+      ? pending
+      : undefined;
+  }
+
+  #attachmentsAreLive(scope: DurableComposerDraftScope): boolean {
+    return (
+      this.#attachmentMembership?.manifest === null &&
+      this.#attachmentMembership.scope === durableComposerScopeIdentity(scope)
+    );
+  }
+
+  #settleAttachments(scope: DurableComposerDraftScope) {
+    this.#attachmentMembership = { scope: durableComposerScopeIdentity(scope), manifest: null };
   }
 
   #hasUnresolved(scope: DurableComposerDraftScope): boolean {
@@ -672,8 +684,9 @@ export class ChatComposerPersistence {
   }
 
   #retainUnresolved(scope: DurableComposerDraftScope): UnresolvedComposerAttachments {
-    return (this.#unresolvedAttachments = this.#unresolvedFor(scope) ?? {
+    return (this.#attachmentMembership = this.#unresolvedFor(scope) ?? {
       scope: durableComposerScopeIdentity(scope),
+      manifest: this.#attachmentsAreLive(scope) ? NO_UNHYDRATED_ATTACHMENTS : undefined,
     });
   }
 
@@ -689,6 +702,9 @@ export class ChatComposerPersistence {
     const scopeKey = durableComposerScopeIdentity(scope);
     if (this.#durableRetiredScopeKey !== scopeKey) {
       this.#durableRetiredScopeKey = scopeKey;
+      if (this.#attachmentMembership?.scope === scopeKey) {
+        this.#attachmentMembership = undefined;
+      }
       this.#durableOwner = null;
       this.#forceDurableOwnerRestore = false;
       this.#durableRestoreProtected = false;
@@ -746,7 +762,7 @@ export class ChatComposerPersistence {
     }
     if (this.#durableRestoreProtected) {
       this.#durableRestoreProtected = false;
-      this.#unresolvedAttachments = undefined;
+      this.#settleAttachments(scope);
       const snapshot = this.#snapshot(state, nextDraftRevision(this.#latestDraftRevision));
       this.#latestDraftRevision = snapshot.draftRevision;
       this.#persistSnapshot(state, snapshot);
@@ -760,14 +776,16 @@ export class ChatComposerPersistence {
         return {
           latestRevision: this.#forceDurableOwnerRestore ? 0 : this.#latestDraftRevision,
           attachmentVersion: baseline.durable?.attachmentVersion,
-          attachmentManifest: unresolved?.manifest,
+          attachmentManifest:
+            unresolved?.manifest ??
+            (this.#attachmentsAreLive(scope) ? NO_UNHYDRATED_ATTACHMENTS : undefined),
           unresolvedAttachments: unresolved !== undefined,
           signature: this.#currentContentSignature(state),
           onAttachmentsFound: () => this.#retainUnresolved(scope),
           onCurrentWins: (storedRevision, storedWriteId) => {
             const pending = this.#unresolvedFor(scope);
             this.#forceDurableOwnerRestore = false;
-            this.#unresolvedAttachments = undefined;
+            this.#settleAttachments(scope);
             const last = this.#lastPersisted;
             const retryLocalEdit =
               last?.draftRevision === baseline.draftRevision &&
@@ -878,7 +896,7 @@ export class ChatComposerPersistence {
             goal?.action === "edit" ? (goal.previousDraft.chatAttachments ?? []) : [],
           ],
         );
-        this.#unresolvedAttachments = undefined;
+        this.#settleAttachments(scope);
         this.#pending = null;
         this.#clearTimer();
         const attachmentVersion = localWins ? local?.attachmentVersion : draft.attachmentVersion;
