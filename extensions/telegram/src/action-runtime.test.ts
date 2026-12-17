@@ -916,18 +916,33 @@ describe("Telegram registered action authority and input contracts", () => {
       },
     };
     const page = await invoke("thread-list", { target, threadId: "77" }, current);
-    expect(page.details).toMatchObject({ parent: "-1001", scope: "current", threads: [{ target, threadId: "77" }] });
+    expect(page.details).toMatchObject({
+      parent: "-1001",
+      scope: "current",
+      threads: [{ target, threadId: "77" }],
+    });
     expect(JSON.stringify(page.details)).not.toContain("Forum only");
     for (const args of [
-      { target: "-1001:topic:77" }, { target: "-1001:direct-topic:78" },
-      { directMessagesTopicId: "78" }, { messageThreadId: "77" },
+      { target: "-1001:topic:77" },
+      { target: "-1001:direct-topic:78" },
+      { directMessagesTopicId: "78" },
+      { messageThreadId: "77" },
     ]) {
       await expect(invoke("thread-list", args, current)).rejects.toThrow(/exact topic/);
     }
-    await expect(invoke("thread-list", {}, {
-      ...current, toolContext: { ...current.toolContext, currentMessagingTarget: "-1001:topic:77" },
-    })).rejects.toThrow(/exact topic/);
-    await expect(invoke("thread-list", {}, { ...current, requesterSenderId: "999" })).rejects.toThrow(/group policy/);
+    await expect(
+      invoke(
+        "thread-list",
+        {},
+        {
+          ...current,
+          toolContext: { ...current.toolContext, currentMessagingTarget: "-1001:topic:77" },
+        },
+      ),
+    ).rejects.toThrow(/exact topic/);
+    await expect(
+      invoke("thread-list", {}, { ...current, requesterSenderId: "999" }),
+    ).rejects.toThrow(/group policy/);
     await expect(invoke("read", {}, current)).rejects.toThrow(/exact topic/);
     expect(requests).toEqual([]);
   });
