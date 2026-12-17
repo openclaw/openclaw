@@ -534,7 +534,9 @@ waive. Those calls are never held for the creator.
 
 When the invitation is the only reason a listed tool is refused, the call is held,
 and the session creator gets an access request in their connected approval
-clients, such as the Control UI. The request names the participant, the tool, and
+clients, such as the Control UI. The participant's turn tells the agent to make
+such a call rather than refuse it in advance, so a participant gets access by
+asking for the work. The request names the participant, the tool, and
 the call's arguments. Long arguments are shortened on the request and marked as
 truncated; an allowed call still runs with the full arguments. The Control UI
 approval card and inbox show the arguments with invisible and directional
@@ -1091,8 +1093,8 @@ beside the page where your default agent sets up the sandbox it reports
 missing. Choose **Check again** when it is done. Backends the Gateway cannot check, such as SSH or plugin backends, do not
 block. Beside it, an advisory notice names agents whose invited guests would
 run without Code Mode; it does not block invites. Administrators can choose
-**Switch to QuickJS…**, confirm the exact config change, and the page checks
-readiness again after saving. Existing members keep their role; `openclaw doctor` reports a missing
+**Turn on for guests…**, review the config change under **Show config change**,
+confirm with **Turn on**, and the page checks readiness again after saving. Existing members keep their role; `openclaw doctor` reports a missing
 engine or image for them and offers to build the default image.
 
 The Gateway records the authenticated creator and their sandbox requirement
