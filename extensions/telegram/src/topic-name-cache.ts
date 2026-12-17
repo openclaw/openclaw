@@ -42,7 +42,8 @@ type TopicEntry = {
   updatedAt: number;
 };
 
-type TopicNameStore = Map<string, TopicEntry>;
+type CachedTopic = TopicEntry & { retired?: true };
+type TopicNameStore = Map<string, CachedTopic>;
 
 type AccountTopicScope = {
   accountScope: string;
@@ -67,7 +68,7 @@ type TopicNameStoreState = {
   store: TopicNameStore;
   writes: Map<string, StoreWriterQueue>;
   hydratePromise?: Promise<void>;
-  persistentStore: PluginStateKeyedStore<TopicEntry, 2>;
+  persistentStore: PluginStateKeyedStore<CachedTopic, 2>;
 };
 
 type TopicNameCacheState = {
@@ -188,7 +189,7 @@ function getTopicStoreState(scope?: string | TelegramTopicCacheObservation): Top
     lastUpdatedAt: 0,
     store: new Map(),
     writes: new Map(),
-    persistentStore: getTelegramRuntime().state.openKeyedStoreV2<TopicEntry>({
+    persistentStore: getTelegramRuntime().state.openKeyedStoreV2<CachedTopic>({
       namespace: `${STORE_NAMESPACE_PREFIX}.${cacheId}`,
       maxEntries: TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES,
     }),
@@ -238,7 +239,10 @@ function nextUpdatedAt(state: TopicNameStoreState): number {
   return state.lastUpdatedAt;
 }
 
-function topicForBot(entry: TopicEntry | undefined, scope?: TelegramTopicCacheScope) {
+function topicForBot(entry: CachedTopic | undefined, scope?: TelegramTopicCacheScope) {
+  if (entry?.retired) {
+    return undefined;
+  }
   const botUserId = typeof scope === "object" ? scope.botUserId : undefined;
   return botUserId && entry?.botUserId && entry.botUserId !== botUserId ? undefined : entry;
 }
@@ -415,11 +419,13 @@ export async function observeTelegramTopicForDeletion(
     const saved = await state.persistentStore.observe(key);
     // A failed write can leave newer details in memory. Snapshot each copy
     // independently and never use the current token to claim an unowned row.
-    const owned = (entry?: TopicEntry) =>
-      scope.botUserId && entry?.botUserId === scope.botUserId ? contentRevision(entry) : null;
+    const revision = (entry?: TopicEntry) =>
+      entry?.botUserId === undefined || entry.botUserId === scope.botUserId
+        ? contentRevision(entry)
+        : null;
     return {
       cacheId: state.cacheId,
-      privateTopic: { stored: owned(saved.value), memory: owned(state.store.get(key)) },
+      privateTopic: { stored: revision(saved.value), memory: revision(state.store.get(key)) },
     };
   });
   return [observation];
@@ -437,19 +443,30 @@ export async function forgetTelegramTopic(
         const { stored, memory } = saved.privateTopic;
         if (stored !== null) {
           const current = await state.persistentStore.observe(key);
-          if (contentRevision(current.value) === stored) {
-            const removed = await state.persistentStore.compareAndApply(key, current.comparison, {
-              operation: "delete",
-              action: "delete",
-            });
-            if (removed.status === "conflict") {
+          const row = current.value;
+          if (row && !row.retired && contentRevision(row) === stored) {
+            // A pre-upgrade label has no proven owner. Retire that revision from
+            // discovery without assigning it to the deleting bot or erasing it.
+            const result = await state.persistentStore.compareAndApply(
+              key,
+              current.comparison,
+              row.botUserId === undefined
+                ? { operation: "update", action: "set", value: { ...row, retired: true } }
+                : { operation: "delete", action: "delete" },
+            );
+            if (result.status === "conflict") {
               throw new Error("Telegram topic metadata changed during cleanup.");
             }
           }
         }
         // A restart may have rehydrated the stored version into memory.
-        const revision = contentRevision(state.store.get(key));
+        const cached = state.store.get(key);
+        const revision = contentRevision(cached);
         if (revision !== memory && revision !== stored) {
+          return;
+        }
+        if (cached && cached.botUserId === undefined) {
+          state.store.set(key, { ...cached, retired: true });
           return;
         }
       } else if (chatId.startsWith("-")) {
