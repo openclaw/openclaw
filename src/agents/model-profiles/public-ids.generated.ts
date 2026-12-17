@@ -40,6 +40,7 @@ export const BUILT_IN_MODEL_PROFILE_IDS = [
   "openclaw/mistral-medium-3-5",
   "openclaw/mistral-small-4",
   "openclaw/mistral-large-4",
+  "openclaw/mistral-5",
   "openclaw/mistral-zai-glm-5-3",
   "openclaw/mistral-api-reasoning",
   "openclaw/zai-glm-5-3",

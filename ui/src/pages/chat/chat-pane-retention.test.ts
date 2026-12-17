@@ -1,11 +1,53 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 /* @vitest-environment jsdom */
 import type { BoardProvider } from "../../lib/board/provider.ts";
 import { sessionListResult } from "../../test-helpers/chat-model.ts";
 import { collectGarbageForTest } from "../../test-helpers/garbage-collection.ts";
 import { createGatewayBrowserClientFixture } from "./chat-application-context.test-support.ts";
+import { getChatBranchesQueryState, loadChatBranches } from "./chat-history-branches.ts";
+import { chatHistoryRequests } from "./chat-history-state.ts";
+import { makeChatHost } from "./chat-host.test-support.ts";
 import { createRefreshChatPane } from "./chat-pane-history.test-support.ts";
 import { createSidebarFullMessageLoader } from "./chat-pane-sidebar-layout.ts";
+
+describe("settled chat branch queries", () => {
+  async function settledState(status: "ready" | "error") {
+    // The capability must not capture the client whose branch receipt is tested.
+    const state = makeChatHost({ client: null });
+    state.client = createGatewayBrowserClientFixture();
+    const retired = new WeakRef(state.client);
+    const listBranches = vi.spyOn(state.sessions, "listBranches");
+    if (status === "error") {
+      listBranches.mockRejectedValue(new Error("Branch read unavailable"));
+    } else {
+      listBranches.mockResolvedValue([]);
+    }
+    await loadChatBranches(state);
+    return { state, retired };
+  }
+
+  it.each(["ready", "error"] as const)(
+    "releases the retired client while its %s receipt and chat state remain live",
+    async (status) => {
+      const { state, retired } = await settledState(status);
+      const receipt = chatHistoryRequests(state).branchQuery;
+      expect(receipt?.query.status).toBe(status);
+      state.client = createGatewayBrowserClientFixture();
+      state.connectionEpoch += 1;
+      const current = new WeakRef(state.client);
+      const control = new WeakRef({ unowned: true });
+
+      await collectGarbageForTest();
+
+      expect(control.deref()).toBeUndefined();
+      expect(retired.deref()).toBeUndefined();
+      expect(current.deref()).toBe(state.client);
+      expect(chatHistoryRequests(state).branchQuery).toBe(receipt);
+      expect(receipt?.query.status).toBe(status);
+      expect(getChatBranchesQueryState(state).status).toBe("idle");
+    },
+  );
+});
 
 describe("chat pane retained full messages", () => {
   it.each(["session lifecycle", "authenticated owner"] as const)(

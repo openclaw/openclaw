@@ -21,6 +21,7 @@ import { PROVIDER_STATE_SCOPE } from "../provider-types.js";
 import { createOpenAIResponsesClient as createClient } from "../providers/openai-provider-client.js";
 import { makeProviderModel } from "../providers/provider-model.test-support.js";
 import { claimConversationProviderState, cleanupSessionResources } from "../session-resources.js";
+import { modelRequestBodyState } from "./model-request-body.js";
 import {
   OpenAIResponsesWebSocketSafeRetryError,
   responsesPromptObserver,
@@ -457,6 +458,8 @@ describe("native OpenAI Responses WebSocket client integration", () => {
         },
       };
       responsesServiceTierObserver.set(options, (observation) => observations.push(observation));
+      const replay = vi.fn();
+      modelRequestBodyState(options).onReplayOverride = replay;
       const stream = await createStreamFn()(
         {
           ...model,
@@ -470,6 +473,9 @@ describe("native OpenAI Responses WebSocket client integration", () => {
       );
       const result = await stream.result();
       expect(onActiveResponse).toHaveBeenCalledTimes(shape === "active-hook" ? 1 : 0);
+      expect(replay.mock.calls).toEqual(
+        transport.sdkRequests.map((request) => [{ service_tier: request.service_tier }]),
+      );
       if (shape === "after-output" || shape === "active-hook") {
         expect(result.stopReason).toBe("error");
         expect(transport.sdkRequests).toHaveLength(0);

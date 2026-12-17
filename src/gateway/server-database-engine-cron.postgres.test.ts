@@ -219,11 +219,15 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       `SELECT receipt_id FROM ${quoteIdentifier(anchor.namespace)}.cron_run_receipts WHERE receipt_id = $1 FOR UPDATE`,
       [receiptId],
     );
+    await locker.query(
+      `SELECT job_id FROM ${quoteIdentifier(anchor.namespace)}.cron_jobs WHERE job_id = (SELECT job_id FROM ${quoteIdentifier(anchor.namespace)}.cron_run_receipts WHERE receipt_id = $1) FOR UPDATE`,
+      [receiptId],
+    );
     const lockerPid = (await locker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid"))
       .rows[0]!.pid;
     const blockedBackends = () =>
       queryRows<{ pid: number }>(
-        "SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND query ILIKE '%UPDATE%cron_run_receipts%' AND $2 = ANY(pg_blocking_pids(pid)) ORDER BY pid",
+        "SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND (query ILIKE '%UPDATE%cron_run_receipts%' OR query ILIKE '%UPDATE%cron_jobs%') AND $2 = ANY(pg_blocking_pids(pid)) ORDER BY pid",
         [applicationName, lockerPid],
       );
     const restart = await gateway.request<{ preflight: { counts: { cronRuns: number } } }>(
@@ -417,7 +421,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
   );
 
   it(
-    "automatically retries a scheduled one-shot after an in-process Gateway restart",
+    "resumes the same scheduled one-shot after an in-process Gateway restart",
     { timeout: 210_000 },
     async ({ signal }) => {
       await using resources = new AsyncDisposableStack();
@@ -492,26 +496,14 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       await expect(restarted.request("cron.status", {})).resolves.toMatchObject({ enabled: true });
       const pending = await restarted.request<CronJob>("cron.get", { id: job.id });
       expect(pending).toMatchObject({ enabled: true, schedule: { kind: "at", at } });
-      expect(pending.state.nextRunAtMs).toBeGreaterThan(Date.parse(at));
+      expect(pending.state.nextRunAtMs).toBe(activeJob.state.nextRunAtMs);
       expect(pending.state.consecutiveErrors).toBe(activeJob.state.consecutiveErrors);
       const completeRetry = await withinTest(retryResponse.promise, signal);
       const receipts = await readReceipts();
-      expect(receipts).toHaveLength(2);
-      expect(receipts[0]).toEqual({ ...first, status: "interrupted" });
-      const retry = receipts[1]!;
-      expect(retry).toMatchObject({
-        request_run_id: null,
-        config_revision: first.config_revision,
-        delivery_attempt_state: "not-started",
-        status: "running",
-      });
-      expect(retry.receipt_id).not.toBe(first.receipt_id);
+      expect(receipts).toEqual([first]);
       const admitted = await restarted.request<CronJob>("cron.get", { id: job.id });
-      expect(parseCronScheduledRunId(retry.receipt_id)).toEqual({
-        storeKey: firstSlot!.storeKey,
-        jobId: job.id,
-        scheduledSlotMs: admitted.state.nextRunAtMs,
-      });
+      expect(parseCronScheduledRunId(first.receipt_id)).toEqual(firstSlot);
+      expect(admitted.state.runningAtMs).toBe(first.started_at_ms);
       expect(admitted.state.nextRunAtMs).toBe(pending.state.nextRunAtMs);
       const readHistory = () =>
         restarted.request<{ entries: CronRunLogEntry[] }>("cron.runs", { id: job.id, limit: 10 });
@@ -520,30 +512,27 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       expect(interrupted.entries[0]).toMatchObject({
         runId: expect.stringContaining(first.receipt_id),
         runAtMs: first.started_at_ms,
-        status: "error",
-        completionStatus: "failed",
+        completionStatus: "unknown",
+        summary: "Waiting to resume after Gateway restart.",
       });
+      expect(interrupted.entries[0]!.status).toBeUndefined();
       completeRetry();
       expect(await withinTest(finished.promise, signal)).toMatchObject({
         jobId: job.id,
-        runId: expect.stringContaining(retry.receipt_id),
+        runId: interrupted.entries[0]!.runId,
         status: "ok",
         completionStatus: "succeeded",
       });
       const history = await readHistory();
-      expect(history.entries).toHaveLength(2);
-      expect(history.entries).toEqual(
-        expect.arrayContaining([
-          interrupted.entries[0],
-          expect.objectContaining({
-            runId: expect.stringContaining(retry.receipt_id),
-            runAtMs: retry.started_at_ms,
-            status: "ok",
-            completionStatus: "succeeded",
-            summary,
-          }),
-        ]),
-      );
+      expect(history.entries).toEqual([
+        expect.objectContaining({
+          runId: interrupted.entries[0]!.runId,
+          runAtMs: first.started_at_ms,
+          status: "ok",
+          completionStatus: "succeeded",
+          summary: `Resumed after restart.\n${summary}`,
+        }),
+      ]);
       const completed = await restarted.request<CronJob>("cron.get", { id: job.id });
       expect(completed.enabled).toBe(false);
       expect(completed.state.consecutiveErrors).toBe(0);
@@ -559,18 +548,12 @@ describe.skipIf(!connection)("Gateway PostgreSQL cron lifecycle", () => {
       await expect.poll(ownedBackends).toEqual([]);
       expect(requests).toHaveLength(2);
       expect(requests.every((body) => body.includes(prompt))).toBe(true);
-      expect(await readReceipts()).toEqual([
-        { ...first, status: "interrupted" },
-        { ...retry, status: "ok" },
-      ]);
+      expect(await readReceipts()).toEqual([{ ...first, status: "ok" }]);
       const tasks = await queryRows<{ run_id: string; status: string }>(
         `SELECT run_id, status FROM ${quoteIdentifier(anchor.namespace)}.task_runs WHERE runtime = 'cron' AND source_id = $1 ORDER BY started_at, run_id`,
         [job.id],
       );
-      expect(tasks).toEqual([
-        { run_id: interrupted.entries[0]!.runId, status: "failed" },
-        { run_id: expect.stringContaining(retry.receipt_id), status: "succeeded" },
-      ]);
+      expect(tasks).toEqual([{ run_id: interrupted.entries[0]!.runId, status: "succeeded" }]);
       expect(
         history.entries.map((entry) => entry.runId!).toSorted((a, b) => a.localeCompare(b)),
       ).toEqual(tasks.map((task) => task.run_id).toSorted((a, b) => a.localeCompare(b)));

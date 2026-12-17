@@ -167,32 +167,38 @@ describe("worker launch capabilities", () => {
 
   it.each([
     { missingFeature: undefined, modelHasVision: undefined, allowed: true },
-    { missingFeature: undefined, modelHasVision: true, allowed: true },
+    { missingFeature: undefined, modelHasVision: true, allowed: true, steps: true },
     { missingFeature: undefined, modelHasVision: false, allowed: false },
     { missingFeature: WORKER_COMPUTER_PROTOCOL_FEATURE, modelHasVision: true, allowed: false },
     { modelHasVision: true, supervisorAdmitsComputer: false, allowed: false },
   ])(
     "grants computer with negotiated features, supervisor vocabulary, and model vision (%j)",
-    async ({ missingFeature, modelHasVision, supervisorAdmitsComputer = true, allowed }) => {
+    async ({ missingFeature, modelHasVision, supervisorAdmitsComputer = true, allowed, steps }) => {
       await fx.seedActivePlacement();
       const environment = fx.attachedEnvironment();
       if (!missingFeature) {
         environment.bootstrapReceipt!.protocolFeatures.push(WORKER_COMPUTER_PROTOCOL_FEATURE);
       }
+      if (steps) {
+        environment.bootstrapReceipt!.protocolFeatures.push("computer-run-steps");
+      }
       const computer = fx.computerDescriptor("worker-desktop");
+      const withSteps = fx.computerDescriptor("worker-desktop");
+      withSteps.computerUse.actions.push("run_steps");
       const image = {
         type: "image" as const,
         data: createSolidPngBuffer(2, 2, { r: 255, g: 0, b: 0 }).toString("base64"),
         mimeType: "image/png",
       };
-      const bind = vi.fn(() => ({ resolveNode: async () => computer, invoke: vi.fn() }));
+      const bind = vi.fn(() => ({ resolveNode: async () => withSteps, invoke: vi.fn() }));
       const prepareComputer = vi.fn(async () => ({
-        descriptor: computer,
+        descriptor: withSteps,
         bind,
         close: vi.fn(async () => {}),
       }));
       const launchTurn = vi.fn<NonNullable<WorkerTunnelHandle["launchTurn"]>>(async ({ plan }) => {
-        expect(plan.assignment.computer).toEqual(allowed ? computer : undefined);
+        const expected = steps ? withSteps : computer;
+        expect(plan.assignment.computer).toEqual(allowed ? expected : undefined);
         const prompt = plan.assignment.prompt;
         const images = Array.isArray(prompt) ? prompt.filter((part) => part.type === "image") : [];
         expect(images).toEqual(modelHasVision === true ? [image] : []);

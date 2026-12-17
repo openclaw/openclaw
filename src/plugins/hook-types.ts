@@ -218,7 +218,13 @@ export type PluginHookRegistrationOptions<K extends PluginHookName> = {
 
 type PluginHookUsage = Pick<
   NormalizedUsage,
-  "input" | "output" | "cacheRead" | "cacheWrite" | "total"
+  | "input"
+  | "output"
+  | "cacheRead"
+  | "cacheWrite"
+  | "cacheTelemetry"
+  | "cacheUnmeasuredInput"
+  | "total"
 >;
 
 export type PluginHookBeforeAgentReplyEvent = {

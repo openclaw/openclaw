@@ -69,6 +69,19 @@ Exec approvals are enforced locally on the execution host:
 - For shell scripts and direct interpreter/runtime file invocations, OpenClaw also tries to bind one concrete local file operand. If that file changes after approval but before execution, the run is denied instead of executing drifted content.
 - File binding is best-effort, not a complete model of every interpreter/runtime loader path. If exactly one concrete local file cannot be identified, OpenClaw refuses to mint an approval-backed run rather than pretend full coverage.
 
+### Working directories in shell chains
+
+An **Allow Always** approval tied to a directory still works for commands started
+there. After a step such as `cd`, OpenClaw no longer assumes later commands run
+in the starting directory, even if the directory change fails or returns to the
+same location. An independent manual rule can still match, for example when
+both the shell and the approved script use absolute paths.
+
+If a later step needs the starting directory to match its approval, the chain
+may prompt again or be denied when prompts are disabled. Approving the chain
+is one-time only. For unattended jobs, set the working directory on the exec
+request and run the command directly. Existing approvals need no migration.
+
 ### macOS split
 
 OpenClaw keeps its native macOS human-approval panels out of Peekaboo screen
@@ -601,10 +614,10 @@ anchor the pattern when you need an exact match.
 }
 ```
 
-That entry allows `python3 safe.py`. `python3 other.py` is an allowlist
-miss. If a path-only entry for the same binary is also present, unmatched
-arguments can still fall back to that path-only entry. Omit the path-only
-entry when the goal is to restrict the binary to the declared arguments.
+This permits `python3 safe.py`, not `python3 other.py`. Replace any matching
+path-only rule rather than adding a narrower rule alongside it. Unmatched
+arguments can fall back to the broad rule. For BusyBox and Toybox, that
+can include shell applets.
 
 Entries saved by approval flows use an internal separator format for exact
 argv matching. Prefer the UI or approval flow to regenerate those entries
@@ -829,14 +842,13 @@ CLI: `openclaw approvals` supports gateway or node editing - see
 
 ## Approval flow
 
-When a prompt is required, the gateway broadcasts
-`exec.approval.requested` to operator clients. The Control UI and macOS
-app resolve it via `exec.approval.resolve`, then the gateway forwards the
-approved request to the node host.
+The Gateway broadcasts `exec.approval.requested` to operators. In Control UI chat,
+choose **Add a note** to guide the agent. **Deny** returns your note without
+running the command. **Allow once** runs the displayed command unchanged.
+The agent receives your note with the result and continues the same turn.
 
-To see which environment variables a command overrides, open **Request details**
-in the live Control UI approval prompt or expand the command on mobile.
-The details show variable names only. The approval remains bound to the exact values.
+**Request details** (expand on mobile) shows environment variable names only.
+Approval binds their exact values.
 
 An approval accepted before its prompt deadline remains valid during the
 Gateway's live handoff window. Crossing the prompt deadline during dispatch

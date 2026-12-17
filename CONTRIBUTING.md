@@ -140,11 +140,18 @@ changes generally require a repository admin or an active member of
 - `/allow-security-sensitive-change` for sensitive product changes.
 - `/allow-dependencies-change` from a repository admin or SecOps member for dependency changes that require approval.
 
-Maintain authors also qualify when all dependency-sensitive edits update versions
-or remove existing direct dependency declarations, with their companion lockfile
-changes, or align existing release-manifest versions. New declarations, dependency
-source changes, patches, and workspace policy changes (including release-age
-exceptions) still require admin or SecOps approval. This exemption does not let
+Maintain authors also qualify when all dependency-sensitive edits update, remove,
+or reuse existing direct dependencies, update existing workspace override
+versions, remove patches, update companion lockfiles, or align release-manifest
+versions. Reuse can cross existing manifests and dependency sections when the same
+declared package and source exist at the PR merge base. Override selectors and
+package sources must stay unchanged. Patch removals must preserve retained
+registrations and may delete their now-unreferenced patch files.
+New packages, override additions/removals or selector changes, dependency source
+changes, patch additions or edits, and other workspace policy changes still require
+admin or SecOps approval.
+All versions of controlled `@openclaw/*` packages are exempt from the release-age
+cooldown; third-party dependencies retain it. This exemption does not let
 Maintain commenters approve another author's dependencies. See the
 [exact dependency-review scope](https://docs.openclaw.ai/ci/pipeline#security-review-checks).
 

@@ -14,14 +14,7 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
 
 <Tabs>
   <Tab title="DM policy">
-    `channels.discord.dmPolicy` controls DM access. `channels.discord.allowFrom` is the DM allowlist.
-
-    - `pairing` (default)
-    - `allowlist` (requires at least one `allowFrom` sender)
-    - `open` (requires `channels.discord.allowFrom` to include `"*"`)
-    - `disabled`
-
-    If DM policy is not open, unknown users are blocked (or prompted for pairing in `pairing` mode).
+    `channels.discord.dmPolicy` (default `pairing`) and the DM allowlist `channels.discord.allowFrom` follow the shared [DM policies](/channels/pairing#dm-policies). `allowlist` requires at least one `allowFrom` sender.
 
     Multi-account precedence:
 
@@ -31,7 +24,7 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
     - Named accounts inherit `channels.discord.allowFrom` when their own `allowFrom` and legacy `dm.allowFrom` are unset.
     - Named accounts do not inherit `channels.discord.accounts.default.allowFrom`.
 
-    Legacy `channels.discord.dm.policy` and `channels.discord.dm.allowFrom` are still read for compatibility. `openclaw doctor --fix` migrates them to `dmPolicy` and `allowFrom` when it can do so without changing access.
+    Legacy `channels.discord.dm.policy` and `channels.discord.dm.allowFrom` still work. `openclaw doctor --fix` migrates them to `dmPolicy` and `allowFrom` when it can do so without changing access.
 
     DM target format for delivery:
 
@@ -43,30 +36,7 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
   </Tab>
 
   <Tab title="Access groups">
-    Discord DMs and text command authorization can use dynamic `accessGroup:<name>` entries in `channels.discord.allowFrom`.
-
-    Access group names are shared across message channels. Use `type: "message.senders"` for a static group whose members are expressed in each channel's normal `allowFrom` syntax, or `type: "discord.channelAudience"` when a Discord channel's current `ViewChannel` audience should define membership dynamically. Shared access-group behavior: [Access groups](/channels/access-groups).
-
-```json5
-{
-  accessGroups: {
-    operators: {
-      type: "message.senders",
-      members: {
-        "*": ["global-owner-id"],
-        discord: ["discord:123456789012345678"],
-        telegram: ["987654321"],
-      },
-    },
-  },
-  channels: {
-    discord: {
-      dmPolicy: "allowlist",
-      allowFrom: ["accessGroup:operators"],
-    },
-  },
-}
-```
+    Discord DMs and text command authorization can use `accessGroup:<name>` entries in `channels.discord.allowFrom`. Static `type: "message.senders"` groups are covered in [Access groups](/channels/access-groups). Discord also supports `type: "discord.channelAudience"`, where a Discord channel's current `ViewChannel` audience defines membership dynamically.
 
     A Discord text channel has no separate member list. `type: "discord.channelAudience"` models membership as: the DM sender is a member of the configured guild and currently has effective `ViewChannel` permission on the configured channel after role and channel overwrites are applied.
 
@@ -118,13 +88,7 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
   </Tab>
 
   <Tab title="Guild policy">
-    Guild handling is controlled by `channels.discord.groupPolicy`:
-
-    - `open`
-    - `allowlist`
-    - `disabled`
-
-    Secure baseline when `channels.discord` exists is `allowlist`.
+    Guild handling is controlled by `channels.discord.groupPolicy` (`open`, `allowlist`, or `disabled`; see [Group policy](/channels/groups#group-policy)). The default when `channels.discord` exists is `allowlist`.
 
     `allowlist` behavior:
 
@@ -166,13 +130,7 @@ Who may reach the bot, which guild channels it answers in, and which Discord act
   </Tab>
 
   <Tab title="Mentions and group DMs">
-    Guild messages are mention-gated by default.
-
-    Mention detection includes:
-
-    - explicit bot mention
-    - configured mention patterns (`agents.entries.*.groupChat.mentionPatterns`, fallback `messages.groupChat.mentionPatterns`)
-    - implicit reply-to-bot behavior in supported cases
+    Guild messages are mention-gated by default. An explicit bot mention, a configured mention pattern, or a reply to the bot counts; see [Mention gating](/channels/groups#mention-gating-default).
 
     When writing outbound Discord messages, use the supported mention syntax: `<@USER_ID>` for users, `<#CHANNEL_ID>` for channels, and `<@&ROLE_ID>` for roles. Do not use the legacy `<@!USER_ID>` nickname mention form.
 
@@ -250,26 +208,15 @@ Resolved guild-name entries also keep their tool policies bound to the guild ID.
 
 ### Applying access-policy changes
 
-For running Discord accounts, policy-only changes saved in the Control UI apply
-through the Gateway's validated runtime config publication without restarting the
-Discord connection or waiting for active Control UI turns to finish. This covers
-`groupPolicy`, `dmPolicy`, `allowFrom`, `dm`, `guilds`, `allowBots`, and
-`dangerouslyAllowNameMatching`, both at `channels.discord` and under
-`channels.discord.accounts.<accountId>`.
-
-New messages and interactions use the published policy, including guild/channel
-membership, user and role allowlists, and mention requirements. Name-based entries
-are resolved and cached for the policy revision before admission; already admitted
-work retains its existing context. If a name-policy lookup cannot finish within
-an interaction's response budget, components show an ephemeral policy-updating
-message and autocomplete returns no choices. A later interaction uses the resolved
-policy; the expired interaction is never resumed.
+Changes to `groupPolicy`, `dmPolicy`, `allowFrom`, `dm`, `guilds`, `allowBots`, and
+`dangerouslyAllowNameMatching`, at `channels.discord` or under
+`channels.discord.accounts.<accountId>`, apply to new messages and interactions
+without restarting the Discord connection. If a name-based entry is still resolving
+when an interaction arrives, components show an ephemeral policy-updating message
+and autocomplete returns no choices; retry the interaction.
 
 Token, application ID, proxy, intents, command registration, voice configuration,
-and account enablement still use the channel's restart path and drain deferral.
-A write that mixes policy and restart-required settings stays one deferred
-transaction. Manual channel stop/start reads the committed config; it does not
-publish a pending transport change from disk.
+and account enablement restart the channel.
 
 ### Role-based agent routing
 
@@ -338,11 +285,6 @@ Use `emoji-list` to discover the current server's custom emoji:
 ```
 
 Pass `identifier` directly to `react`. Discord accepts Unicode emoji, custom `name:id` identifiers, and the `<:name:id>` or `<a:name:id>` forms. `emoji-list`, `react`, and `reactions` are all controlled by `channels.discord.actions.reactions`.
-
-With a connected Discord Gateway, `emoji-list` reuses the normalized list for
-30 seconds of elapsed time; wall-clock corrections do not change that window.
-Discord emoji-update events invalidate the list immediately. Gateway-free CLI
-reads remain uncached.
 
 The `event-create` action accepts an optional `image` parameter (URL or local file path) to set the scheduled event cover image.
 
