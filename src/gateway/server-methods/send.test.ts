@@ -536,6 +536,16 @@ describe("gateway send conversation ownership", () => {
     return makeContext(() => cfg);
   }
 
+  function resolveCurrentChannelId({
+    to,
+    threadId,
+  }: {
+    to: string;
+    threadId?: string | number | null;
+  }) {
+    return threadId == null ? to : `${to}:topic:${threadId}`;
+  }
+
   function registerTopicSendPlugin(threading: ChannelPlugin["threading"] = {}) {
     const plugin = registerMessageActionPlugin({
       chatType: "group",
@@ -544,8 +554,7 @@ describe("gateway send conversation ownership", () => {
         deliveryThreadIds: {
           send: ({ threadId }) => (threadId === "-1001:topic:77" ? "77" : undefined),
         },
-        resolveCurrentChannelId: ({ to, threadId }) =>
-          threadId == null ? to : `${to}:topic:${threadId}`,
+        resolveCurrentChannelId,
       },
     });
     plugin.config = { ...plugin.config, listAccountIds: () => ["default", "builds"] };
@@ -678,13 +687,7 @@ describe("gateway send conversation ownership", () => {
           inferTargetChatType: () => "group",
         },
         threading: {
-          resolveCurrentChannelId: ({
-            to,
-            threadId,
-          }: {
-            to: string;
-            threadId?: string | number;
-          }) => (threadId == null ? to : `${to}:topic:${threadId}`),
+          resolveCurrentChannelId,
           resolveAutoThreadId,
         },
       });
@@ -824,13 +827,7 @@ describe("gateway send conversation ownership", () => {
         },
         threading: {
           deliveryThreadIds: { "topic-edit": () => 77 },
-          resolveCurrentChannelId: ({
-            to,
-            threadId,
-          }: {
-            to: string;
-            threadId?: string | number;
-          }) => (threadId == null ? to : `${to}:topic:${threadId}`),
+          resolveCurrentChannelId,
         },
       });
       const send = (accountId?: string) =>
@@ -873,8 +870,7 @@ describe("gateway send conversation ownership", () => {
       ...plugin,
       messaging: { ...plugin.messaging, inferTargetChatType: () => "group" },
       threading: {
-        resolveCurrentChannelId: ({ to, threadId }: { to: string; threadId?: number | string }) =>
-          threadId == null ? to : `${to}:topic:${threadId}`,
+        resolveCurrentChannelId,
       },
     });
     const send = (key: string, params: Record<string, unknown>, accountId?: string) =>

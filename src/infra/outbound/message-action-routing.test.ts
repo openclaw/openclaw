@@ -207,6 +207,11 @@ describe("runMessageAction plugin dispatch", () => {
     await close({});
     expect(readLastPluginCall(mocks.callGatewayLeastPrivilege).params).toMatchObject({
       action: "thread-close",
+      params: { target: "-1001:topic:77", to: "-1001:topic:77" },
+    });
+    await close({ accountId: "default" });
+    expect(readLastPluginCall(mocks.callGatewayLeastPrivilege).params).toMatchObject({
+      action: "thread-close",
       params: { target: "telegram:-1001:topic:77", to: "telegram:-1001:topic:77" },
     });
   });
@@ -259,6 +264,7 @@ describe("runMessageAction plugin dispatch", () => {
         ids?: number | Record<string, string | number | boolean | null | undefined>,
         accountId?: string,
         currentThreadTs?: string,
+        scheduled = false,
       ) => {
         const route = await prepareMessageRoute({
           input: {
@@ -266,6 +272,9 @@ describe("runMessageAction plugin dispatch", () => {
             action,
             params: {},
             dryRun: true,
+            messageActionAuthorization: scheduled
+              ? { scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} } }
+              : undefined,
             toolContext: currentThreadTs
               ? {
                   currentChannelProvider: "telegram",
@@ -316,6 +325,30 @@ describe("runMessageAction plugin dispatch", () => {
           .toBe("releases");
       }
       for (const action of ["poll", "send"] as const) {
+        await expect
+          .soft(select(action, "-1001", { messageThreadId: 88, threadId: 0 }))
+          .resolves.toBe("releases");
+        await expect
+          .soft(
+            select(
+              action,
+              "-1001",
+              { messageThreadId: 88, threadId: 77 },
+              undefined,
+              undefined,
+              true,
+            ),
+          )
+          .resolves.toBe("releases");
+        await expect
+          .soft(select(action, "channel:-1001", { thread_id: "-1001:topic:77" }))
+          .resolves.toBe("builds");
+        for (const threadId of ["-1001:topic:77", "-1001:77"]) {
+          await expect(select(action, "channel:-1001", { threadId })).resolves.toBe("builds");
+          await expect(select(action, "channel:-1002", { threadId })).rejects.toThrow(
+            "scoped to the selected chat",
+          );
+        }
         for (const ids of [
           { messageThreadId: 88, threadId: "-1002:topic:77" },
           { message_thread_id: 88, thread_id: "-1002:77" },
@@ -738,6 +771,53 @@ describe("runMessageAction plugin dispatch", () => {
         ...input,
         params: { target: "channel:123", message: "hi", ...params },
       });
+
+    it.each(["send", "thread-create", "thread-close"] as const)(
+      "keeps the directory scope with the executing Gateway for %s",
+      async (action) => {
+        const listGroups = vi.fn(async () => [
+          { id: "other", name: "Work", kind: "group" as const },
+        ]);
+        setGatewayAccountPlugin({
+          actions: { ...accountActions, resolveExecutionMode: () => "gateway" },
+          directory: { listGroups },
+          messaging: {
+            targetResolver: { looksLikeId: (raw) => raw === "other" },
+            inferTargetChatType: () => "group",
+          },
+          threading: { resolveCurrentChannelId: ({ to }) => to },
+        });
+        mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+        const invoke = (accountId?: string) =>
+          sendAccountAction(
+            { target: "channel:Work", threadId: "77", name: "Builds", accountId },
+            {
+              action,
+              agentId: "agent-b",
+              conversationReadOrigin: "direct-operator",
+              gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+            },
+          );
+        await invoke();
+        expect(listGroups).not.toHaveBeenCalled();
+        const rpc = requireRecord(readLastPluginCall(mocks.callGatewayLeastPrivilege).params);
+        expect(rpc.accountId).toBeUndefined();
+        expect(rpc).toMatchObject({
+          action,
+          agentId: "agent-b",
+          params: { target: "channel:Work", to: "channel:Work", threadId: "77" },
+        });
+        await invoke("default");
+        expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ accountId: "default", query: "Work" }),
+        );
+        expect(readLastPluginCall(mocks.callGatewayLeastPrivilege).params).toMatchObject({
+          accountId: "default",
+          params: { target: "other", to: "other", threadId: "77" },
+        });
+        expect(handleAction).not.toHaveBeenCalled();
+      },
+    );
 
     it("resolves a direct directory recipient before selecting a local thread account", async () => {
       const listGroups = vi.fn(async () => [

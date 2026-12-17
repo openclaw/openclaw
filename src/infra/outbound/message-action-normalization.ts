@@ -48,6 +48,27 @@ export function resolveImplicitMessageActionTarget(
   return undefined;
 }
 
+export function applyMessageThreadId(
+  args: Record<string, unknown>,
+  selected: string | number | undefined,
+  delivery = true,
+) {
+  const id = selected ?? args.threadId;
+  if (typeof id === "number") {
+    if (!Number.isSafeInteger(id)) {
+      throw new Error("Pass threadId as a string or safe integer.");
+    }
+    args.threadId = String(id);
+  } else if (typeof id === "string") {
+    const value = delivery ? id.trim() : id;
+    if (value || !delivery) {
+      args.threadId = value;
+    } else {
+      delete args.threadId;
+    }
+  }
+}
+
 export function normalizeMessageActionInput(params: {
   action: ChannelMessageActionName;
   args: Record<string, unknown>;
@@ -229,26 +250,18 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
-  if (explicitThread || threadTarget === "delivery") {
-    const id = params.threading?.deliveryThreadIds?.[params.action]?.(normalizedArgs);
-    if (id !== undefined) {
-      normalizedArgs.threadId = id;
+  // Binding can precede the directory read on scheduled and delegated calls.
+  // Select native IDs now and keep only recipient-dependent checks for later.
+  const selected =
+    explicitThread || threadTarget === "delivery"
+      ? params.threading?.deliveryThreadIds?.[action]?.(normalizedArgs)
+      : undefined;
+  if (typeof selected === "function") {
+    if (!target || mode !== "to" || !params.threading?.resolveCurrentChannelId) {
+      throw new Error("A scoped thread ID requires a resolvable recipient.");
     }
-  }
-  const threadId = normalizedArgs.threadId;
-  if ((explicitThread || threadTarget === "delivery") && typeof threadId === "number") {
-    if (!Number.isSafeInteger(threadId)) {
-      throw new Error("Pass threadId as a string or safe integer.");
-    }
-    normalizedArgs.threadId = String(threadId);
-  }
-  if (threadTarget === "delivery" && typeof threadId === "string") {
-    const trimmed = threadId.trim();
-    if (trimmed) {
-      normalizedArgs.threadId = trimmed;
-    } else {
-      delete normalizedArgs.threadId;
-    }
+  } else if (explicitThread || threadTarget === "delivery") {
+    applyMessageThreadId(normalizedArgs, selected, !explicitThread);
   }
   // For adapters that project threads into conversation IDs, a directory name
   // must become the actual recipient before binding, even on a context-free CLI call.
@@ -258,6 +271,7 @@ export function normalizeMessageActionInput(params: {
     (threadTarget === "delivery" || threadTarget === "explicit" || threadTarget === "parent")
       ? {
           toolContext,
+          selectAfterLookup: typeof selected === "function" ? selected : undefined,
           resolveAutoThreadId:
             threadTarget === "delivery" ? params.threading.resolveAutoThreadId : undefined,
           nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),
