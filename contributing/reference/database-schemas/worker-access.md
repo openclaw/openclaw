@@ -2025,10 +2025,12 @@ uses this signal in its database-open fact, so its existing manager registry
 re-admits the next request instead of reusing a terminal worker.
 
 Released raw SQLite callbacks retain their named native compatibility adapters.
-Deprecated approval callbacks instead run at worker precommit, with a shared
-warning on actual legacy use and signature removal at the next Plugin SDK major.
-They can reject the write, but cannot inspect tentative worker rows through a
-host connection. Test-labeled SQLite/state barrels are limited to
+The deprecated approval callback `sessionMutationCommitGuard` warns on use and
+runs at worker precommit. It can reject the write but cannot inspect tentative
+worker rows through a host connection. Its signature stays until an announced
+ordinary stable release. Use [host-bound approval requests](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#use-worker-owned-approval-requests).
+
+Test-labeled SQLite/state barrels are limited to
 isolated fixtures, read-only QA trajectory inspection, and offline recovery
 fixtures. Workspace deletion already uses the shared-state `workspace.delete`
 command with alias and deletion custody. Worktree run-lease release remains
@@ -5448,11 +5450,14 @@ Schemas, stored bytes, capacity, retention, and update behavior are unchanged.
 Mention storage SQL now lives only in `mention-inbox-store.worker.ts`. The
 synchronous `MentionInbox.list`, `dismiss`, `recordCommittedInput`, and
 `invalidate` signatures remain deprecated SDK members, but their native
-persistence implementation is retired. List and dismiss return migration-directed
-`UNAVAILABLE` results; recording and invalidation throw migration-directed errors.
-All bundled callers use the corresponding `Async` methods. No synchronous call
-queues an unobserved write. Removing the native writer also removes the host's
-native-revision arbitration: one FIFO applies acknowledged worker receipts,
+persistence implementation is retired. List and dismiss return `UNAVAILABLE`.
+Invalidation throws a migration error. Inside a managed write transaction on
+the Inbox database connection, recording waits for commit and rollback discards
+the request. Otherwise the Inbox queues accepted work immediately, even inside
+a transaction on another connection. After the source message commits, await
+`recordCommittedInputAsync` to confirm completion.
+Removing the native writer also removes the host's native-revision arbitration.
+One FIFO applies acknowledged worker receipts,
 while the worker's revision CAS still reconciles other in-process Inbox owners.
 
 Personal model-account success and failover-failure bookkeeping use typed reductions
@@ -6812,10 +6817,16 @@ the agent transaction and revalidates them at admission and commit; the worker
 rereads the exact session incarnation and preserves mention source ordering.
 Acknowledged results invalidate session rows through their existing owner.
 The Inbox FIFO joins accepted involvement and Inbox persistence before shutdown
-closes either database owner. Unknown outcomes are never replayed. The deprecated
-synchronous MentionInbox SDK signatures remain deprecated until the next Plugin
-SDK major, but reject calls in favor of the awaited worker operations.
-Schemas, stored bytes, retention, permissions, and update behavior are unchanged.
+closes either database owner. Unknown outcomes are never replayed.
+
+Deprecated Mention Inbox signatures stay until a separately announced ordinary
+stable release. `validateRecipients` still validates synchronously. `list` and
+`dismiss` return `UNAVAILABLE`, and `invalidate` throws. `recordCommittedInput`
+defers work only inside a managed transaction on the Inbox database connection.
+After the source message commits, use the
+[awaited Mention Inbox methods](https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate#await-mention-inbox-operations)
+to confirm completion. Schemas, stored bytes, retention, permissions, and update
+behavior are unchanged.
 
 Sharing management retains the original session and physical source before
 membership preparation yields. Member add/remove grants and list disclosure
