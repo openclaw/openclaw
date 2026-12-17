@@ -84,7 +84,7 @@ describe("telegram thread bindings", () => {
         conversation: conversationFor(accountId, "-100200300"),
         placement: "child",
       }),
-    ).rejects.toThrow(/createForumTopic/);
+    ).rejects.toThrow(/bot administrator.*actions\.createForumTopic/);
     expect(createForumTopicMock).not.toHaveBeenCalled();
   });
 

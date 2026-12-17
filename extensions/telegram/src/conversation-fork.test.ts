@@ -129,7 +129,7 @@ describe("Telegram conversation fork", () => {
     });
     expect(disabled).toMatchObject({
       ok: false,
-      reason: expect.stringContaining("createForumTopic"),
+      reason: expect.stringMatching(/bot administrator.*actions\.createForumTopic/),
     });
     const prepared = await prepareTelegramConversationFork(request);
     if (!prepared.ok) {
@@ -152,7 +152,10 @@ describe("Telegram conversation fork", () => {
       (await prepareTelegramConversationFork({ ...params(), title: "x".repeat(129) })).ok,
     ).toBe(false);
     mocks.capabilities.mockReturnValue({ bindSupported: false, placements: [] });
-    expect((await prepareTelegramConversationFork(params())).ok).toBe(false);
+    expect(await prepareTelegramConversationFork(params())).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/bot administrator.*threadBindings\.enabled/),
+    });
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.bind).not.toHaveBeenCalled();
   });

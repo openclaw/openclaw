@@ -32,7 +32,10 @@ type TopicEntry = {
 
 type TopicNameStore = Map<string, TopicEntry>;
 
+export type TelegramTopicCacheObservation = { cacheId: string; comparison: string };
+
 type TopicNameStoreState = {
+  cacheId: string;
   lastUpdatedAt: number;
   store: TopicNameStore;
   writes: Map<string, StoreWriterQueue>;
@@ -78,9 +81,10 @@ export function resolveTelegramTopicNameCacheScope(params: {
   return resolveTelegramAccountTopicCacheScope(scope, accountId);
 }
 
-function resolveTopicNameCacheNamespace(scope: string): string {
-  const hash = createHash("sha256").update(scope).digest("hex").slice(0, 16);
-  return `${STORE_NAMESPACE_PREFIX}.${hash}`;
+function topicCacheId(scope: string | TelegramTopicCacheObservation): string {
+  return typeof scope === "string"
+    ? createHash("sha256").update(scope).digest("hex").slice(0, 16)
+    : scope.cacheId;
 }
 
 function evictOldest(store: TopicNameStore): string | undefined {
@@ -123,26 +127,28 @@ function isTopicEntry(value: unknown): value is TopicEntry {
   );
 }
 
-function getTopicStoreState(scope?: string): TopicNameStoreState {
+function getTopicStoreState(scope?: string | TelegramTopicCacheObservation): TopicNameStoreState {
   const state = resolveGlobalSingleton<TopicNameCacheState>(TOPIC_NAME_CACHE_STATE_KEY, () => ({
     stores: new Map(),
   }));
-  const stateKey = scope ?? DEFAULT_TOPIC_NAME_CACHE_SCOPE;
-  const existing = state.stores.get(stateKey);
+  // Key both the writer queue and retries by the same namespace. A bot may move
+  // to a different agent's store while a deletion is awaiting cleanup.
+  const cacheId = topicCacheId(scope ?? DEFAULT_TOPIC_NAME_CACHE_SCOPE);
+  const existing = state.stores.get(cacheId);
   if (existing) {
     return existing;
   }
-  const namespace = resolveTopicNameCacheNamespace(stateKey);
   const next: TopicNameStoreState = {
+    cacheId,
     lastUpdatedAt: 0,
     store: new Map(),
     writes: new Map(),
     persistentStore: getTelegramRuntime().state.openKeyedStoreV2<TopicEntry>({
-      namespace,
+      namespace: `${STORE_NAMESPACE_PREFIX}.${cacheId}`,
       maxEntries: TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES,
     }),
   };
-  state.stores.set(stateKey, next);
+  state.stores.set(cacheId, next);
   return next;
 }
 
@@ -166,13 +172,13 @@ function hydrateTopicStoreState(state: TopicNameStoreState): Promise<void> {
 }
 
 function writeTopicStore<T>(
-  scope: string | undefined,
+  scope: string | TelegramTopicCacheObservation | undefined,
   write: (state: TopicNameStoreState) => Promise<T>,
 ) {
   const state = getTopicStoreState(scope);
   return runQueuedStoreWrite({
     queues: state.writes,
-    storePath: scope ?? DEFAULT_TOPIC_NAME_CACHE_SCOPE,
+    storePath: state.cacheId,
     label: "telegram topic metadata",
     fn: async () => {
       await hydrateTopicStoreState(state);
@@ -284,21 +290,21 @@ export async function observeTelegramTopic(params: {
 export function observeTelegramTopicForDeletion(chatId: string, threadId: number, scope: string) {
   return writeTopicStore(scope, async (state) => {
     const saved = await state.persistentStore.observe(cacheKey(chatId, threadId));
-    return saved.comparison;
+    return { cacheId: state.cacheId, comparison: saved.comparison };
   });
 }
 
 export async function forgetTelegramTopic(
-  chatId: string, threadId: number, scope: string, comparison?: string,
+  chatId: string, threadId: number, scope: string, saved?: TelegramTopicCacheObservation,
 ) {
   const key = cacheKey(chatId, threadId);
   const owner = telegramForumCreatorScope(chatId, scope);
-  for (const namespace of owner ? [scope, owner] : [scope]) {
+  for (const namespace of owner ? [scope, owner] : [saved ?? scope]) {
     await writeTopicStore(namespace, async (state) => {
-      if (comparison) {
+      if (saved) {
         // A replacement bot can reuse the same private topic number. Only remove the
         // observation captured before dispatch, even after a restart or a partial failure.
-        const removed = await state.persistentStore.compareAndApply(key, comparison, {
+        const removed = await state.persistentStore.compareAndApply(key, saved.comparison, {
           operation: "delete",
           action: "delete",
         });

@@ -523,7 +523,7 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
-  it.each(["complete", "interrupted", "resume"])(
+  it.each(["complete", "interrupted", "resume", "moved account", "queued touch"])(
     "retries private cleanup only against the original bot state (%s)",
     async (mode) => {
       const telegram = cfg.channels!.telegram!;
@@ -585,21 +585,40 @@ describe("Telegram registered action authority and input contracts", () => {
         resetTelegramTopicNameCacheForTest();
       }
       expect(await readDeletedTelegramTopics(accountId, "456", cfg)).toEqual(new Set([77]));
-      if (mode !== "resume") {
+      const replaced = mode === "complete" || mode === "interrupted";
+      if (replaced) {
         telegram.botToken = "654321:replacement";
         await save("Replacement", now + 1);
       }
+      if (mode === "moved account") {
+        cfg.session = { store: path.join(state.stateDir, "other-agent", "sessions.json") };
+      }
+      const current = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      if (mode === "moved account") {
+        expect(current).not.toBe(scope);
+        await updateTopicMetadata("456", 77, { name: "Separate store" }, current, "edit", "observe");
+      }
       const manager = await createTelegramThreadBindingManager({ cfg, accountId, enableSweeper: false });
       try {
+        if (mode === "queued touch") {
+          const unbind = manager.unbindConversation;
+          vi.spyOn(manager, "unbindConversation").mockImplementationOnce(async (params) => {
+            await manager.touchConversation(conversationId, now + 10);
+            return unbind(params);
+          });
+        }
         telegram.botToken = "123456:rotated";
         const replay = (await remove()).details;
         expect(replay).toMatchObject({ alreadyDeleted: true });
         expect(replay).not.toHaveProperty("warning");
         resetTelegramTopicNameCacheForTest();
         telegram.botToken = "654321:replacement";
-        const expected = mode === "resume" ? [] : [now + 1];
+        if (mode === "moved account") {
+          expect((await getTopicMetadata("456", 77, current))?.name).toBe("Separate store");
+        }
+        const expected = replaced ? [now + 1] : [];
         expect.soft((await getTopicMetadata("456", 77, scope))?.name).toBe(
-          mode === "resume" ? undefined : "Replacement",
+          replaced ? "Replacement" : undefined,
         );
         expect.soft(manager.listBindings().map(b => b.boundAt)).toEqual(expected);
         expect.soft((await loadBindingsFromStore(runtime, accountId)).map(b => b.boundAt)).toEqual(expected);

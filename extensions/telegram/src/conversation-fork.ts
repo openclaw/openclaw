@@ -4,9 +4,9 @@ import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { createRuntimeConfigReader } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { getSessionBindingService } from "openclaw/plugin-sdk/session-binding-runtime";
 import {
-  createTelegramActionGate,
   listTelegramAccountIds,
   mergeTelegramAccountConfig,
+  telegramTopicCreationBlock,
 } from "./accounts.js";
 import { markdownCodeFence } from "./markdown-fence.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
@@ -53,11 +53,9 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
   const readConfig = createRuntimeConfigReader(params.cfg);
   const cfg = readConfig();
   const accountConfig = mergeTelegramAccountConfig(cfg, params.accountId);
-  if (!createTelegramActionGate({ cfg, accountId: params.accountId })("createForumTopic")) {
-    return {
-      ok: false,
-      reason: "Enable actions.createForumTopic for this Telegram account before using /fork.",
-    };
+  const blocked = telegramTopicCreationBlock({ cfg, accountId: params.accountId });
+  if (blocked) {
+    return { ok: false, reason: blocked };
   }
   const assertCurrent = () => {
     params.assertCurrent();
@@ -82,7 +80,7 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
     return {
       ok: false,
       reason:
-        "Telegram thread bindings are unavailable. Enable thread bindings for this account before using /fork.",
+        "Telegram thread bindings are unavailable. Ask the bot administrator to check threadBindings.enabled for this account before using /fork.",
     };
   }
   assertCurrent();

@@ -15,7 +15,7 @@ import {
   resolveThreadBindingTargetKind,
   warnPluginSdkDeprecation,
 } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
-import { createTelegramActionGate } from "./accounts.js";
+import { telegramTopicCreationBlock } from "./accounts.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramRuntime } from "./runtime.types.js";
 import { loadTelegramSendModule } from "./send-runtime.js";
@@ -196,7 +196,8 @@ async function initializeThreadBindingManager(
     unbindConversation: ({ conversationId: conversationIdRaw, expected, throwOnPersistError }) =>
       mutate(async () => {
         const mutation = captureConversationMutation(conversationIdRaw);
-        if (!mutation?.previous || (expected && mutation.previous !== expected)) {
+        // A queued touch replaces the object without replacing the binding.
+        if (!mutation?.previous || (expected && telegramBindingRevision(mutation.previous) !== telegramBindingRevision(expected))) {
           return null;
         }
         const removed = mutation.previous;
@@ -345,10 +346,9 @@ async function initializeThreadBindingManager(
         let nativeTopicCreated = false;
 
         if (placement === "child") {
-          if (!createTelegramActionGate({ cfg: params.cfg, accountId })("createForumTopic")) {
-            throw new Error(
-              "Enable actions.createForumTopic for this Telegram account before creating a child topic.",
-            );
+          const blocked = telegramTopicCreationBlock({ cfg: params.cfg, accountId });
+          if (blocked) {
+            throw new Error(blocked);
           }
           const rawConversationId = prepared.conversation.conversationId?.trim() ?? "";
           const rawParent = prepared.conversation.parentConversationId?.trim() ?? "";

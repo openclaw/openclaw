@@ -2,9 +2,10 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { getTelegramRuntime } from "./runtime.js";
 import { resolveTelegramAccountBotId } from "./token.js";
+import type { TelegramTopicCacheObservation } from "./topic-name-cache.js";
 
 export type TelegramTopicCleanup = {
-  cache: string;
+  cache: TelegramTopicCacheObservation;
   bindings: string[];
 };
 
