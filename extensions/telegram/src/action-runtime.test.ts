@@ -1823,6 +1823,7 @@ describe("Telegram registered action authority and input contracts", () => {
       resetTelegramTopicNameCacheForTest();
       resetPluginStateStoreForTests();
       expect(await getTopicMetadata(chatId, 7, scope)).toBeUndefined();
+      cfg.channels!.telegram!.accounts!.staff = { botToken: "654321:staff" };
       expect((await remove()).details).toMatchObject({ alreadyDeleted: true });
       expect(requests.map(({ method }) => method)).toEqual([
         "getChat",
@@ -1832,7 +1833,7 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
-  it("uses the selected topic owner for pending cleanup without contacting Telegram", async () => {
+  it("resumes pending cleanup after the topic assignment is removed", async () => {
     const { accountId, agentId } = configureExplicitTopicOwner();
     cfg.channels!.telegram!.actions = { deleteForumTopic: true };
     const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId: agentId });
@@ -1842,6 +1843,7 @@ describe("Telegram registered action authority and input contracts", () => {
     await openTelegramTopicProgress().register(key, { cleanup: { cache, bindings: [] } });
     resetTelegramTopicNameCacheForTest();
     resetPluginStateStoreForTests();
+    cfg.channels!.telegram!.accounts!.staff = { botToken: "654321:staff" };
     const result = await invoke(
       "thread-delete",
       { to: "456:topic:7", confirmDelete: "staff:bot:654321:456:topic:7" },
