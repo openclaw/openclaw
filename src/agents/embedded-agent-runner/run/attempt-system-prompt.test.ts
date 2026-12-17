@@ -734,7 +734,6 @@ describe("buildAttemptSystemPrompt", () => {
     const { systemPromptReport: report, systemPromptText } = prepared;
     const tools = report?.tools;
     const published = "Hook prefix\n\n" + systemPromptText + "\n\nHook suffix";
-    prepared.recordPublishedSystemPrompt!(`  ${published}\n`);
     await prepareEmbeddedAttemptPromptAssembly({
       attempt: { ...fixture.attempt, prompt: "Continue", runId: randomUUID() },
       activeSession: { messages: [] },
@@ -756,7 +755,7 @@ describe("buildAttemptSystemPrompt", () => {
       diagnosticTrace: { traceId: "11111111111111111111111111111111" },
       isRawModelRun: false,
       systemPromptText,
-      pinnedSystemPrompt: published,
+      pinnedSystemPrompt: `  ${published}\n`,
       hasBaselineTools: () => true,
       applyPromptBuildToolsAllow: () => fixture.effectiveTools.map(({ name }) => name),
       registerSystemPromptTransform: prepared.registerSystemPromptTransform,
@@ -771,6 +770,12 @@ describe("buildAttemptSystemPrompt", () => {
     expect(report?.injectedWorkspaceFiles.map(({ name }) => name)).toEqual(["AGENTS.md"]);
     expect(report?.bootstrapTruncation).toBeDefined();
     expect(report?.tools).toBe(tools);
+    prepared.recordPublishedSystemPrompt!("Pinned replacement without workspace context.");
+    expect(report?.injectedWorkspaceFiles).toEqual([]);
+    expect(report).not.toHaveProperty("bootstrapTruncation");
+    prepared.recordPublishedSystemPrompt!(published);
+    expect(report?.injectedWorkspaceFiles.map(({ name }) => name)).toEqual(["AGENTS.md"]);
+    expect(report?.bootstrapTruncation).toBeDefined();
     const replaced = "Only the replacement survives.";
     prepared.registerSystemPromptTransform!(() => replaced, { replacesBase: true });
     prepared.recordPublishedSystemPrompt!(replaced);

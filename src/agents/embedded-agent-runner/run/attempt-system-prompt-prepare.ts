@@ -548,6 +548,15 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
           systemPromptReport,
           measureSystemPromptText(published, reportInputs.skillsPrompt),
         );
+        const hasWorkspaceContext = systemPromptReport.systemPrompt.projectContextChars > 0;
+        systemPromptReport.injectedWorkspaceFiles = hasWorkspaceContext
+          ? reportInputs.injectedWorkspaceFiles
+          : [];
+        if (hasWorkspaceContext && reportInputs.bootstrapTruncation) {
+          systemPromptReport.bootstrapTruncation = reportInputs.bootstrapTruncation;
+        } else {
+          delete systemPromptReport.bootstrapTruncation;
+        }
       }
     },
     get runtimeContextFragments(): RuntimeContextFragment[] {
