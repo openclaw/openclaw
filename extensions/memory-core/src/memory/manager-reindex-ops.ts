@@ -106,6 +106,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
     progress?: MemorySyncProgressState,
     postgresStage?: MemoryIndexDatabase,
   ): Promise<void> {
+    this.syncSignal?.throwIfAborted();
     if (this.publishedDatabase.admission?.engine === "postgres" && !postgresStage) {
       return withPostgresMemoryReindex(this.publishedDatabase, (stage) =>
         this.runInPlaceReindex(progress, stage),
@@ -230,6 +231,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       await withMemoryWorkspaceLock(this.workspaceDir, async () => {
         await withMemoryIndexGeneration(dbPath, "write", async () => {
           const assertCurrent = () => {
+            this.syncSignal?.throwIfAborted();
             weightsChanged?.throwIfAborted();
             if (
               this.closed ||
@@ -284,7 +286,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         memory: shouldRetryMemoryOnFailure,
         sessions: shouldRetrySessionsOnFailure,
       });
-      if (!(err instanceof MemoryBackgroundRebuildInterruptedError)) {
+      if (!this.syncSignal?.aborted && !(err instanceof MemoryBackgroundRebuildInterruptedError)) {
         this.recordFullReindexFailure(withEmbeddings);
       }
       throw err;

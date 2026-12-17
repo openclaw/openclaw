@@ -186,12 +186,15 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     }
 
     const missingChunks = missingCandidates.map((candidate) => candidate.chunk);
+    const signal = this.syncSignal;
     const batchResult = this.batch.enabled
       ? await runMemoryEmbeddingBatchTimeoutRetry({
+          signal,
           onRetry: () =>
             log.warn(`memory embeddings: ${provider.id} batch timed out; retrying once`),
           run: () =>
             batchEmbed({
+              signal,
               agentId: this.agentId,
               chunks: formatMemoryEmbeddingChunks(
                 missingChunks,
@@ -208,6 +211,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
             }),
         })
       : null;
+    signal?.throwIfAborted();
     if (batchResult?.kind === "success") {
       if (this.batchFailure.count > 0) {
         log.debug("memory embeddings: batch recovered; resetting failure count");
@@ -255,7 +259,12 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     }
     const structured = inputs.some((input) => typeof input !== "string");
     const label = structured ? "structured batch" : "batch";
-    const signal = this.backgroundEmbeddingController?.signal;
+    const backgroundSignal = this.backgroundEmbeddingController?.signal;
+    const signal = this.syncSignal
+      ? backgroundSignal
+        ? AbortSignal.any([this.syncSignal, backgroundSignal])
+        : this.syncSignal
+      : backgroundSignal;
     const requestItems = inputs.map((input, index) => ({
       input,
       cacheCandidate: cacheCandidates?.[index],
@@ -818,6 +827,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
     generation: MemorySyncProviderGeneration | null,
     retain = true,
   ): Promise<void> {
+    this.syncSignal?.throwIfAborted();
     if (generation?.kind !== "semantic" && entry.kind === "multimodal") {
       return;
     }

@@ -108,6 +108,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     const yieldAfterRow = createSourceSyncYield(rows.length);
     for (const row of rows) {
       try {
+        this.syncSignal?.throwIfAborted();
         if (!activePaths.has(row.path)) {
           await this.deleteIndexedFile(row.path, source, row.hash);
         }
@@ -171,6 +172,7 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
 
     const indexItems: MemoryIndexWorkItem[] = [];
     for (const entry of fileEntries) {
+      this.syncSignal?.throwIfAborted();
       const existing = existingByPath.get(entry.path);
       if (!params.needsFullReindex && existing?.hash === entry.hash) {
         const fileQuarantine = isFileQuarantine(existing);

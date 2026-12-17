@@ -221,10 +221,12 @@ export abstract class MemoryManagerSyncBase {
   protected sessionAgentBusy = false;
   protected sessionBackgroundIndexing = false;
   protected syncIsBackground = false;
+  protected syncSignal?: AbortSignal;
   protected backgroundEmbeddingController?: AbortController;
 
-  protected setSyncBackground(background = false): void {
+  protected setSyncBackground(background = false, signal?: AbortSignal): void {
     this.syncIsBackground = background;
+    this.syncSignal = signal;
     this.backgroundEmbeddingController = background ? new AbortController() : undefined;
   }
 
@@ -242,6 +244,7 @@ export abstract class MemoryManagerSyncBase {
   protected abstract readonly reindexProgress: MemoryReindexProgress | undefined;
 
   protected shouldYieldSessionIndexing(): boolean {
+    this.syncSignal?.throwIfAborted();
     const interrupted =
       this.syncIsBackground &&
       (this.closed ||

@@ -169,6 +169,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
   }
 
   protected async runSync(params?: MemorySyncParams): Promise<MemorySyncOutcome> {
+    this.syncSignal?.throwIfAborted();
     const hasTargetSessionRequest = hasTargetedSessionSyncParams(params);
     let needsFullReindex = Boolean(params?.force && !hasTargetSessionRequest);
     const isSearchBootstrap = params?.reason === "search-bootstrap";
@@ -383,6 +384,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         this.clearFullReindexRetryBackoff();
       }
     } catch (err) {
+      this.syncSignal?.throwIfAborted();
       const changed = syncProvider?.weightsChanged;
       if (
         changed?.aborted &&

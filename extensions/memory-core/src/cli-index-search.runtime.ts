@@ -44,12 +44,14 @@ function formatSourceLabel(source: string, workspaceDir: string): string {
 export async function runMemoryIndex(
   opts: MemoryCommandOptions,
   hostOptions?: MemoryCoreRuntimeHost,
+  signal?: AbortSignal,
 ) {
   setVerbose(Boolean(opts.verbose));
   await withMemoryCommand({
     commandName: "memory index",
     options: { agent: opts.agent },
     allAgents: true,
+    signal,
     purpose: "cli",
     inspectSources: true,
     ...hostOptions,
@@ -90,7 +92,7 @@ export async function runMemoryIndex(
           defaultRuntime.log("Memory backend does not support manual reindex.");
           return;
         }
-        await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true });
+        await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true, signal });
         let postIndexStatus = await readMemorySearchManagerStatus(manager);
         if (postIndexStatus.lastSyncError) {
           throw new Error(postIndexStatus.lastSyncError);
@@ -126,6 +128,9 @@ export async function runMemoryIndex(
           );
         }
       } catch (err) {
+        if (signal?.aborted) {
+          return;
+        }
         const message = formatErrorMessage(err);
         defaultRuntime.error(terminalText`Memory index failed (${agentId}): ${message}`);
         process.exitCode = 1;

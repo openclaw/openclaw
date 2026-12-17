@@ -364,6 +364,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       background?: boolean;
     },
   ): Promise<void> {
+    params?.signal?.throwIfAborted();
     if (this.syncing) {
       if (hasTargetedSessionSyncParams(params)) {
         if (options?.queuedSessionOwner) {
@@ -404,7 +405,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     }
     this.syncingMemoryWatchGeneration = this.memoryWatchGeneration;
     const run = async () => {
-      this.setSyncBackground(options?.background);
+      this.setSyncBackground(options?.background, params?.signal);
       let outcome: MemorySyncOutcome;
       await this.publishedDatabase.withPublicationGeneration(async () => {
         const hadBootstrapFailure = this.embeddingBootstrapFailure !== undefined;
@@ -431,6 +432,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
           const dbPath = resolveUserPath(this.settings.store.databasePath);
           const lock = await waitForMemoryReindexLock(dbPath, { waitForActive: true });
           try {
+            params?.signal?.throwIfAborted();
             try {
               await this.publishedDatabase.refreshFacts();
             } catch (error) {

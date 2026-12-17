@@ -36,6 +36,7 @@ export async function syncMemoryWithProgress(params: {
   sync: NonNullable<MemoryManager["sync"]>;
   options: Pick<MemoryCommandOptions, "force" | "verbose">;
   elapsed?: boolean;
+  signal?: AbortSignal;
   onError?: (error: unknown) => void;
 }): Promise<void> {
   const startedAt = params.elapsed ? Date.now() : 0;
@@ -65,6 +66,7 @@ export async function syncMemoryWithProgress(params: {
         await params.sync({
           reason: "cli",
           force: Boolean(params.options.force),
+          ...(params.signal ? { signal: params.signal } : {}),
           progress: (syncUpdate) => {
             if (syncUpdate.label) {
               lastLabel = terminalText`${syncUpdate.label}`;
@@ -88,7 +90,7 @@ export async function syncMemoryWithProgress(params: {
           },
         });
       } catch (error) {
-        if (!params.onError) {
+        if (params.signal?.aborted || !params.onError) {
           throw error;
         }
         params.onError(error);
@@ -136,6 +138,7 @@ export async function withMemoryCommand(params: {
   commandName: string;
   options: Pick<MemoryCommandOptions, "agent" | "json">;
   allAgents?: boolean;
+  signal?: AbortSignal;
   purpose?: MemoryManagerPurpose;
   inspectSources?: boolean;
   acquireLocalService?: AcquireConfiguredProviderLocalService;
@@ -170,6 +173,9 @@ export async function withMemoryCommand(params: {
     ? resolveMemoryAgentIds(cfg, agent)
     : [resolveMemoryAgent(cfg, agent)];
   for (const agentId of agentIds) {
+    if (params.signal?.aborted) {
+      break;
+    }
     await withManager<MemoryManager>({
       getManager: () =>
         getMemorySearchManager({

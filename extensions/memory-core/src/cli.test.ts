@@ -719,6 +719,39 @@ it.each(["missing-directory", "sessions", "unsupported"] as const)(
   },
 );
 
+it.each(["index", "status --index"])(
+  "stops interrupted %s without starting the next agent or reporting success",
+  async (command) => {
+    getRuntimeConfig.mockReturnValue(configuredAgents);
+    const controller = new AbortController();
+    const close = vi.fn(async () => {});
+    getMemorySearchManager.mockResolvedValue({
+      manager: {
+        status: () => memoryStatus({ files: 1 }),
+        probeVectorAvailability: async () => true,
+        probeEmbeddingAvailability: async () => ({ ok: true }),
+        sync: async ({ signal }: { signal?: AbortSignal }) => {
+          controller.abort();
+          signal?.throwIfAborted();
+        },
+        close,
+      },
+    });
+    const log = spyRuntimeLogs(defaultRuntime);
+    const error = spyRuntimeErrors(defaultRuntime);
+    const { runMemoryIndex, runMemoryStatus } = await import("./cli.runtime.js");
+    if (command === "index") {
+      await runMemoryIndex({}, undefined, controller.signal);
+    } else {
+      await runMemoryStatus({ index: true }, undefined, controller.signal);
+    }
+    expect(getMemorySearchManager.mock.calls.map(([options]) => options.agentId)).toEqual(["main"]);
+    expect(close).toHaveBeenCalledOnce();
+    expectNotLogged(log, "Memory index updated");
+    expectNotLogged(error, "Memory index failed");
+  },
+);
+
 it.each(["index", "status --index", "status --index --json"])(
   "reports a recorded sync failure through %s",
   async (command) => {

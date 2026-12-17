@@ -119,6 +119,7 @@ async function runSelectedMemoryProviderStatus(
 export async function runMemoryStatus(
   opts: MemoryCommandOptions,
   hostOptions?: MemoryCoreRuntimeHost,
+  signal = getAsyncWorkSignal(),
 ) {
   setVerbose(Boolean(opts.verbose));
   const runtimeConfig = await captureRuntimeConfigAsyncReader({ skipPluginValidation: true })();
@@ -137,11 +138,11 @@ export async function runMemoryStatus(
     indexError?: string;
     scan?: MemorySourceScan;
   }> = [];
-  const signal = getAsyncWorkSignal();
   const cfg = await withMemoryCommand({
     commandName: "memory status",
     options: opts,
     allAgents: true,
+    signal,
     purpose: opts.index ? "cli" : "status",
     inspectSources: true,
     ...hostOptions,
@@ -178,6 +179,7 @@ export async function runMemoryStatus(
           await syncMemoryWithProgress({
             sync: syncFn,
             options: opts,
+            signal,
             onError: (err) => {
               indexError = formatErrorMessage(err);
             },
