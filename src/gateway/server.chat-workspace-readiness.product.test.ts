@@ -263,6 +263,7 @@ it(
       await fs.mkdir(path.join(repo, "src"));
       await fs.writeFile(path.join(repo, "src/remaining.txt"), fileContents);
       await fs.writeFile(path.join(repo, "src/unchanged.txt"), "clean project file");
+      await fs.writeFile(path.join(repo, "src/d\u2019accord.txt"), "curly apostrophe file");
       await requireGit(repo, ["add", "."]);
       await requireGit(repo, ["commit", "-qm", "synthetic project"]);
       const providerUrl = await listenProvider(providerServer);
@@ -563,6 +564,11 @@ it(
         });
         return runTool(turn.runId, name, args);
       };
+      const variant = await followup("read", "Read the quoted filename.", {
+        path: "src/d'accord.txt",
+      });
+      expect(variant).toContain("Resolved filename");
+      expect(variant).toContain("curly apostrophe file");
       expect(await followup("ls", "List src.", { path: "src" })).toContain("remaining.txt");
       expect(preparations).toHaveBeenCalledTimes(1);
       await followup("write", "Write the marker to result.txt.", {

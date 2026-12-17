@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
-import { prepareCheckoutPreview } from "./checkout-preview.js";
+import { prepareCheckoutPreview, type CheckoutPreviewInputs } from "./checkout-preview.js";
 import { addManagedWorktree } from "./checkout.js";
 import { requireGit } from "./git.js";
 import { resolveRepository } from "./repository-paths.js";
@@ -84,11 +84,12 @@ beforeEach(async () => {
 
 afterEach(() => vi.unstubAllEnvs());
 
-async function openPreview(sessionId: string) {
+async function openPreview(sessionId: string, cached?: CheckoutPreviewInputs) {
   const view = await prepareCheckoutPreview({
     repository: await resolveRepository(repo),
     sessionId,
     commit,
+    cached,
     cfg: { worktreeRoot: root },
     env: process.env,
   });
@@ -97,6 +98,21 @@ async function openPreview(sessionId: string) {
   }
   return view;
 }
+
+it("resumes the same session with the current checkout line endings", async () => {
+  await git("config", "core.autocrlf", "false");
+  const first = await openPreview("line-endings");
+  const { inputs, directory } = first;
+  await first[Symbol.asyncDispose]();
+  expect(inputs).toBeDefined();
+
+  await git("config", "core.autocrlf", "true");
+  await using resumed = await openPreview("line-endings", inputs);
+  expect(resumed.directory).toBe(directory);
+  expect(await read(directory, "AGENTS.md")).toBe("committed AGENTS.md\r\n");
+  await resumed.prepareRead(path.join(directory, "src/main.ts"));
+  expect(await read(directory, "src/main.ts")).toBe("remaining checkout\r\n");
+});
 
 it("distinguishes a missing path from a tracked directory link before checkout", async () => {
   await write("docs/v2/api/guide.md", "guide");

@@ -9,6 +9,7 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { projectKeyFromOrigin } from "../project-memory-scope.js";
 import { crustaceanSlugFromSeed } from "../session-slug.js";
+import { getReadQueuePaths } from "../sessions/tools/path-utils.js";
 import { withWorktreeBasePreparation } from "./base-ref.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
 import { materializePromptFiles } from "./checkout-inputs.js";
@@ -28,7 +29,6 @@ export type CheckoutPreviewInputs = {
   id: string;
   name: string;
   worktreePath: string;
-  contentKey: string;
 };
 
 type PreviewContent = {
@@ -120,66 +120,57 @@ export async function prepareCheckoutPreview(params: {
       GIT_NO_LAZY_FETCH: "1",
     },
   };
-  const reused = cached && contents.get(cached.contentKey);
-  const selected =
-    reused && cached
-      ? { content: reused, key: cached.contentKey, restore: true }
-      : await withWorktreeGitConfig(directory, false, options, async (git) => {
-          const checkout = {
-            ...repository,
-            destination: directory,
-            commit,
-            git,
-            gitOptions: options,
-            checkoutOptions: options,
-          };
-          const policy = await resolveWorktreeCheckoutKey(checkout, "prompt");
-          if (!policy) {
-            return undefined;
-          }
-          const key = JSON.stringify([
-            repository.commonDir,
-            repository.sourceRoot,
-            repository.fingerprint,
-            policy,
-          ]);
-          const previous = contents.get(key);
-          if (previous) {
-            return { content: previous, key, restore: true };
-          }
-          const paths = await materializePromptFiles(checkout);
-          if (!paths) {
-            return undefined;
-          }
-          const captured = await captureInputs(directory, paths, options.env.GIT_INDEX_FILE);
-          if (!captured) {
-            return { content: undefined, key, restore: false };
-          }
-          const [autocrlf, attributes] = await Promise.all([
-            runGit(directory, ["config", "--get", "core.autocrlf"], options),
-            runGit(
-              directory,
-              ["ls-files", "-z", "--", ":(top,icase,glob)**/.gitattributes"],
-              options,
-            ),
-          ]);
-          const content: PreviewContent = {
-            ...captured,
-            plainBlobs:
-              autocrlf.termination === "exit" &&
-              (autocrlf.code === 1 ||
-                (autocrlf.code === 0 && autocrlf.stdout.trim() === "false")) &&
-              attributes.code === 0 &&
-              attributes.termination === "exit" &&
-              !attributes.stdout,
-          };
-          contents.set(key, content);
-          return { content, key, restore: false };
-        });
+  const selected = await withWorktreeGitConfig(directory, false, options, async (git) => {
+    const checkout = {
+      ...repository,
+      destination: directory,
+      commit,
+      git,
+      gitOptions: options,
+      checkoutOptions: options,
+    };
+    const policy = await resolveWorktreeCheckoutKey(checkout, "prompt");
+    if (!policy) {
+      return undefined;
+    }
+    const key = JSON.stringify([
+      repository.commonDir,
+      repository.sourceRoot,
+      repository.fingerprint,
+      policy,
+    ]);
+    const previous = contents.get(key);
+    if (previous) {
+      return { content: previous, restore: true };
+    }
+    const paths = await materializePromptFiles(checkout);
+    if (!paths) {
+      return undefined;
+    }
+    const captured = await captureInputs(directory, paths, options.env.GIT_INDEX_FILE);
+    if (!captured) {
+      return { content: undefined, restore: false };
+    }
+    const [autocrlf, attributes] = await Promise.all([
+      runGit(directory, ["config", "--get", "core.autocrlf"], options),
+      runGit(directory, ["ls-files", "-z", "--", ":(top,icase,glob)**/.gitattributes"], options),
+    ]);
+    const content: PreviewContent = {
+      ...captured,
+      plainBlobs:
+        autocrlf.termination === "exit" &&
+        (autocrlf.code === 1 || (autocrlf.code === 0 && autocrlf.stdout.trim() === "false")) &&
+        attributes.code === 0 &&
+        attributes.termination === "exit" &&
+        !attributes.stdout,
+    };
+    contents.set(key, content);
+    return { content, restore: false };
+  });
   if (!selected) {
     return undefined;
   }
-  const { content, key, restore } = selected;
+  const { content, restore } = selected;
   if (restore && content) {
     params.assertCurrent?.();
     await Promise.all(
@@ -192,9 +183,7 @@ export async function prepareCheckoutPreview(params: {
       }),
     );
   }
-  const inputs = content
-    ? { repository, commit, id, name, worktreePath: directory, contentKey: key }
-    : undefined;
+  const inputs = content ? { repository, commit, id, name, worktreePath: directory } : undefined;
   let restoreIndex: Promise<void> | undefined;
   let listing = content?.listing;
   async function list(relative: string, forRead = false) {
@@ -259,13 +248,20 @@ export async function prepareCheckoutPreview(params: {
       return false;
     }
     const entry = entries.find((item) => item.name === basename);
+    let matches;
     if (!entry) {
-      return true;
+      const variants = new Set(getReadQueuePaths(basename));
+      matches = entries.filter((item) => variants.has(item.name));
+      if (!matches.length) {
+        return true;
+      }
+    } else {
+      matches = [entry];
     }
-    if (!entry.mode.startsWith("100")) {
+    if (matches.some((item) => !item.mode.startsWith("100"))) {
       return false;
     }
-    if (content?.plainBlobs) {
+    if (entry && content?.plainBlobs) {
       const source = await root(repository.sourceRoot)
         .then((repo) =>
           repo.read(relative, { maxBytes: 1024 ** 2, symlinks: "reject", hardlinks: "reject" }),
@@ -289,7 +285,8 @@ export async function prepareCheckoutPreview(params: {
       });
       await restoreIndex;
     }
-    const result = await runGit(directory, ["checkout-index", "--quiet", "--", relative], options);
+    const paths = matches.map((item) => path.posix.join(parent, item.name));
+    const result = await runGit(directory, ["checkout-index", "--quiet", "--", ...paths], options);
     return result.code === 0;
   }
   const readers = new Set<Promise<void>>();
