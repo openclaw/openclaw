@@ -1030,9 +1030,14 @@ Discord packages also import `createLegacyCompatChannelDmPolicy` and
 
 Those exports remain available as deprecated runtime compatibility adapters.
 New and republished plugins should own their config schemas and setup policy
-locally, using generic primitives from `channel-config-schema` and
-`setup-runtime`. The compatibility exports can be removed only after the
-minimum supported published package versions no longer import them.
+locally. Build the schema with `buildChannelConfigSchema` from
+`openclaw/plugin-sdk/channel-config-schema`. Replace `createLegacyCompatChannelDmPolicy`
+with `createChannelDmPolicy` from `openclaw/plugin-sdk/channel-dm-policy` and
+`promptLegacyChannelAllowFromForAccount` with `promptResolvedAllowFrom` from
+`openclaw/plugin-sdk/setup-runtime`.
+
+Keep all six exports until the minimum supported published versions of these
+plugins no longer import them.
 
 ### Channel setup input field compatibility
 

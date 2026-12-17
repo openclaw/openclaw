@@ -646,10 +646,14 @@ process unless the target changes.
 ## Search installed skills
 
 The prompt holds a bounded skill directory. Skills cut by the prompt budget
-stay discoverable through `skills_search` when that tool is enabled. Small
-catalogs appear in full. When search is available, the agent checks for a
-relevant skill before work with files, specialized tools, or reusable
-workflows.
+stay discoverable through `skills_search` when that tool is enabled. With both
+tools available, the directory lists names only; Code Mode omits the list when
+it can search and read skills.
+
+The agent reads named local files or data first and reads a clear match
+directly. With only a file reader and no path, it searches by exact skill name.
+For unfamiliar workflows it searches with a few task keywords and reads the
+match before acting. Simple conversation needs no search.
 
 | Tool                                  | Behavior                                                                                                                                                                     |
 | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

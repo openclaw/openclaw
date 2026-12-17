@@ -373,7 +373,7 @@ export function createMemoryWriteProvenanceObserver(params: {
         }
       });
     },
-    remove: async ({ absolutePath, contentBefore, commit }) => {
+    remove: async ({ absolutePath, commit }) => {
       const targets = await resolveTargets(absolutePath);
       if (targets.length === 0) {
         await commit();
@@ -382,12 +382,10 @@ export function createMemoryWriteProvenanceObserver(params: {
       await (
         await prepareMemoryArtifactMutation(targets)
       )(async () => {
-        const observe =
-          Boolean(resolveHostPath) || targets.some((target) => target.resourceId !== null);
         const removalContext = createMemoryArtifactRemovalContext();
         const observed = await Promise.all(
           targets.map(async (target) => {
-            const before = observe ? await target.readContent() : contentBefore;
+            const before = await target.readContent();
             return {
               target,
               before,
@@ -406,16 +404,12 @@ export function createMemoryWriteProvenanceObserver(params: {
             };
           }),
         );
-        let committed = false;
         try {
           await commit();
-          committed = true;
         } finally {
           await settleAll(
             observed.map(async ({ target, before, clear }) => {
-              const removed = observe
-                ? before !== undefined && (await target.readContent()) === undefined
-                : committed;
+              const removed = before !== undefined && (await target.readContent()) === undefined;
               if (!removed || before === undefined) {
                 return;
               }
