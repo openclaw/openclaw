@@ -134,26 +134,14 @@ const readers: Readers & ThisType<ReaderContext> = {
     (input) => ({ kind: "agent-tool-usage-import", ...input }),
     (value) => value.scan,
   ),
+  readTrajectoryLogSource: reader(
+    (input) => ({ kind: "trajectory-log-source", ...input }),
+    (value) => value.source,
+  ),
   readTrajectoryEvents: reader(
     (input) => ({ kind: "trajectory-events", ...input }),
     (value) => value.events,
   ),
-  readTrajectoryRetention(input, options) {
-    const captured = {
-      ...input,
-      input: { ...input.input },
-      expectedIdentity: { ...input.expectedIdentity },
-      env: captureSessionTranscriptStorageEnvironment(input.env),
-    };
-    return this.runRequest(
-      () => ({ kind: "trajectory-retention", ...captured }),
-      JSON.stringify(captured).length * 2,
-      (value) => value.plan,
-      options.signal,
-      undefined,
-      { timeoutMs: options.timeoutMs },
-    );
-  },
   readCleanup: reader(
     (input) => ({ kind: "session-cleanup", ...input }),
     (value) => value,

@@ -9,38 +9,13 @@ import {
   toLine,
   visitModuleSpecifiers,
 } from "./lib/ts-guard-utils.mts";
+import { isTypeOnlyModuleReference } from "./lib/type-only-module-reference.mts";
 
 const repoRoot = resolveRepoRoot(import.meta.url);
 const defaultRoots = [path.join(repoRoot, "src"), path.join(repoRoot, "extensions")];
 
 type DynamicImportAdvisory = { line: number; reason: string };
 type ImportLines = Map<string, [number, ...number[]]>;
-
-function isTypeOnlyImportDeclaration(node: ts.ImportDeclaration) {
-  const clause = node.importClause;
-  return Boolean(
-    clause &&
-    (clause.phaseModifier === ts.SyntaxKind.TypeKeyword ||
-      (!clause.name &&
-        clause.namedBindings &&
-        ts.isNamedImports(clause.namedBindings) &&
-        clause.namedBindings.elements.length > 0 &&
-        clause.namedBindings.elements.every((element) => element.isTypeOnly))),
-  );
-}
-
-function isTypeOnlyExportDeclaration(node: ts.ExportDeclaration) {
-  const clause = node.exportClause;
-  return (
-    node.isTypeOnly ||
-    Boolean(
-      clause &&
-      ts.isNamedExports(clause) &&
-      clause.elements.length > 0 &&
-      clause.elements.every((element) => element.isTypeOnly),
-    )
-  );
-}
 
 function isExecuteDeclaration(node: ts.Node) {
   if (
@@ -93,10 +68,7 @@ export function findDynamicImportAdvisories(
   };
 
   visitModuleSpecifiers(sourceFile, ({ kind, node, specifier }) => {
-    if (
-      (ts.isImportDeclaration(node) && !isTypeOnlyImportDeclaration(node)) ||
-      (ts.isExportDeclaration(node) && !isTypeOnlyExportDeclaration(node))
-    ) {
+    if ((kind === "import" || kind === "export") && !isTypeOnlyModuleReference(node)) {
       addLine(staticRuntimeImports, specifier, toLine(sourceFile, node));
     }
 

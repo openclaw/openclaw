@@ -62,7 +62,27 @@ export const RelationshipRow = Type.Object(
 export const Row = Type.Union([ClaimRow, RelationshipRow, PageRow]);
 export type Row = Static<typeof Row>;
 
-export const stripComments = (value: string) => value.replace(/\s*<!--[\s\S]*?-->/gu, "").trim();
+export function stripComments(
+  value: string,
+  start = 0,
+  end = value.length,
+  commentContinues = false,
+) {
+  const comments = commentContinues ? /\s*<!--[\s\S]*?(?:-->|$)/gu : /\s*<!--[\s\S]*?-->/gu;
+  if (start === 0 && end === value.length) {
+    return value.replace(comments, "").trim();
+  }
+  let visible = "";
+  let cursor = start;
+  for (const match of value.matchAll(comments)) {
+    if (match.index >= end) {
+      break;
+    }
+    visible += value.slice(cursor, match.index);
+    cursor = Math.max(cursor, match.index + match[0].length);
+  }
+  return (visible + value.slice(cursor, end)).trim();
+}
 
 const rowDate = (s: { occurredAt?: string; recordedAt?: string }) =>
   (s.occurredAt ?? s.recordedAt)?.slice(0, 10);

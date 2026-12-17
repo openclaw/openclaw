@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import {
-  isTranscriptOnlyOpenClawAssistantMessage,
-  type AgentMessage,
-  type ContextEngineProjection,
+import type {
+  AgentMessage,
+  ContextEngineProjection,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ContextHandoffRecord } from "openclaw/plugin-sdk/agent-harness-session-runtime";
 import {
@@ -15,6 +14,7 @@ import {
   readContextEngineThreadBootstrapProjection,
   resolveContextEngineBootstrapProjectionDecision,
 } from "./attempt-context.js";
+import { projectCodexModelHistory } from "./codex-model-history.js";
 import { buildCodexSelectedHistoryItems } from "./context-engine-history-items.js";
 import {
   CodexContextAttachmentError,
@@ -101,14 +101,14 @@ export async function prepareCodexContextEngineHistory(params: {
   const { assembled, projectionParams, startupBinding, assertCurrent } = params;
   const prepareSeed = params.runtimeParams.hostCapabilities.prepareBoundedSeed;
   const includeMessage = (message: AgentMessage) =>
-    !isTranscriptOnlyOpenClawAssistantMessage(message) &&
     (message.role !== "custom" || isCodexDurableCustomMessage(message)) &&
     !(
       message.role === "user" &&
       projectionParams.currentUserTurnIdempotencyKey &&
       Reflect.get(message, "idempotencyKey") === projectionParams.currentUserTurnIdempotencyKey
     );
-  const messages = [...assembled.messages, ...(params.continuationMessages ?? [])].filter(
+  const transcript = [...assembled.messages, ...(params.continuationMessages ?? [])];
+  const messages = projectCodexModelHistory(transcript, projectionParams.currentUserMessage).filter(
     includeMessage,
   );
   const configured = params.historyTokenBudget !== undefined;
@@ -140,6 +140,7 @@ export async function prepareCodexContextEngineHistory(params: {
     projectContextEngineAssemblyForCodex({
       ...projectionParams,
       assembledMessages: configured ? [] : messages,
+      sourceReplyHistory: transcript,
       systemPromptAddition: assembled.systemPromptAddition,
       toolPayloadMode: contextEngineProjection || params.preserveToolPayload ? "preserve" : "elide",
       prepareFileContext: includeAttachments ? projectionParams.prepareFileContext : undefined,
@@ -188,12 +189,13 @@ export async function prepareCodexContextEngineHistory(params: {
           const items =
             switched ??
             (await buildSeed(
-              (
+              projectCodexModelHistory(
                 await prepareSeed({
                   assertCurrent: assertSeedCurrent,
                   signal: params.runtimeParams.abortSignal,
                   tokenBudget: params.historyTokenBudget,
-                })
+                }),
+                projectionParams.currentUserMessage,
               ).filter(includeMessage),
             ));
           assertSeedCurrent();
