@@ -124,8 +124,7 @@ describe("Prometheus metric catalog generator", () => {
 
     expect(next.startsWith("Intro\n<!-- BEGIN GENERATED")).toBe(true);
     expect(next.endsWith("<!-- END GENERATED: prometheus metric catalog -->\nOutro")).toBe(true);
-    expect(next).toContain("| `openclaw_fixture_total` | counter | 1,024 ");
-    expect(next).toContain("A \\| B");
+    expect(next).toContain("- `openclaw_fixture_total` (counter, 1,024): A | B");
     expect(next).not.toContain("stale");
   });
 
