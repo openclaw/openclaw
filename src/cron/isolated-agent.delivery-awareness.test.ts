@@ -173,7 +173,7 @@ it.each([
 it("honors cron.announce.inspectLinks for isolated agent-run announcements", async () => {
   const { result, deps } = await announce([{ text: "final cron summary" }], {
     gateway: CONTROL_UI_GATEWAY,
-    cron: { announce: { inspectLinks: "never" } },
+    cron: { labelResults: true, announce: { inspectLinks: "never" } },
     job: claimedRun(RUN_STARTED_AT_MS),
   });
   expect(result).toMatchObject({ status: "ok", delivered: true });

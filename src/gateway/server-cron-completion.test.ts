@@ -447,7 +447,7 @@ describe("completion announcement", () => {
     "omits the inspection link for successful announcements when mode is %s",
     async (inspectLinks) => {
       await withCompletionFixture("command", async (fixture) => {
-        fixture.cfg.cron = { announce: { inspectLinks } };
+        fixture.cfg.cron = { labelResults: true, announce: { inspectLinks } };
         await expect(fixture.finalize()).resolves.toMatchObject(confirmed);
         expect(fixture.sendText).toHaveBeenCalledExactlyOnceWith(
           expect.objectContaining({ text: `[test]\n${fixture.text}` }),
@@ -464,7 +464,7 @@ describe("completion announcement", () => {
     "honors cron.announce.inspectLinks=$inspectLinks in failure alerts",
     async ({ inspectLinks, includesLink }) => {
       await withCompletionFixture("command", async (fixture) => {
-        fixture.cfg.cron = { announce: { inspectLinks } };
+        fixture.cfg.cron = { labelResults: true, announce: { inspectLinks } };
         const expectedText = includesLink
           ? "[test]\nScheduled command failed.\n[Inspect run](https://automation.example.test/automations?job=command-job)"
           : "[test]\nScheduled command failed.";
