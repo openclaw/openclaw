@@ -35,6 +35,7 @@ import {
 } from "./session-message-client.test-support.js";
 import { registerCronSessionCompletionEventTests } from "./session-message-cron.test-support.js";
 import { findWatchedPresenceEntry, getConnId } from "./session-message-presence.test-support.js";
+import { expectSessionStreamFanout } from "./session-message-stream.test-support.js";
 import { registerTerminalSubagentSessionEventTest } from "./session-message-subagent.test-support.js";
 import { createWorkerFanoutFixture } from "./session-message-worker.test-support.js";
 import { removeSessionTestDirectories } from "./session-test-directories.test-support.js";
@@ -45,6 +46,7 @@ import {
   createGatewaySuiteHarness,
   installGatewayTestHooks,
   onceMessage,
+  prepareGatewayReplyRuntimeForTest,
   rpcReq,
   writeSessionStore,
 } from "./test-helpers.server.js";
@@ -57,10 +59,6 @@ const SETUP_RPC_TIMEOUT_MS = 30_000;
 let harness: Awaited<ReturnType<typeof createGatewaySuiteHarness>>;
 let subscribedOperatorWs: GatewayWs | undefined;
 
-// No explicit hook timeout: the suite harness cold-imports the full gateway
-// server graph, which can legitimately exceed 60s on contended CI runners.
-// Sibling gateway suites rely on the shared project hookTimeout (120s, 180s on
-// Windows) for the same boot; tightening it here caused flaky hook timeouts.
 beforeAll(async () => {
   harness = await createGatewaySuiteHarness();
   subscribedOperatorWs = await harness.openWs();
@@ -256,7 +254,8 @@ function waitForSessionMessageEvent(ws: GatewayWs, sessionKey: string, timeoutMs
 }
 
 async function subscribeMessages(ws: GatewayWs, key: string) {
-  expect(await rpcReq(ws, "sessions.messages.subscribe", { key })).toMatchObject({
+  const response = await rpcReq(ws, "sessions.messages.subscribe", { key });
+  expect(response, JSON.stringify(response)).toMatchObject({
     ok: true,
     payload: { key, subscribed: true },
   });
@@ -422,34 +421,64 @@ describe("session.message websocket events", () => {
     await rpcReq(mainWs, "sessions.messages.subscribe", { key: "main" });
     await rpcReq(otherWs, "sessions.messages.subscribe", { key: "other" });
 
+    await prepareGatewayReplyRuntimeForTest();
+    const runId = "scoped-delivery-proof";
+    const admissionTimeoutMs = 45_000;
+    const deliveryTimeoutMs = admissionTimeoutMs + 30_000;
     using otherChats = collectEventPayloads(otherWs, "chat");
     const chatEvents = [mainWs, legacyWs].map((ws) =>
-      onceMessage(ws, matchingEvent("chat", { sessionKey: "agent:main:main" })),
+      onceMessage(
+        ws,
+        matchingEvent("chat", { sessionKey: "agent:main:main", runId }),
+        deliveryTimeoutMs,
+      ),
     );
 
     const [send, ...delivered] = await Promise.all([
-      rpcReq(mainWs, "chat.send", {
-        sessionKey: "main",
-        message: "/status",
-        toolBindings: {
-          browser: {
-            kind: "tab",
-            tabId: 7,
-            target: "host",
-            profile: "chrome",
-            targetId: "target-7",
+      rpcReq(
+        mainWs,
+        "chat.send",
+        {
+          sessionKey: "main",
+          message: "/status",
+          toolBindings: {
+            browser: {
+              kind: "tab",
+              tabId: 7,
+              target: "host",
+              profile: "chrome",
+              targetId: "target-7",
+            },
           },
+          idempotencyKey: runId,
         },
-        idempotencyKey: "scoped-delivery-proof",
-      }),
+        admissionTimeoutMs,
+      ),
       ...chatEvents,
     ]);
     expect(send.ok, JSON.stringify(send)).toBe(true);
     expect(delivered).toHaveLength(2);
-    // Reasserting existing membership replies after any chat frame already queued on this socket.
     const barrier = rpcReq(otherWs, "sessions.messages.subscribe", { key: "other" });
     await expect(barrier).resolves.toMatchObject({ ok: true });
     expect(otherChats.messages).toHaveLength(0);
+  });
+
+  test("scopes operator agent and chat frames to the selected session without sequence gaps", async () => {
+    const a = "agent:main:fanout-a";
+    const b = "agent:main:fanout-b";
+    await createSessionStore({ [a]: { sessionId: "fanout-a" }, [b]: { sessionId: "fanout-b" } });
+    using scoped = await openTestSocket();
+    using streamScoped = await openTestSocket();
+    using legacy = await openTestSocket();
+    await expectSessionStreamFanout({
+      a,
+      b,
+      scoped,
+      streamScoped,
+      legacy,
+      subscribeMessages,
+      timeoutMs: SETUP_RPC_TIMEOUT_MS,
+    });
   });
 
   test("rejects client identity changes across a dedicated copilot pairing", async () => {
@@ -600,7 +629,6 @@ describe("session.message websocket events", () => {
     const sessionKey = "agent:main:current-profile-display";
     const sessionEntry = { sessionId, updatedAt: 1 };
     const storePath = await createSessionStore({ "current-profile-display": sessionEntry });
-    // A deterministic ID avoids UUID fragments that transcript redaction treats as secrets.
     const uuid = vi
       .spyOn(secureRandom, "generateSecureUuid")
       .mockReturnValue("00000000-0000-4000-8000-000000000001");
@@ -703,7 +731,6 @@ describe("session.message websocket events", () => {
 
     using webEvents = collectEventPayloads(webWs, "session.message", { sessionKey });
     using tuiEvents = collectEventPayloads(tuiWs, "session.message", { sessionKey });
-    // The final message is the barrier; collectors retain every preceding frame in socket order.
     const deliveriesByClient = [webWs, tuiWs].map((ws) =>
       onceMessage(ws, matchingEvent("session.message", { messageId: "committed-final-turn" })),
     );
@@ -865,7 +892,6 @@ describe("session.message websocket events", () => {
 
       await workEvent;
       await noMainEvent;
-      // A response on each socket follows every event already queued for that client.
       await expect(
         rpcReq(workWs, "sessions.messages.subscribe", { key: "global", agentId: "work" }),
       ).resolves.toMatchObject({ ok: true });

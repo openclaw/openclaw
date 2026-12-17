@@ -8,7 +8,6 @@ import { registerSessionSkillLibraryEnglish } from "../../i18n/locales/en-sessio
 import { t } from "../../lib/reactive/i18n.ts";
 import { libraryFileText } from "./library-file-text.ts";
 
-/** Session access grants a read of one pin, never the library editor or revision history. */
 export function LibraryPinRead(props: {
   read: SkillsLibraryReadResult;
   file: string;
@@ -67,6 +66,7 @@ export function LibraryPinRead(props: {
             </label>
           </Show>
           <SettingsDisclosure
+            info
             quiet
             class="skill-library-details"
             title={t("skillLibrary.technicalDetails")}

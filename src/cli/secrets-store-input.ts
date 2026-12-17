@@ -14,8 +14,6 @@ const SECRET_STORE_IMPORT_MAX_BYTES = 16 * 1024 * 1024;
 async function readBoundedStdin(maxBytes: number): Promise<string> {
   const bytes = await readByteStreamWithLimit(process.stdin, {
     maxBytes,
-    // Oversized input is the same validation failure as an oversized stored value,
-    // so it must carry the typed code the CLI maps to exit 2 on every input path.
     onOverflow: ({ maxBytes: limit }) =>
       new SecretStoreValidationError(
         "SECRET_STORE_VALUE_TOO_LARGE",
@@ -26,7 +24,6 @@ async function readBoundedStdin(maxBytes: number): Promise<string> {
 }
 
 async function readBoundedFile(pathname: string, maxBytes: number): Promise<string> {
-  // Open FIFOs without waiting for a writer so the descriptor check can reject them.
   const flags =
     process.platform === "win32" ? "r" : fs.constants.O_RDONLY | fs.constants.O_NONBLOCK;
   const file = await fs.open(pathname, flags);
@@ -56,7 +53,6 @@ export async function readSecretStoreInput(valueFile?: string): Promise<string> 
   }
   const value = await password({
     message: "Secret value",
-    // Empty masking prevents shoulder-surfing length disclosure as well as terminal echo.
     mask: "",
     validate: (candidate) =>
       Buffer.byteLength(candidate ?? "", "utf8") <= SECRET_STORE_VALUE_MAX_BYTES

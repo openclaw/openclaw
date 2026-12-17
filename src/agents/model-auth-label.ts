@@ -115,8 +115,6 @@ function resolveModelAuthLabelFromStore(
     provider: providerKey,
     store,
   });
-  // Inference sends an explicit api-key provider's own key before stored
-  // profiles; only a user-pinned session profile outranks it.
   if (
     resolveCollapsedSessionAuthPinSource(params.sessionEntry) !== "user" &&
     providerEntryProfileRef.kind === "literal" &&
@@ -139,7 +137,6 @@ function resolveModelAuthLabelFromStore(
     ) {
       continue;
     }
-    // Status can be visible to collaborators; personal credential metadata stays private.
     const label = isUserModelAuthProfileId(profileId)
       ? "personal account"
       : resolveAuthProfileDisplayLabel({ cfg: params.cfg, store, profileId });
@@ -157,8 +154,6 @@ function resolveModelAuthLabelFromStore(
     return `${mode}${label ? ` (${label})` : ""}`;
   }
   if (providerEntryProfileRef.kind === "profile-incompatible") {
-    // Preserve the fact that config pointed at a profile while avoiding a
-    // misleading auth mode for an incompatible provider/profile pairing.
     return "unknown";
   }
 

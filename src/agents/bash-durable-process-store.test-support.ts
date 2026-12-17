@@ -20,7 +20,6 @@ const record: DurableProcessRecord = {
   id: "opaque-process-id",
   agentId: "main",
   sessionKey: "agent:main:test",
-  sessionId: "owning-session-id",
   unitName: "openclaw-proc-0123456789abcdef.service",
   command: "exec",
   cwd: "/workspace",
@@ -40,7 +39,6 @@ void test("upgrades an existing database on first use and reopens registry facts
       const absent = createDurableProcessStore({ env });
       assert.deepEqual(await absent.list(), []);
       assert.equal(fs.existsSync(`${env.OPENCLAW_STATE_DIR}/state/openclaw.sqlite`), false);
-      // The manual published-driver cell supplies a closed candidate-Doctor database.
       const upgradeDatabase = process.argv[2];
       if (upgradeDatabase) {
         assert.equal(fs.existsSync(`${upgradeDatabase}-wal`), false);
@@ -67,7 +65,6 @@ void test("upgrades an existing database on first use and reopens registry facts
         endedAt: 200,
         result: { reason: "exit", exitCode: 7, exitSignal: null, durationMs: 100 },
       };
-      // Warm registry operations must stay in the workers, including retained prepared statements.
       const refuseHostSql = () => {
         throw new Error("Durable process persistence executed host SQL");
       };

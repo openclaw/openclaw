@@ -7,6 +7,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../../test/helpers/promise.js";
+import { withWorkerPreload } from "../../../test/helpers/runtime-preload.js";
 import { observeHostDataSql } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { requireNodeSqlite } from "../../infra/node-sqlite.js";
 import {
@@ -73,15 +74,12 @@ vi.mock("../../infra/worker-cpu.js", async (importOriginal) => {
       filename: string | URL,
       options: ConstructorParameters<typeof Worker>[1],
     ) {
-      return actual.createCpuTrackedWorker(filename, {
-        ...options,
-        execArgv: [
-          ...(options?.execArgv ?? []),
-          "--import",
-          `data:text/javascript,${encodeURIComponent(preload)}`,
-        ],
-        workerData: { ...options?.workerData, testWorktreeWriteGate: writerGate.buffer },
-      });
+      return actual.createCpuTrackedWorker(
+        filename,
+        withWorkerPreload(options, preload, {
+          testWorktreeWriteGate: writerGate.buffer,
+        }),
+      );
     },
   };
 });
@@ -279,7 +277,6 @@ it("creates, resolves, lists, and publishes activity without caller-thread regis
   await service.listRegistryRecords();
   const { db } = openOpenClawStateDatabase({ env });
   const sql = observeHostDataSql();
-  // Synchronous lock primitives retain state_leases SQL; registry rows belong to the worker.
   const registryQueries = () =>
     sql.queries.filter((query) => /\b(?:from|into|update)\s+"?worktrees\b/i.test(query));
   try {
@@ -377,7 +374,6 @@ it.each(["replacement", "retained lock", "checkout lease", "caller"] as const)(
       }
       publication.release();
       if (kind === "checkout lease") {
-        // Keep replacement custody through the native refusal, then let settlement reacquire it.
         await expect(
           awaitGateBeforeSettlement(publication.refused, pending, "Publication was not refused"),
         ).resolves.toMatchObject({ code: "OPENCLAW_STATE_LEASE_LOST" });

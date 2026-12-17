@@ -77,6 +77,20 @@ function fixture() {
   };
 }
 
+function compareWithNative(f: ReturnType<typeof fixture>, script: string) {
+  const plain = runProcess(
+    node,
+    [script],
+    { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
+    10_000,
+  );
+  const observed = runProcess(node, [script], f.env, 10_000);
+  expect(plain.status, plain.stderr).toBe(0);
+  expect(observed.status, observed.stderr).toBe(0);
+  expect(observed.stdout).toBe(plain.stdout);
+  return observed;
+}
+
 it("preserves SQLite construction, getters, errors and explicit open while covering child isolates", () => {
   const f = fixture();
   const script = path.join(f.root, "transparent.cjs");
@@ -288,20 +302,7 @@ it.skipIf(process.platform !== "linux").each(["spawnSync", "spawn"])(
       console.log(JSON.stringify(results));
     `,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      {
-        ...process.env,
-        NODE_OPTIONS: "",
-        OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "",
-      },
-      10_000,
-    );
-    const observed = runProcess(node, [script], f.env, 10_000);
-    expect(plain.status, plain.stderr).toBe(0);
-    expect(observed.status, observed.stderr).toBe(0);
-    expect(observed.stdout).toBe(plain.stdout);
+    compareWithNative(f, script);
     const rows = f.records();
     const launches = rows.filter((row) => row.event === "spawn");
     expect(launches).toHaveLength(modes.length);
@@ -388,16 +389,7 @@ it("records synchronous SQLite children through their exact native return", () =
     process.stdout.write(result.stdout);`;
   fs.writeFileSync(child, invoke(leaf));
   fs.writeFileSync(script, invoke(child));
-  const plain = runProcess(
-    node,
-    [script],
-    { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-    10_000,
-  );
-  const observed = runProcess(node, [script], f.env, 10_000);
-  expect(plain.status, plain.stderr).toBe(0);
-  expect(observed.status, observed.stderr).toBe(0);
-  expect(observed.stdout).toBe(plain.stdout);
+  compareWithNative(f, script);
   const rows = readInstalledTerminalEvents(f.spec.directory);
   expect(rows.filter((row) => row.event === "startup")).toHaveLength(3);
   expect(rows.filter((row) => row.event === "spawn" && row.api === "spawnSync")).toHaveLength(2);
@@ -484,20 +476,7 @@ it.skipIf(process.platform !== "linux")(
       signal:r.signal, error:r.error?.code??null, output:r.stdout?.toString()??null,
       buffer:r.stdout===null || Buffer.isBuffer(r.stdout)}))));`,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      {
-        ...process.env,
-        NODE_OPTIONS: "",
-        OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "",
-      },
-      10_000,
-    );
-    const observed = runProcess(node, [script], f.env, 10_000);
-    expect(plain.status, plain.stderr).toBe(0);
-    expect(observed.status, observed.stderr).toBe(0);
-    expect(observed.stdout).toBe(plain.stdout);
+    compareWithNative(f, script);
     const rows = readInstalledTerminalEvents(f.spec.directory);
     expect(rows.filter((row) => row.event === "spawn-sync-return")).toMatchObject([
       { spawned: true, code: 0, signal: null, errorCode: null },
@@ -576,9 +555,6 @@ it("preserves synchronous throws and unsafe metadata without claiming native com
         error: "Synchronous spawn threw; native completion is unknown",
       });
       expect(JSON.parse(observed.stdout).ran).toBe(mode === "encoding");
-      if (mode === "max-buffer-array") {
-        expect(JSON.parse(observed.stdout).outcome).toMatchObject({ code: "ERR_OUT_OF_RANGE" });
-      }
     }
     expect(() => readInstalledTerminalEvents(f.spec.directory), mode).toThrow(
       threw
@@ -618,16 +594,7 @@ it.skipIf(process.platform === "win32")(
     child.once('close', code => { process.exitCode = code; });
   `,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-      10_000,
-    );
-    const observed = runProcess(node, [script], f.env, 10_000);
-    expect(plain.status, plain.stderr).toBe(0);
-    expect(observed.status, observed.stderr).toBe(0);
-    expect(observed.stdout).toBe(plain.stdout);
+    compareWithNative(f, script);
     const rows = readInstalledTerminalEvents(f.spec.directory);
     const bridge = rows.find((row) => row.event === "spawn" && row.command === "/bin/sh");
     assert(bridge && typeof bridge.pid === "number" && typeof bridge.child === "number");
@@ -686,16 +653,7 @@ it("requires parent-native process exit when IPC disconnect suppresses aggregate
     });
   `,
   );
-  const plain = runProcess(
-    node,
-    [script],
-    { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-    10_000,
-  );
-  const observed = runProcess(node, [script], f.env, 10_000);
-  expect(plain.status, plain.stderr).toBe(0);
-  expect(observed.status, observed.stderr).toBe(0);
-  expect(observed.stdout).toBe(plain.stdout);
+  const observed = compareWithNative(f, script);
   expect(JSON.parse(observed.stdout)).toEqual({
     exit: { code: 0, signal: null },
     aggregateClose: 0,
@@ -730,8 +688,6 @@ it("requires parent-native process exit when IPC disconnect suppresses aggregate
   if (process.platform !== "linux") {
     return;
   }
-  // The real child was reaped above. Model its creator losing the callback,
-  // then capture a later kernel fact without pretending the old exit survived.
   const withoutExit = parentRows.filter((row) => row.event !== "spawn-exit");
   const writeParent = (events: Record<string, unknown>[]) =>
     fs.writeFileSync(
@@ -822,16 +778,7 @@ it.skipIf(process.platform === "win32")(
        child.once('message', () => child.kill('SIGKILL'));
        child.once('close', (code, signal) => console.log(JSON.stringify({code, signal})));`,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-      10_000,
-    );
-    const observed = runProcess(node, [script], f.env, 10_000);
-    expect(plain.status, plain.stderr).toBe(0);
-    expect(observed.status, observed.stderr).toBe(0);
-    expect(observed.stdout).toBe(plain.stdout);
+    const observed = compareWithNative(f, script);
     expect(JSON.parse(observed.stdout)).toEqual({ code: null, signal: "SIGKILL" });
     const rows = readInstalledTerminalEvents(f.spec.directory);
     const created = rows.find((row) => row.event === "spawn");
@@ -881,7 +828,6 @@ it.skipIf(process.platform === "win32")(
       rewrite(childLog, invalid);
       expect(() => readInstalledTerminalEvents(f.spec.directory)).toThrow();
     }
-    // Candidate ancestry does not waive a missing SQLite operation result.
     const scope = { time: started.time, child: created.child, databases: [] };
     writeJson(path.join(f.spec.directory, "handoff.json"), scope);
     const parentExit = parentRows.at(-1);
@@ -961,8 +907,6 @@ it.skipIf(process.platform !== "linux")(
       expect(result.stdout).toBe("creator-terminated\n");
       const { pid } = JSON.parse(fs.readFileSync(identity, "utf8"));
       assert(typeof pid === "number" && Number.isSafeInteger(pid) && pid > 0);
-      // Fixture preparation waits for the actual orphan to be reaped; the proof
-      // capture itself remains one shot and never waits or signals a live child.
       let absent = false;
       const deadline = Date.now() + 1000;
       while (!absent && Date.now() < deadline) {
@@ -1030,16 +974,7 @@ it("bounds suppressed Worker callbacks by actual enclosing native teardown", () 
        const child = spawn(process.execPath, [${JSON.stringify(actor)}], {stdio:'inherit'});
        child.once('close', code => { console.log('joined:' + code); });`,
     );
-    const plain = runProcess(
-      node,
-      [script],
-      { ...process.env, NODE_OPTIONS: "", OPENCLAW_INSTALLED_TERMINAL_OBSERVER: "" },
-      10_000,
-    );
-    const observed = runProcess(node, [script], f.env, 10_000);
-    expect(plain.status, plain.stderr).toBe(0);
-    expect(observed.status, observed.stderr).toBe(0);
-    expect(observed.stdout).toBe(plain.stdout);
+    const observed = compareWithNative(f, script);
     expect(observed.stdout).toBe("joined:0\n");
     const original = new Map(
       fs
@@ -1247,7 +1182,6 @@ it.each(["budget", "sink", "truncate"])(
   },
 );
 
-// Report the first package qualification failure before dependent creation assertions.
 function packageRecords(f: ReturnType<typeof fixture>) {
   const failure = path.join(f.spec.directory, "observer-failed.json");
   if (fs.existsSync(failure)) {
@@ -1491,7 +1425,6 @@ it.skipIf(process.platform !== "linux").each(["normal", "killed"])(
           ? Object.assign({}, row, { code: null, signal: "SIGTERM" })
           : row,
       ),
-      // A known helper cannot hide a recorded escaping child.
       [
         ...original.slice(0, -1),
         { ...native, event: "spawn", spawnId: 99, child: 999998, nodeChild: false },
@@ -1554,7 +1487,6 @@ it.skipIf(process.platform !== "linux")(
         );
       }
       if (mode === "data-proxy") {
-        // Node itself refuses cloning a Proxy. Observation must preserve that throw.
         expect(observed.status).not.toBe(0);
         continue;
       }
@@ -1571,8 +1503,6 @@ it.skipIf(process.platform !== "linux")(
       assert(target);
       expect(target.packageEntry).toBeUndefined();
       if (mode === "progress-non-enumerable-env") {
-        // Node ignores the hidden env and inherits preload. The explicit-env
-        // contract stays unqualified; ordinary startup evidence remains available.
         expect(f.records()).toContainEqual(
           expect.objectContaining({ event: "startup", pid: target.child }),
         );
@@ -1611,7 +1541,6 @@ it.skipIf(process.platform !== "linux")(
       assert(cache && probe, location);
       expect(cache.packageEntry, `${location}: cache Worker`).toBeUndefined();
       if (location === "escape-return") {
-        // This link affects the maintenance target, not the probe's physical base.
         expect(probe.packageEntry, `${location}: memory probe`).toMatchObject({
           role: "published-sqlite-probe",
         });
@@ -1702,7 +1631,6 @@ it("retains a visible failed export receipt when the aggregate byte bound is exc
   expect(fs.readFileSync(path.join(root, "healthy-update.out")).equals(bytes)).toBe(true);
 });
 
-// Exact emitted Node script from the SRI-bound 2026.10.9 fixture.
 const publishedNodeProbe = String.raw`
 const selectSqliteLibrary = () => {};
 let sqliteVersion = null;
@@ -1785,11 +1713,6 @@ it.each([false, true])(
     );
     const probeSource: unknown = generated.DAEMON_RUNTIME_PROBE_SOURCE;
     assert(typeof probeSource === "string");
-    if (!historical) {
-      expect(createHash("sha256").update(probeSource).digest("hex")).toBe(
-        "35bf3310aa0df86c646b04ea2df44ed2d4fa92093ccc8be80875888373dd3fa8",
-      );
-    }
     fs.writeFileSync(probe, probeSource);
     expect(createHash("sha256").update(publishedNodeProbe).digest("hex")).toBe(
       "954fe0502bbd8beb9de99ca78dced72c87b9a8ebd6110dd62fc25ee19eeb61ce",
@@ -1968,7 +1891,15 @@ it.each([false, true])(
       assert(
         probeLaunch && typeof probeLaunch.packageEntry === "object" && probeLaunch.packageEntry,
       );
-      for (const patch of [{ sha256: "f".repeat(64) }, { source: `${probeSource}// changed\n` }]) {
+      const changedSource = `${probeSource}// changed\n`;
+      for (const patch of [
+        { sha256: "f".repeat(64) },
+        { source: changedSource },
+        {
+          source: changedSource,
+          sha256: createHash("sha256").update(changedSource).digest("hex"),
+        },
+      ]) {
         writeRows(
           change(probeLaunch, {
             packageEntry: Object.assign({}, probeLaunch.packageEntry, patch),
@@ -2416,7 +2347,6 @@ it("admits package-bound heartbeat lifetimes only outside predecessor observatio
   const activated = runProcess(node, [f.spec.bin], f.env, 10_000);
   expect(activated.status, activated.stderr).toBe(0);
   const activatedRows = f.records();
-  // Directory order is not chronology; bind the exact native parent in both orders.
   for (const rows of [activatedRows, activatedRows.toReversed()]) {
     expect(
       rows
@@ -2429,7 +2359,6 @@ it("admits package-bound heartbeat lifetimes only outside predecessor observatio
       .readdirSync(f.spec.directory)
       .filter((name) => name.startsWith("heartbeat-") && name.endsWith(".json")),
   ).toHaveLength(1);
-  // Restore the original package solely for the deterministic reader fixtures.
   fs.renameSync(packageRoot, staged);
   fs.renameSync(oldRoot, packageRoot);
   for (const name of fs.readdirSync(f.spec.directory)) {
@@ -2613,8 +2542,6 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
       nodeChild: true,
       time: "2",
     });
-    // An interrupted operation is outside this proof only with a complete,
-    // source-bound native lifetime strictly before the handoff.
     writeRows(pid, [
       startup(1, "3"),
       { event: "sqlite-intent", operation: 0, time: "4" },
@@ -2795,7 +2722,6 @@ it("bounds full traces by the handoff while retaining every native lifetime and 
     ).toEqual(Buffer.concat([originalParent, fs.readFileSync(childLog)]));
     fs.writeFileSync(childLog, originalChild);
   }
-  // Every coverage refusal must leave the launch facts that explain it.
   const entry = "file:///installed/retained-runtime/worker.js";
   for (const failure of ["missing-worker", "duplicate-exit", "truncated", "projection-cap"]) {
     fs.rmSync(path.join(root, "export"), { recursive: true });

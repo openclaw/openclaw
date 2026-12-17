@@ -36,10 +36,10 @@ const postgresEnvelope = z
     exportSchemaVersion: version,
     activeFragments: z.array(identifier),
     verification: z.strictObject({
+      digest: z.literal("typed-v1").optional(),
       tables: z.record(identifier, table),
       allocations: z.record(identifier, allocation),
     }),
-    /** A schema capture keeps its rows in a frozen copy on the source server. */
     carrier: z.literal("postgres-schema").optional(),
     schema: z
       .string()
@@ -106,7 +106,6 @@ export async function writePostgresExportEnvelope(
   }
 }
 
-/** The owner inspects the held anchor, never a separately reopened pathname. */
 export async function verifyPostgresExportEnvelope(
   directory: string,
   value: PostgresExportEnvelope,

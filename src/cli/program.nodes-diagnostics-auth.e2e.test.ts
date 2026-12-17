@@ -3,6 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PushTestResult } from "../../packages/gateway-protocol/src/index.js";
 import { ExitError } from "../runtime.js";
 import {
+  formatCliFailureLines,
+  formatCliJsonFailure,
+  ReportedCliCommandError,
+} from "./failure-output.js";
+import {
   createNodesProgram,
   gatewayRequests,
   getRuntimeOutput,
@@ -238,7 +243,6 @@ describe("cli program (nodes diagnostics auth)", () => {
         return { nodes: [{ nodeId: "live-node", displayName: "Live Node", connected: true }] };
       }
       if (opts.method === "node.list") {
-        // A plain CLI read is capped by the operator device pairing scopes.
         throw requestError("scope upgrade pending approval", "NOT_PAIRED", "PAIRING_REQUIRED");
       }
       return { ok: true };
@@ -287,14 +291,22 @@ describe("cli program (nodes push)", () => {
       mockPushResult(pushResult());
       const invalidEnvironment = "invalid --environment (use sandbox|production)";
       if (json) {
-        // The JSON failure owner only takes over from the exit the real runtime throws.
-        runtime.exit.mockImplementationOnce((code) => {
-          throw new ExitError(code as number);
+        runtime.exit.mockImplementationOnce(() => {
+          throw new ExitError(1);
         });
       }
-      await expect(
-        runPush(["--environment", environment, ...(json ? ["--json"] : [])]),
-      ).rejects.toThrow(json ? invalidEnvironment : "exit");
+      const rejected = runPush(["--environment", environment, ...(json ? ["--json"] : [])]);
+      if (json) {
+        const error = await rejected.catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(ReportedCliCommandError);
+        expect(formatCliJsonFailure(error)).toEqual({
+          ok: false,
+          error: { type: "cli_error", message: invalidEnvironment },
+        });
+        expect(formatCliFailureLines({ title: "failed", error })).toEqual([]);
+      } else {
+        await expect(rejected).rejects.toThrow("exit");
+      }
       expect(programGatewayCallMock).not.toHaveBeenCalled();
       expect(getRuntimeOutput()).toBe("");
       expect(runtime.error).toHaveBeenCalledExactlyOnceWith(

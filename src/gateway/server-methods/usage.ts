@@ -1,3 +1,4 @@
+import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   GATEWAY_CLIENT_CAPS,
@@ -7,15 +8,30 @@ import {
   ErrorCodes,
   validateSessionsUsageParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import { readUsageOverviewBatch } from "../../infra/session-cost-usage-overview-batch.js";
+import type { UsageOverviewSqlPageOrder } from "../../infra/session-cost-usage-overview-sql.worker.js";
+import { createEmptyCostUsageTotals } from "../../infra/session-cost-usage-totals.js";
 import { resolveUsageCostWorkerDayBucket } from "../../infra/session-cost-usage-worker-runtime.js";
-import { loadSessionLogs, loadSessionUsageTimeSeries } from "../../infra/session-cost-usage.js";
+import {
+  loadSessionLogs,
+  loadUsageLatencyFromCache,
+  loadSessionUsageTimeSeries,
+  type UsageCacheStatus,
+} from "../../infra/session-cost-usage.js";
 import { isIncognitoSessionKey, normalizeAgentId } from "../../routing/session-key.js";
 import { readSessionRowChangeRevision } from "../../sessions/session-row-changes.js";
+import { readSessionTranscriptUpdateVersion } from "../../sessions/transcript-events.js";
 import { getAsyncWorkSignal } from "../../shared/async-work-scope.js";
 import { createUsageAggregateAccumulator } from "../../shared/usage-aggregates.js";
-import { buildUsageOverview, selectUsageOverviewPage } from "../../shared/usage-overview.js";
+import {
+  buildSummedUsageOverview,
+  buildUsageOverview,
+  selectUsageOverviewPage,
+  usageOverviewRowKey,
+} from "../../shared/usage-overview.js";
 import { extractQueryTerms } from "../../shared/usage-query.js";
 import type {
+  ActivityUsageResult,
   SessionUsageEntry,
   SessionUsageCreator,
   SessionsUsageAggregates,
@@ -23,13 +39,14 @@ import type {
   UsageOverviewOptions,
   UsageOverviewSlice,
 } from "../../shared/usage-types.js";
+import { readResidentUserProfileAliases } from "../../state/user-profile-list.js";
 import {
   sessionDeliveryChannel,
   sessionDeliveryOrigin,
 } from "../../utils/delivery-context.read.js";
-import { readGatewayAccessRevision } from "../gateway-access-revision.js";
 import { operatorSessionCap } from "../operator-role-policy.js";
 import type { projectSessionActor } from "../session-identity-projection.js";
+import { readSessionMemberProfile } from "../session-member-profile.js";
 import { resolveRequestedSessionAgentId } from "../session-request-agent.js";
 import {
   getSessionRowProjection,
@@ -42,6 +59,7 @@ import {
 import {
   prepareProjectedSessionSharing,
   prepareSessionSharingProfiles,
+  resolveSessionListBoundary,
 } from "../session-sharing-read.js";
 import { createSessionListEntryFilter } from "../session-sharing.js";
 import { gatewayClientSessionCreator } from "./gateway-client-identity.js";
@@ -55,14 +73,21 @@ import {
   withVisibleUsageOverviewRows,
 } from "./usage-overview-report.js";
 import {
+  loadUsageOverviewSqlAgents,
+  selectUsageOverviewSqlSessions,
+  summarizeUsageOverviewSql,
+} from "./usage-overview-sql.js";
+import {
   resolveSessionUsageFileOrRespond,
   resolveUsageDateRangeOrRespond,
   usageCostHandler,
 } from "./usage-request.js";
 import { loadSessionsUsageSnapshotCached } from "./usage-result-cache.js";
+import { withUsageRowAttribution } from "./usage-row-attribution.js";
 import {
   loadUsageOverviewSummaries,
   loadUsageSessionSummaries,
+  runUsageAgentTasks,
   withUsageRequestBudget,
 } from "./usage-session-loading.js";
 import {
@@ -77,13 +102,14 @@ import { assertValidParams } from "./validation.js";
 
 export type { SessionUsageEntry, SessionsUsageAggregates, SessionsUsageResult };
 
+let latencyReads: {
+  config?: object;
+  revision: string;
+  reads: Map<string, ReturnType<typeof loadUsageLatencyFromCache>>;
+} = { revision: "", reads: new Map() };
+
 export const usageHandlers: GatewayRequestHandlers = {
   "usage.status": async ({ respond, context, client }) => {
-    // Only clients with bounded retry machinery may receive an incomplete cold result.
-    // In-process dispatch reuses the originating request's client, capabilities
-    // included, so a plugin proxying this method inside a capable UI request
-    // would inherit the marker without any way to converge it. Such a caller
-    // must pass a capless client, the way board bindings force `client: null`.
     const coldRead = hasGatewayClientCap(
       client?.connect?.caps,
       GATEWAY_CLIENT_CAPS.USAGE_REFRESHING,
@@ -102,7 +128,38 @@ export const usageHandlers: GatewayRequestHandlers = {
       return;
     }
 
-    const p = params;
+    const activity = params.projection === "activity";
+    const creatorKey = normalizeOptionalString(params.creatorKey);
+    if (activity && !creatorKey) {
+      respondError(respond, ErrorCodes.INVALID_REQUEST, "Activity requires a creatorKey");
+      return;
+    }
+    const p: typeof params = activity
+      ? {
+          projection: "overview" as const,
+          creatorKey,
+          agentId: params.agentId,
+          agentScope: params.agentScope,
+          startDate: params.startDate,
+          endDate: params.endDate,
+          range: params.range,
+          mode: params.mode,
+          timeZone: params.timeZone,
+          utcOffset: params.utcOffset,
+          groupBy: params.groupBy,
+        }
+      : params;
+    if (activity) {
+      const unsupported = Object.keys(params).find((key) => !Object.hasOwn(p, key));
+      if (unsupported) {
+        respondError(
+          respond,
+          ErrorCodes.INVALID_REQUEST,
+          `Activity does not support ${unsupported}`,
+        );
+        return;
+      }
+    }
     const dateRange = resolveUsageDateRangeOrRespond(p, respond);
     if (!dateRange) {
       return;
@@ -111,7 +168,7 @@ export const usageHandlers: GatewayRequestHandlers = {
     const config = context.getRuntimeConfig();
     const sessionCap = operatorSessionCap(client ?? null, config);
     const visibilityFilter: Parameters<typeof selectUsageSessions>[0]["visibilityFilter"] =
-      sessionCap === "none" || sessionCap === "invited"
+      sessionCap !== undefined
         ? (key, entry, target) =>
             createSessionListEntryFilter({
               client: client ?? null,
@@ -126,11 +183,21 @@ export const usageHandlers: GatewayRequestHandlers = {
                   : undefined,
             })?.(key, entry) !== false
         : undefined;
+    const boundary =
+      sessionCap === undefined
+        ? undefined
+        : resolveSessionListBoundary({ client: client ?? null, cfg: config }, { sessionCap });
+    const sqlViewer =
+      sessionCap === undefined || boundary === undefined
+        ? undefined
+        : boundary === "none"
+          ? { sessionCap: "none" as const }
+          : { profileId: boundary.profileId, sessionCap };
     const profileId = gatewayClientSessionCreator(client ?? null)?.id;
     const visibilityIdentity = sessionCap && profileId ? `${profileId}:${sessionCap}` : undefined;
     const { startMs, endMs, includeUntimestamped } = range;
-    const dayBucket = resolveDayBucket(dateInterpretation);
-    const limit = p.projection === "overview" ? 50 : (p.limit ?? 50);
+    const dayBucket = resolveDayBucket(dateInterpretation, range.civilDays);
+    const limit = activity ? 0 : p.projection === "overview" ? 50 : (p.limit ?? 50);
     const hasOverviewOptions =
       p.projection === "overview" ||
       p.query !== undefined ||
@@ -158,7 +225,6 @@ export const usageHandlers: GatewayRequestHandlers = {
     const includeAllContext = extractQueryTerms(overviewOptions?.query ?? "").some(
       (term) => term.key?.toLowerCase() === "has" && term.value.toLowerCase() === "context",
     );
-    const creatorKey = normalizeOptionalString(p.creatorKey);
     const specificKey = normalizeOptionalString(p.key) ?? null;
     const requestedAgentId = normalizeOptionalString(p.agentId);
     const requestedAllAgents = p.agentScope === "all";
@@ -192,6 +258,23 @@ export const usageHandlers: GatewayRequestHandlers = {
         );
     const groupingMode: UsageGroupingMode =
       p.groupBy === "family" || p.includeHistorical === true ? "family" : "instance";
+    const sqlOverview: UsageOverviewSqlPageOrder | undefined =
+      p.projection === "overview" &&
+      !includeContextWeight &&
+      !specificKey &&
+      !p.query?.trim() &&
+      !p.selectedHours?.length &&
+      p.recentKeys === undefined
+        ? {
+            ...(activity ? { creatorsOnly: true } : {}),
+            size: Math.max(0, p.offset ?? 0) + limit,
+            ...(effectiveAgentId ? { hydrate: { offset: Math.max(0, p.offset ?? 0), limit } } : {}),
+            sort: p.sort ?? "recent",
+            ascending: p.sortDirection === "asc",
+            selected: p.selectedSessions ?? [],
+            ...(p.selectedDays?.length ? { days: p.selectedDays } : {}),
+          }
+        : undefined;
 
     let result: Awaited<ReturnType<typeof loadSessionsUsageSnapshotCached>>;
     try {
@@ -206,29 +289,90 @@ export const usageHandlers: GatewayRequestHandlers = {
         specificKey,
         includeContextWeight,
         creatorKey,
-        // Paging, sorting, and usage filters derive from the same source snapshot.
-        overview: overviewOptions !== undefined,
-        projection: p.projection === "overview" ? "overview" : "detail",
+        projection: activity ? "activity" : p.projection === "overview" ? "overview" : "detail",
         includeAllContext,
+        ...(sqlOverview
+          ? {
+              summedPage: JSON.stringify(sqlOverview),
+              page: { offset: Math.max(0, p.offset ?? 0), limit },
+            }
+          : {}),
         ...(visibilityIdentity ? { visibilityIdentity } : {}),
-        load: async () => {
+        shareRead: sessionCap === undefined || visibilityIdentity !== undefined,
+        load: async (sharedBudget, beginStoreRead) => {
+          const readBudget = sharedBudget ?? budget;
           const now = Date.now();
-          const loadedAccessRevision = readGatewayAccessRevision();
           const loadedSessionRevision = readSessionRowChangeRevision();
-          const visibleEntries = await budget.read(
-            () =>
-              selectUsageSessions({
-                config,
-                projection: requireSessionRowProjection(context),
-                agentId: effectiveAgentId,
-                specificKey,
-                groupingMode,
-                startMs,
-                endMs,
-                visibilityFilter,
-              }),
-            () => [],
-          );
+          const pickedCreator = creatorKey === undefined ? undefined : safeParseJson(creatorKey);
+          const creatorKeys =
+            Array.isArray(pickedCreator) &&
+            pickedCreator[0] === "profile" &&
+            typeof pickedCreator[1] === "string"
+              ? [...readResidentUserProfileAliases(pickedCreator[1])].map((id) =>
+                  JSON.stringify(["profile", id]),
+                )
+              : creatorKey && [creatorKey];
+          const summedAgents = sqlOverview
+            ? await readBudget.read(
+                async () =>
+                  loadUsageOverviewSqlAgents({
+                    beginStoreRead,
+                    config,
+                    agentId: effectiveAgentId,
+                    startMs,
+                    endMs,
+                    dayBucket,
+                    grouping: groupingMode,
+                    page: sqlOverview,
+                    ...(includeUntimestamped ? { includeUntimestamped } : {}),
+                    ...(sqlViewer
+                      ? {
+                          viewer: {
+                            creatorIds: sqlViewer.profileId
+                              ? [
+                                  sqlViewer.profileId,
+                                  ...readResidentUserProfileAliases(sqlViewer.profileId),
+                                ]
+                              : [],
+                            sessionCap: sqlViewer.sessionCap,
+                          },
+                        }
+                      : {}),
+                    ...(creatorKeys ? { creatorKeys } : {}),
+                  }),
+                () => undefined,
+              )
+            : undefined;
+          const summed =
+            summedAgents &&
+            summarizeUsageOverviewSql({
+              agents: summedAgents,
+              config,
+              page: { ...sqlOverview!, offset: Math.max(0, p.offset ?? 0), limit },
+            });
+          const pageRows = new Set(summed?.pageKeys);
+          const selectedKeys = new Set(p.selectedSessions);
+          const visibleEntries = summedAgents
+            ? selectUsageOverviewSqlSessions({
+                agents: summedAgents,
+                grouping: groupingMode,
+                keeps: (agentId, key) =>
+                  selectedKeys.has(key) || pageRows.has(usageOverviewRowKey({ agentId, key })),
+              })
+            : await readBudget.read(
+                () =>
+                  selectUsageSessions({
+                    config,
+                    projection: requireSessionRowProjection(context),
+                    agentId: effectiveAgentId,
+                    specificKey,
+                    groupingMode,
+                    startMs,
+                    endMs,
+                    visibilityFilter,
+                  }),
+                () => [],
+              );
           const profiles: Parameters<typeof projectSessionActor>[1] = new Map();
           const matchedEntries = visibleEntries.map((entry) => ({
             entry,
@@ -237,15 +381,17 @@ export const usageHandlers: GatewayRequestHandlers = {
           const mergedEntries = matchedEntries
             .filter(({ creator }) => !creatorKey || creator.key === creatorKey)
             .map(({ entry }) => entry);
-          if (mergedEntries.reduce((count, entry) => count + entry.instances.length, 0) > 20_000) {
+          if (
+            p.projection !== "overview" &&
+            mergedEntries.reduce((count, entry) => count + entry.instances.length, 0) > 20_000
+          ) {
             throw new UsageSessionInvalidRequestError(
-              "Usage includes more than 20,000 session instances; narrow the date range or select a session.",
+              "Usage details include more than 20,000 session instances; narrow the date range or open a session.",
             );
           }
 
-          // Context queries need the saved report for every candidate; ordinary reads hydrate the page.
           if (includeAllContext) {
-            await budget.read(
+            await readBudget.read(
               () => loadUsageSessionContext(mergedEntries, visibilityFilter),
               () => undefined,
             );
@@ -253,7 +399,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           const sessions: SessionUsageEntry[] = [];
           const summaryParams = {
             entries: mergedEntries,
-            read: budget.read,
+            read: readBudget.read,
             config,
             startMs,
             endMs,
@@ -264,13 +410,39 @@ export const usageHandlers: GatewayRequestHandlers = {
             p.projection === "overview"
               ? await loadUsageOverviewSummaries(summaryParams)
               : undefined;
-          const { summaries, computing, cacheStatus } =
+          const loadedSummaries =
             overviewSummaries ?? (await loadUsageSessionSummaries(summaryParams));
-          // Unsummarized instances (refresh or upgrade backfill) make every total a lower bound.
-          const summarizing: SessionsUsageResult["partial"] = overviewSummaries?.summarizing
+          const { summaries, computing } = loadedSummaries;
+          if (summed && overviewSummaries) {
+            for (const [index, entry] of mergedEntries.entries()) {
+              const ref = overviewSummaries.usage.refs.get(usageOverviewRowKey(entry));
+              const packed = ref && overviewSummaries.usage.packed[ref[0]];
+              const usage =
+                packed && readUsageOverviewBatch(packed.batch, packed.refreshing, [ref[1]])[0];
+              if (usage) {
+                usage.sessionId = entry.sessionId;
+                summaries[index] = usage;
+              }
+            }
+          }
+          const cacheStatus: UsageCacheStatus | undefined = summed
+            ? {
+                status: summed.queued > 0 ? "refreshing" : "fresh",
+                cachedFiles: summed.cachedFiles - summed.pending,
+                pendingFiles: summed.queued,
+                staleFiles: 0,
+                ...(summed.refreshedAt > 0 ? { refreshedAt: summed.refreshedAt } : {}),
+              }
+            : loadedSummaries.cacheStatus;
+          const unsummarized = summed
+            ? { count: summed.pending, of: summed.cachedFiles }
+            : overviewSummaries?.summarizing
+              ? { count: overviewSummaries.summarizing, of: overviewSummaries.instances }
+              : undefined;
+          const summarizing: SessionsUsageResult["partial"] = unsummarized?.count
             ? {
                 reason: "summarizing",
-                message: `Usage is still being summarized for ${overviewSummaries.summarizing} of ${overviewSummaries.instances} sessions; totals are incomplete and update automatically.`,
+                message: `Usage is still being summarized for ${unsummarized.count} of ${unsummarized.of} sessions; totals are incomplete and update automatically.`,
               }
             : undefined;
 
@@ -306,16 +478,14 @@ export const usageHandlers: GatewayRequestHandlers = {
               modelProvider: merged.storeEntry?.modelProvider,
               model: merged.storeEntry?.model,
               usage,
-              // Overview loads mark rows without packed usage as computing themselves.
               ...((!usage && !overviewSummaries) || loaded?.computing ? { computing: true } : {}),
-              hasContextWeight: Boolean(merged.contextWeight),
+              hasContextWeight: merged.hasContextWeight ?? Boolean(merged.contextWeight),
               contextWeight: includeContextWeight ? (merged.contextWeight ?? null) : undefined,
             });
           }
 
-          // Prepare reusable cohorts only once the overview is fully summarized.
-          if (overviewSummaries && !summarizing) {
-            await budget.read(
+          if (overviewSummaries && !summarizing && !summed) {
+            await readBudget.read(
               () =>
                 prepareUsageOverviewUsage({
                   usage: overviewSummaries.usage,
@@ -329,7 +499,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           return {
             updatedAt: now,
             sessions,
-            cacheStatus: budget.exhausted()
+            cacheStatus: readBudget.exhausted()
               ? {
                   cachedFiles: 0,
                   pendingFiles: 0,
@@ -338,15 +508,26 @@ export const usageHandlers: GatewayRequestHandlers = {
                   status: "partial" as const,
                 }
               : cacheStatus,
-            ...(budget.exhausted()
-              ? { partial: { reason: "time-budget" as const, message: budget.hint } }
+            ...(readBudget.exhausted()
+              ? { partial: { reason: "time-budget" as const, message: readBudget.hint } }
               : summarizing
                 ? { partial: summarizing }
                 : {}),
+            ...(activity &&
+            (!summedAgents || summedAgents.some((agent) => agent.report.creatorScoped))
+              ? { scopedCreatorKey: creatorKey }
+              : {}),
             sources: visibleEntries,
-            ...(overviewSummaries ? { overviewUsage: overviewSummaries.usage } : {}),
-            accessRevision: loadedAccessRevision,
+            ...(overviewSummaries && !summed ? { overviewUsage: overviewSummaries.usage } : {}),
+            ...(summed ? { summed } : {}),
             sessionRevision: loadedSessionRevision,
+            changeKeys: summedAgents
+              ? new Set(
+                  summedAgents.flatMap(({ report }) =>
+                    report.rangeKeys.concat(Object.keys(report.entries)),
+                  ),
+                )
+              : "any",
           };
         },
       });
@@ -381,7 +562,6 @@ export const usageHandlers: GatewayRequestHandlers = {
         : undefined;
     const snapshotIsCurrent = () =>
       result.sessionRevision === readSessionRowChangeRevision() &&
-      result.accessRevision === readGatewayAccessRevision() &&
       config === context.getRuntimeConfig();
     try {
       const profiles = await prepareSessionSharingProfiles(client ?? null);
@@ -455,7 +635,6 @@ export const usageHandlers: GatewayRequestHandlers = {
               current = source.storeEntry;
             }
           }
-          // Cached reports are data; current receipt metadata owns publication authority.
           if (
             source?.storeEntry
               ? !current ||
@@ -463,7 +642,7 @@ export const usageHandlers: GatewayRequestHandlers = {
                   !currentFilter(
                     session.key,
                     current,
-                    Boolean(profileId && membership?.has(profileId)),
+                    readSessionMemberProfile(profileId, membership).present,
                   ))
               : currentSessionCap === "none" || currentSessionCap === "invited"
           ) {
@@ -483,20 +662,22 @@ export const usageHandlers: GatewayRequestHandlers = {
       const selectRows = (rows: SessionUsageEntry[]) =>
         rows.filter((row) => !creatorKey || row.creatorKey === creatorKey);
       const reportDayBucket = resolveUsageCostWorkerDayBucket(dayBucket);
-      // Overview projections aggregate packed usage off the Gateway thread.
       const reportFor = createUsageOverviewReporter({
         usage: overviewOptions && result.overviewUsage,
         options: overviewOptions,
         dayBucket: reportDayBucket,
       });
-      // Refill once after an access change. Continued churn may shorten the page, never extend the scan.
-      let visible: SessionUsageEntry[] | undefined;
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      let visible: SessionUsageEntry[];
+      let settledReport: UsageOverviewSlice | undefined;
+      if (result.summed) {
+        visible = result.sessions;
+      } else {
         await budget.read(prepareUnavailableSources, () => undefined);
         visible = readVisibleRows();
         const selected = selectRows(visible);
-        const page = reportFor
-          ? (await reportFor.run(selected)).sessions
+        settledReport = reportFor ? await reportFor.run(selected) : undefined;
+        const page = settledReport
+          ? settledReport.sessions
           : overviewOptions
             ? selectUsageOverviewPage({
                 rows: selected,
@@ -506,27 +687,21 @@ export const usageHandlers: GatewayRequestHandlers = {
             : selected.slice(0, limit);
         const pageSources = page.flatMap((row) => {
           const source = sourceFor(row);
-          return source && !hydratedSources.has(source) ? [source] : [];
+          return source ? [source] : [];
         });
-        if (pageSources.length === 0) {
-          break;
-        }
-        visible = undefined;
-        const hydrated = await budget.read(
-          async () => {
-            await loadUsageSessionContext(pageSources, visibilityFilter);
-            return true;
-          },
-          () => false,
-        );
-        if (hydrated) {
+        if (
+          pageSources.length > 0 &&
+          (await budget.read(
+            async () => {
+              await loadUsageSessionContext(pageSources, visibilityFilter);
+              return true;
+            },
+            () => false,
+          ))
+        ) {
           pageSources.forEach((source) => hydratedSources.add(source));
-        } else {
-          break;
-        }
-        result = {
-          ...result,
-          sessions: result.sessions.map((row) => {
+          settledReport = undefined;
+          visible = visible.map((row) => {
             const source = sourceFor(row);
             return source && hydratedSources.has(source)
               ? {
@@ -535,14 +710,10 @@ export const usageHandlers: GatewayRequestHandlers = {
                   contextWeight: includeContextWeight ? (source.contextWeight ?? null) : undefined,
                 }
               : row;
-          }),
-        };
+          });
+        }
       }
-      if (!visible) {
-        await budget.read(prepareUnavailableSources, () => undefined);
-        visible = readVisibleRows();
-      }
-      let selected = selectRows(visible);
+      const selected = selectRows(visible);
       const accumulator = createUsageAggregateAccumulator();
       if (!overviewOptions) {
         selected.forEach((row) => accumulator.add(row));
@@ -551,15 +722,29 @@ export const usageHandlers: GatewayRequestHandlers = {
         | UsageOverviewSlice
         | Pick<UsageOverviewSlice, "sessions" | "totals" | "aggregates">;
       if (reportFor) {
-        const report = await reportFor.run(selected);
-        // Access can change while the worker aggregates. Publish only what the current
-        // authority permits: re-read visibility with no await before the response.
-        visible = readVisibleRows();
-        selected = selectRows(visible);
+        const report = settledReport ?? (await reportFor.run(selected));
         slice = withVisibleUsageOverviewRows(
           reportFor.covers(selected) ? report : reportFor.local(selected),
           visible,
         );
+      } else if (activity && result.summed) {
+        accumulator.merge({
+          totals: createEmptyCostUsageTotals(),
+          aggregates: {
+            ...result.summed.attribution,
+            byCreator: result.summed.attribution.byCreator?.filter(
+              (creator) => creator.key === creatorKey,
+            ),
+          },
+        });
+        slice = { sessions: [], totals: accumulator.totals, aggregates: accumulator.finish() };
+      } else if (result.summed && overviewOptions) {
+        slice = buildSummedUsageOverview({
+          ...result.summed,
+          rows: selected,
+          options: overviewOptions,
+          dayBucket: reportDayBucket,
+        });
       } else {
         slice = overviewOptions
           ? buildUsageOverview({
@@ -574,8 +759,116 @@ export const usageHandlers: GatewayRequestHandlers = {
               aggregates: accumulator.finish(),
             };
       }
+      const selection = p.selectedSessions?.length ? new Set(p.selectedSessions) : undefined;
+      const explicit =
+        specificKey !== null || selection !== undefined || visibilityFilter !== undefined;
+      const latencyAgents = new Map<
+        string,
+        { population?: string[]; rows: string[][]; positions: number[] }
+      >();
+      const latencyAgent = (agentId: string) => {
+        let agent = latencyAgents.get(agentId);
+        if (!agent) {
+          agent = { rows: [], positions: [], ...(explicit ? { population: [] } : {}) };
+          latencyAgents.set(agentId, agent);
+        }
+        return agent;
+      };
+      const sessionIdsOf = (source: UsageSessionSelection) =>
+        source.instances.map((instance) => instance.sessionId);
+      if (explicit) {
+        for (const row of selection ? selected : visible) {
+          const source = sourceFor(row);
+          if (source && (!selection || selection.has(row.key))) {
+            latencyAgent(source.agentId).population!.push(...sessionIdsOf(source));
+          }
+        }
+      } else {
+        sourcesByAgent.forEach((_, agentId) => latencyAgent(agentId));
+      }
+      slice.sessions.forEach((row, position) => {
+        const source = sourceFor(row);
+        if (source && row.usage?.latency) {
+          const agent = latencyAgent(source.agentId);
+          agent.rows.push(sessionIdsOf(source));
+          agent.positions.push(position);
+        }
+      });
+      const latencyRevision = `${readSessionTranscriptUpdateVersion()}:${readSessionRowChangeRevision()}`;
+      if (
+        latencyReads.config !== config ||
+        latencyReads.revision !== latencyRevision ||
+        latencyReads.reads.size >= 64
+      ) {
+        latencyReads = { config, revision: latencyRevision, reads: new Map() };
+      }
+      const { reads } = latencyReads;
+      const latencies =
+        p.projection === "overview"
+          ? []
+          : await budget.read(
+              () =>
+                runUsageAgentTasks(
+                  [...latencyAgents].map(([agentId, agent]) => async () => {
+                    const readKey = JSON.stringify([
+                      agentId,
+                      startMs,
+                      endMs,
+                      agent.population,
+                      agent.rows,
+                    ]);
+                    let read = reads.get(readKey);
+                    if (!read) {
+                      read = loadUsageLatencyFromCache({
+                        config,
+                        agentId,
+                        startMs,
+                        endMs,
+                        population: agent.population,
+                        rows: agent.rows,
+                      });
+                      reads.set(readKey, read);
+                      void read.catch(() => reads.delete(readKey));
+                    }
+                    return { agent, latency: await read };
+                  }),
+                ),
+              () => [],
+            );
+      let rangeP95: number | undefined;
+      const rowP95 = new Map<number, number>();
+      for (const { agent, latency } of latencies) {
+        if (latency?.range !== undefined) {
+          rangeP95 = Math.max(rangeP95 ?? 0, latency.range);
+        }
+        latency?.rows.forEach((value, index) => {
+          if (value !== undefined) {
+            rowP95.set(agent.positions[index]!, value);
+          }
+        });
+      }
+      if (rangeP95 !== undefined && slice.aggregates.latency) {
+        slice = {
+          ...slice,
+          aggregates: {
+            ...slice.aggregates,
+            latency: { ...slice.aggregates.latency, p95Ms: rangeP95 },
+          },
+        };
+      }
+      if (rowP95.size > 0) {
+        slice = {
+          ...slice,
+          sessions: slice.sessions.map((row, position) => {
+            const p95Ms = rowP95.get(position);
+            return p95Ms === undefined || !row.usage?.latency
+              ? row
+              : { ...row, usage: { ...row.usage, latency: { ...row.usage.latency, p95Ms } } };
+          }),
+        };
+      }
       const creatorOptions = new Map<string, SessionUsageCreator & { sessionCount: number }>();
-      for (const row of visible) {
+      for (const row of result.summed ? [] : visible) {
         if (row.creatorKey) {
           const option = creatorOptions.get(row.creatorKey);
           creatorOptions.set(row.creatorKey, {
@@ -585,18 +878,25 @@ export const usageHandlers: GatewayRequestHandlers = {
           });
         }
       }
+      for (const option of result.summed?.creatorOptions ?? []) {
+        creatorOptions.set(option.key, option);
+      }
       const partial = budget.exhausted()
         ? { reason: "time-budget" as const, message: budget.hint }
         : (result.partial ?? result.cacheStatus?.partial);
       if (partial && "overview" in slice) {
         slice.overview.queryWarnings.push(partial.message);
       }
+      if ("overview" in slice) {
+        slice.overview.selectedRows = slice.overview.selectedRows.map(withUsageRowAttribution);
+      }
       getAsyncWorkSignal()?.throwIfAborted();
-      respond(true, {
+      const report = {
         ...slice,
-        sessions: slice.sessions.map((row) => {
+        sessions: slice.sessions.map((session) => {
+          const row = withUsageRowAttribution(session);
           const source = sourceFor(row);
-          return source && hydratedSources.has(source)
+          return result.summed || (source && hydratedSources.has(source))
             ? row
             : Object.assign({}, row, { hasContextWeight: false, contextWeight: undefined });
         }),
@@ -610,11 +910,28 @@ export const usageHandlers: GatewayRequestHandlers = {
               pendingFiles: 0,
               staleFiles: 0,
               ...result.cacheStatus,
-              status: "partial",
+              status: "partial" as const,
             }
           : result.cacheStatus,
         ...(partial ? { partial } : {}),
-      });
+      };
+      respond(
+        true,
+        activity
+          ? ({
+              updatedAt: report.updatedAt,
+              startDate: report.startDate,
+              endDate: report.endDate,
+              aggregates: {
+                byCreator: report.aggregates.byCreator?.filter(
+                  (creator) => creator.key === creatorKey,
+                ),
+              },
+              cacheStatus: report.cacheStatus,
+              partial: report.partial,
+            } satisfies ActivityUsageResult)
+          : report,
+      );
     } finally {
       contextReads.forEach((read) => read?.release());
     }
@@ -629,8 +946,32 @@ export const usageHandlers: GatewayRequestHandlers = {
     if (!resolved) {
       return;
     }
+    let filter: Parameters<typeof loadSessionUsageTimeSeries>[0]["filter"];
+    if (params?.selectedDays !== undefined) {
+      if (
+        !assertValidParams(
+          params,
+          validateSessionsUsageParams,
+          "sessions.usage.timeseries",
+          respond,
+        )
+      ) {
+        return;
+      }
+      const dates = resolveUsageDateRangeOrRespond(params, respond);
+      if (!dates) {
+        return;
+      }
+      filter = {
+        startMs: dates.range.startMs,
+        endMs: dates.range.endMs,
+        days: params.selectedDays,
+        dayBucket: resolveDayBucket(dates.interpretation),
+      };
+    }
     const timeseries = await loadSessionUsageTimeSeries({
       ...resolved,
+      filter,
       maxPoints: 200,
     });
 

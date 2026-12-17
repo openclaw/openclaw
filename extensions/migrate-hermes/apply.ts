@@ -72,8 +72,6 @@ async function archiveHermesItem(item: MigrationItem, reportDir: string): Promis
   }
 
   try {
-    // A raw state.db copy can omit committed rows that still live in state.db-wal.
-    // Snapshot the live database into one self-contained archive artifact.
     return await withTempWorkspace(
       { rootDir: resolvePreferredOpenClawTmpDir(), prefix: HERMES_SQLITE_SNAPSHOT_PREFIX },
       async ({ dir: tempDir }) => {
@@ -147,8 +145,6 @@ export async function applyHermesPlan(params: {
   assertConsistentMemoryPlan(plan);
   const reportDir = params.ctx.reportDir ?? path.join(params.ctx.stateDir, "migration", "hermes");
   const targets = resolvePlannedMigrationTargets(params.ctx);
-  // Item ids are report labels, not unique execution keys. Preserve object identity so
-  // providers can report repeated source items without cross-wiring their results.
   const appliedByItem = new Map<MigrationItem, MigrationItem>();
   const runtime = withCachedMigrationConfigRuntime(
     params.ctx.runtime ?? params.runtime,
@@ -191,7 +187,6 @@ export async function applyHermesPlan(params: {
     } else if (item.kind === "secret") {
       appliedItem = await applySecretItem(applyCtx, item, targets);
     } else if (isHermesMemoryOnlyCopyItem(item)) {
-      // Route from the reviewed item shape; ctx.itemKinds is caller metadata and may be absent.
       appliedItem = await copyMemoryMigrationFileItem(item, reportDir, {
         workspaceDir: targets.workspaceDir,
         overwrite: params.ctx.overwrite,

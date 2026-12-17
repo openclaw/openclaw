@@ -21,7 +21,7 @@ beforeEach(() => {
 afterEach(() => clearRuntimeConfigSnapshot());
 
 type DocumentOptions = NonNullable<Parameters<typeof handleControlUiHttpRequest>[2]>;
-async function document(options: DocumentOptions = {}, gzip = false) {
+async function document(options: DocumentOptions, gzip = false) {
   const response = createResponse();
   const handled = await handleControlUiHttpRequest(
     createRequest({

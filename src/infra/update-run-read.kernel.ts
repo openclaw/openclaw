@@ -1,9 +1,12 @@
+import type { ExpressionBuilder } from "kysely";
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import type { DB, UpdateRuns } from "../state/openclaw-state-db.generated.js";
+import { jsonExtractText } from "./database-engine/json-values.js";
 import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
+  sqliteStringSetEntries,
 } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { LEGACY_UPDATE_RUN_EXPIRED_REASON } from "./update-run-legacy-expiry.js";
@@ -62,7 +65,6 @@ export function readUpdateRunRecord(db: EngineConnection, runId: string) {
   return row ? decodeRun(row) : undefined;
 }
 
-/** Read activity on the caller's connection so maintenance can fence its mutation. */
 export function readActiveUpdateRun(db: EngineConnection) {
   return readUpdateRuns(db, { limit: 1, active: true })[0];
 }
@@ -71,8 +73,6 @@ export function readLatestUpdateRun(db: EngineConnection) {
   return readUpdateRuns(db, { limit: 1 })[0];
 }
 
-/** A descriptor reserves its history for fenced recovery, even when its driver died.
- * Presence is exclusion only: corrupt or older evidence never grants cleanup authority. */
 export function hasStoredUpdateRecovery(db: EngineConnection, runId: string): boolean {
   return (
     tableExists(db, "config_machine_state") &&
@@ -100,6 +100,11 @@ export type UpdateRunListInput = {
   reason?: string;
   excludeReason?: string;
   includeRunId?: string;
+  excludeRunIds?: readonly string[];
+  completedStep?: string;
+  // Omit runs that ended before the update started: a skipped `requested` step, or a
+  // refusal because another update held the lock (recorded as failed).
+  started?: boolean;
 };
 
 export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) {
@@ -124,6 +129,37 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
       eb.or([eb("reason", "is", null), eb("reason", "!=", excludeReason)]),
     );
   }
+  if (input.excludeRunIds?.length) {
+    query = query.where("run_id", "not in", input.excludeRunIds);
+  }
+  const hasStep = (
+    eb: ExpressionBuilder<Pick<DB, "update_runs">, "update_runs">,
+    name: string,
+    status: string,
+  ) =>
+    eb.exists(
+      eb
+        .selectFrom(sqliteStringSetEntries(eb.ref("update_runs.steps_json")).as("step"))
+        .select("step.key")
+        .where((step) =>
+          step.and([
+            step(jsonExtractText(db, step.ref("step.value"), "step"), "=", name),
+            step(jsonExtractText(db, step.ref("step.value"), "status"), "=", status),
+          ]),
+        ),
+    );
+  const completedStep = input.completedStep;
+  if (completedStep) {
+    query = query.where((eb) => hasStep(eb, completedStep, "completed"));
+  }
+  if (input.started) {
+    query = query.where((eb) =>
+      eb.and([
+        eb.or([eb("reason", "is", null), eb("reason", "!=", "update-running")]),
+        eb.not(hasStep(eb, "requested", "skipped")),
+      ]),
+    );
+  }
   const runs = executeSqliteQuerySync(
     db,
     query
@@ -131,7 +167,6 @@ export function readUpdateRuns(db: EngineConnection, input: UpdateRunListInput) 
       .orderBy("run_id", "desc")
       .limit(Math.max(1, Math.min(100, Math.trunc(input.limit ?? 20)))),
   ).rows.map(decodeRun);
-  // Restoration must retain its captured owner even after that row becomes terminal.
   if (input.includeRunId && !runs.some((run) => run.runId === input.includeRunId)) {
     const captured = readUpdateRunRecord(db, input.includeRunId);
     if (captured) {
@@ -158,14 +193,10 @@ export function canReconcileUpdateRunCandidates(
   );
 }
 
-export function readUpdateRunStatusInDatabase(db: EngineConnection) {
-  return { activeRun: readActiveUpdateRun(db), lastRun: readLatestUpdateRun(db) };
-}
-
 export function readUpdateRunHistoryStatusInDatabase(db: EngineConnection) {
   return {
     activeRun: readActiveUpdateRun(db),
-    lastRun: readUpdateRuns(db, { limit: 1, excludeReason: "dry-run" })[0],
+    lastRun: readUpdateRuns(db, { limit: 1, excludeReason: "dry-run", started: true })[0],
     expiredRun: readUpdateRuns(db, { limit: 1, reason: LEGACY_UPDATE_RUN_EXPIRED_REASON })[0],
   };
 }

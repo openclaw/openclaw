@@ -1,7 +1,6 @@
 export const delegatedProfileAuthority = "oce";
 const delegatedUserSubjectPrefix = `${delegatedProfileAuthority}:v1:`;
 
-/** Dotted providers cannot collide with Tailscale's email-ish provider aliases. */
 export const delegatedProfileProvider = `${delegatedProfileAuthority}.external`;
 
 export type DelegatedUserIdentity = {

@@ -16,10 +16,8 @@ import "../styles/multi-select.css";
 
 type MultiSelectProps = {
   options: readonly ModelPickerOption[];
-  /** Current values in display order. Controlled: the host owns them. */
   value: readonly string[];
   isExcluded: (value: string) => boolean;
-  /** The caller owns value identity; search remains case-insensitive. */
   getValueKey: (value: string) => string;
   placeholder: string;
   accessibleLabel: string;
@@ -196,7 +194,6 @@ export function MultiSelect(initial: Partial<MultiSelectProps> & { class?: strin
       event.preventDefault();
       openMenu();
     } else {
-      // The shared menu machine owns navigation while the text input keeps focus.
       menu.keydown(event);
     }
   };
@@ -234,6 +231,11 @@ export function MultiSelect(initial: Partial<MultiSelectProps> & { class?: strin
                   class="chip-remove"
                   aria-label={t("common.multiSelect.remove", { value: chipLabel() })}
                   disabled={props.disabled}
+                  onPointerDown={(event) => {
+                    if (event.button === 0) {
+                      event.preventDefault();
+                    }
+                  }}
                   onClick={() => removeAt(index())}
                 >
                   <Icon name="x" />

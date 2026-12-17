@@ -1,16 +1,63 @@
 // @vitest-environment jsdom
+import type { JSX } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ApplicationContext } from "../../app/context-types.ts";
+import { ApplicationProvider } from "../../lib/reactive/context.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import { PluginsHubHeader } from "./plugins-hub-header.tsx";
 import type { PluginsHubTab } from "./plugins-hub.ts";
 
+function mountHeader(
+  templates?: boolean,
+  renderHeader: () => JSX.Element = () => <PluginsHubHeader active="plugins" onSelect={() => {}} />,
+) {
+  const context = {
+    runtimeConfig: {
+      state: {
+        configForm: null,
+        configSnapshot: { config: { gateway: { controlUi: { experimental: { templates } } } } },
+      },
+      subscribe: () => () => undefined,
+    },
+  } as unknown as ApplicationContext;
+  return mountSolid(renderHeader, {
+    wrapper: (props: { children: JSX.Element }) => (
+      <ApplicationProvider value={context}>{props.children}</ApplicationProvider>
+    ),
+  });
+}
+
+beforeEach(() => {
+  Object.assign(window, { __OPENCLAW_NATIVE_EMBED__: { platform: "ios", formFactor: "phone" } });
+});
+afterEach(() => {
+  Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__");
+});
+
+it("leaves the Customize pages to the sidebar outside the native apps", () => {
+  Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_EMBED__");
+  const view = mountHeader(true);
+  expect(view.getByRole("heading", { level: 1 }).textContent).toBe("Plugins");
+  expect(view.queryAllByRole("tab")).toEqual([]);
+});
+
+it("lists Templates by default unless explicitly disabled", () => {
+  const tabs = (templates?: boolean) =>
+    mountHeader(templates)
+      .getAllByRole("tab")
+      .map((tab) => tab.textContent);
+  expect(tabs(true)).toEqual(["Plugins", "Skills", "Skill workshop", "Templates"]);
+  expect(tabs()).toEqual(["Plugins", "Skills", "Skill workshop", "Templates"]);
+  expect(tabs(false)).toEqual(["Plugins", "Skills", "Skill workshop"]);
+});
+
 it("keeps Plugins hub tabs and actions live in the shared hub header", () => {
   const [active, setActive] = createSignal<PluginsHubTab>("plugins");
   const onSelect = vi.fn();
   const onSettings = vi.fn();
-  const view = mountSolid(() => (
+  const view = mountHeader(false, () => (
     <PluginsHubHeader
       active={active()}
       onSelect={onSelect}
@@ -37,7 +84,7 @@ it("keeps Plugins hub tabs and actions live in the shared hub header", () => {
 
 it("restores keyboard focus to the destination tab when its route replaces the header", async () => {
   const [active, setActive] = createSignal<PluginsHubTab>("skills");
-  const view = mountSolid(() => (
+  const view = mountHeader(false, () => (
     <Show when={active()} keyed>
       {(tab) => <PluginsHubHeader active={tab} onSelect={setActive} />}
     </Show>

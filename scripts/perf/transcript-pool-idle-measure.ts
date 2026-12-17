@@ -1,22 +1,3 @@
-/**
- * Real transcript lane burst/idle probe over 10,000 synthetic session rows.
- * Run paired arms from this tooling checkout against identical built workers:
- * node --import ./scripts/tsx.mjs scripts/perf/transcript-pool-idle-measure.ts \
- *   --built-root <built-checkout> --output "$PWD/.local/transcript-idle-candidate"
- * Run each arm with its matching tooling; --owner-file can select a frozen owner
- * with the same lane exports.
- * --iterations 1000 --quiet-seconds 95 --sessions 10000 are the defaults.
- * Iterations are per lane per sustained stage.
- * Repeat with --mode allocation: collected-object main-thread sampling and the
- * existing worker startup preload are diagnostic passes, never latency gates.
- * Each arm runs concurrency 1 -> 8 -> 1, idles, then repeats to expose cold growth.
- * The history, search, and session-store pools retain their production limits;
- * eight callers do not imply eight pool slots.
- * Usage, model-context/export and archive lanes are excluded. This measures lane
- * lifetime with presence reads, not their full payload mix or a Gateway load test.
- * RSS is process-wide; worker heaps come from native telemetry. Startup allocation
- * in workers is heap growth plus GC-reclaimed bytes, excluding native allocation.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
@@ -28,6 +9,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -89,7 +71,6 @@ registerHooks({
       : result;
   },
   load(url, context, nextLoad) {
-    // Keep the canonical module identity and its relative imports in this checkout.
     return nextLoad(url === sourceOwner.href ? pathToFileURL(ownerFile).href : url, context);
   },
 });
@@ -122,7 +103,6 @@ const database = {
 };
 const seededAt = performance.now();
 runOpenClawAgentWriteTransaction(({ db }) => {
-  // Offline fixture construction is outside every measured window.
   const node = db.prepare(`INSERT INTO session_nodes
     (session_key,current_session_id,entry_json,updated_at,status,entry_valid)
     VALUES (?,?,?,?,'done',1)`);
@@ -240,13 +220,7 @@ const run = async (label: string, width: number, count: number) => {
   let sampledMainAllocationBytes: number | undefined;
   if (inspector) {
     const { profile } = await inspector.post("HeapProfiler.stopSampling");
-    sampledMainAllocationBytes = 0;
-    const pending = [profile.head];
-    while (pending.length) {
-      const node = pending.pop()!;
-      sampledMainAllocationBytes += node.selfSize;
-      pending.push(...node.children);
-    }
+    sampledMainAllocationBytes = sumSampledHeapBytes(profile.head);
   }
   const result = {
     label,

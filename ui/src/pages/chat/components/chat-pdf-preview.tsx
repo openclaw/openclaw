@@ -22,16 +22,8 @@ registerEnglishCatalog(registerChatComposerEnglish);
 
 const PDF_PREVIEW_MAX_BYTES = 16 * 1024 * 1024;
 const PDF_PREVIEW_TIMEOUT_MS = 10_000;
+const PDF_VIEWER_FRAGMENT = "#view=FitH&navpanes=0&zoom=page-width&pagemode=none";
 
-export function isPdfAttachment(rawMimeType: string, filename: string): boolean {
-  const mimeType = rawMimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  return (
-    mimeType === "application/pdf" ||
-    ((!mimeType || mimeType === "application/octet-stream") && /\.pdf$/i.test(filename))
-  );
-}
-
-/** Owns the bounded, browser-native PDF surface for same-origin attachments. */
 export function ChatPdfPreview(props: {
   src: string;
   sourceIdentity: string;
@@ -40,8 +32,6 @@ export function ChatPdfPreview(props: {
   sizeBytes?: number;
   file?: FilePreviewSource;
 }) {
-  // Renewed tickets and download callbacks revalidate bytes without retiring the reader.
-  // Only attachment identity, size, or source availability changes retire it.
   const source = createMemo(
     () =>
       [
@@ -92,13 +82,11 @@ export function ChatPdfPreview(props: {
         const file = props.file;
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), PDF_PREVIEW_TIMEOUT_MS);
-        // This cleanup belongs to the tracked read, so replacement aborts transport immediately.
         onCleanup(() => {
           controller.abort();
           clearTimeout(timeout);
         });
         try {
-          // File previews retain their identity, not an expiring download grant.
           const original = file ? await file.download(controller.signal) : null;
           controller.signal.throwIfAborted();
           if (file && !original) {
@@ -122,7 +110,6 @@ export function ChatPdfPreview(props: {
           }
           return { ok: true, bytes };
         } catch (cause) {
-          // Commit failure so a later ticket cannot revive the previously successful reader.
           return { ok: false, cause };
         } finally {
           clearTimeout(timeout);
@@ -149,7 +136,6 @@ export function ChatPdfPreview(props: {
       }
       return null;
     };
-    // The reader survives changed bytes; only its settled Blob URL changes lifetime.
     const renderFrame = (value: Accessor<ArrayBuffer>) => {
       const [url, setUrl] = createSignal<string>();
       const [reader, setReader] = createSignal<ReturnType<typeof createPdfPreviewWorker>>();
@@ -180,7 +166,7 @@ export function ChatPdfPreview(props: {
             <iframe
               class="sidebar-pdf-preview__frame"
               title={props.label}
-              src={url()}
+              src={`${url()}${PDF_VIEWER_FRAGMENT}`}
               referrerpolicy="no-referrer"
             />
           </Show>

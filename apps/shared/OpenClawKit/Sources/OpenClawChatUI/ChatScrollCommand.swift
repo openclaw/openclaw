@@ -1,7 +1,4 @@
 import SwiftUI
-#if os(iOS)
-import UIKit
-#endif
 
 enum ChatReaderUserTransition: Equatable {
     case unchanged
@@ -22,33 +19,36 @@ func chatReaderInitialRestorePolicy() -> ChatReaderInitialRestorePolicy {
     #endif
 }
 
-func chatReaderUserTransition(
+func chatReaderUserTransition<IDs: BidirectionalCollection<UUID>>(
     previousID: UUID?,
-    visibleIDs: [UUID]) -> ChatReaderUserTransition
+    visibleIDs: IDs,
+    startsTurn: (IDs.Index) -> Bool = { _ in true }) -> ChatReaderUserTransition
 {
-    let latestID = visibleIDs.last
-    if let previousID, !visibleIDs.contains(previousID) {
+    guard let latest = visibleIDs.indices.last(where: startsTurn) else {
+        return previousID == nil ? .unchanged : .removed(latestRemainingID: nil)
+    }
+    let latestID = visibleIDs[latest]
+    guard previousID != latestID else { return .unchanged }
+    if let previousID,
+       !visibleIDs.indices[..<latest].reversed().contains(where: { visibleIDs[$0] == previousID && startsTurn($0) })
+    {
         return .removed(latestRemainingID: latestID)
     }
-    if let latestID, latestID != previousID {
-        return .added(latestID)
-    }
-    return .unchanged
+    return .added(latestID)
 }
 
 func chatReaderHasNewerContent(
     after messageID: UUID,
-    visibleIDs: [UUID],
+    visibleIDs: some BidirectionalCollection<UUID>,
     hasTransientContent: Bool) -> Bool
 {
-    guard let messageIndex = visibleIDs.firstIndex(of: messageID) else { return false }
-    return messageIndex < visibleIDs.index(before: visibleIDs.endIndex) || hasTransientContent
+    visibleIDs.indices.dropLast(hasTransientContent ? 0 : 1).reversed().contains { visibleIDs[$0] == messageID }
 }
 
 /// `hasNewerContentBelow` is derived structurally (a later message or streaming text exists),
 /// which is true from the first Writing tick of a turn even when the whole transcript is on
 /// screen. Gating on the live-edge geometry keeps the jump affordance hidden until content is
-/// actually below the viewport; without it the button flashes during every reply (#108693).
+/// actually below the viewport; without it the button flashes during every reply.
 func chatReaderShowsJumpToLatest(
     hasNewerContentBelow: Bool,
     isAtLiveEdge: Bool,
@@ -82,15 +82,53 @@ enum ScrollFollowTarget: Equatable {
 @MainActor
 @Observable
 final class ChatScrollFollowState {
+    #if os(iOS)
+    /// The iOS transcript's only offset writer. It owns the mode; reads here are not observed.
+    @ObservationIgnored let readingPosition = ChatReadingPosition()
+    @ObservationIgnored private var pinnedHistoryStorage: ChatReaderHistorySnapshot?
+
+    var pinnedHistory: ChatReaderHistorySnapshot? {
+        guard let pinnedHistoryStorage else { return nil }
+        self.access(keyPath: \.pinnedHistory)
+        return pinnedHistoryStorage
+    }
+
+    func pinHistory(from model: OpenClawChatViewModel, refreshing: Bool = false) {
+        guard !model.isShowingCachedTranscript else { return }
+        let revision = model.readerHistoryDeletionRevision
+        guard refreshing || self.pinnedHistoryStorage?.deletionRevision != revision else { return }
+        let snapshot = ChatReaderHistorySnapshot(messages: model.transcriptMessages, deletionRevision: revision)
+        if self.pinnedHistoryStorage == nil {
+            self.pinnedHistoryStorage = snapshot
+        } else {
+            self.withMutation(keyPath: \.pinnedHistory) { self.pinnedHistoryStorage = snapshot }
+        }
+    }
+
+    func releaseHistory() {
+        guard self.pinnedHistoryStorage != nil else { return }
+        self.withMutation(keyPath: \.pinnedHistory) { self.pinnedHistoryStorage = nil }
+    }
+
+    var followTarget: ScrollFollowTarget? {
+        get { self.readingPosition.mode }
+        set { self.readingPosition.setMode(newValue) }
+    }
+    #else
     var followTarget: ScrollFollowTarget? = .latest
+    #endif
     var isAtLiveEdge = true
     var isUserScrolling = false
     var hasNewerContentBelow = false
     #if os(iOS)
-    @ObservationIgnored weak var transcriptScroller: UIScrollView?
     var isKeyboardTransitioning = false
-    let readerAnchor = ChatReaderRunAnchor()
     #endif
+
+    init() {
+        #if os(iOS)
+        self.readingPosition.follow = self
+        #endif
+    }
 }
 
 /// Keeps the end of the transcript in view while it follows the latest content.
@@ -143,6 +181,45 @@ struct ChatJumpToLatestSlot<Content: View>: View {
     }
 }
 
+/// The jump button's face: the size of the chat header's round controls on iOS, a compact
+/// card circle on macOS.
+struct ChatJumpToLatestLabel: View {
+    var body: some View {
+        #if os(iOS)
+        Image(systemName: "arrow.down")
+            .font(.system(size: 16, weight: .semibold))
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+        #else
+        Image(systemName: "arrow.down")
+            .font(.system(size: 15, weight: .semibold))
+            .frame(width: 36, height: 36)
+            .background(
+                Circle()
+                    .fill(OpenClawChatTheme.subtleCard)
+                    .shadow(color: .black.opacity(0.16), radius: 8, y: 3))
+            // Padding keeps a ~44pt tap target around the compact visual circle.
+            .padding(4)
+            .contentShape(Circle())
+        #endif
+    }
+}
+
+/// On iOS the button is the same interactive glass circle as the chat header's controls.
+struct ChatJumpToLatestGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            content.background(.regularMaterial, in: Circle())
+        }
+        #else
+        content
+        #endif
+    }
+}
+
 struct ChatScrollCommand {
     struct Request: Equatable {
         // periphery:ignore - Synthesized Equatable keeps identical scroll requests distinct.
@@ -178,6 +255,7 @@ struct ChatScrollCommand {
 struct ChatScrollCommandModifier: ViewModifier {
     @Binding var command: ChatScrollCommand
     let currentSessionTarget: @MainActor () -> OpenClawChatSessionTarget
+    var shouldNavigate: @MainActor (UUID) -> Bool = { _ in true }
 
     func body(content: Content) -> some View {
         self.proxyContent(content)
@@ -189,11 +267,17 @@ struct ChatScrollCommandModifier: ViewModifier {
                 guard let request else { return }
                 // Let the new rows lay out without retaining an ID-based scroll constraint.
                 DispatchQueue.main.async {
-                    guard let command = self.command.take(request, sessionTarget: self.currentSessionTarget()) else {
+                    guard let command = self.command.take(request, sessionTarget: self.currentSessionTarget()),
+                          self.shouldNavigate(command.targetID)
+                    else {
                         return
                     }
                     withTransaction(Transaction(animation: nil)) {
+                        #if os(iOS)
+                        proxy.scrollTo(ChatAssistantListCell.ID.row(command.targetID), anchor: command.anchor)
+                        #else
                         proxy.scrollTo(command.targetID, anchor: command.anchor)
+                        #endif
                     }
                 }
             }

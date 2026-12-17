@@ -10,15 +10,6 @@ import {
 const visible = { snapshot: '- button "Visible" [ref=e1]', refs: { e1: { role: "button" } } };
 
 describe("pw-role-snapshot", () => {
-  it.each([false, true])("preserves encoded names and frame refs (%s)", (interactive) => {
-    const snapshot = `- 'button "Save: owner''s draft" [ref=f2e3]': text [ref=e99]\n- button "Save \\"draft\\" [ref=e98]" [ref=f2e4]`;
-    const { refs } = finalize(build(snapshot, { interactive }));
-    expect(refs).toEqual({
-      f2e3: { role: "button", name: "Save: owner's draft" },
-      f2e4: { role: "button", name: 'Save "draft" [ref=e98]' },
-    });
-  });
-
   it.each([
     "- button: attacker [ref=e99]",
     '- button "Safe" value="[ref=e99]"',
@@ -60,6 +51,23 @@ describe("pw-role-snapshot", () => {
       maxDepth: 1,
     });
     expect(res.snapshot).toBe('- region "Main" [ref=f1e1]\n  - group');
+  });
+
+  it("does not count unnamed generic wrappers toward maxDepth", () => {
+    const wrappers = Array.from(
+      { length: 8 },
+      (_, level) => `${"  ".repeat(level)}- generic [ref=f1e${level + 10}]:`,
+    );
+    const snapshot = [
+      ...wrappers,
+      `${"  ".repeat(8)}- button "Deep" [ref=f1e1]`,
+      '- generic "Named" [ref=f1e2]:',
+      '  - group "Toolbar":',
+      '    - button "Below named" [ref=f1e3]',
+    ].join("\n");
+    const res = build(snapshot, { interactive: true, compact: true, maxDepth: 1 });
+    expect(res.snapshot).toBe('- button "Deep" [ref=f1e1]');
+    expect(res.refs).toEqual({ f1e1: { role: "button", name: "Deep" } });
   });
 
   it("keeps named branches with refs and drops empty branches when compact", () => {

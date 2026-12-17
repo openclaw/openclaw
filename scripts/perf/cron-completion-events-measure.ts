@@ -1,15 +1,3 @@
-/**
- * Real CronService admission, persistence and completion, with a synthetic runner.
- * node --import ./scripts/tsx.mjs scripts/perf/cron-completion-events-measure.ts \
- *   --output .local/cron-completion-events/candidate.json [--revision <base-sha>] \
- *   [--iterations 2000] [--allocations]
- * Run base/candidate in alternating order. Allocation sampling is a separate pass;
- * its CPU numbers are instrumentation context, not timing evidence. Each pass has
- * 200 resident jobs and 200 warmup completions outside the measurement. The callback
- * uses the real Gateway/hook projections and serializes once per event; it does
- * not simulate socket fanout. Acceptance: fewer events with identical final
- * client runtime state, lower owner CPU/allocation, and no changed run outcome.
- */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -22,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import type { CronJob } from "../../src/cron/types.js";
 import { createGatewayBenchEnv } from "../lib/gateway-bench-runtime.ts";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -56,7 +45,6 @@ const source = values.revision
     })
   : await readFile(owner, "utf8");
 let ownerLoaded = false;
-// Both arms use identical native type erasure instead of mixing it with tsx transforms.
 registerHooks({
   load(requested, context, next) {
     if (requested !== url) {
@@ -141,12 +129,7 @@ try {
   actions.clear();
   frameBytes = runnerCalls = 0;
   if (values.allocations) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 4096,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 4096);
   }
   const hostLoadBefore = loadavg();
   const cpu = process.threadCpuUsage();

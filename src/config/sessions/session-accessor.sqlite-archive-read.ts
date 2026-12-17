@@ -6,17 +6,16 @@ import {
   executeSqliteQuerySync,
   executeSqliteQueryTakeFirstSync,
   getNodeSqliteKysely,
-  sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { resolveAgentIdFromSessionKey } from "../../routing/session-key.js";
 import {
   readSessionTranscriptFailureRunId,
   readSessionTranscriptRunId,
 } from "../../sessions/transcript-events.js";
+import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
 import {
   isAssistantResultEventForRun,
   isVisibleAssistantResultEventForRun,
-  isVisibleTranscriptRecord,
 } from "../../sessions/transcript-visible-record.js";
 import {
   isSilentAssistantTranscriptMessage,
@@ -31,6 +30,7 @@ import {
   hashSessionArchiveBytes,
   MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES,
 } from "./session-accessor.sqlite-archive-artifact.js";
+import { listTranscriptArchivesFromDatabase } from "./session-accessor.sqlite-archive-metadata.js";
 import { withTranscriptArchiveSelection } from "./session-accessor.sqlite-archive-selection.js";
 import {
   MAX_TASK_ARCHIVE_RECORD_BYTES,
@@ -49,69 +49,6 @@ import type { TranscriptEvent } from "./session-accessor.types.js";
 import { readSessionTranscriptHeaderStartedAt } from "./transcript-header.js";
 
 type ArchiveDatabase = Pick<DB, "session_transcript_archives">;
-
-export function listTranscriptArchivesFromDatabase(
-  database: Pick<OpenClawAgentDatabase, "db" | "agentId">,
-  logicalAgentId: string | undefined,
-  selectors: readonly string[],
-  archiveNames: readonly string[],
-) {
-  return readTranscriptArchiveRows(database, logicalAgentId, selectors, archiveNames, true);
-}
-
-/**
- * Archive identities without creation order. Each row stores archive_blob before
- * created_at, so reading or ordering by created_at walks the blob's overflow
- * pages (782 MB for 2.9k archives on one Gateway); identity columns precede it.
- */
-export function listTranscriptArchiveIdentitiesFromDatabase(
-  database: Pick<OpenClawAgentDatabase, "db" | "agentId">,
-  archiveNames: readonly string[],
-) {
-  return readTranscriptArchiveRows(database, undefined, [], archiveNames, false).map(
-    ({ createdAt: _unread, ...archive }) => archive,
-  );
-}
-
-// One query owner keeps this native read path's SQL surface unchanged.
-function readTranscriptArchiveRows(
-  { db, agentId }: Pick<OpenClawAgentDatabase, "db" | "agentId">,
-  logicalAgentId: string | undefined,
-  selectors: readonly string[],
-  archiveNames: readonly string[],
-  ordered: boolean,
-) {
-  // Archive metadata is optional until the first archive write.
-  if (!tableExists(db, "session_transcript_archives")) {
-    return [];
-  }
-  const selected = sqliteStringSet(selectors);
-  const query = getNodeSqliteKysely<ArchiveDatabase>(db)
-    .selectFrom("session_transcript_archives")
-    .select((expression) => [
-      "archive_name as archiveName",
-      "session_id as sessionId",
-      "session_key as sessionKey",
-      (ordered ? expression.ref("created_at") : expression.lit(0)).as("createdAt"),
-    ])
-    .$if(ordered, (ordering) => ordering.orderBy("created_at").orderBy("session_id"))
-    .where((expression) =>
-      expression.or([
-        ...(selectors.length > 0
-          ? [expression("session_id", "in", selected), expression("session_key", "in", selected)]
-          : []),
-        ...(archiveNames.length > 0
-          ? [expression("archive_name", "in", sqliteStringSet(archiveNames))]
-          : []),
-      ]),
-    );
-  const rows = executeSqliteQuerySync(db, query).rows;
-  return rows
-    .map((row) =>
-      Object.assign(row, { agentId: resolveAgentIdFromSessionKey(row.sessionKey, agentId) }),
-    )
-    .filter((row) => logicalAgentId === undefined || row.agentId === logicalAgentId);
-}
 
 function hasTranscriptArchiveInDatabase(
   database: Pick<OpenClawAgentDatabase, "db" | "agentId">,
@@ -132,7 +69,6 @@ function hasTranscriptArchiveInDatabase(
 export async function readTranscriptArchivePresenceInWorker(
   request: TranscriptArchivePresenceRead,
 ): Promise<boolean> {
-  // Final/page archive readers never borrow the writer's retained lifecycle.
   const { withOpenClawAgentDatabaseReadOnly } =
     await import("../../state/openclaw-agent-db-readonly.js");
   const result = withOpenClawAgentDatabaseReadOnly(
@@ -152,7 +88,6 @@ export async function readTranscriptArchivePresenceInWorker(
   return result.found && result.value;
 }
 
-/** Scan one canonical read snapshot without constructing the decoded history. */
 export async function readTranscriptArchiveFinalInWorker(
   plan: TranscriptArchiveReadPlan,
   env: NodeJS.ProcessEnv,
@@ -273,7 +208,6 @@ async function scanArchivedTranscript(
   }
   let headerRead = false;
   let sessionStartedAt: number | undefined;
-  // The session header occupies physical ordinal zero in the archived transcript.
   let seq = 1;
   const scan = async (source: Readable) => {
     for await (const record of readTranscriptArchiveRecords(source, maxRecordBytes)) {
@@ -360,7 +294,6 @@ function readArchivePageCursor(plan: TranscriptArchivePagePlan): ArchivePageCurs
   };
 }
 
-/** Select a unique run-owned archive, never the newest archive for a reused key. */
 export async function readTranscriptArchivePageInWorker(
   plan: TranscriptArchivePagePlan,
   env: NodeJS.ProcessEnv,
@@ -466,7 +399,6 @@ export async function readTranscriptArchivePageInWorker(
               ]) {
                 if (Object.hasOwn(event, key)) {
                   const value = event[key];
-                  // Invalid presence must not become an absent parent or a default leaf field.
                   record[key] = typeof value === "string" || value === null ? value : false;
                 }
               }
@@ -502,9 +434,6 @@ export async function readTranscriptArchivePageInWorker(
           let hasOlder = false;
           let eligibleMessages = 0;
           let oversizedSeq: number | undefined;
-          // A bounded older window preserves display state across hidden records.
-          // Clear evicted references and compact occasionally instead of shifting
-          // an 8,000-entry array for every row in a large archive.
           let preceding: Array<(typeof entries)[number] | undefined> = [];
           let precedingHead = 0;
           let precedingBytes = 0;
@@ -527,7 +456,6 @@ export async function readTranscriptArchivePageInWorker(
                 }
                 return source(key);
               },
-              // The complete selected stream supplies preceding inputs and steers.
               isSubagentRunMessage: () => false,
             },
             {
@@ -596,7 +524,6 @@ export async function readTranscriptArchivePageInWorker(
                   contextStopped = true;
                   return;
                 }
-                // Newer recovery context takes priority over the older window.
                 trimPrecedingContext(bytes, 1);
                 contextEntries.push(visibleEntry);
                 contextBytes += bytes;
@@ -605,7 +532,6 @@ export async function readTranscriptArchivePageInWorker(
               eligibleMessages += 1;
               const bytes = Buffer.byteLength(JSON.stringify(event), "utf8");
               if (bytes > plan.maxBytes) {
-                // Keep the same contiguous-suffix/omission contract as live history pages.
                 entries.length = 0;
                 selectedBytes = 0;
                 preceding = [];
@@ -630,7 +556,6 @@ export async function readTranscriptArchivePageInWorker(
               }
               trimPrecedingContext();
             },
-            // Selection and paging each scan the archive; do not halve its readable size.
             { remainingBytes: MAX_MATERIALIZED_ARCHIVE_BATCH_BYTES },
             MAX_TASK_ARCHIVE_RECORD_BYTES,
           );

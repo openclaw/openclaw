@@ -1,9 +1,11 @@
 import { request as httpRequest, type RequestOptions } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { resolveRequestClientIp } from "../plugin-sdk/webhook-ingress.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { acquireTestPortBlock } from "../test-utils/port-claims.js";
 import { createGatewayAuthRateLimiter } from "./auth-rate-limit.js";
 import { createPreparedReadinessFixture } from "./server/readiness.test-support.js";
 import { createGatewayRuntimeStateForTest } from "./test-helpers.server-runtime-state.js";
@@ -99,6 +101,93 @@ describe("managed Tailscale gateway ingress", () => {
     releaseRouteClaim();
     await starting;
     expect(runtime.httpServer.listening).toBe(true);
+  });
+
+  it.each(["serve", "funnel"] as const)(
+    "does not bind or claim managed %s ingress while validating an update",
+    async (tailscaleMode) => {
+      const prepareManagedTailscaleIngress = vi.fn(async () => {});
+      const runtime = await createGatewayRuntimeStateForTest(undefined, {
+        tailscaleMode,
+        updateCanary: true,
+        prepareManagedTailscaleIngress,
+      });
+      openServers.push(runtime);
+
+      await runtime.startListening();
+
+      expect(prepareManagedTailscaleIngress).not.toHaveBeenCalled();
+      expect(runtime.getTailscaleIngressEndpoint()).toBeUndefined();
+      expect(runtime.httpServer.listening).toBe(true);
+    },
+  );
+
+  it("offers a sandbox-only loopback target for managed Serve", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    const block = await acquireTestPortBlock({ offsets: [0, 1], signal });
+    onTestFinished(() => block.release());
+    const runtime = await createGatewayRuntimeStateForTest(undefined, {
+      port: block.port,
+      tailscaleMode: "serve",
+      prepareManagedTailscaleIngress: async (gateway, startSandbox) => {
+        if (!startSandbox) {
+          throw new Error("Missing managed Serve sandbox target");
+        }
+        const { targetPort } = await startSandbox();
+        expect(targetPort).not.toBe(gateway.port);
+        const get = (path: string) => requestStatus({ host: gateway.host, port: targetPort, path });
+        const sandbox = await get("/mcp-app-sandbox");
+        expect(sandbox.status).toBe(200);
+        expect(sandbox.body).toContain("ui/notifications/sandbox-proxy-ready");
+        expect(await get("/ready")).toMatchObject({ status: 404 });
+        expect(await get("/")).toMatchObject({ status: 404 });
+      },
+    });
+    openServers.push(runtime);
+    await runtime.startListening();
+  });
+
+  it("keeps loaded MCP App operations on the ticket handler while the Serve sandbox recovers", async ({
+    signal,
+    onTestFinished,
+  }) => {
+    const block = await acquireTestPortBlock({ offsets: [0, 1], signal });
+    onTestFinished(() => block.release());
+    const runtime = await createGatewayRuntimeStateForTest(undefined, {
+      port: block.port,
+      cfg: { mcp: { apps: { enabled: true } } },
+      tailscaleMode: "serve",
+      prepareManagedTailscaleIngress: async () => {},
+    });
+    openServers.push(runtime);
+    await runtime.startListening();
+    const managed = runtime.getTailscaleIngressEndpoint();
+    if (!managed) {
+      throw new Error("expected the managed Serve listener");
+    }
+    const viewRequest = (method: string) =>
+      requestStatus({
+        host: managed.host,
+        port: managed.port,
+        method,
+        path: "/__openclaw__/mcp-app/view",
+        headers: {
+          "content-type": "application/json",
+          "x-forwarded-for": "100.64.0.10",
+          "x-forwarded-proto": "https",
+          "x-forwarded-host": "gateway.tailnet.ts.net",
+        },
+      });
+
+    const frame = await viewRequest("GET");
+    expect(frame.status).toBe(503);
+    expect(frame.body).toContain("managed Tailscale Serve sandbox is unavailable");
+    expect(await viewRequest("POST")).toMatchObject({
+      status: 401,
+      body: expect.stringContaining("Unauthorized"),
+    });
   });
 
   it("binds a distinct private listener and rejects the same headers on the ordinary listener", async () => {
@@ -296,7 +385,8 @@ describe("managed Tailscale gateway ingress", () => {
       handleUpgrade: (req, socket) => {
         observedClient({
           remoteAddress: req.socket.remoteAddress,
-          clientIp: getPluginRuntimeGatewayRequestScope()?.client?.clientIp,
+          clientIp: resolveRequestClientIp(req, ["127.0.0.1"]),
+          runtimeClient: getPluginRuntimeGatewayRequestScope()?.client,
         });
         socket.end(
           "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
@@ -335,13 +425,11 @@ describe("managed Tailscale gateway ingress", () => {
         headers: proxyHeaders,
       }),
     ).resolves.toMatchObject({ status: 101 });
-    expect(observedClient).toHaveBeenCalledWith({
+    expect(observedClient).toHaveBeenCalledExactlyOnceWith({
       remoteAddress: "127.0.0.1",
       clientIp: "127.0.0.1",
+      runtimeClient: undefined,
     });
-    expect(observedClient).not.toHaveBeenCalledWith(
-      expect.objectContaining({ clientIp: "198.51.100.20" }),
-    );
 
     const rejectedGatewayUpgrade = await requestUpgrade({
       host: "127.0.0.1",

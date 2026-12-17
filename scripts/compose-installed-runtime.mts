@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Offline build tooling: runtime identity belongs to the supplied package, not this checkout.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync, createReadStream } from "node:fs";
@@ -8,7 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { root as openRoot } from "@openclaw/fs-safe/root";
-import * as tar from "tar";
+import * as tar from "tar/raw";
 import { collectNodeBootstrapDependencies } from "../src/gateway/worker-environments/node-bootstrap-dependencies.js";
 import { verifyInstalledRuntimeImageInputs } from "./lib/installed-runtime-image-inputs.mjs";
 import { runManagedCommand } from "./lib/managed-child-process.mts";
@@ -50,7 +49,6 @@ export type CompositionOptions = {
   arch: string;
   outputDir: string;
 };
-// These are owner-produced, hash-bound metadata; composition checks their identities below.
 async function readJson<T>(file: string): Promise<T> {
   return JSON.parse(await fs.readFile(file, "utf8")) as T;
 }
@@ -168,12 +166,7 @@ async function verifyDependencyInput(options: CompositionOptions, runtimeInput: 
       throw new Error("Dependency qualification identity mismatch");
     }
   }
-  // A prior receipt qualifies the manifest, not today's mutable donor. Always check
-  // topology, modes and package manifests (including optional edges the planner skips).
-  // Reuse hashes the remaining payload only after copying the selected closure.
   const actual = await inventory(options.dependencyRoot, prefix, Boolean(evidence));
-  // Linux target symlinks do not grant access through their physical permission bits.
-  // Keep that transport difference visible; all data, targets and other modes stay exact.
   if (expected.length !== actual.length) {
     throw new Error("Dependency inventory entry count mismatch");
   }
@@ -216,8 +209,6 @@ async function materializeClosure(
   sourceManifest: Manifest,
   verifySelected: boolean,
 ) {
-  // Temporary resolver links exist only in the new, unpublished output. The canonical planner
-  // sees packaged bundled dependencies first and the frozen-lock Linux graph for everything else.
   const links: string[] = [];
   async function prepare(
     root: string,
@@ -255,8 +246,6 @@ async function materializeClosure(
             throw new Error("Bundled dependency source identity mismatch: " + name);
           }
         }
-        // Portable bundles can omit target-specific optional payloads. Preserve
-        // their bytes, but resolve missing edges from the matching input importer.
         await prepare(destination, resolved, bundled);
       } else if (resolved) {
         await fs.mkdir(path.dirname(destination), { recursive: true });
@@ -286,8 +275,6 @@ async function materializeClosure(
     const root = path.join(app, "extensions", id);
     await fs.mkdir(root, { recursive: true });
     await fs.copyFile(path.join(packagedRoot, "package.json"), path.join(root, "package.json"));
-    // Keep portable plugin bundles authoritative, just like root bundles. The
-    // finalizer links this installed owner back under dist after postinstall.
     const bundled = path.join(packagedRoot, "node_modules");
     try {
       await fs.rename(bundled, path.join(root, "node_modules"));
@@ -310,14 +297,10 @@ async function materializeClosure(
         dependencyRoots.set(name, root);
       }
     }
-    // OpenClaw is supplied by the enclosing package, never a second installed core.
     const peerDependencies = { ...manifest.peerDependencies };
     delete peerDependencies.openclaw;
     roots.push({ root, manifest: { ...manifest, peerDependencies }, prefix: `extensions/${id}/` });
   }
-  // Root production dependencies retain root ownership. Promoted plugin-only
-  // dependencies use their declared importer, not an unrelated root dev install.
-  // Portable bundles still own their bytes; only missing edges use that donor.
   for (const name of dependencyRoots.keys()) {
     if (
       await fs.lstat(path.join(app, "node_modules", name)).then(
@@ -350,7 +333,7 @@ async function materializeClosure(
   for (const entry of plans) {
     if (path.resolve(entry.destination) === entry.root) {
       continue;
-    } // Preserve the archive's bundled content.
+    }
     const exists = await fs.lstat(entry.destination).then(
       () => true,
       () => false,
@@ -364,7 +347,6 @@ async function materializeClosure(
       preserveTimestamps: true,
       verbatimSymlinks: true,
       filter: (source) => {
-        // The planner owns installed dependencies, not nested package implementation trees.
         if (path.relative(entry.root, source) === "node_modules") {
           return false;
         }
@@ -404,8 +386,6 @@ async function materializeClosure(
 async function prepareTargetHelpers(app: string, sourceRoot: string) {
   const toolingRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
   const bootstrap = path.join(app, ".runtime-bootstrap");
-  // The existing owner selects package-declared bootstrap scripts; extra build helpers
-  // retain their exact frozen-source import closure rather than a Factory-side copy.
   execFileSync(process.execPath, [
     path.join(sourceRoot, "scripts/docker/copy-bootstrap-scripts.mjs"),
     bootstrap,
@@ -504,14 +484,12 @@ export async function composeInstalledRuntime(input: CompositionOptions) {
     options,
     runtimeInput,
   );
-  await fs.mkdir(output); // Exclusive new output; never merge with a prior install.
+  await fs.mkdir(output);
   const extracted = path.join(output, "extract");
   const workspace = await fs.mkdtemp(path.join(output, ".package-extraction-"));
   await fs.chmod(workspace, 0o700);
   let settled = false;
   try {
-    // Sync node-tar runs only in the existing supervised tooling process. Join
-    // the whole tree before publishing or removing its parent-owned workspace.
     const exit = await runManagedCommand({
       bin: process.execPath,
       args: [
@@ -522,7 +500,6 @@ export async function composeInstalledRuntime(input: CompositionOptions) {
         String(receipt.bytes),
         path.resolve(options.package),
       ],
-      // Keep native inspector snapshots inside the parent-owned cleanup boundary.
       env: { ...process.env, TMPDIR: workspace, TMP: workspace, TEMP: workspace },
       stdio: ["ignore", "inherit", "inherit"],
       timeoutMs: 120_000,
@@ -536,8 +513,6 @@ export async function composeInstalledRuntime(input: CompositionOptions) {
       await openRoot(output)
     ).move(path.basename(workspace) + "/extract", "extract", { overwrite: false });
   } catch (error) {
-    // Managed timeout/abort errors are returned only after positive tree exit.
-    // Unknown cleanup failures retain the workspace for the process owner.
     if (
       error instanceof Error &&
       "code" in error &&
@@ -589,7 +564,6 @@ export async function composeInstalledRuntime(input: CompositionOptions) {
   console.error(
     `[compose] dependency closure and helpers: ${Math.round(performance.now() - closureStarted)}ms`,
   );
-  // Keep lifecycle pending for the real Linux image: native probes must not run on the build host.
   await fs.writeFile(path.join(app, ".openclaw-lifecycle-pending"), "");
   await verifyDependencyInput(options, runtimeInput);
   if ((await sha256(options.package)) !== packageSha) {
@@ -616,8 +590,6 @@ export async function composeInstalledRuntime(input: CompositionOptions) {
     throw new Error(errors.join("\n"));
   }
   console.error(`[compose] relative imports: ${Math.round(performance.now() - importsStarted)}ms`);
-  // Target lifecycle only removes dist files. Reuse these edges after pruning,
-  // checking retained importers against the actual remaining files without reparsing JS.
   const importsPath = path.join(app, ".runtime-bootstrap/package-dist-imports.json");
   await fs.writeFile(importsPath, JSON.stringify(imports) + "\n");
   outputRows.push(
@@ -797,8 +769,6 @@ async function resolveInstalledRuntimeComposition(
     ) {
       throw new Error("Composition qualification is incomplete");
     }
-    // Only these small files are read during recipe admission. Bind those reads to
-    // the inventory; Docker consumes the archive, never the unchecked app payload.
     const readPaths = new Set([
       "app/package.json",
       "app/dist/build-info.json",

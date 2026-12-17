@@ -377,16 +377,22 @@
       - any-glob-to-any-file:
           - "apps/android/**"
           - "docs/platforms/android.md"
+          - "docs/platforms/mobile-privacy-disclosures.md"
+          - "docs/platforms/mobile-store-release-readiness.md"
 "app: wearos":
   - changed-files:
       - any-glob-to-any-file:
           - "apps/android/wear/**"
           - "apps/android/wear-shared/**"
+          - "docs/platforms/mobile-privacy-disclosures.md"
+          - "docs/platforms/mobile-store-release-readiness.md"
 "app: ios":
   - changed-files:
       - any-glob-to-any-file:
           - "apps/ios/**"
           - "docs/platforms/ios.md"
+          - "docs/platforms/mobile-privacy-disclosures.md"
+          - "docs/platforms/mobile-store-release-readiness.md"
 "app: macos":
   - changed-files:
       - any-glob-to-any-file:
@@ -425,7 +431,6 @@
       - any-glob-to-any-file:
           - "docs/**"
           - ".agents/skills/openclaw-update/**"
-          - ".agents/skills/update-team-server/**"
 
 "cli":
   - changed-files:
@@ -725,6 +730,11 @@
       - any-glob-to-any-file:
           - "extensions/litellm/**"
           - "docs/providers/litellm.md"
+"extensions: llmman":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "extensions/llmman/**"
+          - "docs/providers/llmman.md"
 "extensions: rerank":
   - changed-files:
       - any-glob-to-any-file:

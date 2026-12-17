@@ -171,6 +171,25 @@ struct ChatSessionSidebarPolicyModelTests {
             (status == .all ? ["active", "archived-listed", "archived-backref"] : ["active"]))
     }
 
+    @Test func `snoozed list shows an unselected spawned child until it wakes under its parent`() throws {
+        var rows = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data(#"""
+        {"sessions":[
+          {"key":"agent:main:parent","childSessions":["agent:main:child"]},
+          {"key":"agent:main:child","spawnedBy":"agent:main:parent","snoozedUntil":4102444800000}
+        ]}
+        """#.utf8)).sessions
+        func roots(_ status: OpenClawChatSidebarStatus) -> [ChatSessionSidebarModel.Node] {
+            ChatSessionSidebarModel.sections(
+                sessions: rows, currentSessionKey: "agent:main:parent", query: "",
+                viewOptions: .init(status: status)).flatMap(\.nodes)
+        }
+        #expect(roots(.snoozed).map(\.id) == ["agent:main:child"])
+        #expect(roots(.active).first?.children.isEmpty == true)
+        rows[1].snoozedUntil = nil
+        #expect(roots(.snoozed).isEmpty)
+        #expect(roots(.active).first?.children.map(\.id) == ["agent:main:child"])
+    }
+
     @Test(arguments: [OpenClawChatSidebarStatus.active, .snoozed, .all])
     func `descendants honor the current snooze filter`(status: OpenClawChatSidebarStatus) throws {
         let rows = try JSONDecoder().decode(OpenClawChatSessionsListResponse.self, from: Data(#"""

@@ -16,7 +16,6 @@ vi.mock("../agents/openclaw-plugin-tools.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../agents/openclaw-plugin-tools.js")>()),
   resolveOpenClawPluginToolsForOptions: () => [],
 }));
-// In-process dispatch hands the caller's commit guard to the method, as the Gateway does.
 const dispatch = vi.hoisted(() => ({
   call: undefined as
     | ((method: string, params: Record<string, unknown>, guard?: () => void) => Promise<unknown>)
@@ -115,7 +114,7 @@ async function admitChildRun() {
     sessionKey: RUN_KEY,
     jobId: "job-1",
     deliveryAttemptFence: null,
-    scheduledExecution: occurrence.mint({
+    scheduledExecution: await occurrence.mint({
       cfg: {},
       agentId: "main",
       runId: "run-1",
@@ -221,19 +220,16 @@ it.each(["parent reset", "reset at commit", "settled occurrence"] as const)(
 it("offers a CLI child pinned authoring on its parent's board through the loopback", async () => {
   useBoard();
   const run = await admitChildRun();
-  // The CLI MCP loopback resolves the run's tools from its grant: the admitted run and its tool cap.
   const scoped = await scopedTools(run.admitted, TOOLS);
   const widget = scoped.tools.find((tool) => tool.name === "show_widget");
   expect(widget?.parameters).toMatchObject({ properties: { pin: { const: true } } });
   await widget!.execute("pin", pinReport);
   expect(await widgetTitles()).toEqual(["Status"]);
-  // After a real parent reset the same CLI tool refuses, leaving the parent board unchanged.
   await resetParent();
   await expect(
     widget!.execute("pin-after-reset", { ...pinReport, title: "Late" }),
   ).rejects.toThrow();
   expect(await widgetTitles()).toEqual(["Status"]);
-  // Without the grant's cap the scheduled run keeps the inline-client requirement.
   const uncapped = await scopedTools(run.admitted);
   expect(uncapped.tools.find((tool) => tool.name === "show_widget")?.parameters).not.toMatchObject({
     properties: { pin: { const: true } },

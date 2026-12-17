@@ -49,7 +49,7 @@ flow:
           saveAs: outbound
           args:
             - lambda:
-                expr: "state.getSnapshot().messages.filter((candidate) => candidate.direction === 'outbound' && candidate.conversation.id === 'qa-operator' && hasDiscoveryLabels(candidate.text)).at(-1)"
+                expr: "state.getSnapshot().messages.filter((candidate) => candidate.direction === 'outbound' && !candidate.deleted && candidate.conversation.id === 'qa-operator' && hasDiscoveryLabels(candidate.text)).at(-1)"
             - expr: liveTurnTimeoutMs(env, 20000)
             - expr: "env.providerMode === 'mock-openai' ? 100 : 250"
         - assert:

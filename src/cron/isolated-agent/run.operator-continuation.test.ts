@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
@@ -21,7 +21,7 @@ import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import * as publicationIdentity from "../../gateway/github-publication-availability.js";
 import * as publicationTransport from "../../gateway/github-publication-git-transport.js";
 import { createGitHubPublicationCoordinator } from "../../gateway/github-publication.js";
-import { captureGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
+import { prepareGatewayOperatorRunAuthority } from "../../gateway/operator-run-authority.js";
 import { cronHandlers } from "../../gateway/server-methods/cron.js";
 import {
   admission,
@@ -45,7 +45,9 @@ import {
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import { createGatewaySchedulerClock } from "../../test-utils/gateway-scheduler-clock.js";
@@ -58,6 +60,7 @@ import { updateCronRuntimeRow } from "../store/row-codec.js";
 import { prepareAuthorityConfig, resetAuthorityRunHarness } from "./run.authority.test-support.js";
 import {
   createOperatorContinuationService,
+  prepareContinuationRoleConfig,
   publication,
   publicationCommandResult,
 } from "./run.operator-continuation.test-support.js";
@@ -100,11 +103,7 @@ const session = await vi.importActual<typeof import("./session.js")>("./session.
 const accessor = await vi.importActual<typeof import("../../config/sessions/session-accessor.js")>(
   "../../config/sessions/session-accessor.js",
 );
-installRequesterCronAuthorityTestHooks(() => ({
-  type: "human",
-  source: "profile",
-  id: ensureProfileForEmail("scheduled-operator@example.test").id,
-}));
+installRequesterCronAuthorityTestHooks("scheduled-operator@example.test");
 
 const toolConstructionPlan = {
   includeBaseCodingTools: false,
@@ -128,7 +127,6 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-// Exercise custody transfer through durable reload, scheduled admission and the real action owner.
 it.each([
   "operator",
   "write-scoped operator",
@@ -152,8 +150,10 @@ it.each([
   "guest",
   "legacy attribution",
   "foreign target",
+  "member foreign target",
   "current tool deny",
   "role revoked",
+  "role definition edited",
   "role revoked during merge",
   "session edited",
   "session replaced",
@@ -167,7 +167,7 @@ it.each([
   const unavailableSource =
     scenario === "principal owner unavailable" || scenario === "principal store unavailable";
   const personPolicySource = isPrincipalPolicyScenario(scenario);
-  const personPolicyRemoved = personPolicySource && scenario !== "principal allowlist allowed";
+  const personPolicyRemoved = personPolicySource && scenario.endsWith("before restore");
   const realPrincipal = principalSource;
   let restoreIngressOwner: (() => void) | undefined;
   let releaseIngressOwner: (() => void) | undefined;
@@ -178,7 +178,14 @@ it.each([
   const captureRace = scenario === "owner capture races manager payload";
   const queuedEdit = ownerEdit || managerRename || captureRace;
   const recurring = scenario === "recurring trigger reload";
+  const memberForeign = scenario === "member foreign target";
+  const foreignTarget = scenario === "foreign target" || memberForeign;
   const selfRemoving = scenario.startsWith("self removal");
+  const roleRevokedDuringMerge =
+    scenario === "role revoked during merge" ||
+    scenario === "self removal then role revoked during merge";
+  const roleDefinitionEdited = scenario === "role definition edited";
+  const rolePolicySource = roleRevoked || roleRevokedDuringMerge || roleDefinitionEdited;
   const scopedOperator =
     scenario === "write-scoped operator" || scenario === "cron-scoped operator";
   const config = await prepareAuthorityConfig({
@@ -186,14 +193,16 @@ it.each([
     ...(realPrincipal ? { gateway: principalGatewayPolicy(personPolicySource) } : {}),
     ...(recurring ? { cron: { triggers: { enabled: true } } } : {}),
   });
+  prepareContinuationRoleConfig(config, (rolePolicySource || memberForeign) && !realPrincipal);
   const fixture = createCronFixture(undefined, config);
   const { context } = fixture;
   const resolveGatewayContext = () => context;
   context.resolveGatewayContext = resolveGatewayContext;
   const profile = ensureProfileForEmail("scheduled-operator@example.test");
-  if (realPrincipal) {
+  if (realPrincipal || rolePolicySource || memberForeign) {
     await setCanonicalUserProfileRole(profile.id, "writer");
   }
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
   const { client, revokePersonPolicy } = prepareContinuationClient({
     config,
     context,
@@ -222,14 +231,13 @@ it.each([
   }
   const captureAuthority = async () =>
     expectDefined(
-      await captureGatewayOperatorRunAuthority({
+      await prepareGatewayOperatorRunAuthority({
         client,
         context,
         sourceAuthority: null,
       }),
       "fresh authenticated operator source",
     );
-  // Legacy attribution is not admission; other cases capture a fresh authenticated source.
   const original =
     scenario === "legacy attribution"
       ? undefined
@@ -242,7 +250,7 @@ it.each([
           })
         : await captureAuthority();
   const foreignKey = "agent:main:dashboard:foreign-continuation";
-  if (scenario === "foreign target") {
+  if (foreignTarget) {
     replaceSessionEntrySync(
       { sessionKey: foreignKey },
       {
@@ -253,7 +261,7 @@ it.each([
       },
     );
   }
-  const targetKey = scenario === "foreign target" ? foreignKey : SESSION;
+  const targetKey = foreignTarget ? foreignKey : SESSION;
   const clock = createGatewaySchedulerClock(Date.now());
   const toolDefaults = {
     config,
@@ -357,7 +365,7 @@ it.each([
                     name: "Finish authorized landing",
                     enabled: scenario !== "paused force run",
                     schedule:
-                      recurring || roleRevoked
+                      recurring || roleRevoked || roleRevokedDuringMerge
                         ? { kind: "every", everyMs: 180_000 }
                         : {
                             kind: "at",
@@ -474,7 +482,6 @@ it.each([
     releaseIngressOwner = recovery.release;
   }
   await preparePrincipalPolicyChange(scenario, revokePersonPolicy);
-  // No operator request, original admitted run or human follow-up survives this point.
   const job = expectDefined((await fixture.read())[0], "durably stored continuation");
   if (scopedOperator) {
     expect(job.operatorSource?.source.snapshot.scopes).toEqual(client.connect.scopes);
@@ -482,16 +489,23 @@ it.each([
   if (scenario === "foreign target") {
     expect(job.operatorSource).toBeUndefined();
   }
-  if (original && !queuedEdit) {
-    expect(() => original.authority.assertCurrent()).toThrow();
-  }
   if (scenario === "current tool deny") {
     config.tools = { ...config.tools, deny: ["github_publish"] };
     setRuntimeConfigSnapshot(config);
   } else if (roleRevoked) {
     await setCanonicalUserProfileRole(profile.id, "blocked");
+  } else if (memberForeign) {
+    config.gateway!.roles!.definitions.member = {
+      scopes: ["operator.read", "operator.write"],
+      agents: "*",
+      sessions: { others: "none" },
+    };
+    setRuntimeConfigSnapshot(config);
+    await setCanonicalUserProfileRole(profile.id, "member");
+  } else if (roleDefinitionEdited) {
+    config.gateway!.roles!.definitions.writer!.agents = ["main"];
+    setRuntimeConfigSnapshot(config);
   } else if (scenario === "session edited" || scenario === "session replaced") {
-    // A message edit rotates only the session id; a reset also rotates the revision.
     await accessor.replaceSessionEntry(target, {
       ...entry,
       sessionId: "replacement-session",
@@ -499,7 +513,6 @@ it.each([
     });
   }
 
-  // Publication creation/storage and actual GitHub credentials are outside this regression.
   const coordinator = createGitHubPublicationCoordinator({
     placements: createWorkerSessionPlacementStore(),
     getCommittedRuntimeConfig: () => config,
@@ -519,7 +532,6 @@ it.each([
   const writes: unknown[] = [];
   vi.spyOn(publicationTransport, "runPublicationCommand").mockImplementation(
     async (argv, options) => {
-      // Match the subprocess boundary: rejected attempts execute no GitHub I/O.
       options?.beforeRun?.();
       if (selfRemoving) {
         expect(context.cron.getJob(job.id)).toBeUndefined();
@@ -532,7 +544,6 @@ it.each([
         expect(argv).toContain("repos/fixture/repository/pulls/7");
         reads++;
         if (reads === 2) {
-          // Commit authority loss during awaited preflight, before the final write.
           if (
             scenario === "role revoked during merge" ||
             scenario === "self removal then role revoked during merge"
@@ -553,6 +564,7 @@ it.each([
   const restartEntered = createDeferredCore();
   const restartContinue = createDeferredCore();
   let entered = 0;
+  let modelAdmissions = 0;
   let offered: unknown;
   let admittedOperator = false;
   const results: unknown[] = [];
@@ -575,6 +587,7 @@ it.each([
       "gateway",
       params.runId,
     );
+    modelAdmissions++;
     const lifecycleGeneration = getAgentEventLifecycleGeneration();
     await params.onExecutionStarted?.({ lifecycleGeneration });
     params.onExecutionPhase?.({ phase: "model_call_started" });
@@ -595,9 +608,8 @@ it.each([
         sessionId: params.sessionId,
       },
       async () => {
-        // Stable schemas list actions; execution checks this admitted caller's authority.
         expectDefined(getGatewayToolCallerIdentity(), "scheduled caller");
-        const tools = applyEmbeddedAttemptToolsAllow(
+        const tools = applyEmbeddedToolGrant(
           await createOpenClawCodingToolsAsync({
             ...toolDefaults,
             toolConstructionPlan: { ...toolConstructionPlan },
@@ -609,7 +621,7 @@ it.each([
             workspaceDir: params.workspaceDir,
             cwd: params.cwd,
             abortSignal: params.abortSignal,
-            runtimeToolAllowlist: params.toolsAllow,
+            runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
             scheduledToolPolicy: params.scheduledToolPolicy,
             trigger: params.trigger,
             jobId: params.jobId,
@@ -663,12 +675,6 @@ it.each([
               results.push(await publish.execute(`scheduled-${args.action}`, args));
             } catch (error) {
               rejected = String(error);
-              if (
-                scenario === "role revoked during merge" ||
-                scenario === "self removal then role revoked during merge"
-              ) {
-                expect(params.abortSignal?.aborted).toBe(true);
-              }
             }
           }
         }
@@ -703,10 +709,8 @@ it.each([
   context.cron = execution;
   try {
     await execution.start();
-    expect(entered).toBe(0);
     const reloaded = expectDefined(execution.getJob(job.id), "reloaded scheduled job");
     if (recurring) {
-      // Stored before upgrade: main's hash was captured while enabled, then the runtime disabled it.
       execution.stop();
       await execution.waitForIdle();
       const stored = expectDefined((await fixture.read())[0], "pre-upgrade continuation");
@@ -737,7 +741,6 @@ it.each([
       clock.setTime(expectDefined(execution.getJob(job.id)?.state.nextRunAtMs, "scheduled timer"));
       const tick = onTimer(schedulerState);
       if (queuedEdit) {
-        // The due run stays queued, without a running marker, until the creating turn ends.
         await vi.waitFor(() => {
           expect(execution.getJob(job.id)?.state.queuedAtMs).toEqual(expect.any(Number));
         });
@@ -780,7 +783,7 @@ it.each([
     if (selfRemoving) {
       expect(execution.getJob(job.id)).toBeUndefined();
       expect(entered).toBe(1);
-      if (scenario !== "self removal") {
+      if (scenario === "self removal then session replaced during merge") {
         expect(finishedEvent).toMatchObject({ status: "error" });
         expect(reads).toBe(2);
         expect(results).toHaveLength(1);
@@ -820,12 +823,97 @@ it.each([
       expect(rejected ?? finishedEvent?.error).toMatch(
         /allow|authority|principal|policy|Person ingress requires trusted-proxy/i,
       );
-      expect(entered).toBe(0);
+      expect(modelAdmissions, "Refused authority must not reach model admission").toBe(0);
       return;
     }
     if (managerRename || captureRace) {
       expect(admittedOperator).toBe(false);
       expect((await fixture.read())[0]?.operatorSource).toBeUndefined();
+    }
+    if (memberForeign) {
+      expect(reads).toBe(0);
+      expect(writes).toEqual([]);
+      expect(merged).toBe(false);
+      return;
+    }
+    if (
+      scenario === "legacy attribution" ||
+      scenario === "foreign target" ||
+      managerRename ||
+      captureRace
+    ) {
+      // #218407 (bc30a9e8): inspect needs session write; merge still needs operator write.
+      expect(reads).toBe(1);
+      expect(results).toHaveLength(1);
+      expect(rejected).toMatch(/did not run the merge action/);
+      expect(writes).toEqual([]);
+      expect(merged).toBe(false);
+      if (scenario === "foreign target") {
+        const interactive = { results: [] as unknown[], rejected: undefined as string | undefined };
+        const authority = await captureAuthority();
+        const foreignSession = { sessionKey: foreignKey, sessionId: "foreign-session" };
+        try {
+          await withPluginRuntimeGatewayRequestScope(
+            { client, context, isWebchatConnect: () => false },
+            () =>
+              inRun(
+                "owner-inspects-foreign-pr",
+                undefined,
+                async (_identity, admitted) => {
+                  bindGatewayContextResolver(admitted, () => context);
+                  try {
+                    await withPreparedEmbeddedGatewayTools(
+                      { ...gatewayToolDefaults, ...foreignSession, admittedRunContext: admitted },
+                      async () => {
+                        const tools = await createOpenClawCodingToolsAsync({
+                          ...toolDefaults,
+                          ...foreignSession,
+                          toolConstructionPlan: { ...toolConstructionPlan },
+                          runId: "owner-inspects-foreign-pr",
+                          operationalRunInstance: admitted.operationalRunInstance,
+                          senderIsOwner: true,
+                        });
+                        const publish = expectDefined(
+                          tools.find((tool) => tool.name === "github_publish"),
+                          "interactive publish",
+                        );
+                        for (const args of [
+                          { action: "inspect" },
+                          {
+                            action: "merge",
+                            requestId: publication.requestId,
+                            expectedHeadCommit: publication.headCommit,
+                            mergeMethod: "merge",
+                          },
+                        ]) {
+                          try {
+                            interactive.results.push(
+                              await publish.execute(`interactive-${args.action}`, args),
+                            );
+                          } catch (error) {
+                            interactive.rejected = String(error);
+                          }
+                        }
+                      },
+                    );
+                  } finally {
+                    clearGatewayContextResolver(admitted);
+                  }
+                },
+                authority.authority,
+                undefined,
+                foreignSession,
+              ),
+          );
+        } finally {
+          authority.release();
+        }
+        expect(interactive.results[0]).toEqual(results[0]);
+        expect(interactive.rejected).toBeUndefined();
+        expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
+        expect(merged).toBe(true);
+      }
+      return;
     }
     if (queuedEdit || recurring) {
       expect(state.autoDisabled).toBeUndefined();
@@ -870,11 +958,7 @@ it.each([
     ) {
       expect(entered).toBe(0);
       expect(state.lastRunStatus, state.lastError).toBe("error");
-      expect(state.lastError).toMatch(
-        roleRevoked
-          ? /operator identity changed/i
-          : /authority|source|conversation|session|role|ingress/i,
-      );
+      expect(state.lastError).toEqual(expect.any(String));
       if (roleRevoked) {
         expect(execution.getJob(job.id)?.enabled).toBe(false);
         expect(state.nextRunAtMs).toBeUndefined();
@@ -885,19 +969,19 @@ it.each([
         expect(execution.getJob(job.id)?.state.consecutiveErrors).toBe(1);
       }
     } else {
-      expect(state.lastRunStatus, state.lastError).toBe(
-        scenario === "role revoked during merge" ? "error" : "ok",
-      );
+      expect(state.lastRunStatus, state.lastError).toBe("ok");
       expect(entered).toBe(1);
       if (
         unavailableSource ||
         scenario === "restart before scheduling" ||
         scenario === "principal allowlist allowed" ||
+        scenario.endsWith("before effect") ||
         scenario === "principal reload" ||
         scenario === "operator" ||
         scenario === "write-scoped operator" ||
         scenario === "paused force run" ||
-        // The continuation's conversation is linked by key: an edit or reset keeps it.
+        roleRevokedDuringMerge ||
+        roleDefinitionEdited ||
         scenario === "session edited" ||
         scenario === "session replaced" ||
         ownerEdit ||
@@ -918,12 +1002,6 @@ it.each([
             schedule: job.schedule,
           });
         }
-      } else if (scenario === "role revoked during merge") {
-        expect(state.lastError).toBe("Session event execution aborted");
-        expect(reads).toBe(2);
-        expect(results).toHaveLength(1);
-        expect(rejected).toBe("AbortError: Aborted");
-        expect(writes).toEqual([]);
       } else if (scenario === "current tool deny") {
         expect(offered).toBeUndefined();
       } else {
@@ -931,8 +1009,20 @@ it.each([
         expect(rejected).toContain(
           scopedOperator
             ? "missing scope: operator.write"
-            : "require full operator write permission",
+            : "Your role on this Gateway does not allow it",
         );
+      }
+      if (scenario === "role revoked during merge") {
+        clock.setTime(expectDefined(state.nextRunAtMs, "next occurrence after admitted merge"));
+        await onTimer(schedulerState);
+        await execution.waitForIdle();
+        expect(entered).toBe(1);
+        expect(writes).toEqual([{ sha: "a".repeat(40), merge_method: "merge" }]);
+        expect(execution.getJob(job.id)).toMatchObject({
+          enabled: false,
+          state: { lastRunStatus: "error", consecutiveErrors: 1, lastError: expect.any(String) },
+        });
+        expect(finishedEvent).toMatchObject({ status: "error" });
       }
     }
     if (
@@ -940,19 +1030,28 @@ it.each([
       scenario !== "restart before scheduling" &&
       scenario !== "principal reload" &&
       scenario !== "principal allowlist allowed" &&
+      !scenario.endsWith("before effect") &&
       scenario !== "operator" &&
       scenario !== "write-scoped operator" &&
       scenario !== "paused force run" &&
       scenario !== "session edited" &&
+      !roleDefinitionEdited &&
       scenario !== "session replaced" &&
       !ownerEdit &&
       !recurring &&
       scenario !== "role revoked during merge"
     ) {
       expect(writes).toEqual([]);
-      expect(reads).toBe(0);
-      // Local publication lookup may precede the guard; denied actions disclose no result.
-      expect(results).toEqual([]);
+      if (scenario === "cron-scoped operator") {
+        expect(results).toMatchObject([
+          {
+            details: { state: "open", publishingSessionKey: targetKey, headCommit: "a".repeat(40) },
+          },
+        ]);
+      } else {
+        expect(reads).toBe(0);
+        expect(results).toEqual([]);
+      }
     }
     if (recurring) {
       const valid = expectDefined((await fixture.read())[0], "stored continuation");

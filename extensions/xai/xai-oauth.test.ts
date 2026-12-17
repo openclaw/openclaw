@@ -14,7 +14,7 @@ import { fetch as undiciFetch, MockAgent, type Dispatcher } from "undici";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyXaiConfig } from "./onboard.js";
 import { buildXaiProvider } from "./provider-catalog.js";
-import { createXaiDeviceCodeAuthMethod, createXaiOAuthAuthMethod } from "./xai-oauth-entry.js";
+import { createXaiOAuthAuthMethod } from "./xai-oauth-entry.js";
 import { refreshXaiOAuthCredential } from "./xai-oauth.js";
 
 const XAI_OAUTH_CLIENT_ID = "b1a00492-073a-47ea-816f-4c329264a828";
@@ -306,7 +306,6 @@ describe("xAI OAuth", () => {
         async (input, init?: RequestInit & { dispatcher?: Dispatcher }) => {
           expect(requestUrl(input)).toBe(TOKEN_URL);
           assert(init?.dispatcher, "expected proxy dispatcher");
-          // The fixture refuses this destination before opening any upstream socket.
           await expect(
             undiciFetch(requestUrl(input), {
               ...init,
@@ -454,6 +453,38 @@ describe("xAI OAuth", () => {
       tokenEndpoint: TOKEN_URL,
     });
   });
+
+  it.each(["Work", undefined])(
+    "does not overwrite the saved label %s on refresh",
+    async (label) => {
+      mockResponses(
+        jsonResponse({
+          access_token: "access-2",
+          refresh_token: "refresh-2",
+          id_token: createJwt({ sub: "account-1", name: "Provider name" }),
+          expires_in: 120,
+        }),
+      );
+      const result = await refreshXaiOAuthCredential({
+        type: "oauth",
+        provider: "xai",
+        access: "access-1",
+        refresh: "refresh-1",
+        expires: 100,
+        accountId: "account-1",
+        tokenEndpoint: TOKEN_URL,
+        ...(label ? { displayName: label } : {}),
+      });
+
+      expect(result).toMatchObject({
+        access: "access-2",
+        refresh: "refresh-2",
+        accountId: "account-1",
+      });
+      expect(result.displayName).toBe(label);
+      expect(fetchImpl).toHaveBeenCalledOnce();
+    },
+  );
 
   it.each([
     [LEGACY_TOKEN_URL, XAI_OAUTH_DISCOVERY_URL, "discovery unavailable"],
@@ -692,10 +723,7 @@ describe("xAI OAuth", () => {
     expect(message).toContain("\nCode: ABCD-1234\n");
     expect(openUrl).toHaveBeenCalledWith(VERIFY_URL);
   });
-  function startLogin(
-    tokenResponse: (init: RequestInit) => Response | Promise<Response>,
-    alias = false,
-  ) {
+  function startLogin(tokenResponse: (init: RequestInit) => Response | Promise<Response>) {
     vi.useFakeTimers();
     fetchImpl.mockReset();
     const controller = new AbortController();
@@ -719,7 +747,7 @@ describe("xAI OAuth", () => {
       responses.push(response);
       return response;
     });
-    const outcome = (alias ? createXaiDeviceCodeAuthMethod() : createXaiOAuthAuthMethod())
+    const outcome = createXaiOAuthAuthMethod()
       .run(loginContext({ credentialOnly: true, signal: controller.signal }))
       .then(
         (value) => ({ value }),
@@ -752,28 +780,24 @@ describe("xAI OAuth", () => {
       name: `invalid token schema ${JSON.stringify(value)}`,
       bytes: Buffer.from(JSON.stringify(value)),
     })),
-  ])("decodes $name across byte boundaries through both public choices", async ({ bytes }) => {
-    for (const alias of [false, true]) {
-      const login = startLogin(
-        () =>
-          streamResponse({
-            start(stream) {
-              for (const byte of bytes) {
-                stream.enqueue(Uint8Array.of(byte));
-              }
-              stream.close();
-            },
-          }),
-        alias,
-      );
-      await expectRejected(
-        login,
-        3,
-        expect.objectContaining({
-          message: expect.stringContaining("token response is missing"),
-        }),
-      );
-    }
+  ])("decodes $name across byte boundaries", async ({ bytes }) => {
+    const login = startLogin(() =>
+      streamResponse({
+        start(stream) {
+          for (const byte of bytes) {
+            stream.enqueue(Uint8Array.of(byte));
+          }
+          stream.close();
+        },
+      }),
+    );
+    await expectRejected(
+      login,
+      3,
+      expect.objectContaining({
+        message: expect.stringContaining("token response is missing"),
+      }),
+    );
   });
 
   it("cancels a streamed response above the byte cap before accepting credentials", async () => {
@@ -814,7 +838,28 @@ describe("xAI OAuth", () => {
     } else {
       await vi.advanceTimersByTimeAsync(stalled ? 30_000 : 8_000);
     }
-    await expectRejected(login, stalled || cancel ? 3 : 10);
+    await expectRejected(
+      login,
+      stalled || cancel ? 3 : 10,
+      stalled
+        ? expect.any(Error)
+        : cancel
+          ? new Error("cancelled by user")
+          : expect.objectContaining({ reason: "device_code_expired" }),
+    );
+  });
+
+  it.each([
+    ["access_denied", "device_code_denied"],
+    ["authorization_denied", "device_code_denied"],
+    ["expired_token", "device_code_expired"],
+  ])("ends device-code sign-in on %s as %s", async (error, reason) => {
+    const login = startLogin(() => jsonResponse({ error }, 400));
+    await expectRejected(
+      login,
+      3,
+      expect.objectContaining({ name: "ProviderAuthFailure", reason }),
+    );
   });
 
   it("preserves authorization_pending and slow_down pacing before valid tokens", async () => {
@@ -842,25 +887,18 @@ describe("xAI OAuth", () => {
 
   it("keeps device-code polling deadline monotonic so a wall-clock jump cannot end authorization early", async () => {
     const login = startLogin(() => jsonResponse({ error: "authorization_pending" }, 400));
-    await login.requested.promise; // first token poll complete
+    await login.requested.promise;
     await vi.advanceTimersByTimeAsync(0);
     await vi.advanceTimersByTimeAsync(0);
     expect(login.pollTimes).toHaveLength(1);
 
-    // Jump the wall clock forward by 60s. A Date.now()-seeded deadline would now
-    // read as already expired and terminate the loop; a monotonic deadline is
-    // unaffected and must keep polling at the normal interval.
     vi.setSystemTime(Date.now() + 60_000);
-    // Advance the normal poll interval; the extra 0ms advances flush the awaited
-    // continuation that resumes the poll loop.
     for (let i = 0; i < 12 && login.pollTimes.length < 2; i++) {
       await vi.advanceTimersByTimeAsync(250);
       await vi.advanceTimersByTimeAsync(0);
       await vi.advanceTimersByTimeAsync(0);
     }
 
-    // The next poll must still fire at the normal interval instead of being
-    // aborted by the (fake) wall-clock jump.
     expect(login.pollTimes.length).toBeGreaterThan(1);
     login.controller.abort();
     await expect(login.outcome).resolves.toMatchObject({ error: expect.any(Error) });

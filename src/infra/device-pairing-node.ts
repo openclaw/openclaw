@@ -1,4 +1,3 @@
-// Node surface policy runs in the pairing worker; reconnect claims belong to the live Gateway.
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { NodeHostStats } from "../shared/node-host-stats.js";
@@ -107,7 +106,6 @@ export async function listNodePairing(
   );
 }
 
-/** Claim the committed pending revision without waiting for unrelated pairing writes. */
 export async function beginNodePairingConnect(
   nodeId: string,
   baseDir?: string,
@@ -176,7 +174,6 @@ export function requestNodePairing(
   );
 }
 
-/** An unchanged reconnect supersedes earlier cleanup ownership without writing the row. */
 export async function reusePendingNodePairingForReconnect(
   req: NodePairingRequestInput,
   cleanupClaim: NodePairingCleanupClaim | undefined,
@@ -232,7 +229,6 @@ export async function approveNodePairing(
       baseDir,
       onAuthorityRefused: () => null,
       onNodeApproved: options.onApproved,
-      // Automatic grants must retain their policy authority through lock and worker waits.
       assertCurrent: () => {
         if (options.isApprovalCurrent?.() === false) {
           throw new DevicePairingAuthorityRefusedError("node approval policy changed");

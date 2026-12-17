@@ -1,5 +1,6 @@
 package ai.openclaw.app.ui.chat
 
+import ai.openclaw.app.gateway.GatewayTlsParams
 import ai.openclaw.app.gateway.GatewayTlsTestObservation
 import ai.openclaw.app.gateway.closeGatewayTlsTestClients
 import ai.openclaw.app.gateway.gatewayTlsTestFixture
@@ -35,7 +36,7 @@ class ChatInlineWidgetTlsTest {
   private suspend fun assertWidgetFetch(case: TlsCase) {
     val fixture = gatewayTlsTestFixture(blocklisted = case == TlsCase.BLOCKLISTED)
     val observation = GatewayTlsTestObservation()
-    val productionClient = requireNotNull(buildWidgetClient(if (case == TlsCase.WRONG) fixture.wrongFingerprint else fixture.fingerprint))
+    val productionClient = buildWidgetClient(GatewayTlsParams(if (case == TlsCase.WRONG) fixture.wrongFingerprint else fixture.fingerprint))
     val client = observation.observe(productionClient)
     MockWebServer().use { server ->
       try {

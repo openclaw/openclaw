@@ -36,6 +36,7 @@ import type {
 
 vi.hoisted(() => vi.resetModules());
 const worker = vi.hoisted(() => ({
+  releaseRetainedResources: vi.fn<() => void>(),
   read: vi.fn<(input: OpenClawStateReadRequest) => Promise<OpenClawStateReadReply>>(),
   explicitSqliteCloseReleasesNativeResources: true,
   decided: true,
@@ -48,12 +49,15 @@ vi.mock("../infra/bun-sqlite-library.js", async (importOriginal) => ({
     reason: "test policy",
   }),
 }));
+// mock-isolation: expose the real worker handler and its endpoint retirement callback in this isolate.
 vi.mock("../infra/worker-task-server.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../infra/worker-task-server.js")>()),
   serveOwnedWorkerTasks(
     handler: (input: OpenClawStateReadRequest) => Promise<OpenClawStateReadReply>,
+    options: { releaseRetainedResources: () => void },
   ) {
     worker.read.mockImplementation(handler);
+    worker.releaseRetainedResources.mockImplementation(options.releaseRetainedResources);
   },
 }));
 import "./openclaw-state-read.worker.js";
@@ -272,22 +276,17 @@ it.skipIf(typeof sqlite.requireNodeSqlite().DatabaseSync.prototype.setAuthorizer
   },
 );
 
-it("reuses one idle timer and expires the reader after its last completed read", () => {
-  const { read, value } = fixture();
-  const timers = vi.spyOn(globalThis, "setTimeout");
-  const reader = read(({ db }) => db);
-  for (let index = 0; index < 3; index++) {
-    vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS - 1);
-    expect(value()).toBe(1);
-    expect(reader.isOpen).toBe(true);
-  }
-  expect(timers.mock.calls.filter(([, delay]) => delay === SQLITE_IDLE_HANDLE_TTL_MS)).toHaveLength(
-    1,
-  );
-  vi.advanceTimersByTime(SQLITE_IDLE_HANDLE_TTL_MS - 1);
-  expect(reader.isOpen).toBe(true);
-  vi.advanceTimersByTime(1);
-  expect(reader.isOpen).toBe(false);
+it("releases only idle state readers when a shared endpoint retires", () => {
+  const held = fixture();
+  const idleReader = fixture().read(({ db }) => db);
+  const heldReader = held.read(({ db }) => {
+    worker.releaseRetainedResources();
+    expect(idleReader.isOpen).toBe(false);
+    expect(db.prepare("SELECT value FROM sample").get()?.value).toBe(1);
+    return db;
+  });
+  worker.releaseRetainedResources();
+  expect(heldReader.isOpen).toBe(false);
 });
 
 it("retries idle reader disposal while other databases remain active", () => {

@@ -9,9 +9,14 @@ import {
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
-import { withBackupFixture, withDatabase } from "./backup-create-family.test-support.js";
+import {
+  isolateBackupScratch,
+  withBackupFixture,
+  withDatabase,
+} from "./backup-create-family.test-support.js";
 import { createBackupArchive } from "./backup-create.js";
 import { listArchiveEntries } from "./backup-create.test-support.js";
+import type { BackupProgressEvent } from "./backup-progress.js";
 import { createBackupSqliteSnapshotPlan } from "./backup-sqlite-snapshot.js";
 
 const PRIVACY_MARKER = ".openclaw-private-update-capture";
@@ -47,6 +52,7 @@ describe.skipIf(process.platform === "win32")("backup SQLite discovery performan
     "skips unreadable excluded siblings of a protected config",
     async () => {
       await withBackupFixture({ prefix: "openclaw-backup-excluded-sibling-" }, async (state) => {
+        await isolateBackupScratch(state);
         const configPath = state.statePath("tmp", "openclaw.json");
         const excludedPath = state.statePath("tmp", "cache.bin");
         await fs.mkdir(path.dirname(configPath), { recursive: true });
@@ -72,6 +78,7 @@ describe.skipIf(process.platform === "win32")("backup SQLite discovery performan
 
   it("keeps privacy admission proportional to worktree directories while archiving dirty files", async () => {
     await withBackupFixture({ prefix: "openclaw-backup-worktree-discovery-" }, async (state) => {
+      await isolateBackupScratch(state);
       openOpenClawStateDatabase({ env: state.env });
       closeOpenClawStateDatabase();
 
@@ -148,18 +155,61 @@ describe.skipIf(process.platform === "win32")("backup SQLite discovery performan
           fs.writeFile(path.join(packageDirectory, `module-${index}.js`), "export {};\n"),
         ),
       );
-      const spawn = vi.spyOn(childProcess, "spawnSync");
+      using spawn = vi.spyOn(childProcess, "spawnSync");
+      using readdir = vi.spyOn(fs, "readdir");
+      const progress: BackupProgressEvent[] = [];
+      const editedFiles = sourceDirectories.map((directory) =>
+        path.join(directory, "generated-0.ts"),
+      );
+      let edited = false;
       const { probes: fileProbes, result: archive } = await countProbes(
         (target) => target === durableFile,
-        () => createBackupArchive({ output: state.path("backup.tar.gz"), includeWorkspace: false }),
+        () =>
+          createBackupArchive({
+            output: state.path("backup.tar.gz"),
+            includeWorkspace: false,
+            onProgress: (event) => {
+              progress.push(event);
+              if (!edited && event.stage === "sqlite-online-copy" && event.phase === "start") {
+                for (const file of editedFiles) {
+                  fsSync.appendFileSync(file, "export const changed = true;\n");
+                }
+                edited = true;
+              }
+            },
+          }),
       );
       expect(fileProbes).toBe(1);
       const headerProbes = spawn.mock.calls.filter(
         ([, args]) =>
           Array.isArray(args) && /[/\\]sqlite-header-probe\.worker\.[jt]s$/.test(args.at(-1) ?? ""),
       );
-      // Global capture discovers aliases before the final, registry-backed inventory.
       expect(headerProbes).toHaveLength(2);
+      const input = headerProbes[1]?.[2]?.input;
+      const rechecked: unknown = typeof input === "string" ? JSON.parse(input) : undefined;
+      expect(rechecked).toHaveLength(editedFiles.length);
+      expect(rechecked).toEqual(expect.arrayContaining(editedFiles));
+      for (const directory of sourceDirectories) {
+        expect(
+          readdir.mock.calls.filter(
+            ([target, options]) =>
+              target === directory && typeof options === "object" && options?.withFileTypes,
+          ),
+        ).toHaveLength(1);
+      }
+      const discoveryDone = progress.findIndex(
+        ({ stage, phase }) => stage === "sqlite-discovery" && phase === "done",
+      );
+      expect(progress[discoveryDone]?.discovery).toEqual({
+        directories: expect.any(Number),
+        files: expect.any(Number),
+        probes: expect.any(Number),
+      });
+      expect(progress[discoveryDone]?.discovery?.files).toBeGreaterThan(480);
+      expect(progress[discoveryDone]?.discovery?.probes).toBeGreaterThan(480);
+      expect(discoveryDone).toBeLessThan(
+        progress.findIndex(({ stage }) => stage === "sqlite-source-acquisition"),
+      );
       const entries = await listArchiveEntries(archive.archivePath);
       expect(entries.some((entry) => entry.endsWith("/node_modules/root-dep/module-7.js"))).toBe(
         true,

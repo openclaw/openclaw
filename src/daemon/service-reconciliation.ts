@@ -9,6 +9,7 @@ import { captureGatewayServiceDefinitionBackup } from "./service-definition-back
 import {
   gatewayServiceCommandMatchesRoot,
   resolveGatewayServiceInstallationRefreshRoot,
+  resolveServiceEntrypoint,
 } from "./service-layout.js";
 import { withGatewayServiceOperationLock } from "./service-operation-lock.js";
 import { settleGatewayServiceRebind } from "./service-rebind.js";
@@ -25,7 +26,6 @@ import {
 } from "./service-update-authority.js";
 import { readGatewayServiceState, resolveGatewayService } from "./service.js";
 
-/** Update repair shares the ordinary installer, retaining only facts needed for recovery. */
 export async function reconcileGatewayServiceDefinition(params: {
   env: GatewayServiceEnv;
   root: string | undefined;
@@ -33,12 +33,12 @@ export async function reconcileGatewayServiceDefinition(params: {
   expectedCommand: GatewayServiceExpectedCommand;
   install: (hooks: GatewayServiceDefinitionTransactionHooks) => Promise<void>;
   warn: (message: string) => void;
+  keepOperatorEdits?: boolean;
 }): Promise<GatewayServiceDefinitionBackupReceipt> {
   return await withGatewayServiceOperationLock(params.env, async (assertCurrent) => {
     let warningIndex = 0;
     const warn = (message: string) => {
       params.warn(message);
-      // Published updaters discard installer stdout; their existing ledger owns warnings too.
       const runId = process.env[UPDATE_RUN_ID_ENV];
       if (runId && !isUpdateOwnedGatewayServiceCommand()) {
         try {
@@ -65,6 +65,7 @@ export async function reconcileGatewayServiceDefinition(params: {
     const inspectHint = `Run ${formatCliCommand("openclaw gateway status --deep", params.env)} before retrying after the active maintenance or update finishes.`;
     let keys: string[] = [];
     let preservePolicy: string[] = [];
+    let execStartOnly = false;
     const transaction = await captureGatewayServiceDefinitionBackup({
       env: params.env,
       command,
@@ -84,7 +85,18 @@ export async function reconcileGatewayServiceDefinition(params: {
           roots.map((root) => gatewayServiceCommandMatchesRoot(root, command)),
         );
         assertCurrent();
-        if (!ownership.includes(true)) {
+        let matchesInstallation = ownership.includes(true);
+        const entrypoint = resolveServiceEntrypoint(command);
+        if (!matchesInstallation && params.root && entrypoint) {
+          const { isRetiredPnpmGenerationOfInstall } =
+            await import("../infra/update-global-pnpm-retired.js");
+          matchesInstallation = await isRetiredPnpmGenerationOfInstall({
+            entrypoint,
+            activeRoot: params.root,
+          });
+          assertCurrent();
+        }
+        if (!matchesInstallation) {
           const state = await readGatewayServiceState(resolveGatewayService(), {
             env: params.env,
             requireEffective: true,
@@ -122,7 +134,6 @@ export async function reconcileGatewayServiceDefinition(params: {
           audit.definitionDrift?.filter(
             (fact) =>
               fact.kind === "unknown-edit" &&
-              // Drop-ins are guarded inputs, never installer publication targets.
               !(
                 process.platform === "linux" &&
                 command.sourcePath &&
@@ -131,6 +142,15 @@ export async function reconcileGatewayServiceDefinition(params: {
                 command.definitionPaths?.includes(fact.sourcePath)
               ),
           ) ?? [];
+        execStartOnly = Boolean(
+          params.keepOperatorEdits && edits.length && !audit.definitionDriftError,
+        );
+        if (execStartOnly) {
+          warn(
+            `${edits.map((fact) => fact.message).join(" ")} Only ExecStart changes in this edited service definition; every other setting stays.`,
+          );
+          return;
+        }
         if (audit.definitionDriftError || edits.length) {
           throw new Error(
             [audit.definitionDriftError, ...edits.map((fact) => `${fact.key}: ${fact.message}`)]
@@ -170,12 +190,19 @@ export async function reconcileGatewayServiceDefinition(params: {
       try {
         return await withGatewayServiceInstallationRecovery(
           async () => {
-            await params.install({ ...transaction.hooks, preservePolicy });
+            const taskPolicy = transaction.receipt.task?.afterPolicySha256;
+            await params.install({ ...transaction.hooks, preservePolicy, execStartOnly });
             assertCurrent();
             const receipt = await transaction.finish();
-            warn(
-              `${keys.length ? `Reconciled Gateway service definition: ${keys.join(", ")}.` : "Refreshed Gateway service definition."} Backup: ${transaction.backupPaths.join(", ")}`,
-            );
+            const kept =
+              taskPolicy !== undefined && receipt.task?.afterPolicySha256 === taskPolicy
+                ? keys.filter((key) =>
+                    /^(?:RegistrationInfo|Triggers|Principals|Settings|Actions)\./u.test(key),
+                  )
+                : [];
+            const applied = keys.filter((key) => !kept.includes(key));
+            const outcome = `${applied.length ? `Reconciled Gateway service definition: ${applied.join(", ")}.` : "Refreshed Gateway service definition."}${kept.length ? ` Scheduled Task settings were left unchanged: ${kept.join(", ")}. Run ${formatCliCommand("openclaw doctor --fix", params.env)} from a terminal opened with Run as administrator to apply them.` : ""}`;
+            warn(`${outcome} Backup: ${transaction.backupPaths.join(", ")}`);
             return receipt;
           },
           async () => {

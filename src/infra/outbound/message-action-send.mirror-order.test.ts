@@ -1,4 +1,3 @@
-// Failed sends must not rewrite the main session's route or mint a conversation identity.
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withinTest } from "../../../test/helpers/promise.js";
@@ -84,7 +83,6 @@ describe("confirmed outbound route and transcript ownership", () => {
       outbound: {
         deliveryMode: "direct",
         sendMedia,
-        // The plugin action path above owns the send; core delivery must not run.
         sendText: async () => {
           throw new Error("unexpected core sendText");
         },
@@ -149,7 +147,6 @@ describe("confirmed outbound route and transcript ownership", () => {
         sessionKey: destinationKey,
         sessionId: destination!.entry.sessionId,
       }).filter((event) => isCanonicalSessionTranscriptEntry(event) && event.type === "message");
-      // Three visible sends are three conversation rows, even when their text matches.
       expect(rows).toHaveLength(3);
       for (const row of rows) {
         expect(row).toMatchObject({
@@ -163,7 +160,6 @@ describe("confirmed outbound route and transcript ownership", () => {
         new Set(rows.map((row) => JSON.stringify(row).match(/"idempotencyKey":"([^"]+)"/)?.[1]))
           .size,
       ).toBe(3);
-      // The producing conversation gains no copy of the sends.
       expect(
         loadTranscriptEventsSync(transcriptScope()).filter(
           (event) => isCanonicalSessionTranscriptEntry(event) && event.type === "message",
@@ -226,7 +222,7 @@ describe("confirmed outbound route and transcript ownership", () => {
       executionMode = "local";
     });
 
-    it("records a send during the destination turn, outside the source writer", async ({
+    it("does not write delegated history while the destination turn is active", async ({
       signal,
     }) => {
       const target = {
@@ -252,12 +248,7 @@ describe("confirmed outbound route and transcript ownership", () => {
         expect(sent.result.handledBy).toBe("plugin");
         expect(gatewayRequest).toHaveBeenCalledOnce();
         expect(handleAction).not.toHaveBeenCalled();
-        // The destination's active turn does not delay its confirmed history.
-        expect(transcriptMessages(OTHER_SESSION_KEY)).toEqual([
-          expect.objectContaining({
-            message: expect.objectContaining({ content: [{ type: "text", text: "card details" }] }),
-          }),
-        ]);
+        expect(transcriptMessages(OTHER_SESSION_KEY)).toEqual([]);
         expect(transcriptMessages(MAIN_SESSION_KEY)).toEqual([]);
         turnGate.release();
         await withinTest(turn, signal);

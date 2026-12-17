@@ -10,6 +10,7 @@ import {
   type DiagnosticEventPayload,
 } from "../infra/diagnostic-events.js";
 import { sendMessage } from "../infra/outbound/message.js";
+import * as logger from "../logger.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import {
   claimExecApprovalFollowupRuntimeHandoff,
@@ -33,20 +34,20 @@ const runId = "exec-approval-followup:req-1:nonce:nonce-test";
 const pending = { ...route, internalRuntimeHandoffId: "handoff-test", idempotencyKey: runId };
 type Followup = Parameters<typeof sendExecApprovalFollowup>[0];
 
-function send(overrides: Partial<Followup> = {}) {
+function send(overrides: Partial<Followup>) {
   return sendExecApprovalFollowup({ approvalId, sessionKey, resultText: finished, ...overrides });
 }
 function direct(overrides: Partial<Followup> = {}) {
   return send({ ...route, sessionKey: undefined, ...overrides });
 }
-function agentArgs(expected: Record<string, unknown> = {}) {
+function agentArgs(expected: Record<string, unknown>) {
   const call = vi.mocked(callGatewayTool).mock.calls[0];
   expect(call?.[0]).toBe("agent");
   const params = requireRecord(call?.[2], "agent params");
   expect(params).toMatchObject(expected);
   return params;
 }
-function directArgs(expected: Record<string, unknown> = {}) {
+function directArgs(expected: Record<string, unknown>) {
   const params = requireRecord(vi.mocked(sendMessage).mock.calls[0]?.[0], "direct params");
   expect(params).toMatchObject({
     gatewayOwnedDelivery: true,
@@ -250,6 +251,32 @@ describe("exec approval followup", () => {
       await expect(direct()).rejects.toThrow(error);
     },
   );
+
+  it("records failed followup delivery once", async () => {
+    const warning = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+    vi.mocked(sendMessage).mockRejectedValue(new Error("synthetic delivery failure"));
+    const target = { approvalId: "req-delivery-warning", ...route, direct: true };
+    await expect(sendExecApprovalFollowupResult(target, finished)).resolves.toBeUndefined();
+    await expect(sendExecApprovalFollowupResult(target, finished)).resolves.toBeUndefined();
+    expect(warning).toHaveBeenCalledExactlyOnceWith(
+      "exec approval followup dispatch failed (id=req-delivery-warning): synthetic delivery failure",
+    );
+  });
+
+  it("suppresses expired approval delivery warnings", async () => {
+    const warning = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+    vi.mocked(sendMessage).mockRejectedValue(
+      Object.assign(new Error("approval not found"), { gatewayCode: "APPROVAL_NOT_FOUND" }),
+    );
+    await expect(
+      sendExecApprovalFollowupResult(
+        { approvalId: "req-expired-warning", ...route, direct: true },
+        finished,
+      ),
+    ).resolves.toBeUndefined();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    expect(warning).not.toHaveBeenCalled();
+  });
 
   it("provides a summary when a no-session completion has no output", async () => {
     await direct({ resultText: "Exec finished (gateway id=req-1, code 0)" });

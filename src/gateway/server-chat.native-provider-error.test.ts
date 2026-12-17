@@ -17,12 +17,110 @@ import { createAgentEventTestHarness } from "./server-chat.agent-events.test-har
 
 afterEach(() => vi.useRealTimers());
 
-it("preserves opaque provider codes through deferred terminal chat publication", async () => {
+it("publishes the sender notice instead of a private account diagnostic", async () => {
+  const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+  onTestFinished(() => h.handler.dispose());
+  const runId = "required-account";
+  h.register(runId, "agent:main:main", runId);
+  const errorNotice = "This model route requires an API key.";
+  await h.emit(runId, "lifecycle", {
+    phase: "error",
+    executionSettled: true,
+    error: 'Auth profile "openai:private" cannot serve this route.',
+    errorObservation: {
+      provider: "openai",
+      providerErrorMessagePreview: 'Auth profile "openai:private" cannot serve this route.',
+    },
+    errorNotice,
+    summaryAsTitle: true,
+  });
+  expect(h.chat().at(-1)?.[1]).toMatchObject({ state: "error", errorMessage: errorNotice });
+  expect(h.agent().at(-1)?.[1]).toMatchObject({ data: { error: errorNotice } });
+  expect(JSON.stringify([h.chat().at(-1)?.[1], h.agent().at(-1)?.[1]])).not.toContain(
+    "openai:private",
+  );
+});
+
+it.each([
+  undefined,
+  "Selected skill resources exceed the 8 MiB delivery limit. Select fewer skills, then try again.",
+])(
+  "hides raw errors but preserves authored recovery notices with direct details off: %s",
+  async (errorNotice) => {
+    const { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot } =
+      await import("../config/runtime-snapshot.js");
+    setRuntimeConfigSnapshot({ messages: { providerErrorDetails: { direct: false } } });
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+    onTestFinished(() => h.handler.dispose());
+    const runId = "raw-provider-opt-out";
+    h.register(runId, "agent:main:main", runId);
+    const data = {
+      phase: "error",
+      executionSettled: true,
+      error: "Provider refused synthetic-private-reason",
+      errorNotice,
+      errorObservation: {
+        provider: "fixture",
+        httpStatus: 502,
+        providerErrorMessagePreview: "synthetic-private-reason",
+      },
+    };
+    await h.emit(runId, "lifecycle", data);
+    expect(h.chat().at(-1)?.[1]).toMatchObject({
+      state: "error",
+      errorMessage: errorNotice ?? "Your request couldn't be completed.",
+      errorDetail: { provider: "fixture", httpStatus: 502 },
+    });
+    expect(h.agent().at(-1)?.[1]).toMatchObject({
+      data: {
+        error: errorNotice ?? "Your request couldn't be completed.",
+        errorObservation: { httpStatus: 502 },
+      },
+    });
+    expect(JSON.stringify([h.chat(), h.agent()])).not.toContain("synthetic-private-reason");
+    expect(data.error).toContain("synthetic-private-reason");
+    expect(data.errorObservation.providerErrorMessagePreview).toBe("synthetic-private-reason");
+  },
+);
+
+it("keeps sanitized provider details alongside a provider-authored error notice", async () => {
+  const h = createAgentEventTestHarness({ lifecycleErrorRetryGraceMs: 0 });
+  onTestFinished(() => h.handler.dispose());
+  const runId = "provider-notice";
+  h.register(runId, "agent:main:main", runId);
+  const errorObservation = {
+    provider: "fixture",
+    httpStatus: 401,
+    providerErrorCode: "invalid_api_key",
+    providerErrorMessagePreview: "Incorrect API key provided.",
+  };
+  const errorNotice = "This provider needs a new sign-in.";
+  await h.emit(runId, "lifecycle", {
+    phase: "error",
+    executionSettled: true,
+    error: "401 Incorrect API key provided.",
+    providerAuthoredErrorNotice: true,
+    errorNotice,
+    errorObservation,
+    summaryAsTitle: true,
+  });
+  expect(h.chat().at(-1)?.[1]).toMatchObject({
+    errorMessage: errorNotice,
+    errorDetail: errorObservation,
+  });
+  expect(h.agent().at(-1)?.[1]).toMatchObject({ data: { error: errorNotice, errorObservation } });
+});
+
+it("preserves the recognized usage-limit code and deadline through deferred chat publication", async () => {
   const code = "subscription_sharing_workplace_individual_usage_limit_exceeded";
   vi.useFakeTimers();
+  vi.setSystemTime(1_800_000_000_000);
   const assistant = makeAssistantMessageFixture({
     ...projectProviderError({ status: 429, code, message: "Usage limit reached" }),
     content: [],
+    model: "test-model",
+    retryAfterMs: 37_000,
   });
   const ctx = createContext(assistant);
   ctx.params.terminalLifecyclePhase = "finishing";
@@ -55,9 +153,11 @@ it("preserves opaque provider codes through deferred terminal chat publication",
     state: "error",
     errorDetail: {
       provider: "openai",
+      model: "test-model",
       providerErrorCode: code,
       httpStatus: 429,
       failoverReason: "rate_limit",
+      rateLimitResetAt: 1_800_000_037_000,
     },
   });
   expect(payload?.errorMessage).not.toContain(code);
@@ -221,7 +321,6 @@ it.each(["pre-start", "immediate", "deferred"] as const)(
     if (mode !== "pre-start") {
       expect(payload?.errorDetail).toMatchObject({ provider: "openai", model: "fixture-model" });
     }
-    // Only an accepted turn can have the partial assistant output projected below.
     if (mode !== "immediate") {
       return;
     }

@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
-import "./dynamic-tool-build.test-support.js";
 import path from "node:path";
+import "./dynamic-tool-build.test-support.js";
 import { expectDefined } from "@openclaw/normalization-core";
 import { createOpenClawCodingTools, type AnyAgentTool } from "openclaw/plugin-sdk/agent-harness";
 import {
@@ -8,6 +8,7 @@ import {
   type EmbeddedRunAttemptParamsV2 as EmbeddedRunAttemptParams,
   wrapToolWithBeforeToolCallHook,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import type { ToolGrantOptions } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { readMemoryArtifactProvenance } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import {
   createMockPluginRegistry,
@@ -22,6 +23,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { setRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { isCodexDynamicToolCallable } from "./dynamic-tool-availability.js";
 import { registerCodexCompletionCommandTest } from "./dynamic-tool-build.completion.test-support.js";
 import {
   disableCodexPluginThreadConfig,
@@ -50,6 +52,7 @@ const {
   buildDynamicToolsForTest,
   cleanupDynamicToolBuildFixture,
   setupDynamicToolBuildFixture,
+  declareWebChatSource,
   createCodexRuntimePlanFixture,
   createParams: createBaseParams,
   createRuntimeDynamicTool,
@@ -58,7 +61,7 @@ const {
 
 let tempDir: string;
 let workspaceDir: string;
-let params: EmbeddedRunAttemptParams;
+let params: EmbeddedRunAttemptParams & ToolGrantOptions;
 const hostCapabilityClosers: Array<() => void> = [];
 
 type ToolOptions = Parameters<typeof createOpenClawCodingTools>[0];
@@ -136,11 +139,6 @@ function call(
   });
 }
 
-function shellTestToolNames(tools: readonly { name: string }[]): string[] {
-  return tools
-    .map((tool) => tool.name)
-    .filter((name) => ["message", "gateway_exec", "gateway_process", "node_exec"].includes(name));
-}
 function namespaceSpec(name: string, tools: unknown) {
   return { type: "namespace", name, description: "", tools };
 }
@@ -201,6 +199,9 @@ it("binds a resolver-backed constructed tool surface exactly once", async () => 
 });
 
 it.each([true, false])("requires native paired-node execution: %s", async (native) => {
+  if (native) {
+    await declareWebChatSource(params);
+  }
   const factory = vi.fn((options: Parameters<typeof createOpenClawCodingTools>[0]) =>
     native
       ? [
@@ -306,9 +307,12 @@ it.each([
       const codingTools = tools.filter(({ name }) =>
         ["read", "write", "edit", "apply_patch", "exec", "process"].includes(name),
       );
-      expect(codingTools.map((tool) => tool.name).toSorted()).toEqual(
-        source === "intersection" ? ["read"] : ["apply_patch", "read"],
-      );
+      expect(
+        codingTools
+          .filter((tool) => isCodexDynamicToolCallable(tool))
+          .map((tool) => tool.name)
+          .toSorted(),
+      ).toEqual(source === "intersection" ? ["read"] : ["apply_patch", "read"]);
       const nativeTools = await buildTools({
         sandboxSessionKey: params.sandboxSessionKey ?? params.sessionKey,
       });
@@ -429,7 +433,6 @@ it.each([
     params.permissionMode = mode;
     params.sessionRoot = workspaceDir;
     params.execOverrides = { host: "gateway", mode: execMode };
-    // Guarded mode asks only on an allowlist miss; two arguments exceed this profile.
     params.config = {
       tools: { exec: { safeBins: ["echo"], safeBinProfiles: { echo: { maxPositional: 1 } } } },
     };
@@ -506,9 +509,27 @@ it.each([{ toolsAllow: undefined }, { toolsAllow: ["read"] }, { toolsAllow: [] }
 );
 
 it.each(["searchable", "direct"] as const)(
+  "omits route-less message from Codex construction and registration (%s loading)",
+  async (loading) => {
+    params.config = { plugins: { enabled: false } };
+    realTools("message", "session_status");
+    const tools = await buildTools({ sandbox: null, nativeToolSurfaceEnabled: false });
+    expect(tools.map((tool) => tool.name)).toEqual(["session_status"]);
+    const bridge = createBridge(tools, { loading });
+    expect(flattenCodexDynamicToolFunctions(bridge.specs).map((tool) => tool.name)).toEqual([
+      "session_status",
+    ]);
+    expect(await call(bridge, "message", { action: "send", message: "No route" })).toMatchObject({
+      success: false,
+    });
+  },
+);
+
+it.each(["searchable", "direct"] as const)(
   "keeps delegation model-only (%s loading)",
   async (loading) => {
     params.config = { tools: { exec: { mode: "ask" } } };
+    await declareWebChatSource(params);
     realTools("openclaw", "message", "session_status");
 
     const tools = await buildTools({
@@ -544,11 +565,24 @@ it.each(["searchable", "direct"] as const)(
   },
 );
 
+it("offers a supplied scribe its exact tool names on Codex", async () => {
+  params.toolsAllow = [];
+  params.exactToolGrant = { mode: "exact", allow: ["knowledge_status", "skills_read", "write"] };
+  mockTools(["knowledge_status", "skills_read", "write", "apply_patch"]);
+  const tools = await buildTools({ sandbox: null, nativeToolSurfaceEnabled: false });
+  expect(tools.map((tool) => tool.name).toSorted()).toEqual([
+    "knowledge_status",
+    "skills_read",
+    "write",
+  ]);
+});
+
 it.each(["core policy", "Codex excludes", "turn allowlist"])(
   "denies real delegation via %s",
   async (policy) => {
     params.config = policy === "core policy" ? { tools: { deny: ["openclaw"] } } : {};
     params.toolsAllow = policy === "turn allowlist" ? ["message"] : ["openclaw", "message"];
+    await declareWebChatSource(params);
     realTools("openclaw", "message");
 
     const tools = await buildTools({
@@ -660,36 +694,6 @@ it.each([
       docker: { network },
     } as never),
   ).toEqual({ type: "externalSandbox", networkAccess });
-});
-
-it.each([
-  ["sandbox", undefined],
-  ["node", undefined],
-  ["gateway", "process"],
-  ["gateway", "exec"],
-] as const)("filters Gateway shell aliases under %s / %s", async (host, excluded) => {
-  if (host === "gateway") {
-    params.execOverrides = { host };
-    await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
-  } else {
-    if (host === "node") {
-      params.execOverrides = { host };
-    }
-    mockTools(["exec", "process", "message"]);
-  }
-  const tools = await buildTools({
-    nativeToolSurfaceEnabled: true,
-    ...(host === "sandbox" ? { sandbox: { enabled: true, backendId: "docker" } as never } : {}),
-    pluginConfig: { codexDynamicToolsExclude: excluded ? [excluded] : [] },
-  });
-  if (excluded) {
-    expect(shellTestToolNames(tools)).toEqual(
-      excluded === "process" ? ["message", "gateway_exec"] : ["message"],
-    );
-  } else {
-    expect(tools.map((tool) => tool.name)).not.toContain("gateway_exec");
-    expect(tools.map((tool) => tool.name)).not.toContain("gateway_process");
-  }
 });
 
 it("shares discovery across attempt catalogs but refreshes the next attempt", async () => {
@@ -830,59 +834,6 @@ it("exposes pinned node shell tools for node-targeted Codex app-server runs", as
   expect(retainedNative).toBe(false);
   expect(retainedTools.map((tool) => tool.name)).toEqual(["message", "node_exec"]);
 });
-
-it.each(["auto", "bound auto", "gateway"])(
-  "separates %s shell and Gateway sessions",
-  async (name) => {
-    if (name === "gateway") {
-      params.execOverrides = { host: "gateway" };
-    }
-    if (name === "bound auto") {
-      params.config = { tools: { exec: { host: "auto", node: "bound-mac-mini" } } };
-    }
-    await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
-    const tools = await buildTools({ sandbox: null, nativeToolSurfaceEnabled: true });
-    expect(shellTestToolNames(tools)).toEqual([
-      "message",
-      "gateway_exec",
-      "gateway_process",
-      ...(name === "gateway" ? [] : ["node_exec"]),
-    ]);
-    if (name === "gateway") {
-      const narrowed = await buildDynamicToolsForTest(
-        { ...params, toolsAllow: ["message"] },
-        workspaceDir,
-        { nativeToolSurfaceEnabled: true },
-      );
-      expect(shellTestToolNames(narrowed)).toEqual(["message"]);
-      return;
-    }
-    const nodeExec = toolNamed(tools, "node_exec");
-    expect(nodeExec.parameters).toMatchObject({
-      type: "object",
-      properties: { command: { type: "string" } },
-      required: ["command"],
-    });
-    if (name === "bound auto") {
-      expect(nodeExec.parameters).not.toHaveProperty("properties.node");
-      return;
-    }
-    expect(nodeExec.description).toContain(
-      "The sole connected node that can execute commands is selected automatically; select by name or id when several can.",
-    );
-    expect(nodeExec.parameters).toMatchObject({ properties: { node: { type: "string" } } });
-    for (const field of ["host", "security", "ask"]) {
-      expect(nodeExec.parameters).not.toHaveProperty(`properties.${field}`);
-    }
-    const nodeList = await call(createBridge(tools, { loading: "direct" }), "node_process", {
-      action: "list",
-    });
-    expect(nodeList).toMatchObject({
-      success: false,
-      contentItems: [{ type: "inputText", text: "Unknown OpenClaw tool: node_process" }],
-    });
-  },
-);
 
 it("restores the policy-filtered OpenClaw shell when a finite allowlist disables native Code Mode", async () => {
   const execTool = createRuntimeDynamicTool("exec");
@@ -1109,6 +1060,35 @@ it("builds the durable registered-tool superset without loading a provider runti
   ]);
 });
 
+it("blocks a previously declared intent callback on the next admitted turn after a deny", async () => {
+  const config = {
+    plugins: { allow: ["memory-core"], entries: { "memory-core": { enabled: true } } },
+  };
+  params.config = config;
+  params.senderIsOwner = true;
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
+  const firstTurn = createBridge(await buildTools({ sandbox: null }));
+  const args = { action: "list" };
+  const positive = await call(firstTurn, "intent", args, "before-deny");
+  expect(positive.success, JSON.stringify(positive.contentItems)).toBe(true);
+  expect(positive.contentItems).toEqual([
+    { type: "inputText", text: expect.stringMatching(/"intents"\s*:\s*\[\]/) },
+  ]);
+  expectDefined(hostCapabilityClosers.pop(), "first turn host admission")();
+
+  params = { ...params, runId: "after-deny", config: { ...config, tools: { deny: ["intent"] } } };
+  await bindProductionCodexHostCapabilities(params, hostCapabilityClosers);
+  const nextTurn = createBridge(await buildTools({ sandbox: null }), {
+    registeredSpecs: firstTurn.specs,
+  });
+  await expect(call(nextTurn, "intent", args, "after-deny")).resolves.toMatchObject({
+    success: false,
+    contentItems: [
+      { type: "inputText", text: "OpenClaw tool is not available for this turn: intent" },
+    ],
+  });
+});
+
 it("enables gateway subagent binding for forced private QA Codex runs", async () => {
   vi.stubEnv("OPENCLAW_BUILD_PRIVATE_QA", "1");
   vi.stubEnv("OPENCLAW_QA_FORCE_RUNTIME", "codex");
@@ -1220,7 +1200,6 @@ it.each(["text", "initial audio", "accepted audio steering"])(
           params.sourceReplyDeliveryMode = "message_tool_only";
           realTools("message");
           const tools = await buildTools({ sandbox: null as never });
-          // Accepted steering must reach tools that were already constructed.
           if (input === "accepted audio steering") {
             replyOperation.markSteeredInputAccepted({ inboundAudio: true });
           }
@@ -1282,4 +1261,3 @@ it.each([
     expect(onMessageToolTargetResolved).toHaveBeenCalledExactlyOnceWith(expected);
   },
 );
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */

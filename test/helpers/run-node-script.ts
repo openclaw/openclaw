@@ -7,7 +7,6 @@ import {
 import { resolveTestNodeExecPath } from "../../src/test-utils/node-process.js";
 import { createBoundedChildOutput } from "./bounded-child-output.js";
 
-/** Worker argv is resolved against the executable selected for this child. */
 export async function runNodeScript(
   scriptPathOrArgs: string | string[] | ((workerArgv: (url: URL) => string[]) => string[]),
   env: NodeJS.ProcessEnv,
@@ -25,7 +24,6 @@ export async function runNodeScript(
     maxBuffer?: number;
     requireProcessTreeExit?: boolean;
     onReady?: (child: ChildProcess, readOutput: () => { stdout: string; stderr: string }) => void;
-    /** Override only for a test that must exercise its current Node-compatible runtime. */
     executable?: string;
   } = {},
 ) {
@@ -74,8 +72,6 @@ export async function runNodeScript(
       },
     });
   } catch (cause) {
-    // Overflow is a failure, not silent tail capture. Keep cleanup uncertainty
-    // alongside it so fixture lifetime cannot mistake failed joining for safety.
     if (!error) {
       error = cause;
     } else if (!(cause instanceof Error && "code" in cause && cause.code === "ABORT_ERR")) {
@@ -88,9 +84,10 @@ export async function runNodeScript(
 export function runRetentionNodeScript(
   entrypoint: Parameters<typeof resolveRuntimeWorkerUrl>[0],
   { cwd, signal }: { cwd: string; signal: AbortSignal },
+  args: readonly string[] = [],
 ) {
   return runNodeScript(
-    (workerArgv) => ["--expose-gc", ...workerArgv(resolveRuntimeWorkerUrl(entrypoint))],
+    (workerArgv) => ["--expose-gc", ...workerArgv(resolveRuntimeWorkerUrl(entrypoint)), ...args],
     { ...process.env, NODE_OPTIONS: "", TSX_DISABLE_CACHE: "1" },
     15_000,
     {

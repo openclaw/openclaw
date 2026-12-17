@@ -97,7 +97,6 @@ function createCapabilities(select: () => unknown) {
           return ready;
         }
         try {
-          // Wildcard diagnostics must not change the native retirement policy.
           if (
             parseDiagnosticEnvFlags(process.env.OPENCLAW_DIAGNOSTICS).flags.some(
               (flag) => flag.toLowerCase() === "sqlite.close.conservative",
@@ -169,8 +168,6 @@ function createSelector() {
       let probe: LibraryProbe;
       let present = true;
       try {
-        // Loading decides availability: Apple's SQLite lives in the dyld shared cache with no
-        // file on disk, so a stat-first check would hide its real defect (OMIT_LOAD_EXTENSION).
         try {
           probe = probeBunSqliteLibrary(path);
         } catch (error) {
@@ -185,7 +182,6 @@ function createSelector() {
         }
       } catch (error) {
         if (override === undefined) {
-          // Absent candidates are ordinary; present ones explain the refusal below.
           if (present || path === bundled) {
             unusable.push(`${path} (${error instanceof Error ? error.message : String(error)})`);
           }
@@ -195,9 +191,6 @@ function createSelector() {
         throw failure;
       }
       try {
-        // Never try another candidate after committing: Bun's hook is one-shot, even on failure.
-        // Discovery trusts the user-writable prefix like the Homebrew Bun binary itself;
-        // an override is operator-specified code, like memory.search.store.vector.extensionPath.
         selectLibrary(path);
       } catch (error) {
         failure = selectionError(path, error, source === "bundled");
@@ -211,8 +204,6 @@ function createSelector() {
       };
       return selection;
     }
-    // Bun's macOS runtime library is Apple's patched system SQLite. Its read-only
-    // connections fail same-process RESERVED locks and sidecar-less WAL opens.
     failure = new Error(
       `No supported SQLite library for Bun on macOS (${process.arch})` +
         (unusable.length > 0 ? `; unusable: ${unusable.join(", ")}` : "") +
@@ -236,20 +227,35 @@ function selectionError(path: string, error: unknown, bundled = false): Error {
   );
 }
 
+function readPublishedSqliteLibrarySelection(): SqliteLibrarySelection | undefined {
+  // SAFETY: The runtime selector publishes this fact for the process and its worker threads.
+  return getEnvironmentData(WORKER_SELECTION_KEY) as SqliteLibrarySelection | undefined;
+}
+
+export function withSelectedSqliteLibraryEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  if (!process.versions.bun || process.platform !== "darwin") {
+    return env;
+  }
+  const selection = readPublishedSqliteLibrarySelection();
+  return selection &&
+    selection.source !== "runtime" &&
+    env.OPENCLAW_SQLITE_LIBRARY !== selection.path
+    ? { ...env, OPENCLAW_SQLITE_LIBRARY: selection.path }
+    : env;
+}
+
 function createRuntimeSelector(): ReturnType<typeof createSelector> {
   const isBun = Boolean(process.versions.bun);
   const sharedLibrary = isBun && process.platform === "darwin";
   let inherited: SqliteLibrarySelection | undefined;
   if (sharedLibrary && !isMainThread) {
-    // SAFETY: Only this selector publishes the chosen fact; workers inherit Node's structured clone.
-    inherited = getEnvironmentData(WORKER_SELECTION_KEY) as SqliteLibrarySelection | undefined;
+    inherited = readPublishedSqliteLibrarySelection();
   }
   const select = createSelector();
   let published = false;
   return (options?: SelectionOptions) => {
     const selection = inherited ?? select(options);
     if (sharedLibrary && isMainThread && !published) {
-      // Bun's library hook is process-wide; new workers inherit the completed owner's fact.
       setEnvironmentData(WORKER_SELECTION_KEY, Object.freeze({ ...selection }));
       published = true;
     }
@@ -267,7 +273,6 @@ function runtimeSelector(): ReturnType<typeof createSelector> & {
 }
 
 function capabilities() {
-  // Retained updater generations still call this same library-selection owner.
   const select = runtimeSelector();
   return (select.capabilities ??= createCapabilities(select));
 }
@@ -276,31 +281,26 @@ export function getSqliteRuntimeCapabilities(): SqliteRuntimeCapabilities {
   return capabilities().get();
 }
 
-/** A topology owner keeps this snapshot for placement and paired native retirement. */
 export function captureSqliteWorkerClosePolicy(): boolean {
   return capabilities().capture();
 }
 
-/** Retained supervisors forward the caller's current facts when creating each descendant. */
 export function captureSqliteWorkerEnvironmentData(
   databaseAdmissions = getEnvironmentData(SQLITE_DATABASE_ADMISSIONS_KEY),
 ): ReadonlyArray<readonly [string, Parameters<typeof setEnvironmentData>[1]]> {
   return [
     [WORKER_SELECTION_KEY, ensureSqliteLibrarySelected()],
     [WORKER_CAPABILITIES_KEY, getSqliteRuntimeCapabilities()],
-    // Opaque owner facts include absence, which clears a retained carrier's previous snapshot.
     [SQLITE_NATIVE_RUNTIME_ADMISSION_KEY, getEnvironmentData(SQLITE_NATIVE_RUNTIME_ADMISSION_KEY)],
     [SQLITE_DATABASE_ADMISSIONS_KEY, databaseAdmissions],
     [PROCESS_MACHINE_IDENTITY_KEY, getEnvironmentData(PROCESS_MACHINE_IDENTITY_KEY)],
   ];
 }
 
-/** Await at runtime admission, before any consumer chooses a worker topology. */
 export function initializeSqliteRuntimeCapabilities(): Promise<SqliteRuntimeCapabilities> {
   return capabilities().initialize();
 }
 
-/** Select once, before any SQLite open; shared across CLI and bundled SDK module graphs. */
 export function ensureSqliteLibrarySelected(options?: SelectionOptions): SqliteLibrarySelection {
   return runtimeSelector()(options);
 }

@@ -7,7 +7,6 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import type { SessionDiscussionPanelConfig } from "./components/session-discussion-panel.tsx";
 import type { SidebarLayout } from "./sidebar-layout.ts";
 
-/** References to the existing owner, never a second copy of pane or connection state. */
 export type ChatBoardPanelSource = {
   controls?: Element;
   owner: {

@@ -1,10 +1,9 @@
-// Control Ui I18N script supports OpenClaw repository automation.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { createLlmRuntime, type AssistantMessage, type Model } from "@openclaw/ai";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
@@ -14,7 +13,10 @@ import { isStrictAffirmativeValue } from "./lib/arg-utils.mts";
 import {
   hashControlUiTranslationText,
   loadControlUiTranslationMemory,
-  materializeControlUiLocaleCatalog,
+  materializePreparedControlUiLocaleCatalog,
+  parseControlUiTranslationMemory,
+  prepareControlUiCatalogSource,
+  type PreparedControlUiCatalogSource,
 } from "./lib/control-ui-i18n-catalog-values.ts";
 import { CONTROL_UI_LOCALE_ENTRIES, controlUiLanguageLabel } from "./lib/control-ui-i18n-config.ts";
 import {
@@ -31,11 +33,10 @@ import {
   loadControlUiPluginCatalogs,
   materializeControlUiPluginTranslations,
 } from "./lib/control-ui-plugin-i18n-catalog.ts";
+import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { escapeRegExp } from "./lib/regexp.mjs";
 import { sleep } from "./lib/sleep.mjs";
 
-// Translation is standalone tooling: Gateway host hooks open operator state
-// and log model identifiers before this script can redact provider failures.
 const translationRuntime = createLlmRuntime();
 registerBuiltInApiProviders(translationRuntime.registry);
 
@@ -281,14 +282,6 @@ function assertPlaceholderParity(
       .filter(Boolean)
       .join("\n"),
   );
-}
-
-async function loadMeta(filePath: string): Promise<LocaleMeta | null> {
-  if (!existsSync(filePath)) {
-    return null;
-  }
-  const raw = await readFile(filePath, "utf8");
-  return JSON.parse(raw) as LocaleMeta;
 }
 
 function buildSystemPrompt(targetLocale: string): string {
@@ -556,8 +549,6 @@ class TranslationProviderError extends Error {
 
 function extractTranslationResult(message: AssistantMessage): string {
   if (message.errorMessage || message.stopReason === "error") {
-    // Provider prose can contain private model names. Only the explicit model
-    // availability code authorizes fallback; all public errors use fixed text.
     throw new TranslationProviderError(
       message.errorCode === "model_not_found"
         ? "model_not_found"
@@ -576,8 +567,6 @@ function extractTranslationResult(message: AssistantMessage): string {
   return text;
 }
 
-// Models intermittently wrap the JSON reply in a Markdown code fence even
-// when told not to; strip it instead of burning a retry on a parse error.
 function parseTranslationReply(raw: string): Record<string, unknown> {
   const trimmed = raw.trim();
   const fenced = /^```(?:json)?\s*\n([\s\S]*?)\n```\s*$/.exec(trimmed);
@@ -695,7 +684,6 @@ export async function translateNativeEntries(
     throw new Error("native app translation requires OPENAI_API_KEY or ANTHROPIC_API_KEY");
   }
   const pending = entries.map((entry) => ({
-    cacheKey: cacheKey(entry.id, hashControlUiTranslationText(entry.source), targetLocale),
     key: entry.id,
     text: entry.source,
     textHash: hashControlUiTranslationText(entry.source),
@@ -747,7 +735,7 @@ export function assertNoControlUiFallbacks(
 
 type LocaleCatalog = {
   id: string;
-  sourceFlat: ReadonlyMap<string, string>;
+  source: PreparedControlUiCatalogSource;
   sourceHash: string;
   assetsDir: string;
   sourcePath: string;
@@ -768,14 +756,17 @@ async function syncLocale(
 ) {
   const localeLabel = `${catalog.id}:${formatLocaleLabel(entry.locale, context)}`;
   const localeStartedAt = Date.now();
-  const { sourceFlat, sourceHash, assetsDir } = catalog;
-  const tm = loadControlUiTranslationMemory(tmPath(entry, assetsDir));
-  const existingMap = materializeControlUiLocaleCatalog(sourceFlat, tm);
+  const { source, sourceHash, assetsDir } = catalog;
+  const sourceFlat = source.textByKey;
+  const memoryFile = tmPath(entry, assetsDir);
+  const metaFile = metaPath(entry, assetsDir);
+  const currentTm = existsSync(memoryFile) ? await readFile(memoryFile, "utf8") : "";
+  const tm = parseControlUiTranslationMemory(currentTm);
+  const existingMap = materializePreparedControlUiLocaleCatalog(source, tm);
   const existingFlat = flattenTranslations(existingMap);
-  // Placeholder changes invalidate the old translation even when the key stays
-  // stable. Treat it as pending so the locale bot can repair source-only PRs.
   const reusableExistingFlat = filterPlaceholderCompatibleTranslations(sourceFlat, existingFlat);
-  const previousMeta = await loadMeta(metaPath(entry, assetsDir));
+  const currentMeta = existsSync(metaFile) ? await readFile(metaFile, "utf8") : null;
+  const previousMeta: LocaleMeta | null = currentMeta === null ? null : JSON.parse(currentMeta);
   const allowTranslate = options.allowTranslate;
   const plan = createControlUiLocaleSyncPlan({
     allowTranslate,
@@ -786,7 +777,7 @@ async function syncLocale(
     sourcePath: catalog.authored ? catalog.sourcePath : `ui/src/i18n/locales/${entry.fileName}`,
     force: options.force,
     refreshKeys: options.refreshKeys,
-    hashText: hashControlUiTranslationText,
+    hashText: source.hashText,
     previousMeta,
     sourceFlat,
     sourceHash,
@@ -796,11 +787,6 @@ async function syncLocale(
     throw new Error("--refresh-key requires a configured translation provider");
   }
 
-  // Writing NEW English fallbacks trips the shipped-fallback CI gate
-  // (test/scripts/control-ui-i18n.test.ts), and post-merge translation is owned
-  // by the control-ui-locale-refresh workflow. An unauthenticated local sync
-  // must fail here instead of silently recording fallback bundles; refreshing
-  // already-recorded fallback copy (force mode) stays allowed.
   if (!allowTranslate && options.write && !options.checkOnly && !isProviderAuthOptional()) {
     if (plan.newFallbackCount > 0) {
       throw new Error(
@@ -857,11 +843,6 @@ async function syncLocale(
     logProgress(`${localeLabel}: no provider configured, using English fallback for pending keys`);
   }
 
-  // Do not infer fallback state from source-text equality alone.
-  // Product names, config keys, and other intentional carry-through strings may
-  // legitimately stay identical to English. Track fallback keys from actual
-  // fallback decisions and previous fallback metadata instead.
-
   const artifacts = plan.render({
     generatedAt: new Date().toISOString(),
     workflow: CONTROL_UI_I18N_WORKFLOW,
@@ -871,22 +852,15 @@ async function syncLocale(
   const expectedMeta = artifacts.meta;
   const expectedTm = artifacts.translationMemory;
 
-  const currentMeta = existsSync(metaPath(entry, assetsDir))
-    ? await readFile(metaPath(entry, assetsDir), "utf8")
-    : "";
-  const currentTm = existsSync(tmPath(entry, assetsDir))
-    ? await readFile(tmPath(entry, assetsDir), "utf8")
-    : "";
-
   const changed = currentMeta !== expectedMeta || currentTm !== expectedTm;
 
   if (changed && !options.checkOnly && options.write) {
     await mkdir(assetsDir, { recursive: true });
-    await writeFile(metaPath(entry, assetsDir), expectedMeta, "utf8");
-    if (expectedTm) {
-      await writeFile(tmPath(entry, assetsDir), expectedTm, "utf8");
-    } else if (existsSync(tmPath(entry, assetsDir))) {
-      await writeFile(tmPath(entry, assetsDir), "", "utf8");
+    if (currentMeta !== expectedMeta) {
+      await writeFile(metaFile, expectedMeta, "utf8");
+    }
+    if (currentTm !== expectedTm) {
+      await writeFile(memoryFile, expectedTm, "utf8");
     }
   }
 
@@ -938,23 +912,24 @@ async function main() {
   const catalogs: LocaleCatalog[] = [
     {
       id: "core",
-      sourceFlat: flattenTranslations(loadControlUiSourceCatalog()),
+      source: prepareControlUiCatalogSource(flattenTranslations(loadControlUiSourceCatalog())),
       sourceHash: sha256(await readControlUiSourceCatalog()),
       assetsDir: I18N_ASSETS_DIR,
       sourcePath: "ui/src/i18n/locales/en.ts",
     },
     ...plugins.map((plugin) => ({
       id: plugin.id,
-      sourceFlat: flattenControlUiCatalog(plugin.source, `${plugin.id}:en`),
+      source: prepareControlUiCatalogSource(
+        flattenControlUiCatalog(plugin.source, `${plugin.id}:en`),
+      ),
       sourceHash: sha256(JSON.stringify(plugin.source)),
       sourcePath: `${plugin.browserRoot}/i18n/locales/en.ts`,
       assetsDir: path.join(ROOT, plugin.browserRoot, "i18n/.i18n"),
-      // Shape, supported locales, shared keys and placeholders were verified above.
       authored: plugin.translations as Record<string, TranslationMap>,
     })),
   ];
   for (const key of args.refreshKeys) {
-    if (!catalogs.some((catalog) => catalog.sourceFlat.has(key))) {
+    if (!catalogs.some((catalog) => catalog.source.textByKey.has(key))) {
       throw new Error(`unknown refresh key: ${key}`);
     }
   }
@@ -965,7 +940,9 @@ async function main() {
   );
   const outcomes: SyncOutcome[] = [];
   for (const catalog of catalogs) {
-    const refreshKeys = new Set([...args.refreshKeys].filter((key) => catalog.sourceFlat.has(key)));
+    const refreshKeys = new Set(
+      [...args.refreshKeys].filter((key) => catalog.source.textByKey.has(key)),
+    );
     if (args.refreshKeys.size > 0 && refreshKeys.size === 0) {
       continue;
     }
@@ -988,9 +965,8 @@ async function main() {
     if (!catalog.authored || args.localeFilter) {
       continue;
     }
-    // Only the aggregate run owns translated.json; workers emit disjoint memory patches.
     const result = materializeControlUiPluginTranslations(
-      catalog.sourceFlat,
+      catalog.source,
       catalog.authored,
       new Map(
         entries.map((entry) => [
@@ -1015,8 +991,6 @@ async function main() {
     }
     let manifestChanged = false;
     if (args.write) {
-      // Rebuild once after fan-in, even after an interrupted prior build. The native
-      // builder preserves unchanged manifests and repairs missing immutable assets.
       const pluginRoot = path.join(ROOT, "extensions", catalog.id);
       const manifestPath = path.join(pluginRoot, "openclaw.plugin.json");
       const before = await readFile(manifestPath, "utf8");
@@ -1046,8 +1020,6 @@ async function main() {
 
   if (args.command === "sync" && args.write) {
     await syncControlUiCatalogFallbackBaseline({
-      // A scoped matrix worker can observe unsynced sibling locales. The final
-      // aggregate sync still rebuilds and validates the complete catalog.
       allowCatalogDrift: Boolean(args.localeFilter),
       checkOnly: false,
       write: true,
@@ -1073,11 +1045,10 @@ async function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+if (isDirectRunUrl(process.argv[1], import.meta.url)) {
   await main().catch((error: unknown) => {
     console.error(
       formatErrorMessage(error, {
-        // Keep failure reporting independent of Gateway logging configuration.
         redact: (text) => {
           let redacted = text;
           for (const name of [

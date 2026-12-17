@@ -2,11 +2,11 @@ import { safeParseJson } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readNonBlankString } from "@openclaw/normalization-core/string-coerce";
 import { jsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
+import { TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER } from "../sessions/transcript-display-row.js";
 
 export type TranscriptRecord = {
   byteLength: number;
   id?: string;
-  /** Private provenance; synthesized oversized placeholders must never qualify. */
   recoveredImageData?: true;
   record: Record<string, unknown>;
 };
@@ -15,7 +15,6 @@ export const MAX_TRANSCRIPT_PARSE_LINE_BYTES = 256 * 1024;
 const OVERSIZED_TRANSCRIPT_METADATA_PREFIX_CHARS = 64 * 1024;
 const OVERSIZED_TRANSCRIPT_METADATA_SUFFIX_CHARS = 64 * 1024;
 const MAX_OVERSIZED_TRANSCRIPT_RECOVERY_CANDIDATES = 32;
-const TRANSCRIPT_OVERSIZED_MESSAGE_PLACEHOLDER = "[chat.history omitted: message too large]";
 
 const TRANSCRIPT_STRING_FIELD_REGEXES = {
   id: /"id"\s*:\s*"((?:\\.|[^"\\])*)"/,
@@ -178,7 +177,6 @@ function recoverOversizedMultimodalTranscriptRecord(
       return source?.type === "base64" ? [block, source] : [block];
     };
 
-    // Parse all bounded candidates once, then classify image ownership from real JSON structure.
     const preview = parseBoundedRedaction(payloads);
     const previewContent = asOptionalRecord(preview?.message)?.content;
     if (!Array.isArray(previewContent)) {
@@ -204,7 +202,6 @@ function recoverOversizedMultimodalTranscriptRecord(
       return undefined;
     }
 
-    // Rebuild from the original line so document and metadata bytes remain untouched.
     const imagePayloads = payloads.filter((payload) => imageMarkers.has(payload.marker));
     const record = parseBoundedRedaction(imagePayloads);
     const content = asOptionalRecord(record?.message)?.content;
@@ -234,7 +231,6 @@ function recoverOversizedMultimodalTranscriptRecord(
         block.bytes = imageBytes;
       }
     }
-    // Parsed numeric spellings can expand, so both archive readers need the final UTF-8 bound.
     return remaining.size === 0 && jsonUtf8Bytes(record) <= MAX_TRANSCRIPT_PARSE_LINE_BYTES
       ? record
       : undefined;

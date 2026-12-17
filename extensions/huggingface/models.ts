@@ -2,6 +2,7 @@ import { withTrustedEnvProxyGuardedFetchMode } from "openclaw/plugin-sdk/fetch-r
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import {
   buildLiveModelProviderConfig,
+  buildOpenAICompatibleLiveModels,
   readLiveModelCatalogStringField,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import { buildManifestModelProviderConfig } from "openclaw/plugin-sdk/provider-catalog-shared";
@@ -11,7 +12,6 @@ import {
   fetchWithSsrFGuard,
   ssrfPolicyFromHttpBaseUrlAllowedHostname,
 } from "openclaw/plugin-sdk/ssrf-runtime";
-import { normalizeLowercaseStringOrEmpty } from "openclaw/plugin-sdk/string-coerce-runtime";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 
 const HUGGINGFACE_MANIFEST_CATALOG = manifest.modelCatalog.providers.huggingface;
@@ -36,6 +36,7 @@ type HFModelEntry = {
   architecture?: {
     input_modalities?: string[];
   };
+  reasoning?: unknown;
   providers?: Array<{
     status?: string;
     context_length?: number;
@@ -47,11 +48,6 @@ export const HUGGINGFACE_MODEL_CATALOG: ModelDefinitionConfig[] = buildManifestM
   providerId: "huggingface",
   catalog: HUGGINGFACE_MANIFEST_CATALOG,
 }).models;
-
-function isReasoningModelHeuristic(modelId: string): boolean {
-  const lower = normalizeLowercaseStringOrEmpty(modelId);
-  return ["r1", "reason", "thinking", "grok", "qwq"].some((hint) => lower.includes(hint));
-}
 
 function displayNameFromApiEntry(entry: HFModelEntry): string {
   const fromApi = readLiveModelCatalogStringField(entry, ["name", "title", "display_name"]);
@@ -100,7 +96,7 @@ export async function discoverHuggingfaceModels(
     policy: ssrfPolicyFromHttpBaseUrlAllowedHostname(HUGGINGFACE_BASE_URL),
     auditContext: "huggingface-model-discovery",
     fetchGuard: (params) => fetchWithSsrFGuard(withTrustedEnvProxyGuardedFetchMode(params)),
-    projectRows(rows): ModelDefinitionConfig[] {
+    projectRows(rows, fallback): ModelDefinitionConfig[] {
       const catalogById = new Map(
         HUGGINGFACE_MODEL_CATALOG.map((model) => [model.id, model] as const),
       );
@@ -112,8 +108,6 @@ export async function discoverHuggingfaceModels(
         if (!entry || !id || seen.has(id)) {
           continue;
         }
-        seen.add(id);
-
         const modalities = entry?.architecture?.input_modalities;
         const providers = Array.isArray(entry?.providers)
           ? entry.providers.filter((provider) => provider?.status !== "error")
@@ -126,7 +120,7 @@ export async function discoverHuggingfaceModels(
         const model: ModelDefinitionConfig = catalogById.get(id) ?? {
           id,
           name: displayNameFromApiEntry(entry),
-          reasoning: isReasoningModelHeuristic(id),
+          reasoning: entry.reasoning !== undefined && entry.reasoning !== null,
           input:
             Array.isArray(modalities) && modalities.includes("image")
               ? ["text", "image"]
@@ -137,11 +131,21 @@ export async function discoverHuggingfaceModels(
             servedContextWindow ?? HUGGINGFACE_DEFAULT_CONTEXT_WINDOW,
           ),
         };
+        // Use this row's exact HF metadata as the seed. A non-text output
+        // still rules out chat, even for a bundled model with text inputs.
+        const [classified] = buildOpenAICompatibleLiveModels([entry], {
+          ...fallback,
+          models: [model],
+        });
+        if (!classified) {
+          continue;
+        }
+        seen.add(id);
         models.push({
-          ...model,
-          contextWindow: servedContextWindow ?? model.contextWindow,
+          ...classified,
+          contextWindow: servedContextWindow ?? classified.contextWindow,
           ...(providers.some((provider) => provider?.supports_tools === false)
-            ? { compat: { ...model.compat, supportsTools: false } }
+            ? { compat: { ...classified.compat, supportsTools: false } }
             : {}),
         });
       }

@@ -11,26 +11,43 @@ import { buildAfterTurnRuntimeContext } from "../../agents/embedded-agent-runner
 import { prepareAttemptSystemPromptAdditions } from "../../agents/embedded-agent-runner/run/attempt-system-prompt-additions.js";
 import { prepareEmbeddedAttemptSystemPrompt } from "../../agents/embedded-agent-runner/run/attempt-system-prompt-prepare.js";
 import { resolveExistingAttemptTranscriptState } from "../../agents/embedded-agent-runner/run/attempt-transcript-helpers.js";
-import { createToolResultPromptProjectionState } from "../../agents/embedded-agent-runner/session-prompt-state.js";
+import {
+  beginSessionSystemPrompt,
+  buildSystemPromptRouteKey,
+  createToolResultPromptProjectionState,
+  persistSessionSystemPrompt,
+  prepareSessionSystemPrompt,
+  retainEmbeddedSessionPromptState,
+} from "../../agents/embedded-agent-runner/session-prompt-state.js";
+import { retirePromptUpdates } from "../../agents/embedded-agent-runner/session-prompt-update.js";
 import {
   prepareHarnessContextEnginePrompt,
   bootstrapHarnessContextEngine,
 } from "../../agents/harness/context-engine-lifecycle.js";
+import type { PreparedModelProfile } from "../../agents/model-profile.types.js";
 import type { PreparedModelRuntimeSnapshot } from "../../agents/prepared-model-runtime.js";
 import { prepareAgentPromptProjects } from "../../agents/prompt-projects.js";
 import type { AgentMessage } from "../../agents/runtime/index.js";
 import type { SessionPlacementTurnParams } from "../../agents/session-placement-admission.js";
+import { sessionManagerReadTranscriptBranch } from "../../agents/sessions/session-manager-view-types.js";
+import { withSessionManagerWrite } from "../../agents/sessions/session-manager-write-admission.js";
 import type { SessionManager } from "../../agents/sessions/session-manager.js";
 import type { TranscriptPolicy } from "../../agents/transcript-policy.types.js";
+import { isIndexedSessionEntry } from "../../config/sessions/session-entry-codec.js";
+import { prepareSessionTranscriptHydration } from "../../config/sessions/session-transcript-hydration.js";
 import type { ContextEngineHostSupport } from "../../context-engine/host-compat.js";
 import type { ContextEngine } from "../../context-engine/types.js";
 import { createDiagnosticTraceContextFromActiveScope } from "../../infra/diagnostic-trace-context.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import type { Model } from "../../llm/types.js";
 import { logWarn } from "../../logger.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { resolveProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
+import { buildPersistedUserTurnMessage } from "../../sessions/user-turn-transcript.js";
+import { projectToolGrant } from "../../shared/tool-grant.js";
 import type { WorkerConnectionIdentity } from "./connection-identity.js";
 import type { WorkerGatewayToolRuntime } from "./worker-gateway-tool-contract.js";
+import { resolveWorkerTurnTranscriptTarget } from "./worker-turn-transcript-target.js";
 
 export const WORKER_CONTEXT_ENGINE_HOST = {
   id: "openclaw-worker",
@@ -53,6 +70,7 @@ export async function prepareWorkerTurnPrompt(params: {
   workspaceDir: string;
   preparedModelRuntime: PreparedModelRuntimeSnapshot;
   model: Model;
+  modelProfile: PreparedModelProfile;
   surface: WorkerToolSurface;
   toolRuntime: WorkerGatewayToolRuntime;
   identity: WorkerConnectionIdentity;
@@ -64,6 +82,9 @@ export async function prepareWorkerTurnPrompt(params: {
   assertCurrent: () => void;
 }) {
   const { turn, agentId, model, transcriptPolicy } = params;
+  const userTurnMessage =
+    turn.userTurnTranscriptRecorder?.message ??
+    buildPersistedUserTurnMessage({ text: turn.transcriptPrompt ?? turn.prompt });
   const bootstrapWorkspaceDir =
     turn.bootstrapWorkspaceDir ?? resolveAgentWorkspaceDir(turn.config ?? {}, agentId);
   const preparedModelRuntime = Object.freeze({
@@ -78,6 +99,7 @@ export async function prepareWorkerTurnPrompt(params: {
   });
   const attempt = {
     ...turn,
+    ...projectToolGrant(turn.toolsAllow),
     ...additions,
     bootstrapWorkspaceDir,
     isCanonicalWorkspace: bootstrapWorkspaceDir === turn.workspaceDir,
@@ -117,13 +139,17 @@ export async function prepareWorkerTurnPrompt(params: {
   let projection = await params.toolRuntime.getPromptProjection(params.identity);
   const prompt = await prepareEmbeddedAttemptSystemPrompt({
     attempt,
+    modelProfile: params.modelProfile,
     setup,
     bootstrap,
     remoteWorkspace: true,
+    workerPlacement: true,
+    readTurnInstructionReferenceSupport: () => transcriptPolicy.supportsTurnInstructionReferences,
     referencePaths: { docsPath: null, sourcePath: null },
     activeContextEngine: params.contextEngine,
     capabilityToolNames,
     effectiveTools: projection.tools,
+    codeModeShellAvailable: () => projection.codeModeShellAvailable,
     toolSchemaDirectoryPrompt: () => projection.toolSchemaDirectoryPrompt,
     runGrantedToolDirectory: () => projection.runGrantedToolDirectory,
     isRawModelRun,
@@ -175,7 +201,9 @@ export async function prepareWorkerTurnPrompt(params: {
       contextTokenBudget: turn.contextTokenBudget,
     });
     const assembled = await prepareHarnessContextEnginePrompt({
+      registerSystemPromptTransform: prompt.registerSystemPromptTransform,
       ...contextEngineTurn,
+      beforePrompt: scheduledNoticePrompt(turn.runId),
       ...transcriptPolicy,
       agentId,
       messages: params.history,
@@ -209,7 +237,9 @@ export async function prepareWorkerTurnPrompt(params: {
     sessionAgentId: agentId,
     runtimeModel: `${model.provider}/${model.id}`,
     systemPromptText,
+    permissionNotice: prompt.permissionNotice,
     runAbortSignal: turn.abortSignal,
+    projectMemoryBudget: prompt.projectMemoryBudget,
     hasBaselineTools: () => projection.tools.length > 0,
     applyPromptBuildToolsAllow: (toolsAllow) => {
       const names = params.toolRuntime.applyPromptToolsAllow(toolsAllow);
@@ -228,18 +258,75 @@ export async function prepareWorkerTurnPrompt(params: {
       systemPromptText = value;
     },
   });
+  let commitSystemPrompt:
+    | ((manager: SessionManager, write: <T>(run: () => Promise<T>) => Promise<T>) => Promise<void>)
+    | undefined;
+  if (!isRawModelRun) {
+    const routeKey = buildSystemPromptRouteKey({
+      provider: model.provider,
+      model: model.id,
+      api: model.api,
+      baseUrl: model.baseUrl,
+      personalProfile: turn.sessionUserProfileId,
+      harness: "openclaw",
+      surface: params.surface.presentation.codeMode.enabled ? "code-mode" : "direct",
+    });
+    const entries = [...params.manager[sessionManagerReadTranscriptBranch]()];
+    const index = entries.findLastIndex(
+      (entry) => entry.type === "custom" && entry.customType === "openclaw.system-prompt",
+    );
+    const checkpoint = entries[index];
+    const version = params.manager.getTranscriptSnapshotVersion();
+    if (checkpoint?.type === "custom" && version) {
+      const reader = prepareSessionTranscriptHydration(
+        resolveWorkerTurnTranscriptTarget(turn),
+        undefined,
+        turn.abortSignal,
+      );
+      const { event } = await reader.readCurrentTurnEntry({
+        entryId: checkpoint.id,
+        version,
+        includeEntry: true,
+      });
+      reader.assertCurrent();
+      if (isIndexedSessionEntry(event) && event.type === "custom") {
+        entries[index] = { ...checkpoint, data: event.data };
+      }
+    }
+    using lease = retainEmbeddedSessionPromptState(turn.sessionId);
+    const { state } = lease;
+    beginSessionSystemPrompt(state);
+    const pinned = prepareSessionSystemPrompt({
+      state,
+      routeKey,
+      systemPrompt: systemPromptText,
+      permissionNotice: prompt.permissionNotice,
+      entries,
+      historyBoundaryCount: params.manager.getBoundaryCount(),
+    });
+    params.history = retirePromptUpdates(params.history, pinned.restart);
+    systemPromptText = pinned.systemPrompt;
+    prompt.recordPublishedSystemPrompt?.(systemPromptText);
+    commitSystemPrompt = async (manager, write) => {
+      pinned.commit();
+      await persistSessionSystemPrompt(state, (customType, data) =>
+        write(() =>
+          withSessionManagerWrite(manager, () => manager.appendCustomEntryAsync(customType, data)),
+        ),
+      );
+    };
+  }
   const context = await prepareEmbeddedAttemptPromptContext({
-    ...transcriptPolicy,
     attempt,
     messages: params.history,
     prompt: assembly,
-    capabilityToolNames,
+    capabilityToolNames: prompt.promptCapabilityToolNames,
     executionHost: false,
     sessionVersion: params.manager.getHeader()?.version,
     boundaryTimezone: resolveUserTimezone(turn.config?.agents?.defaults?.userTimezone),
     includeBoundaryTimestamp: !isRawModelRun,
     isRawModelRun,
-    preparedUserTurnMessage: turn.userTurnTranscriptRecorder?.message,
+    preparedUserTurnMessage: userTurnMessage,
     replaceSessionMessages: (messages) => {
       params.history = messages;
     },
@@ -256,12 +343,14 @@ export async function prepareWorkerTurnPrompt(params: {
   params.assertCurrent();
   return {
     contextEngineTurn,
+    userTurnTimestamp: userTurnMessage.timestamp,
     systemPromptText,
     systemPromptReport: prompt.systemPromptReport,
+    commitSystemPrompt,
+    modelPromptProjection:
+      context.promptForModel === context.promptForSession ? undefined : context.promptForModel,
     history,
     prompt: context.llmBoundaryPromptForPrecheck,
-    runtimeContext: isRawModelRun ? undefined : context.runtimeContextFragments,
-    inHistorySystemUpdates: transcriptPolicy.inHistorySystemUpdates,
-    includeEmptySnapshots: transcriptPolicy.appendOnlyRuntimeContext === true,
+    runtimeContextForHistory: isRawModelRun ? undefined : context.runtimeContextForHistory,
   };
 }
