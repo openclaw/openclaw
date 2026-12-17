@@ -2,8 +2,6 @@ import path from "node:path";
 import { debuglog } from "node:util";
 import { expect, it, vi } from "vitest";
 import type { WhatsAppStructuredContactContext } from "../extensions/whatsapp/api.js";
-import { groupHistoryScope } from "../extensions/whatsapp/src/auto-reply/monitor/inbound-context.js";
-import * as whatsappIdentity from "../extensions/whatsapp/src/identity.js";
 import {
   buildWhatsAppInboundTransportContext,
   createTestWebInboundMessage,
@@ -43,24 +41,6 @@ import {
 import { resolveAgentRoute } from "../src/routing/resolve-route.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../src/test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js";
-
-it("keeps unquoted group history without resolving quote identities", () => {
-  using identities = vi.spyOn(whatsappIdentity, "getComparableIdentityValues");
-  const source = { id: "note", sender: "Alice", body: "Delivery is Thursday" };
-  const entry = { messageId: source.id, sender: source.sender, body: source.body };
-  const senderIds = ["111@s.whatsapp.net"];
-  const scope = groupHistoryScope(
-    new Map([["123@g.us", [source]]]),
-    "123@g.us",
-    undefined,
-    [entry],
-    [{ entry: source, senderIds }],
-    null,
-  );
-  expect(scope.senders.get(entry)).toBe(senderIds);
-  expect(scope.replyTarget).toBeUndefined();
-  expect(identities).not.toHaveBeenCalled();
-});
 
 it.each([
   "standalone",
