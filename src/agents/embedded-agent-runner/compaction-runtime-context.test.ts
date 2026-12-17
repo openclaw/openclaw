@@ -151,6 +151,62 @@ describe("compaction runtime context", () => {
     });
   });
 
+  it("keeps scheduled and conversation restrictions through after-turn and recovery preparation", () => {
+    const policy = {
+      disableTools: true,
+      scheduledToolPolicy: {
+        version: 1,
+        mode: "account",
+        ownerSessionKey: "agent:main:whatsapp:group:team",
+        ownerAccountId: "creator",
+      },
+      agentAccountId: "delivery",
+      conversationToolPolicy: { deny: ["sessions_history"] },
+      senderIsOwner: false,
+      runtimePluginToolGrant: { pluginId: "fixture", toolNames: ["fixture_read"] },
+    } satisfies Partial<ContextInput>;
+    const sessionKey = "agent:main:cron:job:run:session";
+    const afterTurn = buildAfterTurnRuntimeContext({
+      workspaceDir: "workspace",
+      agentDir: "agent",
+      activeAgentId: "main",
+      attempt: {
+        ...policy,
+        sessionId: "session",
+        sessionKey,
+        provider: "fixture",
+        modelId: "chat",
+      },
+    });
+    expect(afterTurn).toMatchObject(policy);
+    for (const profile of ["full", "recovery"] as const) {
+      expect(
+        buildEmbeddedCompactionRuntimeContext(
+          { ...policy, sessionKey, workspaceDir: "workspace" },
+          profile,
+        ),
+      ).toMatchObject(policy);
+    }
+  });
+
+  it("carries exact grants through after-turn context without changing literal names", () => {
+    const exactToolGrant = { mode: "exact" as const, allow: ["read", "tts", "*"] };
+    const context = buildAfterTurnRuntimeContext({
+      workspaceDir: "workspace",
+      agentDir: "agent",
+      activeAgentId: "main",
+      attempt: {
+        sessionId: "after-turn-tools",
+        sessionKey: "agent:main:after-turn-tools",
+        provider: "fixture",
+        modelId: "chat",
+        toolsAllow: [],
+        exactToolGrant,
+      },
+    });
+    expect(context.toolsAllow).toBe(exactToolGrant);
+  });
+
   it("includes only processes from the current session scope", () => {
     const scopeKey = "agent:main:compaction-runtime-context";
     const startedAt = Date.now() - 1_000;

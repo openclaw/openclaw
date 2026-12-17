@@ -25,6 +25,30 @@ describe("session row provenance", () => {
     expect(provenance.mergeRow(merged, cleared).lastAssistantMessage).toBeUndefined();
   });
 
+  it("respects cleared fields when retaining child links from the active list", () => {
+    const provenance = createSessionRowProvenance();
+    const active = row({
+      snapshotAt: 10,
+      childSessions: ["agent:main:active"],
+      derivedTitle: "Preview",
+      lastAssistantMessage: { text: "Earlier reply", timestamp: 9 },
+    });
+    const all = row({
+      snapshotAt: 20,
+      rowMode: "compact",
+      childSessions: ["agent:main:active", "agent:main:archived"],
+    });
+    provenance.observeReadRow(active, 1, undefined, false);
+    provenance.observeReadRow(all, 2, undefined, "all");
+    provenance.observeClears(all, ["lastAssistantMessage"]);
+    const merged = provenance.mergeRow(active, all);
+    for (const result of [merged, provenance.mergeRow(merged, active)]) {
+      expect(result.lastAssistantMessage).toBeUndefined();
+      expect(result.derivedTitle).toBe("Preview");
+      expect(result.childSessions).toEqual(active.childSessions);
+    }
+  });
+
   it("retains the sampling time of an unchanged accepted row", () => {
     const provenance = createSessionRowProvenance();
     const initial = row({ label: "Current", snapshotAt: 100 });
