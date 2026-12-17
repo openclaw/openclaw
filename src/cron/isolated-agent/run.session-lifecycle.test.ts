@@ -171,7 +171,10 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
       });
       expect(resumed.status).toBe(restartAgain ? "error" : "ok");
       expect(callGatewayMock).toHaveBeenCalledWith(
-        expect.objectContaining({ method: "sessions.delete" }),
+        expect.objectContaining({
+          method: "sessions.delete",
+          params: expect.objectContaining({ expectedSessionId: aborted.sessionId }),
+        }),
       );
       expect(resumed.sessionId).toBe(aborted.sessionId);
       expect(resumed.sessionKey).toBe(`${baseKey}:run:${aborted.sessionId}`);
