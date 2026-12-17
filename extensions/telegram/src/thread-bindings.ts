@@ -196,7 +196,8 @@ async function initializeThreadBindingManager(
     unbindConversation: ({ conversationId: conversationIdRaw, expected, throwOnPersistError }) =>
       mutate(async () => {
         const mutation = captureConversationMutation(conversationIdRaw);
-        if (!mutation?.previous || (expected && mutation.previous !== expected)) {
+        // A queued touch replaces the object without replacing the binding.
+        if (!mutation?.previous || (expected && telegramBindingRevision(mutation.previous) !== telegramBindingRevision(expected))) {
           return null;
         }
         const removed = mutation.previous;
