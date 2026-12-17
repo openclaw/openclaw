@@ -372,7 +372,10 @@ export async function buildMessagePayload(params: {
 
 const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
-export async function executeMessageSend(ctx: ResolvedActionContext): Promise<MessageActionResult> {
+export async function executeMessageSend(
+  ctx: ResolvedActionContext,
+  gatewaySelectsAccount: boolean,
+): Promise<MessageActionResult> {
   const {
     cfg,
     params,
@@ -399,7 +402,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     agentId,
   });
 
-  const responsePrefix = resolveResponsePrefixTemplate(
+  const responsePrefix = gatewaySelectsAccount ? undefined : resolveResponsePrefixTemplate(
     resolveResponsePrefix(cfg, agentId ?? "", {
       channel,
       accountId: accountId ?? undefined,
