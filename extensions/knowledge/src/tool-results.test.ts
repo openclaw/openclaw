@@ -652,7 +652,7 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
   expect(claimHit).toMatchObject({ kind: "claim", type: "decision", hash: prefix(s.claim.hash) });
   expect(claimHit.title).toBeUndefined();
   expect(claimHit.snippet).not.toContain("<!--");
-  expect(Object.keys(grep).toSorted()).toEqual(["hits", "resultCount", "total"]);
+  expect(Object.keys(grep).toSorted()).toEqual(["hits", "resultCount", "total", "writeFences"]);
   const fullGrep = await s.ui("grep", { query: "option" });
   expect(fullGrep.hits[0]).toMatchObject({
     citation: expect.any(Object),
