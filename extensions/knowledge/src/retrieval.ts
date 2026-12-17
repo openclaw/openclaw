@@ -116,6 +116,7 @@ function passageMatchOffset(marked: string, marker: string, terms: ReadonlySet<s
   let bestCoverage = 1;
   let markupLength = 0;
   const lastMatch = new Map<string, number>();
+  const openingWords = new Set<string>();
   const span = 160;
   for (let open = first; open !== -1;) {
     const textStart = open + marker.length;
@@ -126,6 +127,15 @@ function passageMatchOffset(marked: string, marker: string, terms: ReadonlySet<s
     const start = open - markupLength;
     const end = start + close - textStart;
     const term = end - start <= span ? normalize(marked.slice(textStart, close)) : "";
+    if (end - first <= span) {
+      // FTS also highlights stemmed and accent-folded spellings. Give the original
+      // passage credit for each before moving to a better-confirmed cluster.
+      openingWords.add(term);
+      bestCoverage = openingWords.size;
+      if (bestCoverage === terms.size) {
+        return first;
+      }
+    }
     if (terms.has(term)) {
       lastMatch.delete(term);
       lastMatch.set(term, start);
@@ -139,7 +149,7 @@ function passageMatchOffset(marked: string, marker: string, terms: ReadonlySet<s
       }
       if (lastMatch.size > bestCoverage) {
         bestCoverage = lastMatch.size;
-        best = end - first <= span ? first : anchor;
+        best = anchor;
         if (bestCoverage === terms.size) {
           break;
         }

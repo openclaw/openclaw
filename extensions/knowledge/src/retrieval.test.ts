@@ -342,6 +342,24 @@ it("quotes nearby search words in full and compact previews of long pages", asyn
 });
 
 it.each([
+  { opening: "Café deployed region.", later: "The cafe region.", keepOpening: true },
+  { opening: "Café nearby.", later: "The cafe deploying region.", keepOpening: false },
+])(
+  "weighs stemmed and accented opening matches ($opening)",
+  async ({ opening, later, keepOpening }) => {
+    const f = await fixture();
+    const body = [opening, "Background. ".repeat(60), later].join("\n");
+    await f.put("cafe_notes", "Notes", body);
+    const input = { query: "cafe deploying region" };
+    const [full] = (await f.service.grep(input, f.owner)).hits;
+    const [compact] = (await f.agent.grep(input, f.owner)).hits;
+    const expected = keepOpening ? opening : later;
+    expect(full!.snippet.text).toContain(expected);
+    expect(compact.snippet).toContain(expected);
+  },
+);
+
+it.each([
   { sourceMarkers: "\u001f", expected: "Singapore" },
   { sourceMarkers: "\u001f\u001e", expected: "flower" },
 ])(
