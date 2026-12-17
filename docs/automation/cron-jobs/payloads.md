@@ -402,41 +402,6 @@ made that call and then ended silently is still a failure. Adaptive scheduling s
 job. Scratch is context, not another scheduler:
 runtime does not parse `tasks:` blocks or read `HEARTBEAT.md`.
 
-### Request repair for a broken check
-
-If one reader breaks, keep its checkpoint and continue processing the other
-sources. Include `checks` in the same `record_result` call, or return it alongside
-`fire` in a trigger or `notify` in a script payload. For example, a trigger can
-return useful work and ask for repair together.
-
-```js
-return {
-  fire: true,
-  message: "Process the new posts.",
-  state: { posts: latestPost, replies: trigger.state?.replies },
-  checks: [{ id: "replies", requestRepair: "The reply reader cannot open older threads." }],
-};
-```
-
-Use a stable ID per check (up to 64 letters, digits, dots, underscores or
-hyphens, starting with a letter or digit). Give a short reason without private
-data. OpenClaw tracks up to 32 unresolved checks per job. The usual
-[repair and alert settings](/automation/cron-jobs/delivery#owner-conversation-repair)
-apply to repeated reports of each check. A normal wait, a missing match, or a
-`blocked` outcome alone never asks for repair.
-
-If the fix changes the script, read the job and include its current
-`state.triggerState` in the same update to keep compatible checkpoints.
-After catching up from the saved checkpoint, report
-`checks: [{ id: "replies", verified: true }]` on a scheduled run. A quiet trigger
-can verify recovery with `fire: false`. A manual run, an omitted check, or a
-successful read from another source leaves the incident open. Recurring jobs
-keep running if repair fails. A repeated report after repair alerts you
-instead of starting another repair turn. When a watcher fires once and
-stops, its repair request asks the creating conversation to handle the
-missing work without waiting for another run. If a one-time job is deleted
-after delivery, OpenClaw sends the fallback alert for the broken check.
-
 With `payload.skipIfScratchEmpty: true` (`--skip-if-scratch-empty`), blank text,
 comments, headings, fence markers, and empty checklist stubs count as an empty
 checklist. An empty checklist completes the run without a model call: history
@@ -444,6 +409,11 @@ records `status: "ok"` and `completionStatus: "succeeded"` with the summary
 `Automation scratch is explicitly empty`, with no "did not start" notice or
 skipped-run alert. Removing scratch with `--unset` is different: missing scratch does
 not suppress a run. Disable the job when it should stop regardless of scratch.
+
+### Request repair for a broken check
+
+Include [checks](/automation/cron-jobs/delivery#owner-conversation-repair) in the same
+`record_result` call to request repair or verify recovery while delivering healthy results.
 
 ### Command payloads
 
@@ -508,6 +478,7 @@ Script payloads can call configured MCP server tools as `MCP.<server>.<tool>({ .
 The script may return an object with these optional fields:
 
 - `notify`: Text delivered through the job's `announce`, `webhook`, or `none` delivery mode. If omitted, nothing is delivered. For a `main` job, the text is posted as a chat notice. It does not become input to another requester's turn.
+- `checks`: [Request repair or verify recovery](/automation/cron-jobs/delivery#owner-conversation-repair) independently of `notify`.
 - `result`: A recorded dashboard outcome with the same shape as `record_result`, for example `{ outcome: "needs_attention", summary: "Disk usage is 96%." }`. It does not send a message on its own; `notify` controls delivery.
 - `wake`: `"now"` requests immediate session processing of `notify` (or a compact completion event). The legacy `"next-heartbeat"` value waits for an eligible scheduled automation, then starts a separate follow-up under the script's recorded requester. A missing target or unavailable requester is reported.
 - `state`: JSON state, capped at 16 KB and persisted only after a successful run. If required delivery fails or is unconfirmed, the previous state is kept. The next run receives a frozen copy as `trigger.state`, matching trigger scripts. Because that namespace has one persisted owner, a script payload cannot be combined with a condition trigger on the same job.
