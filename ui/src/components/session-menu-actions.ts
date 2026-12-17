@@ -6,7 +6,7 @@ import { projectGateway } from "../lib/reactive/application.ts";
 import { useOptionalApplication } from "../lib/reactive/context.ts";
 import type { SessionCreatedActor, SessionOwnerOption } from "../lib/session-owner.ts";
 import { customSnoozeStorageKey, readCustomSnooze } from "../lib/sessions/custom-snooze.ts";
-import { canToggleSessionPin } from "../lib/sessions/session-key.ts";
+import { canNestSession, canToggleSessionPin } from "../lib/sessions/session-key.ts";
 import {
   createSessionMenuSettings,
   type SessionCommunicationMenuAction,
@@ -22,6 +22,7 @@ export type SessionMenuData = {
   target?: { key: string; agentId?: string };
   sessionId: string | null;
   isChild?: boolean;
+  spawnedBy?: string;
   pinnable?: boolean;
   pinned: boolean;
   unread: boolean;
@@ -56,6 +57,7 @@ const SIMPLE_SESSION_ACTIONS = [
   "move-session",
   "new-group",
   "toggle-archived",
+  "move-under-session",
   "move-to-top-level",
   "delete",
 ] as const;
@@ -190,8 +192,21 @@ export class SessionMenuActions {
       case "move-to-group":
       case "new-group":
         return false;
+      case "move-under-session":
+        return (
+          batch ||
+          !state.archiveAllowed ||
+          !session.target ||
+          !canNestSession({
+            category: session.category,
+            spawnedBy: session.spawnedBy,
+            ...session.target,
+            sessionId: session.sessionId ?? undefined,
+            archived: session.archived,
+          })
+        );
       case "move-to-top-level":
-        return batch || !session.isChild;
+        return batch || session.archived || !session.isChild;
       case "toggle-archived":
         return session.archiving === true || (!batch && !session.archived && !state.archiveAllowed);
       case "delete":

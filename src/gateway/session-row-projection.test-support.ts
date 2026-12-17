@@ -294,6 +294,10 @@ export function createSessionRowProjectionFixture(params: {
   };
   const projection: SessionRowProjection = {
     readRestoredCompletion: () => undefined,
+    readSidebarChildren: (key) => {
+      const matched = [...rows.values()].filter((row) => row.entry.sidebarParentKey === key);
+      return matched.length ? matched : undefined;
+    },
     readChildVisibility: (...args) => childVisibility.read(...args),
     readLinkedSubagentWork: childActivity.readLinkedSubagentWork,
     readChildActivity: (record, now, excluded, token) =>

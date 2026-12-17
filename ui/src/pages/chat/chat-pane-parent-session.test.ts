@@ -152,3 +152,23 @@ it.each(["lineage changes", "descriptor fails"] as const)(
     }
   },
 );
+
+it("follows sidebarRoot and sidebarParentKey in the header breadcrumb while keeping origin", async () => {
+  const { parent, child } = family(false, "Release notes");
+  const dest: GatewaySessionRow = {
+    ...parent,
+    key: "agent:main:planning",
+    sessionId: "planning",
+    displayName: "Release planning",
+  };
+  const harness = createMountedPanes([parent, dest, child], "main");
+  const { changed, draw } = await mountChild(harness, child.key);
+  expect(draw()?.textContent).toContain("Release notes");
+  changed({ ...child, updatedAt: 2, sidebarRoot: true });
+  await vi.dynamicImportSettled();
+  expect(draw()).toBeNull();
+  changed({ ...child, updatedAt: 3, sidebarRoot: false, sidebarParentKey: dest.key });
+  await vi.dynamicImportSettled();
+  expect(draw()?.textContent).toContain("Release planning");
+  expect(draw()?.textContent).not.toContain("Release notes");
+});

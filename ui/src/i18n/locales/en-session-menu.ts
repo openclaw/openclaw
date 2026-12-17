@@ -7,6 +7,7 @@ const sharedSessions = registerSessionOrganizationSharedEnglish.catalog.sessions
 const catalog = {
   sessionsView: {
     advanced: "Advanced",
+    moveUnderSession: "Move under session…",
     searchGroups: "Search groups",
     noGroupsMatch: "No groups match your search.",
     unassigned: "Unassigned",

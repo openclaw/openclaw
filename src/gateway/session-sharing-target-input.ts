@@ -291,13 +291,25 @@ export function resolveSessionMutationTargets(params: {
       "targets" in params.requestParams
         ? params.requestParams.targets
         : undefined;
-    return Array.isArray(targets)
-      ? targets.slice(0, 101).flatMap((target): SessionMutationTarget[] => {
-          const sessionKey = readSessionSharingStringParam(target, "key");
-          const agentId = readSessionSharingStringParam(target, "agentId");
-          return sessionKey ? [{ sessionKey, ...(agentId ? { agentId } : {}) }] : [];
-        })
-      : undefined;
+    if (!Array.isArray(targets)) {
+      return undefined;
+    }
+    const requested = targets.slice(0, 101).flatMap((target): SessionMutationTarget[] => {
+      const sessionKey = readSessionSharingStringParam(target, "key");
+      const agentId = readSessionSharingStringParam(target, "agentId");
+      return sessionKey ? [{ sessionKey, ...(agentId ? { agentId } : {}) }] : [];
+    });
+    const patch =
+      params.requestParams &&
+      typeof params.requestParams === "object" &&
+      "patch" in params.requestParams
+        ? params.requestParams.patch
+        : undefined;
+    const parent = readSessionSharingStringParam(patch, "sidebarParentKey");
+    if (parent) {
+      requested.push({ sessionKey: parent });
+    }
+    return requested;
   }
   if (
     params.method === "sessions.groups.rename" ||
@@ -326,7 +338,9 @@ export function resolveSessionMutationTargets(params: {
       continue;
     }
     const parentUsesRequestedAgent =
-      (field !== "parentSessionKey" && field !== "requesterSessionKey") ||
+      (field !== "parentSessionKey" &&
+        field !== "requesterSessionKey" &&
+        field !== "sidebarParentKey") ||
       ["global", "unknown"].includes(sessionKey.toLowerCase());
     directTargets.push({
       sessionKey,

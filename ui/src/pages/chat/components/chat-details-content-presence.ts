@@ -20,6 +20,7 @@ export function hasKnownDesktopDetailsContent(
 ): boolean {
   const environment = !chat?.sessionFactsReady && chat?.cachedDetails?.environment;
   return Boolean(
+    chat?.createdFrom ||
     hasDesktopDetailsMachine(chat) ||
     chat?.progressCard ||
     chat?.progressCardError === "access-denied" ||

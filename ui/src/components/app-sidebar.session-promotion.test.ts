@@ -176,3 +176,33 @@ it("moves a demoted saved child out of Pinned without forgetting its pin", async
   expect(await placementsAfter(false)).toEqual(["ungrouped"]);
   expect(await placementsAfter(true)).toEqual(["pinned"]);
 });
+
+it("moves a chat under another session and nests it in the sidebar", async () => {
+  const { sidebar, sessions, family, patches } = await mountFamily({ activeParent: true });
+  family.child = { ...family.child, spawnedBy: undefined, sidebarRoot: true, updatedAt: 6 };
+  await sessions.refresh({ agentId: "main", force: true });
+  await sidebar.updateComplete;
+  const row = sidebar.findSidebarSessionByKey(family.child.key)!;
+  const target = sidebar.findSidebarSessionByKey(family.parent.key)!;
+  sidebar.sidebarEntries = [`session:${family.child.key}`];
+  await sidebar.sessionOrganizer.runOperation((ops, scope) =>
+    ops.moveUnderSession(sidebar.sessionOrganizer.deps, row, scope, target),
+  );
+  expect(sidebar.sidebarEntries).toEqual([`session:${family.child.key}`]);
+  expect(patches.at(-1)).toMatchObject({
+    sidebarParentKey: family.parent.key,
+    expectedSidebarRoot: true,
+    expectedSidebarParentKey: null,
+  });
+  family.child = {
+    ...family.child,
+    sidebarRoot: false,
+    sidebarParentKey: family.parent.key,
+    updatedAt: 7,
+  };
+  await sessions.refresh({ agentId: "main", force: true });
+  await sidebar.updateComplete;
+  expect(sidebar.findSidebarSessionByKey(family.child.key)?.sidebarParentKey).toBe(
+    family.parent.key,
+  );
+});

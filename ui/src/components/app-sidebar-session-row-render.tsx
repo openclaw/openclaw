@@ -20,7 +20,11 @@ import { writeSessionDragData } from "../lib/sessions/drag.ts";
 import {
   canArchiveSessionRow,
   canToggleSessionPin,
+  canNestSession,
+  hasPromotableParent,
+  persistentMoveRow,
   resolveUiConfiguredMainKey,
+  sessionMoveAccess,
 } from "../lib/sessions/session-key.ts";
 import { renderHoverMarquee } from "../lib/solid/hover-marquee.tsx";
 import type {
@@ -151,10 +155,22 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       }
     });
   };
-  const pinnedRowDrag = (event: DragEvent) => {
-    if (params.pinReorder) {
-      host().sessionOrganizer.sectionDrag(event, "pinned", undefined, false, session().key);
+  const rowDrag = (event: DragEvent) => {
+    const org = host().sessionOrganizer;
+    if (params.pinReorder && !org.isDraggingChildSession) {
+      const { top, height } = rowElement.getBoundingClientRect();
+      const y = event.clientY - top;
+      if (
+        !org.canNestDraggedSession ||
+        !canReceiveChild() ||
+        y <= height / 4 ||
+        y >= height * 0.75
+      ) {
+        org.sectionDrag(event, "pinned", undefined, false, session().key);
+        return;
+      }
     }
+    org.sessionRowDrag(event, actionSession(), canReceiveChild());
   };
   const archiveLabel = createMemo(() => {
     const sessionValue = session();
@@ -170,7 +186,30 @@ function renderRecentSessionRow(params: RecentSessionParams) {
       ? (row.snapshot?.childCount ?? row.childSessionKeys.length)
       : 0;
   });
-  const rowDraggable = createMemo(() => pinnable() || canWriteSidebarGroups(host()));
+  const canReceiveChild = createMemo(
+    () =>
+      !display() &&
+      !session().snapshot &&
+      archiveAllowed() &&
+      persistentMoveRow(session()) &&
+      host().readSessionMutationAccess(sessionMoveAccess(session())).allowed,
+  );
+  const movable = createMemo(() => canReceiveChild() && canNestSession(session()));
+  const promotable = createMemo(
+    () =>
+      hasPromotableParent(session()) &&
+      !session().snapshot &&
+      persistentMoveRow(session()) &&
+      host().readSessionMutationAccess({
+        method: "sessions.patch",
+        params: { key: session().key, sidebarRoot: true },
+        sessionScope: true,
+        session: session(),
+      }).allowed,
+  );
+  const rowDraggable = createMemo(
+    () => pinnable() || movable() || promotable() || canWriteSidebarGroups(host()),
+  );
   const marqueeLabelTemplate = () =>
     renderHoverMarquee(
       <>
@@ -234,6 +273,8 @@ function renderRecentSessionRow(params: RecentSessionParams) {
           "sidebar-recent-session--attention-amber": !["error", "none", "question"].includes(
             attentionKind(),
           ),
+          "sidebar-recent-session--parent-drop":
+            host().sessionOrganizer.sessionParentDropTarget === session().key,
           "reorder-dragging": host().sessionOrganizer.draggingSessionKey === session().key,
           "sidebar-recent-session--naming": session().titlePending,
           "sidebar-recent-session--menu-open": menuOpen(),
@@ -251,17 +292,21 @@ function renderRecentSessionRow(params: RecentSessionParams) {
         }
         if (event.dataTransfer) {
           writeSessionDragData(event.dataTransfer, session().key, label());
-          host().sessionOrganizer.startSessionDrag(actionSession(), params.pinReorder);
+          host().sessionOrganizer.startSessionDrag(actionSession(), params.pinReorder, {
+            nest: movable(),
+            promote: promotable(),
+          });
         }
       }}
       onDragEnd={() => host().sessionOrganizer.finishSessionDrag()}
-      onDragOver={pinnedRowDrag}
+      onDragOver={rowDrag}
       onDragLeave={(event: DragEvent) => {
+        host().sessionOrganizer.sessionRowDragLeave(event, session().key);
         if (params.pinReorder) {
           host().sessionOrganizer.handleSidebarZoneDragLeave(event);
         }
       }}
-      onDrop={pinnedRowDrag}
+      onDrop={rowDrag}
       onContextMenu={openMenuFromEvent}
       onKeyDown={openMenuFromEvent}
     >

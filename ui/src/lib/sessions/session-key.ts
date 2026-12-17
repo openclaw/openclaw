@@ -12,7 +12,13 @@ import {
   parseAgentSessionKeyParts,
   type ParsedAgentSessionKey,
 } from "@openclaw/session-url-contract";
+import { isIncognitoSessionKey } from "../../../../src/shared/incognito-session-key.js";
+import {
+  isCronSessionDisplayKey,
+  isSubagentSessionRow,
+} from "../../../../src/shared/session-list-visibility.ts";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
+import type { GatewaySessionRow } from "../../api/types.ts";
 
 export { buildAgentMainSessionKey, DEFAULT_MAIN_KEY };
 export const DEFAULT_AGENT_ID = "main";
@@ -67,19 +73,99 @@ export function resolveUiSessionNavigationParentKey(
   return normalizeOptionalString(row?.parentSessionKey) ?? normalizeOptionalString(row?.spawnedBy);
 }
 
+export function resolveUiSessionPlacementParentKey(
+  row:
+    | Pick<
+        GatewaySessionRow,
+        | "key"
+        | "classification"
+        | "sidebarRoot"
+        | "sidebarParentHidden"
+        | "sidebarParentKey"
+        | "parentSessionKey"
+        | "spawnedBy"
+      >
+    | null
+    | undefined,
+  listedParentKey?: string,
+): string | undefined {
+  if (row && row.classification !== "subagent" && !isSubagentSessionKey(row.key)) {
+    if (row.sidebarRoot || row.sidebarParentHidden) {
+      return undefined;
+    }
+    const parent = normalizeOptionalString(row.sidebarParentKey);
+    if (parent) {
+      return parent;
+    }
+  }
+  return resolveUiSessionNavigationParentKey(row) ?? listedParentKey;
+}
+
+type MoveRow = Pick<
+  GatewaySessionRow,
+  "key" | "agentId" | "sessionId" | "sharingRole" | "archived" | "classification"
+> & { incognito?: boolean };
+export const persistentMoveRow = (row: MoveRow) =>
+  Boolean(
+    row.sessionId?.trim() &&
+    !row.archived &&
+    !row.incognito &&
+    parseAgentSessionKey(row.key) &&
+    !isCronSessionDisplayKey(row.key) &&
+    !isIncognitoSessionKey(row.key) &&
+    row.classification !== "subagent" &&
+    !isSubagentSessionKey(row.key),
+  );
+export const canNestSession = (row: MoveRow & { spawnedBy?: string; category?: string | null }) =>
+  persistentMoveRow(row) && !isSubagentSessionRow(row.key, { spawnedBy: row.spawnedBy });
+export const sessionMoveAccess = (row: MoveRow) => ({
+  method: "sessions.patch" as const,
+  params: { key: row.key, sidebarParentKey: null },
+  session: row,
+  sessionScope: true,
+});
+export const possibleSessionParent = (source: MoveRow, target: MoveRow) =>
+  persistentMoveRow(target) &&
+  !areUiSessionKeysEquivalent(source.key, target.key) &&
+  resolveUiSessionRowAgentId(source, "") === resolveUiSessionRowAgentId(target, "");
+export const hasPromotableParent = (
+  row: {
+    key: string;
+    sidebarRoot?: boolean;
+    sidebarParentHidden?: boolean;
+    sidebarParentKey?: string | null;
+    isChild?: boolean;
+  },
+  isChild = row.isChild,
+) =>
+  !row.sidebarRoot &&
+  !isSubagentSessionKey(row.key) &&
+  Boolean(isChild || row.sidebarParentKey || row.sidebarParentHidden);
+export const needsGroupPromotion = (session: {
+  key: string;
+  sidebarRoot?: boolean;
+  isChild?: boolean;
+  pinnable?: boolean;
+}) =>
+  !isSubagentSessionKey(session.key) &&
+  !session.sidebarRoot &&
+  (session.isChild === true || session.pinnable === false);
+
 export function isPinnableUiSessionRow(row: {
   key: string;
   parentSessionKey?: string | null;
   spawnedBy?: string | null;
   sidebarRoot?: boolean;
+  sidebarParentKey?: string | null;
+  sidebarParentHidden?: boolean;
 }): boolean {
-  if (isSubagentSessionKey(row.key)) {
+  if (row.sidebarParentHidden || isSubagentSessionKey(row.key)) {
     return false;
   }
   if (row.sidebarRoot) {
     return true;
   }
-  if (normalizeOptionalString(row.spawnedBy)) {
+  if (normalizeOptionalString(row.sidebarParentKey) || normalizeOptionalString(row.spawnedBy)) {
     return false;
   }
   const parentSessionKey = normalizeOptionalString(row.parentSessionKey);

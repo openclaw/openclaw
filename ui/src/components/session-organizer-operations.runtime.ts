@@ -1,4 +1,5 @@
 import type { WorktreesRemoveResult } from "../../../packages/gateway-protocol/src/index.js";
+import type { SessionsPatchParams } from "../../../packages/gateway-protocol/src/schema/sessions-patch.js";
 import { loadSettings, patchSettings } from "../app/settings.ts";
 import { t } from "../i18n/index.ts";
 import { registerNewSessionSetupEnglish } from "../i18n/locales/en-new-session-setup.ts";
@@ -8,8 +9,15 @@ import { isArchivedSessionLabelInUseError } from "../lib/gateway-errors.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
+import { expectedSessionPlacement } from "../lib/sessions/patch.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
-import { isSubagentSessionKey, resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
+import {
+  canNestSession,
+  needsGroupPromotion,
+  possibleSessionParent,
+  resolveUiSessionRowAgentId,
+  sessionMoveAccess,
+} from "../lib/sessions/session-key.ts";
 import {
   formatPreservedWorktreeConfirmation,
   formatPreservedWorktreesNotice,
@@ -37,6 +45,7 @@ import type { SessionActionHost, SessionActionRow } from "./session-organizer-ba
 import { rememberSessionGroup, type SessionGroupActionHost } from "./session-organizer-catalog.ts";
 import { patchSession } from "./session-organizer-patch.runtime.ts";
 import type { SessionOrganizerDependencies } from "./session-organizer.ts";
+import { pickSessionParent } from "./session-parent-picker.tsx";
 import {
   formatBatchSessionRemovalError,
   withSessionWorkspaceRecovery,
@@ -204,12 +213,80 @@ async function acknowledgeUnreadHiddenRuns(
   });
 }
 
-function needsGroupPromotion(session: SessionActionRow): boolean {
-  return (
-    !isSubagentSessionKey(session.key) &&
-    !session.sidebarRoot &&
-    (session.isChild === true || session.pinnable === false)
-  );
+export function showSessionMoveUndo(
+  host: SessionActionHost,
+  session: SessionActionRow,
+  scope: SidebarSessionMutationScope,
+  change: Pick<SidebarSessionPatch, "sidebarRoot" | "sidebarParentKey">,
+  message: string,
+) {
+  if (!host.sessionData.isSessionMutationScopeCurrent(scope)) {
+    return;
+  }
+  if (session.sidebarParentHidden) {
+    showToast({ severity: "success", message, signal: scope.signal });
+    return;
+  }
+  const nested = Boolean(change.sidebarParentKey);
+  const restoreRoot = session.sidebarRoot === true;
+  const undo: Partial<SessionsPatchParams> = {
+    expectedSidebarRoot: !nested,
+    expectedSidebarParentKey: change.sidebarParentKey ?? null,
+    expectedCategory: nested ? null : (session.category ?? null),
+    expectedArchived: session.archived === true,
+    ...(session.sidebarParentKey && !restoreRoot
+      ? { sidebarParentKey: session.sidebarParentKey }
+      : nested
+        ? { sidebarParentKey: null }
+        : {}),
+    ...(change.sidebarRoot || (nested && restoreRoot) ? { sidebarRoot: restoreRoot } : {}),
+    ...(nested && session.category ? { category: session.category } : {}),
+  };
+  showToast({
+    severity: "success",
+    message,
+    actionLabel: t("common.undo"),
+    signal: scope.signal,
+    onAction: () => void patchSession(host, session, undo, scope, { sessionScope: true }),
+  });
+}
+
+export async function moveUnderSession(
+  host: SessionActionHost,
+  session: SessionActionRow,
+  scope: SidebarSessionMutationScope,
+  target?: SessionActionRow,
+): Promise<SidebarSessionMutationResult> {
+  const current = () => host.sessionData.isSessionMutationScopeCurrent(scope);
+  if (
+    !current() ||
+    !canNestSession(session) ||
+    !requireSessionMutationAccess(host, scope, sessionMoveAccess(session))
+  ) {
+    return "failed";
+  }
+  const parent = target ?? (await pickSessionParent(session, scope, current));
+  if (!parent || !current()) {
+    return "stale";
+  }
+  if (
+    !possibleSessionParent(session, parent) ||
+    !requireSessionMutationAccess(host, scope, sessionMoveAccess(parent))
+  ) {
+    return "failed";
+  }
+  const change = { ...expectedSessionPlacement(session), sidebarParentKey: parent.key };
+  const result = await patchSession(host, session, change, scope, { sessionScope: true });
+  if (result === "completed" && current()) {
+    showSessionMoveUndo(
+      host,
+      session,
+      scope,
+      change,
+      t("sessionsView.sessionMovedUnder", { name: parent.label || parent.key }),
+    );
+  }
+  return result;
 }
 
 async function moveSessionRowsToCategory(

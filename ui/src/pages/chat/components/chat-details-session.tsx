@@ -360,6 +360,22 @@ export const ChatDetailsSession = defineSolidBridge<Props>(
                     return null;
                   }}
                 </Show>
+                <Show when={props.props?.onSessionSelect && props.props.createdFrom}>
+                  {(origin) => (
+                    <button
+                      type="button"
+                      class="chat-details__row chat-details__navigation"
+                      data-details-group="origin"
+                      title={origin().title}
+                      onClick={() => props.props?.onSessionSelect?.(origin().key)}
+                    >
+                      <span ref={createTextOverflow(() => origin().title)}>
+                        {t("chat.sessionDetails.createdFrom")} {origin().title}
+                      </span>
+                      <Icon name="chevronRight" />
+                    </button>
+                  )}
+                </Show>
                 <Show
                   when={desktopPresentation()}
                   fallback={

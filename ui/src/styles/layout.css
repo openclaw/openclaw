@@ -1042,6 +1042,26 @@ div.shell.shell--onboarding {
   font-size: 12px;
 }
 
+.sidebar-recent-session--parent-drop {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-md);
+}
+
+.session-parent-picker__results {
+  display: grid;
+  gap: 4px;
+  max-height: min(45dvh, 400px);
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.session-parent-picker__results .btn {
+  justify-content: flex-start;
+  min-height: 44px;
+  text-align: start;
+}
+
 .sidebar-sessions--removal-drop {
   background: color-mix(in srgb, var(--muted) 8%, transparent);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--muted) 35%, transparent);

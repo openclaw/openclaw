@@ -684,6 +684,10 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
+    readSidebarChildren: (key: string) => {
+      const ids = byKey.get(`sidebar:${key}`);
+      return ids?.size ? Array.from(ids, (id) => rows.get(id)).filter(records.hasEntry) : undefined;
+    },
     readLinkedWorkParents: (row: records.EntryRow) =>
       Array.from(row.parents, referenced).filter(records.hasEntry),
     ...childRows.readers,

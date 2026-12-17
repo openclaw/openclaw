@@ -3,9 +3,34 @@ import { SessionsPatchMutationSchema } from "../../packages/gateway-protocol/src
 import { isPinnableSessionEntry } from "../config/sessions/session-pin-policy.js";
 import type { InternalSessionEntry as SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { isSubagentSessionKey } from "../routing/session-key.js";
-import { resolveProtectedSessionVisibilityError } from "./server-methods/sessions-shared.js";
+import {
+  isIncognitoSessionKey,
+  isSubagentSessionKey,
+  parseAgentSessionKey,
+} from "../routing/session-key.js";
+import {
+  isCronSessionDisplayKey,
+  isSubagentSessionRow,
+} from "../shared/session-list-visibility.js";
+import {
+  isAgentMainSessionKey,
+  resolveProtectedSessionVisibilityError,
+} from "./server-methods/sessions-shared.js";
 import { invalidSessionRequest as invalid } from "./session-request-error.js";
+
+export function isPersistentSidebarSession(cfg: OpenClawConfig, key: string, entry: SessionEntry) {
+  return (
+    Boolean(entry.sessionId) &&
+    entry.archivedAt === undefined &&
+    !entry.incognito &&
+    !entry.pluginOwnerId &&
+    !isIncognitoSessionKey(key) &&
+    !isSubagentSessionRow(key, entry) &&
+    !isCronSessionDisplayKey(key) &&
+    Boolean(parseAgentSessionKey(key)) &&
+    !isAgentMainSessionKey(cfg, key)
+  );
+}
 
 export function preservesSessionRecency(patch: SessionsPatchParams): boolean {
   const fields = Object.entries(patch)
@@ -57,6 +82,38 @@ export function applySessionPatchLifecycleFlags(params: {
   archivedBy?: SessionEntry["archivedBy"];
 }): ErrorShape | undefined {
   const { patch, next, existingEntry, storeKey, now, archivedBy } = params;
+  const filing =
+    patch.sidebarRoot === true &&
+    Boolean(patch.category?.trim() || (patch.category === null && existingEntry?.category?.trim()));
+  if (
+    (patch.sidebarParentKey !== undefined || (patch.sidebarRoot !== undefined && !filing)) &&
+    (patch.archived ?? next.archivedAt !== undefined)
+  ) {
+    return invalid("Restore the session before moving it.").error;
+  }
+  if (patch.sidebarParentKey !== undefined) {
+    if (!isPersistentSidebarSession(params.cfg, storeKey, next)) {
+      return invalid("Only active persistent sessions can be moved.").error;
+    }
+    if (patch.sidebarParentKey === null) {
+      delete next.sidebarParentKey;
+    } else {
+      const parent = patch.sidebarParentKey.trim();
+      if (
+        parseAgentSessionKey(parent)?.agentId !== parseAgentSessionKey(storeKey)?.agentId ||
+        parent === storeKey ||
+        isSubagentSessionRow(storeKey, { spawnedBy: next.spawnedBy }) ||
+        patch.sidebarRoot ||
+        patch.category ||
+        patch.archived
+      ) {
+        return invalid("Choose another active persistent session as the sidebar parent.").error;
+      }
+      next.sidebarParentKey = parent;
+      delete next.sidebarRoot;
+      delete next.category;
+    }
+  }
   if ("sidebarRoot" in patch) {
     if (patch.sidebarRoot === true) {
       if (isSubagentSessionKey(storeKey)) {
@@ -64,6 +121,7 @@ export function applySessionPatchLifecycleFlags(params: {
           .error;
       }
       next.sidebarRoot = true;
+      delete next.sidebarParentKey;
     } else {
       delete next.sidebarRoot;
     }

@@ -680,7 +680,30 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[9] = recipientView?.invitedPermission;
     recipientFacts[10] = personalPin;
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
-    recipientFacts.length = 12;
+    const hideSidebarParent = Boolean(
+      record.entry.sidebarParentKey &&
+      entryFilter &&
+      !projection
+        .selectEntries({ key: record.entry.sidebarParentKey })
+        .some((p) => canReadLinkedEntry(p.key, p.entry, p.agentId, p.storeTarget.storePath)),
+    );
+    const chosenChildren = projection
+      .readSidebarChildren?.(record.key)
+      ?.filter(
+        (c) =>
+          c.agentId === record.agentId &&
+          !c.entry.sidebarRoot &&
+          matchesSessionArchiveFilter(c.entry, options.childArchiveFilter) &&
+          (!entryFilter || canReadLinkedEntry(c.key, c.entry, c.agentId, c.storeTarget.storePath)),
+      )
+      .map((c) => c.key);
+    const movedAway = record.materialized.source.childLinks
+      ?.filter(({ entry }) => entry.sidebarParentKey && entry.sidebarParentKey !== record.key)
+      .map((c) => c.key);
+    recipientFacts[12] = hideSidebarParent;
+    recipientFacts[13] = chosenChildren?.length ? JSON.stringify(chosenChildren) : undefined;
+    recipientFacts[14] = movedAway?.length ? JSON.stringify(movedAway) : undefined;
+    recipientFacts.length = 15;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -704,6 +727,10 @@ export function prepareProjectedSessionPresentation(
       preparedRunState: temporal,
       yieldWait,
     });
+    if (hideSidebarParent) {
+      delete row.sidebarParentKey;
+      row.sidebarParentHidden = true;
+    }
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];
     row.fastMode = presentFastMode(row.fastMode);
@@ -752,6 +779,12 @@ export function prepareProjectedSessionPresentation(
       if (excluded) {
         row.childSessions = row.childSessions.filter((childKey) => !excluded.has(childKey));
       }
+    }
+    if (!options.omitSentinelChildren && (chosenChildren?.length || movedAway?.length)) {
+      const children = new Set(row.childSessions);
+      movedAway?.forEach((k) => children.delete(k));
+      chosenChildren?.forEach((k) => children.add(k));
+      row.sidebarChildSessions = [...children];
     }
     if (views && signature !== undefined) {
       const snapshot = definedSessionRowFields(row, { previous: previous?.row });

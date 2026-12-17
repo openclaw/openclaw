@@ -52,6 +52,7 @@ const enChatDetails = {
         queued: "{count} queued",
       },
       createdBy: "Created by",
+      createdFrom: "Created from",
       owner: "Owner",
       participants: "{count} participants",
       peopleCount: "People: {count}.",

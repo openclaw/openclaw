@@ -19,8 +19,8 @@ import { t } from "../../lib/reactive/i18n.ts";
 import {
   canArchiveSessionRow,
   canDeleteSessionRows,
+  hasPromotableParent,
   isPinnableUiSessionRow,
-  isSubagentSessionKey,
   buildAgentMainSessionKey,
   resolveUiConfiguredMainKey,
 } from "../../lib/sessions/session-key.ts";
@@ -66,15 +66,17 @@ export function SessionManagementMenu(props: SessionsPageMenuProps) {
         label: normalizeOptionalString(row.label) ?? row.key,
         placementAction: sessionMenuPlacementAction(row, context.agents.state.agentsList),
         target: { key: row.key, agentId: row.agentId },
+        spawnedBy: row.spawnedBy,
         sessionId: normalizeOptionalString(row.sessionId) ?? null,
-        isChild:
-          !isSubagentSessionKey(row.key) &&
+        isChild: hasPromotableParent(
+          row,
           Boolean(
             resolveSidebarSessionParentKey(
               row,
               new Set([buildAgentMainSessionKey({ agentId: row.agentId ?? "main", mainKey })]),
             ),
           ),
+        ),
         pinned: context.navigation.snapshot.sidebarEntries.includes(
           serializeSidebarEntry({ type: "session", key: row.key }),
         ),

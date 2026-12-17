@@ -190,13 +190,15 @@ export function projectSidebarAgentSessionRows({
   }
   if (grouped || host.sessionInvolvingMeFilterActive) {
     for (const [key, row] of visibleRowsByKey) {
-      const childSessions = row.childSessions?.filter(
+      const field =
+        row.sidebarChildSessions !== undefined ? "sidebarChildSessions" : "childSessions";
+      const childSessions = row[field]?.filter(
         (childKey) =>
           visibleRowsByKey.has(childKey) ||
           (!host.sessionInvolvingMeFilterActive && !sessionRowsByKey.has(childKey)),
       );
-      if (childSessions && childSessions.length !== row.childSessions?.length) {
-        visibleRowsByKey.set(key, { ...row, childSessions });
+      if (childSessions && childSessions.length !== row[field]?.length) {
+        visibleRowsByKey.set(key, { ...row, [field]: childSessions });
       }
     }
   }
@@ -426,20 +428,22 @@ export function projectSidebarSessionReference({
     mainSessionKeys,
   );
   const { visibility, rosterKeys, involvedKeys } = scope;
-  const scopedRow = { ...row, agentId, sidebarRoot: true };
+  const scopedRow = { ...row, agentId };
   const own = navigationState.toSidebarSession(scopedRow);
-  const listedChildren = scope.rowsByKey.get(row.key)?.childSessions;
+  const listed = scope.rowsByKey.get(row.key);
+  const listedChildren = listed?.sidebarChildSessions ?? listed?.childSessions;
+  const children = row.sidebarChildSessions ?? row.childSessions;
   const sharedLinks =
     row.archived === true ||
-    listedChildren === row.childSessions ||
-    ((listedChildren?.length ?? 0) === (row.childSessions?.length ?? 0) &&
-      (row.childSessions ?? []).every((key, index) => key === listedChildren?.[index]));
+    listedChildren === children ||
+    ((listedChildren?.length ?? 0) === (children?.length ?? 0) &&
+      (children ?? []).every((key, index) => key === listedChildren?.[index]));
   const rowsByKey = sharedLinks
     ? scope.rowsByKey
     : new Map(scope.rowsByKey).set(row.key, scopedRow);
   const involvementParentKeys = new Set<string>();
   const projected = projectSessionTree({
-    roots: [scopedRow],
+    roots: [{ ...scopedRow, sidebarRoot: true }],
     grouping: host.effectiveSessionsGrouping(),
     mainSessionKeys,
     rowsByKey,

@@ -77,4 +77,45 @@ describe("persistent sidebar roots", () => {
     expectPatchError(await value.patch({ sidebarRoot: true, ...patch }), error);
     expect(value.store[storeKey]).toBe(value.original);
   });
+
+  test("moves persistent chat under another parent without changing origin", async () => {
+    const target = "agent:main:dashboard:target";
+    const { patch } = child({
+      spawnedBy: undefined,
+      sidebarRoot: true,
+      category: "Ops",
+      pinnedAt: 10,
+    });
+    const moved = expectPatchOk(await patch({ sidebarParentKey: target }));
+    expect(moved).toMatchObject({ parentSessionKey: parent, sidebarParentKey: target });
+    for (const field of ["sidebarRoot", "category", "pinnedAt"]) {
+      expect(moved).not.toHaveProperty(field);
+    }
+    expect(expectPatchOk(await patch({ sidebarRoot: true }))).not.toHaveProperty(
+      "sidebarParentKey",
+    );
+    const restored = expectPatchOk(await patch({ sidebarParentKey: target }));
+    expect(expectPatchOk(await patch({ sidebarParentKey: null }))).not.toHaveProperty(
+      "sidebarParentKey",
+    );
+    expect(restored.parentSessionKey).toBe(parent);
+    expectPatchError(await patch({ sidebarParentKey: key }), "active persistent session");
+    expectPatchError(
+      await patch({ sidebarParentKey: "agent:other:dashboard:target" }),
+      "active persistent session",
+    );
+    expectPatchError(
+      await child({ spawnedBy: undefined, archivedAt: 5 }).patch({ sidebarParentKey: target }),
+      "Restore the session before moving it",
+    );
+    const hidden = child({ spawnedBy: undefined, sidebarParentKey: target, updatedAt: 42 });
+    expect(
+      expectPatchOk(
+        await hidden.patch({
+          sidebarRoot: true,
+          expectedSidebarParentKey: { hiddenAt: 42 },
+        }),
+      ),
+    ).not.toHaveProperty("sidebarParentKey");
+  });
 });

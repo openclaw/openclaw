@@ -24,6 +24,7 @@ import { sidebarReturnSection } from "../lib/sessions/grouping.ts";
 import {
   canArchiveSessionRow,
   canDeleteSessionRows,
+  hasPromotableParent,
   resolveUiConfiguredMainKey,
 } from "../lib/sessions/session-key.ts";
 import {
@@ -45,12 +46,12 @@ import { renderSidebarIdentityMenu as SidebarIdentityMenu } from "./app-sidebar-
 import { renderSidebarPeopleFilterMenuForMenus } from "./app-sidebar-people-filter-menu.tsx";
 import { renderSidebarPluginNavigationMenuForMenus } from "./app-sidebar-plugin-navigation-menu.tsx";
 import { findActiveSidebarLineageRow } from "./app-sidebar-session-lookup.ts";
+import "../styles/sidebar-menus.css";
 import {
   renderSidebarCatalogViewMenuForMenus,
   renderSidebarSessionGroupMenuForMenus,
   renderSidebarSessionSortMenuForMenus,
 } from "./app-sidebar-session-menu-renderers.tsx";
-import "../styles/sidebar-menus.css";
 import { canRetryGatewayStatus } from "./gateway-status.ts";
 import { sessionMenuReasons } from "./session-menu-access.ts";
 import { SessionMenu, type SessionMenuAction } from "./session-menu-solid.tsx";
@@ -466,8 +467,9 @@ function renderSidebarMenus(
                 context()?.agents.state.agentsList,
               ),
               target: { key: session().key, agentId: session().agentId },
+              spawnedBy: session().spawnedBy,
               sessionId: session().sessionId ?? null,
-              isChild: session().isChild,
+              isChild: hasPromotableParent(session()),
               pinned: view.sessionOrganizer.isPersonalSessionPin(session().key),
               pinnable: session().pinnable,
               unread: allUnread(),

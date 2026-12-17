@@ -14,6 +14,7 @@ import { projectPresencePayload } from "../lib/presence-users.ts";
 import type { CatalogSessionContinuedDetail } from "../lib/sessions/catalog-key.ts";
 import {
   CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionArchiveFilter,
   childSessionListQuery,
 } from "../lib/sessions/child-session-data.ts";
 import type { SessionCapability } from "../lib/sessions/index.ts";
@@ -745,9 +746,24 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     );
   }
 
+  private hasSidebarChildOverrides(parentKey: string): boolean {
+    const parent =
+      this.sessionsResult?.sessions.find((row) => row.key === parentKey) ??
+      this.inputs.pinnedSessions?.observedRow(parentKey);
+    return parent
+      ? parent.sidebarChildSessions !== undefined
+      : Object.values(this.childSessionRowsByParent).some((rows) =>
+          rows.some((row) => row.key === parentKey && row.sidebarChildSessions !== undefined),
+        );
+  }
+
   needsChildSessionLoad(parentKey: string): boolean {
+    const query = this.childSessionQueries.get(parentKey);
     return (
-      !this.childSessionQueries.has(parentKey) && !this.childSessionErrorsByParent.has(parentKey)
+      !this.childSessionErrorsByParent.has(parentKey) &&
+      (query?.sidebarChildren !== this.hasSidebarChildOverrides(parentKey) ||
+        query.archivedFilter !==
+          childSessionArchiveFilter(this.inputs.sidebarSessionStatusFilter()))
     );
   }
 
@@ -761,21 +777,30 @@ export class SessionDataOwner implements SessionCatalogDataOwner {
     ) {
       return;
     }
+    const sidebarChildren = this.hasSidebarChildOverrides(parentKey);
+    const archivedFilter = childSessionArchiveFilter(this.inputs.sidebarSessionStatusFilter());
     const existing = this.childSessionQueries.get(parentKey);
-    if (existing) {
+    if (
+      existing &&
+      existing.sidebarChildren === sidebarChildren &&
+      existing.archivedFilter === archivedFilter
+    ) {
       await existing.refresh;
       await existing.hydration;
       return;
     }
+    existing?.observation?.dispose();
     // The owner filter resets all child queries when involvingMe flips, so one
     // query scope per parent follows the sidebar filter.
     const involvingMe = this.inputs.sidebarSessionOwnerFilter().involvingMe || undefined;
     const scope = {
       ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+      ...(archivedFilter ? { archivedFilter } : {}),
+      ...(sidebarChildren ? { sidebarChildren: true } : {}),
       source: "sidebar" as const,
       ...(involvingMe ? { involvingMe } : {}),
     };
-    const query: SidebarChildSessionQuery = {};
+    const query: SidebarChildSessionQuery = { sidebarChildren, archivedFilter };
     this.childSessionQueries.set(parentKey, query);
     const isCurrent = () =>
       this.inputs.isConnected &&

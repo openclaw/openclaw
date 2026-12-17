@@ -70,6 +70,17 @@ export function agentActivityKeys(item: SessionAgentActivity) {
   return [item.reply?.key, ...(item.activeKeys ?? [])];
 }
 
+function childMembership(row: GatewaySessionRow, parent: string, sidebar: boolean | undefined) {
+  if (sidebar && (row.sidebarRoot || row.sidebarParentHidden || row.sidebarParentKey)) {
+    return (
+      !row.sidebarRoot &&
+      !row.sidebarParentHidden &&
+      areUiSessionKeysEquivalent(row.sidebarParentKey, parent)
+    );
+  }
+  return row.childOwnerSessionKeys?.includes(parent);
+}
+
 export function canApplySessionListSnapshot(
   result: SessionsListResult | null,
   payload: unknown,
@@ -157,7 +168,9 @@ export function canApplySessionListSnapshot(
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
       if (snapshot === payload) {
-        const children = source.childSessions;
+        const children = options.sidebarChildren
+          ? (source.sidebarChildSessions ?? source.childSessions)
+          : source.childSessions;
         if (
           options.subagentView ||
           !complete ||
@@ -189,11 +202,21 @@ export function canApplySessionListSnapshot(
       result.sessions.find(
         createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
       ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
+    if (
+      parent &&
+      options.sidebarChildren &&
+      !existing &&
+      typeof source.sidebarParentKey === "string" &&
+      areUiSessionKeysEquivalent(source.sidebarParentKey, parent)
+    ) {
+      return false;
+    }
     const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
       existing?.controlOwnerSessionKey ?? source.controlOwnerSessionKey,
       existing?.parentSessionKey ?? source.parentSessionKey,
+      existing?.sidebarParentKey ?? source.sidebarParentKey,
     ].filter((key): key is string => typeof key === "string" && Boolean(key));
     if (
       (!complete &&
@@ -232,9 +255,7 @@ export function canApplySessionListSnapshot(
       }).admittedRow;
     if (
       excluded &&
-      ((parent &&
-        excluded.childOwnerSessionKeys !== undefined &&
-        !excluded.childOwnerSessionKeys.includes(parent)) ||
+      ((parent && childMembership(excluded, parent, options.sidebarChildren) === false) ||
         (options.hasBoard !== undefined &&
           excluded.hasBoard !== undefined &&
           excluded.hasBoard !== options.hasBoard) ||
@@ -329,6 +350,8 @@ export function canApplySessionListSnapshot(
       existing.controlOwnerSessionKey !== next.controlOwnerSessionKey ||
       existing.parentSessionKey !== next.parentSessionKey ||
       existing.sidebarRoot !== next.sidebarRoot ||
+      existing.sidebarParentHidden !== next.sidebarParentHidden ||
+      existing.sidebarParentKey !== next.sidebarParentKey ||
       (options.involvingMe === true &&
         (!viewerProfileId ||
           next.hiddenFromInvolvingMe !== false ||
@@ -356,8 +379,8 @@ export function canApplySessionListSnapshot(
               existing.classification !== "heartbeat"
             )))) ||
       (parent &&
-        (!existing.childOwnerSessionKeys?.includes(parent) ||
-          !next.childOwnerSessionKeys?.includes(parent))) ||
+        (!childMembership(existing, parent, options.sidebarChildren) ||
+          !childMembership(next, parent, options.sidebarChildren))) ||
       (options.hasBoard !== undefined &&
         (existing.hasBoard !== options.hasBoard || next.hasBoard !== options.hasBoard)) ||
       (options.boardFace !== undefined &&
@@ -445,6 +468,8 @@ function sessionListSnapshotMatcher(payload: unknown) {
     source?.controlOwnerSessionKey,
     source?.spawnedBy,
     source?.parentSessionKey,
+    source?.sidebarParentKey,
+    event?.sidebarParentKey,
     event?.parentSessionKey,
   ];
   const possibleWorkerPlacement =

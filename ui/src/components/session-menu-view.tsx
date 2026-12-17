@@ -449,7 +449,16 @@ export function useSessionMenuEntries(
         disabled: actions.actionDisabled("move-to-group"),
         title: state.actionDisabledReasons["move-to-group"],
       }),
-      ...(!batch() && state.session.isChild
+      ...(!actions.actionExtraDisabled("move-under-session")
+        ? [
+            item({
+              kind: "move-under-session",
+              label: t("sessionsView.moveUnderSession"),
+              icon: "gitBranch",
+            }),
+          ]
+        : []),
+      ...(!actions.actionExtraDisabled("move-to-top-level")
         ? [
             item({
               kind: "move-to-top-level",

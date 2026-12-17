@@ -26,9 +26,9 @@ import { readSessionMethodAccess } from "../../../lib/session-method-access.ts";
 import { collectKnownSessionGroups } from "../../../lib/sessions/grouping.ts";
 import {
   canDeleteSessionRows,
+  hasPromotableParent,
   isNativeCatalogAdoptionSessionKey,
   isPinnableUiSessionRow,
-  isSubagentSessionKey,
   parseAgentSessionKey,
   resolveUiConfiguredMainKey,
   resolveUiConversationIdentity,
@@ -96,9 +96,10 @@ export function ChatHeaderSessionMenuContent(inputs: HeaderMenuContentProps) {
     const presentation = {
       label: menu.session.label,
       placementAction: sessionMenuPlacementAction(row, agentsList),
-      isChild:
-        !isSubagentSessionKey(row.key) &&
+      isChild: hasPromotableParent(
+        row,
         Boolean(resolveSidebarSessionParentKey(row, new Set([mainSessionKey]))),
+      ),
       archiving: owner.context.sessions.archiveVisibility(row.key) === "pending",
       pinned: owner.context.navigation.snapshot.sidebarEntries.includes(
         serializeSidebarEntry({ type: "session", key: row.key }),

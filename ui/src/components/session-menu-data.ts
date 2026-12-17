@@ -12,6 +12,7 @@ export function sessionMenuDataFromRow(
   return {
     ...presentation,
     target: { key: row.key, agentId: row.agentId },
+    spawnedBy: row.spawnedBy,
     sessionId: row.sessionId ?? null,
     snoozedUntil: row.snoozedUntil ?? null,
     unread: row.unread === true,

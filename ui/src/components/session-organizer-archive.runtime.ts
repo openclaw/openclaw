@@ -9,9 +9,10 @@ import { sessionAccessRowForBatch } from "../lib/session-method-access.ts";
 import { fetchChildSessionRows } from "../lib/sessions/child-session-data.ts";
 import { customSnoozeStorageKey, rememberCustomSnooze } from "../lib/sessions/custom-snooze.ts";
 import { fetchPagedSessionRows } from "../lib/sessions/paged-session-rows.ts";
+import { expectedPlacement, expectedSessionPlacement } from "../lib/sessions/patch.ts";
 import {
   areUiSessionKeysEquivalent,
-  resolveUiSessionNavigationParentKey,
+  resolveUiSessionPlacementParentKey,
   resolveUiSessionRowAgentId,
   isSubagentSessionKey,
 } from "../lib/sessions/session-key.ts";
@@ -34,6 +35,7 @@ import {
   type SessionActionHost,
   type SessionActionRow,
 } from "./session-organizer-batch-mutations.ts";
+import { showSessionMoveUndo } from "./session-organizer-operations.runtime.ts";
 import { patchSession } from "./session-organizer-patch.runtime.ts";
 
 registerSessionMenuEnglish();
@@ -73,18 +75,30 @@ export async function promoteSession(
   previewSidebarRoot?: boolean,
   onRefused?: () => void,
 ) {
-  const result = await patchSession(host, session, { sidebarRoot: true }, scope, {
-    sessionScope: true,
-    previewSidebarRoot,
-    handleError(error) {
-      if (previewSidebarRoot && isRejectedSessionMutation(error)) {
-        onRefused?.();
-      }
-      return false;
+  const result = await patchSession(
+    host,
+    session,
+    { ...expectedSessionPlacement(session), sidebarRoot: true },
+    scope,
+    {
+      sessionScope: true,
+      previewSidebarRoot,
+      handleError(error) {
+        if (previewSidebarRoot && isRejectedSessionMutation(error)) {
+          onRefused?.();
+        }
+        return false;
+      },
     },
-  });
+  );
   if (result === "completed" && host.sessionData.isSessionMutationScopeCurrent(scope)) {
-    showToast({ severity: "success", message: t("sessionsView.sessionMovedToTopLevel") });
+    showSessionMoveUndo(
+      host,
+      session,
+      scope,
+      { sidebarRoot: true },
+      t("sessionsView.sessionMovedToTopLevel"),
+    );
   }
 }
 
@@ -117,12 +131,13 @@ async function collectArchiveTree(
     if (persistent) {
       rows.push(entry);
     }
-    if (!row.childSessions?.length) {
+    if (!(row.sidebarChildSessions ?? row.childSessions)?.length) {
       continue;
     }
     const children = await fetchChildSessionRows({
       sessions: scope.sessions,
       parentKey: row.key,
+      sidebarChildren: row.sidebarChildSessions ? true : undefined,
       isCurrent,
     });
     if (!children || !isCurrent()) {
@@ -130,9 +145,7 @@ async function collectArchiveTree(
     }
     const nextAncestors = persistent ? [row, ...ancestors] : ancestors;
     for (const child of children) {
-      if (
-        areUiSessionKeysEquivalent(resolveUiSessionNavigationParentKey(child) ?? row.key, row.key)
-      ) {
+      if (areUiSessionKeysEquivalent(resolveUiSessionPlacementParentKey(child, row.key), row.key)) {
         pending.push({ row: child, ancestors: nextAncestors });
       }
     }
@@ -162,8 +175,7 @@ function archiveTreeTargets(
     active: hasActiveArchiveWork(row),
     hasAutomation: row.hasAutomation,
     archiveGuard: {
-      expectedSidebarRoot: row.sidebarRoot === true,
-      expectedCategory: row.category ?? null,
+      ...expectedPlacement(row),
       expectedArchived: false,
       ...(ancestors.length > 0
         ? {
@@ -171,8 +183,7 @@ function archiveTreeTargets(
               key: ancestor.key,
               agentId: resolveUiSessionRowAgentId(ancestor, scope.selectedAgentId),
               expectedSessionId: ancestor.sessionId!,
-              expectedSidebarRoot: ancestor.sidebarRoot === true,
-              expectedCategory: ancestor.category ?? null,
+              ...expectedPlacement(ancestor),
             })),
           }
         : {}),

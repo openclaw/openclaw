@@ -20,13 +20,16 @@ import {
   assertSessionPatchCommitAllowed,
   unexpectedPatchError,
 } from "./sessions-patch-errors.js";
-import { prepareSessionPatchSidebarAncestors } from "./sessions-patch-sidebar-ancestors.js";
+import {
+  matchesSidebarParent,
+  prepareSessionPatchSidebarAncestors,
+} from "./sessions-patch-sidebar-ancestors.js";
 import type {
   MutationOutcome,
   MutationTarget,
   PreparedPatchTarget,
 } from "./sessions-patch-types.js";
-import type { SessionMutationAuthorization } from "./types.js";
+import type { GatewayClient, SessionMutationAuthorization } from "./types.js";
 
 export function resolveSessionPatchExpectationError(
   patch: SessionsPatchParams,
@@ -72,6 +75,7 @@ export function resolveSessionPatchTargetError(
     (patch.expectedSessionId !== undefined && entry?.sessionId !== patch.expectedSessionId) ||
     (patch.expectedSidebarRoot !== undefined &&
       (entry?.sidebarRoot === true) !== patch.expectedSidebarRoot) ||
+    !matchesSidebarParent(entry, patch.expectedSidebarParentKey) ||
     (patch.expectedCategory !== undefined &&
       (entry?.category ?? null) !== patch.expectedCategory) ||
     (patch.expectedArchivedAt !== undefined && entry?.archivedAt !== patch.expectedArchivedAt) ||
@@ -98,6 +102,7 @@ export function resolveSessionPatchTargetError(
 }
 
 export async function prepareSessionPatchTargets(params: {
+  client: GatewayClient | null;
   cfg: OpenClawConfig;
   getCurrentConfig: () => OpenClawConfig;
   prepared: readonly PreparedPatchTarget[];
@@ -240,18 +245,33 @@ export async function prepareSessionPatchTargets(params: {
       }
     }
     for (const target of params.prepared) {
-      const ancestors = target.fullPatch.expectedSidebarAncestors;
-      if (!ancestors?.length || params.outcomes[target.index] !== undefined) {
+      const {
+        expectedSidebarAncestors: ancestors,
+        sidebarParentKey,
+        sidebarRoot,
+      } = target.fullPatch;
+      const restoring =
+        sidebarRoot !== true &&
+        (sidebarParentKey === null || (sidebarRoot === false && target.initialEntry?.sidebarRoot));
+      const move =
+        typeof sidebarParentKey === "string"
+          ? { parentKey: sidebarParentKey.trim() }
+          : restoring
+            ? { parentKey: null }
+            : undefined;
+      if ((!ancestors?.length && !move) || params.outcomes[target.index] !== undefined) {
         continue;
       }
       const originalGuard = mutationTargets[target.index]!.commitGuard;
       try {
         const read = await prepareSessionPatchSidebarAncestors({
+          client: params.client,
           cfg: params.cfg,
           getCurrentConfig: params.getCurrentConfig,
           key: target.canonicalKey,
           agentId: target.targetAgentId,
-          ancestors,
+          ancestors: ancestors ?? [],
+          move,
           assertCallerCurrent: () =>
             assertSessionPatchCommitAllowed({ guards: [originalGuard], archiveTransitions: [] }),
         });

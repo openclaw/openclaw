@@ -334,6 +334,7 @@ export async function runHeaderSessionMutation(
         action.kind === "reset-appearance" ||
         action.kind === "toggle-archived" ||
         action.kind === "delete" ||
+        action.kind === "move-under-session" ||
         action.kind === "move-to-group",
     );
   if (!scope) {
@@ -360,14 +361,23 @@ export async function runHeaderSessionMutation(
       const label = owner.resolveHeaderSessionTitle(actionRow);
       return {
         key: actionRow.key,
+        agentId: actionRow.agentId,
+        classification: actionRow.classification,
+        incognito: actionRow.incognito,
         sessionId: actionRow.sessionId,
         sharingRole: actionRow.sharingRole,
         label,
         pinned: actionRow.pinned === true,
+        pinnable: isPinnableUiSessionRow(actionRow),
         unread: actionRow.unread === true,
         archived: actionRow.archived === true,
         category: actionRow.category,
+        parentSessionKey: actionRow.parentSessionKey,
+        spawnedBy: actionRow.spawnedBy,
         sidebarRoot: actionRow.sidebarRoot,
+        sidebarParentKey: actionRow.sidebarParentKey,
+        sidebarParentHidden: actionRow.sidebarParentHidden,
+        updatedAt: actionRow.updatedAt,
         isChild:
           !isSubagentSessionKey(actionRow.key) &&
           Boolean(resolveSidebarSessionParentKey(actionRow, new Set())),

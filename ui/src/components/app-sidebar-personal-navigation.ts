@@ -429,7 +429,9 @@ function resolvePinnedSession(
       !isPinnableUiSessionRow(row) ||
       areUiSessionKeysEquivalent(key, host.selectedAgentMainSessionKey(agentId))
     ) {
-      return navigationState.toSidebarSession(involvingMe ? { ...row, childSessions: [] } : row);
+      return navigationState.toSidebarSession(
+        involvingMe ? { ...row, childSessions: [], sidebarChildSessions: undefined } : row,
+      );
     }
     const projected = projectSidebarSessionReference({
       host,
