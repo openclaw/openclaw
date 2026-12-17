@@ -29,29 +29,35 @@ export const agentListHandlers: GatewayRequestHandlers = {
     async ({ params, respond, context, client }) => {
       const cfg = context.getRuntimeConfig();
       const emptyAgentAllowlist = resolveOperatorRolePolicy(client, cfg)?.agents?.length === 0;
-      const agentIds = listAgentIds(cfg);
-      const modelCatalogByAgentId = emptyAgentAllowlist
-        ? new Map<string, PreparedGatewayModelCatalog | undefined>()
-        : context.readPreparedGatewayModelCatalogBatch
-          ? await readPreparedServerMethodModelCatalogs(context, agentIds, {
-              includeSessionRowPolicy: false,
-            })
-          : new Map(
-              await Promise.all(
-                agentIds.map(
-                  async (agentId) =>
-                    [
-                      agentId,
-                      await readPreparedServerMethodModelCatalog(context, {
+      const compact = hasGatewayClientCap(
+        client?.connect.caps,
+        GATEWAY_CLIENT_CAPS.AGENT_LIST_COMPACT,
+      );
+      const agentIds = compact || emptyAgentAllowlist ? [] : listAgentIds(cfg);
+      const modelCatalogByAgentId =
+        agentIds.length === 0
+          ? new Map<string, PreparedGatewayModelCatalog | undefined>()
+          : context.readPreparedGatewayModelCatalogBatch
+            ? await readPreparedServerMethodModelCatalogs(context, agentIds, {
+                includeSessionRowPolicy: false,
+              })
+            : new Map(
+                await Promise.all(
+                  agentIds.map(
+                    async (agentId) =>
+                      [
                         agentId,
-                        includeSessionRowPolicy: false,
-                      }),
-                    ] as const,
+                        await readPreparedServerMethodModelCatalog(context, {
+                          agentId,
+                          includeSessionRowPolicy: false,
+                        }),
+                      ] as const,
+                  ),
                 ),
-              ),
-            );
+              );
       const projectionOptions = {
         modelCatalogByAgentId,
+        compact,
         includeSystem: hasGatewayClientCap(client?.connect.caps, GATEWAY_CLIENT_CAPS.AGENT_KIND),
         httpAvatarBasePath:
           client?.connect.client.id === GATEWAY_CLIENT_IDS.CONTROL_UI
@@ -76,24 +82,28 @@ export const agentListHandlers: GatewayRequestHandlers = {
         return;
       }
       const allowedAgents = resolveOperatorRolePolicy(client, currentConfig)?.agents;
-      const agents = (
+      const visibleAgents =
         allowedAgents && allowedAgents !== "*"
           ? result.agents.filter((agent) => allowedAgents.includes(agent.id))
-          : result.agents
-      ).map((agent) => {
-        const newSessionPermissionMode = resolveAttendedSessionPermissionDefault(
-          resolveAgentConfig(currentConfig, agent.id)?.newSessionPermissionMode,
-          client?.connect.scopes ?? [],
-        );
-        return newSessionPermissionMode === agent.newSessionPermissionMode
-          ? agent
-          : Object.assign(agent, { newSessionPermissionMode });
-      });
-      const policy = prepareOperatorModelPresentation({
-        cfg: currentConfig,
-        policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
-        client,
-      });
+          : result.agents;
+      const agents = compact
+        ? visibleAgents
+        : visibleAgents.map((agent) => {
+            const newSessionPermissionMode = resolveAttendedSessionPermissionDefault(
+              resolveAgentConfig(currentConfig, agent.id)?.newSessionPermissionMode,
+              client?.connect.scopes ?? [],
+            );
+            return newSessionPermissionMode === agent.newSessionPermissionMode
+              ? agent
+              : Object.assign(agent, { newSessionPermissionMode });
+          });
+      const policy = compact
+        ? undefined
+        : prepareOperatorModelPresentation({
+            cfg: currentConfig,
+            policyConfig: context.getCommittedRuntimeConfig?.() ?? currentConfig,
+            client,
+          });
       const required = currentConfig.cloudWorkers?.requiredProfile;
       const profile = required ? currentConfig.cloudWorkers?.profiles?.[required] : undefined;
       const projected =

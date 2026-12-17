@@ -442,6 +442,7 @@ export async function listAgentsForGateway(
   options?: {
     modelCatalogByAgentId?: SessionListModelCatalog;
     includeSystem?: boolean;
+    compact?: boolean;
     httpAvatarBasePath?: string;
     agentIds?: ReadonlySet<string>;
   },
@@ -453,16 +454,28 @@ export async function listAgentsForGateway(
   scope: SessionScope;
   agents: GatewayAgentRow[];
 }> {
-  const [basic, provenanceRecords, execApprovals] = await Promise.all([
+  const [basic, details] = await Promise.all([
     listGatewayAgentsBasic(cfg),
-    listAgentProvenance(),
-    loadExecApprovalsReadOnlyAsync(),
+    options?.compact
+      ? undefined
+      : Promise.all([listAgentProvenance(), loadExecApprovalsReadOnlyAsync()]),
   ]);
   const roster = basic.agents.filter(
     (entry) =>
       (options?.includeSystem || entry.kind !== "system") &&
       (!options?.agentIds || options.agentIds.has(entry.id)),
   );
+  if (!details) {
+    return {
+      ...basic,
+      agents: roster.map(({ id, name, kind }) => ({
+        id,
+        ...(name ? { name } : {}),
+        ...(options?.includeSystem ? { kind } : {}),
+      })),
+    };
+  }
+  const [provenanceRecords, execApprovals] = details;
   const rosterIds = new Set(roster.map((entry) => entry.id));
   const identityById = new Map<string, GatewayAgentRow["identity"]>();
   for (const entry of listAgentEntries(cfg)) {

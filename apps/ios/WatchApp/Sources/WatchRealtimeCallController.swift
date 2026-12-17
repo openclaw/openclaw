@@ -189,7 +189,7 @@ final class WatchRealtimeCallController {
             role: "operator",
             scopes: ["operator.read", "operator.talk"],
             scopesAreExplicit: true,
-            caps: [],
+            caps: [OpenClawGatewayClientCapability.agentListCompact],
             commands: [],
             permissions: [:],
             clientId: "openclaw-watchos",
