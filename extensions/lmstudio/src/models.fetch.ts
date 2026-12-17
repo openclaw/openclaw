@@ -13,7 +13,7 @@ import { asPositiveSafeInteger, isRecord } from "openclaw/plugin-sdk/string-coer
 import { LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH } from "./defaults.js";
 import {
   mapLmstudioWireModels,
-  resolveLmstudioCanonicalModelKey,
+  resolveLmstudioListedModel,
   resolveLmstudioServerBase,
   resolveLoadedContextWindow,
   type LmstudioModelWire,
@@ -254,6 +254,7 @@ export async function ensureLmstudioModelLoaded(params: LmstudioModelLoadParams)
 
 export async function prepareLmstudioModelForInference(
   params: LmstudioModelLoadParams,
+  modelType?: LmstudioModelWire["type"],
 ): Promise<LmstudioPreparedModel> {
   const modelKey = params.modelKey.trim();
   if (!modelKey) {
@@ -278,11 +279,12 @@ export async function prepareLmstudioModelForInference(
   if (preflight.status !== undefined && preflight.status >= 400) {
     throw new Error(`LM Studio model discovery failed (${preflight.status})`);
   }
-  const canonicalModelKey = resolveLmstudioCanonicalModelKey({
+  const matchingModel = resolveLmstudioListedModel({
     modelKey,
     models: preflight.models,
+    modelType,
   });
-  const matchingModel = preflight.models.find((entry) => entry.key?.trim() === canonicalModelKey);
+  const canonicalModelKey = matchingModel?.key?.trim() ?? modelKey;
   const loadedContextWindow = matchingModel ? resolveLoadedContextWindow(matchingModel) : null;
   const advertisedContextLimit = asPositiveSafeInteger(matchingModel?.max_context_length) ?? null;
   const requestedContextLength = asPositiveSafeInteger(params.requestedContextLength) ?? null;
