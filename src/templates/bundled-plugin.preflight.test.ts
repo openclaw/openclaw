@@ -250,3 +250,61 @@ it.each([
     });
   },
 );
+
+it("previews a bundled plugin without installing its dependencies when no package preflight is supplied", async () => {
+  const root = dirs.make("template-plugin-offline-preview-");
+  const env = {
+    OPENCLAW_STATE_DIR: path.join(root, "state"),
+    OPENCLAW_CONFIG_PATH: path.join(root, "state", "openclaw.json"),
+    OPENCLAW_BUNDLED_PLUGINS_DIR: path.join(root, "bundled"),
+  };
+  const plugin = path.join(root, "plugins", "checked");
+  await fs.mkdir(plugin, { recursive: true });
+  await fs.mkdir(env.OPENCLAW_STATE_DIR);
+  writeJsonFile(path.join(plugin, "package.json"), {
+    name: "checked",
+    version: "1.0.0",
+    type: "module",
+    dependencies: { "fixture-dependency": "1.0.0" },
+    openclaw: { extensions: ["./index.js"] },
+  });
+  writeJsonFile(path.join(plugin, "openclaw.plugin.json"), {
+    id: "checked",
+    configSchema: { type: "object", properties: {} },
+  });
+  await fs.writeFile(
+    path.join(plugin, "index.js"),
+    "export default { id: 'checked', register() {} };\n",
+  );
+  writeJsonFile(path.join(root, "package.json"), {
+    name: "offline-template",
+    version: "1.0.0",
+    openclaw: { template: "CLAW.md" },
+  });
+  await fs.writeFile(
+    path.join(root, "CLAW.md"),
+    `---\n${JSON.stringify({ schemaVersion: 1, agent: { id: "offline" }, plugins: [{ path: "plugins/checked" }] })}\n---\nPreview offline.\n`,
+  );
+  io.run.mockResolvedValue({ code: 0, stdout: "", stderr: "", killed: false });
+  await withEnvAsync(env, async () => {
+    const validated = await validateTemplateProject(root);
+    if (!validated.ok) {
+      throw new Error(JSON.stringify(validated.diagnostics));
+    }
+    const plan = await buildTemplateAddPlan({
+      ...validated.template,
+      bundledSources: validated.template.snapshot.bundledSources,
+      context: { config: {}, workspace: path.join(root, "workspace") },
+    });
+    expect(plan.blockers).toEqual([]);
+    expect(plan.actions).toContainEqual(
+      expect.objectContaining({
+        id: "plugin:bundled:plugins/checked",
+        blocked: false,
+        details: expect.objectContaining({ installId: "checked" }),
+      }),
+    );
+    expect(io.run).not.toHaveBeenCalled();
+    expect(await fs.readdir(env.OPENCLAW_STATE_DIR)).not.toContain("extensions");
+  });
+});

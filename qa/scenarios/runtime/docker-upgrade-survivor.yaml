@@ -17,7 +17,7 @@ scenario:
   docsRefs:
     - docs/help/testing.md
     - docs/help/testing-updates-plugins.md
-    - docs/reference/test.md
+    - contributing/reference/test.md
   codeRefs:
     - scripts/e2e/upgrade-survivor-docker.sh
     - scripts/e2e/lib/upgrade-survivor/run.sh

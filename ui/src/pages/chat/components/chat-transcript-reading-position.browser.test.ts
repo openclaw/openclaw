@@ -420,6 +420,29 @@ it("grows the scroll range before compensating growth above a reader at the end"
   expect(reader.getBoundingClientRect().top).toBe(top);
 });
 
+it("renders around the remapped message when a prepend absorbs the tall top row", () => {
+  const { rows, position, rowIndexes } = readingPosition(0);
+  const first = rows[0]!;
+  first.style.height = "1600px";
+  const bubble = first.appendChild(document.createElement("div"));
+  bubble.dataset.messageId = "reader";
+  bubble.style.height = "100%";
+  position.capture();
+
+  const keys = [
+    ...Array.from({ length: 50 }, (_, i) => "old-" + i),
+    "merged",
+    ...rows.slice(1).map((row) => row.dataset.virtualRowKey!),
+  ];
+  position.remap(new Map([["reader", "merged"]]), keys);
+  rowIndexes.clear();
+  keys.forEach((key, index) => rowIndexes.set(key, index));
+  const range = { startIndex: 0, endIndex: 2, count: keys.length, overscan: 1 };
+  const rendered = position.extractRange(range, rowIndexes);
+  expect(rendered).toContain(50);
+  expect(rendered[0]).toBe(49);
+});
+
 it("skips DOM anchor scans only while following end and anchors on no-movement handoff", () => {
   const { viewport, rows, position } = readingPosition(800);
   const host = position["host"] as {

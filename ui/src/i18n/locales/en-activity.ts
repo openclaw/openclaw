@@ -279,8 +279,6 @@ const enActivity = {
     recapMissing: "No recap yet",
     recapUpdating: "Updating recap…",
     recapStale: "New activity since this recap",
-    recapUnavailable: "Recap unavailable",
-    recapRefreshFailed: "Couldn’t refresh the recap. Try again.",
     recapRetry: "Retry recap",
     recapUpdated: "Recap updated {time}",
     backToSessions: "Back to sessions",

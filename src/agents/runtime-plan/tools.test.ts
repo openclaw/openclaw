@@ -179,6 +179,9 @@ describe("AgentRuntimePlan tool policy helpers", () => {
     const onPreNormalizationSchemaDiagnostics = vi.fn();
 
     expect(normalizeTools([], { onPreNormalizationSchemaDiagnostics })).toEqual([]);
+    const normalize = vi.fn();
+    expect(normalizeTools([], { runtimePlan: runtimePlan(normalize) })).toEqual([]);
+    expect(normalize).not.toHaveBeenCalled();
     expect(onPreNormalizationSchemaDiagnostics).toHaveBeenCalledWith([], []);
     expect(mocks.normalizeProviderToolSchemas).not.toHaveBeenCalled();
   });

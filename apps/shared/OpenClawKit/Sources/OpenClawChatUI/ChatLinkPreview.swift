@@ -80,7 +80,7 @@ private func chatBarePreviewURLs(in text: String) -> [URL] {
     }
 }
 
-private func chatSafeWebURL(_ value: String) -> URL? {
+func chatSafeWebURL(_ value: String) -> URL? {
     guard let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)),
           let scheme = url.scheme?.lowercased(),
           scheme == "http" || scheme == "https",

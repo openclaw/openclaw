@@ -26,6 +26,7 @@ const enApprovals = {
     alwaysAllowHere: "Always allow here",
     alwaysAllowForDay: "Always allow ({days} day)",
     alwaysAllowForDays: "Always allow ({days} days)",
+    allowForSession: "Allow for this session",
     reviewOnly: en.execApproval.reviewOnly,
     viewOnly: "View only",
     offline: "Disconnected",
@@ -33,6 +34,8 @@ const enApprovals = {
       "Couldn’t confirm your decision. Refresh to check its status before trying again.",
     deny: "Deny",
     details: "Details",
+    showAllArguments: "Show all",
+    showAllArgumentsFailed: "Couldn’t load the full arguments. Try again, or open Details.",
     requestDetails: "Request details",
     agentRunCommand: "{agent} wants to run a command",
     inSession: "in “{session}”",
@@ -81,6 +84,7 @@ const enApprovals = {
       "This proposal did not save the change. It did not stop or change the existing watcher.",
     pending: "Waiting for your decision",
     pendingDescription: "Review the request carefully. Only the first recorded decision applies.",
+    creatorOnlyDecision: "Only the session creator can decide this request.",
     approvedHere: "Approved here",
     deniedHere: "Denied here",
     resolvedElsewhere: "Decision already recorded",
@@ -92,6 +96,8 @@ const enApprovals = {
     cancelled: "Canceled",
     allowedOnceDescription: "The operation was approved for this request only.",
     allowedAlwaysDescription: "The operation was approved with the always-allow decision.",
+    allowedForSessionDescription:
+      "The call was allowed, and this participant can use the tool on their later messages in this session.",
     deniedDescription: "This request is closed. It didn’t approve the action.",
     expiredDescription: "This approval request expired without a recorded decision.",
     cancelledDescription: "This approval request was canceled and can no longer be used.",
@@ -152,6 +158,7 @@ const enApprovals = {
     decisions: {
       allowOnce: "Allow once",
       allowAlways: "Always allow",
+      allowForSession: "Allow for this session",
     },
     reasons: {
       user: "User decision",

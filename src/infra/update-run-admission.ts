@@ -1,5 +1,6 @@
 import { ensureStatePostgresFragment, isStatePostgres } from "../state/openclaw-state-db-engine.js";
 import { runExistingOpenClawStateWriteTransaction } from "../state/openclaw-state-db-existing-write.js";
+import { hasOrphanTaskDeliveryRows } from "../state/openclaw-state-db-task-delivery-recovery-preservation.js";
 import {
   runOpenClawStateWriteTransaction,
   withOpenClawStateStartupMigrationCheckpointDatabase,
@@ -8,7 +9,6 @@ import { isOpenClawStateWriteContentionError } from "../state/openclaw-state-own
 import { formatErrorMessage } from "./errors.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { isPostgresSqlConnection } from "./sql-connection.js";
-import { assertSqliteIntegrity, SqliteRepairableForeignKeyError } from "./sqlite-integrity.js";
 import type { UpdateRunLedgerOptions } from "./update-run-codec.js";
 import { withUpdateRunRead } from "./update-run-read-admission.js";
 import { updateRunLedgerSchema } from "./update-run-write.js";
@@ -31,24 +31,16 @@ export function runUpdateRunAdmission<T>(
     assertCurrent?.("commit");
     return result;
   };
-  const inspection = withUpdateRunRead(({ db, path }) => {
-    if (isPostgresSqlConnection(db)) {
-      return { repairable: undefined };
-    }
-    try {
-      assertSqliteIntegrity(db, path);
-      return { repairable: undefined };
-    } catch (error) {
-      if (!(error instanceof SqliteRepairableForeignKeyError)) {
-        throw error;
-      }
-      return { repairable: error };
-    }
-  }, options);
+  const inspection = withUpdateRunRead(
+    ({ db }) => ({ repairable: !isPostgresSqlConnection(db) && hasOrphanTaskDeliveryRows(db) }),
+    options,
+  );
   assertCurrent?.("transaction");
+  const orphanHint =
+    "Update history has orphaned task delivery rows. Run openclaw doctor --fix before retrying.";
   if (inspection) {
     if (inspection.repairable && !recoverTaskDeliveryOrphans) {
-      throw inspection.repairable;
+      throw new Error(orphanHint);
     }
     try {
       return runExistingOpenClawStateWriteTransaction(
@@ -65,7 +57,7 @@ export function runUpdateRunAdmission<T>(
     } catch (error) {
       if (inspection.repairable) {
         throw new Error(
-          `${inspection.repairable.message} Update admission could not complete recovery: ${formatErrorMessage(error)}`,
+          `${orphanHint} Update admission could not recover them: ${formatErrorMessage(error)}`,
           { cause: error },
         );
       }

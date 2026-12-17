@@ -52,7 +52,6 @@ import {
 } from "../infra/update-doctor-migration-context.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
-import { getStateRuntimeSchemaAdmission } from "./openclaw-state-db-admission.js";
 import { openClawStateDatabaseCache } from "./openclaw-state-db-cache.js";
 import {
   OPENCLAW_STATE_SCHEMA_VERSION,
@@ -75,7 +74,6 @@ import {
   prepareStateDatabaseInitialization,
   type StateDatabaseInitialization,
 } from "./openclaw-state-db-initialization.js";
-import { assertStateDatabaseIntegrityOnce } from "./openclaw-state-db-integrity-admission.js";
 import { ensureOpenClawStatePermissions } from "./openclaw-state-db-permissions.js";
 import { executeExistingOpenClawStateRead } from "./openclaw-state-db-readonly.js";
 import {
@@ -87,30 +85,6 @@ import { assertOpenClawStateWriteAllowed } from "./openclaw-state-ownership.js";
 import { advanceStateSchemaContentVersion } from "./openclaw-state-schema-publication.js";
 
 const stateDbLog = createSubsystemLogger("state/db");
-
-function assertStateDatabaseIntegrityBeforeMutation(
-  database: DatabaseSync,
-  pathname: string,
-): void {
-  if (getStateRuntimeSchemaAdmission(database)) {
-    return;
-  }
-  const contentVersion = readStateSchemaContentVersion(database);
-  if (contentVersion === OPENCLAW_STATE_SCHEMA_VERSION) {
-    return;
-  }
-  const migrationPending =
-    (contentVersion === 0 && inspectStateSqlite(database).hasExistingData) ||
-    (contentVersion > 0 && contentVersion < OPENCLAW_STATE_SCHEMA_VERSION);
-  if (migrationPending) {
-    stateDbLog.info("state database schema migration pending; verifying integrity first", {
-      fromVersion: contentVersion,
-      path: pathname,
-      toVersion: OPENCLAW_STATE_SCHEMA_VERSION,
-    });
-  }
-  assertStateDatabaseIntegrityOnce(database, pathname);
-}
 
 type UnpublishedStateDatabaseOptions = {
   pathname: string;
@@ -369,7 +343,6 @@ function* openNativeStateDatabase(
             busyTimeoutMs,
             () => {
               assertSupportedStateSchemaVersion(db, params.pathname);
-              assertStateDatabaseIntegrityBeforeMutation(db, params.pathname);
               configureSqlitePreSchemaPragmas(db, { busyTimeoutMs });
               walMaintenance = configureSqliteConnectionPragmas(db, {
                 busyTimeoutMs,

@@ -78,7 +78,7 @@ export async function doctorCommand(
       await import("../state/openclaw-state-db-readonly.js");
     const sessionSqliteOptions: DoctorSessionSqliteOptions = {
       mode: sessionSqliteMode,
-      ...(options.fullIntegrityCheck ? { integrityCheck: "full" as const } : {}),
+      integrityCheck: options.integrityCheck,
       ...(options.sessionSqliteStore ? { store: options.sessionSqliteStore } : {}),
       ...(options.sessionSqliteAgent !== undefined ? { agent: options.sessionSqliteAgent } : {}),
       ...(options.sessionSqliteAllAgents ? { allAgents: true } : {}),

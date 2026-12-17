@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -31,12 +32,12 @@ import { isContextOverflowErrorFromTables } from "./context-overflow-tables.js";
 import { isFailoverError } from "./error.js";
 import {
   isModelLoadMemoryErrorMessage,
-  isRejectedApiKeyMessage,
   isServerErrorMessage,
   isSessionTranscriptValidationErrorMessage,
   isUnsupportedReasoningEffortParameterError,
   resolveExecutionApprovalFailureMessage,
 } from "./message-patterns.js";
+import { classifySpecificProviderAccessFailure } from "./provider-access-failure.js";
 import { extractFailoverSignalDetails } from "./signal-details.js";
 import type { FailoverReason } from "./signal.js";
 
@@ -88,44 +89,11 @@ const RUNTIME_COORDINATION_FAILURE_CODE_COPY: Readonly<Record<string, string>> =
     "The device runner is offline. Reconnect it, retry later, or bring the session back to this gateway.",
 };
 
-export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE =
-  "I couldn't start your request because the conversation changed. Please send your message again.";
+export const SESSION_REPLAY_ADMISSION_CONFLICT_NOTICE = "This chat changed. Check recent messages.";
 
 const MODEL_MEMORY_FAILURE_COPY =
   "The model could not be loaded because the model server ran out of memory. Choose a smaller model or free up memory on the server, then try again.";
 export const MODEL_MEMORY_FAILURE_NOTICE = `⚠️ ${MODEL_MEMORY_FAILURE_COPY}`;
-
-export function classifySpecificProviderAccessFailure(facts: {
-  message?: string;
-  body?: string;
-  code?: string;
-  errorType?: string;
-  status?: number;
-}):
-  | typeof API_KEY_EXPIRED_ERROR_CODE
-  | "api_key_rejected"
-  | "free_tier_client_restricted"
-  | undefined {
-  const { message, body, code, errorType, status } = facts;
-  const response = parseApiErrorInfo(message);
-  const bodyInfo = parseApiErrorInfo(body);
-  const codes = [code, response?.code, bodyInfo?.code];
-  if (codes.includes(API_KEY_EXPIRED_ERROR_CODE)) {
-    return API_KEY_EXPIRED_ERROR_CODE;
-  }
-  if (status === 403 && [errorType, response?.type, bodyInfo?.type].includes("FreeTierError")) {
-    return "free_tier_client_restricted";
-  }
-  if (
-    (status === 401 || status === 403) &&
-    [...codes, response?.message ?? message, bodyInfo?.message].some(
-      (value) => value !== undefined && isRejectedApiKeyMessage(value),
-    )
-  ) {
-    return "api_key_rejected";
-  }
-  return undefined;
-}
 
 export function renderSpecificProviderAccessFailureCopy(
   failure: ReturnType<typeof classifySpecificProviderAccessFailure>,
@@ -329,11 +297,9 @@ const ECHOED_OUTPUT_PATTERN =
 const IDENTIFIER_PATTERNS: ReadonlyArray<[RegExp, string]> = [
   [/\b[a-z][\w+.-]*:\/\/\S+/giu, "[url]"],
   [/[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/gu, "[email]"],
-  [
-    /\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b|\b[\da-f]{0,4}(?::[\da-f]{0,4}){2,7}:[\da-f]{1,4}\b/giu,
-    "[ip]",
-  ],
-  [/(?:\b[a-z]:\\|~\/|\.{0,2}\/)[^\s/\\]+(?:[/\\][^\s/\\]+)+/giu, "[path]"],
+  [/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/gu, "[ip]"],
+  [/(?:\b[a-z]:[/\\]|\\\\|~[/\\]|\.{0,2}\/)[^\s<>"']+/giu, "[path]"],
+  [/\b(?=[a-z\d.-]*[a-z])[a-z\d][a-z\d.-]*:\d+\b/giu, "[host]"],
   [/\b(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}\b/giu, "[host]"],
   [
     /\b(?:org|user|usr|acct|account|proj|project|sess|team|ws)[-_][\w-]{4,}|\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b|\b\d{10,}\b|\b(?=\w*\d)(?=\w*[a-z])\w{24,}\b/giu,
@@ -344,7 +310,16 @@ const IDENTIFIER_PATTERNS: ReadonlyArray<[RegExp, string]> = [
 function stripIdentifiers(detail: string): string {
   return IDENTIFIER_PATTERNS.reduce(
     (value, [pattern, label]) => value.replace(pattern, label),
-    detail,
+    detail
+      .replace(/\[(?!output\])[\w.-]+\](?::\d+)?/giu, "[host]")
+      .replace(/\[([\da-f:.]+(?:%[\w.-]+)?)\](?::\d+)?/giu, (match, host: string) =>
+        isIP(host.split("%")[0] ?? "") ? "[ip]" : match,
+      )
+      .replace(/(?<![\w:])(?:[\da-f]{0,4}:){2,}[\da-f:.]*(?:%[\w.-]+)?(?![\w:])/giu, (host) => {
+        const address = host.replace(/\.+$/u, "");
+        const candidate = isIP(address.split("%")[0] ?? "") ? address : address.replace(/:$/u, "");
+        return isIP(candidate.split("%")[0] ?? "") ? `[ip]${host.slice(candidate.length)}` : host;
+      }),
   );
 }
 
@@ -366,6 +341,7 @@ export function appendProviderErrorDetail(
   if (
     typeof raw !== "string" ||
     !PROVIDER_DETAIL_REASONS.has(reason ?? undefined) ||
+    code === "selected_auth_profile_unavailable" ||
     renderAssistantRequestFailureCopy({ code }) ||
     classifySpecificProviderAccessFailure({
       message: raw,
