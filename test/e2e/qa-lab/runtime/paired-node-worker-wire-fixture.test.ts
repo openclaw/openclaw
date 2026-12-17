@@ -39,6 +39,7 @@ const transport = vi.hoisted(() => {
     }
     start = () => this.hello();
     stop() {
+      this.connected = false;
       this.options.onClose?.(1000, "fixture stopped");
     }
     stopAndWait = async () => this.stop();
@@ -209,6 +210,157 @@ it("gates inventory on current hello, propagates failures, and retires removed n
     expect(reconnectedClient.request).toHaveBeenCalledTimes(2);
     expect(removedClient.request).toHaveBeenCalledOnce();
   }
+});
+
+it("settles plugin requests during shutdown and dispatches recovery on the replacement runtime", async () => {
+  const command = "fixture.plugin";
+  const operator = new GatewayClient({});
+  transport.clients.at(-1)!.request.mockResolvedValue({
+    nodes: [
+      {
+        nodeId: "paired-fixture-node",
+        commands: [command],
+        approvalState: "approved",
+        connected: true,
+        paired: true,
+        sessionHost: true,
+      },
+    ],
+  });
+  const runtime = () => ({
+    invoke: vi.fn(async () => {}),
+    handleInput: vi.fn(),
+    cancel: vi.fn(),
+    setLocalMcpAllowed: vi.fn(),
+    cancelAll: vi.fn(async () => {}),
+    tryPauseForUpdate: vi.fn(async () => true),
+    resumeAfterUpdate: vi.fn(),
+    updateGatewayConnection: vi.fn(),
+    close: vi.fn(async () => {}),
+  });
+  const first = runtime();
+  const replacement = runtime();
+  const entered = createDeferred();
+  const resume = createDeferred();
+  const closeEntered = createDeferred();
+  const finishClose = createDeferred();
+  const shutdownEntered = createDeferred();
+  const finishShutdownInvoke = createDeferred();
+  first.close.mockImplementationOnce(async () => {
+    closeEntered.resolve();
+    await finishClose.promise;
+    throw new Error("fixture cleanup failed");
+  });
+  const afterInvoke = vi.fn(async () => {});
+  const host = await createPairedNodeWorkerHost({
+    gateway: {
+      wsUrl: "ws://fixture.invalid",
+      token: "fixture-token",
+      runtimeEnv: { OPENCLAW_STATE_DIR: "gateway-fixture-state" },
+    },
+    operator,
+    root: tempDirs.make("openclaw-paired-node-dispatch-"),
+    pluginRuntime: {
+      manifest: { caps: ["fixture"], commands: [command] },
+      workerHostingEnabled: false,
+      preparedWorkspacesEnabled: false,
+      nativeInferenceEnabled: false,
+      initialInventory: { skills: null, pluginTools: [] },
+      start: vi.fn(() => replacement).mockReturnValueOnce(first),
+    },
+    beforeInvoke: async (frame) => {
+      if (frame.id === "admitted") {
+        entered.resolve();
+        await resume.promise;
+      }
+      if (frame.id === "shutdown") {
+        shutdownEntered.resolve();
+        await finishShutdownInvoke.promise;
+      }
+    },
+    afterInvoke,
+  });
+  onTestFinished(() => host.stop());
+  const client = transport.clients.at(-1)!;
+  const invoke = (id: string) => ({ id, nodeId: "paired-fixture-node", command });
+  client.request.mockClear();
+  client.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("admitted"),
+  });
+  await entered.promise;
+  const stopping = host.stopPluginCommands();
+  await closeEntered.promise;
+  client.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("closing"),
+  });
+  resume.resolve();
+  await host.waitForInvokes();
+  expect(first.invoke).not.toHaveBeenCalled();
+  finishClose.resolve();
+  await expect(stopping).rejects.toThrow("fixture cleanup failed");
+
+  client.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("unavailable"),
+  });
+  await host.waitForInvokes();
+  expect(client.request).toHaveBeenCalledTimes(3);
+  for (const id of ["admitted", "closing", "unavailable"]) {
+    expect(client.request).toHaveBeenCalledWith("node.invoke.result", {
+      id,
+      nodeId: "paired-fixture-node",
+      ok: false,
+      error: { code: "UNAVAILABLE", message: "paired worker plugin runtime is unavailable" },
+    });
+  }
+  expect(host.invokeErrors).toHaveLength(3);
+  for (const error of host.invokeErrors) {
+    expect(error).toMatchObject({ message: "paired worker plugin runtime is unavailable" });
+  }
+  expect(afterInvoke).not.toHaveBeenCalled();
+
+  await host.connect();
+  expect(first.close).toHaveBeenCalledTimes(2);
+  transport.clients.at(-1)!.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("recovered"),
+  });
+  await host.waitForInvokes();
+  expect(replacement.invoke).toHaveBeenCalledExactlyOnceWith(invoke("recovered"));
+  expect(first.invoke).not.toHaveBeenCalled();
+  expect(afterInvoke).toHaveBeenCalledTimes(1);
+
+  const replacementClient = transport.clients.at(-1)!;
+  replacementClient.request.mockClear();
+  const delivered = vi.fn();
+  replacementClient.request.mockImplementation(async (method, params) => {
+    if (!replacementClient.connected) {
+      throw new Error("Gateway connection closed");
+    }
+    delivered(method, params);
+    return {};
+  });
+  replacementClient.options.onEvent?.({
+    type: "event",
+    event: "node.invoke.request",
+    payload: invoke("shutdown"),
+  });
+  await shutdownEntered.promise;
+  const shutdown = host.stop();
+  finishShutdownInvoke.resolve();
+  await shutdown;
+  expect(replacementClient.connected).toBe(false);
+  expect(delivered).not.toHaveBeenCalled();
+  expect(replacement.invoke).toHaveBeenCalledTimes(1);
+  expect(replacement.close).toHaveBeenCalledOnce();
+  expect(host.invokeErrors).toHaveLength(4);
+  expect(afterInvoke).toHaveBeenCalledTimes(1);
 });
 
 it.each(["keyless", "keyed"] as const)("refreshes waits on %s notices", async (notice) => {

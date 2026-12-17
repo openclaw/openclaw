@@ -23,7 +23,7 @@ import {
   type TranscriptLayoutProps,
   type TranscriptRow,
 } from "./chat-transcript-layout.ts";
-import { TranscriptMedia } from "./chat-transcript-media-lifecycle.ts";
+import { TranscriptMediaDisconnect } from "./chat-transcript-media-lifecycle.ts";
 import { transcriptArraysEqual } from "./chat-transcript-memo.ts";
 import { TranscriptMessageElementsContext } from "./chat-transcript-message-elements.ts";
 import { GuardedTranscriptItem } from "./chat-transcript-render-guard.ts";
@@ -237,23 +237,7 @@ export class ChatTranscriptRenderer {
   private stopPresentation?: () => void;
   private commitQueued = false;
   private readonly layoutEffects = new Set<() => void>();
-  private readonly thumbnailDecodes = new Set<Promise<void>>();
-  private readonly media = {
-    disconnect: new Set<() => void>(),
-    prepareThumbnail: (image: HTMLImageElement) => {
-      if (this.element?.style.visibility !== "hidden" || !image.decode) {
-        return;
-      }
-      const decoded = image.decode();
-      this.thumbnailDecodes.add(decoded);
-      const settled = () => {
-        if (this.thumbnailDecodes.delete(decoded) && !this.thumbnailDecodes.size) {
-          this.syncInitialPosition();
-        }
-      };
-      void decoded.then(settled, settled);
-    },
-  };
+  private readonly mediaDisconnect = new Set<() => void>();
   private publish?: () => void;
   private readonly presentationChanged = () => this.publishPresentation?.();
 
@@ -308,7 +292,7 @@ export class ChatTranscriptRenderer {
   }
 
   disconnect(isConnected: () => boolean): void {
-    for (const retire of this.media.disconnect) {
+    for (const retire of this.mediaDisconnect) {
       retire();
     }
     queueMicrotask(() => {
@@ -328,8 +312,7 @@ export class ChatTranscriptRenderer {
 
   syncInitialPosition(): void {
     if (this.element && this.accepted) {
-      this.element.style.visibility =
-        this.accepted.initialPositionPending() || this.thumbnailDecodes.size ? "hidden" : "";
+      this.element.style.visibility = this.accepted.initialPositionPending() ? "hidden" : "";
     }
   }
 
@@ -435,7 +418,7 @@ export class ChatTranscriptRenderer {
           onSettled(() => listen(element, "click", capture, true));
           const content = () => (
             <TranscriptMessageElementsContext value={next.messageElements}>
-              <TranscriptMedia value={this.media}>
+              <TranscriptMediaDisconnect value={this.mediaDisconnect}>
                 <ContentPresentation value={active}>
                   <TranscriptRows
                     snapshot={snapshot()}
@@ -445,7 +428,7 @@ export class ChatTranscriptRenderer {
                     }}
                   />
                 </ContentPresentation>
-              </TranscriptMedia>
+              </TranscriptMediaDisconnect>
             </TranscriptMessageElementsContext>
           );
           return (
@@ -486,7 +469,6 @@ export class ChatTranscriptRenderer {
     this.committed = undefined;
     this.commitQueued = false;
     this.layoutEffects.clear();
-    this.thumbnailDecodes.clear();
     this.element = undefined;
     this.column = undefined;
   }

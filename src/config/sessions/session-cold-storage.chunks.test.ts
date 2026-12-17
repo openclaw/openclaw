@@ -27,6 +27,7 @@ import {
 } from "./session-cold-storage-chunks.js";
 import * as coldCodec from "./session-cold-storage-codec.js";
 import { resolveSessionColdArchivePath } from "./session-cold-storage-codec.js";
+import * as coldMutations from "./session-cold-storage-mutation.js";
 import { prepareSessionColdBatchInWorker } from "./session-cold-storage-prepare.js";
 import { findSessionTranscriptEventInWorker } from "./session-cold-storage-read.worker.js";
 import { restoreSessionColdTranscriptInWorker } from "./session-cold-storage-restore.js";
@@ -683,6 +684,27 @@ it("removes every chunk file and cascading child row on full-history deletion", 
       fs.stat(resolveSessionColdArchivePath(fixture.scope.storePath, chunk.archive_name)),
     ).rejects.toMatchObject({ code: "ENOENT" });
   }
+});
+
+it("finishes short navigation and search pages without empty writer admissions", async () => {
+  const mutate = coldMutations.runColdMutation;
+  const sweptRows: number[] = [];
+  using _ = vi.spyOn(coldMutations, "runColdMutation").mockImplementation(async (...args) => {
+    const result = await mutate(...args);
+    if (result.sweep) {
+      sweptRows.push(result.sweep.rows);
+      return { ...result, sweep: { ...result.sweep, elapsedMs: 1 } };
+    }
+    return result;
+  });
+  await expect(
+    runSessionColdStorageMaintenance({ config: maintenanceConfig(fixture.options.path) }),
+  ).resolves.toMatchObject({ archivedTranscripts: 1 });
+  expect(sweptRows).toEqual([
+    original.events.filter((row) => row.session_id === historicalId).length,
+    original.search.length,
+  ]);
+  expect(fixture.snapshot().search).toEqual([]);
 });
 
 it("admits an interactive entry patch between cold FTS sweep transactions", async () => {
