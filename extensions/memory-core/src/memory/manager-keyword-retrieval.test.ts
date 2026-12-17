@@ -44,6 +44,28 @@ describe("memory index", () => {
     );
   }
 
+  it("shows the buried answer in partial and final hybrid results without leaking ranking fields", async () => {
+    const manager = await modeManager("hybrid", 0);
+    const evidence = "repair_complete: verified";
+    await writeFiles({ "buried.md": "notes ".repeat(140) + evidence });
+    await manager.sync({ reason: "test" });
+    const partials: Array<Awaited<ReturnType<typeof manager.search>> | null> = [];
+    const final = await manager.search("repair_complete", {
+      maxResults: 1,
+      onPartialResults: (results) => partials.push(results),
+    });
+    expect(partials).not.toHaveLength(0);
+    for (const results of [...partials, final]) {
+      const hit = results?.[0];
+      expect(hit).toMatchObject({
+        path: "memory/buried.md",
+        snippet: expect.stringContaining(evidence),
+      });
+      expect(hit).not.toHaveProperty("displaySnippet");
+      expect(hit?.snippet.length).toBeLessThanOrEqual(700);
+    }
+  });
+
   it("scores a recovered keyword answer outside the top vector candidates", async () => {
     await fs.rename(
       path.join(fixture.paths.memory, "2026-01-12.md"),

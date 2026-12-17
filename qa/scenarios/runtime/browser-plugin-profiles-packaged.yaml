@@ -20,7 +20,7 @@ scenario:
   docsRefs:
     - docs/tools/browser.md
     - docs/tools/browser-control.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/browser/plugin-registration.ts
     - extensions/browser/src/gateway/browser-request.ts

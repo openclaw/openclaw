@@ -37,13 +37,16 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/lib/npm-packlist-worker.mjs!",
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/install.sh!",
   "scripts/bench-control-ui-http-auth.mts!",
+  "scripts/bench-workspace-manifest.mts!",
   "scripts/e2e/heartbeat-installer-upgrade.mjs!",
   "scripts/perf/ci-adaptive-scoring-measure.mjs!",
   "scripts/perf/cron-run-history-sort-measure.mjs!",
+  "scripts/perf/postgres-recovery-update-measure.mjs!",
   "scripts/perf/ui-e2e-worker-affinity-measure.mts",
   "scripts/perf/worker-launch-build.ts!",
   "scripts/perf/worker-boot-measure.mts!",
@@ -906,7 +909,7 @@ const rootEntries = [
   // packages/worker-runtime/README.md invokes the benchmark; its worker is loaded by URL.
   "scripts/bench-worker-runtime.ts!",
   "scripts/bench-worker-runtime.worker.ts!",
-  // docs/help/testing/control-ui-load.md invokes this opt-in Linux process/protocol proof.
+  // contributing/help/testing/control-ui-load.md invokes this opt-in Linux process/protocol proof.
   "scripts/bench-gateway-control-ui-proof.ts!",
   // Docker/manual E2E executables and their nested assertion/probe entrypoints.
   "scripts/e2e/*.{js,mjs,ts}!",

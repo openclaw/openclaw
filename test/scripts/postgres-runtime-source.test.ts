@@ -15,7 +15,6 @@ describe("PostgreSQL runtime constants", () => {
         `data:text/javascript,${encodeURIComponent(source)}`
       );
 
-      expect(runtime.eagerSql).toBe(fixture.eagerSql);
       const catalog = runtime.expectedCatalog;
       expect(runtime.expectedCatalog).toBe(catalog);
       expect(structuredClone(runtime)).toEqual(fixture);

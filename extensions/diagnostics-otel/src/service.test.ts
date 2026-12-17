@@ -5,7 +5,7 @@ import type { LogRecord } from "@opentelemetry/api-logs";
 import { ExportResultCode, type ExportResult } from "@opentelemetry/core";
 import type { BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import type { PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
-import type { BatchSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import type { BatchSpanProcessor } from "@opentelemetry/sdk-trace";
 import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 type TestSpanOptions = {
@@ -14,7 +14,7 @@ type TestSpanOptions = {
   startTime?: unknown;
 };
 type TestParentContext = { spanContext?: { traceId?: string; spanId?: string } };
-type TestSpanProcessorOptions = ConstructorParameters<typeof BatchSpanProcessor>[1];
+type TestSpanProcessorOptions = ConstructorParameters<typeof BatchSpanProcessor>[0];
 type TestLogProcessorOptions = ConstructorParameters<typeof BatchLogRecordProcessor>[0];
 type TestMetricReaderOptions = ConstructorParameters<typeof PeriodicExportingMetricReader>[0];
 
@@ -102,9 +102,7 @@ const exporters = vi.hoisted(() => {
   return { traces: create(), metrics: create(), logs: create(), forceFlush };
 });
 const logProcessorCtor = vi.hoisted(() => vi.fn<(options?: TestLogProcessorOptions) => void>());
-const spanProcessorCtor = vi.hoisted(() =>
-  vi.fn<(exporter?: unknown, options?: TestSpanProcessorOptions) => void>(),
-);
+const spanProcessorCtor = vi.hoisted(() => vi.fn<(options: TestSpanProcessorOptions) => void>());
 const metricReaderCtor = vi.hoisted(() => vi.fn<(options?: TestMetricReaderOptions) => void>());
 const ownedSdkRuntimeCleanup = vi.hoisted(() => vi.fn());
 const registerOwnedSdkRuntimeMock = vi.hoisted(() => vi.fn(() => ownedSdkRuntimeCleanup));
@@ -192,8 +190,8 @@ vi.mock("@opentelemetry/sdk-metrics", () => ({
   },
 }));
 
-vi.mock("@opentelemetry/sdk-trace-base", () => ({
-  BasicTracerProvider: class {
+vi.mock("@opentelemetry/sdk-trace", () => ({
+  TracerProvider: class {
     constructor(options?: unknown) {
       traceProviderCtor(options);
     }
@@ -201,12 +199,11 @@ vi.mock("@opentelemetry/sdk-trace-base", () => ({
     getTracer = () => telemetryState.tracer;
     shutdown = traceProviderShutdown;
   },
-  BatchSpanProcessor: function BatchSpanProcessor(
-    exporter?: unknown,
-    options?: TestSpanProcessorOptions,
-  ) {
-    spanProcessorCtor(exporter, options);
+  BatchSpanProcessor: function BatchSpanProcessor(options: TestSpanProcessorOptions) {
+    spanProcessorCtor(options);
   },
+  AlwaysOnSampler: function AlwaysOnSampler() {},
+  AlwaysOffSampler: function AlwaysOffSampler() {},
   ParentBasedSampler: function ParentBasedSampler() {},
   TraceIdRatioBasedSampler: function TraceIdRatioBasedSampler() {},
 }));
@@ -671,7 +668,7 @@ afterAll(() => {
   vi.doUnmock("@opentelemetry/exporter-logs-otlp-proto");
   vi.doUnmock("@opentelemetry/sdk-logs");
   vi.doUnmock("@opentelemetry/sdk-metrics");
-  vi.doUnmock("@opentelemetry/sdk-trace-base");
+  vi.doUnmock("@opentelemetry/sdk-trace");
   vi.doUnmock("openclaw/plugin-sdk/fetch-runtime");
   vi.doUnmock("@opentelemetry/resources");
   vi.doUnmock("@opentelemetry/semantic-conventions");
@@ -737,7 +734,7 @@ describe("diagnostics-otel service", () => {
     process.env.OTEL_METRIC_EXPORT_TIMEOUT = "3000";
     process.env.OTEL_NODE_EXPERIMENTAL_SDK_METRICS = "true";
     await startServiceFixture(["traces", "metrics"]);
-    expect(mockCallArg(spanProcessorCtor, 1)).toMatchObject({
+    expect(mockCallArg(spanProcessorCtor, 0)).toMatchObject({
       maxQueueSize: 2048,
       maxExportBatchSize: 512,
       selfObsMeterProvider: expect.anything(),
@@ -962,9 +959,7 @@ describe("diagnostics-otel service", () => {
     const health = getReportedExporterHealth(ctx);
     exporters.traces.shutdown.mockRejectedValueOnce(new TypeError("private shutdown details"));
     traceProviderShutdown.mockImplementationOnce(async () => {
-      const exporter = spanProcessorCtor.mock.calls.at(-1)?.[0] as
-        | { shutdown(): Promise<void> }
-        | undefined;
+      const exporter = spanProcessorCtor.mock.calls.at(-1)?.[0].exporter;
       if (!exporter) {
         throw new Error("expected trace exporter");
       }

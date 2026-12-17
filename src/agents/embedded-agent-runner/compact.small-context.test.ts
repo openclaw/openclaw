@@ -1,3 +1,5 @@
+import { writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { createAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
 import { createOpenAIResponsesTransportStreamFn } from "@openclaw/ai/transports";
 import type { StreamFn } from "@openclaw/llm-core";
@@ -18,9 +20,12 @@ import { SettingsManager } from "../sessions/settings-manager.js";
 import { transformTransportMessages } from "../transport-message-transform.js";
 import { useCompactHooksSessionFixture } from "./compact.hooks.fixture.test-support.js";
 import {
+  buildConfiguredAgentSystemPromptMock,
   createOpenClawCodingToolsMock,
+  getApiKeyForModelMock,
   limitHistoryTurnsMock,
   loadCompactHooksHarness,
+  resolveBootstrapContextForRunMock,
   resolveContextWindowInfoMock,
   resolveModelMock,
 } from "./compact.hooks.harness.js";
@@ -49,7 +54,16 @@ async function compactWithSentTools(
   {
     disableAutomatic = false,
     supportsTools,
-  }: { disableAutomatic?: boolean; supportsTools?: boolean } = {},
+    bootstrapWorkspaceDir,
+    failOver = false,
+    checkpoint = "current",
+  }: {
+    checkpoint?: "current" | "primary" | "routed" | "absent";
+    failOver?: boolean;
+    disableAutomatic?: boolean;
+    supportsTools?: boolean;
+    bootstrapWorkspaceDir?: string;
+  } = {},
 ) {
   const { guardSessionManager } = await import("../session-tool-result-guard-wrapper.js");
   const { createAgentSession } = await import("../sessions/sdk.js");
@@ -59,12 +73,14 @@ async function compactWithSentTools(
     provider: "openai",
     id: "gpt-5.4",
     baseUrl: "https://api.openai.com/v1",
-    contextWindow: 32_768,
+    contextWindow: failOver ? 8_000 : 32_768,
     maxTokens: 1_024,
   };
   const manager = SessionManager.inMemory(prepared.workspaceDir);
   const sent = { name: "tool_search", description: "Search deferred tools.", parameters: {} };
-  await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
+  if (checkpoint === "current") {
+    await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
+  }
   const deferred = { ...sent, description: "d".repeat(3_000), label: "", execute: vi.fn() };
   const registry = Array.from({ length: 40 }, (_, index) => ({ ...deferred, name: `d${index}` }));
   if (supportsTools !== false) {
@@ -73,7 +89,7 @@ async function compactWithSentTools(
   for (let turn = 0; turn < 8; turn++) {
     await manager.appendMessageAsync({
       role: "user",
-      content: `Remember code word copper. Document ${turn}. ${"older context ".repeat(200)}`,
+      content: `Remember code word copper. Document ${turn}. ${"older context ".repeat(failOver ? 800 : 200)}`,
       timestamp: turn * 2 + 1,
     });
     await manager.appendMessageAsync(createAssistant(model, [{ type: "text", text: "ACK" }]));
@@ -133,8 +149,57 @@ async function compactWithSentTools(
     strategy: "session-custom",
   });
 
-  const history = structuredClone(manager.getEntries());
   const lastMessage = manager.buildSessionContext().messages.at(-1);
+  const runtime = {};
+  const primary = "gpt-5.4-pro";
+  if (checkpoint === "primary" || checkpoint === "routed") {
+    const prompt = await import("./session-prompt-state.js");
+    const { createStubTool } = await import("../test-helpers/agent-tool-stubs.js");
+    using lease = prompt.retainEmbeddedSessionPromptState(prepared.sessionId);
+    const routeKey = prompt.buildSystemPromptRouteKey({
+      provider: model.provider,
+      model: checkpoint === "primary" ? primary : model.id,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    });
+    const scope = {
+      state: lease.state,
+      routeKey,
+      entries: manager.getBranch(),
+      toolPolicy: "fixture",
+    };
+    prompt.prepareSessionToolSurface({
+      ...scope,
+      tools: [createStubTool(checkpoint === "primary" ? "primary_only" : sent.name)],
+    });
+    prompt.prepareSessionSystemPrompt({ ...scope, systemPrompt: "Pinned" }).commit();
+    await prompt.persistSessionSystemPrompt(lease.state, (type, data) =>
+      manager.appendCustomEntryAsync(type, data),
+    );
+  }
+  if (failOver) {
+    // A failed primary leaves its foreground budget on the shared recovery context.
+    const { attachCompactionAccountingRecorder } =
+      await import("./run/compaction-accounting-bridge.js");
+    const { createCompactionRequestBudget } =
+      await import("../sessions/compaction/request-budget.js");
+    const primaryModel = { ...model, id: primary, contextWindow: 128_000 };
+    resolveModelMock.mockReturnValueOnce({
+      ...createCompactHooksResolvedModel(model.provider, primary),
+      model: primaryModel,
+    });
+    getApiKeyForModelMock.mockRejectedValueOnce(
+      Object.assign(new Error("Too many requests"), { status: 429 }),
+    );
+    attachCompactionAccountingRecorder(runtime, {
+      requestBudget: createCompactionRequestBudget({
+        contextWindow: primaryModel.contextWindow,
+        reserveTokens: 1_024,
+        tools: [sent],
+      }),
+    });
+  }
+  const history = structuredClone(manager.getEntries());
   const result = await compact({
     agentId: "main",
     sessionId: prepared.sessionId,
@@ -142,9 +207,20 @@ async function compactWithSentTools(
     sessionFile: sessionKey,
     sessionTarget: { agentId: "main", sessionId: prepared.sessionId, sessionKey, storePath },
     workspaceDir: prepared.workspaceDir,
-    config: disableAutomatic ? { agents: { defaults: { compaction: { enabled: false } } } } : {},
+    bootstrapWorkspaceDir: trigger === "overflow" ? bootstrapWorkspaceDir : undefined,
+    config: disableAutomatic
+      ? { agents: { defaults: { compaction: { enabled: false } } } }
+      : bootstrapWorkspaceDir && trigger === "manual"
+        ? { agents: { entries: { main: { workspace: bootstrapWorkspaceDir } } } }
+        : {},
     provider: model.provider,
-    model: model.id,
+    model: failOver ? primary : model.id,
+    ...(failOver
+      ? {
+          modelFallbacksOverride: [`${model.provider}/${model.id}`],
+          contextEngineRuntimeContext: runtime,
+        }
+      : {}),
     trigger,
     force: trigger === "manual",
     tokenBudget: 512,
@@ -157,9 +233,17 @@ async function compactWithSentTools(
   expect(request.method).toBe("POST");
   expect(request.url).toBe("https://api.openai.com/v1/responses");
   const body = await requestBody({ headers: request.headers, body: await request.arrayBuffer() });
+  if (failOver) {
+    expect(resolveModelMock.mock.calls.map(([, id]) => id)).toEqual([primary, model.id]);
+    const input = JSON.stringify(body.input);
+    expect(input).toContain("older context");
+    expect(input.length / 4).toBeLessThan(model.contextWindow);
+  }
   expect(body).toMatchObject({ model: model.id, stream: true, tool_choice: "none" });
   expect(body.tools).toEqual(
-    supportsTools === false ? [] : [expect.objectContaining({ name: sent.name })],
+    supportsTools === false || checkpoint === "primary" || checkpoint === "absent"
+      ? []
+      : [expect.objectContaining({ name: sent.name })],
   );
   expect(body).not.toHaveProperty("context_management");
   expect(body.input).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
@@ -176,11 +260,59 @@ async function compactWithSentTools(
     summary: expect.stringContaining(summary),
   });
   expect(messages.at(-1)).toEqual(lastMessage);
-  return { details: result.result?.details, messages };
+  return { details: result.result?.details, messages, body };
 }
+
+it.each(["manual", "overflow"] as const)(
+  "uses the agent's context and only project instructions on %s",
+  async (trigger) => {
+    const agent = fixture.makeTempDir("compact-agent-");
+    const project = prepared.workspaceDir;
+    await Promise.all([
+      writeFile(join(agent, "AGENTS.md"), "Canonical instructions"),
+      writeFile(join(agent, "SOUL.md"), "Canonical agent voice"),
+      writeFile(join(project, "AGENTS.md"), "Execution instructions"),
+      writeFile(join(project, "SOUL.md"), "Unrelated project voice"),
+    ]);
+    const files =
+      await vi.importActual<typeof import("../bootstrap-files.js")>("../bootstrap-files.js");
+    const prompt = await vi.importActual<typeof import("../system-prompt-config.js")>(
+      "../system-prompt-config.js",
+    );
+    resolveBootstrapContextForRunMock.mockImplementation(files.resolveBootstrapContextForRun);
+    buildConfiguredAgentSystemPromptMock.mockImplementation(
+      prompt.buildConfiguredAgentSystemPrompt,
+    );
+    const { body } = await compactWithSentTools(trigger, { bootstrapWorkspaceDir: agent });
+    const wire = JSON.stringify(body);
+    expect(wire).toContain("Canonical instructions");
+    expect(wire).toContain("Canonical agent voice");
+    expect(wire).toContain("Execution instructions");
+    expect(wire).not.toContain("Unrelated project voice");
+  },
+);
 
 it("compacts with the model window beside the sent tools, not the deferred registry", async () => {
   await compactWithSentTools("manual");
+});
+
+it.each(["manual", "overflow"] as const)(
+  "fits the %s checkpoint to a smaller fallback after the primary fails",
+  async (trigger) => {
+    await compactWithSentTools(trigger, { failOver: true });
+  },
+);
+
+it("keeps the matching route's pinned schemas during recovery", async () => {
+  await compactWithSentTools("overflow", { failOver: true, checkpoint: "routed" });
+});
+
+it("skips the primary's schemas and the deferred registry after a preparation failure", async () => {
+  await compactWithSentTools("overflow", { failOver: true, checkpoint: "primary" });
+});
+
+it.each(["manual", "overflow"] as const)("omits unpinned schemas on %s", async (trigger) => {
+  await compactWithSentTools(trigger, { checkpoint: "absent" });
 });
 
 it("omits pinned schemas when the current model cannot use tools", async () => {

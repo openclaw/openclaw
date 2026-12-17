@@ -193,9 +193,10 @@ export async function runReleasePublishPreflight(
       ? context.targetSha
       : await check(
           "release.tag",
-          "Release tag resolves to an exact commit.",
+          "GitHub verified the signed release tag and its exact commit.",
           `Verify refs/tags/${options.tag}; never move an already-published tag.`,
-          () => resolvePreflightTag(runGh, options.repo, options.tag),
+          () =>
+            resolvePreflightTag(runGh, options.repo, options.tag, { targetSha: context.targetSha }),
         );
   if (context.allowPlannedTag) {
     warn(
@@ -337,6 +338,7 @@ export async function runReleasePublishPreflight(
     options.publishOpenclawNpm !== false ||
     options.pluginPublishScope === "all-publishable" ||
     Boolean(options.fullReleaseValidationRunId || options.preflightRunId);
+  let evidenceReady = !evidenceRequired;
   let manifest = context.manifest;
   let sealedInputs: ReturnType<typeof resolveReleasePublishInputs> | undefined;
   let attempt = String(options.fullReleaseValidationRunAttempt ?? "");
@@ -467,6 +469,7 @@ export async function runReleasePublishPreflight(
           },
         );
       }
+      evidenceReady = Boolean(sealedInputs && authenticated);
       for (const consumer of [
         "publisher",
         ...(options.publishOpenclawNpm === false ? [] : ["core-npm"]),
@@ -722,7 +725,10 @@ export async function runReleasePublishPreflight(
   );
   return {
     rows,
-    command: buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume),
+    command:
+      releaseSha && !context.allowPlannedTag && evidenceReady
+        ? buildReleasePublishDispatchCommand(options, attempt, workflowRef, resume)
+        : "# Verify the remote signed release tag and sealed candidate, then repeat pinned preflight.",
     failed: rows.some((row) => row.status === "FAIL"),
   };
 }

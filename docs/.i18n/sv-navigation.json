@@ -950,13 +950,7 @@
         {
           "group": "Projekt och bidrag",
           "pages": [
-            "sv/reference/credits",
-            {
-              "group": "Underhållsskript",
-              "pages": [
-                "sv/reference/scripts/pr-preparation"
-              ]
-            }
+            "sv/reference/credits"
           ]
         }
       ]
@@ -1018,18 +1012,6 @@
               "group": "QA-verktyg",
               "pages": [
                 "sv/concepts/qa-e2e-automation/command-surface"
-              ]
-            },
-            {
-              "group": "Testguide",
-              "pages": [
-                "sv/help/testing/suites"
-              ]
-            },
-            {
-              "group": "Guide för livetester",
-              "pages": [
-                "sv/help/testing-live/quick-smokes"
               ]
             }
           ]
