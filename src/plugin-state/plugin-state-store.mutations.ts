@@ -6,7 +6,6 @@ import { readPreparedPluginStateNativeBinding } from "./plugin-state-native-bind
 import type {
   PluginStateNativeBindingDeletion,
   PluginStateNativeBindingPlan,
-  PluginStateNativeBindingRecord,
 } from "./plugin-state-native-binding.types.js";
 import { pluginStatePublication } from "./plugin-state-publication.js";
 import {
@@ -32,9 +31,6 @@ import { prepareRegisterParams } from "./plugin-state-store.validation.js";
 export function deletePluginStateNativeBinding(
   store: PluginStateDatabase,
   plan: PluginStateNativeBindingPlan,
-  readRecord: (value: unknown) => Pick<PluginStateNativeBindingRecord, "lease"> | undefined = (
-    value,
-  ) => readPreparedPluginStateNativeBinding(plan, value),
 ): PluginStateNativeBindingDeletion {
   const row = selectPluginStateEntry(store.db, { ...plan, now: Date.now() });
   if (plan.predicate.kind === "absent") {
@@ -43,7 +39,7 @@ export function deletePluginStateNativeBinding(
   const raw = row
     ? asOptionalRecord(parseStoredJson(row.value_json, "delete", store.path))
     : undefined;
-  const parsed = readRecord(raw);
+  const parsed = readPreparedPluginStateNativeBinding(plan, raw);
   const { lease, ...value } = parsed ?? {};
   if (
     !raw ||

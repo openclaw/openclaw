@@ -5,7 +5,6 @@ import type { PluginStateNativeBindingCodec } from "../../../plugin-state/plugin
 import { capturePluginStateNativeBindingStore } from "../../../plugin-state/plugin-state-store.native-binding.js";
 import { validateKey } from "../../../plugin-state/plugin-state-store.validation.js";
 import { warnPluginSdkDeprecation } from "../../../plugins/sdk-deprecation.js";
-import { getOpenClawDatabaseMaintenanceScope } from "../../../state/openclaw-state-db-async-lifecycle.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import type { AgentHarnessSessionDeletionMutation } from "../types.js";
 import {
@@ -17,7 +16,6 @@ import {
   type NativeSessionBindingStateStore,
   type NativeSessionBindingStateStoreV2,
 } from "./binding-leases.js";
-import { createNativeSessionBindingMaintenanceSettlement } from "./binding-maintenance-settlement.js";
 import { createNativeSessionBindingMemorySettlement } from "./binding-memory-settlement.js";
 import {
   bindNativeSessionDeletionParticipant,
@@ -223,17 +221,6 @@ function createNativeSessionBindingLifecycleOwner<TRecord extends NativeSessionB
           readRecord: options.readRecord,
           participant,
         });
-        if (getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance) {
-          return bindNativeSessionDeletionParticipant(
-            createNativeSessionBindingMaintenanceSettlement({
-              plan: participant.binding!,
-              env: store.options.env,
-              readRecord: options.readRecord,
-              participant,
-            }),
-            participant,
-          );
-        }
       }
       return bindNativeSessionDeletionParticipant(mutation, participant);
     };
