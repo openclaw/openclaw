@@ -77,7 +77,6 @@ type FetchMediaOptions = {
   beforeRequest?: GuardedFetchOptions["beforeRequest"];
   requestInit?: RequestInit;
   filePathHint?: string;
-  assertCurrent?: () => void;
   maxBytes?: number;
   maxRedirects?: number;
   requireHttps?: boolean;
@@ -104,6 +103,7 @@ type SaveResponseMediaOptions = {
 };
 
 type SaveRemoteMediaOptions = FetchMediaOptions & {
+  assertCurrent?: () => void;
   fallbackContentType?: string;
   subdir?: string;
   originalFilename?: string;
