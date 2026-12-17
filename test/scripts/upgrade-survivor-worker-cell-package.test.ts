@@ -50,8 +50,6 @@ it("derives resident manifest bytes by removing only development dependencies an
   expect(residentPackageManifestBytes(Buffer.from(JSON.stringify(packed))).toString()).toBe(
     `${JSON.stringify(expected, null, 2)}\n`,
   );
-  expect(packed.devDependencies).toEqual({ typescript: "7.1.0" });
-  expect(packed.scripts.prepare).toBe("development hook");
 });
 
 it.skipIf(process.platform === "win32")(

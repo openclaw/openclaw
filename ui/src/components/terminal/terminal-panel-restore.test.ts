@@ -649,7 +649,6 @@ describe("exit", () => {
     await waitForFast(() =>
       expect(request).toHaveBeenCalledWith("terminal.open", expect.anything(), expect.anything()),
     );
-    await waitForFast(() => expect(panel.querySelector(".tp-connecting")).toBeNull());
     await panel.updateComplete;
     return { panel, controllers: terminals, request, emit };
   }

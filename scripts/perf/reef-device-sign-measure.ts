@@ -1,22 +1,10 @@
-/**
- * Device-request signer owner benchmark: 4,096 signatures over 16 synthetic device
- * seeds after 512 warmup requests. Run baseline/candidate in fresh processes with
- * counterbalanced launch order. Save identity.ts before editing and select it with
- * --owner-file; its imports still resolve from the production owner directory.
- *
- * node --import ./scripts/tsx.mjs scripts/perf/reef-device-sign-measure.ts
- *   [--owner-file /absolute/path/baseline-identity.ts] [--allocation]
- *
- * Keep sampled-allocation passes separate from untraced CPU/latency measurements.
- * Output includes a signature digest so both revisions must produce equal bytes.
- */
 import { createHash } from "node:crypto";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: { allocation: { type: "boolean" }, "owner-file": { type: "string" } },
@@ -59,9 +47,7 @@ const cpu = process.cpuUsage(cpuStart);
 let sampledBytes: number | undefined;
 if (values.allocation) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const bytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + bytes(child), 0);
-  sampledBytes = bytes(profile.head);
+  sampledBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 const digest = createHash("sha256");

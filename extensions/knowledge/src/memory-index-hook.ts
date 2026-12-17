@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
 import { memoryPrincipal } from "./access.js";
+import { parseKeywordQuery } from "./keyword-query.js";
 import type { MemoryCallerContext } from "./memory-provider-types.js";
 import { SearchInput } from "./retrieval-contract.js";
 import { digest } from "./scan-primitives.js";
@@ -118,7 +119,7 @@ export async function readMemoryIndex(
     return pinned;
   }
   if (ctx.hookInvocation?.cacheOnly) {
-    throw new Error("timed out after 1000ms");
+    throw new Error("project memory budget exhausted; no pinned Knowledge index");
   }
   const result = await stores.recallRead(runtime.vaultId, "memoryIndex", access, { asOf });
   access.assertCurrent();
@@ -139,6 +140,7 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
         ctx.sandboxed ||
         !ctx.workspaceMemoryPath ||
         !Check(SearchInput.properties.query, query) ||
+        !parseKeywordQuery(query) ||
         !authority?.routeForPluginTool?.("knowledge", "knowledge_grep")
       ) {
         return undefined;

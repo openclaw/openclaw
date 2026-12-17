@@ -24,7 +24,7 @@ scenario:
   docsRefs:
     - docs/gateway/external-apps.md
     - docs/gateway/protocol.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - packages/sdk/src/client.ts
     - src/gateway/server.app-sdk-composed-resources.test.ts

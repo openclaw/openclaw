@@ -331,6 +331,9 @@ async function executeJobCoreWithTimeoutUnfinalized(
         sessionKey: execution.sessionKey,
       }),
       ...(isolatedAgentSetupTimeout ? { isolatedAgentSetupTimeout } : {}),
+      ...(interruption !== "cancelled" && watchdog?.executionDeadlineExceeded()
+        ? { failureNotificationDetail: { kind: "scheduler-execution-deadline" } as const }
+        : {}),
       diagnostics: createCronRunDiagnosticsFromError("cron-setup", error, {
         nowMs: state.deps.nowMs,
       }),
@@ -487,15 +490,18 @@ async function executeJobCoreWithTimeoutUnfinalized(
             "cancelled",
             watchdog?.activeExecution() ?? untimedExecution,
           )),
+          remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
           executionSettlement: runPromise,
         };
       }
-      return "status" in first
-        ? first
-        : {
-            ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-            executionSettlement: runPromise,
-          };
+      const result =
+        "status" in first
+          ? first
+          : {
+              ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
+              executionSettlement: runPromise,
+            };
+      return { ...result, remainingTimeoutMs: watchdog?.remainingTimeoutMs() };
     } finally {
       watchdog?.dispose();
     }

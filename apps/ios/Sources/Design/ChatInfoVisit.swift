@@ -17,7 +17,7 @@ final class ChatInfoCatalog {
     let scope: Scope
     let id = UUID()
     var media: ChatInfoRead<[ArtifactSummary]> = .loading
-    var automations: ChatInfoRead<[ChatInfoAutomation]> = .loading
+    var automations: ChatInfoRead<ChatInfoAutomationPage> = .loading
     var usage: OpenClawChatContextUsage?
 
     init(scope: Scope) {
@@ -45,6 +45,7 @@ struct ChatInfoVisit: Hashable {
     let environment: ChatInfoEnvironment?
     let pullRequests: OpenClawChatInfoPullRequests?
     let checkoutChanges: ChatInfoCheckoutChanges?
+    let reviewsChanges: Bool
     let catalogTarget: OpenClawChatSessionTarget
     let catalogGatewayID: String?
 
@@ -56,7 +57,8 @@ struct ChatInfoVisit: Hashable {
         avatar: UIImage?,
         gatewayID: String?,
         agentID: String,
-        uncommittedChanges: ChatInfoCheckoutChanges? = nil)
+        uncommittedChanges: ChatInfoCheckoutChanges? = nil,
+        reviewsChanges: Bool = false)
     {
         self.model = model
         self.target = model.currentSessionTarget
@@ -73,7 +75,8 @@ struct ChatInfoVisit: Hashable {
             let feed = OpenClawChatInfoPullRequests(model: model)
             let branch = OpenClawChatInfoPullRequests.checkoutBranch(for: model)
             self.environment = ChatInfoEnvironment(session: self.session, feedBranch: branch?.branch)
-            self.checkoutChanges = branch?.additions != nil || branch?.deletions != nil
+            self.reviewsChanges = reviewsChanges && self.environment != nil
+            self.checkoutChanges = !self.reviewsChanges && (branch?.additions != nil || branch?.deletions != nil)
                 ? ChatInfoCheckoutChanges(additions: branch?.additions, deletions: branch?.deletions) :
                 uncommittedChanges
             self.pullRequests = feed.isEmpty ? nil : feed
@@ -81,6 +84,7 @@ struct ChatInfoVisit: Hashable {
             self.environment = nil
             self.pullRequests = nil
             self.checkoutChanges = nil
+            self.reviewsChanges = false
         }
     }
 

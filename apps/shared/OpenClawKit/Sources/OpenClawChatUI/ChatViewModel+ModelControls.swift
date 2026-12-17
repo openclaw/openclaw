@@ -272,6 +272,14 @@ extension OpenClawChatViewModel {
         return reasons.contains(.authFailed) ? .authFailed : .missingAuth
     }
 
+    /// No model in the catalog can send until someone signs in to a provider: nothing is connected yet, rather
+    /// than one model missing its sign-in. A failed sign-in means an account exists, so it doesn't count.
+    public var hasNoConnectedModel: Bool {
+        !self.modelChoices.isEmpty && self.modelChoices.allSatisfy {
+            $0.available == false && $0.availabilityReason == .missingAuth
+        }
+    }
+
     public var composerModelAvailabilityMessage: String? {
         guard self.healthOK,
               !self.currentDraftUsesDurableQueue,
@@ -280,11 +288,13 @@ extension OpenClawChatViewModel {
         else { return nil }
         switch reason {
         #if os(iOS)
-        // The phone's sign-in row sits next to this line and is the action.
+        // The phone says this in the status strip, as one phrase with Sign in beside it.
         case .missingAuth:
-            return String(localized: "This model needs a sign-in.")
+            return self.hasNoConnectedModel
+                ? String(localized: "No model connected")
+                : String(localized: "This model needs a sign-in")
         case .authFailed:
-            return String(localized: "Sign-in failed for this model.")
+            return String(localized: "Sign-in failed for this model")
         #else
         case .missingAuth:
             return String(localized: "No provider credential is configured for this model. Set it up in Model Setup.")

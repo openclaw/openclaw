@@ -29,6 +29,7 @@ import {
   boundSessionTranscriptSearchSnippet,
   compareSessionTranscriptSearchHits,
   isTranscriptSearchSubstringTerm,
+  SESSION_SEARCH_COLD_FILTER_BATCH_SIZE,
   SESSION_SEARCH_MATCH_MARKERS,
   SESSION_SEARCH_SNIPPET_MAX_CHARS,
   SESSION_SEARCH_SNIPPET_TOKENS,
@@ -176,27 +177,66 @@ function* readSessionTranscriptSearch(
     .innerJoin(selectedWindows.as("window"), "window.session_id", "cold.session_id");
   let archivedTranscriptsExcluded = 0;
   if (filtered) {
-    let keys: string[] = [];
-    for (const row of iterateRows(
-      cold
-        .select("window.session_key")
-        .$if(postgres, (builder) => builder.orderBy("window.session_id")),
-    )) {
-      keys.push(row.session_key);
-      if (keys.length === 25) {
-        archivedTranscriptsExcluded += (yield keys).filter(Boolean).length;
-        keys = [];
+    const flush = function* (
+      batch: Array<{ session_key: string; count: number }>,
+    ): Generator<string[], number, boolean[]> {
+      if (!batch.length) {
+        return 0;
       }
-    }
-    if (keys.length) {
-      archivedTranscriptsExcluded += (yield keys).filter(Boolean).length;
+      const allowed = yield batch.map((entry) => entry.session_key);
+      let excluded = 0;
+      for (const [index, entry] of batch.entries()) {
+        if (allowed[index]) {
+          excluded += entry.count;
+        }
+      }
+      return excluded;
+    };
+    const groupedCold = cold
+      .select((eb) => [
+        eb.ref("window.session_key").as("session_key"),
+        eb.fn.countAll<number | string>().as("count"),
+      ])
+      .groupBy("window.session_key");
+    if (postgres) {
+      let afterSessionKey: string | undefined;
+      for (;;) {
+        const page = executeSqliteQuerySync(
+          database.db,
+          groupedCold
+            .$if(afterSessionKey !== undefined, (builder) =>
+              builder.where("window.session_key", ">", afterSessionKey!),
+            )
+            .orderBy("window.session_key")
+            .limit(SESSION_SEARCH_COLD_FILTER_BATCH_SIZE),
+        ).rows.map((row) => ({
+          session_key: row.session_key,
+          count: Number(row.count),
+        }));
+        archivedTranscriptsExcluded += yield* flush(page);
+        if (page.length < SESSION_SEARCH_COLD_FILTER_BATCH_SIZE) {
+          break;
+        }
+        afterSessionKey = page[page.length - 1]!.session_key;
+      }
+    } else {
+      let batch: Array<{ session_key: string; count: number }> = [];
+      for (const row of iterateSqliteQuerySync(database.db, groupedCold)) {
+        batch.push({ session_key: row.session_key, count: Number(row.count) });
+        if (batch.length === SESSION_SEARCH_COLD_FILTER_BATCH_SIZE) {
+          archivedTranscriptsExcluded += yield* flush(batch);
+          batch = [];
+        }
+      }
+      archivedTranscriptsExcluded += yield* flush(batch);
     }
   } else {
-    archivedTranscriptsExcluded =
+    archivedTranscriptsExcluded = Number(
       executeSqliteQueryTakeFirstSync(
         database.db,
-        cold.select((eb) => eb.fn.countAll<number>().as("count")),
-      )?.count ?? 0;
+        cold.select((eb) => eb.fn.countAll<number | string>().as("count")),
+      )?.count ?? 0,
+    );
   }
   let substringTerms: string[] = [];
   let hits: SessionTranscriptSearchResult["hits"];

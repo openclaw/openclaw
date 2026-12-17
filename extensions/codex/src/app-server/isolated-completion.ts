@@ -70,8 +70,12 @@ export async function runCodexIsolatedCompletion(
   }
   params.assertCurrent?.();
   const outputSchema = isJsonObject(params.outputSchema) ? params.outputSchema : undefined;
+  const streamParams =
+    params.streamParamsMode === "preferred" && isCodexResponsesOAuth(preparedAuth)
+      ? undefined
+      : params.streamParams;
   const hasStreamParams =
-    params.streamParams?.maxTokens !== undefined || params.streamParams?.temperature !== undefined;
+    streamParams?.maxTokens !== undefined || streamParams?.temperature !== undefined;
   if (hasStreamParams && isCodexResponsesOAuth(preparedAuth)) {
     throw new Error(
       "ChatGPT token sharing does not support explicit token or temperature limits; select an API-key model.",
@@ -86,6 +90,12 @@ export async function runCodexIsolatedCompletion(
       "Prepared Codex API routes require a private stdio app-server; no direct fallback was attempted.",
     );
   }
+  const launchAdmission =
+    params.allowProcessReuse === undefined
+      ? undefined
+      : params.allowProcessReuse
+        ? "no-operator-authority"
+        : "operator";
   const result = await runBoundedCodexAppServerTurn({
     config: params.config,
     model: {
@@ -104,7 +114,7 @@ export async function runCodexIsolatedCompletion(
     timeoutMs: params.timeoutMs,
     thinkLevel: params.thinkLevel,
     supportedReasoningEfforts,
-    streamParams: params.streamParams,
+    streamParams,
     signal: params.abortSignal,
     assertCurrent: params.assertCurrent,
     agentDir: params.agentDir,
@@ -112,6 +122,16 @@ export async function runCodexIsolatedCompletion(
       authorization.owner === "harness" ? authorization.authProfileStore : undefined,
     options,
     taskLabel: "isolated completion",
+    launchReason: params.purpose,
+    launchAdmission,
+    privateClientScope: params.allowProcessReuse
+      ? [
+          params.agentId,
+          authorization.owner,
+          authorization.owner === "host" ? authorization.auth.profileId : undefined,
+          baseUrl,
+        ]
+      : undefined,
     developerInstructions: params.systemPrompt,
     input: [{ type: "text", text: params.prompt, text_elements: [] }],
     ...(outputSchema ? { outputSchema } : {}),

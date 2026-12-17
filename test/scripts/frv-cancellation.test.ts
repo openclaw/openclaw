@@ -117,7 +117,6 @@ function cancellationFixture(
   return { client, evidenceClient, retained, runs, sent, jobs, sealer, upload, logs, producer };
 }
 
-// Protect the operator boundary: complete owned tree, fresh attempts, no borrowed-run mutation.
 describe("FRV cancellation tree", () => {
   let fixture: ReturnType<typeof cancellationFixture>;
   beforeEach(() => {

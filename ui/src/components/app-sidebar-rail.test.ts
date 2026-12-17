@@ -112,6 +112,10 @@ async function openAgentMenu(sidebar: Sidebar) {
   await vi.dynamicImportSettled();
   await sidebar.updateComplete;
 }
+function openPinMenu(sidebar: Sidebar, pin: Element) {
+  pin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  return sidebar.updateComplete;
+}
 async function removePin(sidebar: Sidebar) {
   expect(sidebar.querySelector(".sidebar-rail-pin-menu")).not.toBeNull();
   await click(sidebar, '.sidebar-rail-pin-menu [data-value="remove"]');
@@ -185,6 +189,41 @@ describe("personal navigation rail", () => {
         [...home.querySelectorAll('[role="img"]')].map((el) => el.getAttribute("aria-label")),
       ).toEqual(labels);
     }
+  });
+
+  it("marks rail Home as the current page while the chat page shows Home", async () => {
+    const { sidebar, dom } = await fixture();
+    sidebar.setSessionOwnerFilter("self");
+    const current = () =>
+      dom.query(".sidebar-footer-bar__home")!.getAttribute("aria-current") ?? "none";
+    for (const [activeRouteId, sessionKey, expected] of [
+      ["chat", "agent:main:main", "page"],
+      ["chat", "main", "page"],
+      ["chat", "agent:main:mine", "none"],
+      ["usage", "agent:main:main", "none"],
+    ] as const) {
+      await update(sidebar, { activeRouteId, sessionKey });
+      expect(current(), `${activeRouteId} ${sessionKey}`).toBe(expected);
+    }
+  });
+
+  it("presses rail Home while the Home dock is open", async () => {
+    const { context, dom } = await fixture();
+    const pressed = () => dom.query(".sidebar-footer-bar__home")!.getAttribute("aria-pressed");
+    let homeOpen = true;
+    context.assistantDock.attach({
+      get homeOpen() {
+        return homeOpen;
+      },
+      openSessionKey: null,
+      openSession: vi.fn(),
+      closeSession: vi.fn(),
+      openHomePage: vi.fn(),
+    });
+    await waitForSolid(() => expect(pressed()).toBe("true"));
+    homeOpen = false;
+    context.assistantDock.notify();
+    await waitForSolid(() => expect(pressed()).toBe("false"));
   });
 
   it("spins rail Home only after a child is confirmed running", async () => {
@@ -377,8 +416,7 @@ describe("personal navigation rail", () => {
     expect(rail(sidebar, "person:offline")).toBe(person);
     expect(pin.querySelector("a")).toBe(pinLink);
     await sidebar.sidebarMenus.preloadMenuRenderer();
-    pin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    await sidebar.updateComplete;
+    await openPinMenu(sidebar, pin);
     await removePin(sidebar);
     expect(sidebar.sidebarEntries).toEqual(retained);
   });
@@ -428,10 +466,7 @@ describe("personal navigation rail", () => {
         "true",
       );
       await sidebar.sidebarMenus.preloadMenuRenderer();
-      rail(sidebar, "portal:notes")!.dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-      );
-      await sidebar.updateComplete;
+      await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
       await removePin(sidebar);
       expect(sidebar.sidebarEntries).toEqual(["route:cron"]);
       expect(rail(sidebar, "portal:notes")).toBeNull();
@@ -454,10 +489,7 @@ describe("personal navigation rail", () => {
     ]);
     await sidebar.sidebarMenus.preloadMenuRenderer();
     for (let step = 0; step < 2; step += 1) {
-      rail(sidebar, "portal:notes")!.dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-      );
-      await sidebar.updateComplete;
+      await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
       await click(sidebar, '.sidebar-rail-pin-menu [data-value="before"]');
     }
     expect(sidebar.sidebarEntries).toEqual([
@@ -494,10 +526,7 @@ describe("personal navigation rail", () => {
       "route:usage",
       "more",
     ]);
-    rail(sidebar, "portal:notes")!.dispatchEvent(
-      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-    );
-    await sidebar.updateComplete;
+    await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
     await removePin(sidebar);
     await click(sidebar, "[data-rail-more]");
     await vi.dynamicImportSettled();

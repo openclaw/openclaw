@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
 import { z } from "zod";
-import { resolveSessionArtifactDirectory } from "./paths.js";
+import { resolveSessionColdArchiveDirectory } from "./paths.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 
 export const MAX_COLD_ARCHIVE_BYTES = 64 * 1024 * 1024;
@@ -39,7 +39,7 @@ export function resolveSessionColdArchivePath(storePath: string, archiveName: st
   if (!/^[a-f0-9]{64}\.jsonl\.zst$/.test(archiveName)) {
     throw new Error("Invalid cold transcript archive name");
   }
-  return path.join(resolveSessionArtifactDirectory(storePath), "cold", archiveName);
+  return path.join(resolveSessionColdArchiveDirectory(storePath), archiveName);
 }
 
 export async function readVerifiedSessionColdArchive(params: {

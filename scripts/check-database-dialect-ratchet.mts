@@ -97,7 +97,7 @@ export function main(root = process.cwd(), argv = process.argv.slice(2)) {
     if (
       reportRatchetFailures(
         failures,
-        "Keep engine-specific SQL at its existing owner: docs/reference/database-schemas/storage-changes.md\n" +
+        "Keep engine-specific SQL at its existing owner: contributing/reference/database-schemas/storage-changes.md\n" +
           "For an intentional increase, document the owning operation, caller evidence, and backend migration contract in the PR; obtain maintainer review of this guard's scoped classification. There is no baseline or bypass to expand.",
       )
     ) {

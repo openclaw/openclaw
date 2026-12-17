@@ -13,8 +13,9 @@ import { createLazyImportLoader } from "../shared/lazy-promise.js";
 import { resolveAgentConfig } from "./agent-scope.js";
 import { bindAgentToolAvailability } from "./agent-tool-availability.js";
 import { describeExecTool } from "./bash-tools.descriptions.js";
+import { shellExecRepeatIdentity } from "./bash-tools.exec-repeat.js";
 import { canInterruptExec } from "./bash-tools.exec-target.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
+import type { RunnerExecToolDefaults } from "./bash-tools.exec-types.js";
 import {
   createExecCompletionSchema,
   createExecSchema,
@@ -37,7 +38,7 @@ type LazyExecToolPresentation = Partial<
 >;
 
 export function createLazyExecTool(
-  defaults?: ExecToolDefaults,
+  defaults?: RunnerExecToolDefaults,
   presentation?: LazyExecToolPresentation,
 ): AnyAgentTool {
   const installationTarget = getInstallationTarget();
@@ -50,6 +51,8 @@ export function createLazyExecTool(
   let processToolOffered = processToolAvailabilityRef.value;
   const execSchema = createExecSchema(defaults);
   const execCompletionSchema = createExecCompletionSchema(defaults);
+  const parameters = () =>
+    presentation?.parameters ?? (processToolOffered === false ? execCompletionSchema : execSchema);
   let loadedTool: LoadedExecTool | undefined;
   let loadingTool: Promise<LoadedExecTool> | undefined;
   const loadTool = () => {
@@ -84,11 +87,9 @@ export function createLazyExecTool(
           })
         );
       },
+      ...shellExecRepeatIdentity(parameters),
       get parameters() {
-        return (
-          presentation?.parameters ??
-          (processToolOffered === false ? execCompletionSchema : execSchema)
-        );
+        return parameters();
       },
       prepareBeforeToolCallParams: async (...args) =>
         (await loadTool()).prepareBeforeToolCallParams?.(...args) ?? args[0],

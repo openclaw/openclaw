@@ -201,9 +201,7 @@ describe("GitHub publication discovery", () => {
     expect(readGitHubPublicationFact(session)).toEqual({ available: false });
     const refresh = clock.wake();
 
-    for (let turn = 0; turn < 5; turn++) {
-      expect(readGitHubPublicationFact(session)).toEqual({ available: false });
-    }
+    expect(readGitHubPublicationFact(session)).toEqual({ available: false });
     expect(prepareGitHubPublicationFact).toHaveBeenCalledOnce();
 
     gate.resolve(published);

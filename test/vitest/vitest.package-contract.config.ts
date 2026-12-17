@@ -1,5 +1,3 @@
-// These package contracts build their own artifacts without launching the root runtime.
-// Keep E2E isolation and cleanup without an unrelated private-QA build.
 import { defineConfig } from "vitest/config";
 import e2eConfig from "./vitest.e2e.config.ts";
 import { packageContractTestFiles } from "./vitest.package-contract-paths.mjs";

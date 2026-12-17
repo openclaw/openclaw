@@ -108,7 +108,6 @@ it("retains incomplete runs, sums serial config durations, and separates native 
 
 it("fetches one run archive and ignores duplicate per-step copies of whole-job logs", () => {
   const dir = tempDirs.make("ci-runtime-fetch-");
-  // The same Duration line occurs in a whole-job file and its step file.
   const archive =
     "UEsDBBQAAAAIADqcT10M+ng4LgAAAC4AAAAWAAAAMF9jaGVja3Mtbm9kZS1jb3JlLnR4dDMyMDLTNTTQNTQNMTSyMjAAoiiF6OKMxKIUq+T8otRYBZfSosSSzPw8BaNiLgBQSwMEFAAAAAgAOpxPXQz6eDguAAAALgAAABwAAABjaGVja3Mtbm9kZS1jb3JlLzJfVGVzdHMudHh0MzIwMtM1NNA1NA0xNLIyMACiKIXo4ozEohSr5Pyi1FgFl9KixJLM/DwFo2IuAFBLAQIUAxQAAAAIADqcT10M+ng4LgAAAC4AAAAWAAAAAAAAAAAAAACAAQAAAAAwX2NoZWNrcy1ub2RlLWNvcmUudHh0UEsBAhQDFAAAAAgAOpxPXQz6eDguAAAALgAAABwAAAAAAAAAAAAAAIABYgAAAGNoZWNrcy1ub2RlLWNvcmUvMl9UZXN0cy50eHRQSwUGAAAAAAIAAgCOAAAAygAAAAAA";
   const gh = path.join(dir, "gh"),

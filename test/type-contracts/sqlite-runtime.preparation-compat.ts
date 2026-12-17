@@ -6,7 +6,6 @@ type PublicationSource = Parameters<OpenWorkerStore>[1];
 type Execution = Extract<PublicationSource, { execution: unknown }>["execution"];
 type Source = Parameters<Execution["prepare"]>[0];
 type ReleasedPrepare = (source: Source, signal?: AbortSignal) => Promise<void>;
-// v2026.9.9 accepted this shape before host-only preparation and adoption capabilities.
 type ReleasedExecution = {
   readonly agentId: string;
   readonly path: string;
@@ -18,8 +17,6 @@ type ReleasedExecution = {
   release(): Promise<void>;
 };
 
-// Retains released agent execution preparation calls and implementations.
-// Compile real call expressions without opening a database in the type-only fixture.
 const checkReleasedInputs = (
   open: OpenWorkerStore,
   options: Parameters<OpenWorkerStore>[0],

@@ -5,6 +5,7 @@ import { hasErrnoCode } from "../infra/errno.js";
 import { sleep } from "../utils/sleep.js";
 import { getHostExecMemoryBudget } from "./child-memory.js";
 import { EXEC_CGROUP_CONTROLLERS } from "./linux-exec-cgroup-controllers.js";
+import { readSmallKernelFile } from "./small-kernel-file.js";
 
 declare const WORKER_DEPLOY_BUILD: boolean;
 
@@ -154,6 +155,12 @@ function enqueueCgroupCleanup(
 ): Promise<void> {
   execCgroupCleanup = execCgroupCleanup.then(async () => {
     const counts = { reclaimed: 0, removed: 0, skippedPopulated: 0, errors: 0 };
+    const buffer = Buffer.allocUnsafe(4096);
+    const read = async (directory: string, file: string) =>
+      (await readSmallKernelFile(path.join(directory, file), buffer)).toString("utf8");
+    const isIdle = async (directory: string) =>
+      /^populated 0$/mu.test(await read(directory, "cgroup.events")) &&
+      !(await read(directory, "cgroup.procs")).trim();
     for (const directory of directories) {
       if (cleanupLifetime?.signal.aborted) {
         break;
@@ -167,21 +174,12 @@ function enqueueCgroupCleanup(
             process.emitWarning(`Agent exec cgroup watcher unavailable: ${String(error)}`);
           }
         }
-        const events = await fs.promises.readFile(path.join(directory, "cgroup.events"), "utf8");
-        if (
-          !/^populated 0$/mu.test(events) ||
-          (await fs.promises.readFile(path.join(directory, "cgroup.procs"), "utf8")).trim()
-        ) {
-          counts.skippedPopulated++;
-          continue;
-        }
+        let idle = await isIdle(directory);
         const deadline = performance.now() + 250;
         let reclaimed = false;
-        do {
-          const current = (
-            await fs.promises.readFile(path.join(directory, "memory.current"), "utf8")
-          ).trim();
-          if (Number(current) <= 1024 ** 2) {
+        while (idle && performance.now() < deadline && !cleanupLifetime?.signal.aborted) {
+          const current = (await read(directory, "memory.current")).trim();
+          if (cleanupLifetime?.signal.aborted || Number(current) <= 1024 ** 2) {
             break;
           }
           try {
@@ -201,12 +199,20 @@ function enqueueCgroupCleanup(
             }
           }
           await sleep(50);
-        } while (!cleanupLifetime?.signal.aborted && performance.now() < deadline);
+          if (cleanupLifetime?.signal.aborted) {
+            break;
+          }
+          idle = await isIdle(directory);
+        }
         if (reclaimed) {
           counts.reclaimed++;
         }
         if (cleanupLifetime?.signal.aborted) {
           break;
+        }
+        if (!idle) {
+          counts.skippedPopulated++;
+          continue;
         }
         await fs.promises.rmdir(directory);
         counts.removed++;

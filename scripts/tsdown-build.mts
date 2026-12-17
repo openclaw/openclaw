@@ -1,7 +1,5 @@
 #!/usr/bin/env node
 
-// Runs the tsdown build with output cleanup, stale chunk pruning, and bounded
-// child-process diagnostics.
 import {
   spawn,
   spawnSync,
@@ -78,7 +76,6 @@ const SELECTABLE_MAIN_CONFIG_GROUPS = [
   ...TSDOWN_DECLARATION_CONFIG_GROUPS,
 ];
 const tsdownStdio = () => ["ignore", "pipe", "pipe"] satisfies ["ignore", "pipe", "pipe"];
-// Build descendants get a short cleanup window; a timed-out build must not hold CI for seconds.
 const TERMINATION_GRACE_MS = 250;
 const POST_FORCE_KILL_WAIT_MS = 250;
 const ROOT_TSDOWN_OUTPUT_ROOTS = ["dist", "dist-runtime"];
@@ -88,6 +85,7 @@ const GENERATED_SOURCE_DECLARATION_PATHSPEC = ":(glob)extensions/**/*.d.ts";
 export const TSDOWN_DECLARATION_EXTENSIONS = [".d.ts", ".d.mts", ".d.cts"];
 const SOURCE_DECLARATION_SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs"];
 const RUN_NODE_SKIP_DTS_BUILD_ENV = "OPENCLAW_RUN_NODE_SKIP_DTS_BUILD";
+const MIN_SDK_DECLARATION_MEMORY_BYTES = 15 * 1024 ** 3;
 
 export { TSDOWN_PACKAGES_CACHE_INPUT };
 export const TSDOWN_UNIFIED_CACHE_ENV = [
@@ -141,9 +139,7 @@ function removeDistPluginNodeModulesSymlinks(rootDir: string) {
       if (fs.lstatSync(nodeModulesPath).isSymbolicLink()) {
         fs.rmSync(nodeModulesPath, { force: true, recursive: true });
       }
-    } catch {
-      // Skip missing or unreadable paths so the build can proceed.
-    }
+    } catch {}
   }
 }
 
@@ -154,16 +150,10 @@ export function pruneStaleRuntimeSymlinks(params: Pick<OutputRootParams, "cwd" |
   const distRuntimeRoot = path.join(cwd, "dist-runtime");
   assertRealOutputRoot(distRoot, { fs: fsImpl });
   assertRealOutputRoot(distRuntimeRoot, { fs: fsImpl });
-  // runtime-postbuild stages plugin-owned node_modules into dist/ and links the
-  // dist-runtime overlay back to that tree. Remove only those symlinks up front
-  // so tsdown's clean step cannot traverse stale runtime overlays on rebuilds.
   removeDistPluginNodeModulesSymlinks(distRoot);
   removeDistPluginNodeModulesSymlinks(distRuntimeRoot);
 }
 
-/**
- * Removes build output roots while preserving explicitly protected artifacts.
- */
 function assertTsdownCleanOutputRoots(params: OutputRootParams = {}) {
   const pathImpl = params.pathImpl ?? path;
   const cwd = pathImpl.resolve(params.cwd ?? process.cwd());
@@ -184,8 +174,6 @@ function assertTsdownCleanOutputRoots(params: OutputRootParams = {}) {
     if (isPathInside(rootPath, resolveDistArtifactLockPath(cwd))) {
       throw new Error("Cannot clean the checkout's dist artifact ownership location.");
     }
-    // A safe final component is insufficient: recursive removal follows symlinked parents.
-    // Validate every component below the nearest common ancestor before any mutation begins.
     let candidatePath = rootPath;
     while (!isPathInside(candidatePath, cwd)) {
       assertRealOutputRoot(candidatePath, { fs: fsImpl });
@@ -205,8 +193,6 @@ export function cleanTsdownOutputRoots(params: OutputRootParams = {}) {
   const fsImpl = params.fs ?? fs;
   const env = params.env ?? process.env;
   const roots = params.roots ?? listTsdownOutputRoots();
-  // Validate the complete mutation set before traversing protected children or
-  // cleaning any earlier root; otherwise a later symlink can leave a partial build.
   const rootPaths = assertTsdownCleanOutputRoots({ cwd, fs: fsImpl, pathImpl, roots });
   const protectedDeclarationPaths =
     env[RUN_NODE_SKIP_DTS_BUILD_ENV] === "1"
@@ -223,9 +209,7 @@ export function cleanTsdownOutputRoots(params: OutputRootParams = {}) {
       } else {
         fsImpl.rmSync(rootPath, { force: true, recursive: true });
       }
-    } catch {
-      // Best-effort cleanup. tsdown will recreate the output tree it needs.
-    }
+    } catch {}
   }
 }
 
@@ -250,7 +234,6 @@ function cleanOutputRootExcept(rootPath: string, protectedPaths: Set<string>, fs
   for (const entry of entries) {
     const entryPath = path.join(rootPath, entry.name);
     const resolvedEntryPath = path.resolve(entryPath);
-    // scripts/ui.mts owns in-flight Control UI staging trees.
     if (protectedPaths.has(resolvedEntryPath) || controlUiBuildSiblingPid(entry.name) !== null) {
       continue;
     }
@@ -261,9 +244,7 @@ function cleanOutputRootExcept(rootPath: string, protectedPaths: Set<string>, fs
       } else {
         fsImpl.rmSync(entryPath, { force: true });
       }
-    } catch {
-      // Keep best-effort semantics; protected children can keep a directory non-empty.
-    }
+    } catch {}
   }
 }
 
@@ -273,7 +254,6 @@ function listExistingGeneratedDeclarationOutputPaths(
   roots: string[],
 ) {
   const protectedPaths = new Set<string>();
-  // Postbuild recreates the staging-only overlay from canonical dist declarations.
   const runtimeOverlay = path.resolve(cwd, "dist-runtime");
   for (const root of roots) {
     const outputRoot = path.resolve(cwd, root);
@@ -285,10 +265,7 @@ function listExistingGeneratedDeclarationOutputPaths(
 }
 
 function listExistingPreservedOutputPaths(cwd: string, env: NodeJS.ProcessEnv, fsImpl: typeof fs) {
-  // Vite owns and cleans this subtree; tsdown cannot recreate its assets.
   const protectedPaths = new Set([path.resolve(cwd, "dist/control-ui")]);
-  // Mac packaging owns replacement of signed bundles. Rebuilding its JS must
-  // leave the previous app (including its private runtime) usable on failure.
   const pendingDirectories = [path.join(cwd, "dist")];
   while (pendingDirectories.length > 0) {
     const directory = pendingDirectories.pop()!;
@@ -316,14 +293,11 @@ function listExistingPreservedOutputPaths(cwd: string, env: NodeJS.ProcessEnv, f
       if (fsImpl.statSync(absolutePath).isFile()) {
         protectedPaths.add(absolutePath);
       }
-    } catch {
-      // Missing preserved outputs are normal on first build.
-    }
+    } catch {}
   }
   return protectedPaths;
 }
 
-/** Publish generated declarations without claiming runtime assets or protected subtrees. */
 export function listReplaceableTsdownDeclarationOutputs(params: OutputRootParams = {}) {
   const cwd = path.resolve(params.cwd ?? process.cwd());
   const fsImpl = params.fs ?? fs;
@@ -389,9 +363,7 @@ export function pruneStaleRootChunkFiles(params: Pick<OutputRootParams, "cwd" | 
       }
       try {
         fsImpl.rmSync(path.join(root, entry.name), { force: true });
-      } catch {
-        // Best-effort cleanup. The subsequent build will overwrite any stragglers.
-      }
+      } catch {}
     }
   }
 }
@@ -444,7 +416,6 @@ const isWatchArg = (arg: string) =>
 const isUnifiedDtsGroup = (value: string | undefined) =>
   TSDOWN_DECLARATION_CONFIG_GROUPS.some((group) => group === value);
 
-/** Limits cleanup to the output roots owned by an explicitly filtered build. */
 export function resolveTsdownCleanOutputRoots(args: string[] = []) {
   const config = readForwardedOption(args, ["--config", "-c"]);
   const outDir = readForwardedScalarOption(args, ["--out-dir", "-d"], "--out-dir/-d");
@@ -553,9 +524,7 @@ export function pruneUntrackedGeneratedSourceDeclarations(
     try {
       fsImpl.rmSync(declarationPath, { force: true });
       removed += 1;
-    } catch {
-      // Best-effort cleanup; tsdown will still report any remaining stale files.
-    }
+    } catch {}
   }
   return removed;
 }
@@ -630,22 +599,82 @@ function normalizeTsdownNodeOptions(nodeOptions: string, maxOldSpaceMb: number) 
   return normalized.join(" ");
 }
 
-function resolveTsdownEnv(
+function sdkCpuQuotaAdmitsFourWorkers(params: ResolvedMemoryLimitParams) {
+  const groups = readProcessCgroupV2Snapshot(params, { requireFullHierarchy: true });
+  if (
+    !groups ||
+    groups.length === 0 ||
+    groups.at(-1)?.counters["cpu.max"] !== null ||
+    !groups.some(({ counters }) => typeof counters["cpu.max"] === "string")
+  ) {
+    return false;
+  }
+  return groups.every(({ counters }, index) => {
+    const raw = counters["cpu.max"];
+    // The full hierarchy root has no cpu.max. At least one descendant must
+    // expose the v2 CPU controller; missing descendant limits stay unqualified.
+    if (raw === null) {
+      return index === groups.length - 1;
+    }
+    if (raw === undefined) {
+      return false;
+    }
+    const values = raw.trim().split(/\s+/u);
+    const period = Number(values[1]);
+    if (values.length !== 2 || !Number.isFinite(period) || period <= 0) {
+      return false;
+    }
+    if (values[0] === "max") {
+      return true;
+    }
+    const quota = Number(values[0]);
+    return Number.isFinite(quota) && quota / period >= 4;
+  });
+}
+
+export function resolveTsdownEnv(
   env: NodeJS.ProcessEnv,
   params: ResolvedMemoryLimitParams = {},
+  profile?: "sdk-declarations",
 ): NodeJS.ProcessEnv {
   const nodeOptions = env.NODE_OPTIONS?.trim() ?? "";
   const budget = resolveTsdownMemoryBudget(params);
-  // The native declaration compiler is Go-based; Node's heap limit does not govern it.
+  // An inherited or explicit Node heap stays assigned to the child, but it
+  // cannot substitute for current memory headroom when expanding Go's budget.
+  const currentBudget =
+    profile === "sdk-declarations"
+      ? resolveTsdownMemoryBudget({ ...params, env: {}, resolvedMemoryBudget: undefined })
+      : budget;
   const { env: compilerEnv } = applyLocalTsgoPolicy([], env, {
     logicalCpuCount: os.availableParallelism(),
     totalMemoryBytes: params.physicalMemoryBytes ?? os.totalmem(),
     memoryCapacityBytes: budget.capacityBytes,
   });
+  const localMode = env.OPENCLAW_LOCAL_CHECK_MODE?.trim().toLowerCase();
+  if (
+    profile === "sdk-declarations" &&
+    (params.platform ?? process.platform) === "linux" &&
+    (env.CI === "true" || env.GITHUB_ACTIONS === "true") &&
+    !env.GOMAXPROCS &&
+    !env.GOMEMLIMIT &&
+    compilerEnv.GOMAXPROCS === "2" &&
+    compilerEnv.GOMEMLIMIT === "3GiB" &&
+    localMode !== "throttled" &&
+    localMode !== "low-memory" &&
+    os.availableParallelism() >= 4 &&
+    (budget.capacityBytes ?? 0) >= MIN_SDK_DECLARATION_MEMORY_BYTES &&
+    tsdownBudgetAdmitsParallelNativeWork(budget.maxOldSpaceMb) &&
+    tsdownBudgetAdmitsParallelNativeWork(currentBudget.maxOldSpaceMb) &&
+    sdkCpuQuotaAdmitsFourWorkers(params)
+  ) {
+    // More workers at the generic 3 GiB limit increase GC work. Keep the measured
+    // SDK settings paired, including its native preparation work.
+    compilerEnv.GOMAXPROCS = "4";
+    compilerEnv.GOMEMLIMIT = "6GiB";
+  }
   return {
     ...compilerEnv,
     NODE_OPTIONS: normalizeTsdownNodeOptions(nodeOptions, budget.maxOldSpaceMb),
-    // Descendants keep the frozen budget, including the native declaration emitter.
     [TSDOWN_MAX_OLD_SPACE_MB_ENV]: String(budget.maxOldSpaceMb),
   };
 }
@@ -720,26 +749,34 @@ export function resolveTsdownBuildInvocation(
   params: TsdownBuildParams = {},
 ): TsdownBuildInvocation {
   const budget = resolveTsdownMemoryBudget(params);
-  const env = resolveTsdownEnv(params.env ?? process.env, {
-    ...params,
-    resolvedMemoryBudget: budget,
-  });
+  const inputEnv = params.env ?? process.env;
   const args = params.args ?? [];
+  const filters = readForwardedOptions(args, ["--filter", "-F"]);
+  const mainConfig = !args.some(isConfigArg) || selectsMainConfig(args);
+  const sdkDeclarations =
+    mainConfig &&
+    tsdownDeclarationsEnabled(args, inputEnv) &&
+    filters.length > 0 &&
+    filters.every((filter) =>
+      TSDOWN_PLUGIN_SDK_DTS_CONFIG_GROUPS.some((group) => group === filter),
+    ) &&
+    !args.some(isWatchArg);
+  const env = resolveTsdownEnv(
+    inputEnv,
+    { ...params, resolvedMemoryBudget: budget },
+    sdkDeclarations ? "sdk-declarations" : undefined,
+  );
   const forwardedArgs = wrapperOwnsTsdownCleanup(args)
     ? args.filter((arg) => arg !== "--clean" && !arg.startsWith("--clean="))
     : args;
   const explicitConcurrency = args.some(
     (arg) => arg === "--concurrency" || arg.startsWith("--concurrency="),
   );
-  const filters = readForwardedOptions(args, ["--filter", "-F"]);
-  const mainConfig = !args.some(isConfigArg) || selectsMainConfig(args);
   const runtimeOnly =
     !args.includes("--dts") &&
     mainConfig &&
     filters.length > 0 &&
     filters.every((filter) => filter === TSDOWN_UNIFIED_CONFIG_GROUP);
-  // Native allocations are outside the JS heap. Keep small runtime builds serial
-  // and declaration graphs serialized, regardless of which build entry point is used.
   const defaultConcurrency =
     !runtimeOnly && tsdownDeclarationsEnabled(args, env)
       ? 1
@@ -759,8 +796,6 @@ export function resolveTsdownBuildInvocation(
       : []),
     ...forwardedArgs,
   ];
-  // A package-manager bin shim can select a different runtime from PATH.
-  // Keep the compiler on the runtime chosen by its build owner.
   return {
     command: params.nodeExecPath ?? process.execPath,
     args: ["node_modules/tsdown/dist/run.mjs", ...tsdownArgs],
@@ -812,7 +847,6 @@ function resolveSerializedMainConfigGroups(filters: string[]) {
   return SELECTABLE_MAIN_CONFIG_GROUPS.filter((group) => selectedFilters.has(group));
 }
 
-/** Builds declarations in dependency order without overlapping the largest graphs. */
 export function resolveTsdownBuildInvocations(params: TsdownBuildParams = {}) {
   const forwardedArgs = params.args ?? [];
   readForwardedScalarOption(forwardedArgs, ["--out-dir", "-d"], "--out-dir/-d");
@@ -839,8 +873,6 @@ export function resolveTsdownBuildInvocations(params: TsdownBuildParams = {}) {
     );
   }
 
-  // Config construction must see the same declaration choice as the CLI,
-  // including a single selected group and long-lived watchers.
   const mainEnv = {
     ...env,
     [RUN_NODE_SKIP_DTS_BUILD_ENV]: declarationsEnabled ? "0" : "1",
@@ -852,8 +884,6 @@ export function resolveTsdownBuildInvocations(params: TsdownBuildParams = {}) {
         "tsdown build watch mode requires an explicit --config/-c or --no-config selector. Run separate watchers for tsdown.config.ts and tsdown.ai.config.ts to watch both graphs.",
       );
     }
-    // Watchers are long-lived, so sequential group orchestration would block forever on the
-    // first child. Keep watch mode inside tsdown's single owning process.
     const groups =
       declarationsEnabled && mainConfig
         ? resolveSerializedMainConfigGroups(forwardedFilters)
@@ -966,8 +996,6 @@ export function prepareTsdownBuildExecution(
     hooks.cleanup ??
     ((forwardedArgs: string[]) => {
       const roots = resolveTsdownCleanOutputRoots(forwardedArgs);
-      // Reject unsafe custom output roots before any preparatory mutation. The second
-      // validation in cleanTsdownOutputRoots closes a symlink race before deletion.
       assertTsdownCleanOutputRoots({ roots });
       pruneUntrackedGeneratedSourceDeclarations();
       pruneStaleRuntimeSymlinks();
@@ -1152,8 +1180,6 @@ export async function runTsdownBuildInvocation(
       let exitStatus = status;
       let cleanup = parentSignal ? "parent-signal" : timedOut ? "timeout" : "none";
       const reportFailure = (finalStatus: number | null) => {
-        // Cleanup can reject a successful compiler. Preserve both outcomes so a
-        // failed build does not look like a compiler error with missing output.
         stderr.write(
           `[tsdown-build] child result${pidText}: ${JSON.stringify({
             status,
@@ -1192,7 +1218,6 @@ export async function runTsdownBuildInvocation(
           exitStatus = 1;
         }
         if (processTreeAlive()) {
-          // Keep ownership when the group could still mutate output after close.
           throw Object.assign(new Error("tsdown process group did not exit"), {
             code: "EPROCESSGROUP_CLEANUP_FAILED",
             processTreeState: "live",
@@ -1236,8 +1261,6 @@ function createTsdownCachePendingRoot(invocation: TsdownBuildInvocation) {
   if (env.OPENCLAW_BUILD_CACHE === "0" || env.OPENCLAW_RUN_NODE_SKIP_DTS_BUILD !== "1") {
     return undefined;
   }
-  // Unknown CLI overrides may affect output bytes or selection. Let tsdown own
-  // those builds unchanged; only the wrapper's normal release plan is cached.
   const valued = new Set([
     "--config-loader",
     "--logLevel",
@@ -1328,7 +1351,6 @@ async function executeValidatedTsdownInvocation(
   return result.status ?? 1;
 }
 
-/** Execute CLI and staged declaration plans with the same diagnostics and deadlines. */
 export async function executeTsdownBuildPlan(
   plan: NonNullable<ReturnType<typeof prepareTsdownBuildExecution>>,
   concurrency: 1 | 2 = 1,
@@ -1355,8 +1377,6 @@ export async function executeTsdownBuildPlan(
       }
     }
   };
-  // A failed sibling stops admission, not the lifetime of an already admitted compiler.
-  // Join every result before the writer may seal, publish, or release its private stages.
   const results = await Promise.allSettled(
     Array.from({ length: Math.min(concurrency, plan.invocations.length) }, run),
   );
@@ -1385,8 +1405,6 @@ type LiveGatewayDistFenceFn = (
 
 async function loadDefaultLiveGatewayDistFence(): Promise<LiveGatewayDistFenceFn> {
   try {
-    // Non-literal import: a static specifier would pull daemon service-layout into
-    // the plugin-sdk declaration generator through write-plugin-sdk-entry-dts.
     const liveGatewayDistFenceHref = pathToFileURL(
       path.join(path.dirname(fileURLToPath(import.meta.url)), "lib", "live-gateway-dist-fence.mts"),
     ).href;
@@ -1395,7 +1413,6 @@ async function loadDefaultLiveGatewayDistFence(): Promise<LiveGatewayDistFenceFn
     };
     return loaded.resolveLiveManagedGatewayDistFence;
   } catch {
-    // Declaration fixtures and hosts without daemon sources still have to build.
     return async () => ({ refuse: false });
   }
 }
@@ -1426,8 +1443,6 @@ export async function runTsdownBuild(
     console.log(tsdownBuildUsage());
     return 0;
   }
-  // Shared destructive owner with build-all: refuse before cleanTsdownOutputRoots
-  // so a direct tsdown entry cannot wipe live managed Gateway modules either.
   const resolveFence = await loadDefaultLiveGatewayDistFence();
   const fence = await resolveFence(options.cwd ?? process.cwd(), { env: process.env });
   if (fence.refuse) {
@@ -1478,9 +1493,7 @@ export async function runTsdownBuild(
                     }),
                 }),
               );
-            } catch {
-              // Diagnostics must preserve the original admission refusal.
-            }
+            } catch {}
             console.error(shortfall.message);
           } else {
             console.warn(shortfall.message);

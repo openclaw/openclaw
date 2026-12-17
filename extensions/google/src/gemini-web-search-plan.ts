@@ -11,11 +11,14 @@ import {
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 import { withTrustedWebSearchEndpoint } from "openclaw/plugin-sdk/provider-web-search";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { parseGeminiAuth } from "../gemini-auth.js";
 import { resolveGoogleApiClientHeaders } from "../google-api-client-header.js";
+import { parseGoogleOauthApiKey } from "../oauth-token-shared.js";
 import { formatGooglePlanError, readGooglePlanAuthError } from "../plan-errors.js";
-import { requestGooglePlanReconsent } from "../plan-oauth.js";
 import { finalResearchOutput } from "../research-output.js";
+
+const GEMINI_PLAN_SEARCH_GENERATION_CONFIG = {
+  thinking_level: "low",
+} as const;
 
 export async function executeGeminiPlanSearch(params: {
   apiKey: string;
@@ -35,13 +38,16 @@ export async function executeGeminiPlanSearch(params: {
     capability: "other",
     transport: "http",
   });
-  const bearer = parseGeminiAuth(params.apiKey).headers.Authorization;
-  if (!bearer) {
+  const credential = params.apiKey.trim();
+  const accessToken = credential.startsWith("{")
+    ? parseGoogleOauthApiKey(credential)?.token
+    : credential;
+  if (!accessToken) {
     throw new Error("Google AI Ultra plan sign-in is unavailable. Sign in again with Google.");
   }
   const request = buildGooglePerUserQuotaRequest({
     baseUrl: params.baseUrl,
-    accessToken: bearer.slice("Bearer ".length),
+    accessToken,
     headers: { ...params.headers, ...clientHeaders, "Api-Revision": "2026-05-20" },
     userAgent: clientHeaders["x-goog-api-client"] ?? null,
   });
@@ -63,6 +69,7 @@ export async function executeGeminiPlanSearch(params: {
           model: params.model,
           input: params.query,
           tools: [{ type: "google_search" }],
+          generation_config: GEMINI_PLAN_SEARCH_GENERATION_CONFIG,
           stream: false,
           store: false,
         }),
@@ -82,9 +89,6 @@ export async function executeGeminiPlanSearch(params: {
             ? "google_plan_scope_missing"
             : "google_plan_client_disabled"
           : readGooglePlanErrorCode(errorText, response.status, params.model);
-        if (authError === "scope-missing") {
-          await requestGooglePlanReconsent();
-        }
         const errorMessage = formatProviderHttpErrorMessage({
           label: "Google Interactions API error",
           status: response.status,

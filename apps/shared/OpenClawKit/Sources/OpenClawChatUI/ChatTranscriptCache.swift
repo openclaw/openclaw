@@ -167,6 +167,8 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
 
     public func loadTranscript(sessionKey: String, agentID: String?) async -> [OpenClawChatMessage] {
         guard !self.isRetired else { return [] }
+        let scope = [self.gatewayID, sessionKey, Self.normalizedAgentID(agentID)]
+        let partition = scope.map { Data($0.utf8) }
         return await self.loadCachedRows(
             OpenClawChatMessage.self,
             select: """
@@ -175,8 +177,12 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
             ORDER BY position
             """,
             discard: "DELETE FROM cached_messages WHERE rowid = ?",
-            arguments: [self.gatewayID, sessionKey, Self.normalizedAgentID(agentID)],
+            arguments: scope,
             context: "gateway transcript cache")
+        { [databases] decoder, payload, rowID in
+            try databases.decodedTranscriptMessages.message(
+                rowID: rowID, partition: partition, json: payload, decoder: decoder)
+        }
     }
 
     private func loadCachedRows<Value: Decodable & Sendable>(
@@ -184,7 +190,8 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         select: String,
         discard: String,
         arguments: [String],
-        context: String) async -> [Value]
+        context: String,
+        decode: (@Sendable (JSONDecoder, Data, Int64) throws -> Value)? = nil) async -> [Value]
     {
         do {
             return try await self.databases.cacheQueue.write { db in
@@ -194,7 +201,9 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
                     select: select,
                     discard: discard,
                     arguments: StatementArguments(arguments),
-                    context: context)
+                    context: context,
+                    decoder: self.databases.cacheDecoder,
+                    decode: decode)
             }
         } catch is CancellationError {
             return []
@@ -211,16 +220,19 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
         select: String,
         discard: String,
         arguments: StatementArguments,
-        context: String) throws -> [Value]
+        context: String,
+        decoder: JSONDecoder = JSONDecoder(),
+        decode: ((JSONDecoder, Data, Int64) throws -> Value)? = nil) throws -> [Value]
     {
         let rows = try Row.fetchAll(db, sql: select, arguments: arguments)
-        let decoder = JSONDecoder()
         var discarded = 0
         let decoded: [Value] = try rows.compactMap { row in
             try Task.checkCancellation()
             let payload: Data = row["payload_json"]
-            if let value = try? decoder.decode(type, from: payload) { return value }
             let rowID: Int64 = row["rowid"]
+            if let value = try? decode?(decoder, payload, rowID) ?? decoder.decode(type, from: payload) {
+                return value
+            }
             try db.execute(sql: discard, arguments: [rowID])
             discarded += 1
             return nil
@@ -452,6 +464,7 @@ public actor OpenClawChatSQLiteTranscriptCache: OpenClawChatTranscriptCache,
 
     public func retire() async {
         self.isRetired = true
+        self.databases.decodedTranscriptMessages.entries.removeAllObjects()
         self.storeChangeRelay.cancel()
         self.storeChangeHub.finish()
     }
@@ -560,11 +573,11 @@ extension OpenClawChatSQLiteTranscriptCache {
                         command.lastError ?? "",
                         attachmentByteCount,
                     ])
-                try OpenClawClientDatabases.insertOutboxAttachments(
-                    command.attachments, in: db, gatewayID: gatewayID, commandID: command.id)
                 if let consumption {
                     try Self.consumeComposerDraft(consumption, in: db, gatewayID: gatewayID)
                 }
+                try OpenClawClientDatabases.insertOutboxAttachments(
+                    command.attachments, in: db, gatewayID: gatewayID, commandID: command.id)
                 return true
             }
         } catch {
