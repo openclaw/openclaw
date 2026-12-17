@@ -8,6 +8,7 @@ import {
   activityPersonLocation,
   pathForRoute,
 } from "../../app-route-paths.ts";
+import { isSessionWorking } from "../../lib/session-run-state.ts";
 import { reconcileSessionChanged } from "../../lib/sessions/reconcile.ts";
 import { normalizeAgentId, parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { canApplySessionListSnapshot } from "../../lib/sessions/session-list-query.ts";
@@ -119,11 +120,12 @@ export function reconcileSessionActivityRead(
   );
   let orderChanged = false;
   const sessions = incoming.sessions.map((row) => {
-    const identity = provenance.identity(row);
+    const identity = held.size ? provenance.identity(row) : null;
     const existing = identity ? held.get(identity) : undefined;
     provenance.observeReadRow(row, revision, row.agentId);
     const merged = existing ? provenance.mergeRow(existing, row, row.agentId) : row;
-    orderChanged ||= sessionActivityTimestamp(merged) !== sessionActivityTimestamp(row);
+    orderChanged ||=
+      merged !== row && sessionActivityTimestamp(merged) !== sessionActivityTimestamp(row);
     return merged;
   });
   return {
@@ -141,9 +143,12 @@ export function withActiveSessions(
   history: SessionsListResult,
   active: SessionsListResult,
 ): SessionsListResult {
+  if (active.sessions.length === 0) {
+    return history;
+  }
   const held = new Set(history.sessions.map(activityRowIdentity));
   const missing = active.sessions.filter(
-    (row) => row.hasActiveRun === true && !held.has(activityRowIdentity(row)),
+    (row) => isSessionWorking(row) && !held.has(activityRowIdentity(row)),
   );
   return missing.length
     ? {
@@ -154,7 +159,7 @@ export function withActiveSessions(
     : history;
 }
 
-export type SessionActivityChange = NonNullable<ReturnType<typeof parseSessionChangedEvent>>[0] & {
+type SessionActivityChange = NonNullable<ReturnType<typeof parseSessionChangedEvent>>[0] & {
   snapshot?: unknown;
 };
 

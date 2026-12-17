@@ -86,6 +86,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "inputAlreadyDelivered"
     | "abortSignal"
   >;
+  beforePrompt?: () => Promise<void>;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
@@ -100,7 +101,10 @@ export async function submitEmbeddedAttemptPrompt(input: {
   assertHostActive?: SessionSourceAssertion;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   withTranscriptWrite?: <T>(write: () => Promise<T>) => Promise<T>;
-  prepareRequestTokenPressure?: (context: Parameters<StreamFn>[1]) => FixedRequestTokenPressure;
+  prepareRequestTokenPressure?: (
+    context: Parameters<StreamFn>[1],
+    foregroundModel?: Parameters<StreamFn>[0],
+  ) => FixedRequestTokenPressure;
   onModelRequest?: (
     model: Parameters<StreamFn>[0],
     context: Parameters<StreamFn>[1],
@@ -186,7 +190,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
           assertRequestCurrent();
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
           const fixedTokenPressure = foregroundRequest
-            ? input.prepareRequestTokenPressure?.(context)
+            ? input.prepareRequestTokenPressure?.(context, model)
             : undefined;
           const requestAnchor = foregroundRequest
             ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
@@ -274,15 +278,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
     };
   };
 
-  input.onFinalPromptText(transcriptPrompt);
-  input.trajectoryRecorder?.recordEvent("prompt.submitted", {
-    prompt: input.modelPrompt,
-    systemPrompt: input.systemPrompt,
-    messages: activeSession.messages,
-    imagesCount: input.images.length,
-  });
-  recordActiveEmbeddedRunPrompt(input.registration, transcriptPrompt);
-
   const internalPrompt =
     continueFromTranscript ||
     attempt.skipPreparedUserTurnMessage === true ||
@@ -324,6 +319,17 @@ export async function submitEmbeddedAttemptPrompt(input: {
       activeSession[agentSessionQueuePromptContext](message),
     );
     try {
+      await input.beforePrompt?.();
+      attempt.abortSignal?.throwIfAborted();
+      input.assertHostActive?.();
+      input.onFinalPromptText(transcriptPrompt);
+      input.trajectoryRecorder?.recordEvent("prompt.submitted", {
+        prompt: input.modelPrompt,
+        systemPrompt: input.systemPrompt,
+        messages: activeSession.messages,
+        imagesCount: input.images.length,
+      });
+      recordActiveEmbeddedRunPrompt(input.registration, transcriptPrompt);
       await input.promptActiveSession(submittedPrompt, promptOptions);
     } finally {
       for (const cleanup of cleanupPromptContext) {

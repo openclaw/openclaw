@@ -3,7 +3,7 @@ import { listen } from "../lib/reactive/listener.ts";
 const KEYBOARD_MIN_SHRINK = 80;
 const PRESS_AND_HOLD_MS = 300;
 
-export type ShellViewportSnapshot = Readonly<{
+type ShellViewportSnapshot = Readonly<{
   width: number;
   layoutHeight: number;
   height: number;

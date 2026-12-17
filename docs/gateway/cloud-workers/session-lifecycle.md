@@ -125,7 +125,7 @@ their normal teardown behavior.
 
 Workspace inspection and hashing run off the main thread; the host retains
 workspace mutations and acceptance authority. Cancellation waits for outstanding
-work before cleanup. See [workspace computation](/reference/test/performance#workspace-computation)
+work before cleanup. See [workspace computation](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/performance.md#workspace-computation)
 for implementation and benchmarking details.
 
 Workspace manifest downloads use gzip when the node supports it and remain compatible with uncompressed transfers. Both the compressed response and its decoded manifest stay within the 64 MiB safety limit; the node verifies the decoded manifest before changing the workspace.

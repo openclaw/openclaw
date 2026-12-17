@@ -1,15 +1,20 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
+import * as ts from "typescript/ast";
 import { afterEach, expect, it } from "vitest";
 import { detectChangedLanes } from "../../scripts/changed-lanes.mts";
 import { createChangedCheckPlan } from "../../scripts/check-changed.mts";
+import { createCiCheckPlan } from "../../scripts/ci-check-plan.mts";
 import { resolveCiExtensionLintSelection } from "../../scripts/lib/ci-extension-lint-plan.mts";
+import { createNativeTypeScriptParser } from "../../scripts/lib/native-typescript.mts";
+import { readTestSelectorImportNames } from "../../scripts/lib/test-selector-source-facts.mts";
 import {
   createExtensionOxlintShards,
   createOxlintExtensionRootScope,
   parseShardRunnerArgs,
   selectExtensionOxlintStripe,
+  selectScopedOxlintShards,
 } from "../../scripts/run-oxlint-shards.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { fixtureFiles } from "./script-fixture-files.test-support.js";
@@ -239,6 +244,156 @@ function selectionWorkspace() {
 }
 
 const smokeRoots = ["extensions/codex", "extensions/slack", "extensions/telegram"];
+const graphOwner = "scripts/test-projects.test-support.mts";
+
+function routingInventoryOwner() {
+  const plannerSource = readFileSync(graphOwner, "utf8");
+  const candidates = [
+    graphOwner,
+    ...[...readTestSelectorImportNames(plannerSource).keys()]
+      .filter((specifier) => specifier.startsWith("."))
+      .map((specifier) => path.posix.join(path.posix.dirname(graphOwner), specifier)),
+  ];
+  using parser = createNativeTypeScriptParser();
+  const owners = [new Set<string>(), new Set<string>()] as const;
+  const sources = parser.parseSourceFiles(
+    candidates.map((fileName) => ({ fileName, text: readFileSync(fileName, "utf8") })),
+  );
+  for (const [index, sourceFile] of sources.entries()) {
+    for (const statement of sourceFile.statements) {
+      if (!ts.isVariableStatement(statement)) {
+        continue;
+      }
+      for (const { initializer } of statement.declarationList.declarations) {
+        if (!initializer) {
+          continue;
+        }
+        const map =
+          ts.isNewExpression(initializer) &&
+          ts.isIdentifier(initializer.expression) &&
+          initializer.expression.text === "Map";
+        if (map && initializer.typeArguments?.[1]?.kind !== ts.SyntaxKind.ArrayType) {
+          continue;
+        }
+        const table = map ? initializer.arguments?.[0] : initializer;
+        if (!table || !ts.isArrayLiteralExpression(table) || !table.elements.length) {
+          continue;
+        }
+        const rows = table.elements.filter(ts.isArrayLiteralExpression);
+        if (
+          rows.length !== table.elements.length ||
+          !rows.every(
+            (row) =>
+              row.elements.length === 2 &&
+              (ts.isArrayLiteralExpression(row.elements[1]!) || ts.isIdentifier(row.elements[1]!)),
+          )
+        ) {
+          continue;
+        }
+        if (map && rows.every((row) => ts.isStringLiteral(row.elements[0]!))) {
+          owners[0].add(candidates[index]!);
+        }
+        if (
+          !map &&
+          rows.every((row) => {
+            const key = row.elements[0]!;
+            return (
+              ts.isRegularExpressionLiteral(key) ||
+              (ts.isNewExpression(key) &&
+                ts.isIdentifier(key.expression) &&
+                key.expression.text === "RegExp")
+            );
+          })
+        ) {
+          owners[1].add(candidates[index]!);
+        }
+      }
+    }
+  }
+  expect(owners[0].size).toBe(1);
+  expect([...owners[1]]).toEqual([...owners[0]]);
+  return [...owners[0]][0]!;
+}
+
+async function plannedExtensionLeaves(changedPath: string) {
+  const stripes = (count: number) => ({
+    include: Array.from({ length: count }, (_, index) => ({ stripe: index + 1 })),
+  });
+  const plan = await createCiCheckPlan({
+    changedPaths: [changedPath],
+    changedCoreTestPaths: null,
+    runnerProfile: "github",
+    extensionLintMode: "affected",
+    preserveFullChecks: true,
+    typeGraphBoundaryOwner: "",
+    checkMatrix: { include: [{ task: "lint", check_name: "check-lint", runner: "unused" }] },
+    coreTypeMatrix: stripes(0),
+    lintCoreMatrix: stripes(5),
+    lintExtensionMatrix: stripes(6),
+  });
+  const selections = [
+    plan.central_lint_selection_json,
+    ...plan.lint_core_matrix.include.map((row) => row.lint_selection_json!),
+    ...plan.lint_extension_matrix.include.map((row) => row.lint_selection_json!),
+  ];
+  const commands = selections.flatMap(
+    (encoded) =>
+      createChangedCheckPlan(detectChangedLanes([changedPath]), {
+        lintOnly: true,
+        lintSelection: JSON.parse(encoded),
+        lintThreads: 1,
+        platform: "linux",
+      }).commands,
+  );
+  const canonical = createExtensionOxlintShards({ platform: "linux" });
+  const leaves = commands
+    .filter(({ args }) => args.includes("--only=extensions"))
+    .flatMap(({ args }) => {
+      const options = parseShardRunnerArgs(args.slice(3));
+      return selectScopedOxlintShards(canonical, options, {
+        env: { CI: "true" },
+        platform: "linux",
+        hostResources: {
+          logicalCpuCount: 4,
+          totalMemoryBytes: 16 * 1024 ** 3,
+          memoryCapacityBytes: 16 * 1024 ** 3,
+        },
+      });
+    });
+  return { selection: JSON.parse(plan.extension_lint_selection_json), leaves, canonical };
+}
+
+it("keeps the actual routing inventory on smoke-only Linux lint commands", async () => {
+  const { selection, leaves } = await plannedExtensionLeaves(routingInventoryOwner());
+  expect(selection).toMatchObject({
+    mode: "selected",
+    extensionRoots: smokeRoots,
+    fullReasons: [],
+  });
+  expect(leaves.flatMap(({ args }) => args.slice(2)).toSorted()).toEqual(smokeRoots);
+});
+
+it.each([
+  "scripts/lib/extension-import-boundary-checker.mts",
+  "scripts/lib/extension-import-profile.mts",
+])("keeps standalone extension tools on smoke-only Linux lint commands (%s)", async (file) => {
+  const { selection, leaves } = await plannedExtensionLeaves(file);
+  expect(selection).toMatchObject({
+    mode: "selected",
+    extensionRoots: smokeRoots,
+    fullReasons: [],
+  });
+  expect(leaves.flatMap(({ args }) => args.slice(2)).toSorted()).toEqual(smokeRoots);
+});
+
+it("retains every Linux lint leaf for the import-graph owner", async () => {
+  const { selection, leaves, canonical } = await plannedExtensionLeaves(graphOwner);
+  expect(selection).toMatchObject({ mode: "full", extensionRoots: [] });
+  expect(leaves.flatMap(({ args }) => args.slice(2)).toSorted()).toEqual(
+    canonical.flatMap(({ args }) => args.slice(2)).toSorted(),
+  );
+});
+
 const alpha = "extensions/alpha";
 const unrelated = "extensions/unrelated";
 const selectedCases: [string[], string[]][] = [
@@ -251,11 +406,25 @@ const selectedCases: [string[], string[]][] = [
   [[`${alpha}/test/fixtures/README.md`], [alpha]],
   [[`${alpha}/prompts/runtime.md`], [alpha]],
   [["scripts/lib/settings.mts"], smokeRoots],
+  [
+    ["scripts/lib/extension-import-boundary-checker.mts", `${alpha}/index.ts`],
+    [alpha, ...smokeRoots],
+  ],
 ];
 const fullCases: [string, { forceFull?: boolean; baseRef?: string }?, string?][] = [
   ["pnpm-lock.yaml"],
+  ["scripts/check-changed.mts"],
+  ["scripts/run-oxlint-shards.mts"],
+  ["scripts/lib/native-typescript.mts"],
+  ["scripts/lib/ci-extension-lint-plan.mts"],
+  ["config/tsconfig/oxlint.scripts.json"],
   ["extensions/shared.ts", {}, "direct shared extension source: extensions/shared.ts"],
   ["docs/example.md", { forceFull: true }, "OPENCLAW_CI_EXTENSION_LINT_FULL"],
+  [
+    "scripts/lib/extension-import-boundary-checker.mts",
+    { forceFull: true },
+    "OPENCLAW_CI_EXTENSION_LINT_FULL",
+  ],
   [
     "src/plugin-sdk/public.ts",
     { baseRef: "a".repeat(40) },

@@ -132,6 +132,7 @@ jobs:
       prepared_npm_bundle_json: ${{ inputs.prepared_npm_bundle_json }}
       prepare_only: true
       emit_candidate_evidence: true
+      package_only: ${{ fromJSON(inputs.request_json).packageOnly == true }}
       package_published: ${{ fromJSON(inputs.request_json).packagePublished }}
       release_soak: ${{ fromJSON(inputs.request_json).releaseSoak }}
       include_repo_e2e: false

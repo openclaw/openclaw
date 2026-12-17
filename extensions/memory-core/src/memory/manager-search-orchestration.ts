@@ -20,7 +20,10 @@ import {
   isMemoryEmbeddingOperationError,
 } from "./manager-embedding-errors.js";
 import { acquireMemoryIndexReadGeneration } from "./manager-index-generation-lease.js";
-import type { MemoryIndexIdentityState } from "./manager-reindex-state.js";
+import {
+  canRepairIndexConfiguration,
+  type MemoryIndexIdentityState,
+} from "./manager-reindex-state.js";
 import type { MemoryRetrievalIndexState } from "./manager-retrieval-read.js";
 import {
   MemorySearchRetrieval,
@@ -65,7 +68,14 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
       ? SEARCH_CANDIDATE_UNIVERSE
       : Math.max(SEARCH_CANDIDATE_UNIVERSE, maxResults);
     const selectResults = (results: MemoryRetrievalResult[]) =>
-      results.slice(0, maxResults).map(({ sourceMtime: _sourceMtime, ...result }) => result);
+      results
+        .slice(0, maxResults)
+        .map(({ sourceMtime: _sourceMtime, displaySnippet, ...result }) => {
+          if (displaySnippet) {
+            result.snippet = displaySnippet;
+          }
+          return result;
+        });
     const results = await this.searchCandidates(normalizedQuery, {
       ...opts,
       maxResults: candidateMaxResults,
@@ -310,15 +320,12 @@ export abstract class MemorySearchOrchestration extends MemorySearchRetrieval {
           indexIdentity = refreshSearchIdentity();
         }
       }
-      const shouldRepairConfiguredScope =
-        searchSyncEnabled &&
-        indexIdentity.status === "mismatched" &&
-        indexIdentity.owner === "configuration" &&
-        indexIdentity.code === "scope";
+      const shouldRepairConfiguration =
+        searchSyncEnabled && canRepairIndexConfiguration(indexIdentity, indexState.meta);
       const shouldRepairIdentity =
         hasIndexedContent &&
         (indexIdentity.status === "missing" ||
-          shouldRepairConfiguredScope ||
+          shouldRepairConfiguration ||
           (searchSyncEnabled &&
             indexIdentity.status === "mismatched" &&
             indexIdentity.owner === "openclaw" &&
