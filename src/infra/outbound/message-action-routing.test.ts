@@ -90,14 +90,25 @@ describe("runMessageAction plugin dispatch", () => {
       pluginId: "discord",
       artifactBasename: "channel-plugin-api.ts",
     });
-    setTestPlugin(discordPlugin, "discord", "bundled");
     onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
     const parent = "100000000000000001";
+    const listGroups = vi.fn(async () => [
+      { id: "channel:" + parent, name: "Builds", kind: "group" as const },
+    ]);
+    setTestPlugin({ ...discordPlugin, directory: { listGroups } }, "discord", "bundled");
     const thread = "100000000000000002";
     const other = "100000000000000003";
     const cfg: OpenClawConfig = {
       agents: { entries: { alpha: {} } },
-      channels: { discord: { accounts: { shared: {}, team: {}, topic: {} } } },
+      channels: {
+        discord: {
+          accounts: {
+            shared: {},
+            team: { token: "team-fixture" },
+            topic: { token: "topic-fixture" },
+          },
+        },
+      },
       bindings: [
         { agentId: "alpha", match: { channel: "discord", accountId: "shared" } },
         {
@@ -119,9 +130,45 @@ describe("runMessageAction plugin dispatch", () => {
           actionParams: { channel: "discord", target, threadId },
         })
       ).accountId;
+    const named = await prepareMessageRoute({
+      input: { cfg, action: "send", params: {}, dryRun: true },
+      agentId: "alpha",
+      actionParams: { channel: "discord", target: "channel:Builds", threadId: thread },
+    });
+    expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ accountId: "shared", query: "Builds" }),
+    );
+    expect(named).toMatchObject({
+      accountId: "topic",
+      params: {
+        to: "channel:" + parent,
+        target: "channel:" + parent,
+        threadId: thread,
+        accountId: "topic",
+      },
+    });
     expect(await select("channel:" + parent, thread)).toBe("topic");
     expect(await select("channel:" + parent, other)).toBe("team");
     expect(await select("channel:" + other, "100000000000000004")).toBe("shared");
+    for (const extra of [{}, { verbose: true }]) {
+      for (const [threadId, accountId] of [
+        [thread, "topic"],
+        [other, "team"],
+      ] as const) {
+        const reply = await prepareMessageRoute({
+          input: { cfg, action: "thread-reply", params: {}, dryRun: true },
+          agentId: "alpha",
+          actionParams: {
+            channel: "discord",
+            target: "channel:" + parent,
+            threadId,
+            message: "Ready",
+            ...extra,
+          },
+        });
+        expect.soft(reply.accountId).toBe(accountId);
+      }
+    }
     const { bindDashboardDiscordRead } = await import("../../cron/discord-read-account.js");
     const accountFor = bindDashboardDiscordRead(cfg, "alpha", {
       version: 1,
@@ -188,6 +235,11 @@ describe("runMessageAction plugin dispatch", () => {
     await close({});
     expect(readLastPluginCall(mocks.callGatewayLeastPrivilege).params).toMatchObject({
       action: "thread-close",
+      params: { target: "-1001:topic:77", to: "-1001:topic:77" },
+    });
+    await close({ accountId: "default" });
+    expect(readLastPluginCall(mocks.callGatewayLeastPrivilege).params).toMatchObject({
+      action: "thread-close",
       params: { target: "telegram:-1001:topic:77", to: "telegram:-1001:topic:77" },
     });
   });
@@ -205,10 +257,17 @@ describe("runMessageAction plugin dispatch", () => {
         agents: { entries: { alpha: {} } },
         channels: {
           telegram: {
+            groups: { "-1001": {}, "-1002": {} },
             accounts: {
               parent: { botToken: "123456:parent-fixture" },
-              builds: { botToken: "123457:builds-fixture" },
-              releases: { botToken: "123458:releases-fixture" },
+              builds: {
+                botToken: "123457:builds-fixture",
+                actions: { manageForumTopics: true, deleteForumTopic: true },
+              },
+              releases: {
+                botToken: "123458:releases-fixture",
+                actions: { manageForumTopics: true },
+              },
             },
           },
         },
@@ -236,10 +295,11 @@ describe("runMessageAction plugin dispatch", () => {
           | "sticker"
           | "topic-create"
           | "topic-edit",
-        target: string,
+        target: string | undefined,
         ids?: number | Record<string, string | number | boolean | null | undefined>,
         accountId?: string,
         currentThreadTs?: string,
+        source?: "direct-operator" | "scheduled",
       ) => {
         const route = await prepareMessageRoute({
           input: {
@@ -247,6 +307,13 @@ describe("runMessageAction plugin dispatch", () => {
             action,
             params: {},
             dryRun: true,
+            conversationReadOrigin: source === "direct-operator" ? source : undefined,
+            messageActionAuthorization:
+              source === "scheduled"
+                ? {
+                    scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+                  }
+                : undefined,
             toolContext: currentThreadTs
               ? {
                   currentChannelProvider: "telegram",
@@ -267,7 +334,33 @@ describe("runMessageAction plugin dispatch", () => {
         return route.accountId;
       };
       for (const action of ["send", "poll", "sticker"] as const) {
+        for (const target of ["-1001", "channel:-1001"]) {
+          expect
+            .soft(await select(action, target, undefined, undefined, "77", "scheduled"))
+            .toBe("builds");
+          expect
+            .soft(await select(action, target, { topLevel: true }, undefined, "77", "scheduled"))
+            .toBe("parent");
+          expect
+            .soft(await select(action, target, undefined, "releases", "77", "scheduled"))
+            .toBe("releases");
+        }
         expect.soft(await select(action, "-1001", undefined, undefined, "77")).toBe("builds");
+        expect
+          .soft(await select(action, "-1001", { threadId: "  " }, undefined, "77"))
+          .toBe("builds");
+        expect
+          .soft(await select(action, "channel:-1001", undefined, undefined, "77"))
+          .toBe("builds");
+        expect
+          .soft(await select(action, "channel:-1001", { threadId: null }, undefined, "77"))
+          .toBe("parent");
+        expect
+          .soft(await select(action, "channel:-1001", { topLevel: true }, undefined, "77"))
+          .toBe("parent");
+        expect
+          .soft(await select(action, "channel:-1002", undefined, undefined, "77"))
+          .toBe("builds");
         expect
           .soft(await select(action, "-1001", { topLevel: true }, undefined, "77"))
           .toBe("parent");
@@ -281,6 +374,93 @@ describe("runMessageAction plugin dispatch", () => {
           .soft(await select(action, "-1001:topic:88", undefined, undefined, "77"))
           .toBe("releases");
       }
+      for (const action of ["poll", "send"] as const) {
+        await expect
+          .soft(select(action, "-1001", { messageThreadId: 88, threadId: 0 }))
+          .resolves.toBe("releases");
+        await expect
+          .soft(
+            select(
+              action,
+              "-1001",
+              { messageThreadId: 88, threadId: 77 },
+              undefined,
+              undefined,
+              "scheduled",
+            ),
+          )
+          .resolves.toBe("releases");
+        await expect
+          .soft(select(action, "channel:-1001", { thread_id: "-1001:topic:77" }))
+          .resolves.toBe("builds");
+        for (const threadId of ["-1001:topic:77", "-1001:77"]) {
+          await expect(select(action, "channel:-1001", { threadId })).resolves.toBe("builds");
+          await expect(select(action, "channel:-1002", { threadId })).rejects.toThrow(
+            "scoped to the selected chat",
+          );
+        }
+        for (const ids of [
+          { messageThreadId: 88, threadId: "-1002:topic:77" },
+          { message_thread_id: 88, thread_id: "-1002:77" },
+        ]) {
+          await expect.soft(select(action, "-1001", ids)).resolves.toBe("releases");
+        }
+        await expect(select(action, "-1001", { threadId: "-1002:topic:77" })).rejects.toThrow(
+          "scoped to the selected chat",
+        );
+        await expect(
+          select(action, "-1001", { messageThreadId: 0, threadId: "-1001:topic:77" }),
+        ).rejects.toThrow("messageThreadId must be a positive integer");
+      }
+      const scheduled = (
+        telegramPostingRestrictions: ActionInput["telegramPostingRestrictions"],
+        action: "send" | "poll" | "sticker" = "send",
+        target = "-1001",
+        params: { topLevel?: true; threadId?: null } = {},
+      ) =>
+        prepareMessageRoute({
+          input: {
+            cfg,
+            action,
+            params: {},
+            telegramPostingRestrictions,
+            messageActionAuthorization: {
+              scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+            },
+            toolContext: {
+              currentChannelId: "-1001:topic:77",
+              currentChannelProvider: "telegram",
+              currentThreadTs: "77",
+            },
+          },
+          actionParams: { channel: "telegram", target, ...params },
+          agentId: "alpha",
+        });
+      await expect
+        .soft(scheduled([{ accountId: "builds" }]))
+        .rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+      await expect
+        .soft(scheduled([{ accountId: "builds", conversations: { "-1001:topic:77": false } }]))
+        .rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+      await expect
+        .soft(scheduled([{ accountId: "builds", conversations: { "-1001:topic:77": true } }]))
+        .resolves.toMatchObject({
+          accountId: "builds",
+          params: { accountId: "builds", threadId: "77" },
+        });
+      const restrictedParent = [{ accountId: "parent" }];
+      for (const action of ["send", "poll", "sticker"] as const) {
+        for (const target of ["-1001", "channel:-1001", "-1001:topic:77"]) {
+          await expect.soft(scheduled(restrictedParent, action, target)).resolves.toMatchObject({
+            accountId: "builds",
+          });
+        }
+        for (const parent of [{ topLevel: true }, { threadId: null }] as const) {
+          await expect
+            .soft(scheduled(restrictedParent, action, "-1001", parent))
+            .rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+        }
+      }
       expect.soft(await select("topic-create", "-1001", undefined, undefined, "77")).toBe("parent");
       expect.soft(await select("send", "-1001:77", 77)).toBe("builds");
       expect.soft(await select("send", "-1001:topic:77")).toBe("builds");
@@ -289,6 +469,17 @@ describe("runMessageAction plugin dispatch", () => {
       expect.soft(await select("send", "-1001:direct-topic:77")).toBe("parent");
       expect(await select("send", "-1001:topic:77", 88)).toBe("releases");
       expect(await select("thread-close", "-1001", 88)).toBe("releases");
+      // An absent canonical target lets the native field supply the destination.
+      // A second, explicitly blank target is an inconsistent control request.
+      await expect(select("thread-close", "", { to: -1001, threadId: 88 })).rejects.toThrow(
+        /conflicting values for target, to/,
+      );
+      expect
+        .soft(await select("thread-close", undefined, { to: -1001, threadId: 88 }))
+        .toBe("releases");
+      expect
+        .soft(await select("thread-reopen", undefined, { chat_id: -1001, threadId: 77 }))
+        .toBe("builds");
       expect(await select("sticker", "-1001:topic:88", 77)).toBe("builds");
       expect(await select("send", "-1001", 99)).toBe("parent");
       expect(await select("send", "-1001:topic:88")).toBe("releases");
@@ -296,17 +487,36 @@ describe("runMessageAction plugin dispatch", () => {
       expect(await select("topic-create", "-1001", 88)).toBe("parent");
       expect.soft(await select("topic-create", "-1001:topic:77")).toBe("parent");
       expect.soft(await select("topic-create", "-1001:77", undefined, "releases")).toBe("releases");
-      expect.soft(await select("topic-create", "-1001", { chatId: "-1002:topic:77" })).toBe("builds");
+      expect
+        .soft(await select("topic-create", "-1001", { chatId: "-1002:topic:77" }))
+        .toBe("builds");
       for (const accountId of [undefined, "parent"]) {
-        await expect(select("topic-edit", "-1001:direct-topic:77", 88, accountId)).rejects.toThrow("channel inbox");
+        await expect(select("topic-edit", "-1001:direct-topic:77", 88, accountId)).rejects.toThrow(
+          "channel inbox",
+        );
       }
       expect.soft(await select("send", "-1001:77")).toBe("builds");
       expect.soft(await select("send", "telegram:-1001:topic:88")).toBe("releases");
       expect.soft(await select("thread-close", "-1001", { messageThreadId: 88 })).toBe("releases");
       expect.soft(await select("thread-reopen", "-1001", { message_thread_id: 77 })).toBe("builds");
-      expect.soft(await select("thread-delete", "-1001", { message_thread_id: 77 })).toBe("builds");
+      const native = { message_thread_id: 77 };
+      await expect(select("thread-delete", "-1001", native)).rejects.toThrow(/unavailable/);
+      await expect(select("thread-close", "-1001", 88, "parent")).rejects.toThrow(/unavailable/);
+      expect
+        .soft(
+          await select("thread-delete", "-1001", native, undefined, undefined, "direct-operator"),
+        )
+        .toBe("builds");
       expect.soft(await select("topic-edit", "-1001", { messageThreadId: 88 })).toBe("releases");
       expect.soft(await select("topic-create", "-1001", { chatId: -1002 })).toBe("builds");
+      for (const nativeChat of [{ chatId: "-1002" }, { chat_id: -1002 }]) {
+        expect
+          .soft(await select("topic-edit", "-1001", nativeChat, undefined, "77"))
+          .toBe("builds");
+      }
+      expect
+        .soft(await select("topic-edit", "-1002", { chatId: -1001 }, undefined, "77"))
+        .toBe("builds");
       for (const ids of [
         { chatId: "-1002", threadId: 77 },
         { chat_id: -1002, message_thread_id: 77 },
@@ -372,6 +582,59 @@ describe("runMessageAction plugin dispatch", () => {
       }
     },
   );
+
+  it("rejects a restricted scheduled directory account before lookup", async ({
+    onTestFinished,
+  }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    const listGroups = vi.fn(async () => [{ id: "-1001", name: "Builds", kind: "group" as const }]);
+    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+    setTestPlugin(
+      {
+        ...telegramPlugin,
+        directory: { listGroups },
+        actions: { describeMessageTool: () => ({ actions: ["send"] }), handleAction },
+      },
+      "telegram",
+      "bundled",
+    );
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+    const cfg: OpenClawConfig = {
+      channels: { telegram: { accounts: { foreign: { botToken: "123456:fixture" } } } },
+      bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "foreign" } }],
+    };
+    const input = {
+      agentId: "alpha",
+      cfg,
+      telegramPostingRestrictions: [{ accountId: "foreign" }],
+    };
+    await expect(
+      runPluginAction("telegram", {
+        ...input,
+        action: "send",
+        params: { target: "channel:Builds", message: "scheduled" },
+      }),
+    ).rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+    await expect(
+      runPluginAction("telegram", {
+        ...input,
+        action: "broadcast",
+        params: { accountId: "foreign", targets: ["channel:Builds"], message: "scheduled" },
+      }),
+    ).resolves.toMatchObject({
+      kind: "broadcast",
+      payload: {
+        results: [
+          { ok: false, error: expect.stringContaining('through Telegram account "foreign"') },
+        ],
+      },
+    });
+    expect(listGroups).not.toHaveBeenCalled();
+    expect(handleAction).not.toHaveBeenCalled();
+  });
 
   it("posts to an unnamed Telegram group through a wildcard binding and refuses more-specific foreign destinations", async ({
     onTestFinished,
@@ -721,6 +984,165 @@ describe("runMessageAction plugin dispatch", () => {
         params: { target: "channel:123", message: "hi", ...params },
       });
 
+    it.each(["send", "thread-create", "thread-close"] as const)(
+      "keeps the directory scope with the executing Gateway for %s",
+      async (action) => {
+        const listGroups = vi.fn(async () => [
+          { id: "other", name: "Work", kind: "group" as const },
+        ]);
+        setGatewayAccountPlugin({
+          actions: { ...accountActions, resolveExecutionMode: () => "gateway" },
+          directory: { listGroups },
+          messaging: {
+            targetResolver: { looksLikeId: (raw) => raw === "other" },
+            inferTargetChatType: () => "group",
+          },
+          threading: { resolveCurrentChannelId: ({ to }) => to },
+        });
+        mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+        const invoke = (accountId?: string) =>
+          sendAccountAction(
+            { target: "channel:Work", threadId: "77", name: "Builds", accountId },
+            {
+              action,
+              agentId: "agent-b",
+              conversationReadOrigin: "direct-operator",
+              gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+            },
+          );
+        await invoke();
+        expect(listGroups).not.toHaveBeenCalled();
+        const rpc = requireRecord(readLastPluginCall(mocks.callGatewayLeastPrivilege).params);
+        expect(rpc.accountId).toBeUndefined();
+        expect(rpc).toMatchObject({
+          action,
+          agentId: "agent-b",
+          params: { target: "channel:Work", to: "channel:Work", threadId: "77" },
+        });
+        await invoke("default");
+        expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ accountId: "default", query: "Work" }),
+        );
+        expect(readLastPluginCall(mocks.callGatewayLeastPrivilege).params).toMatchObject({
+          accountId: "default",
+          params: { target: "other", to: "other", threadId: "77" },
+        });
+        expect(handleAction).not.toHaveBeenCalled();
+      },
+    );
+
+    it("admits a scheduled directory read before dispatching with the inherited topic account", async () => {
+      const listGroups = vi.fn(async () => [
+        { id: "parent", name: "Builds", kind: "group" as const },
+      ]);
+      const resolveAutoThreadId = vi.fn(({ to }: { to: string }) =>
+        to === "parent" ? "77" : undefined,
+      );
+      setTestPlugin(
+        {
+          ...accountPlugin,
+          directory: { listGroups },
+          messaging: {
+            targetResolver: { looksLikeId: (raw) => raw === "parent" },
+            inferTargetChatType: () => "group",
+          },
+          threading: {
+            resolveAutoThreadId,
+            resolveCurrentChannelId: ({ to, threadId }) => `${to}:topic:${threadId}`,
+          },
+        } satisfies ChannelPlugin,
+        "accountchat",
+      );
+      const send = (assertCurrent: () => void) =>
+        sendAccountAction(
+          { target: "channel:Builds" },
+          {
+            agentId: "agent-b",
+            messageActionAuthorization: {
+              scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent },
+            },
+            cfg: {
+              bindings: [
+                { agentId: "agent-b", match: { channel: "accountchat", accountId: "default" } },
+                {
+                  agentId: "agent-b",
+                  match: {
+                    channel: "accountchat",
+                    accountId: "ops",
+                    peer: { kind: "group", id: "parent:topic:77" },
+                  },
+                },
+              ],
+            },
+          },
+        );
+      await expect
+        .soft(
+          send(() => {
+            throw new Error("Scheduled turn ended");
+          }),
+        )
+        .rejects.toThrow("Scheduled turn ended");
+      expect.soft(listGroups).not.toHaveBeenCalled();
+      expect.soft(handleAction).not.toHaveBeenCalled();
+      await send(() => {});
+      expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ accountId: "default", query: "Builds" }),
+      );
+      expect(resolveAutoThreadId).toHaveBeenCalledOnce();
+      expect(handleAction).toHaveBeenCalledOnce();
+      expect(readFirstPluginCall(handleAction)).toMatchObject({
+        accountId: "ops",
+        params: { accountId: "ops", target: "parent", to: "parent", threadId: "77" },
+      });
+    });
+
+    it("resolves a direct directory recipient before selecting a local thread account", async () => {
+      const listGroups = vi.fn(async () => [
+        { id: "parent", name: "Work", kind: "group" as const },
+      ]);
+      setTestPlugin(
+        {
+          ...accountPlugin,
+          directory: { listGroups },
+          messaging: {
+            targetResolver: { looksLikeId: (raw) => raw === "parent" },
+            inferTargetChatType: () => "group",
+          },
+          threading: { resolveCurrentChannelId: ({ to, threadId }) => `${to}:topic:${threadId}` },
+        } satisfies ChannelPlugin,
+        "accountchat",
+      );
+      await sendAccountAction(
+        { target: "channel:Work", threadId: "77" },
+        {
+          agentId: "agent-b",
+          conversationReadOrigin: "direct-operator",
+          cfg: {
+            bindings: [
+              { agentId: "agent-b", match: { channel: "accountchat", accountId: "default" } },
+              {
+                agentId: "agent-b",
+                match: {
+                  channel: "accountchat",
+                  accountId: "ops",
+                  peer: { kind: "group", id: "parent:topic:77" },
+                },
+              },
+            ],
+          },
+        },
+      );
+      expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ accountId: "default", query: "Work" }),
+      );
+      expect(handleAction).toHaveBeenCalledOnce();
+      expect(readFirstPluginCall(handleAction)).toMatchObject({
+        accountId: "ops",
+        params: { accountId: "ops", target: "parent", to: "parent", threadId: "77" },
+      });
+    });
+
     it("prefers the account bound to the target peer", async () => {
       const binding = (accountId: string, peerId?: string) => ({
         agentId: "agent-b",
@@ -773,6 +1195,118 @@ describe("runMessageAction plugin dispatch", () => {
       const rpc = requireRecord(readFirstPluginCall(mocks.callGatewayLeastPrivilege).params);
       expect(rpc.accountId).toBeUndefined();
       expect(requireRecord(rpc.params).accountId).toBeUndefined();
+    });
+
+    it("lets the bound Gateway resolve a LINE group for a buffered send", async () => {
+      const { linePlugin } = await loadBundledPluginFacade<{ linePlugin: ChannelPlugin }>({
+        pluginId: "line",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const listGroups = vi.fn(linePlugin.directory?.listGroups);
+      setTestPlugin(
+        {
+          ...linePlugin,
+          config: {
+            ...createAlwaysConfiguredPluginConfig(),
+            listAccountIds: () => ["default", "ops"],
+          },
+          directory: { listGroups },
+        },
+        "line",
+        "bundled",
+      );
+      const target = "Cabc123";
+      const group = target + "0".repeat(26);
+      const buffer = "YWJj";
+      const cfg: OpenClawConfig = {
+        channels: {
+          line: { enabled: true, accounts: { default: {}, ops: { groups: { [group]: {} } } } },
+        },
+        bindings: [{ agentId: "agent-b", match: { channel: "line", accountId: "ops" } }],
+      };
+      const operator = {
+        cfg,
+        action: "send" as const,
+        agentId: "agent-b",
+        conversationReadOrigin: "direct-operator" as const,
+      };
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      await runPluginAction("line", {
+        ...operator,
+        gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+        params: { target, message: "Photo", buffer },
+      });
+      expect(listGroups).not.toHaveBeenCalled();
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+      const rpc = requireRecord(readFirstPluginCall(mocks.callGatewayLeastPrivilege).params);
+      expect(rpc.accountId).toBeUndefined();
+      const params = requireRecord(rpc.params);
+      expect(params.accountId).toBeUndefined();
+      expect(params).toMatchObject({ target, to: target, buffer });
+
+      // LINE prepares the payload for core. The default test dispatcher only
+      // accepts sends handled by the plugin itself.
+      const service = await vi.importActual<typeof import("./outbound-send-service.js")>(
+        "./outbound-send-service.js",
+      );
+      mocks.executeSendAction.mockImplementationOnce(service.executeSendAction);
+      const result = await runPluginAction("line", {
+        ...operator,
+        params,
+        gatewayOwnedDelivery: true,
+        dryRun: true,
+      });
+      expect(result).toMatchObject({
+        handledBy: "core",
+        accountId: "ops",
+        sendResult: { to: group, dryRun: true },
+      });
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+      expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ accountId: "ops", query: target }),
+      );
+      expect(mocks.executeSendAction).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          to: group,
+          ctx: expect.objectContaining({ accountId: "ops", dryRun: true }),
+        }),
+      );
+    });
+
+    it("forwards an unbound operator buffer for the Gateway to check against its selected bot", async () => {
+      setGatewayAccountPlugin({
+        actions: { ...accountActions, resolveExecutionMode: () => "gateway" },
+      });
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      const buffer = Buffer.from("abcdef").toString("base64");
+      const mb = 1024 * 1024;
+      const cfg: OpenClawConfig = {
+        channels: {
+          accountchat: {
+            mediaMaxMb: 5 / mb,
+            accounts: { ops: { mediaMaxMb: 7 / mb } },
+          },
+        },
+        bindings: [{ agentId: "agent-b", match: { channel: "accountchat", accountId: "ops" } }],
+      };
+      const operator = {
+        cfg,
+        agentId: "agent-b",
+        conversationReadOrigin: "direct-operator" as const,
+        gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+      };
+      await sendAccountAction({ buffer, threadId: "77" }, operator);
+      const rpc = requireRecord(readLastPluginCall(mocks.callGatewayLeastPrivilege).params);
+      expect(rpc.accountId).toBeUndefined();
+      expect(requireRecord(rpc.params)).toMatchObject({ buffer, threadId: "77" });
+      await expect(sendAccountAction({ buffer, accountId: "default" }, operator)).rejects.toThrow(
+        "Media too large: 6 bytes (limit: 5 bytes)",
+      );
+      await expect(sendAccountAction({ buffer: "not-base64!" }, operator)).rejects.toThrow(
+        "invalid base64",
+      );
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledOnce();
+      expect(handleAction).not.toHaveBeenCalled();
     });
 
     it("leaves implicit operator sends to the executing Gateway and keeps forced delivery local", async () => {

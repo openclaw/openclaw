@@ -1,56 +1,17 @@
 import {
+  CHANNEL_THREAD_COMMANDS,
   type ChannelMessageActionName,
-  resolveChannelMessageActionFacts,
+  type ChannelThreadActions,
 } from "./message-action-names.js";
-import type { ChannelThreadingAdapter } from "./types.core.js";
+import type { ChannelThreadOperations } from "./types.core.js";
 import type { ChannelPlugin } from "./types.plugin.js";
 
-const threadCommands = {
-  create: "thread-create",
-  list: "thread-list",
-  reply: "thread-reply",
-  edit: "topic-edit",
-  close: "thread-close",
-  reopen: "thread-reopen",
-  hide: "thread-hide",
-  unhide: "thread-unhide",
-  delete: "thread-delete",
-} as const satisfies Record<string, ChannelMessageActionName>;
+type ThreadOperation = keyof typeof CHANNEL_THREAD_COMMANDS;
+export type CliThreadAction = (typeof CHANNEL_THREAD_COMMANDS)[ThreadOperation];
 
-type ThreadOperation = keyof typeof threadCommands;
-export type CliThreadAction = (typeof threadCommands)[ThreadOperation];
-export type ChannelThreadActions = {
-  [K in ThreadOperation]?:
-    | (typeof threadCommands)[K]
-    | (K extends "create" ? "topic-create" : K extends "reply" ? "send" | "reply" : never);
-};
-
-export type ChannelThreadOperations = Omit<ChannelThreadActions, "reply"> & {
-  reply?: {
-    action: NonNullable<ChannelThreadActions["reply"]>;
-    resolveTarget: (input: { target: string; threadId?: string; replyTo?: string }) => {
-      target: string;
-      threadId?: string;
-      messageId?: string;
-    };
-  };
-};
-
-const operationNames = Object.keys(threadCommands) as ThreadOperation[];
-const commandNames = new Set<string>(Object.values(threadCommands));
-
-export function resolveActionThreadTarget(
-  action: ChannelMessageActionName,
-  threading?: ChannelThreadingAdapter,
-) {
-  return (
-    resolveChannelMessageActionFacts(action)?.threadTarget ??
-    (threading?.deliveryThreadIds?.[action] ||
-    (action === "sticker" && threading?.isThreadAddressedByTarget)
-      ? "delivery"
-      : undefined)
-  );
-}
+// SAFETY: the frozen command map has exactly the own string keys in ThreadOperation.
+const operationNames = Object.keys(CHANNEL_THREAD_COMMANDS) as ThreadOperation[];
+const commandNames = new Set<string>(Object.values(CHANNEL_THREAD_COMMANDS));
 
 export function isCliThreadAction(action: string): action is CliThreadAction {
   return commandNames.has(action);
@@ -64,7 +25,7 @@ export function resolveThreadActions(
   const routes: ChannelThreadActions = { ...native, reply: reply?.action };
   return Object.fromEntries(
     operationNames.flatMap((operation) => {
-      const action = routes[operation] ?? threadCommands[operation];
+      const action = routes[operation] ?? CHANNEL_THREAD_COMMANDS[operation];
       return available.includes(action) ? [[operation, action]] : [];
     }),
   );

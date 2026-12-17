@@ -9,7 +9,6 @@ export type ChannelConversationBindingSupport = {
     accountId: string;
     source: { conversationId: string; parentConversationId?: string; threadId?: string };
     sourceMessageId?: string;
-    /** Inbound facts owned by the source channel, before any transcript is copied. */
     channelContext?: PluginHookChannelContext;
     isGroup: boolean;
     senderId?: string;

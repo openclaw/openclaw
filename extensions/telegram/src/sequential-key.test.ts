@@ -39,6 +39,8 @@ describe("getTelegramSequentialKey", () => {
       },
       "telegram:123:topic:9",
     ],
+    [messageContext({ message_thread_id: 9 }), "telegram:123"],
+    [messageContext({ message_thread_id: 9, is_topic_message: true }), "telegram:123:topic:9"],
     [addressed("/stop@some_other_bot"), "telegram:-100:topic:5907"],
     [addressed("/stop@openclaw_bot!"), "telegram:-100:control"],
     [

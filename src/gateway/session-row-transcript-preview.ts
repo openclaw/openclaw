@@ -2,6 +2,7 @@ import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-c
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionRow } from "../../packages/gateway-protocol/src/index.js";
 import { isHeartbeatAcknowledgementText } from "../auto-reply/heartbeat.js";
+import { resolveSessionDeliveryDisplayName } from "../config/sessions/thread-title.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import { readSessionTranscriptFailureRunId } from "../sessions/transcript-events.js";
 import {
@@ -13,14 +14,25 @@ import { projectSessionDisplayMessage } from "./session-display-projection.js";
 
 export const SESSION_ROW_TRANSCRIPT_PREVIEW_MAX_BYTES = 64 * 1024;
 
-export function needsSessionRowFallbackTitle(
-  entry: Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label">,
-) {
-  return Boolean(entry.titleFallbackReady && !entry.displayName && !entry.label);
+type TitleEntry = Pick<
+  InternalSessionEntry,
+  | "titleFallbackReady"
+  | "displayName"
+  | "label"
+  | "delivery"
+  | "topicName"
+  | "topicNameRoute"
+  | "chatType"
+>;
+
+export function needsSessionRowFallbackTitle(entry: TitleEntry) {
+  return Boolean(
+    entry.titleFallbackReady && !entry.label && !resolveSessionDeliveryDisplayName(entry),
+  );
 }
 
 export function owesSessionRowTranscriptFacts(facts: {
-  entry: Pick<InternalSessionEntry, "titleFallbackReady" | "displayName" | "label">;
+  entry: TitleEntry;
   transcriptPreview?: unknown;
   transcriptHasMessages?: boolean;
   transcriptAssistantMessage?: SessionRowAssistantMessageFact;

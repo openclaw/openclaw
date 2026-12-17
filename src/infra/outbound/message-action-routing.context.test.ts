@@ -51,14 +51,26 @@ describe("runMessageAction context isolation", () => {
     expect(result).toMatchObject({ kind: "send", to: "U123" });
   });
 
-  it("blocks cross-context UI handoff for thread-reply to another workspace channel", async () => {
+  it("refuses a thread reply preview when the workspace only advertises reads", async () => {
+    await expect(
+      runDryAction({
+        cfg: workspaceConfig,
+        action: "thread-reply",
+        actionParams: { channel: "workspace", target: "C99999999", message: "hi" },
+        toolContext: workspaceContext,
+      }),
+    ).rejects.toThrow(/thread-reply is unavailable/);
+    expect(handleWorkspaceAction).not.toHaveBeenCalled();
+  });
+
+  it("previews another thread when the account supports replies", async () => {
     const result = await runDryAction({
-      cfg: workspaceConfig,
+      cfg: { channels: { threadchat: {} } } as OpenClawConfig,
       action: "thread-reply",
-      actionParams: { channel: "workspace", target: "C99999999", message: "hi" },
-      toolContext: workspaceContext,
+      actionParams: { channel: "threadchat", target: "T2", message: "hi" },
+      toolContext: { currentChannelProvider: "threadchat", currentChannelId: "T1" },
     });
-    expect(result.kind).toBe("action");
+    expect(result).toMatchObject({ kind: "action", channel: "threadchat" });
   });
 
   it.each([
@@ -174,7 +186,10 @@ describe("runMessageAction context isolation", () => {
       pluginId: "telegram",
       artifactBasename: "api.ts",
     });
-    const handleAction = vi.fn(async () => ({ content: [], details: { ok: true } }));
+    const handleAction = vi.fn(async (_ctx: { params: Record<string, unknown> }) => ({
+      content: [],
+      details: { ok: true },
+    }));
     setActivePluginRegistry(
       createTestRegistry([
         {
@@ -209,6 +224,15 @@ describe("runMessageAction context isolation", () => {
       reasonCode: "message_cross_context_denied",
       policyRef: "message-cross-context:target",
     });
+    for (const [target, native, threadId, expected] of [
+      [current, { chatId: other }, undefined, undefined],
+      [current, { chat_id: Number(other) }, undefined, undefined],
+      [other, { chatId: current }, undefined, "5"],
+      [current, { chatId: other }, 9, "9"],
+    ] as const) {
+      await run("topic-edit", { target, ...native, threadId }, true);
+      expect.soft(handleAction.mock.lastCall?.[0].params.threadId).toBe(expected);
+    }
     const sameChat = [
       {},
       { target: current },

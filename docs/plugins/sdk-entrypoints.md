@@ -440,8 +440,8 @@ available for bounded reviewer presentation; its 16,384-character limit is uncha
 
 Use `agent-sessions` for awaited SessionManager mutations and versioned extension actions.
 In `session-store-runtime`, await `loadTranscriptEvents` for raw transcripts.
-See [prepareSessionEntryPatch for conditional commits and applySessionEntryPatch for prepared data](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes)
-and [account-specific thread titles](/plugins/sdk-channel-plugins/sessions-and-bindings#private-thread-titles).
+Use [prepareSessionEntryPatch for conditional commits and applySessionEntryPatch for prepared data](/plugins/sdk-migration/how-to-migrate#prepare-session-entry-changes).
+Pass `threadTitleFor` to `getSessionEntryAsync` to read [an account's private thread title](/plugins/sdk-channel-plugins/sessions-and-bindings#private-thread-titles).
 
 For background work, capture the session generation before starting. Then
 await `api.runtime.system.postSessionNotice` to add a notice to that generation.

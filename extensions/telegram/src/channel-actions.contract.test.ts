@@ -174,6 +174,19 @@ describe("telegram actions contract", () => {
     expect(resolve("Work", "work:-1001:topic:77")?.args.account).toBe("work");
   });
 
+  it.each(["thread-close", "thread-reopen", "thread-hide", "thread-unhide"] as const)(
+    "registers native chat aliases for %s",
+    (action) => {
+      const target = pluginActions?.messageActionTargetAliases?.[action];
+      expect(target?.aliases).toEqual(["chatId", "chat_id"]);
+      for (const key of ["chatId", "chat_id"]) {
+        expect(target?.resolveDeliveryTarget?.({ args: { [key]: -1001, threadId: 1 } })).toBe(
+          "-1001",
+        );
+      }
+    },
+  );
+
   it("enables topic controls only for accounts that opt in, independently of sending", () => {
     const controls = ["thread-close", "thread-reopen", "thread-hide", "thread-unhide"];
     const cfg = telegramConfig({
@@ -193,9 +206,13 @@ describe("telegram actions contract", () => {
     expectActions(cfg, "ordinary", ["send"], controls);
     expectActions(cfg, "manager", controls, ["send"]);
     expect(describeActions(cfg, "disabled")?.actions ?? []).not.toContain("thread-close");
-    cfg.channels!.telegram!.actions = { manageForumTopics: true };
-    cfg.channels!.telegram!.accounts!.ordinary.actions = { manageForumTopics: false };
-    expectActions(cfg, "ordinary", ["send"], controls);
+    const optedOut = telegramConfig({
+      actions: { manageForumTopics: true },
+      accounts: {
+        ordinary: { botToken: "tok-ordinary", actions: { manageForumTopics: false } },
+      },
+    });
+    expectActions(optedOut, "ordinary", ["send"], controls);
   });
 
   it("requires send and poll permission on the same discoverable account", () => {

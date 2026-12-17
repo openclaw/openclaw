@@ -310,11 +310,13 @@ type ChannelDirectoryListParams = {
 
 export type ChannelThreadListing = {
   parent: string;
+  /** Stable non-secret owner of a private thread namespace within this account. */
+  threadOwnerId?: string;
   entries: readonly ChannelDirectoryEntry[];
   resolveImport?: (
     entries: readonly { id: string; name?: string }[],
   ) => Promise<ChannelDirectoryEntry[]>;
-  resolve: (conversation: { target: string; threadId?: string }) =>
+  resolve: (conversation: { target: string; peerId?: string; threadId?: string }) =>
     | {
         target: string;
         threadId: string;
@@ -329,21 +331,22 @@ export type ChannelThreadListing = {
   notice?: (params: { operatorId: string }) => Promise<string | undefined>;
 };
 
+type ChannelThreadDirectoryParams = {
+  cfg: OpenClawConfig;
+  accountId: string;
+  parent: string;
+  assertCurrent: () => void;
+  /** Throw the returned error for a request the caller must change. Let service failures propagate. */
+  inputError: (message: string) => Error;
+};
+
 export type ChannelDirectoryAdapter = {
-  prepareThreadListing?: (params: {
-    cfg: OpenClawConfig;
-    accountId: string;
-    agentId: string;
-    parent: string;
-    assertCurrent: () => void;
-  }) => Promise<ChannelThreadListing>;
-  acknowledgeThreadNotice?: (params: {
-    cfg: OpenClawConfig;
-    accountId: string;
-    parent: string;
-    operatorId: string;
-    assertCurrent: () => void;
-  }) => Promise<void>;
+  prepareThreadListing?: (
+    params: ChannelThreadDirectoryParams & { agentId: string },
+  ) => Promise<ChannelThreadListing>;
+  acknowledgeThreadNotice?: (
+    params: ChannelThreadDirectoryParams & { operatorId: string },
+  ) => Promise<void>;
   self?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;

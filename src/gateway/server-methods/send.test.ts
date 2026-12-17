@@ -42,6 +42,7 @@ import { registerMessageActionProvenanceTests } from "./send.message-action-prov
 import { registerSendSessionRoutingTests } from "./send.session-routing.test-support.js";
 import {
   agentRuntimeClientForTests as agentRuntimeClient,
+  createMessageActionTurnClientForTests,
   createTelegramSourceSendRequest,
   directCliClientForTests as directCliClient,
   firstRespondCall,
@@ -387,6 +388,7 @@ describe("gateway send conversation ownership", () => {
 
   it.each([
     ["missing", "Unknown account"],
+    ["disabled", "is disabled"],
     ["sut", "does not match"],
   ] as const)(
     "rejects message.action account %s before provider code",
@@ -528,13 +530,20 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
   });
 
-  function topicRoutingContext() {
+  function topicRoutingContext(withMediaLimits = false, agentId = "qa") {
     const cfg: OpenClawConfig = {
-      agents: { entries: { qa: {} } },
-      channels: { telegram: { accounts: { default: {}, builds: {} } } },
+      agents: { entries: { [agentId]: {} } },
+      channels: {
+        telegram: {
+          accounts: {
+            default: withMediaLimits ? { mediaMaxMb: 5 / (1024 * 1024) } : {},
+            builds: withMediaLimits ? { mediaMaxMb: 7 / (1024 * 1024) } : {},
+          },
+        },
+      },
       bindings: [
         {
-          agentId: "qa",
+          agentId,
           match: {
             channel: "telegram",
             accountId: "default",
@@ -542,7 +551,7 @@ describe("gateway send conversation ownership", () => {
           },
         },
         {
-          agentId: "qa",
+          agentId,
           match: {
             channel: "telegram",
             accountId: "builds",
@@ -550,7 +559,7 @@ describe("gateway send conversation ownership", () => {
           },
         },
         {
-          agentId: "qa",
+          agentId,
           match: {
             channel: "telegram",
             accountId: "builds",
@@ -562,22 +571,271 @@ describe("gateway send conversation ownership", () => {
     return makeContext(() => cfg);
   }
 
-  it("reserves the topic bot before confirming a normalized send and its retry", async () => {
-    const context = topicRoutingContext();
-    const resolveConfirmedThread = vi.fn(() => undefined);
+  function resolveCurrentChannelId({
+    to,
+    threadId,
+  }: {
+    to: string;
+    threadId?: string | number | null;
+  }) {
+    return threadId == null ? to : `${to}:topic:${threadId}`;
+  }
+
+  function registerTopicSendPlugin(threading: ChannelPlugin["threading"] = {}) {
     const plugin = registerMessageActionPlugin({
       chatType: "group",
       threading: {
-        resolveConfirmedThread,
+        ...threading,
         deliveryThreadIds: {
           send: ({ threadId }) => (threadId === "-1001:topic:77" ? "77" : undefined),
         },
-        resolveCurrentChannelId: ({ to, threadId }) =>
-          threadId == null ? to : `${to}:topic:${threadId}`,
+        resolveCurrentChannelId,
       },
     });
     plugin.config = { ...plugin.config, listAccountIds: () => ["default", "builds"] };
     plugin.messaging = { ...plugin.messaging, inferTargetChatType: () => "group" };
+    return plugin;
+  }
+
+  it("checks the same buffer against the topic and parent account limits before dispatch", async () => {
+    registerTopicSendPlugin();
+    const context = topicRoutingContext(true);
+    const buffer = Buffer.from("abcdef").toString("base64");
+    const send = (threadId: string) =>
+      runMessageActionRequest(
+        {
+          channel: "telegram",
+          agentId: "qa",
+          idempotencyKey: "media-" + threadId,
+          params: { target: "-1001", threadId, message: "hi", buffer, filename: "note.txt" },
+        },
+        directCliClient(),
+        context,
+      );
+    await withTempOpenClawStateDir(async () => {
+      mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult({ ok: true }));
+      const allowed = await send("-1001:topic:77");
+      expect(firstRespondCall(allowed.respond)[0]).toBe(true);
+      expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("builds");
+      expect(lastDispatchChannelMessageActionCall()?.params).not.toHaveProperty("buffer");
+      const rejected = firstRespondCall((await send("78")).respond);
+      expect(rejected[0]).toBe(false);
+      expect(rejected[2]?.message).toContain("Media too large: 6 bytes (limit: 5 bytes)");
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("reserves the inherited topic sender for a scheduled Gateway send", async () => {
+    const sessionKey = "agent:main:cron:scheduled-topic:run:fixture";
+    const turn = createMessageActionTurnClientForTests({
+      sessionKey,
+      runId: "scheduled-topic-send",
+      scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+    });
+    using _ = { [Symbol.dispose]: turn.close };
+    const resolveAutoThreadId = vi.fn(() => "77");
+    registerTopicSendPlugin({ resolveAutoThreadId });
+    const request = await runMessageActionRequest(
+      {
+        channel: "telegram",
+        sessionKey,
+        params: { target: "-1001", message: "scheduled update" },
+        idempotencyKey: "scheduled-topic",
+      },
+      turn.client,
+      { ...turn.context, getRuntimeConfig: topicRoutingContext(false, "main").getRuntimeConfig },
+    );
+    expect(firstRespondCall(request.respond)[0]).toBe(true);
+    expect(resolveAutoThreadId).toHaveBeenCalledOnce();
+    expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+      accountId: "builds",
+      params: { accountId: "builds", threadId: "77" },
+    });
+  });
+
+  it.each([undefined, "77"])(
+    "keeps the automatic thread decision %s from account reservation through Gateway dispatch",
+    async (initial) => {
+      const resolveAutoThreadId = vi.fn(({ accountId }: { accountId?: string | null }) =>
+        accountId ? "88" : initial,
+      );
+      registerTopicSendPlugin({ resolveAutoThreadId });
+      const request = await runMessageActionRequest(
+        {
+          channel: "telegram",
+          agentId: "qa",
+          sessionKey: "agent:qa:telegram:group:-1001",
+          params: { target: "-1001", message: "hi" },
+          toolContext: { currentMessageId: "123", replyToMode: "all" },
+          idempotencyKey: `thread-resolution-${initial ?? "parent"}`,
+        },
+        undefined,
+        topicRoutingContext(),
+      );
+      expect(firstRespondCall(request.respond)[0]).toBe(true);
+      expect(resolveAutoThreadId).toHaveBeenCalledOnce();
+      expect(resolveAutoThreadId.mock.calls[0]?.[0].accountId).toBeUndefined();
+      const dispatched = lastDispatchChannelMessageActionCall();
+      expect(dispatched?.accountId).toBe(initial ? "builds" : "default");
+      expect(dispatched?.params.threadId).toBe(initial);
+      if (!initial) {
+        expect(dispatched?.params.replyTo).toBe("123");
+      }
+    },
+  );
+
+  it.each(["threadId", "thread_id"])(
+    "resolves the directory recipient before reserving a bot with blank %s",
+    async (field) => {
+      const context = topicRoutingContext();
+      const resolveAutoThreadId = vi.fn(({ to }: { to: string }) =>
+        to === "-1001" ? "77" : undefined,
+      );
+      const plugin = registerTopicSendPlugin({ resolveAutoThreadId });
+      const listGroups = vi.fn(async () => [{ kind: "group" as const, id: "-1001" }]);
+      plugin.directory = { listGroups };
+      plugin.messaging = {
+        ...plugin.messaging,
+        targetResolver: { looksLikeId: (raw) => raw.startsWith("-") },
+      };
+      const send = () =>
+        runMessageActionRequest(
+          {
+            channel: "telegram",
+            agentId: "qa",
+            sessionKey: "agent:qa:telegram:group:-1001",
+            params: { target: "channel:-1001", [field]: "  ", message: "hi" },
+            toolContext: {
+              currentMessageId: "123",
+              currentThreadTs: "77",
+              currentChannelId: "-1001",
+            },
+            idempotencyKey: "directory-" + field,
+          },
+          undefined,
+          context,
+        );
+      const first = firstRespondCall((await send()).respond);
+      expect(first[0]).toBe(true);
+      expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+        accountId: "builds",
+        params: { to: "-1001", target: "-1001", threadId: "77" },
+      });
+      const replay = firstRespondCall((await send()).respond);
+      expect(replay[3]?.cached).toBe(true);
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+      expect(listGroups).toHaveBeenCalledOnce();
+      expect(resolveAutoThreadId).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "-1001", accountId: undefined }),
+      );
+    },
+  );
+
+  it.each([
+    { action: "send", threadId: "77", to: "-1001" },
+    { action: "thread-close", threadId: "77", to: "-1001" },
+    { action: "topic-create", threadId: undefined, to: "-1002" },
+  ] as const)(
+    "resolves a direct directory recipient before reserving $action",
+    async ({ action, threadId, to }) => {
+      const context = topicRoutingContext();
+      const listGroups = vi.fn(async () => [{ id: to, name: "Work", kind: "group" as const }]);
+      const resolveAutoThreadId = vi.fn(() => "88");
+      const plugin = routePlugin("telegram");
+      mocks.getChannelPlugin.mockReturnValue({
+        ...plugin,
+        directory: { listGroups },
+        messaging: {
+          targetResolver: { looksLikeId: (raw: string) => raw.startsWith("-") },
+          inferTargetChatType: () => "group",
+        },
+        threading: {
+          resolveCurrentChannelId,
+          resolveAutoThreadId,
+        },
+      });
+      const send = (accountId?: string) =>
+        runMessageActionRequest(
+          {
+            channel: "telegram",
+            action,
+            agentId: "qa",
+            conversationReadOrigin: "direct-operator",
+            idempotencyKey: "direct-directory-" + action,
+            ...(accountId ? { accountId } : {}),
+            params: {
+              target: "channel:Work",
+              ...(threadId ? { thread_id: threadId } : { name: "Builds" }),
+              ...(action === "send" ? { message: "Update" } : {}),
+            },
+          },
+          directCliClient(),
+          context,
+        );
+      const first = firstRespondCall((await send()).respond);
+      expect(first[0]).toBe(true);
+      expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+        accountId: "builds",
+        params: { to, target: to, ...(threadId ? { threadId } : {}) },
+      });
+      expect(firstRespondCall((await send()).respond)[3]?.cached).toBe(true);
+      expect(firstRespondCall((await send("builds")).respond)[3]?.cached).toBe(true);
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+      expect(listGroups).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ query: "Work" }),
+      );
+      expect(resolveAutoThreadId).not.toHaveBeenCalled();
+    },
+  );
+
+  it("checks the agent allowlist before looking up a named send recipient", async () => {
+    const base = topicRoutingContext().getRuntimeConfig();
+    const allow = ["read"];
+    const context = makeContext(() => ({
+      ...base,
+      tools: { message: { actions: { allow: ["send"] } } },
+      agents: { entries: { qa: { tools: { message: { actions: { allow } } } } } },
+    }));
+    const listGroups = vi.fn(async () => [{ id: "-1001", name: "Work", kind: "group" as const }]);
+    const plugin = registerTopicSendPlugin();
+    plugin.directory = { listGroups };
+    plugin.messaging = {
+      ...plugin.messaging,
+      targetResolver: { looksLikeId: (raw) => raw.startsWith("-") },
+    };
+    const send = (accountId?: string) =>
+      runMessageActionRequest(
+        {
+          channel: "telegram",
+          agentId: "qa",
+          conversationReadOrigin: "direct-operator",
+          idempotencyKey: "directory-policy",
+          ...(accountId ? { accountId } : {}),
+          params: { target: "channel:Work", threadId: "77", message: "Update" },
+        },
+        directCliClient(),
+        context,
+      );
+    expectFailure((await send()).respond, {
+      code: ErrorCodes.UNAVAILABLE,
+      message: expect.stringContaining('Message action "send" is disabled for this agent.'),
+    });
+    expect(listGroups).not.toHaveBeenCalled();
+    expect(mocks.dispatchChannelMessageAction).not.toHaveBeenCalled();
+    expect(context.dedupe.size).toBe(0);
+
+    allow.push("send");
+    expect(firstRespondCall((await send()).respond)[0]).toBe(true);
+    expect(lastDispatchChannelMessageActionCall()).toMatchObject({ accountId: "builds" });
+    expect(firstRespondCall((await send("builds")).respond)[3]?.cached).toBe(true);
+    expect(listGroups).toHaveBeenCalledOnce();
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+  });
+
+  it("reserves the topic bot before confirming a normalized send and its retry", async () => {
+    const context = topicRoutingContext();
+    const resolveConfirmedThread = vi.fn(() => undefined);
+    registerTopicSendPlugin({ resolveConfirmedThread });
     const result = { ok: true, chatId: "-1001", receipt: { threadId: "77" } };
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult(result));
     const send = (idempotencyKey: string, accountId?: string) =>
@@ -612,6 +870,55 @@ describe("gateway send conversation ownership", () => {
     expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
   });
 
+  it.for([
+    { action: "topic-create", destination: { target: "-1001", to: "-1002" } },
+    { action: "topic-edit", destination: { target: "-1001", to: "-1002" } },
+    { action: "topic-edit", destination: { target: "-1001", to: -1002 } },
+    { action: "thread-create", destination: { target: "-1001", to: "-1002" } },
+    { action: "topic-create", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "thread-create", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "thread-create", destination: { target: "-1001", channel_id: "-1002" } },
+    { action: "topic-edit", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "topic-edit", destination: { to: "-1001", channelId: -1002 } },
+    { action: "topic-edit", destination: { to: -1002 } },
+  ] as const)(
+    "uses the native channel destination for direct $action $destination and its replay",
+    async ({ action, destination }) => {
+      const context = topicRoutingContext();
+      mocks.getChannelPlugin.mockReturnValue({
+        ...routePlugin("telegram"),
+        messaging: { inferTargetChatType: () => "group" },
+      });
+      for (const accountId of [undefined, "default"]) {
+        const send = () =>
+          runMessageActionRequest(
+            {
+              channel: "telegram",
+              action,
+              conversationReadOrigin: "direct-operator",
+              agentId: "qa",
+              idempotencyKey: `native-destination-${accountId ?? "bound"}`,
+              ...(accountId ? { accountId } : {}),
+              params: {
+                ...destination,
+                name: "Builds",
+                ...(action === "topic-edit" ? { threadId: "77" } : {}),
+              },
+            },
+            directCliClient(),
+            context,
+          );
+        expect(firstRespondCall((await send()).respond)[0]).toBe(true);
+        expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+          accountId: accountId ?? "builds",
+          params: { to: "-1002" },
+        });
+        expect(firstRespondCall((await send()).respond)[3]?.cached).toBe(true);
+      }
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.for(["topic-edit", "topic-create", "thread-create"] as const)(
     "reserves the bound account for a direct %s before recording the retry key",
     async (action) => {
@@ -619,7 +926,7 @@ describe("gateway send conversation ownership", () => {
       const plugin = routePlugin("telegram");
       mocks.getChannelPlugin.mockReturnValue({
         ...plugin,
-        messaging: { inferTargetChatType: () => "group" },
+        messaging: { ...plugin.messaging, inferTargetChatType: () => "group" },
         actions: {
           ...plugin.actions,
           messageActionTargetAliases: {
@@ -634,13 +941,7 @@ describe("gateway send conversation ownership", () => {
         },
         threading: {
           deliveryThreadIds: { "topic-edit": () => 77 },
-          resolveCurrentChannelId: ({
-            to,
-            threadId,
-          }: {
-            to: string;
-            threadId?: string | number;
-          }) => (threadId == null ? to : `${to}:topic:${threadId}`),
+          resolveCurrentChannelId,
         },
       });
       const send = (accountId?: string) =>
@@ -664,7 +965,11 @@ describe("gateway send conversation ownership", () => {
       expect(firstRespondCall(first.respond)[0]).toBe(true);
       expect(lastDispatchChannelMessageActionCall()).toMatchObject({
         accountId: "builds",
-        params: { accountId: "builds" },
+        params: {
+          accountId: "builds",
+          to: action === "topic-edit" ? "-1003" : "-1002",
+          ...(action === "topic-edit" ? { chatId: "-1001", threadId: "77" } : {}),
+        },
       });
       const replay = await send("builds");
       expect(firstRespondCall(replay.respond)[3]?.cached).toBe(true);
@@ -674,12 +979,12 @@ describe("gateway send conversation ownership", () => {
 
   it("reserves the topic bot before dispatching a direct thread control", async () => {
     const context = topicRoutingContext();
+    const plugin = routePlugin("telegram");
     mocks.getChannelPlugin.mockReturnValue({
-      ...routePlugin("telegram"),
-      messaging: { inferTargetChatType: () => "group" },
+      ...plugin,
+      messaging: { ...plugin.messaging, inferTargetChatType: () => "group" },
       threading: {
-        resolveCurrentChannelId: ({ to, threadId }: { to: string; threadId?: number | string }) =>
-          threadId == null ? to : `${to}:topic:${threadId}`,
+        resolveCurrentChannelId,
       },
     });
     const send = (key: string, params: Record<string, unknown>, accountId?: string) =>
@@ -700,13 +1005,16 @@ describe("gateway send conversation ownership", () => {
     expect(firstRespondCall(first.respond)[0]).toBe(true);
     expect(lastDispatchChannelMessageActionCall()).toMatchObject({
       accountId: "builds",
-      params: { accountId: "builds" },
+      params: { accountId: "builds", to: "-1001", threadId: "77" },
     });
     const replay = await send("bound", { to: "-1001:topic:77" }, "builds");
     expect(firstRespondCall(replay.respond)[3]?.cached).toBe(true);
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
     await send("explicit", { target: "-1001:topic:77" }, "default");
-    expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
+    expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+      accountId: "default",
+      params: { to: "-1001:topic:77", accountId: "default" },
+    });
     await send("inline", { to: "-1001:topic:77" });
     expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("builds");
     await runMessageActionRequest(
