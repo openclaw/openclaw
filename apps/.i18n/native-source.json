@@ -1986,6 +1986,7 @@
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatFullMessageReader.swift","kind":"ui-call","surface":"apple","id":"native.apple.50ae97042e9ad1b0","source":"Close"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatFullMessageReader.swift","kind":"ui-call","surface":"apple","id":"native.apple.c2d28a4d94bc50da","source":"Loading full message…"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatFullMessageReader.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.e2aff001a823cc0b","source":"Full message unavailable"},
+    {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatFullMessageReader.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.472e88743ad96449","source":"Show more"},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatFullMessageReader.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.52f2e6a20950d676","source":"The full message could not be loaded."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatFullMessageReader.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.7fccce49cbba1f6f","source":"The full message has no readable text."},
     {"path":"apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatFullMessageReader.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.a5d52fc44d336ce5","source":"The full message is no longer available."},

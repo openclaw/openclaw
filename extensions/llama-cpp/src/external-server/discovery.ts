@@ -9,7 +9,11 @@ import {
   type LlamaServerIdentity,
 } from "./defaults.js";
 import { resolveLlamaServerEndpoint } from "./endpoint.js";
-import { mapLlamaServerModel } from "./models.js";
+import {
+  isLlamaServerCatalogModel,
+  mapLlamaServerModel,
+  readLlamaServerParameterCount,
+} from "./models.js";
 
 export type LlamaServerDiscoveryResult = Awaited<ReturnType<typeof discoverLlamaServer>>;
 
@@ -43,6 +47,7 @@ export async function discoverLlamaServer(params: {
     healthPath: "/health",
     modelsPathOrder: "server-first",
     routerModelProps: true,
+    isCatalogModel: isLlamaServerCatalogModel,
     discoverRuntimeContext: !params.availabilityOnly,
     timeoutMs: LLAMA_SERVER_DISCOVERY_TIMEOUT_MS,
     signal: params.signal,
@@ -64,7 +69,7 @@ export async function discoverLlamaServer(params: {
       : { kind: "unreachable" as const, endpoint, error: new Error("Llama is not ready") };
   }
   const catalog = buildOpenAICompatibleLiveModels(
-    result.rows.map(({ model }) => model),
+    result.catalogRows.map(({ model }) => model),
     { baseUrl: endpoint.inferenceBaseUrl, models: [] },
   );
   const catalogById = new Map(catalog.map((model) => [model.id, model]));
@@ -84,7 +89,7 @@ export async function discoverLlamaServer(params: {
       ? { appLoading: true as const }
       : {}),
     ...(download ? { download } : {}),
-    models: result.rows.flatMap(({ model, props }) => {
+    models: result.catalogRows.flatMap(({ model, props, peers }) => {
       const mapped = mapLlamaServerModel(
         model,
         props,
@@ -94,6 +99,12 @@ export async function discoverLlamaServer(params: {
       const entry = mapped && catalogById.get(mapped.config.id);
       if (!mapped || !entry) {
         return [];
+      }
+      if (
+        mapped.config.parameterCount !== undefined &&
+        peers?.some((peer) => readLlamaServerParameterCount(peer) !== mapped.config.parameterCount)
+      ) {
+        delete mapped.config.parameterCount;
       }
       if (result.matchedLocalListener && entry.name) {
         mapped.config.name = entry.name;

@@ -134,6 +134,7 @@ export default defineSingleProviderPluginEntry({
         },
         imageToVideo: {
           enabled: true,
+          supportedImageRoles: ["first_frame"],
           maxInputImagesByModel: {
             "Wan-AI/wan2.7-i2v": 1,
           },

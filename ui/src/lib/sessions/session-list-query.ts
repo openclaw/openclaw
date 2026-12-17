@@ -138,7 +138,7 @@ export function canApplySessionListSnapshot(
   const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
   let covered = false;
   for (const snapshot of snapshots) {
-    const parsedSnapshot = parseSessionChangedEvent(snapshot);
+    const parsedSnapshot = snapshot === payload ? parsed : parseSessionChangedEvent(snapshot);
     if (!parsedSnapshot) {
       return false;
     }
@@ -392,15 +392,27 @@ function crossesSharedSessionWindow(
   next: GatewaySessionRow,
   windowSize: number,
 ): boolean {
-  return (
-    next.updatedAt !== existing.updatedAt &&
-    result.hasMore !== false &&
-    result.sessions.length > windowSize &&
-    result.sessions.filter((row) => compareSessionRowsByUpdatedAt(row, existing) <= 0).length >
-      windowSize &&
-    result.sessions.filter((row) => compareSessionRowsByUpdatedAt(row, next) <= 0).length <
-      windowSize
-  );
+  if (
+    next.updatedAt === existing.updatedAt ||
+    result.hasMore === false ||
+    result.sessions.length <= windowSize
+  ) {
+    return false;
+  }
+  const rankUpperBound = (target: GatewaySessionRow) => {
+    let rank = result.sessions.length;
+    for (const row of result.sessions) {
+      if (compareSessionRowsByUpdatedAt(row, target) <= 0) {
+        continue;
+      }
+      rank -= 1;
+      if (rank < windowSize) {
+        break;
+      }
+    }
+    return rank;
+  };
+  return rankUpperBound(existing) > windowSize && rankUpperBound(next) < windowSize;
 }
 
 export function isForegroundReplacement(options: SessionRefreshOptions): boolean {
