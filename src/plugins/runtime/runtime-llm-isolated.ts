@@ -73,6 +73,16 @@ export function assertSupportedExecutionMode(params: LlmCompleteParams): void {
     );
   }
   if (
+    "nativeWebSearch" in execution &&
+    execution.nativeWebSearch !== undefined &&
+    execution.nativeWebSearch !== true
+  ) {
+    throw completionError(
+      "LLM_ISOLATED_INPUT_REJECTED",
+      "nativeWebSearch must be true when provided.",
+    );
+  }
+  if (
     ("requiredAuthMode" in params && params.requiredAuthMode !== undefined) ||
     ("responseFormat" in params && params.responseFormat !== undefined)
   ) {
@@ -126,6 +136,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
   model: string;
   authProfileId?: string;
   assertFallbackAllowed?: (selection: { provider: string; modelId: string }) => void;
+  nativeWebSearch?: import("../../agents/isolated-completion-types.js").NativeWebSearchBinding;
   operatorAuthority?: AdmittedRunOperatorAuthority;
   assertCurrent?: () => void;
 }): Promise<IsolatedCompletionResult> {
@@ -180,6 +191,12 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
     const { runIsolatedCompletion } = await import("../../agents/isolated-completion.js");
     const input = {
       purpose: "plugin-completion",
+      nativeWebSearch: params.nativeWebSearch,
+      ...(params.nativeWebSearch
+        ? {
+            agentHarnessRuntimeOverride: params.nativeWebSearch.backendId,
+          }
+        : {}),
       config: cfg,
       provider: params.provider,
       model: params.model,
@@ -202,7 +219,7 @@ export async function runIsolatedAgentRuntimeCompletion(params: {
     } satisfies Parameters<typeof runIsolatedCompletion>[0];
     const { assertFallbackAllowed } = params;
     const fallbacks =
-      assertFallbackAllowed && !params.authProfileId
+      assertFallbackAllowed && !params.authProfileId && !params.nativeWebSearch
         ? resolveConfiguredModelFallbacks({ cfg, agentId })
         : [];
     if (!assertFallbackAllowed || !fallbacks.length) {

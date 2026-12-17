@@ -275,7 +275,7 @@ export function buildAnthropicCliBackend(
         const authInput = resolveClaudeCliAuthInput(credentialContext.authCredential, isOAuthToken);
         const isolatedCompletion = credentialContext.isolatedCompletionPrompt !== undefined;
         const cliExecution =
-          !isolatedCompletion && context.executionMode === "agent"
+          context.nativeWebSearch || (!isolatedCompletion && context.executionMode === "agent")
             ? {
                 async *executeV2(executionContext: CliBackendExecuteContextV2) {
                   const { executeClaudeCli } = await import("./cli.runtime.js");
@@ -303,7 +303,11 @@ export function buildAnthropicCliBackend(
         };
         return {
           env,
-          ...(isolatedCompletion ? { isolatedCompletionEnforced: true as const } : {}),
+          ...(isolatedCompletion
+            ? context.nativeWebSearch
+              ? { nativeWebSearchEnforced: true as const }
+              : { isolatedCompletionEnforced: true as const }
+            : {}),
           ...(authInput?.clearEnv ? { clearEnv: authInput.clearEnv } : {}),
           ...(authInput?.secretInput ? { secretInput: authInput.secretInput } : {}),
           ...(authInput?.cleanup ? { cleanup: authInput.cleanup } : {}),

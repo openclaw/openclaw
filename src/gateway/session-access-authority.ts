@@ -70,6 +70,7 @@ export class SessionAccessPreparationPendingError extends SessionMutationAuthori
 
 export async function prepareGatewaySessionAccessAuthority(request: {
   policy: GatewayMethodSessionAccess;
+  nativeWebSearch?: true;
   methodOwner?: GatewayMethodOwner;
   pluginRegistry?: PluginRegistry;
   requestParams: unknown;
@@ -172,9 +173,21 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ) {
           denied();
         }
-        ambient.assertToolAllowed(requiredTool);
+        if (params.nativeWebSearch && requiredTool === "web_search") {
+          if (!ambient.nativeWebSearch?.tools.length) {
+            denied("Native web search was not admitted by the invoking runtime.");
+          }
+        } else {
+          ambient.assertToolAllowed(requiredTool);
+        }
       } else if (serviceOwner) {
-        service!.assertToolAllowed(requiredTool);
+        if (params.nativeWebSearch && requiredTool === "web_search") {
+          if (!service!.nativeWebSearchBinding?.tools.length) {
+            denied("Native web search was not admitted by the original runtime.");
+          }
+        } else {
+          service!.assertToolAllowed(requiredTool);
+        }
       } else if (!inheritedPolicy) {
         denied();
       }
@@ -253,8 +266,17 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ...(captured ? { operatorRunAuthority: captured.authority } : {}),
       },
     };
-    const resolveToolPolicy = (current: typeof original) =>
-      params.policy.requiredTool
+    const resolveToolPolicy = (current: typeof original) => {
+      const config = params.context.getRuntimeConfig();
+      if (
+        params.nativeWebSearch &&
+        (current.entry.toolOverrides?.webSearch === false ||
+          config.tools?.web?.search?.enabled === false ||
+          config.tools?.web?.search?.provider?.trim())
+      ) {
+        denied("Native web search is disabled or a hosted search provider is selected.");
+      }
+      return params.policy.requiredTool
         ? resolveSessionResourceToolPolicy({
             config: params.context.getRuntimeConfig(),
             client: policyClient,
@@ -264,6 +286,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
             toolMeta,
           })
         : undefined;
+    };
     const toolPolicy = resolveToolPolicy(original);
     const currentRole = () =>
       actor?.kind === "system" || profileId === GATEWAY_OWNER_PROFILE_ID

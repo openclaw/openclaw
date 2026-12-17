@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { runPortableResearch, type ResearchIO } from "./portable.js";
 
-function fixture() {
+function fixture(questions = ["river length"]) {
   const evidence = { sourceId: "S1", quote: "The measured river length is 12 km." };
   const verdict = {
     index: 0,
@@ -9,7 +9,7 @@ function fixture() {
     reason: "The cited passage states the measured length.",
   };
   const responses = [
-    { questions: ["river length"] },
+    { questions },
     {
       findings: [{ statement: "The river is 12 km long.", evidence: [evidence] }],
       gaps: [],
@@ -140,6 +140,32 @@ describe("portable research", () => {
     expect(io.complete).toHaveBeenCalledTimes(1);
     expect(result.status).toBe("partial");
     expect(result.gaps).toContain("modelCalls budget exhausted");
+  });
+
+  it("assesses discovered evidence when remaining budget cannot fund another native search", async () => {
+    const { io } = fixture(["river length", "independent measurement"]);
+    io.discover = vi.fn(async () => ({
+      text: JSON.stringify({ results: [{ url: "https://example.org/river", title: "River" }] }),
+      tokens: 20,
+    }));
+    const result = await runPortableResearch(
+      { question: "River length", budget: { modelCalls: 4, searches: 2 } },
+      io,
+    );
+    expect(result.report).toContain("The river is 12 km long. [S1]");
+    expect(result.sources).toMatchObject([
+      { url: "https://example.org/river", extraction: "web-fetch-text-v1" },
+    ]);
+    expect(result.usage).toMatchObject({
+      modelCalls: 4,
+      searches: 1,
+      fetches: 1,
+      reportedTokens: 80,
+    });
+    expect(result.gaps).toContain(
+      "Further search was omitted to reserve the remaining model calls for assessing retained evidence.",
+    );
+    expect(io.search).not.toHaveBeenCalled();
   });
 
   it("does not admit work after cancellation or retired invocation authority", async () => {

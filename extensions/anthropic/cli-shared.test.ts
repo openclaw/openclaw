@@ -373,6 +373,31 @@ describe("resolveClaudeCliExecutionArgs", () => {
     );
   });
 
+  it("limits isolated native discovery to WebSearch without restoring user settings or persistence", () => {
+    const args = executionArgs({
+      executionMode: "side-question",
+      nativeWebSearch: true,
+      toolAvailability: { native: ["WebSearch"], openClaw: [] },
+      baseArgs: argv(
+        "-p --tools Bash,Read --allowedTools mcp__openclaw__* --resume old --max-turns 99",
+      ),
+    });
+    const value = (flag: string) => args[args.indexOf(flag) + 1];
+    expect(value("--tools")).toBe("WebSearch");
+    expect(value("--max-turns")).toBe("8");
+    expect(value("--setting-sources")).toBe("");
+    expect(value("--disallowedTools")).toContain("mcp__*");
+    expect(args).toContain("--no-session-persistence");
+    expect(args).not.toContain("--resume");
+    expect(() =>
+      executionArgs({
+        executionMode: "side-question",
+        nativeWebSearch: true,
+        toolAvailability: { native: ["WebSearch", "Bash"], openClaw: [] },
+      }),
+    ).toThrow("WebSearch-only");
+  });
+
   it("forces isolated no-tool one-shot args for side-question execution", () => {
     expect(
       executionArgs({

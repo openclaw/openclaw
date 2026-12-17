@@ -608,6 +608,12 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 });
               const callerIdentity = createCallerIdentity(scopedTools.agentId, "execution");
               if (callerIdentity) {
+                if (
+                  requestContext.nativeWebSearch?.tools.length &&
+                  requestContext.nativeCronCreatorToolAllowlist?.includes("web_search")
+                ) {
+                  callerIdentity.nativeWebSearch = requestContext.nativeWebSearch;
+                }
                 callerIdentity.assertToolAllowed = (toolName: string) => {
                   if (!servedToolNames.has(normalizeConcreteToolName(toolName))) {
                     throw new Error(

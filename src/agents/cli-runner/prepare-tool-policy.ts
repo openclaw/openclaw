@@ -36,6 +36,28 @@ export async function resolveCliRuntimeToolPolicy(input: {
   nativeExecutionTools: readonly string[] | undefined;
 }> {
   let { params } = input;
+  if (params.nativeWebSearch) {
+    if (
+      !params.isolatedCompletion ||
+      params.disableTools === true ||
+      !input.isSideQuestion ||
+      !input.canEnforceExactToolAvailability ||
+      !params.cliToolAvailability?.native.length ||
+      params.cliToolAvailability.openClaw.length ||
+      params.cliToolAvailability.discovery?.length ||
+      params.toolsAllow !== undefined
+    ) {
+      throw new Error("Native web search requires isolated exact-tool execution.");
+    }
+    return {
+      params,
+      runtimeToolsAllowPolicy: undefined,
+      managedNativeTools: [],
+      nativeExecutionTools: params.cliToolAvailability.native.filter(
+        (name) => !isClaudeServerSideTool(input.backendId, name),
+      ),
+    };
+  }
   let runtimeToolsAllowPolicy: string[] | undefined;
   let managedNativeTools: string[] = [];
   if (params.toolsAllow !== undefined) {

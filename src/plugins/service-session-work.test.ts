@@ -5,6 +5,7 @@ import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { SessionAccessPreparationPendingError } from "../gateway/session-access-authority.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
+import { serializePluginStoreJson } from "../plugin-state/plugin-store-validation.js";
 import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { createPluginServiceSessionWork } from "./service-session-work.js";
@@ -20,7 +21,13 @@ const state = vi.hoisted(() => ({
   pending: false,
   restoreError: undefined as Error | undefined,
   readError: undefined as Error | undefined,
+  sessionStop: new AbortController(),
   allowTool: true,
+  allowNativeSearch: true,
+  hiddenSearch: false,
+  nativeWebSearch: undefined as
+    | import("../agents/isolated-completion-types.js").NativeWebSearchBinding
+    | undefined,
   recoverable: true,
   snapshotScopes: ["operator.write"] as string[],
   restoredBy: [] as string[],
@@ -33,8 +40,9 @@ vi.mock("../agents/tools/gateway-caller-context.js", () => ({
   getGatewayToolCallerIdentity: () => ({
     agentId: "main",
     sessionKey: "agent:main:research",
-    assertToolAllowed: () => {
-      if (!state.allowTool) {
+    nativeWebSearch: state.nativeWebSearch,
+    assertToolAllowed: (name: string) => {
+      if (!state.allowTool || (name === "web_search" && state.hiddenSearch)) {
         throw new Error("tool denied");
       }
     },
@@ -83,10 +91,23 @@ vi.mock("../gateway/session-access-authority.js", async (original) => {
     ...actual,
     prepareGatewaySessionAccessAuthority: async (params: unknown) => {
       state.prepare(params);
+      if (
+        params &&
+        typeof params === "object" &&
+        "nativeWebSearch" in params &&
+        params.nativeWebSearch &&
+        !state.allowNativeSearch
+      ) {
+        throw new Error("native search denied");
+      }
       const authority = {
         target: { ...state.target },
         assertCurrent: state.assertCurrent,
-        retain: () => ({ assertCurrent: state.assertCurrent, release: state.release }),
+        retain: () => ({
+          signal: state.sessionStop.signal,
+          assertCurrent: state.assertCurrent,
+          release: state.release,
+        }),
         release: state.release,
       };
       return { authority };
@@ -105,7 +126,15 @@ vi.mock("../plugin-state/plugin-state-store.js", () => ({
       if (state.records.has(id)) {
         return false;
       }
-      state.records.set(id, value);
+      const json = serializePluginStoreJson({
+        value,
+        label: "accepted work",
+        errors: {
+          invalid: (message) => new Error(message),
+          limit: (message) => new Error(message),
+        },
+      });
+      state.records.set(id, JSON.parse(json));
       return true;
     },
     lookup: async (id: string) => {
@@ -118,7 +147,8 @@ vi.mock("../plugin-state/plugin-state-store.js", () => ({
   }),
 }));
 // mock-isolation: keep durable storage and original operator fixtures local to this host-boundary test.
-vi.mock("./runtime/gateway-request-scope.js", () => ({
+vi.mock("./runtime/gateway-request-scope.js", async (original) => ({
+  ...(await original<typeof import("./runtime/gateway-request-scope.js")>()),
   getPluginRuntimeGatewayRequestScope: () => ({ pluginId: "research" }),
 }));
 const projection = {
@@ -168,7 +198,11 @@ beforeEach(() => {
   state.pending = false;
   state.restoreError = undefined;
   state.readError = undefined;
+  state.sessionStop = new AbortController();
   state.allowTool = true;
+  state.allowNativeSearch = true;
+  state.hiddenSearch = false;
+  state.nativeWebSearch = undefined;
   state.recoverable = true;
   state.snapshotScopes = ["operator.write"];
   state.restoredBy = [];
@@ -361,4 +395,61 @@ it("rejects revoked service capabilities", async () => {
   await service.admit(input);
   lease.revoke();
   await expect(service.run("job", vi.fn())).rejects.toThrow("no longer active");
+});
+
+it.each([undefined, "fixture:original"])(
+  "retains native selection %s through receipt storage and recovery without granting hidden invocation",
+  async (authProfileId) => {
+    const { service } = fixture();
+    state.hiddenSearch = true;
+    state.nativeWebSearch = {
+      backendId: "fixture-cli",
+      provider: "fixture",
+      model: "selected",
+      ...(authProfileId ? { authProfileId } : {}),
+      tools: ["Search"],
+    };
+    const native = { ...input, nativeWebSearch: true as const, delegatedTools: ["web_fetch"] };
+    await service.withCurrent(input, async (current) => {
+      expect(current.nativeWebSearch).toBe(true);
+      await service.admit(native);
+      await service.admit(native);
+    });
+    const original = state.nativeWebSearch;
+    state.nativeWebSearch = { ...original, authProfileId: "fixture:other" };
+    await expect(service.admit(native)).rejects.toThrow("different accepted operation");
+    await service.run(input.id, async () => {
+      const recovered = readPluginSessionWorkAuthority();
+      expect(recovered?.nativeWebSearchBinding).toEqual(original);
+      recovered?.assertToolAllowed("web_fetch");
+      expect(() => recovered?.assertToolAllowed("web_search")).toThrow("not admitted");
+    });
+    state.allowNativeSearch = false;
+    await expect(service.run(input.id, async () => "cancelled")).resolves.toMatchObject({
+      status: "completed",
+      value: "cancelled",
+    });
+    await expect(
+      service.run(input.id, async () => {
+        await readPluginSessionWorkAuthority()?.authorizeNativeWebSearch?.();
+      }),
+    ).rejects.toThrow("native search denied");
+    state.nativeWebSearch = undefined;
+    await expect(service.admit({ ...native, id: "not-admitted" })).rejects.toThrow("did not admit");
+  },
+);
+
+it("propagates session access-loss stop through the admitted foreground signal", async () => {
+  const { service } = fixture();
+  const reason = new Error("session access ended");
+  await expect(
+    service.withCurrent(input, async (current) => {
+      const ended = new Promise<void>((resolve) =>
+        current.signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+      state.sessionStop.abort(reason);
+      await ended;
+      expect(current.signal.reason).toBe(reason);
+    }),
+  ).rejects.toBe(reason);
 });

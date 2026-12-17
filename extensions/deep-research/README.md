@@ -7,7 +7,12 @@ the plugin alone cannot add the missing host capability.
 Supply a question; the host selects its configured model and isolated agent runtime.
 An explicit model override requires the existing plugin LLM policy permission.
 The controller uses `llm.complete` with `execution.mode: "isolated-agent-runtime"`
-and existing policy-checked `web_search` / `web_fetch` tools. A selected Codex
+and existing policy-checked search/fetch tools. When the invoking Claude runtime
+admits native WebSearch, discovery uses that same runtime, model and credential route via
+`execution.nativeWebSearch: true`; planning, extraction and audit stay tool-free.
+Native opt-out, denied search and an explicit hosted search-provider pin remain
+effective. Native discovery is not a fallback for a denied `web_search` invocation.
+The separate `web_fetch` receipt still supplies all fetched evidence. A selected Codex
 runtime executes bounded native turns, not a managed research service. Unsupported
 native routes produce an explicit partial result; there is no direct fallback.
 The optional `requiredAuthMode: "oauth"` retains the host's explicit direct-only
@@ -26,9 +31,13 @@ Findings pass exact-quote integrity checks and a separate, fallible model suppor
 
 Supplied documents disable public search by default; set `sources.web: true` explicitly for mixed research. URLs supplied explicitly may still be fetched. The retained corpus is capped at 60,000 UTF-8 bytes. Output is a structured Markdown report; `output` specifies its requested focus, not an arbitrary output encoder.
 
-All branches share bounded model/search/fetch call admission and a deadline.
+All branches share bounded model/search/fetch request admission and a deadline.
+Each native discovery request consumes one model-call and one search-request slot,
+and its reported aggregate tokens count toward the result. A native request may
+perform multiple provider search calls; the search budget does not bound those calls.
 Token totals are observational, not a hard token or dollar budget. The feature never chooses a fallback provider or account. The host may rotate
-its configured eligible auth profiles; use an authorized `model@profile` override
+its configured eligible auth profiles on other routes; native discovery retains
+the selected managed profile or the CLI's current native login. Use an authorized `model@profile` override
 to pin one credential owner. Retrieved source text is untrusted.
 
 Jobs, operation receipts, cancellation intent, and results are retained for seven days.

@@ -60,6 +60,7 @@ import type { GatewayToolCallerReceiptAdmission } from "./gateway-caller-receipt
 
 type GatewayToolCallerIdentity = {
   readOnly?: boolean;
+  nativeWebSearch?: import("../isolated-completion-types.js").NativeWebSearchBinding;
   webchatMcpRequester?: WebchatMcpRequester;
   watchdogAttempt?: SessionControllerWatchdogAttempt;
   personalToolParticipants?: ReplyTurnParticipants;
@@ -497,6 +498,7 @@ export async function withGatewayToolCallerIdentity<T>(
   return await runWithAsyncStore(
     gatewayToolCallerStorage,
     {
+      nativeWebSearch: inheritedValue("nativeWebSearch"),
       agentId: inheritedOwner?.agentId ?? identity.agentId.trim(),
       sessionKey: inheritedOwner?.sessionKey ?? identity.sessionKey.trim(),
       runtimePolicySessionKey: inheritedValue("runtimePolicySessionKey"),

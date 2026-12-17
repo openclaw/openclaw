@@ -34,6 +34,7 @@ export type LlmIsolatedAgentRuntimeCompleteParams = LlmCompleteCommonParams & {
   outputSchema?: JsonSchemaObject;
   execution: {
     mode: "isolated-agent-runtime";
+    nativeWebSearch?: true;
     authProfileId?: string;
     timeoutMs?: number;
   };

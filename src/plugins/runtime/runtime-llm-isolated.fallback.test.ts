@@ -100,7 +100,24 @@ it("uses the remaining isolated budget on the authorized backup after a CLI week
     clock.mockReturnValue(400);
     throw weeklyLimit();
   });
-  const result = await complete({ execution: { mode: "isolated-agent-runtime", timeoutMs: 1000 } });
+  const result = await withGatewayToolCallerIdentity(
+    {
+      agentId: "main",
+      sessionKey: "agent:main:reports",
+      operatorAuthority: createTestOperatorAuthority({
+        profileId: "reporter",
+        scopes: ["operator.write"],
+      }),
+      nativeWebSearch: {
+        backendId: "claude-cli",
+        provider: "anthropic",
+        model: "different-selected-model",
+        authProfileId: "anthropic:selected",
+        tools: ["WebSearch"],
+      },
+    },
+    () => complete({ execution: { mode: "isolated-agent-runtime", timeoutMs: 1000 } }),
+  );
   expect(mocks.runCliAgent).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ provider: "claude-cli", model: "claude-opus-5-5" }),
   );

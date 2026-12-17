@@ -630,6 +630,37 @@ describe("runIsolatedCompletion", () => {
     },
   );
 
+  it.each(["opt-out", "hosted-provider", "wrong-profile", "unsupported-owner"] as const)(
+    "rejects unavailable native discovery before inference: %s",
+    async (reason) => {
+      cliReply();
+      const backend = {
+        config: { command: "test-cli" },
+        resolveManagedNativeTools: () => (reason === "opt-out" ? [] : ["Search"]),
+        projectNativeToolAuthority: () => ["web_search"],
+      };
+      mocks.resolveCliBackendConfig.mockReturnValue(backend);
+      if (reason === "hosted-provider") {
+        Object.assign(preparedModelRuntime, {
+          config: { tools: { web: { search: { provider: "brave" } } } },
+        });
+      }
+      await expect(
+        cliComplete({
+          nativeWebSearch: {
+            backendId: reason === "unsupported-owner" ? "other-cli" : "claude-cli",
+            provider: "anthropic",
+            model: "claude-test",
+            ...(reason === "wrong-profile" ? { authProfileId: "anthropic:other" } : {}),
+            tools: ["Search"],
+          },
+        }),
+      ).rejects.toMatchObject({ code: "unsupported" });
+      expect(mocks.runCliAgent).not.toHaveBeenCalled();
+      expect(mocks.prepareSimpleCompletionModel).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["ordered managed profile", undefined, "anthropic:ordered"],
     ["native-login control", undefined, undefined],

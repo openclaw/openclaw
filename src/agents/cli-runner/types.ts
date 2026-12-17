@@ -94,6 +94,7 @@ export type RunCliAgentParams = Pick<
   executionMode?: CliBackendExecutionMode;
   promptOrigin?: "host";
   isolatedCompletion?: true;
+  nativeWebSearch?: true;
   isolatedCompletionPurpose?: IsolatedCompletionPurpose;
   outputTextPolicy?: AgentHarnessIsolatedCompletionParamsV2["outputTextPolicy"];
   controlOperation?: "compact" | "fork";

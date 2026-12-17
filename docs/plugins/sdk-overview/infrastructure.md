@@ -823,6 +823,12 @@ against current policy on every wake.
 
 For access from an already-live tool invocation, use
 `sessionWork.withCurrent({ agentId, sessionKey, toolName }, async (current) => { ... })`.
+`current.nativeWebSearch === true` identifies an original native-search selection.
+Request `nativeWebSearch: true` in `admit` to retain it for recovery; do not also
+request direct managed `web_search` access unless that tool is needed and allowed.
+Native discovery uses [`llm.complete` with `execution.nativeWebSearch: true`](/plugins/sdk-runtime/models).
+Hidden managed-tool invocation remains denied. Recovery checks current native-search
+permission when new discovery is requested, without blocking receipt-only cancellation.
 This reuses admission's source, owner and current-session checks without writing
 an accepted-work record or restoring a saved source. Compare all fields of the
 host-issued `current.target`, including `lifecycleRevision`, when accessing retained

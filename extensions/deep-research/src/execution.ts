@@ -5,6 +5,8 @@ export type ResearchExecution = {
   sessionKey?: string;
   sessionId?: string;
   lifecycleRevision?: string;
+  nativeWebSearch?: true;
+  signal?: AbortSignal;
   assertInvocationCurrent: () => void;
 };
 
@@ -27,6 +29,11 @@ export async function withResearchExecution<T>(
       }
     };
     assertInvocationCurrent();
-    return work({ ...current.target, assertInvocationCurrent });
+    return work({
+      ...current.target,
+      nativeWebSearch: current.nativeWebSearch,
+      signal: current.signal,
+      assertInvocationCurrent,
+    });
   });
 }

@@ -95,6 +95,7 @@ export type McpLoopbackRequestContext = {
   /** Present only for native agent runs. Empty still opts into the agent's Lean policy. */
   localModelLeanPreserveToolNames?: string[];
   webSearchDisabled?: true;
+  nativeWebSearch?: import("../agents/isolated-completion-types.js").NativeWebSearchBinding;
   excludedToolNames?: string[];
   toolSurfacePresentation?: AgentToolSurfacePresentation;
   toolBindings?: Readonly<Record<string, unknown>>;

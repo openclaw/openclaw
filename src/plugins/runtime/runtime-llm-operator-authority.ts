@@ -20,6 +20,7 @@ import type {
 } from "./runtime-llm.types.js";
 
 type CompletionOperatorSource = {
+  nativeWebSearch?: import("../../agents/isolated-completion-types.js").NativeWebSearchBinding;
   agentBinding?: { kind: "foreground" | "recovery"; agentId: string; sessionKey: string };
   operatorAuthority?: AdmittedRunOperatorAuthority;
   signal?: AbortSignal;
@@ -114,8 +115,13 @@ export function bindLlmOperatorAuthority(
         });
       };
       assertCurrent();
+      if (params.execution?.nativeWebSearch) {
+        await borrowed?.authorizeNativeWebSearch?.();
+        assertCurrent();
+      }
       return await complete(params, {
         agentBinding,
+        nativeWebSearch: borrowed ? borrowed.nativeWebSearchBinding : caller?.nativeWebSearch,
         operatorAuthority,
         signal,
         assertCurrent,

@@ -4,6 +4,8 @@ import type { PluginServiceSessionWorkContextV1 } from "../plugins/service-sessi
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
 export type PluginSessionWorkAuthority = PluginServiceSessionWorkContextV1 & {
+  nativeWebSearchBinding?: import("../agents/isolated-completion-types.js").NativeWebSearchBinding;
+  authorizeNativeWebSearch?: () => Promise<void>;
   pluginId: string;
   context: GatewayRequestContext;
   assertToolAllowed: (name: string) => void;

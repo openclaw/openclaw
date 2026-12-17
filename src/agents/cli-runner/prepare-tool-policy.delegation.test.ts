@@ -251,8 +251,34 @@ const sandboxSearch = makeInput(
   },
   ordinary,
 );
+const isolatedSearch: Overrides = {
+  isSideQuestion: true,
+  skipsTurnPreparation: true,
+  params: {
+    isolatedCompletion: true,
+    nativeWebSearch: true,
+    cliToolAvailability: { native: ["WebSearch"], openClaw: [] },
+  },
+};
 
 it.each<[string, Overrides, string[], string?]>([
+  [
+    "isolated workspace-only discovery",
+    {
+      ...isolatedSearch,
+      params: { ...isolatedSearch.params, config: { tools: { fs: { workspaceOnly: true } } } },
+    },
+    ["WebSearch"],
+  ],
+  [
+    "isolated discovery cannot waive required sandbox",
+    {
+      ...isolatedSearch,
+      params: { ...isolatedSearch.params, sessionEntry: { ...session, sandbox: "required" } },
+    },
+    ["WebSearch"],
+    "sandbox-required",
+  ],
   ["optional sandbox", {}, ["WebSearch"]],
   [
     "full permissions",

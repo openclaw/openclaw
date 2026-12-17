@@ -221,6 +221,8 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         ? normalizeOptionalString(splitTrailingAuthProfile(requestedModel).profile)
         : undefined;
       const isolatedRequest = isIsolatedAgentRuntimeRequest(params);
+      const nativeWebSearch =
+        isolatedRequest && params.execution.nativeWebSearch ? source.nativeWebSearch : undefined;
       const assertCompletionModelAllowed = (selection: { provider: string; modelId: string }) => {
         const normalizedSelection = normalizeModelRef(selection.provider, selection.modelId);
         assertCurrent();
@@ -242,12 +244,19 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
         }
       };
       const resolveAuthorizedSelection = () => {
-        const selection = resolveSimpleCompletionSelectionForAgent({
-          cfg,
-          agentId,
-          modelRef: requestedModel,
-          useUtilityModel,
-        });
+        const selection =
+          nativeWebSearch && !requestedModel && !useUtilityModel
+            ? {
+                provider: nativeWebSearch.provider,
+                modelId: nativeWebSearch.model,
+                profileId: nativeWebSearch.authProfileId,
+              }
+            : resolveSimpleCompletionSelectionForAgent({
+                cfg,
+                agentId,
+                modelRef: requestedModel,
+                useUtilityModel,
+              });
         if (!selection) {
           throw completionError(
             "LLM_COMPLETION_FAILED",
@@ -259,6 +268,18 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
       };
       if (isolatedRequest) {
         const selection = resolveAuthorizedSelection();
+        if (
+          params.execution.nativeWebSearch &&
+          (!nativeWebSearch ||
+            useUtilityModel ||
+            selection.provider !== nativeWebSearch.provider ||
+            selection.modelId !== nativeWebSearch.model)
+        ) {
+          throw completionError(
+            "LLM_COMPLETION_NOT_AUTHORIZED",
+            "Native web search requires the invoking runtime's admitted search selection.",
+          );
+        }
         const executionProfile = normalizeOptionalString(params.execution.authProfileId);
         if (
           executionProfile &&
@@ -282,12 +303,16 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           provider: selection.provider,
           model: selection.modelId,
           assertFallbackAllowed:
-            requestedModel || useUtilityModel ? undefined : assertCompletionModelAllowed,
+            requestedModel || useUtilityModel || nativeWebSearch
+              ? undefined
+              : assertCompletionModelAllowed,
+          nativeWebSearch,
           authProfileId:
             executionProfile ??
             requestedModelProfile ??
-            preferredProfile ??
-            normalizeOptionalString(selection.profileId),
+            (nativeWebSearch
+              ? nativeWebSearch.authProfileId
+              : (preferredProfile ?? normalizeOptionalString(selection.profileId))),
           operatorAuthority,
           assertCurrent,
         });

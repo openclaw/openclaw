@@ -333,7 +333,10 @@ function stripClaudeArgs(
   return normalized;
 }
 
-function resolveClaudeCliSideQuestionExecutionArgs(baseArgs: readonly string[]): string[] {
+function resolveClaudeCliSideQuestionExecutionArgs(
+  baseArgs: readonly string[],
+  nativeWebSearch?: true,
+): string[] {
   return [
     ...stripClaudeArgs(stripClaudeEffortArgs(baseArgs), {
       bare: CLAUDE_SIDE_QUESTION_BARE_ARGS,
@@ -348,7 +351,7 @@ function resolveClaudeCliSideQuestionExecutionArgs(baseArgs: readonly string[]):
     CLAUDE_STRICT_MCP_CONFIG_ARG,
     CLAUDE_NO_SESSION_PERSISTENCE_ARG,
     CLAUDE_MAX_TURNS_ARG,
-    "1",
+    nativeWebSearch ? "8" : "1",
     CLAUDE_PERMISSION_MODE_ARG,
     "default",
   ];
@@ -415,6 +418,16 @@ export function resolveClaudeCliExecutionArgs(
   context: CliBackendResolveExecutionArgsContext,
   options: { excludeDynamicSystemPromptSections?: boolean } = {},
 ): string[] {
+  if (
+    context.nativeWebSearch &&
+    (context.executionMode !== "side-question" ||
+      context.toolAvailability?.native.length !== 1 ||
+      context.toolAvailability.native[0] !== "WebSearch" ||
+      context.toolAvailability.openClaw.length !== 0 ||
+      context.toolAvailability.discovery?.length)
+  ) {
+    throw new Error("Native web search requires isolated WebSearch-only availability.");
+  }
   const normalizedArgs = normalizeClaudeBackendArgs(context);
   const baseArgs = context.hostOwnedTools?.includes("exec")
     ? [
@@ -427,7 +440,7 @@ export function resolveClaudeCliExecutionArgs(
     : normalizedArgs;
   const executionArgs =
     context.executionMode === "side-question"
-      ? resolveClaudeCliSideQuestionExecutionArgs(baseArgs)
+      ? resolveClaudeCliSideQuestionExecutionArgs(baseArgs, context.nativeWebSearch)
       : applyClaudeCliFastModeArgs(
           applyClaudeCliEffortArgs(baseArgs, context.thinkingLevel),
           context,

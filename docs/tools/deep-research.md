@@ -84,9 +84,22 @@ Every completed or partial job returns a structured report and durable job state
 
 The portable engine does not require Codex, native function calling, or a
 vendor-specific agent. Foreground and recovered completions use the originating
-agent's configured model and normal credential resolution. Model overrides obey
-existing plugin LLM policy. Recovery does not restore unrecorded session-specific
-model or auth-profile overrides.
+agent's configured model and normal credential resolution. When the invoking
+Claude runtime has policy-authorized native WebSearch, discovery retains that
+runtime, model and selected credential route, including on recovery. It does not require
+a separate hosted-search API key. Explicit native opt-out, denied search and
+pinned hosted search providers still apply. Planning, extraction and audit remain
+tool-free, and candidate URLs must be fetched separately before they count as
+evidence. Model overrides obey existing plugin LLM policy. Other routes do not
+restore unrecorded session-specific model or auth-profile overrides.
+Selected managed profiles are retained. Native CLI login uses that CLI's current
+login; changing it can change the account used by recovered discovery.
+
+A native discovery request counts as one model call and one search request;
+its reported aggregate tokens are included. `modelCalls` counts completion
+requests, not internal native inference turns. The native runtime may make multiple
+model or search calls within that request, so these request budgets are not native-call caps.
+
 `requiredAuthMode: "oauth"` instead selects the host's `direct-provider` route and
 requires OAuth through the existing auth owner; it never silently falls back to an
 API key. This feature does not implement a Codex research RPC or a private ChatGPT

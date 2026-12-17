@@ -6,7 +6,16 @@ import type { prepareAuthProfileModelProbe } from "./auth-profiles/usage.js";
 import type { AgentHarnessIsolatedCompletionParamsV2 } from "./harness/types.js";
 import type { IsolatedCompletionPurpose } from "./isolated-completion-purpose.js";
 
+export type NativeWebSearchBinding = Readonly<{
+  backendId: string;
+  provider: string;
+  model: string;
+  authProfileId?: string;
+  tools: readonly string[];
+}>;
+
 export type RunIsolatedCompletionParams = {
+  nativeWebSearch?: NativeWebSearchBinding;
   purpose?: IsolatedCompletionPurpose;
   sessionId?: string;
   sessionKey?: string;

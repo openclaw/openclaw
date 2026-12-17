@@ -346,7 +346,9 @@ async function prepareCliRunContextWithinReadFence(
     execNode: params.sessionEntry?.execNode,
   });
   const sideQuestionDisablesNativeTools =
-    isSideQuestion && backendResolved.sideQuestionToolMode === "disabled";
+    isSideQuestion &&
+    !params.nativeWebSearch &&
+    backendResolved.sideQuestionToolMode === "disabled";
   await assertAgentHarnessExecutionEnvironment(
     cliRuntimeExecutionMetadata(backendResolved, {
       nativeTools: toolPolicy.nativeExecutionTools,
@@ -762,7 +764,26 @@ async function prepareCliRunContextWithinReadFence(
             modelProvider,
             modelId,
           }),
-          ...(nativeWebSearchSelected ? { webSearchDisabled: true as const } : {}),
+          ...(nativeWebSearchSelected
+            ? {
+                webSearchDisabled: true as const,
+                nativeWebSearch: {
+                  backendId: backendResolved.id,
+                  provider: modelProvider,
+                  model: modelId,
+                  ...(effectiveAuthProfileId ? { authProfileId: effectiveAuthProfileId } : {}),
+                  tools: nodeClaudePlacement
+                    ? []
+                    : managedNativeTools.filter(
+                        (name) =>
+                          params.cliToolAvailability?.native.includes(name) &&
+                          backendResolved
+                            .projectNativeToolAuthority?.([name])
+                            .includes("web_search"),
+                      ),
+                },
+              }
+            : {}),
         }
       : undefined;
   const mcpToolAuth = mcpContextBase
@@ -1225,6 +1246,7 @@ async function prepareCliRunContextWithinReadFence(
       thinkingLevel: providerThinkingLevel,
       authProfileId: effectiveAuthProfileId,
       executionMode,
+      nativeWebSearch: params.nativeWebSearch,
       toolAvailability: params.cliToolAvailability,
       env: preparedBackend.env,
       ...(params.isolatedCompletion
@@ -1267,7 +1289,12 @@ async function prepareCliRunContextWithinReadFence(
     );
     cleanupPreparedResources = preparedBackendCleanup;
     params.assertCurrent?.();
-    if (params.isolatedCompletion && preparedExecution?.isolatedCompletionEnforced !== true) {
+    if (
+      params.isolatedCompletion &&
+      (params.nativeWebSearch
+        ? preparedExecution?.nativeWebSearchEnforced !== true
+        : preparedExecution?.isolatedCompletionEnforced !== true)
+    ) {
       throw unsupportedIsolatedCompletionError(backendResolved.id);
     }
     if (

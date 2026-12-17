@@ -6,6 +6,7 @@ export type PluginServiceSessionWorkContextV1 = {
     lifecycleRevision?: string;
   }>;
   readonly signal: AbortSignal;
+  readonly nativeWebSearch?: true;
   assertCurrent: () => void;
 };
 
@@ -21,6 +22,7 @@ export type PluginServiceSessionWorkV1 = {
     sessionKey: string;
     toolName: string;
     delegatedTools?: readonly string[];
+    nativeWebSearch?: true;
   }) => Promise<{ recoverable: boolean; target: PluginServiceSessionWorkContextV1["target"] }>;
   run: <T>(
     id: string,
