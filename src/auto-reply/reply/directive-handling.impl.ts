@@ -15,6 +15,7 @@ import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { persistStickyModelSelectionBestEffort } from "../../agents/sticky-model-selection.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { realignModelFallbackPreferences } from "../../config/sessions/session-model-fallback.js";
 import { triggerSessionPatchHook } from "../../gateway/session-patch-hooks.js";
 import { resolveSystemEventQueueKey } from "../../infra/system-event-ownership.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
@@ -440,6 +441,11 @@ export async function handleDirectiveOnly(
         allowPrivilegedPersistence,
         allowElevatedPersistence: elevatedEnabled && elevatedAllowed,
       });
+    if (!modelSelection && touchedSessionFields.includes("thinkingLevel")) {
+      realignModelFallbackPreferences(sessionEntry, touchedSessionFields);
+      // A concurrent model patch must not receive a marker from the old snapshot.
+      touchedSessionFields.push("modelFallback");
+    }
     if (modelSelection) {
       if (speedModelChanged && (params.persistenceState || !directives.hasFastDirective)) {
         delete sessionEntry.fastMode;

@@ -143,6 +143,12 @@ describe("cron model schema regressions", () => {
     const projected = normalizeToolParameterSchema(schema, {
       modelCompat: { toolSchemaProfile: "llamacpp" },
     });
+    // llama.cpp emits optional keys in order. Explicit additionalProperties: true allows malformed keys.
+    const job = propertyAt(projected, "job");
+    expect(job).not.toHaveProperty("additionalProperties");
+    const jobKeys = Object.keys(job?.properties ?? {});
+    const fields = ["enabled", "schedule", "payload", "sessionTarget", "trigger"];
+    expect(jobKeys.filter((key) => fields.includes(key))).toEqual(fields);
     expect(propertyAt(schema, "job.trigger.script")).toMatchObject({
       type: "string",
       minLength: 1,

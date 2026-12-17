@@ -1013,9 +1013,28 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
         ["separate", "equals"].map((configForm) =>
           workerArtifacts.fixtureLifetime.run(async () => {
             const directory = workerArtifacts.fixtureDirectory();
-            const { config } = workerBorrowingProbe(directory);
+            const { config } = workerBorrowingProbe(directory, undefined, true);
             const observationDirectory = path.join(directory, "observations");
             fs.mkdirSync(observationDirectory);
+            const launcher = writeFixture(
+              directory,
+              "observed-child.mts",
+              `import {createVitestWorkerRun} from ${JSON.stringify(pathToFileURL(path.join(root, "scripts/lib/vitest-worker-run.mts")).href)};
+import {resolveSharedVitestCompilerEnv} from ${JSON.stringify(pathToFileURL(path.join(root, "scripts/lib/vitest-process-env.mts")).href)};
+import {runVitestShutdownCommand} from ${JSON.stringify(pathToFileURL(path.join(root, "test/helpers/vitest-shutdown-command.ts")).href)};
+const ownerEnv = resolveSharedVitestCompilerEnv([process.env]);
+delete ownerEnv.OPENCLAW_VITEST_OBSERVATION_DIR;
+const owner = createVitestWorkerRun(ownerEnv);
+try {
+  const result = await runVitestShutdownCommand({
+    workerRun: owner, env: process.env,
+    args: [${JSON.stringify(path.join(root, "scripts/run-vitest.mjs"))}, ...process.argv.slice(2)],
+  });
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  process.exitCode = result.code;
+} finally { await owner.dispose(); }`,
+            );
             const budgetReceipt = path.join(directory, "compiler-budget.json");
             const preload = writeFixture(
               directory,
@@ -1027,7 +1046,7 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
             );
             const result = await node(
               [
-                "scripts/run-vitest.mjs",
+                launcher,
                 "run",
                 ...(configForm === "separate" ? ["--config", config] : [`--config=${config}`]),
                 "--configLoader",
@@ -1063,10 +1082,30 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
               fs.readFileSync(path.join(observationDirectory, "observations.json"), "utf8"),
             );
             const captured = decodeTestObservations(exported.observations);
-            expect(captured.invocations.flatMap((invocation) => invocation.files)).toEqual([
-              expect.objectContaining({ complete: true, outcome: "passed", dependencies: null }),
-              expect.objectContaining({ complete: true, outcome: "passed", dependencies: null }),
+            const sourceInputs = expect.arrayContaining([
+              "src/infra/runtime-process-entrypoints.ts",
+              "src/infra/sqlite-readonly-location.worker.ts",
             ]);
+            expect(captured.invocations.flatMap((invocation) => invocation.files)).toEqual([
+              expect.objectContaining({
+                complete: true,
+                outcome: "passed",
+                dependencies: sourceInputs,
+              }),
+              expect.objectContaining({
+                complete: true,
+                outcome: "passed",
+                dependencies: sourceInputs,
+              }),
+            ]);
+            for (const invocation of captured.invocations) {
+              for (const row of invocation.files) {
+                expect(row.dependencyReason).toBeUndefined();
+                for (const dependency of row.dependencies ?? []) {
+                  expect(dependency).not.toMatch(/^\.artifacts\/vitest-workers\//u);
+                }
+              }
+            }
             return generations[0]!;
           }),
         ),

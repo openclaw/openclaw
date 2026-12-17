@@ -494,11 +494,16 @@ Lean also lowers memory use while the Gateway starts:
 
 - **Post-ready work waits for a quiet Gateway.** Standard starts post-ready maintenance
   500 ms after startup settles. That covers session reconcile, disk-budget and archive
-  sweeps, worktree maintenance, the skills refresh, cron start, prewarming and the
+  sweeps, worktree maintenance, the skills refresh, cron start and the
   restart-sentinel wake. Lean first checks 2 seconds after startup settles. If requests
   are still running, such as a first agent turn, it checks again every second until
   they finish. After 60 seconds it starts the work anyway, so a busy Gateway can't
   postpone maintenance indefinitely. Requests never wait for this work.
+- **Optional services start on demand.** Lean skips startup prewarming for chat and
+  session handlers, session history, memory search, plugin management and context-window
+  metadata. These features remain available; their first use can take longer. Standard
+  keeps prewarming them after startup. Sandbox dependency-template preparation remains
+  available in both profiles to fulfill workspace requests.
 - **Command children spawn directly.** Lean doesn't start the Linux spawn broker, the
   same as hosts with 1 GiB or less. Commands and SQLite readers spawn from the
   Gateway, trading some fork latency for the broker's memory. The plugin

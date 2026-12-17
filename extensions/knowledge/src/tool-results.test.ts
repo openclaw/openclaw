@@ -769,6 +769,14 @@ it("corrects an active claim with fences copied from one scoped search", async (
       replacement: { kind: "claim", occurred_at: "2026-09-24" },
       ...overrides,
     });
+  const requestId = randomUUID();
+  await expect(correct({ id: "Named task", requestId })).rejects.toMatchObject({
+    name: "ToolArgumentValidationError",
+    message: expect.stringMatching(/one current.*expectedRevision.*expectedHash.*writeFences/),
+  });
+  expect(
+    (await s.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt,
+  ).toBeNull();
   await expect(correct({ expectedVaultId: randomUUID() })).rejects.toThrow(/different vault/);
   await expect(correct({ expectedOntologyFingerprint: "0".repeat(64) })).rejects.toThrow(
     /Ontology changed/,
@@ -790,7 +798,7 @@ it("corrects an active claim with fences copied from one scoped search", async (
   await expect(correct()).rejects.toThrow(/Lifecycle conflict|different vault/);
 
   s.context.memoryAudience = privateAudience;
-  await correct();
+  await correct({ requestId });
   expect((await s.tool("knowledge_record", { id: hit.id })).record.lifecycle).toBe("superseded");
   const historical = await s.tool("knowledge_grep", { ...query, lifecycle: "superseded" });
   expect(historical.hits.map((row: ClaimRevision) => row.id)).toEqual([hit.id]);
