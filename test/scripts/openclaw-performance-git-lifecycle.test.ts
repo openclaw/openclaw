@@ -56,6 +56,11 @@ posixIt.for(Object.keys(steps) as PerformanceFixtureOptions["mode"][])(
     });
     expect(report.code, report.output).toBe(0);
     expect(report.readyAttempts.length).toBeGreaterThan(0);
+    if (mode === "baseline") {
+      expect(report.githubEnv).toContain(
+        `SOURCE_PERF_BASELINE_DIR=${report.runnerTemp}/openclaw-source-baseline/`,
+      );
+    }
     if (mode === "prepare") {
       expect(report.githubOutput).toContain("ready=true\n");
       expect(report.performance?.sourceFiles.toSorted()).toEqual(

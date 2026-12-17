@@ -539,7 +539,7 @@ jobs:
                   output.write("Source report baseline: advisory-not-compared (frozen qualification does not read the moving reports branch).\n")
               raise SystemExit(0)
 
-          reports = ".artifacts/clawgrit-baseline"
+          reports = str(Path(os.environ["RUNNER_TEMP"]) / "openclaw-source-baseline")
           Path(reports).mkdir(parents=True, exist_ok=True)
           remote = "https://github.com/openclaw/clawgrit-reports.git"
           token = os.environ.pop("GH_TOKEN")
