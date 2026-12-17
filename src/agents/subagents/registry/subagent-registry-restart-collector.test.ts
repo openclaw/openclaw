@@ -106,14 +106,15 @@ it.for(["crash", "shutdown"] as const)(
         expect(() =>
           subagentRuns.runWithCompletionBatchAuthority([restoredParticipant], ownerEffect),
         ).toThrow("Constrained completion requires");
-        await resetSubagentRegistryForTests({ persist: false });
-        await restore();
         expect((await tool.execute("late-wait", args, signal)).details).toMatchObject(expected);
         for (const entry of entries) {
           expect(subagentRuns.isCompletionAuthorityRetired(subagentRuns.get(entry.runId)!)).toBe(
             true,
           );
         }
+        await resetSubagentRegistryForTests({ persist: false });
+        await restore();
+        expect((await tool.execute("restored-wait", args, signal)).details).toMatchObject(expected);
       } finally {
         await resetSubagentRegistryForTests({ persist: false });
       }
