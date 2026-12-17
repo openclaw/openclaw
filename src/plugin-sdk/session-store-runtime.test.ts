@@ -623,18 +623,83 @@ describe("session-store-runtime", () => {
     scope: { sessionKey: string; storePath: string },
     operation: (typeof topicWrites)[number],
   ) {
-    return async (entry: SessionEntry) => {
+    return async (entry: SessionEntry, replaceEntry = false) => {
       if (operation === "upsert") {
         await upsertSessionEntry({ ...scope, entry });
       } else if (operation === "apply") {
-        await applySessionEntryPatch({ ...scope, patch: entry });
+        await applySessionEntryPatch({ ...scope, patch: entry, replaceEntry });
       } else if (operation === "prepare") {
-        await prepareSessionEntryPatch({ ...scope, prepare: () => entry });
+        await prepareSessionEntryPatch({ ...scope, prepare: () => entry, replaceEntry });
       } else {
-        await patchSessionEntry({ ...scope, update: () => entry });
+        await patchSessionEntry({ ...scope, update: () => entry, replaceEntry });
       }
     };
   }
+
+  async function seededPrivateTopic() {
+    const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+    await seedMirroredTopic(scope.sessionKey);
+    await applySessionEntryPatch({
+      ...scope,
+      patch: { topicName: "Budget", topicNameSource: "automatic" },
+    });
+    const read = async (accountId: string) => {
+      const entry = await getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+      });
+      if (!entry) {
+        throw new Error("Missing saved topic");
+      }
+      return entry;
+    };
+    return { scope, read };
+  }
+
+  it.each(topicWrites)(
+    "keeps private title ownership across generation changes via %s",
+    async (operation) => {
+      const { scope, read } = await seededPrivateTopic();
+      const write = topicWriter(scope, operation);
+      const delivery = normalizeSessionDeliveryState({
+        context: { channel: "telegram", accountId: "work", to: "telegram:456", threadId: "77" },
+      });
+      await write({ sessionId: "next-private", updatedAt: Date.now(), delivery, topicName: "New Thread" });
+      const work = await read("work");
+      expect.soft(work).toMatchObject({ topicName: "New Thread", topicNameSource: "explicit" });
+      expect.soft(await read("alerts")).toMatchObject({ topicName: "Budget", topicNameSource: "automatic" });
+      await write({ ...work, lifecycleRevision: "second", topicName: undefined });
+      await write({ ...work, lifecycleRevision: "third", label: "Planning" });
+      const cleared = await read("work");
+      expect.soft(cleared.label).toBe("Planning");
+      expect.soft(cleared.topicName).toBeUndefined();
+      expect.soft(cleared.topicNameSource).toBeUndefined();
+      expect.soft((await read("alerts")).topicName).toBe("Budget");
+    },
+  );
+
+  it.each(topicWrites)(
+    "selects a title owner when delivery is omitted via %s",
+    async (operation) => {
+      const { scope, read } = await seededPrivateTopic();
+      const write = topicWriter(scope, operation);
+      const entry = { sessionId: "offline", updatedAt: Date.now(), topicName: "Offline" };
+      await write(entry);
+      const saved = loadInternalSessionEntry(scope);
+      expect.soft(saved).toMatchObject({ topicName: "Offline", topicNameSource: "explicit" });
+      if (operation === "upsert") {
+        expect.soft(saved?.topicNameRoute).toBeNull();
+        expect.soft((await read("alerts")).topicName).toBe("Budget");
+      } else {
+        expect.soft((await read("alerts")).topicName).toBe("Offline");
+        await write({ ...entry, sessionId: "replacement", topicName: "Unassigned" }, true);
+        expect.soft(loadInternalSessionEntry(scope)?.topicNameRoute).toBeNull();
+        expect.soft((await read("alerts")).topicName).toBe("Offline");
+      }
+      expect.soft((await read("work")).topicName).toBeUndefined();
+    },
+  );
 
   it.each(topicWrites)(
     "accepts a changed title in a copied SDK entry without reviving stale titles via %s",
