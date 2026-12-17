@@ -666,8 +666,13 @@ describe("session-store-runtime", () => {
     expect(unattributed?.topicName).toBeUndefined();
     expect(unattributed?.displayName).toBe("Local label");
     if (!unattributed) throw new Error("Missing saved session");
-    await upsertSessionEntry({ sessionKey, storePath, entry: { ...unattributed, label: "Personal" } });
-    const canonical = () => getSessionEntryAsync({ sessionKey, storePath, readConsistency: "latest" });
+    await upsertSessionEntry({
+      sessionKey,
+      storePath,
+      entry: { ...unattributed, label: "Personal" },
+    });
+    const canonical = () =>
+      getSessionEntryAsync({ sessionKey, storePath, readConsistency: "latest" });
     expect.soft(await canonical()).toMatchObject({ label: "Personal", topicName: "Unassigned" });
     await prepareSessionEntryPatch({ ...scope, prepare: () => ({ delivery }) });
     expect.soft(await canonical()).toMatchObject({ topicName: "Unassigned", topicNameRoute: null });

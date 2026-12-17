@@ -1,6 +1,6 @@
+import { projectSessionDeliveryChange } from "./metadata-projection.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
-import { projectSessionDeliveryChange } from "./metadata-projection.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 function generationValidPrivateFieldsForSameSession(
@@ -20,7 +20,9 @@ function generationValidPrivateFieldsForSameSession(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
-    ...(existingEntry.topicName || existingEntry.topicNameRoute !== undefined || existingEntry.otherThreadTitles
+    ...(existingEntry.topicName ||
+    existingEntry.topicNameRoute !== undefined ||
+    existingEntry.otherThreadTitles
       ? {
           topicName: existingEntry.topicName,
           topicNameSource: existingEntry.topicNameSource,
