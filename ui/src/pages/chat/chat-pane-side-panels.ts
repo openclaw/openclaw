@@ -49,14 +49,18 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     | { scope: string | undefined; close: (() => void) | undefined }
     | undefined;
 
-  private sessionPresentationKey(): string | undefined {
+  private sessionPresentationKey(sessionKey?: string): string | undefined {
     const state = this.state;
     return state
       ? JSON.stringify([
           gatewayPresentationScope(this.context.gateway).key,
-          chatBranchConversationIdentity(state),
+          chatBranchConversationIdentity(state, sessionKey),
         ])
       : undefined;
+  }
+
+  protected matchesSessionPresentation(sessionKey: string): boolean {
+    return this.sessionPresentationKey() === this.sessionPresentationKey(sessionKey);
   }
 
   protected readonly onHeaderVersionsOpenChange = (open: boolean, close?: () => void): void => {

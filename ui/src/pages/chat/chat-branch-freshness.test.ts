@@ -57,6 +57,47 @@ function persistedMessage(
 
 describe("chat branch freshness", () => {
   it.each([false, true])(
+    "separates opaque Matrix thread branch scopes, pending=%s",
+    async (pending) => {
+      const from = "agent:main:matrix:direct:peer:thread:$Ab";
+      const to = "agent:main:matrix:direct:peer:thread:$ab";
+      const state = makeChatHost({ sessionKey: from, client: createTestGatewayClient(vi.fn()) });
+      const first = createDeferred<SessionBranch[]>();
+      const oldRows = [branch("first-thread", true)];
+      const newRows = [branch("second-thread", true)];
+      const list = vi
+        .spyOn(state.sessions, "listBranches")
+        .mockReturnValueOnce(pending ? first.promise : Promise.resolve(oldRows))
+        .mockResolvedValue(newRows);
+      const initial = loadChatBranches(state);
+      if (!pending) {
+        await initial;
+      }
+      const scope = chatBranchesScopeKey(state);
+      state.sessionKey = "AGENT:MAIN:MATRIX:DIRECT:PEER:THREAD:$Ab";
+      expect(chatBranchesScopeKey(state)).toBe(scope);
+      const joined = loadChatBranches(state);
+      expect(list).toHaveBeenCalledOnce();
+
+      state.sessionKey = to;
+      expect(chatBranchesScopeKey(state)).not.toBe(scope);
+      expect(displayedChatSessionBranches(state)).toEqual([]);
+      expect(getChatBranchesQueryState(state).status).toBe("idle");
+      await refreshChatBranches(state);
+      expect(list).toHaveBeenCalledOnce();
+      await loadChatBranches(state);
+      expect(list.mock.calls).toEqual([
+        [from, {}],
+        [to, {}],
+      ]);
+      first.resolve(oldRows);
+      await Promise.all([initial, joined]);
+      expect(displayedChatSessionBranches(state)).toEqual(newRows);
+      expect(getChatBranchesQueryState(state).status).toBe("ready");
+    },
+  );
+
+  it.each([false, true])(
     "retires a bare-key default owner with an old pending read=%s",
     async (pending) => {
       const client = createTestGatewayClient(vi.fn());

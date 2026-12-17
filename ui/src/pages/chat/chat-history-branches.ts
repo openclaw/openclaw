@@ -1,3 +1,7 @@
+import {
+  matrixDmThreadEventId,
+  normalizeSessionKeyPreservingOpaquePeerIds,
+} from "@openclaw/session-url-contract/session-key-normalization";
 import type { SessionBranch } from "../../api/types.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import {
@@ -15,11 +19,18 @@ import {
   resolveChatSnapshotSourceId,
 } from "./session-snapshot-key.ts";
 
-export function chatBranchConversationIdentity(state: ChatState) {
-  const identity = resolveUiConversationIdentity(state, state.sessionKey);
+export function chatBranchConversationIdentity(state: ChatState, sessionKey = state.sessionKey) {
+  const identity = resolveUiConversationIdentity(state, sessionKey);
   // Bare keys omit a canonical agent; bind their advertised default owner so
   // same-epoch changes retire reads and presentation, independent of the picker.
-  return { ...identity, agentId: identity.agentId ?? resolveUiDefaultAgentId(state) };
+  return {
+    ...identity,
+    // DM thread event IDs are opaque even when their routing prefix is not.
+    sessionKey: matrixDmThreadEventId(sessionKey)
+      ? normalizeSessionKeyPreservingOpaquePeerIds(sessionKey)
+      : identity.sessionKey,
+    agentId: identity.agentId ?? resolveUiDefaultAgentId(state),
+  };
 }
 
 function branchDataScope(state: ChatState): string | undefined {

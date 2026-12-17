@@ -126,6 +126,58 @@ describe("chat pane retained presentation lifecycle", () => {
   }
 
   it.each(["input", "initial admission"])(
+    "retires opaque Matrix thread Versions through %s",
+    async (entry) => {
+      const from = "agent:main:matrix:direct:peer:thread:$Ab";
+      const to = "agent:main:matrix:direct:peer:thread:$ab";
+      const fixture = createMountedPanes([
+        { key: from, agentId: "main", kind: "direct", updatedAt: 1 },
+        { key: to, agentId: "main", kind: "direct", updatedAt: 1 },
+      ]);
+      const pane = fixture.mount(from);
+      await pane.updateComplete;
+      await vi.dynamicImportSettled();
+      const rows = [
+        { leafEntryId: "first-thread", headline: "First", active: true, messageCount: 1 },
+      ];
+      const list = vi.spyOn(pane.state.sessions, "listBranches").mockResolvedValue(rows);
+      const close = vi.fn();
+      pane.onHeaderVersionsOpenChange(true, close);
+      await vi.waitFor(() => expect(getChatBranchesQueryState(pane.state).status).toBe("ready"));
+      const receipt = getChatBranchesQueryState(pane.state);
+      const navigate = (key: string) => {
+        if (entry === "input") {
+          pane.sessionKey = key;
+          pane.synchronizeInputs({ sessionKey: true });
+        } else {
+          pane.setPaneSessionKey(key);
+        }
+      };
+
+      navigate("AGENT:MAIN:MATRIX:DIRECT:PEER:THREAD:$Ab");
+      await vi.dynamicImportSettled();
+      expect(close).not.toHaveBeenCalled();
+      expect(getChatBranchesQueryState(pane.state)).toBe(receipt);
+      expect(displayedChatSessionBranches(pane.state)).toEqual(rows);
+      expect(list).toHaveBeenCalledOnce();
+
+      navigate(to);
+      expect(pane.state.sessionKey).toBe(to);
+      expect(close).toHaveBeenCalledOnce();
+      expect(displayedChatSessionBranches(pane.state)).toEqual([]);
+      expect(getChatBranchesQueryState(pane.state).status).toBe("idle");
+      await vi.dynamicImportSettled();
+      expect(list).toHaveBeenCalledOnce();
+      pane.onHeaderVersionsOpenChange(true, vi.fn());
+      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+      expect(list.mock.calls).toEqual([
+        [from, {}],
+        [to, {}],
+      ]);
+    },
+  );
+
+  it.each(["input", "initial admission"])(
     "keeps open Versions through hello alias normalization and %s",
     async (entry) => {
       const fixture = createMountedPanes([

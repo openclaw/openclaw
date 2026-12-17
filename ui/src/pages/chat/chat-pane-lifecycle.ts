@@ -21,11 +21,7 @@ import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/
 import { listen } from "../../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveSessionKey } from "../../lib/sessions/navigation.ts";
-import {
-  parseAgentSessionKey,
-  resolveUiConversationIdentity,
-  uiConversationMatches,
-} from "../../lib/sessions/session-key.ts";
+import { parseAgentSessionKey } from "../../lib/sessions/session-key.ts";
 import { takeCreatedComposer } from "../new-session/creation-composer-registry.ts";
 import * as chatAvatars from "./chat-avatar.ts";
 import type { ChatCommandDispatchResult } from "./chat-commands.ts";
@@ -617,15 +613,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
         this.retireTranscriptReads();
       }
       if (nextSessionKey) {
-        // Navigation carries the selected global owner, unlike an unscoped event.
-        if (
-          !uiConversationMatches(
-            this.state,
-            this.state.sessionKey,
-            nextSessionKey,
-            resolveUiConversationIdentity(this.state, nextSessionKey).agentId,
-          )
-        ) {
+        if (!this.matchesSessionPresentation(nextSessionKey)) {
           this.forgetMobilePresentation();
         }
         this.sessionDiscussion.forgetState(nextSessionKey);
