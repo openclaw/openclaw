@@ -4,8 +4,6 @@ import os from "node:os";
 import path from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { GATEWAY_SERVER_CAPS } from "../../packages/gateway-protocol/src/server-capabilities.js";
-import { NODE_AGENT_CLI_INPUT_SUBMITTED } from "../infra/node-commands.js";
 import { logWarn } from "../logger.js";
 import type { CliBackendPlugin } from "../plugins/cli-backend.types.js";
 import { loadBundledPluginPublicArtifactModuleFromCandidatesSync } from "../plugins/public-surface-loader.js";
@@ -182,11 +180,6 @@ export async function runClaudeCliNodeCommand(params: {
         input:
           skillSession?.rewriteReferences(params.request.stdin ?? "") ?? params.request.stdin ?? "",
         secretInput: params.secretInput,
-        onInputSubmitted: () => {
-          if (params.client.serverCapabilities?.has(GATEWAY_SERVER_CAPS.NODE_CLI_INPUT_SUBMITTED)) {
-            void writeProgress(NODE_AGENT_CLI_INPUT_SUBMITTED);
-          }
-        },
         timeoutMs: params.timeoutMs ?? params.request.timeoutMs,
         noOutputTimeoutMs: params.request.idleTimeoutMs,
         captureOutput: false,

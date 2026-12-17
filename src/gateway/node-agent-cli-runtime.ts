@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { SystemRunApprovalPlan } from "../infra/exec-approvals.js";
-import {
-  NODE_AGENT_CLI_CLAUDE_RUN_COMMAND,
-  NODE_AGENT_CLI_INPUT_SUBMITTED,
-} from "../infra/node-commands.js";
+import { NODE_AGENT_CLI_CLAUDE_RUN_COMMAND } from "../infra/node-commands.js";
 import { getInProcessGatewayRequestContext } from "../plugins/runtime/gateway-request-scope.js";
 import {
   invokeNodeClaudeSkillRuntime,
@@ -30,7 +27,6 @@ export async function invokeNodeClaudeCliRun(params: {
   idleTimeoutMs: number;
   onProgress: (chunk: string) => void;
   onDispatchReady?: () => void;
-  onInputSubmitted?: () => void;
   signal?: AbortSignal;
   skillRuntime?: NodeClaudeSkillRuntime;
 }): Promise<NodeInvokeResult> {
@@ -70,13 +66,6 @@ export async function invokeNodeClaudeCliRun(params: {
     };
   }
   params.skillRuntime?.assertCurrent();
-  const onProgress = (chunk: string) => {
-    if (chunk === NODE_AGENT_CLI_INPUT_SUBMITTED) {
-      params.onInputSubmitted?.();
-    } else {
-      params.onProgress(chunk);
-    }
-  };
   const invocation: Parameters<typeof context.nodeRegistry.invoke>[0] = {
     nodeId: params.nodeId,
     expectedConnId: node.connId,
@@ -100,7 +89,7 @@ export async function invokeNodeClaudeCliRun(params: {
     timeoutMs: params.timeoutMs,
     idleTimeoutMs: params.idleTimeoutMs,
     idempotencyKey: randomUUID(),
-    onProgress,
+    onProgress: params.onProgress,
     onDispatchReady: params.onDispatchReady,
     authorizeDispatch: params.beforeDispatch
       ? async () => {
@@ -119,7 +108,7 @@ export async function invokeNodeClaudeCliRun(params: {
         registry: context.nodeRegistry,
         invocation,
         runtime: params.skillRuntime,
-        onProgress,
+        onProgress: params.onProgress,
       })
     : await context.nodeRegistry.invoke(invocation);
   if (

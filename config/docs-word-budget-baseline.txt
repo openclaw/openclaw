@@ -94,7 +94,7 @@ docs/concepts/usage-tracking.md	49
 docs/concepts/user-model.md	106
 docs/gateway/audit.md	60
 docs/gateway/background-process.md	82
-docs/gateway/cli-backends.md	120
+docs/gateway/cli-backends.md	121
 docs/gateway/cloud-sessions.md	36
 docs/gateway/cloud-workers/native-inference.md	32
 docs/gateway/cloud-workers/session-lifecycle.md	100

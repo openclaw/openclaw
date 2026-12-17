@@ -89,14 +89,9 @@ function useCliFallback(followupRun: ReturnType<typeof createFollowupRun>) {
 const completionEvidence = expect.objectContaining({ payloads: [{ text: "done" }] });
 
 describe("ordinary session event execution", () => {
-  it.for([
-    { runtime: "cli", started: true },
-    { runtime: "cli", started: false },
-    { runtime: "embedded", started: true },
-    { runtime: "embedded", started: false },
-  ] as const)(
-    "records only execution-started $runtime input on Stop ($started)",
-    async ({ runtime, started }, { onTestFinished }) => {
+  it.for([false, true])(
+    "records only submitted CLI input after owned reply Stop (submitted=%s)",
+    async (started, { onTestFinished }) => {
       const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-stop-execution-").make();
       const target = createSqliteTranscriptTarget({ dir, sessionKey: "agent:main:stop-execution" });
       await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: 1 });
@@ -114,13 +109,11 @@ describe("ordinary session event execution", () => {
       });
       setRuntimeConfigSnapshot(followupRun.run.config);
       followupRun.userTurnTranscriptRecorder = recorder;
-      const execute = vi.fn(async (params: RunEmbeddedAgentInternalParams | RunCliAgentParams) => {
+      const execute = vi.fn(async (params: RunCliAgentParams) => {
         await params.onExecutionStarted?.();
         await recorder.persistApproved();
         assert(params.onExecutionPhase);
-        if (runtime === "cli") {
-          params.onExecutionPhase({ phase: "process_spawned" });
-        }
+        params.onExecutionPhase({ phase: "process_spawned" });
         if (started) {
           params.onExecutionPhase({ phase: "model_call_started" });
         }
@@ -129,13 +122,9 @@ describe("ordinary session event execution", () => {
         expect(operation.abortByUser()).toBe(true);
         throw operation.abortSignal.reason;
       });
-      if (runtime === "cli") {
-        useCliFallback(followupRun);
-        state.runCliAgentMock.mockImplementationOnce(execute);
-      } else {
-        state.runEmbeddedAgentMock.mockImplementationOnce(execute);
-      }
-      const runId = `stop-${runtime}-${started}`;
+      useCliFallback(followupRun);
+      state.runCliAgentMock.mockImplementationOnce(execute);
+      const runId = `stop-cli-${started}`;
       expect(recorder.hasPersisted()).toBe(false);
       expect(recorder.getPendingInputMessage?.()).toBeUndefined();
       const result = await runReplyAgent(

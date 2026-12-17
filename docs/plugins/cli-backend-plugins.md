@@ -284,26 +284,26 @@ and off remain unchanged. The field follows the session, agent, and model fast-m
 settings; backends may map it to their native arguments or ignore it. A spawned
 process keeps that decision for the invocation; it does not receive raw `"auto"`.
 
-`prepareExecution(ctx)` can return an `executeV2` transport owning the CLI's
-protocol. It receives the prepared command, arguments, optional `argv0`,
-environment, prompt, session and tool availability, and yields structured stream
-records. Preserve the command, `argv0` and interpreter/script prefix in `args`;
-`argv0` preserves PATH shim names.
+Call optional `ctx.onInputSubmitted?.()` once after the first prompt successfully
+reaches native transport, not during setup. This confirms pre-output Stop replay;
+legacy scheduled lifecycle still begins at plugin entry.
 
-`promptContext.prependContext` and `appendContext` carry private prompt additions
-and bounded saved notes, not operator-authored input. Quoted notes may repeat on resume;
-they do not prove prior native consumption. Deliver them through the native
-private-context mechanism. Policy and observation hooks still receive the complete
-logical prompt. `promptOrigin: "host"` marks host-generated or forwarded input;
-use the native non-user marker to avoid attributing it to the operator.
-
-Call optional `ctx.onInputSubmitted?.()` exactly once, immediately after the first
-prompt is successfully submitted to the native transport. Initialization, process
-creation and capability registration do not count. Older plugins remain runnable
-without this callback and retain scheduled lifecycle handoff at plugin entry.
-The callback confirms pre-output submission for Stop replay; entry alone does not.
-
-Native tool actions must use the provided, run-bound
+`prepareExecution(ctx)` may return an `executeV2` transport when a
+backend owns the installed CLI's protocol or SDK integration. The transport
+receives the exact prepared command, arguments, optional `argv0`, environment,
+prompt, session, and tool availability; it yields the backend's existing structured
+stream records. Preserve the prepared command, `argv0`, and interpreter or script
+prefix in `args` when constructing the CLI invocation. `argv0` preserves
+the invocation name of a PATH shim. Optional `promptContext.prependContext` and `promptContext.appendContext`
+are private prompt-build additions and bounded saved session notes, separate from
+the ordinary `prompt`. Saved notes are quoted reference data and may repeat on
+resumed turns; they do not assert that a native turn previously consumed them. Transport
+them through the native runtime's private context mechanism; never record them as
+operator-authored input. OpenClaw's policy and observation hooks still receive the
+complete logical prompt. `promptOrigin: "host"` marks input OpenClaw generated
+or forwarded from another session, such as a command completion, cron run, restart
+recovery or subagent completion; mark it with the native runtime's non-user input
+marker, if it has one, so native history does not attribute it to the operator. Native tool actions must use the provided, run-bound
 `requestToolPermission` callback rather than creating independent approval
 authority. OpenClaw retains cancellation, watchdogs, session policy, and MCP
 grant ownership. `CliBackendExecuteContextV2.worktrees` supplies separately

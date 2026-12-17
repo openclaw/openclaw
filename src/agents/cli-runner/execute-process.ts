@@ -408,7 +408,6 @@ export async function executeCliProcess(params: {
       const nodeRun = await executeNodeClaudeRun({
         context,
         onDispatch: onLaunch,
-        onInputSubmitted: params.events.signalModelCallStarted,
         nodePlacement: params.nodePlacement,
         executionArgs: params.resolveExecutionArgs(),
         stdinPayload: params.stdin ?? "",

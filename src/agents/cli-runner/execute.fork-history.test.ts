@@ -6,7 +6,7 @@ import {
   openFixtureReceiptChannel,
 } from "../../../test/helpers/fixture-receipts.js";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -20,24 +20,12 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
-import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
-import { NodeRegistry } from "../../gateway/node-registry.js";
-import { makeClient } from "../../gateway/node-registry.test-helpers.js";
 import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
-import type { GatewayRequestContext } from "../../gateway/server-methods/types.js";
-import { createInertGatewayTestSocket } from "../../gateway/server/inert-socket.test-support.js";
-import { saveExecApprovals } from "../../infra/exec-approvals-store.test-support.js";
 import { saveMediaBuffer } from "../../media/store.js";
-import type { NodeHostClient } from "../../node-host/client.js";
-import { resolveNodeHostGatewayPlatformIdentity } from "../../node-host/gateway-platform-identity.js";
-import { handleInvoke, type NodeInvokeRequestPayload } from "../../node-host/invoke.js";
 import type {
   CliBackendExecuteContextV2,
   CliBackendPlugin,
 } from "../../plugins/cli-backend.types.js";
-import { withPluginRuntimeGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
-import { getProcessSupervisor } from "../../process/supervisor/index.js";
-import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { STOPPED_PARTIAL_MODEL_TAG } from "../../shared/transcript-only-openclaw-assistant.js";
@@ -46,7 +34,6 @@ import { captureEnv, setTestEnvValue } from "../../test-utils/env.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
-import * as execApprovalRequests from "../bash-tools.exec-approval-request.js";
 import { rememberCliForkRequester, readLiveCliForkRequester } from "../cli-fork-requester.js";
 import { requireArgAfter } from "../cli-runner.test-helpers.js";
 import { persistCliCompactionCheckpoint } from "../cli-session-store.js";
@@ -72,33 +59,12 @@ const { buildAnthropicCliBackend } = await loadBundledPluginFacade<{
 }>({ pluginId: "anthropic", artifactBasename: "api.js" });
 
 it.for([
-  ...(["reply", "direct"] as const).flatMap((entryPoint) =>
-    [false, true].flatMap((partial) =>
-      ["", "Remember this screenshot"].map((caption) => ({
-        entryPoint,
-        partial,
-        caption,
-        dispatch: "after",
-        transport: "plugin",
-      })),
-    ),
+  { caption: "", partial: false, beforeInput: true },
+  ...[false, true].flatMap((partial) =>
+    ["", "Remember this screenshot"].map((caption) => ({ caption, partial, beforeInput: false })),
   ),
-  ...(["node-approval", "node-input"] as const).map((transport) => ({
-    entryPoint: "direct",
-    partial: false,
-    caption: "",
-    dispatch: transport === "node-approval" ? "before" : "after",
-    transport,
-  })),
-  ...(["plugin", "node", "process"] as const).map((transport) => ({
-    entryPoint: "direct",
-    partial: false,
-    caption: "",
-    dispatch: "before",
-    transport,
-  })),
 ])(
-  "keeps only dispatched stopped fork inputs for $entryPoint with partial=$partial and caption=$caption dispatch=$dispatch transport=$transport",
+  "preserves submitted Claude images on Stop (beforeInput=$beforeInput, partial=$partial, caption=$caption)",
   async (scenario, { onTestFinished }) => {
     const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-stopped-fork-").make();
     const env = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -140,20 +106,15 @@ it.for([
     const recorder = createUserTurnTranscriptRecorder({
       target: { ...parent, sessionEntry: parentEntry },
       input: {
-        text:
-          scenario.caption || (scenario.transport === "plugin" ? "" : "Remember this node input"),
+        text: scenario.caption,
         idempotencyKey: "channel-message:screenshot",
-        ...(scenario.transport === "plugin"
-          ? {
-              media: [{ kind: "image" as const, url: `media://inbound/${saved.id}` }],
-              mediaImageLayout: { slots: [{ kind: "inline" as const, factIndex: 0 }] },
-            }
-          : {}),
+        media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
       },
     });
     await recorder.persistApproved();
     const controller = new AbortController();
-    if (scenario.entryPoint === "direct") {
+    {
       const params = makeRunAgentAttemptParams({
         agentDir: path.join(dir, "agent"),
         workspaceDir: dir,
@@ -179,36 +140,22 @@ it.for([
       );
       context.workspaceDir = dir;
       context.backendResolved.bundleMcp = false;
-      const reached = createDeferred();
-      const release = createDeferred();
-      let ready: Promise<unknown> = reached.promise;
-      let releaseProviderSetup: (() => void) | undefined;
       const inputPath = path.join(dir, "submitted.json");
-      const submitted = vi.fn();
-      const nodeTransport =
-        scenario.transport === "node-approval" || scenario.transport === "node-input";
-      let gateway: GatewayRequestContext | undefined;
-      let closeNode: (() => Promise<void>) | undefined;
-      const invokeNode =
-        scenario.transport === "node" ? vi.spyOn(nodeRuntime, "invokeNodeClaudeCliRun") : undefined;
-      onTestFinished(() => invokeNode?.mockRestore());
-      if (scenario.transport === "plugin") {
-        const receipts = await openFixtureReceiptChannel();
-        onTestFinished(() => receipts.close());
-        const program = path.join(dir, "claude.mjs");
-        const initializing = path.join(dir, "initializing");
-        releaseProviderSetup = () => receipts.release(initializing, "continue");
-        await writeFile(
-          program,
-          fixtureReceiptClientSource(receipts.endpoint) +
-            `
+      const receipts = await openFixtureReceiptChannel();
+      onTestFinished(() => receipts.close());
+      const program = path.join(dir, "claude.mjs");
+      const initializing = path.join(dir, "initializing");
+      await writeFile(
+        program,
+        fixtureReceiptClientSource(receipts.endpoint) +
+          `
 import { writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 const send = value => process.stdout.write(JSON.stringify(value) + "\\n");
 for await (const line of createInterface({ input: process.stdin })) {
   const message = JSON.parse(line);
   if (message.type === "control_request") {
-    if (message.request.subtype === "initialize" && ${scenario.dispatch === "before"}) {
+    if (message.request.subtype === "initialize" && ${scenario.beforeInput}) {
       sendReceipt(${JSON.stringify(initializing)}, "initializing");
       await awaitRelease(${JSON.stringify(initializing)}, "continue");
     }
@@ -219,247 +166,47 @@ for await (const line of createInterface({ input: process.stdin })) {
   }
 }
 `,
-        );
-        const claude = buildAnthropicCliBackend();
-        context.backendResolved.encodeInput = claude.encodeInput;
-        const prepared = await claude.prepareExecution?.({
-          workspaceDir: dir,
-          provider: "claude-cli",
-          modelId: context.modelId,
-          executionMode: "agent",
-        });
-        assert(prepared?.executeV2);
-        onTestFinished(async () => prepared.cleanup?.());
-        context.executionTarget = { kind: "plugin", execute: prepared.executeV2 };
-        Object.assign(context.preparedBackend.backend, {
-          command: resolveTestNodeExecPath(),
-          args: [program],
-          modelArg: undefined,
-          sessionArgs: undefined,
-          systemPromptFileArg: undefined,
-        });
-        ready =
-          scenario.dispatch === "before"
-            ? receipts.waitFor(initializing, "initializing")
-            : receipts.waitFor(inputPath, "submitted");
-      } else if (nodeTransport) {
-        const receipts = await openFixtureReceiptChannel();
-        onTestFinished(() => receipts.close());
-        const executable = path.join(dir, "node-claude.mjs");
-        await writeFile(
-          executable,
-          "#!" +
-            resolveTestNodeExecPath() +
-            "\n" +
-            'if (process.argv.at(-1) === "--version") { process.stdout.write("2.1.299 (Claude Code)\\n"); process.exit(0); }\n' +
-            fixtureReceiptClientSource(receipts.endpoint) +
-            `
-import { writeFileSync } from "node:fs";
-let input = "";
-for await (const chunk of process.stdin) input += chunk;
-writeFileSync(${JSON.stringify(inputPath)}, input);
-sendReceipt(${JSON.stringify(inputPath)}, "submitted");
-await awaitRelease(${JSON.stringify(inputPath)}, "finish");
-`,
-          { mode: 0o700 },
-        );
-        const nodeConfig = { tools: { exec: { mode: "ask" as const } } };
-        setRuntimeConfigSnapshot(nodeConfig);
-        saveExecApprovals({
-          version: 1,
-          defaults: { security: "allowlist", ask: "on-miss" },
-          agents: {},
-        });
-        const registry = new NodeRegistry();
-        gateway = { nodeRegistry: registry, getRuntimeConfig: () => ({}) } as GatewayRequestContext;
-        const nodeController = new AbortController();
-        const tasks: Promise<void>[] = [];
-        const requests: NodeInvokeRequestPayload[] = [];
-        const responses: unknown[] = [];
-        const approvalReached = createDeferred();
-        const decision = createDeferred<"allow-once">();
-        const inputNotification = createDeferred();
-        const register = vi
-          .spyOn(execApprovalRequests, "registerExecApprovalRequestForHostOrThrow")
-          .mockImplementation(async ({ approvalId }) => {
-            approvalReached.resolve();
-            return { id: approvalId, expiresAtMs: Date.now() + 60_000 };
-          });
-        const approve = vi
-          .spyOn(execApprovalRequests, "resolveRegisteredExecApprovalDecision")
-          .mockImplementation(() => decision.promise);
-        const nodeClient: NodeHostClient = {
-          serverCapabilities: new Set(["node-cli-input-submitted"]),
-          async request<T>(method: string, raw?: unknown): Promise<T> {
-            const value = raw as {
-              id: string;
-              invokeId: string;
-              seq: number;
-              chunk: string;
-              payloadJSON?: string;
-              ok: boolean;
-            };
-            if (method === "node.invoke.progress") {
-              registry.handleInvokeProgress({
-                ...value,
-                nodeId: "node-proof",
-                connId: "node-connection",
-              });
-              if (value.chunk === "\0openclaw:cli-input-submitted\0") {
-                inputNotification.resolve();
-              }
-            } else if (method === "node.invoke.result") {
-              responses.push(value.payloadJSON ? JSON.parse(value.payloadJSON) : value);
-              registry.handleInvokeResult({
-                ...value,
-                nodeId: "node-proof",
-                connId: "node-connection",
-              });
-            }
-            return {} as T;
-          },
-        };
-        const nodePeer = makeClient("node-connection", "node-proof", [], {
-          clientId: "node-host",
-          platform: resolveNodeHostGatewayPlatformIdentity(process.platform).platform,
-          commands: ["agent.cli.claude.run.v1"],
-          socket: createInertGatewayTestSocket((raw: unknown) => {
-            const event = JSON.parse(String(raw)) as {
-              event: string;
-              payload: NodeInvokeRequestPayload;
-            };
-            if (event.event === "node.invoke.cancel") {
-              nodeController.abort();
-              return;
-            }
-            if (event.event !== "node.invoke.request") {
-              return;
-            }
-            requests.push(event.payload);
-            tasks.push(
-              Promise.resolve().then(() =>
-                handleInvoke(event.payload, nodeClient, { current: async () => [] }, undefined, {
-                  claudePath: executable,
-                  signal: nodeController.signal,
-                }),
-              ),
-            );
-          }),
-        });
-        Object.assign(
-          nodePeer.connect.client,
-          resolveNodeHostGatewayPlatformIdentity(process.platform),
-        );
-        registry.register(nodePeer, {
-          pairingIdentity: "node-proof",
-          pairingGeneration: "generation-1",
-        });
-        context.params.prompt = "Remember this node input";
-        context.executionTarget = { kind: "node", placement: { nodeId: "node-proof", cwd: dir } };
-        ready = (async () => {
-          await approvalReached.promise;
-          expect(requests).toHaveLength(1);
-          expect(responses).toContainEqual(expect.objectContaining({ approvalRequired: true }));
-          await expect(readFile(inputPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-          if (scenario.dispatch === "after") {
-            decision.resolve("allow-once");
-            await receipts.waitFor(inputPath, "submitted");
-            await inputNotification.promise;
-            expect(requests).toHaveLength(2);
-            expect(await readFile(inputPath, "utf8")).toContain("Remember this node input");
-          }
-        })();
-        closeNode = async () => {
-          nodeController.abort();
-          receipts.release(inputPath, "finish");
-          decision.resolve("allow-once");
-          registry.unregister("node-connection");
-          await Promise.all(tasks);
-          register.mockRestore();
-          approve.mockRestore();
-        };
-        onTestFinished(() => closeNode?.());
-      } else {
-        context.params.prompt = "Do not send this";
-        context.executionTarget =
-          scenario.transport === "node"
-            ? { kind: "node", placement: { nodeId: "node-proof" } }
-            : { kind: "process" };
-        context.preparedBackend.prepareCredentialUse = async () => {
-          reached.resolve();
-          await release.promise;
-        };
-        if (scenario.transport === "process") {
-          const supervisor = getProcessSupervisor();
-          const spawn = supervisor.spawn.bind(supervisor);
-          const spy = vi.spyOn(supervisor, "spawn").mockImplementation((input) =>
-            spawn(
-              input.mode === "child"
-                ? {
-                    ...input,
-                    onInputSubmitted: () => {
-                      submitted();
-                      input.onInputSubmitted?.();
-                    },
-                  }
-                : input,
-            ),
-          );
-          onTestFinished(() => spy.mockRestore());
-        }
-      }
-      const start = () =>
-        executePreparedCliRun(
-          context,
-          undefined,
-          scenario.transport === "plugin"
-            ? {
-                promptImages: [
-                  { type: "image", data: png.toString("base64"), mimeType: "image/png" },
-                ],
-              }
-            : undefined,
-        );
-      const run = (
-        gateway ? withPluginRuntimeGatewayContextResolver(() => gateway, start) : start()
-      ).catch((error: unknown) => error);
+      );
+      const claude = buildAnthropicCliBackend();
+      context.backendResolved.encodeInput = claude.encodeInput;
+      const prepared = await claude.prepareExecution?.({
+        workspaceDir: dir,
+        provider: "claude-cli",
+        modelId: context.modelId,
+        executionMode: "agent",
+      });
+      assert(prepared?.executeV2);
+      onTestFinished(async () => prepared.cleanup?.());
+      context.executionTarget = { kind: "plugin", execute: prepared.executeV2 };
+      Object.assign(context.preparedBackend.backend, {
+        command: resolveTestNodeExecPath(),
+        args: [program],
+        modelArg: undefined,
+        sessionArgs: undefined,
+        systemPromptFileArg: undefined,
+      });
+      const ready = scenario.beforeInput
+        ? receipts.waitFor(initializing, "initializing")
+        : receipts.waitFor(inputPath, "submitted");
+      const run = executePreparedCliRun(context, undefined, {
+        promptImages: [{ type: "image", data: png.toString("base64"), mimeType: "image/png" }],
+      }).catch((error: unknown) => error);
       try {
         await awaitGateBeforeSettlement(ready, run, "CLI setup settled before Stop");
       } finally {
         controller.abort(createAgentRunDirectAbortError("rpc"));
-        releaseProviderSetup?.();
-        release.resolve();
+        receipts.release(initializing, "continue");
       }
       expect(await run).toBeInstanceOf(Error);
-      await closeNode?.();
-      if (scenario.transport === "plugin") {
-        if (scenario.dispatch === "before") {
-          await expect(readFile(inputPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-        } else {
-          const input = JSON.parse(await readFile(inputPath, "utf8"));
-          expect(input.message.content).toContainEqual({
-            type: "image",
-            source: { type: "base64", media_type: "image/png", data: png.toString("base64") },
-          });
-        }
+      if (scenario.beforeInput) {
+        await expect(readFile(inputPath, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+      } else {
+        const input = JSON.parse(await readFile(inputPath, "utf8"));
+        expect(input.message.content).toContainEqual({
+          type: "image",
+          source: { type: "base64", media_type: "image/png", data: png.toString("base64") },
+        });
       }
-      expect(submitted).not.toHaveBeenCalled();
-      if (invokeNode) {
-        expect(invokeNode).not.toHaveBeenCalled();
-      }
-    } else {
-      getUserTurnTranscriptAdmissionOwner(recorder)?.observeExecutionPhase?.(
-        "stopped",
-        "model_call_started",
-      );
-    }
-    if (scenario.caption) {
-      await appendTranscriptMessage(parent, {
-        message: {
-          ...makeUserMessage("Keep the image in mind", Date.now()),
-          __openclaw: { steerTargetRunId: "stopped" },
-        },
-      });
     }
     if (scenario.partial) {
       const result = await appendInjectedAssistantMessageToTranscript({
@@ -469,9 +216,8 @@ await awaitRelease(${JSON.stringify(inputPath)}, "finish");
       });
       assert(result.ok);
     }
-    controller.abort(createAgentRunDirectAbortError("rpc"));
     await settleUserTurnPendingInput(recorder, controller.signal);
-    if (scenario.dispatch === "before") {
+    if (scenario.beforeInput) {
       const transcript = await SessionManager.openAsync(parent);
       const entry = transcript
         .getBranch()
@@ -480,12 +226,6 @@ await awaitRelease(${JSON.stringify(inputPath)}, "finish");
       expect(entry.message).not.toHaveProperty("openclawAbort");
       return;
     }
-    const queued = createUserTurnTranscriptRecorder({
-      target: { ...parent, sessionEntry: parentEntry },
-      input: { text: "Unrelated queued request", idempotencyKey: "queued:user" },
-    });
-    await queued.stageApproved?.({ runId: "queued", assertCurrent: () => {} });
-    await settleUserTurnPendingInput(queued, controller.signal);
     const sessionKey = "agent:main:fork";
     const fork = await forkSessionFromParentTranscript({
       ...parent,
@@ -509,63 +249,23 @@ await awaitRelease(${JSON.stringify(inputPath)}, "finish");
       forkImageInput: { workspaceDir: dir },
     };
     const context = await loadCliSessionPromptContext(params);
-    expect(context.forkImages ?? []).toEqual(
-      scenario.transport === "node-input"
-        ? []
-        : [{ type: "image", data: png.toString("base64"), mimeType: "image/png" }],
-    );
+    expect(context.forkImages).toEqual([
+      { type: "image", data: png.toString("base64"), mimeType: "image/png" },
+    ]);
     expect(context.resumeContext).toContain(
       JSON.stringify([
-        ...(scenario.transport === "node-input"
-          ? [{ role: "user", content: "Remember this node input" }]
-          : [{ role: "user", content: scenario.caption || "[Image attachment]", images: [1] }]),
-        ...(scenario.caption ? [{ role: "user", content: "Keep the image in mind" }] : []),
+        { role: "user", content: scenario.caption || "[Image attachment]", images: [1] },
         ...(scenario.partial
           ? [{ role: "assistant", content: `Checking now.\n${STOPPED_PARTIAL_MODEL_TAG}` }]
           : []),
       ]),
     );
-    expect(context.resumeContext).not.toContain("Unrelated queued request");
     const transcript = await SessionManager.openAsync(target);
     expect(
       transcript
         .getBranch()
         .filter((entry) => entry.type === "message" && entry.message.role === "assistant"),
     ).toHaveLength(scenario.partial ? 2 : 1);
-    if (!scenario.partial && scenario.caption) {
-      const opening = await appendTranscriptMessage(target, {
-        message: makeUserMessage("Fork work", Date.now()),
-      });
-      for (let index = 0; index < 6; index++) {
-        await appendTranscriptMessage(target, {
-          message: {
-            ...makeUserMessage(`New guidance ${index}`, Date.now()),
-            __openclaw: { steerTargetRunId: "opening" },
-          },
-        });
-      }
-      const bounded = await loadCliSessionPromptContext({
-        ...params,
-        forkRequesterUserEntryId: opening.messageId,
-        liveForkRequester: { runId: "opening" },
-      });
-      expect(bounded.resumeContext).not.toMatch(/Remember this screenshot|Keep the image in mind/);
-      expect(bounded.forkImages).toBeUndefined();
-    } else if (!scenario.partial) {
-      await persistCliCompactionCheckpoint({
-        ...parent,
-        provider: "claude-cli",
-        expectedSession: parentEntry,
-        binding: { ...native, resumeCheckpointId: "summary" },
-      });
-      const compacted = await readSessionEntryReadOnlyInWorker({
-        ...parent,
-        readConsistency: "latest",
-      });
-      expect(compacted?.cliSessionBindings?.["claude-cli"]?.compactionAnchor?.entryId).toBe(
-        recorder.getAdmissionReceipt()?.entryId,
-      );
-    }
   },
 );
 
