@@ -694,6 +694,7 @@ export async function tryReuseCodexLiveThread(
       modelProvider,
       nativeHookRelayGeneration,
       environmentSelectionFingerprint,
+      webSearchThreadConfigFingerprint: options.webSearchThreadConfigFingerprint,
       ...(refreshesInstructions ? { threadPolicyFingerprint: undefined } : {}),
     };
     const committed =

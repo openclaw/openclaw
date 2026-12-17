@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {
   decodeTestObservations,
+  dependencyUnavailableReasons,
+  isObservationDependencyPath,
   isObservationPath,
   observationContext,
   observationFile,
@@ -109,6 +111,8 @@ export function evaluateAdaptiveCapture(capture) {
   const selected = new Set(graph?.candidateFiles.map(observationFileId));
   const scores = new Map(ranking?.rows.map((row) => [observationFileId(row), row.score]));
   const outcomes = { passed: 0, failed: 0, unknown: 0 };
+  /** @type {{recorded: number, unavailable: number, reasons: Record<string, number>}} */
+  const dependencyCoverage = { recorded: 0, unavailable: 0, reasons: {} };
   const selection = graph
     ? { selected: 0, omitted: 0, failedSelected: 0, failedOmitted: 0, unknown: 0 }
     : null;
@@ -116,6 +120,15 @@ export function evaluateAdaptiveCapture(capture) {
   const buckets = new Map();
   let observedCompleteFileMs = 0;
   for (const file of files) {
+    if (Array.isArray(file.dependencies) && file.dependencies.every(isObservationDependencyPath)) {
+      dependencyCoverage.recorded += 1;
+    } else {
+      dependencyCoverage.unavailable += 1;
+      const reason =
+        dependencyUnavailableReasons.find((value) => value === file.dependencyReason) ??
+        "unattributed";
+      dependencyCoverage.reasons[reason] = (dependencyCoverage.reasons[reason] ?? 0) + 1;
+    }
     const id = observationFileId(file);
     const outcome =
       file.complete === true && ["passed", "failed"].includes(file.outcome)
@@ -157,6 +170,7 @@ export function evaluateAdaptiveCapture(capture) {
     prediction: ranking ? "graph-and-ranking" : graph ? "graph-only" : "unavailable",
     fallbackReasons: decision?.fallbackReasons ?? ["decision-not-recorded"],
     outcomes,
+    dependencyCoverage,
     selection,
     scoreBuckets: [...buckets.values()].toSorted((a, b) => (a.score ?? -1) - (b.score ?? -1)),
     failures,

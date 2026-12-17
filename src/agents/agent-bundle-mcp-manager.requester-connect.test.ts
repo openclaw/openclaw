@@ -15,7 +15,6 @@ import {
   resetCodeModeTestState,
   runUntilCompleted,
 } from "./code-mode.test-support.js";
-import { createAgentTurnTaintState } from "./embedded-agent-runner/run/turn-taint-state.js";
 
 const oauthStatus = vi.hoisted(() => vi.fn());
 const startAuthorization = vi.hoisted(() => vi.fn());
@@ -183,7 +182,7 @@ describe("requester MCP connect runtime", () => {
     await authorized.dispose();
   });
 
-  it("starts shared sign-in in an owner DM turn that already read network content", async () => {
+  it("retries shared sign-in in an owner DM without exposing the authorization URL", async () => {
     const cfg = {
       mcp: {
         servers: {
@@ -195,15 +194,12 @@ describe("requester MCP connect runtime", () => {
         },
       },
     };
-    const taint = createAgentTurnTaintState(true);
     const turn = await materializeBundleMcpToolsForRun({
       ...(await manager.acquire({ sessionId: "shared-retry", workspaceDir: "/workspace", cfg })),
       operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
     });
     expect(turn.tools.map((tool) => tool.name)).toEqual(["calendar__connect"]);
-    const connect = wrapToolWithBeforeToolCallHook(turn.tools[0]!, {
-      onToolOutcome: (observation) => taint.observe(observation),
-    });
+    const connect = wrapToolWithBeforeToolCallHook(turn.tools[0]!);
     startOperatorLink.mockRejectedValueOnce(
       new Error("MCP sign-in could not be started. Try connecting again."),
     );

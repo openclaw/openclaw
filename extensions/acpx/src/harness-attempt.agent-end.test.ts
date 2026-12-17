@@ -244,17 +244,18 @@ async function runAttempt(
   );
 }
 
-it("forwards the current profile and hook envelope across native compaction and cold resume", async () => {
+it("refreshes ACP profile and hook instructions across review mode, compaction and cold resume", async () => {
   await withProcessRuntime("acpx-profile", async ({ runtime, create, store, directory }) => {
     streamMock.consume.mockImplementation(actualStream.consumeAcpTurnStream);
     let replace = false;
+    let rule = 0;
     initializeGlobalHookRunner(
       createMockPluginRegistry([
         {
           hookName: "before_prompt_build",
           handler: () => ({
-            prependSystemContext: "PRE-RULE",
-            appendSystemContext: "POST-RULE",
+            prependSystemContext: `PRE-RULE-${rule}`,
+            appendSystemContext: `POST-RULE-${rule}`,
             ...(replace ? { systemPrompt: "REPLACEMENT-RULE" } : {}),
           }),
         },
@@ -276,6 +277,7 @@ it("forwards the current profile and hook envelope across native compaction and 
     let nativeId: string | undefined;
     const seen: string[] = [];
     const turn = async (n: number, profile: string) => {
+      rule = n;
       const prompt = `TURN-${n}`;
       const config = { agents: { defaults: { modelProfile: profile } } };
       const entryId = `user-${n}`;
@@ -341,12 +343,12 @@ it("forwards the current profile and hook envelope across native compaction and 
           : [];
       expect(
         text.match(
-          /PRE-RULE|POST-RULE|CALLER-RULE|REPLACEMENT-RULE|<persona_latch>|Warm, collaborative, quietly supportive teammate\.|TURN-\d+/gu,
+          /(?:PRE|POST)-RULE(?:-\d+)?|CALLER-RULE|REPLACEMENT-RULE|<persona_latch>|Warm, collaborative, quietly supportive teammate\.|TURN-\d+/gu,
         ),
       ).toEqual([
-        "PRE-RULE",
+        `PRE-RULE-${n}`,
         ...(replace ? ["REPLACEMENT-RULE"] : [...guidance, "CALLER-RULE"]),
-        "POST-RULE",
+        `POST-RULE-${n}`,
         prompt,
       ]);
       expect(text.endsWith(`Current turn:\n${prompt}`)).toBe(true);
@@ -354,13 +356,23 @@ it("forwards the current profile and hook envelope across native compaction and 
       return peer;
     };
 
+    const ensure = vi.spyOn(runtime, "ensureSession");
     await turn(1, "openclaw/base");
-    await turn(2, "openclaw/gpt-5");
+    const handle = await ensure.mock.results[0]!.value;
+    await runtime.setMode({ handle, mode: "review" });
+    expect(await turn(2, "openclaw/gpt-5")).toMatchObject({
+      promptModes: ["normal", "review", "review"],
+    });
+    await runtime.setMode({ handle, mode: "normal" });
+    expect(await turn(3, "openclaw/base")).toMatchObject({
+      promptModes: ["normal", "review", "review", "normal"],
+    });
+    await turn(4, "openclaw/gpt-5");
     await runtime.shutdown();
     current = create();
-    expect((await turn(3, "openclaw/base")).loadedMcpServers).toBeDefined();
+    expect((await turn(5, "openclaw/base")).loadedMcpServers).toBeDefined();
     replace = true;
-    await turn(4, "openclaw/gpt-5");
+    await turn(6, "openclaw/gpt-5");
   });
 }, 25_000);
 
