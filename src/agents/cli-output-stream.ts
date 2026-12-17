@@ -615,6 +615,22 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       }
     }
 
+    if (claudeStreamJson && assistant) {
+      const content = Array.isArray(assistant.content) ? assistant.content : [];
+      for (const block of content) {
+        if (!isRecord(block) || !isClaudeToolUseBlockType(block.type)) {
+          continue;
+        }
+        const toolCallId = typeof block.id === "string" ? block.id.trim() : "";
+        const name = typeof block.name === "string" ? block.name.trim() : "";
+        if (toolCallId && name) {
+          nativeReplies.markCommentary(
+            claudeSnapshotEndsAtTool(content, toolCallId) ? undefined : nativeId,
+          );
+        }
+      }
+    }
+
     if (trackTools) {
       if (geminiStreamJson && reportToolEvents) {
         dispatchGeminiCliStreamingToolEvent({
@@ -633,8 +649,8 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         const atToolBoundary =
           claudeStreamJson &&
           (!assistant || claudeSnapshotEndsAtTool(assistant.content, tool.toolCallId));
-        if (claudeStreamJson) {
-          nativeReplies.markCommentary(atToolBoundary ? undefined : nativeId);
+        if (claudeStreamJson && !assistant) {
+          nativeReplies.markCommentary();
         }
         if (atToolBoundary) {
           const offset = Math.max(coveredThrough, currentMessageStart);

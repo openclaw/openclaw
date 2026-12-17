@@ -14,7 +14,14 @@ import { withEnvAsync } from "../test-utils/env.js";
 import { useSessionStoreTempDirs } from "../test-utils/session-state-cleanup.js";
 import type { CliNativeReply, CliOutput } from "./cli-output-contracts.js";
 import { transformCliResultText } from "./cli-output-results.js";
-import { createClaudeParser, joinJsonlFrames } from "./cli-output.test-helpers.js";
+import {
+  claudeBlockStart,
+  claudeBlockStop,
+  claudeStreamEvent,
+  claudeTextDelta,
+  createClaudeParser,
+  joinJsonlFrames,
+} from "./cli-output.test-helpers.js";
 import { runPreparedCliAgent } from "./cli-runner.js";
 import { buildPreparedCliRunContext } from "./cli-runner.test-helpers.js";
 import { createCliTurnInterruptRequest } from "./cli-runner/execute-turn-interrupt.js";
@@ -54,6 +61,192 @@ async function prepareHistoryRun(sessionId: string, runId: string) {
   });
   return { target, context };
 }
+
+it("keeps late native tool snapshots hideable after streamed tool deduplication", async () => {
+  const { target, context } = await prepareHistoryRun("late-tool", "late-tool-run");
+  const replies = new Map<string, CliNativeReply>();
+  const parser = createClaudeParser({
+    onNativeReply: (reply) => replies.set(reply.externalId, reply),
+  });
+  const note = { type: "text", text: "Checking." };
+  const tool = { type: "tool_use", id: "tool-T", name: "Read", input: {} };
+  const snapshot = (uuid: string, content: unknown[], id = "message-1") => ({
+    type: "assistant",
+    uuid,
+    message: { id, role: "assistant", stop_reason: null, content },
+  });
+  parser.push(
+    joinJsonlFrames(
+      { type: "system", subtype: "init", session_id: "native-late" },
+      snapshot("A", [note]),
+      claudeBlockStart(tool, 1),
+      claudeBlockStop(1),
+      snapshot("B", [note, tool]),
+      {
+        type: "user",
+        uuid: "tool-result",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "tool-T", content: "Read." }],
+        },
+      },
+      snapshot("final", [{ type: "text", text: "Done." }], "message-2"),
+      { type: "result", subtype: "success", result: "Done." },
+      "",
+    ),
+  );
+  parser.finish();
+  expect(parser.getErrorText()).toBeNull();
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected completed parsed output");
+  }
+  expect(output.errorText).toBeUndefined();
+  execute.mockImplementationOnce(async (_context, _session, options) => {
+    for (const reply of replies.values()) {
+      options?.onNativeReply?.(reply);
+    }
+    return output;
+  });
+  await runPreparedCliAgent(context);
+  const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
+  expect(history).toHaveLength(3);
+  expect(history).toMatchObject([
+    { __openclaw: { externalId: "A" }, content: [{ type: "text", text: note.text }] },
+    { __openclaw: { externalId: "B" }, content: [{ type: "text", text: note.text }] },
+    { __openclaw: { externalId: "final" }, content: [{ type: "text", text: "Done." }] },
+  ]);
+  expect(history[2]).not.toHaveProperty("openclawStreamFallback");
+  expect(history.slice(0, 2)).toMatchObject([
+    { openclawStreamFallback: { source: "segment", replacementText: note.text } },
+    { openclawStreamFallback: { source: "segment", replacementText: note.text } },
+  ]);
+});
+
+it.each([
+  { label: "identical streamed blocks", texts: ["ha", "ha"], streamed: true, answer: "haha" },
+  {
+    label: "native-only split",
+    texts: ["Hello ", "world"],
+    streamed: false,
+    answer: "Hello world",
+  },
+  {
+    label: "cumulative and native-only fragments",
+    texts: ["Hello ", "Hello world", "!"],
+    streamed: false,
+    answer: "Hello world!",
+  },
+  {
+    label: "outer whitespace",
+    texts: [" Hello ", "world\n"],
+    streamed: false,
+    answer: "Hello world",
+  },
+])("keeps held native text blocks visible ($label)", async ({ texts, streamed, answer }) => {
+  const { target, context } = await prepareHistoryRun("same-blocks", "same-blocks-run");
+  const replies = new Map<string, CliNativeReply>();
+  const parser = createClaudeParser({
+    onNativeReply: (reply) => replies.set(reply.externalId, reply),
+  });
+  parser.push(
+    joinJsonlFrames(
+      { type: "system", subtype: "init", session_id: "native-same-blocks" },
+      claudeStreamEvent({ type: "message_start", message: { id: "held-message" } }),
+      "",
+    ),
+  );
+  for (const [index, text] of texts.entries()) {
+    parser.push(
+      joinJsonlFrames(
+        ...(streamed
+          ? [claudeBlockStart({ type: "text", text: "" }, index), claudeTextDelta(text, index)]
+          : []),
+        {
+          type: "assistant",
+          uuid: `part-${String.fromCharCode(65 + index)}`,
+          message: {
+            id: "held-message",
+            role: "assistant",
+            stop_reason: null,
+            content: [{ type: "text", text }],
+          },
+        },
+        ...(streamed ? [claudeBlockStop(index)] : []),
+        "",
+      ),
+    );
+  }
+  const tool = { type: "tool_use", id: "tool-T", name: "Read", input: {} };
+  parser.push(
+    joinJsonlFrames(
+      ...(streamed
+        ? [claudeBlockStart(tool, texts.length), claudeBlockStop(texts.length)]
+        : [
+            {
+              type: "assistant",
+              uuid: "tool-snapshot",
+              message: {
+                id: "held-message",
+                role: "assistant",
+                stop_reason: null,
+                content: [tool],
+              },
+            },
+          ]),
+      {
+        type: "user",
+        uuid: "tool-result",
+        message: {
+          role: "user",
+          content: [{ type: "tool_result", tool_use_id: "tool-T", content: "Read." }],
+        },
+      },
+      { type: "result", subtype: "success", result: answer, openclaw_interim_result: true },
+      {
+        type: "assistant",
+        uuid: "final",
+        message: {
+          id: "final-message",
+          role: "assistant",
+          stop_reason: null,
+          content: [{ type: "text", text: "Done." }],
+        },
+      },
+      { type: "result", subtype: "success", result: "Done." },
+      "",
+    ),
+  );
+  parser.finish();
+  expect(parser.getErrorText()).toBeNull();
+  const output = parser.getOutput();
+  if (!output) {
+    throw new Error("Expected completed parsed output");
+  }
+  expect(output.errorText).toBeUndefined();
+  expect(output.textParts).toEqual([answer, "Done."]);
+  execute.mockImplementationOnce(async (_context, _session, options) => {
+    for (const reply of replies.values()) {
+      options?.onNativeReply?.(reply);
+    }
+    return output;
+  });
+  const result = await runPreparedCliAgent(context);
+  expect(result.payloads?.map((payload) => payload.text)).toEqual([answer, "Done."]);
+  const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
+  expect(history).toHaveLength(texts.length + 1);
+  expect(history).toMatchObject([
+    ...texts.map((text, index) => ({
+      __openclaw: { externalId: `part-${String.fromCharCode(65 + index)}` },
+      content: [{ type: "text", text: text.trimEnd() }],
+    })),
+    { __openclaw: { externalId: "final" }, content: [{ type: "text", text: "Done." }] },
+  ]);
+  expect(history.at(-1)).not.toHaveProperty("openclawStreamFallback");
+  for (const message of history.slice(0, -1)) {
+    expect(message).not.toHaveProperty("openclawStreamFallback");
+  }
+});
 
 it.each([true, false])("keeps silent Claude history (native final=%s)", async (nativeFinal) => {
   const { target, context } = await prepareHistoryRun("silent", "silent-run");

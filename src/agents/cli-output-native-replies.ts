@@ -65,15 +65,76 @@ export function createClaudeNativeReplies(
       if (!candidates.some(({ reply }) => reply.commentary)) {
         return;
       }
-      const acceptedText = candidates.reduce(
-        (current, { sourceText }) =>
-          sourceText.startsWith(current) ? sourceText : current + sourceText,
-        "",
-      );
-      if (
-        acceptedText.trim() !== text.trim() &&
-        candidates.at(-1)?.reply.text.trim() !== text.trim()
-      ) {
+      const accepted = text.trim();
+      let matches = candidates.at(-1)?.reply.text.trim() === accepted;
+      const concatenated = matches ? "" : candidates.map(({ sourceText }) => sourceText).join("");
+      matches ||= concatenated.trim() === accepted;
+      if (!matches) {
+        const fragments = candidates.map(({ sourceText }) => {
+          const first = sourceText.trimStart();
+          return {
+            sourceText,
+            first,
+            cumulativeLength: accepted.startsWith(first)
+              ? first.length
+              : accepted === first.trimEnd()
+                ? accepted.length
+                : -1,
+            followingMaximum: -1,
+          };
+        });
+        let maximum = -1;
+        for (const fragment of fragments.toReversed()) {
+          fragment.followingMaximum = maximum;
+          maximum = Math.max(maximum, fragment.cumulativeLength);
+        }
+        const concatenatedEnd = concatenated.trimEnd().length;
+        let sourceOffset = 0;
+        let lengths = new Set([0]);
+        for (const { sourceText, first, cumulativeLength, followingMaximum } of fragments) {
+          sourceOffset += sourceText.length;
+          const next = new Set<number>();
+          for (const length of lengths) {
+            const fragment = length === 0 ? first : sourceText;
+            const tail = fragment.trimEnd();
+            if (accepted.startsWith(fragment, length)) {
+              next.add(length + fragment.length);
+            } else if (
+              length + tail.length === accepted.length &&
+              accepted.startsWith(tail, length)
+            ) {
+              next.add(accepted.length);
+            }
+            if (cumulativeLength >= length) {
+              next.add(cumulativeLength);
+            }
+          }
+          const suffix = concatenated.slice(sourceOffset, concatenatedEnd);
+          for (const length of next) {
+            if (length <= followingMaximum) {
+              continue;
+            }
+            const remainder = length === 0 ? suffix.trimStart() : suffix;
+            if (
+              length + remainder.length === accepted.length &&
+              accepted.startsWith(remainder, length)
+            ) {
+              matches = true;
+              break;
+            }
+            next.delete(length);
+          }
+          if (matches) {
+            break;
+          }
+          lengths = next;
+          if (!lengths.size) {
+            break;
+          }
+        }
+        matches ||= lengths.has(accepted.length);
+      }
+      if (!matches) {
         return;
       }
       for (const candidate of candidates) {
