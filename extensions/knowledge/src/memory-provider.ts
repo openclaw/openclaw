@@ -178,6 +178,7 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 query: request.query,
                 offset,
                 limit,
+                ...(request.minScore === undefined ? {} : { minScore: request.minScore }),
               });
               if (result.index.state !== "ready" || result.index.lag || !result.index.snapshot) {
                 throw new Error(result.index.message);
@@ -206,34 +207,28 @@ export function createKnowledgeMemoryRuntime(stores: Stores): MemoryProviderRunt
                 warnings.push("Chat history was not searched.");
               }
               return {
-                hits: result.hits
-                  .filter(
-                    (h) =>
-                      request.minScore === undefined ||
-                      (h.score !== null && h.score >= request.minScore),
-                  )
-                  .map((h) =>
-                    Object.assign(
-                      {
-                        reference: reference(
-                          { id: h.record.id, revision: h.citation.revision, hash: h.citation.hash },
-                          vaultId,
-                        ),
-                        excerpt: `${h.record.title}\n${h.via ? `Replaces ${h.via.title} (${h.via.id} revision ${h.via.revision}), which matched the query.\n` : ""}${attribution(h.assertionOrigin, h.attribution)}\n${h.snippet.matchLocated === false ? "Opening excerpt (not the match location):\n" : ""}${h.snippet.text}`,
-                      },
-                      h.score === null ? {} : { score: h.score },
-                      {
-                        source: "memory" as const,
-                        citations: [
-                          {
-                            label: `${h.record.title} (${h.citation.path})`,
-                            reference: reference(h.citation, vaultId),
-                          },
-                        ],
-                        automaticRecall: { eligible: false as const },
-                      },
-                    ),
+                hits: result.hits.map((h) =>
+                  Object.assign(
+                    {
+                      reference: reference(
+                        { id: h.record.id, revision: h.citation.revision, hash: h.citation.hash },
+                        vaultId,
+                      ),
+                      excerpt: `${h.record.title}\n${h.via ? `Replaces ${h.via.title} (${h.via.id} revision ${h.via.revision}), which matched the query.\n` : ""}${attribution(h.assertionOrigin, h.attribution)}\n${h.snippet.matchLocated === false ? "Opening excerpt (not the match location):\n" : ""}${h.snippet.text}`,
+                    },
+                    h.score === null ? {} : { score: h.score },
+                    {
+                      source: "memory" as const,
+                      citations: [
+                        {
+                          label: `${h.record.title} (${h.citation.path})`,
+                          reference: reference(h.citation, vaultId),
+                        },
+                      ],
+                      automaticRecall: { eligible: false as const },
+                    },
                   ),
+                ),
                 ...(nextCursor ? { nextCursor } : {}),
                 coverage:
                   result.coverage.complete && !nextCursor && !omittedSessions

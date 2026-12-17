@@ -1043,13 +1043,14 @@ older allocation's contention, so these predictions are not a measured speedup.
 Verify the restored eight-CPU/two-child admission, longest compact jobs, total
 wall time and emitted registration counts on the PR and first main run.
 
-The collector reads the first page of job metadata for up to four runs at a time,
-bounded by the number of contributing samples still needed. Run selection,
-validation, and reporting remain in source order. A ready run can fetch its logs
-while later metadata requests are pending; later failures wait for their position
-in that order. Within each run it overlaps up to three required subsequent pages,
-validating them in page order. All attempts share the 25-page request budget,
-including pending reads. All started reads finish before collection returns.
+The collector reads complete job inventories for up to four runs at a time,
+bounded by the contributing samples still needed. Runs share four concurrent
+requests, with up to three subsequent pages per run. Run selection, validation,
+and reporting remain in source order. A ready run can fetch logs while later
+inventories are pending; later failures wait for their position in that order.
+Each run validates pages in order and shares a 25-page budget across attempts,
+including pending reads. On failure, started reads finish without scheduling
+further pages.
 
 When a sampled job's log returns HTTP 404, the collector waits for sibling log
 reads, discards every attempt from that run, and samples an older run. The omitted

@@ -54,7 +54,7 @@ export function machineSessions(
   );
 }
 
-export type SystemsAbility = {
+type SystemsAbility = {
   id: "commands" | "files" | "browser" | "screen" | "models" | "mcp" | "agents" | "camera";
   icon: IconName;
 };

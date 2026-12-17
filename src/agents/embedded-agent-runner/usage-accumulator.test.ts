@@ -40,6 +40,40 @@ function normalizedAttempt(...usages: (UsageInput | undefined)[]) {
 }
 
 describe("usage-accumulator", () => {
+  it("distinguishes unreported reads from explicit zero across calls and attempts", () => {
+    const buckets = { input: 40, output: 20, cacheRead: 0, cacheWrite: 60 };
+    const missing: UsageInput = { ...buckets, cacheTelemetry: { state: "unavailable" } };
+    const measured: UsageInput = { ...buckets, cacheTelemetry: { state: "available" } };
+    expect(normalizedAttempt(normalizedAttempt(measured, measured))).toMatchObject({
+      cacheRead: 0,
+      cacheTelemetry: { state: "available" },
+    });
+    for (const calls of [
+      [missing, measured],
+      [measured, missing],
+    ]) {
+      const run = normalizedAttempt(...calls.map((call) => normalizedAttempt(call)));
+      expect(run).toMatchObject({
+        input: 80,
+        output: 40,
+        cacheRead: 0,
+        cacheWrite: 120,
+        total: 240,
+        cacheTelemetry: { state: "unavailable" },
+      });
+    }
+    for (const other of [measured, missing]) {
+      for (const calls of [
+        [other, buckets],
+        [buckets, other],
+      ]) {
+        expect(normalizedAttempt(...calls)?.cacheTelemetry).toEqual(
+          other === missing ? missing.cacheTelemetry : undefined,
+        );
+      }
+    }
+  });
+
   it("preserves complete zero accounting without a price across attempts", () => {
     const zero: UsageInput = { ...ZERO_USAGE, usageReport: { state: "available" } };
     expect(normalizedAttempt(normalizedAttempt(zero))).toEqual({

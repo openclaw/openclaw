@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { loadavg } from "node:os";
 import { buildSubagentRunReadIndexFromRuns } from "../../src/agents/subagents/registry/subagent-registry-queries.ts";
 import type { SubagentRunReadRecord } from "../../src/agents/subagents/registry/subagent-registry-read.types.ts";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 const now = Date.UTC(2026, 9, 26);
 const roots = Array.from({ length: 2000 }, (_, i) => `agent:main:parent-${i}`);
 const runs = new Map<string, SubagentRunReadRecord>();
@@ -58,9 +58,7 @@ assert.equal(checksum, 100 * iterations);
 let allocatedBytes: number | undefined;
 if (mode === "allocation") {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const sumBytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, n) => sum + sumBytes(n), 0);
-  allocatedBytes = sumBytes(profile.head);
+  allocatedBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 console.log(

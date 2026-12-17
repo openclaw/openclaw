@@ -31,6 +31,18 @@ agent with the required tools, or ask an administrator to review its tool
 policy. Private writable Knowledge access alone does not make those tools
 available.
 
+## Automatic weekly review
+
+When an administrator connects to the Control UI, Knowledge schedules
+**Knowledge Consolidation** for the default agent, on that administrator’s
+model account, Sundays at 3:45 a.m. in their time zone. The first run waits for
+the schedule; choose **Run now** to review sooner. Setup needs a writable store
+and the agent’s review tools. An existing consolidation schedule on another
+agent sharing the store is left in place, even when paused. A removed automation
+isn't recreated while the agent keeps the scribe session under its original
+title. If setup stopped before scheduling, choose **Turn on** next to
+**Knowledge Consolidation**. Other scribes start only when you choose them.
+
 ## The scribes
 
 | Scribe                  | Runs            | Options                                                                          | Skill                           |
@@ -79,8 +91,11 @@ available.
   restart, [restart recovery](/gateway/restart-recovery#automatic-resume)
   continues eligible runs in the same session. Starting again with the same
   files skips unchanged files it already finished; the reply reports what this
-  run processed. **This agent’s saved memories and MEMORY.md** also works when
-  the file is missing; if prompted, install or update the
+  run processed. A daily note's filename dates the note, not its facts, unless
+  the text says so; a month without a day stays a month, and a file with an
+  unresolved proposed date stays pending for the next import. **This agent’s
+  saved memories and MEMORY.md** also works when the file is missing; if
+  prompted, install or update the
   [Memory LanceDB plugin](/plugins/memory-lancedb). The import copies the
   original text into private Knowledge without sending it to the Scribe. The
   saved time identifies the source, not the date of the event. **Start again**

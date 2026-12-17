@@ -103,8 +103,10 @@ by **Knowledge Consolidation**, a [scribe](/plugins/knowledge/scribes) that
 follows the `knowledge-claim-consolidation` skill over every private claim with
 no linked page and no source page. It runs weekly (Sundays at 3:45 AM) by
 default, or nightly at 3:45 AM, after the 3:30 AM maintenance pass; nightly
-costs more. As a Gateway administrator, turn it on from the Scribes tab. Each
-run receives the
+costs more. It reviews pages even when no claims need linking. When an
+administrator connects to the Control UI, Knowledge schedules it for the
+default agent; the first run waits for Sunday. To run it sooner or set it up
+for another agent, open the Scribes tab. Each run receives the
 [example run message](/plugins/knowledge/scribes#example-run-message). If the
 scribe's session is reset or removed, start the scribe again. It doesn't
 review conversation partitions.
