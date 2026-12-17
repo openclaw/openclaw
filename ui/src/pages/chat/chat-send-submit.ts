@@ -7,7 +7,7 @@ import { normalizeChatFollowUpModeOverride } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerMcpEnglish } from "../../i18n/locales/en-mcp.ts";
-import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { canSubmitBeforeChatHistory, parseSlashCommand } from "../../lib/chat/commands.ts";
 import { extractCompanionCommandQuestion } from "../../lib/chat/companion-question.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
@@ -110,17 +110,23 @@ function executesLocalCommand(parsed: ReturnType<typeof parseSlashCommand>) {
   );
 }
 
-function localCommandUsesDraftAttachments(name: string): boolean {
-  return name === "redirect" || name === "steer" || name === "new" || name === "fork";
-}
-
-export async function handleSendChat(
+export function handleSendChat(
   host: ChatHost,
   messageOverride?: string,
   opts: ChatSendSubmitOptions = {},
   submissionAction?: Event,
 ) {
-  if (host.isRouteSessionPending?.()) {
+  return submitChatDraft(host, messageOverride, opts, submissionAction);
+}
+
+async function submitChatDraft(
+  host: ChatHost,
+  messageOverride?: string,
+  opts: ChatSendSubmitOptions = {},
+  submissionAction?: Event,
+  recoveredSubmission?: { attachments: readonly ChatAttachment[]; isCurrent: () => boolean },
+): Promise<boolean | undefined> {
+  if (host.isRouteSessionPending?.() || (recoveredSubmission && !recoveredSubmission.isCurrent())) {
     return undefined;
   }
   const previousDraft = host.chatMessage;
@@ -143,7 +149,8 @@ export async function handleSendChat(
   }
   const fromComposer = messageOverride == null;
   const inputAttachments = () =>
-    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []);
+    recoveredSubmission?.attachments ??
+    (fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []));
   const stop = async (command: string) => {
     if (host.connected && !requireChatSessionAction(host, "abort")) {
       return;
@@ -167,29 +174,24 @@ export async function handleSendChat(
   const readDisplayedMetadata = () =>
     draftMetadata(host.chatMentions, host.chatGoalDraftMode, host.chatReplyTarget);
   const displayedMetadata = fromComposer && readDisplayedMetadata();
-  const command = !intent && !requestedEditId ? parseSlashCommand(rawMessage) : null;
-  const commandName = command?.command.key;
-  const localWithoutAttachments =
-    commandName && executesLocalCommand(command) && !localCommandUsesDraftAttachments(commandName);
-  const detachedApproval =
-    commandName === "approve" && (isChatBusy(host) || isInitialChatHistoryUnavailable(host));
-  const attachmentRecovery =
-    fromComposer &&
-    host.waitForSubmissionAttachments?.(
-      localWithoutAttachments || detachedApproval
-        ? "known"
-        : !command && !intent && rawMessage.trim()
-          ? "plain-text"
-          : undefined,
-    );
-  if (
-    attachmentRecovery &&
-    (!(await attachmentRecovery) ||
-      host.chatMessage !== previousDraft ||
-      readDisplayedMetadata() !== displayedMetadata)
-  ) {
-    return undefined;
-  }
+  const afterAttachmentRecovery = (policy?: "known" | "plain-text") => {
+    const recovery =
+      fromComposer && !recoveredSubmission && host.waitForSubmissionAttachments?.(policy);
+    return recovery
+      ? recovery.then((ready) =>
+          ready &&
+          submitGuardOptions.isCurrent() &&
+          host.currentSessionId === submittedSessionId &&
+          host.chatMessage === previousDraft &&
+          readDisplayedMetadata() === displayedMetadata
+            ? submitChatDraft(host, messageOverride, opts, submissionAction, {
+                attachments: snapshotChatAttachments(inputAttachments()),
+                isCurrent: submitGuardOptions.isCurrent,
+              })
+            : undefined,
+        )
+      : undefined;
+  };
   const previousMentions = host.chatMentions?.map((mention) => ({ ...mention }));
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
@@ -211,7 +213,10 @@ export async function handleSendChat(
   const submitGuardOptions = {
     attachments: fromComposer ? attachmentsToSend : [],
     scope: resolveUiConversationIdentity(host, submittedSessionKey),
-    isCurrent: () => scopeIsCurrent() && submittedConnectionIsCurrent(),
+    isCurrent: () =>
+      (recoveredSubmission?.isCurrent() ?? true) &&
+      scopeIsCurrent() &&
+      submittedConnectionIsCurrent(),
   };
   const recordHistory = () => {
     if (fromComposer) {
@@ -284,6 +289,10 @@ export async function handleSendChat(
     return undefined;
   }
   if (goalObjective) {
+    const recovered = afterAttachmentRecovery();
+    if (recovered) {
+      return recovered;
+    }
     const replaced = await replaceExistingChatGoal(host, goalObjective);
     if (typeof replaced === "object") {
       intent = {
@@ -329,10 +338,6 @@ export async function handleSendChat(
     return true;
   };
 
-  if (!message && !hasAttachments) {
-    return undefined;
-  }
-
   if (!intent) {
     if (!widgetPrompt && isChatStopCommand(userMessage)) {
       await stop(userMessage);
@@ -341,6 +346,10 @@ export async function handleSendChat(
 
     const parsed = rawParsedCommand;
     if (parsed?.command.key === "btw") {
+      const recovered = afterAttachmentRecovery();
+      if (recovered) {
+        return recovered;
+      }
       host.chatRunError = null;
       const question = extractCompanionCommandQuestion(userMessage);
       const submitKey = chatSubmitKey(host, "local", message, []);
@@ -399,6 +408,10 @@ export async function handleSendChat(
       parsed?.command.key === "approve" &&
       (isChatBusy(host) || isInitialChatHistoryUnavailable(host))
     ) {
+      const recovered = afterAttachmentRecovery("known");
+      if (recovered) {
+        return recovered;
+      }
       const submitKey = chatSubmitKey(host, "detached", message, attachmentsToSend);
       await withChatSubmitGuard(host, submitKey, submitGuardOptions, async () => {
         if (
@@ -470,6 +483,12 @@ export async function handleSendChat(
       const isRunCommand = waitsForPicker || key === "steer";
       const forksConversation = key === "fork";
       const exportsSession = key === "export-session";
+      if (isRunCommand || forksConversation || key === "new") {
+        const recovered = afterAttachmentRecovery();
+        if (recovered) {
+          return recovered;
+        }
+      }
       const dispatchLocalCommand = async () => {
         if (waitsForPicker && !(await waitForSubmittedRoute(host, submittedSessionKey))) {
           return;
@@ -531,7 +550,13 @@ export async function handleSendChat(
     }
   }
 
-  if (rejectOversizedAttachments()) {
+  const recovered = afterAttachmentRecovery(
+    !rawParsedCommand && !intent && rawMessage.trim() ? "plain-text" : undefined,
+  );
+  if (recovered) {
+    return recovered;
+  }
+  if ((!message && !hasAttachments) || rejectOversizedAttachments()) {
     return undefined;
   }
 

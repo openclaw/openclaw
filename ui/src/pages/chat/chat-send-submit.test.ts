@@ -43,26 +43,6 @@ const attachmentDataUrl = "data:application/pdf;base64,JVBERi0xLjQK";
 useChatSendBrowserFixture();
 
 describe("attachment frame admission", () => {
-  it.each(["/approve approval-1 allow-once", "/export-session"])(
-    "dispatches attachment-independent %s during lookup failure",
-    async (message) => {
-      const exportCurrentChat = vi.fn(() => "downloaded" as const);
-      const host = makeChatHost({
-        chatMessage: message,
-        chatRunId: "active-run",
-        exportCurrentChat,
-        requestHandlers: { "chat.send": { status: "started", runId: "approval" } },
-      });
-      host.waitForSubmissionAttachments = (policy) =>
-        policy === "known" ? undefined : Promise.resolve(false);
-      await handleSendChat(host);
-      if (message.startsWith("/approve")) {
-        expect(findChatSendPayload(host)).toMatchObject({ message, attachments: undefined });
-      } else {
-        expect(exportCurrentChat).toHaveBeenCalledOnce();
-      }
-    },
-  );
   const sizeLimitError =
     "The attachments exceed the size limit (brief.pdf). Use smaller files or send fewer at once if each fits on its own.";
   const frameLimitedHello = (maxPayload: number) => ({

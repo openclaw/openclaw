@@ -236,7 +236,11 @@ export class DurableChatComposerPersistence {
     scope: DurableComposerDraftScope,
     prepare: () => Omit<RestoreBaseline, "scope"> & {
       onCurrentWins: (storedRevision: number, storedWriteId?: string) => void;
-      onAttachmentsFound: (version: string) => void;
+      onAttachmentsFound: (
+        version: string,
+        manifest?: ComposerAttachmentManifest,
+        editing?: boolean,
+      ) => void;
     },
     current: () => {
       scope: DurableComposerDraftScope | null;
@@ -298,27 +302,35 @@ export class DurableChatComposerPersistence {
       }
       const hasAttachments = Boolean(draft?.attachments.length || draft?.goalAttachments?.length);
       const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
-      if (
-        draft &&
-        baseline.attachmentManifest &&
-        baseline.attachmentVersion === attachmentVersion
-      ) {
-        admission.fence = { expectedRevision: draft.revision, expectedWriteId: draft.writeId };
-      }
-      if (hasAttachments && attachmentVersion !== undefined) {
-        onAttachmentsFound(attachmentVersion);
-      }
-      const active = current();
-      const writeId = result.status === "found" ? result.draft.writeId : result.writeId;
-      const sameAttachments =
+      const legacyIds =
+        draft?.attachments.map((attachment, index) =>
+          durableComposerAttachmentId(attachment, index, draft.writeId),
+        ) ?? [];
+      const attachmentManifest = draft?.attachmentManifest ?? {
+        visible: legacyIds,
+        ...(draft?.goalMode?.action === "edit" ? { original: legacyIds } : {}),
+      };
+      const matchingAttachments =
         draft &&
         baseline.attachmentVersion !== undefined &&
         baseline.attachmentVersion === attachmentVersion;
+      if (matchingAttachments) {
+        admission.fence = { expectedRevision: draft.revision, expectedWriteId: draft.writeId };
+      }
+      if (hasAttachments && attachmentVersion !== undefined) {
+        onAttachmentsFound(
+          attachmentVersion,
+          matchingAttachments ? attachmentManifest : undefined,
+          draft?.goalMode?.action === "edit",
+        );
+      }
+      const active = current();
+      const writeId = result.status === "found" ? result.draft.writeId : result.writeId;
       if (
         !baseline.attachmentManifest &&
         (revision === undefined ||
           (revision < baseline.latestRevision &&
-            !sameAttachments &&
+            !matchingAttachments &&
             (!active.unresolvedAttachments ||
               (baseline.unresolvedAttachments && baseline.attachmentVersion !== undefined))))
       ) {
@@ -355,14 +367,6 @@ export class DurableChatComposerPersistence {
       if (!isCurrent(hydrated)) {
         return undefined;
       }
-      const legacyIds =
-        draft?.attachments.map((attachment, index) =>
-          durableComposerAttachmentId(attachment, index, draft.writeId),
-        ) ?? [];
-      const attachmentManifest = draft?.attachmentManifest ?? {
-        visible: legacyIds,
-        ...(draft?.goalMode?.action === "edit" ? { original: legacyIds } : {}),
-      };
       apply({
         revision: revision ?? 0,
         preserveInput:

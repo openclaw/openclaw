@@ -32,6 +32,7 @@ import { reviewPrivateComposerDraft } from "./components/private-composer-recove
 import { ComposerDictationOwner } from "./composer-dictation.ts";
 import { persistChatComposerState } from "./composer-draft-storage.ts";
 import { admitStoredChatComposerQueueItemResult } from "./composer-queue-persistence.ts";
+import { foldPastedTextAttachments } from "./pasted-text-card.ts";
 
 afterEach(() => resetComposerFixture());
 
@@ -306,6 +307,7 @@ it.each([
   "restores original attachment bytes without dropping new files after $exit (pending: $pending)",
   async ({ exit, pending }) => {
     let holdRead = pending;
+    const held = new Map<string, () => void>();
     if (pending) {
       const read = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
         ?.value as FileReader["readAsDataURL"];
@@ -313,7 +315,8 @@ it.each([
         this: FileReader,
         file: Blob,
       ) {
-        if (holdRead && file instanceof File && file.name === "original.txt") {
+        if (holdRead && file instanceof File) {
+          held.set(file.name, () => read.call(this, file));
           return;
         }
         read.call(this, file);
@@ -361,15 +364,35 @@ it.each([
       [new File(["New file bytes"], "added.txt", { type: "text/plain" })],
       attachments,
     );
-    await waitForSolid(() => expect(state.chatAttachments).toHaveLength(1));
-    const added = getChatAttachmentDataUrl(state.chatAttachments[0]!);
-    holdRead = false;
+    await waitForSolid(() =>
+      expect(pending ? owner.attachmentReads.pendingReads : state.chatAttachments.length).toBe(1),
+    );
+    const added = "data:text/plain;base64," + btoa("New file bytes");
     findComposerButton(view.container, exit).click();
     await waitForSolid(() => expect(view.goal()).toBeNull());
+    if (pending) {
+      try {
+        expect(
+          owner.attachmentReads
+            .project(state.chatAttachments)
+            .map(({ attachment }) => attachment.fileName)
+            .filter((name) => name === "original.txt" || name === "added.txt"),
+        ).toEqual(["original.txt", "added.txt"]);
+      } finally {
+        holdRead = false;
+        held.get("added.txt")?.();
+        held.get("original.txt")?.();
+      }
+    }
     expect(view.textarea().value).toBe("Review these notes");
     await waitForSolid(() =>
       expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([...original, added]),
     );
+    expect(
+      foldPastedTextAttachments(state.chatMessage, state.chatAttachments).attachments.map(
+        getChatAttachmentDataUrl,
+      ),
+    ).toEqual(["data:text/plain;base64," + btoa("Original file bytes"), added]);
     input("Continue the review");
     await expandPaste();
     expect(state.chatMessage).toContain(pasted);

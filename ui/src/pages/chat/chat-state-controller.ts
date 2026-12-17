@@ -54,7 +54,10 @@ const goalEditRecalls = new WeakMap<
 
 const goalEditAttachmentReads = new WeakMap<
   ChatGoalDraftMode,
-  { order: string[]; pending: Array<(order: readonly string[], before?: string) => void> }
+  {
+    order: string[];
+    pending: Array<(order: readonly string[], originalIds: ReadonlySet<string>) => void>;
+  }
 >();
 
 type ChatRenderLifecycleScope = Set<() => void>;
@@ -176,9 +179,11 @@ export function createChatState<TState extends ChatPageHost>(
           const reads = goalEditAttachmentReads.get(current);
           attachmentReadsValue.reconcileRestoredOrder(state.chatAttachments);
           if (reads) {
-            const originalIds = new Set(current.previousDraft.chatAttachments?.map(({ id }) => id));
-            const before = state.chatAttachments.find(({ id }) => !originalIds.has(id))?.id;
-            reads.pending.forEach((restore) => restore(reads.order, before));
+            const originalIds = new Set([
+              ...reads.order,
+              ...(current.previousDraft.chatAttachments ?? []).map(({ id }) => id),
+            ]);
+            reads.pending.forEach((restore) => restore(reads.order, originalIds));
           }
         }
       }

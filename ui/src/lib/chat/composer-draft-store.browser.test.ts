@@ -16,6 +16,7 @@ import {
 import { createTestChatPane, getPaneTestRuntime } from "../../pages/chat/chat-pane.test-support.ts";
 import { handleSendChat } from "../../pages/chat/chat-send-submit.ts";
 import { appendChatAttachmentFiles } from "../../pages/chat/components/chat-attachments.ts";
+import { persistChatComposerState } from "../../pages/chat/composer-draft-storage.ts";
 import * as composer from "../../pages/chat/composer-persistence.ts";
 import * as chatPersistence from "../../pages/chat/durable-composer-persistence.ts";
 import { recordNonTranscriptInputHistory } from "../../pages/chat/input-history.ts";
@@ -133,7 +134,9 @@ const pendingRecoveryCases = [
   "unavailable first lookup",
   "restored goal exit order",
   "completed file before reload",
+  "completed file before released-shape reload",
   "live goal exit order",
+  "commands without draft storage",
 ] as const;
 
 it.each(pendingRecoveryCases)(
@@ -168,6 +171,59 @@ it.each(pendingRecoveryCases)(
     const first = open();
     await first.persistence.restoring;
     const scope = first.persistence.durableScope!;
+    if (flow === "commands without draft storage") {
+      first.persistence.stop();
+      const saved = await draftApi.writeDurableComposerDraft(
+        scope,
+        {
+          text: "Unread draft",
+          revision: 1,
+          attachments: [
+            { draftId: "unread", blob: new Blob(["original bytes"]), mimeType: "text/plain" },
+          ],
+          attachmentManifest: { visible: ["unread"] },
+        },
+        { expectedRevision: 0, writeId: "unread" },
+      );
+      expect(saved.status).toBe("persisted");
+      const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
+        throw new DOMException("Recovery unavailable", "UnknownError");
+      });
+      onTestFinished(() => blocked.mockRestore());
+      const { state, persistence } = open();
+      await persistence.restoring;
+      state.chatRunId = "active-run";
+      state.handleChatDraftChange("/approve approval-1 allow-once");
+      await handleSendChat(state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({
+          message: "/approve approval-1 allow-once",
+          attachments: undefined,
+        }),
+        expect.anything(),
+      );
+      persistence.stop();
+      expect(
+        persistChatComposerState(state, state.sessionKey, {
+          draft: "/export-session",
+          attachmentVersion: "unread",
+          attachmentManifest: { visible: ["unread"] },
+        }),
+      ).toBe(true);
+      const reopened = open();
+      await reopened.persistence.restoring;
+      const exportCurrentChat = vi.fn(() => "downloaded" as const);
+      reopened.state.exportCurrentChat = exportCurrentChat;
+      await handleSendChat(reopened.state);
+      expect(exportCurrentChat).toHaveBeenCalledOnce();
+      expect(request.mock.calls.filter(([method]) => method === "chat.send")).toHaveLength(1);
+      blocked.mockRestore();
+      reopened.persistence.persistChangedState();
+      await reopened.persistence.restoring;
+      expect(reopened.state.chatAttachments.map(readPastedText)).toEqual(["original bytes"]);
+      return;
+    }
     first.state.chatAttachments = [
       flow === "preview order"
         ? {
@@ -195,8 +251,31 @@ it.each(pendingRecoveryCases)(
     }
     const caption = flow === "send after recall" ? "@Rina Original caption" : "Original caption";
     const mentions = flow === "send after recall" ? [{ profileId: "rina", start: 0, end: 5 }] : [];
-    first.state.handleChatDraftChange(caption, mentions);
-    first.persistence.persistNow();
+    if (flow === "completed file before released-shape reload") {
+      first.persistence.stop();
+      const saved = await draftApi.writeDurableComposerDraft(
+        scope,
+        {
+          text: caption,
+          revision: 1,
+          attachments: [
+            { blob: new Blob(["original bytes"], { type: "image/png" }), mimeType: "image/png" },
+          ],
+        },
+        { expectedRevision: 0, writeId: "released-write" },
+      );
+      expect(saved.status).toBe("persisted");
+      expect(
+        persistChatComposerState(first.state, first.state.sessionKey, {
+          draft: caption,
+          draftRevision: 1,
+          attachmentVersion: "released-write",
+        }),
+      ).toBe(true);
+    } else {
+      first.state.handleChatDraftChange(caption, mentions);
+      first.persistence.persistNow();
+    }
     const waitForAttachments = (names: string[]) =>
       expect
         .poll(async () => {
@@ -383,7 +462,10 @@ it.each(pendingRecoveryCases)(
       );
       return;
     }
-    if (flow === "completed file before reload") {
+    if (
+      flow === "completed file before reload" ||
+      flow === "completed file before released-shape reload"
+    ) {
       try {
         appendChatAttachmentFiles(
           [new File(["added bytes"], "added.png", { type: "image/png" })],

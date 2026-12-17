@@ -37,7 +37,7 @@ export type ChatAttachmentRead = {
   compress?: () => void;
   reservedBytes?: number;
   cancel?: () => void;
-  restore?: (order: readonly string[], before?: string) => void;
+  restore?: (order: readonly string[], originalIds: ReadonlySet<string>) => void;
 };
 
 export class ChatAttachmentReadLifecycle {
@@ -260,7 +260,11 @@ export class ChatAttachmentReadLifecycle {
     this.notify();
   }
 
-  restore(entry: ChatAttachmentRead, order: readonly string[], before?: string): boolean {
+  restore(
+    entry: ChatAttachmentRead,
+    order: readonly string[],
+    originalIds: ReadonlySet<string>,
+  ): boolean {
     if (!this.ownerDestination || this.entries.includes(entry) || entry.state === "ready") {
       return false;
     }
@@ -279,7 +283,9 @@ export class ChatAttachmentReadLifecycle {
       .toReversed()
       .map(lookup)
       .find((index) => index >= 0);
-    const fallback = before ? lookup(before) : -1;
+    const fallback = this.entries.findIndex(
+      (candidate) => !originalIds.has(candidate.attachment.id),
+    );
     this.entries.splice(
       next ??
         (previous !== undefined ? previous + 1 : fallback < 0 ? this.entries.length : fallback),
@@ -317,8 +323,8 @@ export function readChatAttachmentFile(
     reads.remove(entry);
     return;
   }
-  entry.restore = (order, before) => {
-    if (!signal.aborted && !lifecycleSignal.aborted && reads.restore(entry, order, before)) {
+  entry.restore = (order, originalIds) => {
+    if (!signal.aborted && !lifecycleSignal.aborted && reads.restore(entry, order, originalIds)) {
       readChatAttachmentFile(file, entry, reads, props);
     }
   };

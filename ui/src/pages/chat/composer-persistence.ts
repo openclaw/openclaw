@@ -823,8 +823,16 @@ export class ChatComposerPersistence {
           unresolvedAttachments: unresolved !== undefined,
           signature: this.#currentContentSignature(state),
           inputSignature: this.#currentInputSignature(state),
-          onAttachmentsFound: (version) => {
-            this.#retainUnresolved(scope).version ??= version;
+          onAttachmentsFound: (version, manifest, editing) => {
+            const pending = this.#retainUnresolved(scope);
+            pending.version ??= version;
+            if (pending.manifest === undefined && manifest) {
+              pending.manifest = manifest;
+              const nowEditing = state.chatGoalDraftMode?.action === "edit";
+              if (editing !== nowEditing) {
+                this.setUnresolvedGoalAttachmentVisibility(nowEditing);
+              }
+            }
           },
           onCurrentWins: (storedRevision, storedWriteId) => {
             const pending = this.#unresolvedFor(scope);
