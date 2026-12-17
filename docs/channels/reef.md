@@ -225,7 +225,7 @@ Inbound messages arrive as untrusted third-party data: provenance-framed, comman
 
 Every autonomous turn still crosses the outbound guard and the hash-chained local audit.
 
-An inbound message that can never be opened does not hold up later mail. Examples are a signature that does not match the friend's pinned key, mail addressed to a key you no longer hold, oversized or expired mail, and ciphertext that does not decrypt or parse. Reef records an `inbox_undeliverable` audit entry, returns a signed `undeliverable` rejection receipt and moves on. A sender on a current OpenClaw gets the usual "rejected before delivery" notice for that message; an older sender keeps its delivery-delay notice. Mail that may still open later, such as a message dated in the future by clock skew or one from a friend whose new key you have not approved yet, keeps waiting at the relay as before.
+An inbound message that can never be opened does not hold up later mail. Examples are a signature that does not match the friend's pinned key, mail addressed to a key you no longer hold, oversized or expired mail, and ciphertext that does not decrypt or parse. Reef records an `inbox_undeliverable` audit entry, returns a signed `undeliverable` rejection receipt and moves on. The relay then drops the message. The sender still sees the usual delivery-delay notice, because it does not yet keep the envelope hash it would need to verify that receipt. Mail that may still open later, such as a message dated in the future by clock skew or one from a friend whose new key you have not approved yet, keeps waiting at the relay as before.
 
 ### Envelope versions
 

@@ -368,12 +368,10 @@ export class ReefMessageFlow {
       await this.options.audit.appendEvents([read]);
     }
     const delivery = settlement.delivery;
-    // An undeliverable receipt binds the envelope hash, which the delivery record does not keep.
-    const undeliverable = receipt.status === "rejected" && receipt.category === "undeliverable";
     try {
       await confirmDelivery(receipt, delivery.recipient.ed25519PublicKey, this.options.audit, {
         id,
-        ...(undeliverable ? {} : { bodyHash: delivery.bodyHash }),
+        bodyHash: delivery.bodyHash,
         ...(delivery.rejection ? { status: "rejected" as const } : {}),
       });
       if (!matchesReefPeerIdentity(await settlement.currentPeer(), delivery.recipient)) {
