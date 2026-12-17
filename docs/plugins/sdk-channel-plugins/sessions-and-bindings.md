@@ -65,6 +65,10 @@ Patch `topicName` to override a topic title locally. Set it to `undefined` to
 remove the override. Telegram keeps its own title, which can reappear on the
 next message to the same bot. If the patch also switches `delivery`, the change
 applies to the selected account even when both accounts have the same title.
+Changing `sessionId` or `lifecycleRevision` keeps each account's title. If you omit
+`delivery`, a partial patch uses the current account. A full replacement leaves
+a new title unassigned.
+
 A private title is explicit unless you supply a different `topicNameSource`.
 This keeps a chosen name such as `New Thread` safe from automatic naming.
 A source-only patch updates the selected title. If that topic has no title,

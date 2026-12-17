@@ -164,15 +164,23 @@ type PluginSessionPatch<T> = { patch: T; editCopiedTitleSource?: boolean };
 
 export function projectPluginSessionEntryPatch(
   input: SessionEntry,
+  replaceEntry?: boolean,
 ): PluginSessionPatch<PublicSessionEntry>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
+  replaceEntry?: boolean,
 ): PluginSessionPatch<Partial<PublicSessionEntry>>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
+  replaceEntry?: boolean,
 ): PluginSessionPatch<Partial<PublicSessionEntry>> {
   const { topicNameSnapshot: snapshot, ...fields } = input;
   const patch = projectPublicSessionEntryPatch(fields);
+  // Unlike a partial patch, a replacement drops an omitted destination. A new
+  // title must not inherit the outgoing account when there is no delivery.
+  if (replaceEntry && !Object.hasOwn(patch, "delivery")) {
+    patch.delivery = undefined;
+  }
   if (!snapshot) {
     return { patch };
   }

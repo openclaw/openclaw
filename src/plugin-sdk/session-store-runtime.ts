@@ -353,11 +353,12 @@ export { resolveTranscriptSessionKeyBySessionIdAsync } from "../config/sessions/
 function applyPluginSessionFields(
   entry: InternalSessionEntry,
   input: Partial<SessionEntry> | null,
+  replaceEntry?: boolean,
 ) {
   if (!input) {
     return null;
   }
-  const { patch, editCopiedTitleSource } = projectPluginSessionEntryPatch(input);
+  const { patch, editCopiedTitleSource } = projectPluginSessionEntryPatch(input, replaceEntry);
   return preserveGenerationPrivateFields(entry, patch, editCopiedTitleSource);
 }
 
@@ -378,7 +379,7 @@ export async function patchSessionEntry(
           ? projectPluginSessionEntry(context.existingEntry)
           : undefined,
       });
-      return applyPluginSessionFields(internalEntry, patch);
+      return applyPluginSessionFields(internalEntry, patch, params.replaceEntry);
     },
     {
       ...sessionEntryCommitGuardOptions(
@@ -407,7 +408,7 @@ export async function prepareSessionEntryPatch(
       if (params.authority?.kind === "host") {
         params.authority.assertCurrent();
       }
-      return applyPluginSessionFields(existing, patch);
+      return applyPluginSessionFields(existing, patch, params.replaceEntry);
     },
     sessionEntryPatchOptions(params),
   );
@@ -421,7 +422,7 @@ export async function applySessionEntryPatch(
     toSessionAccessScope(params),
     {
       kind: "public-fields",
-      ...projectPluginSessionEntryPatch(params.patch),
+      ...projectPluginSessionEntryPatch(params.patch, params.replaceEntry),
       expected: params.expected,
     },
     sessionEntryPatchOptions(params),
@@ -527,7 +528,7 @@ export async function updateSessionStoreEntry(
 }
 
 export async function upsertSessionEntry(params: UpsertSessionEntryParams): Promise<void> {
-  const publicEntry = projectPluginSessionEntryPatch(params.entry);
+  const publicEntry = projectPluginSessionEntryPatch(params.entry, true);
   await applySessionEntryOperation(
     toSessionAccessScope(params),
     { kind: "public-fields", ...publicEntry },

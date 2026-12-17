@@ -16,8 +16,8 @@ function sameSessionPrivateFields(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
-    ...(existingEntry.otherThreadTitles
-      ? { otherThreadTitles: existingEntry.otherThreadTitles }
+    ...(existingEntry.lifecycleRevision !== undefined
+      ? { lifecycleRevision: existingEntry.lifecycleRevision }
       : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
@@ -85,18 +85,23 @@ export function preserveGenerationPrivateFields(
       publicPatch.sessionId !== persistedEntry.sessionId) ||
     (Object.hasOwn(publicPatch, "lifecycleRevision") &&
       publicPatch.lifecycleRevision !== persistedEntry.lifecycleRevision);
-  const patch = changedGeneration
-    ? { ...publicPatch, ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH }
-    : projectSameSessionFields(persistedEntry, publicPatch, editCopiedTitleSource);
+  // Topic titles follow the conversation across resets. Rotating the session
+  // must clear writer claims without bypassing title ownership or naming intent.
+  const patch = projectTitleFields(persistedEntry, publicPatch, editCopiedTitleSource);
   // A standalone source can edit a saved title selected by delivery. Without
   // a title, retaining "explicit" would prevent the next automatic name.
   if (!patch.topicName && patch.topicNameSource !== undefined) {
     patch.topicNameSource = undefined;
   }
-  return patch;
+  return {
+    ...patch,
+    ...(changedGeneration
+      ? SESSION_ENTRY_PRIVATE_CLEAR_PATCH
+      : sameSessionPrivateFields(persistedEntry)),
+  };
 }
 
-function projectSameSessionFields(
+function projectTitleFields(
   persistedEntry: InternalSessionEntry,
   publicPatch: Partial<InternalSessionEntry>,
   editCopiedTitleSource: boolean,
@@ -138,11 +143,7 @@ function projectSameSessionFields(
     : delivery;
   const patch: Partial<InternalSessionEntry> = {
     ...publicPatch,
-    ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
-    persistedEntry.lifecycleRevision !== undefined
-      ? { lifecycleRevision: persistedEntry.lifecycleRevision }
-      : {}),
-    ...sameSessionPrivateFields(persistedEntry),
+    ...(otherThreadTitles ? { otherThreadTitles } : {}),
     ...(keepTitle
       ? {
           topicName,
