@@ -8,7 +8,6 @@ import type { CostDailyEntry } from "./types.ts";
 type UsageHeatmapCell = {
   date: string;
   tokens: number;
-  /** 0 = no activity, 1-4 = nonzero-quartile intensity buckets. */
   level: 0 | 1 | 2 | 3 | 4;
   column: number;
   row: number;
@@ -23,7 +22,6 @@ type UsageHeatmapProps = {
 const DAY_MS = 24 * 60 * 60 * 1000;
 const MAX_HEATMAP_DAYS = 52 * 7;
 
-/** Interpret a YYYY-MM-DD label at UTC noon so day math never crosses DST edges. */
 function dateToUtcNoon(date: string): number {
   return new Date(`${date}T12:00:00Z`).getTime();
 }
@@ -35,8 +33,6 @@ function levelThresholds(values: number[]): [number, number, number] {
   return [pick(0.25), pick(0.5), pick(0.75)];
 }
 
-// Strict-less-than buckets put days at a quartile edge in the darker level;
-// uniformly active ranges then read fully saturated instead of faint.
 function levelFor(tokens: number, thresholds: [number, number, number]): UsageHeatmapCell["level"] {
   if (tokens <= 0) {
     return 0;
@@ -53,11 +49,6 @@ function levelFor(tokens: number, thresholds: [number, number, number]): UsageHe
   return 4;
 }
 
-/**
- * GitHub-style grid for the selected range, capped at its trailing 52 weeks.
- * Columns are Sunday-first; intensity buckets come from nonzero-day quartiles
- * so sparse and heavy ranges both spread across the palette.
- */
 function buildUsageHeatmap(
   daily: readonly CostDailyEntry[],
   rangeStartDate: string,
@@ -113,7 +104,6 @@ const HEATMAP_PITCH = HEATMAP_CELL + HEATMAP_GAP;
 const HEATMAP_LEFT = 30;
 const HEATMAP_TOP = 18;
 
-// Fixed reference week (2024-01-01 is a Monday) for localized weekday labels.
 const WEEKDAY_LABEL_ROWS = [
   { row: 1, utcDay: Date.UTC(2024, 0, 1) },
   { row: 3, utcDay: Date.UTC(2024, 0, 3) },
@@ -191,7 +181,6 @@ function HeatmapSvg(props: UsageHeatmapProps) {
 }
 
 export function UsageHeatmap(props: UsageHeatmapProps) {
-  // Up to two months the daily chart already shows every day; the calendar earns its space beyond.
   const visible = () =>
     props.daily.length > 0 &&
     (Date.parse(props.rangeEndDate) - Date.parse(props.rangeStartDate)) / DAY_MS + 1 > 62;

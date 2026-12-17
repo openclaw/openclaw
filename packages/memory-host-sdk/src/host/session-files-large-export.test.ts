@@ -11,17 +11,14 @@ import {
 } from "../../../../src/test-utils/openclaw-test-state.js";
 import { buildSessionEntries, buildSessionEntry, streamSessionEntry } from "./session-files.js";
 
-// Seeds ~300 MB of transcript text; run with OPENCLAW_SESSION_EXPORT_STRESS=1.
 const MESSAGES = 20_000;
 const MESSAGE_CHARS = 15_000;
-// Space-free text wraps at exactly 800 chars: 18 full lines and one 600-char tail.
 const LINES_PER_MESSAGE = Math.ceil(MESSAGE_CHARS / 800);
 const SEED_BATCH = 250;
 
 let state: OpenClawTestState;
 let scope: { agentId: string; sessionId: string; sessionKey: string; storePath: string };
 
-/** The persisted entry hash format, computed over a complete export. */
 function hashSessionEntrySnapshot(params: {
   content: string;
   lineMap: readonly number[];
@@ -120,7 +117,6 @@ it.runIf(process.env.OPENCLAW_SESSION_EXPORT_STRESS === "1")(
     expect(single?.hash).toBe(entry.hash);
     expect(createHash("sha256").update(single!.content).digest("hex")).toBe(contentDigest);
 
-    // The paged export delivers the same bytes in bounded pages, without retaining them.
     const streamedDigest = createHash("sha256");
     let lines = 0;
     let pages = 0;

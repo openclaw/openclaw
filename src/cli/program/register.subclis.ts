@@ -50,7 +50,6 @@ export function getSubCliCompletionGroups(argv: string[] = process.argv) {
   const entries = resolveSubCliCommandGroups(argv, { purpose: "completion" });
   const groups: Array<{ name: string; entry: CommandGroupEntry }> = [];
   let previous: CommandGroupEntry | undefined;
-  // Keep descriptor names for warnings and separated group visits for final command order.
   for (const { name } of getSubCliEntriesCore()) {
     const entry = name === "completion" ? undefined : findCommandGroupEntry(entries, name);
     if (entry && entry !== previous) {
@@ -68,7 +67,6 @@ export async function registerSubCliByName(
   context: SubCliRegistrationContext = {},
 ): Promise<boolean> {
   if (shouldRegisterGatewayRunOnly(name, argv)) {
-    // Hot path for `gateway run`: avoid loading the full gateway command tree.
     const { addGatewayRunCommand } = await import("../gateway-cli/run-command.js");
     removeCommandByName(program, "gateway");
     const gateway = addGatewayRunCommand(
@@ -96,7 +94,6 @@ export function registerSubCliCommands(program: Command, argv: string[] = proces
     entries.filter((entry) => entry !== completion),
     options,
   );
-  // Completion remains available beside a narrowed primary command, and registers last.
   if (completion) {
     registerCommandGroups(program, [completion], options);
   }

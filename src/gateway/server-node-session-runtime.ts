@@ -1,10 +1,12 @@
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { resolveStateDir } from "../config/paths.js";
 import {
   isPairedDeviceNodeBindingCurrent,
   resolveCurrentPairedDeviceNodeBinding,
 } from "../infra/device-pairing-node-state.js";
 import { recordPairedNodeHostStats } from "../infra/device-pairing-node.js";
 import type { VoiceWakeRoutingConfig } from "../infra/voicewake-routing.js";
+import { sampleNodeHostStatsDetails } from "../node-host/host-stats.js";
 import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
 import { GATEWAY_EVENT_NODE_RUNNER_INVENTORY_CHANGED } from "./events.js";
 import { isLiveTextAppend } from "./live-text-continuity.js";
@@ -26,8 +28,18 @@ import type {
   SessionMessageSubscriberRegistry,
 } from "./server-chat-state.js";
 
+export type NodeSessionReadPrincipal = (
+  event: string,
+  payload: unknown,
+  opts?: GatewayBroadcastOpts,
+) => boolean;
+
 export function createGatewayNodeSessionRuntime(params: {
   broadcast: (event: string, payload: unknown, opts?: { dropIfSlow?: boolean }) => void;
+  captureNodeSessionRead: (
+    nodeId: string,
+    sessionKey: string,
+  ) => NodeSessionReadPrincipal | undefined;
   listRegisteredNodePluginToolCommands?: NodeRegistryOptions["listRegisteredNodePluginToolCommands"];
   getConfig?: NodeRegistryOptions["getConfig"];
   onRunnerStateChanged?: (nodeId: string, change: NodeRunnerStateChange) => void;
@@ -38,7 +50,7 @@ export function createGatewayNodeSessionRuntime(params: {
   sessionEventSubscribers: SessionEventSubscriberRegistry;
   sessionMessageSubscribers: SessionMessageSubscriberRegistry;
 }) {
-  type Subscription = { pairingGeneration: string };
+  type Subscription = { pairingGeneration: string; canReceive: NodeSessionReadPrincipal };
   type Recipient = { pairingGeneration: string; subscriptions: Map<string, Subscription> };
   type Publication = {
     sourceEpoch?: object;
@@ -71,11 +83,18 @@ export function createGatewayNodeSessionRuntime(params: {
     }
   };
 
-  const currentSubscription = (nodeId: string, recipient: Recipient) => {
+  const currentSubscription = (
+    nodeId: string,
+    recipient: Recipient,
+    event: string,
+    payload: unknown,
+    opts?: GatewayBroadcastOpts,
+  ) => {
     for (const [key, subscription] of recipient.subscriptions) {
       if (
         sessionSubscribers.get(key)?.get(nodeId) === subscription &&
-        subscription.pairingGeneration === recipient.pairingGeneration
+        subscription.pairingGeneration === recipient.pairingGeneration &&
+        subscription.canReceive(event, payload, opts)
       ) {
         return subscription;
       }
@@ -95,14 +114,17 @@ export function createGatewayNodeSessionRuntime(params: {
     entries: Iterable<Entry>,
     createSend: (entry: Entry) => () => ReturnType<typeof nodeSendEvent>,
   ): Promise<void> => {
-    // Build sender closures before yielding without retaining iterator tuples.
-    // Settle failures because public Gateway callers fire-and-forget this fanout.
     await Promise.allSettled(
       Array.from(entries, (entry) => Promise.resolve().then(createSend(entry))),
     );
   };
 
-  const subscribe = (nodeId: string, pairingGeneration: string, sessionKey: string) => {
+  const subscribe = (
+    nodeId: string,
+    pairingGeneration: string,
+    sessionKey: string,
+    canReceive: NodeSessionReadPrincipal,
+  ) => {
     const normalizedNodeId = nodeId.trim();
     const normalizedPairingGeneration = pairingGeneration.trim();
     const normalizedSessionKey = sessionKey.trim();
@@ -122,10 +144,11 @@ export function createGatewayNodeSessionRuntime(params: {
       };
       nodeSubscriptionIndex.set(normalizedNodeId, nodeEntry);
     }
-    if (nodeEntry.sessionKeys.has(normalizedSessionKey)) {
+    const existing = nodeEntry.sessionKeys.get(normalizedSessionKey);
+    if (existing?.canReceive("chat", { sessionKey: normalizedSessionKey })) {
       return;
     }
-    const subscription = { pairingGeneration: normalizedPairingGeneration };
+    const subscription = { pairingGeneration: normalizedPairingGeneration, canReceive };
     nodeEntry.sessionKeys.set(normalizedSessionKey, subscription);
 
     let sessionMap = sessionSubscribers.get(normalizedSessionKey);
@@ -171,8 +194,6 @@ export function createGatewayNodeSessionRuntime(params: {
     ) {
       return;
     }
-    // Remove reverse session indexes before deleting the node index so session
-    // fanout cannot retain disconnected node ids.
     for (const sessionKey of nodeEntry.sessionKeys.keys()) {
       const sessionMap = sessionSubscribers.get(sessionKey);
       if (sessionMap?.get(normalizedNodeId)?.pairingGeneration === nodeEntry.pairingGeneration) {
@@ -227,6 +248,7 @@ export function createGatewayNodeSessionRuntime(params: {
         (opts?.sessionKeys ?? [normalizedSessionKey]).map((key) => key.trim()).filter(Boolean),
       ),
     ];
+    const sessionOpts = { ...opts, sessionKeys };
     const subscribers = new Map<string, Recipient>();
     for (const key of sessionKeys) {
       for (const [nodeId, subscription] of sessionSubscribers.get(key) ?? []) {
@@ -268,7 +290,9 @@ export function createGatewayNodeSessionRuntime(params: {
             event,
             payloadJSON,
             preparePayload: () =>
-              currentSubscription(nodeId, recipient) ? { payloadJSON } : undefined,
+              currentSubscription(nodeId, recipient, event, payload, sessionOpts)
+                ? { payloadJSON }
+                : undefined,
           });
       });
     }
@@ -310,7 +334,6 @@ export function createGatewayNodeSessionRuntime(params: {
       (projection.text !== undefined &&
         !isLiveTextAppend(previousPublication?.text, projection.text));
 
-    // Each representation is serialized only if a current recipient needs it.
     let snapshotJSON: SerializedEventPayload | null | undefined;
     let deltaJSON: SerializedEventPayload | null | undefined;
     group.pending.add(publication);
@@ -322,7 +345,13 @@ export function createGatewayNodeSessionRuntime(params: {
             pairingGeneration: recipient.pairingGeneration,
             event,
             preparePayload: (connId) => {
-              const subscription = currentSubscription(nodeId, recipient);
+              const subscription = currentSubscription(
+                nodeId,
+                recipient,
+                event,
+                payload,
+                sessionOpts,
+              );
               if (
                 !subscription ||
                 (!publication.settled &&
@@ -363,6 +392,9 @@ export function createGatewayNodeSessionRuntime(params: {
   };
 
   const sendToAllSubscribed = async (event: string, payload: unknown) => {
+    if (event !== "health" && event !== "tick") {
+      return;
+    }
     const payloadJSON = toPayloadJSON(payload);
     if (payloadJSON === undefined) {
       return;
@@ -379,7 +411,11 @@ export function createGatewayNodeSessionRuntime(params: {
           }),
     );
   };
-  const { nodeRegistry, nodeWorkerSupervisorTransport, closeHostStats } = createNodeRegistryRuntime(
+  const {
+    nodeRegistry,
+    nodeWorkerSupervisorTransport,
+    closeHostStats: closeNodeHostStats,
+  } = createNodeRegistryRuntime(
     () =>
       new NodeRegistry({
         listRegisteredNodePluginToolCommands: params.listRegisteredNodePluginToolCommands,
@@ -405,9 +441,15 @@ export function createGatewayNodeSessionRuntime(params: {
         },
       }),
   );
+  // Same volume as system.info, so the Gateway's history and live disk figures agree.
+  const stopGatewayHostSampling = nodeRegistry.hostStatsHistory.startGatewaySampling(() =>
+    sampleNodeHostStatsDetails(resolveStateDir()),
+  );
+  const closeHostStats = async () => {
+    stopGatewayHostSampling();
+    await closeNodeHostStats();
+  };
   setNodeRunnerStateChangedListener(nodeRegistry, (nodeId, change) => {
-    // Lifecycle listeners advance the session-list cache fence before clients
-    // can react to either broadcast and issue an immediate refresh.
     params.onRunnerStateChanged?.(nodeId, change);
     if (change.inventoryChanged || change.availabilityChanged) {
       params.broadcast(
@@ -443,9 +485,14 @@ export function createGatewayNodeSessionRuntime(params: {
   };
   const nodeSubscribe = (nodeId: string, sessionKey: string, connId?: string) => {
     const pairingGeneration = resolveSubscriptionGeneration(nodeId, connId);
-    if (pairingGeneration) {
-      subscribe(nodeId, pairingGeneration, sessionKey);
+    const canReceive = pairingGeneration
+      ? params.captureNodeSessionRead(nodeId, sessionKey)
+      : undefined;
+    if (!pairingGeneration || !canReceive) {
+      return false;
     }
+    subscribe(nodeId, pairingGeneration, sessionKey, canReceive);
+    return true;
   };
   const nodeUnsubscribe = (nodeId: string, sessionKey: string, connId?: string) => {
     const pairingGeneration = resolveSubscriptionGeneration(nodeId, connId);
@@ -458,8 +505,6 @@ export function createGatewayNodeSessionRuntime(params: {
     for (const node of nodeRegistry.listConnected()) {
       const pairingGeneration = node.pairingGeneration;
       if (!pairingGeneration) {
-        // Pending first-surface sessions have no command authority yet, but
-        // their authenticated pairing identity still fences compatibility broadcasts.
         if (node.pairingIdentity) {
           void nodeRegistry
             .sendEventForPairingIdentity({
@@ -473,8 +518,6 @@ export function createGatewayNodeSessionRuntime(params: {
         }
         continue;
       }
-      // Voice-wake broadcasts are fire-and-forget, but each node send still
-      // resolves persistent generation before crossing its transport.
       void nodeRegistry
         .sendEventRawForPairingGeneration(node.nodeId, pairingGeneration, event, payloadJSON)
         .catch(() => undefined);
@@ -488,8 +531,6 @@ export function createGatewayNodeSessionRuntime(params: {
     params.broadcast("voicewake.routing.changed", { config }, { dropIfSlow: true });
     sendVoiceWakeEventToCurrentNodes("voicewake.routing.changed", { config });
   };
-  // Talk node detection accepts either the explicit talk capability or talk.*
-  // commands so older and newer node clients both enable talk routing.
   const hasTalkNodeConnected = async () => {
     return (await nodeRegistry.listCurrentConnected()).some(
       (node) =>

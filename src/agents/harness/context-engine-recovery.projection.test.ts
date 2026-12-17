@@ -10,7 +10,7 @@ import {
 } from "../../config/sessions/session-transcript-reconcile.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { removeTrailingMidTurnPrecheckAssistantError } from "../embedded-agent-runner/run/attempt-transcript-helpers.js";
+import { normalizeCompactionRecoveryTranscriptTail } from "../embedded-agent-runner/run/attempt-transcript-helpers.js";
 import { truncateOversizedToolResultsInSessionManager } from "../embedded-agent-runner/tool-result-truncation.js";
 import {
   captureCompletedTurnMessageAnchor,
@@ -67,7 +67,6 @@ it.each([false, true])(
           timestamp: 2,
         });
       }
-      // Legacy sessions can retain the synthetic error that new guarded writes omit.
       await sessionManager.appendMessageAsync(
         makeAgentAssistantMessage({
           content: [],
@@ -88,7 +87,7 @@ it.each([false, true])(
         const activeSession = {
           agent: { state: { messages: sessionManager.buildSessionContext().messages } },
         };
-        await removeTrailingMidTurnPrecheckAssistantError({ activeSession, sessionManager });
+        await normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager });
         const joined = reconciliation.waitForSessionTranscriptIndexReconcile({
           agentId: target.agentId,
           path: admission.storePath,
@@ -100,7 +99,6 @@ it.each([false, true])(
         const controller = new AbortController();
         const waiting = createDeferred();
         const wait = reconciliation.waitForSessionTranscriptProjection;
-        // Observe the real barrier without replacing its worker or readiness checks.
         vi.spyOn(reconciliation, "waitForSessionTranscriptProjection").mockImplementation(
           (...args) => {
             const pending = wait(...args);

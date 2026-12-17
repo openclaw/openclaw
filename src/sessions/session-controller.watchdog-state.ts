@@ -4,6 +4,7 @@ export const SESSION_WATCHDOG_WARNING_MS = 120_000;
 export const SESSION_WATCHDOG_ABORT_FLOOR_MS = 5 * 60_000;
 export const SESSION_WATCHDOG_QUIET_TOOL_MS = 15 * 60_000;
 export const SESSION_WATCHDOG_CLEANUP_MS = 60_000;
+export const SESSION_WATCHDOG_MAINTENANCE_GRACE_MS = 30_000;
 
 export type OwnedWait = {
   admission?: AdmissionDiagnostics;
@@ -17,7 +18,6 @@ export type OwnedWait = {
     | "backend";
   deadlineAtMs?: number;
   rateLimitStopMessage?: string;
-  /** A runtime-owned wait whose release hands a finished turn back to its run. */
   releaseStartsSemanticWindow?: boolean;
   isCurrent: () => boolean;
 };
@@ -39,6 +39,7 @@ export type SessionWatchdogSnapshot = Readonly<{
   cleanupDeadlineAtMs?: number;
   waits: ReadonlyArray<Pick<OwnedWait, "kind" | "deadlineAtMs" | "admission">>;
   requests?: ReadonlyArray<{ requestTimeoutMs?: number; deadlineAtMs?: number }>;
+  hasRunningExecWithoutDeadline?: boolean;
   tools: ReadonlyArray<{
     toolName: string;
     toolCallId: string;
@@ -54,7 +55,6 @@ export type SessionWatchdogDecision = Readonly<{
   deadlineAtMs?: number;
 }>;
 
-/** One policy for timers, diagnostic projections and incoming-message stale checks. */
 export function decideSessionWatchdog(
   snapshot: SessionWatchdogSnapshot,
   now: number,
@@ -93,6 +93,9 @@ export function decideSessionWatchdog(
   const wait = snapshot.waits.find((w) => w.deadlineAtMs === undefined || now < w.deadlineAtMs);
   if (wait) {
     return { action: "observe", reason: wait.kind, deadlineAtMs: wait.deadlineAtMs };
+  }
+  if (snapshot.hasRunningExecWithoutDeadline) {
+    return { action: "observe", reason: "exec_running" };
   }
   const deadlineAtMs = Math.max(
     snapshot.semanticDeadlineAtMs,

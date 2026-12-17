@@ -91,8 +91,6 @@ function runtimeFixture() {
   > = {};
   return {
     alive: true,
-    // The kernel task entry outlives the `/proc/<pid>/stat` read: the reaping
-    // window that makes an exit unverifiable rather than settled.
     procEntryLingers: false,
     processTicks: 101,
     shutdownCommitted: false,
@@ -241,10 +239,6 @@ beforeEach(() => {
     }
     return readlink(file, ...args);
   });
-  // Stopped-process verification lstats `/proc/<pid>` to tell a reaped process
-  // from an unverifiable exit, so that probe belongs to the fixture too: a
-  // runner that already owns pid 43210 otherwise reports the exited Gateway as
-  // still present.
   const lstat = fs.lstatSync;
   vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
     if (String(args[0]) !== `/proc/${pid}`) {

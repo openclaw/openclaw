@@ -311,7 +311,7 @@ export function registerAbortAcpCases({
       commandSource: "text",
       body: "stop",
     });
-    expect(result).toMatchObject({ handled: true, aborted: false });
+    expect(result).toMatchObject({ handled: false, aborted: false });
     expect(acpManagerMocks.cancelSession).not.toHaveBeenCalled();
   });
 
@@ -351,7 +351,6 @@ export function registerAbortAcpCases({
       await entered.promise;
       const signaledBeforeAcpWait = native.abortSignal.aborted;
       if (!signaledBeforeAcpWait) {
-        // A regression leaves real parent work alive during the ACP wait.
         await registerSubagentRun({
           runId: "during-acp-wait",
           childSessionKey: "agent:main:subagent:during-acp-wait",

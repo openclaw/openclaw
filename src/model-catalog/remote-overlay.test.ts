@@ -230,7 +230,6 @@ describe("remote model catalog overlay", () => {
     expectPrice({ input: 5, output: 20 });
   });
 
-  // 2026.11.3 stores v2 bytes (2026.11.5-beta.1 in the `.v3` slot); readers dispatch on schemaVersion.
   const v2Bundle = {
     ...bundle,
     schemaVersion: 2,
@@ -276,7 +275,10 @@ describe("remote model catalog overlay", () => {
   });
 
   it("passes the same startup rows and prices to later workers", async () => {
+    const model = { id: "new", name: "日本語 🦊" };
+    stageBundle({ ...bundle, providers: { anthropic: { models: [model] } } });
     await prepareStartup();
+    expect(overlay()?.models).toEqual([model]);
     const expected = { overlay: overlay(), pricing: activeCatalog({})?.pricing };
     const worker = new Worker(new URL("./remote-overlay.worker.test-support.ts", import.meta.url), {
       execArgv: ["--import", "tsx"],

@@ -1,4 +1,3 @@
-// Real Control UI routing and rendering; Gateway and provider replies are synthetic fixtures.
 import { expect, it } from "vitest";
 import type { MigrationsMemoryPlanResult } from "../../../packages/gateway-protocol/src/schema/migrations.js";
 import {
@@ -59,7 +58,6 @@ suite.define(() => {
           "migrations.memory.apply",
         ],
         methodResponses: {
-          // The Gateway still reports native catalogs that need a first-time choice.
           [rpc.detect]: makeDetection({
             candidates: [candidate("codex-cli", "Codex", "openai/gpt-5", { recommended: true })],
             nativeSessionCatalogs: [
@@ -82,9 +80,8 @@ suite.define(() => {
       const activation = (await gateway.waitForRequest(rpc.activate)).params;
       expect(activation).toMatchObject({ kind: "codex-cli", modelRef: "openai/gpt-5" });
       expect(activation).not.toHaveProperty("nativeSessionCatalogsEnabled");
-      await page.getByRole("heading", { name: "Model verified" }).waitFor();
+      await waitForControlUiRoute(page, { routeId: "custodian", search: "?onboarding=1" });
 
-      // Onboarding mode used to plan and offer a memory import here.
       await page.evaluate(() =>
         window.openclawControlUi!.navigate("new-session", {
           pathname: "/new",
@@ -98,7 +95,6 @@ suite.define(() => {
       expect(await gateway.getRequests("migrations.memory.plan")).toHaveLength(0);
       expect(await page.getByText("Bring your agent memory with you").count()).toBe(0);
 
-      // The voluntary page names the source and destination, and Cancel copies nothing.
       await page.evaluate(() => window.openclawControlUi!.navigate("memory-import"));
       await gateway.waitForRequest("migrations.memory.plan");
       const provider = page.locator('[data-provider-id="codex"]');

@@ -19,12 +19,10 @@ import type { GatewayBroadcastFn } from "./server-broadcast-types.js";
 import { startUpdateRunWatcher, wakeUpdateRunWatcher } from "./update-run-watcher.js";
 
 vi.mock("./update-run-notice.runtime.js", () => ({ notifyUpdateRunPhase: vi.fn() }));
-// Notification transport must not reopen the database or introduce a real worker clock here.
 vi.mock("./server-update-sentinel.js", async (original) => ({
   ...(await original<typeof import("./server-update-sentinel.js")>()),
   refreshLatestUpdateRestartSentinel: async () => null,
 }));
-// Publication deadlines share the fixture clock; worker transport is covered separately.
 vi.mock("../state/openclaw-state-schema-publication.async.js", async (original) => ({
   ...(await original<typeof import("../state/openclaw-state-schema-publication.async.js")>()),
   reconcileOpenClawStateSchemaPublicationAsync: async (
@@ -48,7 +46,6 @@ vi.mock("../infra/update-run-reader.js", async (original) => {
   };
 });
 vi.mock("../infra/update-run-interruption.js", () => ({
-  // Publication and shutdown remain responsive during interrupted-update verification.
   reconcileInterruptedUpdateRuns: async ({ signal }: { signal: AbortSignal }) => {
     await new Promise<void>((resolve) => {
       signal.addEventListener("abort", () => resolve(), { once: true });
@@ -85,7 +82,6 @@ afterEach(async () => {
 async function startWatcher({ running = false, elapsedMs = 0 } = {}) {
   const { db } = openOpenClawStateDatabase();
   const run = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } });
-  // The runner tests cover the v15 rewrite; this fixture starts at its committed result.
   db.prepare(`INSERT INTO config_machine_state (state_key, value_json, updated_at_ms)
     VALUES ('state.schema.contentVersion', ?, ?)`).run(String(OPENCLAW_STATE_SCHEMA_VERSION), now);
   db.exec(`PRAGMA user_version = 15;
@@ -113,7 +109,6 @@ async function startWatcher({ running = false, elapsedMs = 0 } = {}) {
 }
 
 function expectVersion(db: SqlConnection, version: number) {
-  // Read the held SQLite connection directly: opening a new runner would hide a broken timer.
   expect(db.prepare("PRAGMA user_version").get()).toEqual({ user_version: version });
   expect(
     db.prepare("SELECT schema_version FROM schema_meta WHERE meta_key = 'primary'").get(),
@@ -169,7 +164,6 @@ describe("Gateway schema publication timer", () => {
     const { db, log } = await startWatcher();
     await clock.advanceBy(graceMs - 1);
     const next = createUpdateRun({ trigger: "cli", before: { version: "2026.9.2" } });
-    // No wake: the already scheduled timer must discover this new driver itself.
     await clock.advanceBy(1);
     expectVersion(db, 15);
     const publicationScheduled = nextSchedule(clock.clock.now() + graceMs);

@@ -6,7 +6,6 @@ import type { WebSocket } from "ws";
 import { buildDeepgramRealtimeTranscriptionProvider } from "./realtime-transcription-provider-factory.js";
 import { createSocketServer } from "./websocket.test-support.js";
 
-// The saved-key store is fixture-owned; no test reads real credentials.
 const savedKey = vi.fn<(lookup: object) => Promise<string | undefined>>();
 const provider = buildDeepgramRealtimeTranscriptionProvider({
   createRealtimeTranscriptionWebSocketSession,
@@ -15,12 +14,43 @@ const provider = buildDeepgramRealtimeTranscriptionProvider({
 });
 const savedKeyLookup = { provider: "deepgram", cfg: {}, profileTypes: ["api_key"] };
 
+it("uses the current endpoint for each new stream without pinning an environment default", async () => {
+  const first = await createSocketServer(() => {}, "/first");
+  const second = await createSocketServer(() => {}, "/second");
+  vi.stubEnv("DEEPGRAM_BASE_URL", first.baseUrl);
+  const retained = provider.resolveConfig?.({ cfg: {}, rawConfig: { apiKey: "fixture" } }) ?? {};
+  const explicit =
+    provider.resolveConfig?.({
+      cfg: {},
+      rawConfig: { apiKey: "fixture", baseUrl: first.baseUrl },
+    }) ?? {};
+  expect(provider.local).toBeUndefined();
+  const connect = async (providerConfig: typeof retained) => {
+    const session = provider.createSession({ providerConfig });
+    try {
+      await session.connect();
+    } finally {
+      session.close();
+    }
+  };
+  await connect(retained);
+  vi.stubEnv("DEEPGRAM_BASE_URL", second.baseUrl);
+  await connect(retained);
+  await connect(explicit);
+  expect(first.requests.map((row) => row.url.pathname)).toEqual(["/first/listen", "/first/listen"]);
+  expect(second.requests.map((row) => row.url.pathname)).toEqual(["/second/listen"]);
+  vi.stubEnv("DEEPGRAM_BASE_URL", undefined);
+  expect(provider.local).toBe(false);
+  expect(retained.baseUrl).toBeUndefined();
+});
+
 async function createScenario(onConnection: (ws: WebSocket) => void, endpointingMs?: number) {
   const { baseUrl, requests } = await createSocketServer(onConnection, "/deepgram/v1");
   const callbacks = {
     onPartial: vi.fn(),
     onTranscript: vi.fn(),
     onSpeechStart: vi.fn(),
+    onClose: vi.fn(),
     onError: vi.fn<(error: Error) => void>(),
   };
   const session = provider.createSession({
@@ -65,33 +95,37 @@ afterEach(async () => {
   savedKey.mockReset();
 });
 
-it("normalizes nested config and connects through an explicit HTTP base URL", async () => {
-  const { baseUrl, requests } = await createSocketServer(() => {}, "/deepgram/v1");
-  const deepgram = {
-    apiKey: "dg-key",
-    baseUrl,
-    model: "nova-3",
-    language: "en-US",
-    encoding: "g711_ulaw",
-    sample_rate: "8000",
-    interim_results: "true",
-    endpointing: "500",
-  };
-  const providerConfig =
-    provider.resolveConfig?.({
-      cfg: {} as OpenClawConfig,
-      rawConfig: { providers: { deepgram } },
-    }) ?? {};
-  const session = provider.createSession({ providerConfig });
-  await session.connect();
-  session.close();
-  const { url, headers } = requests[0]!;
-  expect(url.pathname).toBe("/deepgram/v1/listen");
-  expect(url.searchParams.toString()).toBe(
-    "model=nova-3&encoding=mulaw&sample_rate=8000&channels=1&interim_results=true&endpointing=500&utterance_end_ms=1000&language=en-US",
-  );
-  expect(headers.authorization).toBe("Token dg-key");
-});
+it.each([undefined, "requested-model"])(
+  "normalizes nested config and connects through an explicit HTTP base URL (request %j)",
+  async (requestedModel) => {
+    const { baseUrl, requests } = await createSocketServer(() => {}, "/deepgram/v1");
+    const deepgram = {
+      apiKey: "dg-key",
+      baseUrl,
+      model: "nova-3",
+      language: "en-US",
+      encoding: "g711_ulaw",
+      sample_rate: "8000",
+      interim_results: "true",
+      endpointing: "500",
+    };
+    const providerConfig =
+      provider.resolveConfig?.({
+        cfg: {} as OpenClawConfig,
+        rawConfig: { providers: { deepgram } },
+        requestedModel,
+      }) ?? {};
+    const session = provider.createSession({ providerConfig });
+    await session.connect();
+    session.close();
+    const { url, headers } = requests[0]!;
+    expect(url.pathname).toBe("/deepgram/v1/listen");
+    expect(url.searchParams.toString()).toBe(
+      `model=${requestedModel ?? "nova-3"}&encoding=mulaw&sample_rate=8000&channels=1&interim_results=true&endpointing=500&utterance_end_ms=1000&language=en-US`,
+    );
+    expect(headers.authorization).toBe("Token dg-key");
+  },
+);
 
 it.each([
   ["a key saved for Deepgram", {}, "", "Token saved-key"],
@@ -102,7 +136,6 @@ it.each([
   savedKey.mockResolvedValue("saved-key");
   const { baseUrl, requests } = await createSocketServer(() => {}, "/deepgram/v1");
   const providerConfig = { ...keyConfig, baseUrl };
-  // Unnamed, as a candidate of automatic selection, the saved key does not count.
   expect(await provider.isConfiguredAsync?.({ cfg: {}, providerConfig })).toBe(
     authorization !== "Token saved-key",
   );
@@ -113,7 +146,6 @@ it.each([
   await session.connect();
   session.close();
   expect(requests[0]?.headers.authorization).toBe(authorization);
-  // Only a provider with no other key asks the store, and only for its own API key.
   expect(savedKey.mock.calls).toEqual(
     authorization === "Token saved-key" ? [[savedKeyLookup], [savedKeyLookup]] : [],
   );
@@ -176,7 +208,7 @@ it.each(turns)("%s", async (_name, frames, partials, transcripts, starts) => {
   expect(scenario.requests[0]?.url.searchParams.get("model")).toBe("nova-3");
 });
 
-it.each([true, false])("finalizes once with provider reply=%s", async (reply) => {
+it.each(["bye", "", undefined])("finalizes once with provider reply=%j", async (reply) => {
   const onFinalize = vi.fn();
   using scenario = await createScenario((ws) => {
     sendResult(ws, ["good", true]);
@@ -187,8 +219,8 @@ it.each([true, false])("finalizes once with provider reply=%s", async (reply) =>
         return;
       }
       onFinalize();
-      if (reply) {
-        sendResult(ws, ["bye", true, false, true]);
+      if (reply !== undefined) {
+        sendResult(ws, [reply, true, false, true]);
       }
     });
   }, 10_000);
@@ -197,13 +229,15 @@ it.each([true, false])("finalizes once with provider reply=%s", async (reply) =>
     vi.useFakeTimers();
     scenario.session.close();
     scenario.session.close();
-    await (reply
-      ? vi.waitFor(() => expect(scenario.onTranscript).toHaveBeenCalledExactlyOnceWith("good bye"))
-      : vi.advanceTimersByTimeAsync(5_000));
+    if (reply === undefined) {
+      await vi.advanceTimersByTimeAsync(4_900);
+    } else {
+      await vi.waitFor(() => expect(scenario.onClose).toHaveBeenCalledOnce());
+    }
+    expect(scenario.onClose).toHaveBeenCalledOnce();
     expect(scenario.onTranscript).toHaveBeenCalledExactlyOnceWith(reply ? "good bye" : "good");
     expect(onFinalize).toHaveBeenCalledTimes(1);
   } finally {
-    // Failed delivery observations still close with a bounded fallback clock.
     vi.useFakeTimers();
     scenario.session.close();
     await vi.advanceTimersByTimeAsync(5_000);
@@ -247,7 +281,6 @@ it.each([
     sendResult(ws, ["new", true, true]);
   }, 10_000);
   const { session, onTranscript } = scenario;
-  // Observe the real socket close before advancing the provider's retry delay.
   await vi.waitFor(() => expect(session.isConnected()).toBe(false));
   await vi.advanceTimersByTimeAsync(1000);
   await vi.waitFor(() => expect(onTranscript).toHaveBeenCalledTimes(expected.length), {

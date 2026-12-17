@@ -7,7 +7,6 @@ import type {
 } from "./session-manager-write-contract.js";
 import { SessionTranscriptWriterClaimReboundError } from "./session-transcript-writer-claim-error.js";
 
-/** Initialize the captured actor without manufacturing a transcript message. */
 export function initializeSessionActorMemoryEntry(
   { state, agentId, path }: { state: SessionActorMemoryState; agentId: string; path: string },
   input: SessionMetadataOperations["session.metadata.initialize"]["input"],

@@ -45,7 +45,7 @@ export type ChromeMcpOperationOptions = {
 };
 
 export type ChromeMcpOpenOptions = ChromeMcpOperationOptions & {
-  cdpPolicy?: SsrFPolicy;
+  cdpPolicy: SsrFPolicy;
   cdpTimeouts?: CdpActionTimeouts;
 };
 
@@ -53,6 +53,7 @@ export type ChromeMcpTargetOperation = ChromeMcpOperationOptions & {
   profileName: string;
   profile?: ChromeMcpProfileOptions;
   targetId: string;
+  assertCurrentUrlAllowed?: (url: string, signal?: AbortSignal) => Promise<void>;
 };
 
 export class ChromeMcpDocumentUnavailableError extends Error {
@@ -112,7 +113,6 @@ export type ChromeMcpSessionLease = {
   release: () => Promise<void>;
 };
 
-/** One OS snapshot row: ancestry and immutable birth identity from the same read. */
 export type ChromeMcpProcessSnapshot = {
   pid: number;
   ppid: number;

@@ -59,7 +59,6 @@ beforeEach(() => {
 afterEach(async () => {
   const failures: unknown[] = [];
   try {
-    // Release capture owners before removing their state or restoring environment/mocks.
     while (cleanups.length) {
       try {
         await cleanups.pop()!();
@@ -104,6 +103,27 @@ function captureFixture() {
   fs.writeFileSync(payload, capturedSource);
   return { instance, capture, root, payload };
 }
+
+it("keeps a capture claimed while its last owner retires", async () => {
+  let onRollback = () => {};
+  const open = nodeSqlite.openNodeSqliteDatabase;
+  vi.spyOn(nodeSqlite, "openNodeSqliteDatabase").mockImplementationOnce((...args) => {
+    const db = open(...args);
+    const exec = db.exec.bind(db);
+    vi.spyOn(db, "exec").mockImplementation((sql) => {
+      exec(sql);
+      if (sql === "ROLLBACK") {
+        onRollback();
+      }
+    });
+    return db;
+  });
+  const { instance, root } = captureFixture();
+  // Let a real reclaimer take any gap between the creator's transactions.
+  onRollback = () => cleanups.push(acquireSqliteStagingToken(root, "reclaim"));
+  await instance.releaseAsync();
+  exists(root);
+});
 
 it("keeps update source copies in TMPDIR without relocating retained native captures", () => {
   vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", "1");
@@ -178,7 +198,6 @@ it("retains a loaded addon token after completed source and cache close until ho
     console.log(JSON.stringify(await captureLoadedAddonThroughSourceClose(process.env.OPENCLAW_STATE_DIR)));
   `);
   const { instance, captured } = JSON.parse(result.stdout.trim());
-  // Natural child exit must also retire its unrefed physical owner before cleanup.
   await expect
     .poll(() => {
       try {
@@ -196,7 +215,6 @@ it("retains a loaded addon token after completed source and cache close until ho
   expect(fs.existsSync(captured)).toBe(true);
 });
 
-// Forced WeakRef collection needs V8; JSC may retain dead objects through conservative stack roots.
 it("does not retain the caller that first imports source capture storage", () => {
   runChild(
     `
@@ -290,7 +308,6 @@ it("releases failed native loads only when their source capture is disposed", ()
 function capturePaths(boundaryRoot: string, capturedFile: string, worker = false) {
   const captureRoot = worker ? path.dirname(boundaryRoot) : boundaryRoot;
   const instanceRoot = path.dirname(path.dirname(captureRoot));
-  // Check ownership before aging a path derived from a child or an older implementation.
   expect(path.dirname(instanceRoot)).toBe(path.join(stateDir, "tmp", "plugin-captures"));
   return { boundaryRoot, capturedFile, captureRoot, instanceRoot };
 }
@@ -312,7 +329,6 @@ const childCapture = `
   fs.writeSync(1, artifact.boundaryRoot + "\\n" + capturedFile + "\\n");
 `;
 
-// eb377ac59e6c captures held an empty MEMORY-journal database for their process lifetime.
 const legacyChildCapture = `
   import fs from "node:fs";
   import path from "node:path";
@@ -419,7 +435,6 @@ it("retains mapped addons through exit; reclaims at startup", async () => {
   expect(observed.warnings[0]).toContain("retained-by-loaded-module");
   expect(result.stderr).not.toContain("cleanup failed");
   expect(observed.directories.every((directory) => fs.existsSync(directory))).toBe(true);
-  // A new process has no mapped image and acquires released custody; no one-hour wait.
   const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
   await cleanupStartupPluginSourceCaptures({
     ...process.env,

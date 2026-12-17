@@ -5,6 +5,31 @@ import {
   redactDiagnosticText,
 } from "./credential-redaction.js";
 
+it("preserves compared string literals without hiding adjacent credentials", () => {
+  for (const policy of [{}, { unbounded: true }]) {
+    for (const input of [
+      'if mode == "mean_token": return score',
+      'elif mode != "mean_token": return score',
+      'if mode ==\t"mean_token": return score',
+      "  if mode == 'mean_token': return score",
+    ]) {
+      expect(project(input, policy)).toBe(input);
+    }
+    for (const input of [
+      'if mode == "mean_token": {"previous_token":"opaque-secret-123"}',
+      'if mode == "mean_token": token="opaque-secret-1234567890"',
+      'if mode == "mean_token": Authorization: Bearer opaque-secret-1234567890',
+      'payload=YWJjZA== "api_key":"opaque-secret-1234567890"',
+    ]) {
+      expect(project(input, policy)).not.toContain("opaque-secret");
+    }
+    expect(project('{"previous_token":"opaque-secret-123"}', policy)).not.toContain(
+      "opaque-secret",
+    );
+  }
+  expect(project("x == data:QUJDRA==")).toBe("[Malformed diagnostic JSON redacted]");
+});
+
 it("redacts parsed diagnostic JSON without probing its records as foreign objects", () => {
   const descriptors = vi.spyOn(Object, "getOwnPropertyDescriptor");
   const headers = vi.spyOn(Headers.prototype, "has");
@@ -178,6 +203,17 @@ it("does not read credential discriminators when only media projection is enable
     data: { redacted: "<redacted>", bytes: 4 },
   });
   expect(credentialReads).toBe(0);
+});
+
+it("redacts credential headers behind a long id-like run in linear time", () => {
+  const run = "-a".repeat(32_000);
+  const started = performance.now();
+  expect(redactDiagnosticText(run)).toBe(run);
+  expect(redactDiagnosticText(`${run}-token: abc123`)).toBe(`${run}-token: <redacted>`);
+  expect(performance.now() - started).toBeLessThan(500);
+  expect(redactDiagnosticText("x-api-key : sk-1\napi_token:v")).toBe(
+    "x-api-key: <redacted>\napi_token: <redacted>",
+  );
 });
 
 it("keeps oversized and unparsed JSON text whole when unbounded without leaking credential pairs", () => {

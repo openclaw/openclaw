@@ -6,6 +6,7 @@ import { resolveOpenProviderRuntimeGroupPolicy } from "openclaw/plugin-sdk/runti
 import { normalizeOptionalLowercaseString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { ResolvedSlackAccount } from "./accounts.js";
 import type { SlackActionContext } from "./action-context.js";
+import { resolveSlackBoundChannelEntries } from "./channel-policy-state.js";
 import type { SlackConversationInfo } from "./channel-type.js";
 import { buildSlackChannelIdCandidates, hasPotentialSlackNamedPolicy } from "./group-policy.js";
 import { getSlackInstallationKind } from "./installation-identity-state.js";
@@ -86,7 +87,10 @@ export function resolveSlackChannelReadPolicy(params: {
   metadataResolved?: boolean;
   currentConversation?: boolean;
 }) {
-  const channels = params.account.config.channels;
+  const channels = resolveSlackBoundChannelEntries(
+    params.account.accountId,
+    params.account.config.channels,
+  );
   const channelKeys = Object.keys(channels ?? {});
   const channelConfig = resolveSlackChannelConfig({
     teamId: params.teamId,
@@ -212,7 +216,6 @@ function isSlackGroupDmTargetConfigured(
   });
 }
 
-/** Whether any policy entry is qualified by workspace, so unqualified reads need one. */
 export function hasSlackTeamScopedPolicy(account: ResolvedSlackAccount): boolean {
   return [
     ...Object.keys(account.config.channels ?? {}),

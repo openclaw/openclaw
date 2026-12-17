@@ -17,10 +17,8 @@ import {
 } from "../plugins/plugin-lifecycle-lease.js";
 import { createEmptyPluginMetadataSnapshot } from "../plugins/plugin-metadata-empty.test-support.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
-import {
-  getPluginRuntimeGenerationRegistry,
-  withPluginRuntimeGenerationScope,
-} from "../plugins/runtime/generation-scope.js";
+import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
+import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import * as audit from "./audit.js";
 import {
   createChatEngine,
@@ -239,7 +237,6 @@ describe("SystemAgentChatEngine runtime", () => {
 
     expect(storageStep.sensitive).not.toBe(true);
 
-    // Choosing plaintext storage generates the secret and writes the config; no secret is typed.
     const done = await engine.handle("1");
 
     expect(done.text).toContain("Done — gateway settings saved.");
@@ -274,8 +271,6 @@ describe("SystemAgentChatEngine runtime", () => {
     useTempStateDir();
     const baseConfig = useGatewayConfig();
     const { fixture: configFixture, verifiedInference } = await useVerifiedConfig(baseConfig);
-    // The route flips between the final turn's entry gate and the
-    // persistent-apply recheck; only the apply boundary can catch it.
     let baseReadsRemaining = Number.POSITIVE_INFINITY;
     mocks.readConfigFileSnapshot.mockImplementation(async () => {
       if (baseReadsRemaining === 0) {
@@ -311,11 +306,11 @@ describe("SystemAgentChatEngine runtime", () => {
   });
 
   it.each([
-    ["gateway", "runHostedGatewaySetup", "Gateway token"],
-    ["search", "runHostedSearchSetup", "Provider API key"],
+    ["gateway", "runHostedGatewaySetup", "Gateway token", "gateway"],
+    ["search", "runHostedSearchSetup", "Provider API key", "web"],
   ] as const)(
     "hands CLI %s credentials to the masked terminal wizard",
-    async (target, wizard, message) => {
+    async (target, wizard, message, section) => {
       vi.spyOn(hostedSetup, wizard).mockImplementationOnce(async (prompter) => {
         await prompter.text({ message, sensitive: true });
         return "applied";
@@ -323,11 +318,11 @@ describe("SystemAgentChatEngine runtime", () => {
       const engine = createEngine({ surface: "cli" });
       const stopped = await engine.handle(`configure ${target}`);
       expect(stopped.text).toContain("Sensitive input is not accepted");
-      expect(stopped.text).toContain(`open ${target} wizard`);
-      if (target === "gateway") {
-        expect(stopped.text).toContain("openclaw configure --section gateway");
-      }
+      expect(stopped.text).toContain(
+        `Say \`open ${target} wizard\` to open the masked terminal wizard, or run \`openclaw configure --section ${section}\` later.`,
+      );
       expect(stopped.sensitive).toBeUndefined();
+      expect(stopped.wizardInputPending).toBeUndefined();
       const handoff = await engine.handle(`open ${target} wizard`);
       expect(handoff.action).toBe("open-setup");
       expect(handoff.handoff).toEqual({ kind: "open-setup", target });

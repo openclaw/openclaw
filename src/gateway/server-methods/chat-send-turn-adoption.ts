@@ -26,6 +26,7 @@ import type { WebchatReplyMediaRequesterContext } from "./chat-reply-media.js";
 import { createChatSendLateFollowupDisposition } from "./chat-send-late-followup.js";
 import type { PreparedChatSendSession } from "./chat-send-session.js";
 import { createChatSendLateReplyFinalizer } from "./chat-send-source-finalization.js";
+import type { BoundCommittedMediaSettlement } from "./chat-transcript-media-enrichment.js";
 import type { GatewayRequestContext } from "./types.js";
 
 export function createChatSendTurnAdoptionLifecycle(params: {
@@ -46,11 +47,13 @@ export function createChatSendTurnAdoptionLifecycle(params: {
   >;
   hasCronCreatorAuthority: boolean;
   suppressReplies?: boolean;
+  readCompletionError?: () => Promise<string | undefined>;
   releaseSourceWorkAdmission: () => void;
   retainWorkAdmission: () => () => void;
   armOperatorRunCancellation?: () => void;
   retireOperatorRunCancellation?: () => void;
-  recordUnstartedFailure?: (failure: { error: string; notice?: string }) => Promise<void>;
+  recordQueuedFailure?: (failure: { error: string; notice?: string }) => Promise<void>;
+  settleCommittedMedia?: BoundCommittedMediaSettlement;
 }): {
   lifecycle: TurnAdoptionLifecycle;
   isEnqueued: () => boolean;
@@ -126,6 +129,17 @@ export function createChatSendTurnAdoptionLifecycle(params: {
       }
     }
   };
+  const recordResult = async (completion: Completion, publish = false) => {
+    const error =
+      completion.kind === "completed" && params.readCompletionError
+        ? await params.readCompletionError()
+        : undefined;
+    const result: Completion = error === undefined ? completion : { kind: "failed", error };
+    if (result.kind === "failed" && !terminalKnown && ownsQueueIdentity()) {
+      await params.recordQueuedFailure?.(result);
+    }
+    recordQueuedTerminal(result, publish);
+  };
   const recordQueuedAbort = (publish: boolean) =>
     recordQueuedTerminal(
       {
@@ -145,12 +159,13 @@ export function createChatSendTurnAdoptionLifecycle(params: {
         accountId: params.accountId,
         context: params.context,
         session: params.session,
+        settleCommittedMedia: params.settleCommittedMedia,
       });
   const lateFollowup = createChatSendLateFollowupDisposition({
     runId: params.runId,
     originatingChannel: params.originatingChannel,
     logGateway: params.context.logGateway,
-    onTerminalDrop: (completion) => recordQueuedTerminal(completion, true),
+    onTerminalDrop: (completion) => recordResult(completion, true),
     deliver: async (batch) => {
       if (
         batch.clientRunId === params.runId &&
@@ -171,20 +186,12 @@ export function createChatSendTurnAdoptionLifecycle(params: {
             })
           : { kind: "dropped" as const, reason: "no-visible-content" as const };
         if (batch.clientRunId === params.runId && batch.completion.kind !== "progress") {
-          if (batch.completion.kind === "failed" && batch.completion.notice) {
-            // A rejected preparation (memory flush, preflight compaction, sandbox
-            // setup) ends before any runtime lifecycle can record the run.
-            await params.recordUnstartedFailure?.({
-              error: batch.completion.error,
-              notice: batch.completion.notice,
-            });
-          }
-          recordQueuedTerminal(batch.completion);
+          await recordResult(batch.completion);
         }
         return result;
       } catch (error) {
         if (batch.clientRunId === params.runId && batch.completion.kind !== "progress") {
-          recordQueuedTerminal({ kind: "failed", error: String(error) });
+          await recordResult({ kind: "failed", error: String(error) });
         }
         throw error;
       }
@@ -193,14 +200,11 @@ export function createChatSendTurnAdoptionLifecycle(params: {
   const priorCancel = params.sourceRef.adapter.cancel?.bind(params.sourceRef.adapter);
   params.sourceRef.adapter.cancel = (reason) => {
     priorCancel?.(reason);
-    // Active execution publishes its own terminal outcome; only queued, unadopted
-    // input is settled here when the controller cancels it.
     if (params.sourceRef.input.custody.enqueued && !params.sourceRef.input.custody.adopted) {
       recordQueuedAbort(params.sourceRef.adapter.projectSessionTerminalPending !== true);
     }
   };
   const lifecycle: TurnAdoptionLifecycle = {
-    // Gateway cancel identity only — share collect key via ownerKey.
     admission: "cancel-only",
     abortSignal: params.sourceRef.input.abortSignal,
     ...(params.originatingLeafEntryId !== undefined
@@ -222,7 +226,6 @@ export function createChatSendTurnAdoptionLifecycle(params: {
       ) {
         return false;
       }
-      // The controller owns queue selection; retain only physical publication custody.
       releaseWorkAdmission ??= params.retainWorkAdmission();
       setGatewayDedupeEntry({
         dedupe: params.context.dedupe,
@@ -242,7 +245,6 @@ export function createChatSendTurnAdoptionLifecycle(params: {
       params.retireOperatorRunCancellation?.();
     },
     onAbandoned: () => {
-      // Direct dispatch owns preparation failures before source adoption.
       if (!params.sourceRef.input.custody.enqueued) {
         return;
       }
@@ -264,7 +266,6 @@ export function createChatSendTurnAdoptionLifecycle(params: {
         if (!terminalKnown && params.controller.signal.aborted) {
           recordQueuedAbort(params.sourceRef.adapter.projectSessionTerminalPending !== true);
         }
-        // Consumed steering returns its receipt to the still-running source dispatch.
         if (!terminalKnown) {
           steered = true;
         }
@@ -296,6 +297,7 @@ export function createChatSendTurnAdoptionLifecycle(params: {
         lateFollowup.deliver.ownsCompletion(params.originatingChannel)
       ) {
         params.context.addChatRun(runId, {
+          chatSend: true,
           sessionKey: params.sessionKey,
           agentId: params.agentId,
           clientRunId: params.runId,

@@ -10,6 +10,7 @@ import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sql
 import { retainSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
+import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import {
   openOpenClawAgentDatabase,
   runOpenClawAgentWriteTransaction,
@@ -19,20 +20,37 @@ import * as gatewayDispatch from "./server-in-process-dispatch.js";
 import { createContext } from "./server-plugin-in-process-dispatch.test-support.js";
 import { persistGatewaySessionLifecycleEvent } from "./session-lifecycle-state.js";
 import { resumeMarkedSessions } from "./session-restart-resume.js";
-import * as systemTurnAuthority from "./session-system-turn-authority.js";
+import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 
 const cfg = { agents: { entries: { main: {} } } };
 const setScope = (scope: string | undefined) =>
   vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", scope);
 
-/** A session whose process was lost (no graceful marker) with a message queued behind its work. */
+it("retains the interrupted source across shutdown only within the same pending continuation", () => {
+  const entry = { resumeAfterRestart: { scope: "first", sourceRunId: "original" } };
+  try {
+    setScope("first");
+    expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBe("original");
+    const active = { ...entry, lifecycleRunId: "replacement" };
+    expect(
+      createLiveRestartResumeMarker(active, { sourceRunId: "original" }).sourceRunId,
+    ).toBeUndefined();
+    expect(createLiveRestartResumeMarker(active, { sourceRunId: "replacement" }).sourceRunId).toBe(
+      "replacement",
+    );
+    setScope("second");
+    expect(createLiveRestartResumeMarker(entry, {}).sourceRunId).toBeUndefined();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 async function crashSession(
   name: string,
   run: "chat" | "requester-settle" | "ended" | "none",
   written: string | undefined,
 ) {
   const target = { agentId: "main", sessionKey: `agent:main:${name}`, sessionId: name };
-  // Database workers copy the environment when they start: set the scope before the first write.
   setScope(written);
   replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 100 });
   const runId =
@@ -40,7 +58,6 @@ async function crashSession(
       ? `announce:requester-settle:main:${target.sessionKey}:child-run`
       : `${name}-run`;
   if (run === "requester-settle") {
-    // A committed child result: restart recovery resumes this requester turn as orphaned work.
     await appendTranscriptMessage(target, {
       message: {
         role: "user",
@@ -89,8 +106,6 @@ async function crashSession(
 }
 
 function observeAdmission() {
-  // Restart admission starts with the session principal's authority. Stop there: reaching it
-  // is the resume decision under test.
   const admission = vi
     .spyOn(systemTurnAuthority, "prepareSessionSystemTurnAuthority")
     .mockRejectedValue(new Error("Stop after observing crash recovery admission"));
@@ -100,9 +115,6 @@ function observeAdmission() {
   return { admission, dispatch };
 }
 
-// Crash recovery (no graceful marker) compares the scope the interrupted run started under.
-// Queued input of a session whose work is out of scope, or that has no scope evidence while a
-// token is set, ends without a replay attempt. No token on either side behaves as before.
 it.for([
   { run: "chat", written: "token-a", startup: "token-a", resumes: true },
   { run: "chat", written: "token-a", startup: "token-b", resumes: false },
@@ -137,8 +149,6 @@ it.for([
         expect(dispatch).not.toHaveBeenCalled();
         expect(loadExactSessionEntry(target)?.entry.lifecycleRunId).toBeUndefined();
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
-        // In scope, startup replays the queued input (which fails here without a sender);
-        // out of scope, it ends without a replay attempt.
         expect(
           vi
             .mocked(context.logGateway.warn)
@@ -162,7 +172,6 @@ it("keeps a recovered crash marker in scope across a second restart", () =>
     const { target } = await crashSession("crash-twice", "chat", "token-a");
     const { admission, dispatch } = observeAdmission();
     try {
-      // The first start recovers the crashed run, then stops before the resume is accepted.
       const first = new AbortController();
       admission.mockImplementationOnce(async () => {
         first.abort(new Error("Gateway stopped during restart admission"));
@@ -175,6 +184,7 @@ it("keeps a recovered crash marker in scope across a second restart", () =>
       ).rejects.toThrow();
       expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual({
         scope: "token-a",
+        sourceRunId: "crash-twice-run",
       });
       await resumeMarkedSessions({
         context: createContext([], () => cfg),
@@ -222,7 +232,6 @@ it.for(["archived", "done", "killed", "failed", "unset"] as const)(
         kind === "archived"
           ? { resumeAfterRestart: {} }
           : { mainRestartRecovery: { cycleId: "old-cycle" } };
-      // Persist the stale historical shape: current writers already clear markers on archive.
       runOpenClawAgentWriteTransaction(
         (database) => {
           const { db } = database;

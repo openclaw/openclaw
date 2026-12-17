@@ -2,7 +2,6 @@ import { action, createOptimistic, onSettled } from "solid-js";
 import { createGitHubIdentity } from "../../features/github-connections/github-identity.ts";
 import { projectOwner } from "./projection.ts";
 
-/** Admission remains synchronous in the owner; only presentation joins its completion. */
 export function createGitHubIdentityView(deps: Parameters<typeof createGitHubIdentity>[0] = {}) {
   const owner = createGitHubIdentity(deps);
   const projection = projectOwner(owner, (source) => source.read());
@@ -16,7 +15,6 @@ export function createGitHubIdentityView(deps: Parameters<typeof createGitHubIde
     const observe = () => {
       const completion = owner.read().mutationCompletion;
       if (completion && completion !== previous) {
-        // Commit the owner's busy publication before the action holds its frame.
         void Promise.resolve()
           .then(() => {
             if (owner.read().mutationCompletion === completion) {
@@ -24,7 +22,6 @@ export function createGitHubIdentityView(deps: Parameters<typeof createGitHubIde
             }
             return undefined;
           })
-          // The native error boundary consumes this same admitted result.
           .catch(() => {});
       }
       previous = completion;

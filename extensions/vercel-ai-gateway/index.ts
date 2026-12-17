@@ -23,7 +23,6 @@ export default defineSingleProviderPluginEntry({
     label: "Vercel AI Gateway",
     docsPath: "/providers/vercel-ai-gateway",
     manifestAuth: {
-      // Token Pass and other scoped keys list only the models they can call.
       resolveDefaultModel: async ({ apiKey, config, signal }) =>
         await resolveRecommendedStarterModel({
           providerId: PROVIDER_ID,
@@ -41,7 +40,6 @@ export default defineSingleProviderPluginEntry({
         if (!apiKey) {
           return null;
         }
-        // The keyed list is account-scoped: a Token Pass key lists only its models.
         const run = async () => ({
           provider: {
             ...(await buildVercelAiGatewayProvider({ discoveryMode: "strict", discoveryApiKey })),
@@ -53,13 +51,26 @@ export default defineSingleProviderPluginEntry({
       staticRun: async () => ({ provider: buildStaticVercelAiGatewayProvider() }),
     },
     resolveDynamicModel: ({ modelId }) => resolveVercelAiGatewayModel(modelId),
-    resolveThinkingProfile: ({ modelId }) => resolveVercelAiGatewayThinkingProfile(modelId),
+    resolveThinkingProfile(ctx) {
+      const profile = resolveVercelAiGatewayThinkingProfile(ctx.modelId);
+      const requestedDefaultLevel = ctx.modelProfileDefaultThinkingLevel;
+      const baseUrl = ctx.baseUrl?.trim().replace(/\/+$/u, "");
+      return profile &&
+        requestedDefaultLevel !== undefined &&
+        ctx.provider === PROVIDER_ID &&
+        ctx.modelId === "anthropic/claude-opus-4.6" &&
+        ctx.agentRuntime === "openclaw" &&
+        ctx.api === "anthropic-messages" &&
+        (baseUrl === VERCEL_AI_GATEWAY_BASE_URL ||
+          baseUrl === `${VERCEL_AI_GATEWAY_BASE_URL}/v1`) &&
+        ctx.reasoning !== false
+        ? { ...profile, requestedDefaultLevel }
+        : profile;
+    },
     classifyFailoverReason: ({ status, errorMessage }) => {
       if (status !== 403) {
         return undefined;
       }
-      // Token Pass uses the same status and error type for credit and model scope
-      // failures. Only the documented message distinguishes their cooldown scope.
       if (/\bVercel Token Pass credits are used up\b/i.test(errorMessage)) {
         return "billing";
       }

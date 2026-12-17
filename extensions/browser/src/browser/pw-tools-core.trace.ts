@@ -1,9 +1,11 @@
+import type { SsrFPolicy } from "openclaw/plugin-sdk/security-runtime";
 import { writeExternalFileWithinOutputRoot } from "./output-files.js";
 import { DEFAULT_TRACE_DIR } from "./paths.js";
 import { ensureContextState, getPageForTargetId } from "./pw-session.js";
 
 export async function traceStartViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   screenshots?: boolean;
   snapshots?: boolean;
@@ -25,6 +27,7 @@ export async function traceStartViaPlaywright(opts: {
 
 export async function traceStopViaPlaywright(opts: {
   cdpUrl: string;
+  cdpPolicy: SsrFPolicy;
   targetId?: string;
   path: string;
 }): Promise<string> {
@@ -39,8 +42,6 @@ export async function traceStopViaPlaywright(opts: {
     path: opts.path,
     write: async (tempPath) => {
       await context.tracing.stop({ path: tempPath });
-      // Playwright owns the recording lifecycle. Once stop succeeds, a later
-      // fs-safe publication failure must not leave this context marked active.
       ctxState.traceActive = false;
     },
   });

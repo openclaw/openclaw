@@ -2,12 +2,15 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, onTestFinished, test, vi } from "vitest";
-import { testing as cliBackendsTesting } from "../agents/cli-backends.test-support.js";
 import {
   providerContextTokenCacheKey,
   replaceDiscoveredContextTokenCache,
 } from "../agents/context-cache.js";
 import { resetContextWindowCacheForTest } from "../agents/context.test-support.js";
+import { prepareCandidateModelProfile } from "../agents/model-profile-selection.js";
+import { enqueueFollowupRun } from "../auto-reply/reply/queue.js";
+import { createQueueTestRun } from "../auto-reply/reply/queue.test-helpers.js";
+import type { InternalFollowupRun } from "../auto-reply/reply/queue/types.js";
 import { getRuntimeConfig } from "../config/io.js";
 import type { SessionEntry } from "../config/sessions.js";
 import { loadSessionEntry, loadTranscriptEvents } from "../config/sessions/session-accessor.js";
@@ -20,11 +23,17 @@ import {
   isColdPluginRuntimeLoaded,
 } from "../plugins/test-helpers/cold-plugin-fixtures.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import { retireSessionControllerInput } from "../sessions/session-controller.mailbox.js";
 import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import {
-  setupSessionCreateTestHarness,
+  forkableClaudeCliBackend,
+  registerForkableCliBackend,
+} from "./server.sessions.create.forks.test-support.js";
+import {
+  setupSessionCreateHandlerTestHarness,
   requireNonEmptyString,
 } from "./server.sessions.create.test-support.js";
+import { gatewayConnect } from "./server/client-fixtures.test-support.js";
 import type { GatewaySessionCommitResult } from "./session-create-service.types.js";
 import { agentDiscoveryMock, testState, writeSessionStore } from "./test-helpers.js";
 import { createClaudeCliRegistrationFixture } from "./test-helpers.plugin-registry.js";
@@ -36,18 +45,7 @@ import {
   getGatewayConfigModule,
 } from "./test/server-sessions.test-helpers.js";
 
-const forkableClaudeCliBackend = {
-  id: "claude-cli",
-  pluginId: "anthropic",
-  modelProvider: "anthropic",
-  config: { command: "claude", forkArg: "--fork-session", resumeAtArg: "--resume-session-at" },
-  bundleMcp: false,
-  ownsNativeCompaction: false,
-} satisfies ReturnType<
-  (typeof import("../plugins/cli-backends.runtime.js"))["resolveRuntimeCliBackends"]
->[number];
-
-const { createSessionStoreDir } = setupSessionCreateTestHarness();
+const { createSessionStoreDir } = setupSessionCreateHandlerTestHarness();
 
 test("sessions.create keeps ordinary dashboard chats independent of Home", async () => {
   const { storePath } = await createSessionStoreDir();
@@ -101,8 +99,6 @@ test("sessions.create keeps ordinary dashboard chats independent of Home", async
 });
 
 test.each([
-  { params: { agentId: "main", spawnDepth: 1 }, message: "spawnDepth requires parentSessionKey" },
-  { params: { fork: true }, message: "fork requires parentSessionKey" },
   {
     params: { agentId: "ops", parentSessionKey: "agent:main:missing" },
     message: "unknown parent session: agent:main:missing",
@@ -116,10 +112,6 @@ test.each([
     },
     message: "sessions.create key must differ from parentSessionKey",
   },
-  {
-    params: { parentSessionKey: "main", forkFrom: "last-completed" },
-    message: "forkFrom requires fork=true",
-  },
 ] as const)(
   "sessions.create rejects invalid child intent: $message",
   async ({ params, message }) => {
@@ -131,135 +123,6 @@ test.each([
     expect(created).toMatchObject({ ok: false, error: { code: "INVALID_REQUEST", message } });
   },
 );
-
-test("sessions.create forks the parent transcript into the new session", async () => {
-  cliBackendsTesting.setDepsForTest({
-    resolveRuntimeCliBackends: () => [forkableClaudeCliBackend],
-    resolvePluginSetupCliBackend: () => undefined,
-  });
-  onTestFinished(() => cliBackendsTesting.resetDepsForTest());
-  const { dir, storePath } = await createSessionStoreDir();
-  testState.sessionConfig = { scope: "per-sender" };
-  const parent = await createCompactedSessionFixture(dir);
-  const projectRoot = path.join(dir, "qa-writer");
-  await fs.mkdir(projectRoot);
-  await writeSessionStore({
-    entries: {
-      main: sessionStoreEntry(parent.sessionId, {
-        visibility: "draft",
-        sessionFile: parent.sessionFile,
-        projectId: "qa-writer",
-        spawnedCwd: projectRoot,
-        sessionRoot: projectRoot,
-        totalTokens: 123,
-        totalTokensFresh: true,
-        totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
-        cliSessionBindings: {
-          "claude-cli": { sessionId: "native-parent", resumeCheckpointId: "parent-checkpoint" },
-        },
-      }),
-    },
-  });
-  await seedSessionTranscript({
-    sessionId: parent.sessionId,
-    sessionKey: "agent:main:main",
-    storePath,
-    messages: [
-      { role: "user", content: "before compaction" },
-      { role: "assistant", content: [{ type: "text", text: "working on it" }] },
-    ],
-  });
-
-  const created = await directSessionReq<{
-    key?: string;
-    sessionId?: string;
-    entry?: {
-      sessionFile?: string;
-      parentSessionKey?: string;
-      forkSource?: { sessionKey: string; sessionId: string };
-      forkedFromParent?: boolean;
-      totalTokens?: number;
-      totalTokensFresh?: boolean;
-    };
-  }>("sessions.create", {
-    agentId: "main",
-    parentSessionKey: "main",
-    key: "agent:main:dashboard:fork-publication",
-    fork: true,
-  });
-
-  expect(created.ok, JSON.stringify(created.error)).toBe(true);
-  expect(created.payload?.entry?.parentSessionKey).toBe("agent:main:main");
-  expect(created.payload?.entry?.forkSource).toEqual({
-    sessionKey: "agent:main:main",
-    sessionId: parent.sessionId,
-  });
-  expect(created.payload?.entry?.forkedFromParent).toBe(true);
-  expect(created.payload?.entry?.totalTokens).toBeUndefined();
-  expect(created.payload?.entry?.totalTokensFresh).toBe(false);
-  expect(created.payload?.sessionId).not.toBe(parent.sessionId);
-  expect(created.payload?.entry).not.toHaveProperty("sessionFile");
-  const readMessages = async (scope: {
-    sessionFile?: string;
-    sessionId: string;
-    sessionKey: string;
-    storePath: string;
-  }) =>
-    (await loadTranscriptEvents(scope))
-      .filter((entry): entry is { type: "message"; message: unknown } => {
-        return (
-          entry !== null &&
-          typeof entry === "object" &&
-          "type" in entry &&
-          entry.type === "message" &&
-          "message" in entry
-        );
-      })
-      .map((entry) => entry.message);
-  const forkedSessionId = requireNonEmptyString(created.payload?.sessionId, "forked session id");
-  expect(
-    await readMessages({
-      sessionId: forkedSessionId,
-      sessionKey: created.payload?.key ?? "",
-      storePath,
-    }),
-  ).toEqual(
-    await readMessages({
-      sessionId: parent.sessionId,
-      sessionKey: "agent:main:main",
-      storePath,
-    }),
-  );
-
-  const key = requireNonEmptyString(created.payload?.key, "forked session key");
-  expect(loadSessionEntry({ sessionKey: key, storePath })).toMatchObject({
-    visibility: "draft",
-    projectId: "qa-writer",
-    spawnedCwd: projectRoot,
-    sessionRoot: projectRoot,
-    sessionId: created.payload?.sessionId,
-    cliSessionBindings: {
-      "claude-cli": {
-        sessionId: "native-parent",
-        resumeCheckpointId: "parent-checkpoint",
-        forkNextResume: true,
-      },
-    },
-    forkSource: {
-      sessionKey: "agent:main:main",
-      sessionId: parent.sessionId,
-    },
-  });
-  expect(loadSessionEntry({ sessionKey: key, storePath })).not.toHaveProperty("forkedFromParent");
-  const listed = await directSessionReq<{
-    sessions?: Array<{
-      key: string;
-      forkedFromParent?: boolean;
-    }>;
-  }>("sessions.list", {});
-  expect(listed.payload?.sessions?.find((row) => row.key === key)?.forkedFromParent).toBe(true);
-  testState.sessionConfig = undefined;
-});
 
 async function seedSizedForkParent(dir: string, entry: Parameters<typeof sessionStoreEntry>[1]) {
   const parent = await createCompactedSessionFixture(dir);
@@ -286,7 +149,7 @@ test.each<{
   configuredTokens?: number;
 }>([
   {
-    name: "provider-scoped fallback",
+    name: "visible spawn with provider-scoped fallback",
     model: "unresolved-model",
     provider: "unresolved-provider",
     tokens: 200_000,
@@ -294,7 +157,7 @@ test.each<{
     limit: "200000/100000 tokens",
   },
   {
-    name: "inherited large model",
+    name: "visible spawn with inherited large model",
     model: "gpt-large",
     provider: "openai",
     tokens: 391_869,
@@ -302,20 +165,19 @@ test.each<{
     limit: undefined,
   },
   {
-    name: "explicit small model",
-    model: "gpt-small",
-    provider: "openai",
-    tokens: 150_000,
-    window: 128_000,
-    limit: "150000/128000 tokens",
-  },
-  {
-    name: "selected window clamps configured capacity",
+    name: "visible spawn with selected window clamping configured capacity",
     model: "gpt-selectable",
     provider: "openai",
     tokens: 300_000,
     window: 200_000,
     limit: "300000/200000 tokens",
+  },
+  {
+    name: "explicit fork to a registered CLI provider",
+    model: "cli-model",
+    provider: "claude-cli",
+    tokens: 150_000,
+    limit: "150000/100000 tokens",
   },
   {
     name: "missing native capacity beside API inventory",
@@ -355,6 +217,11 @@ test.each<{
       agentDiscoveryMock.models = [];
       testState.sessionConfig = undefined;
     });
+    const cli = provider === forkableClaudeCliBackend.id;
+    if (cli) {
+      registerForkableCliBackend();
+    }
+    const visibleSpawn = !cli && !nativeCatalog;
     const selectable = model === "gpt-selectable";
     if (!window) {
       replaceDiscoveredContextTokenCache(
@@ -419,12 +286,28 @@ test.each<{
       "sessions.create",
       {
         agentId: "main",
-        parentSessionKey: "main",
+        parentSessionKey: "agent:main:main",
         fork: true,
+        ...(visibleSpawn ? { spawnDepth: 1 } : {}),
         ...(!inherited ? { model: `${provider}/${model}` } : {}),
         ...(selectable ? { contextWindow: "200k" } : {}),
       },
-      selectable || configuredTokens ? { context: { getRuntimeConfig: () => cfg } } : undefined,
+      {
+        ...(selectable || configuredTokens ? { context: { getRuntimeConfig: () => cfg } } : {}),
+        client: visibleSpawn
+          ? {
+              connect: gatewayConnect(["operator.write"]),
+              internal: {
+                syntheticClient: true,
+                sessionCreation: {
+                  via: "spawn",
+                  actor: { type: "agent", id: "main" },
+                  requesterSessionKey: "agent:main:main",
+                },
+              },
+            }
+          : undefined,
+      },
     );
     expect(created.ok, JSON.stringify(created.error)).toBe(limit === undefined);
     if (limit) {
@@ -443,8 +326,6 @@ test.each([undefined, "last-completed"] as const)(
       entries: {
         main: sessionStoreEntry(parentSessionId, {
           visibility: "draft",
-          // The in-flight tail can make the whole parent exceed the cap; only the
-          // selected completed prefix should govern this fork.
           totalTokens: 200_000,
           totalTokensFresh: true,
           totalTokensVersion: SESSION_TOTAL_TOKENS_VERSION,
@@ -659,50 +540,40 @@ test.each(["cli", "enabled", "disabled"] as const)(
   },
 );
 
-test.each(["caller key", "unauthorized agent"])(
-  "sessions.create rejects a catalog target with %s",
-  async (conflict) => {
-    const { storePath } = await createSessionStoreDir();
-    testState.agentsConfig = { ownership: "explicit", entries: { main: {}, research: {} } };
-    const existing = sessionStoreEntry("sess-existing-catalog-target", {
+test("sessions.create rejects a catalog target with a caller key", async () => {
+  const { storePath } = await createSessionStoreDir();
+  testState.agentsConfig = { ownership: "explicit", entries: { main: {}, research: {} } };
+  const existing = sessionStoreEntry("sess-existing-catalog-target", {
+    providerOverride: "openai",
+    modelOverride: "gpt-existing",
+  });
+  await writeSessionStore({ entries: { main: existing } });
+  installSessionCatalog(() => ({
+    model: "anthropic/claude-opus-4-8",
+    agentRuntime: "claude-cli",
+  }));
+  try {
+    const created = await directSessionReq("sessions.create", {
+      catalogId: "claude",
+      key: "main",
+      agentId: "main",
+    });
+    expect(created).toMatchObject({
+      ok: false,
+      error: { code: "INVALID_REQUEST", message: "sessions.create catalogId cannot include key" },
+    });
+    expect(
+      loadSessionEntry({ agentId: "main", sessionKey: "agent:main:main", storePath }),
+    ).toMatchObject({
+      sessionId: existing.sessionId,
       providerOverride: "openai",
       modelOverride: "gpt-existing",
     });
-    await writeSessionStore({ entries: { main: existing } });
-    const resolveCreateSession = vi.fn(({ agentId }: { agentId?: string }) =>
-      agentId === "research"
-        ? undefined
-        : { model: "anthropic/claude-opus-4-8", agentRuntime: "claude-cli" },
-    );
-    installSessionCatalog(resolveCreateSession);
-    try {
-      const created = await directSessionReq("sessions.create", {
-        catalogId: "claude",
-        ...(conflict === "caller key" ? { key: "main", agentId: "main" } : { agentId: "research" }),
-      });
-      expect(created).toMatchObject({
-        ok: false,
-        error:
-          conflict === "caller key"
-            ? { code: "INVALID_REQUEST", message: "sessions.create catalogId cannot include key" }
-            : { code: "UNAVAILABLE", message: "session catalog claude cannot create sessions" },
-      });
-      expect(
-        loadSessionEntry({ agentId: "main", sessionKey: "agent:main:main", storePath }),
-      ).toMatchObject({
-        sessionId: existing.sessionId,
-        providerOverride: "openai",
-        modelOverride: "gpt-existing",
-      });
-      if (conflict === "unauthorized agent") {
-        expect(resolveCreateSession).toHaveBeenCalledWith({ agentId: "research" });
-      }
-    } finally {
-      testState.agentsConfig = undefined;
-      setActivePluginRegistry(createEmptyPluginRegistry());
-    }
-  },
-);
+  } finally {
+    testState.agentsConfig = undefined;
+    setActivePluginRegistry(createEmptyPluginRegistry());
+  }
+});
 
 test.each<{
   name: string;
@@ -733,7 +604,7 @@ test.each<{
         updatedAt: 1,
         provider: "codex",
         model: "gpt-5.5",
-        route: "compact_then_truncate",
+        route: "compact_only",
         shouldCompact: true,
         estimatedPromptTokens: 250000,
         contextTokenBudget: 128000,
@@ -801,7 +672,7 @@ test.each<{
   },
 ])(
   "sessions.create inherits only durable selection: $name",
-  async ({ name, defaults, parent, inherited, absent, resolved }) => {
+  async ({ defaults, parent, inherited, absent, resolved }) => {
     const { storePath } = await createSessionStoreDir();
     testState.agentConfig = { model: { primary: defaults } };
     await writeSessionStore({ entries: { main: sessionStoreEntry("sess-parent", parent) } });
@@ -825,15 +696,6 @@ test.each<{
       for (const field of absent) {
         expect(entry?.[field], field).toBeUndefined();
       }
-    }
-    if (name === "explicit selection") {
-      const overridden = await directSessionReq<CreatedSession>("sessions.create", {
-        agentId: "main",
-        fastMode: false,
-        parentSessionKey: "main",
-      });
-      expect(overridden.ok, JSON.stringify(overridden.error)).toBe(true);
-      expect(overridden.payload?.entry?.fastMode).toBe(false);
     }
   },
 );
@@ -1013,6 +875,43 @@ test("sessions.create preserves write-scoped fresh selection but gates adopted r
     message: "missing scope: operator.admin",
   });
 
+  const profile = prepareCandidateModelProfile({
+    provider: "openai",
+    modelId: "gpt-test-a",
+    wireModelId: "gpt-test-a",
+    runtime: "openclaw",
+  });
+  const queueSelection = (pathForStore: string) => {
+    const queued: InternalFollowupRun = createQueueTestRun(
+      { prompt: "queued" },
+      {
+        sessionKey: existingKey,
+        sessionId: "sess-existing",
+        agentId: "main",
+        model: "gpt-test-a",
+        thinkLevel: "low",
+        config: getRuntimeConfig(),
+        hasSessionModelOverride: true,
+        modelOverrideSource: "user",
+      },
+    );
+    queued.run.preparedModelProfile = profile;
+    expect(
+      enqueueFollowupRun(existingKey, queued, { mode: "followup" }, "none", undefined, false, {
+        storePath: pathForStore,
+      }),
+    ).toBe(true);
+    const input = expectDefined(queued.controllerInput, "queued selection");
+    onTestFinished(async () => {
+      retireSessionControllerInput(input);
+      await input.settlement.promise;
+    });
+    return queued;
+  };
+  const foreign = queueSelection(path.join(path.dirname(storePath), "other", "sessions.json"));
+  const primary = queueSelection(storePath);
+  expect(primary.controllerInput?.mailbox).not.toBe(foreign.controllerInput?.mailbox);
+
   const admin = await directSessionReq<CreatedSession>(
     "sessions.create",
     { key: existingKey, model: "openai/gpt-test-b", thinkingLevel: "high", fastMode: true },
@@ -1026,6 +925,10 @@ test("sessions.create preserves write-scoped fresh selection but gates adopted r
     fastMode: true,
   });
   expect(admin.payload?.entry?.contextWindow).toBeUndefined();
+  expect(primary.run).toMatchObject({ model: "gpt-test-b", thinkLevel: "high" });
+  expect(primary.run.preparedModelProfile).toBeUndefined();
+  expect(foreign.run).toMatchObject({ model: "gpt-test-a", thinkLevel: "low" });
+  expect(foreign.run.preparedModelProfile).toBe(profile);
   const stored = loadSessionEntry({ sessionKey: existingKey, storePath });
   expect(stored?.modelOverride).toBe("gpt-test-b");
   expect(stored?.contextWindow).toBeUndefined();

@@ -13,7 +13,6 @@ import type { CodexSkillsListResponse } from "./protocol-control-plane.js";
 async function withNativeSkillHome(run: (home: string) => Promise<void>): Promise<void> {
   const tempHome = await createTempHomeEnv("openclaw-codex-native-skills-");
   try {
-    // macOS exposes os.tmpdir() through /var while real paths use /private/var.
     const home = await fs.realpath(tempHome.home);
     await withEnvAsync({ HOME: home, OPENCLAW_STATE_DIR: path.join(home, "scratch-state") }, () =>
       run(home),

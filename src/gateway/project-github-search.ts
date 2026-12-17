@@ -17,14 +17,13 @@ import { createStaleWhileRevalidateCache } from "../infra/stale-while-revalidate
 import { logWarn } from "../logger.js";
 import { parseConfiguredProjectGitUrl } from "../projects/project-git-url.runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
+import { foldSearchCase } from "../shared/search-case.js";
 import { gitHubPublicApi } from "./github-public-api.js";
 
 const SEARCH_CACHE_MS = 60_000;
 const SEARCH_CACHE_LIMIT = 100;
 const SEARCH_RESULT_LIMIT = 10;
 const AFFILIATED_RESULT_LIMIT = 10;
-// GitHub owner/repo shapes; an exact match resolves directly instead of relying
-// on search ranking (search tokenizes the slash and matches thousands of repos).
 const EXACT_REPO_QUERY = /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9._-]+$/;
 
 type SearchPage = { projects: RemoteProject[]; etag?: string; credentialScope: string };
@@ -77,11 +76,9 @@ function repositoryArray(value: unknown): RemoteProject[] {
 }
 
 function matchesAffiliatedQuery(project: RemoteProject, query: string): boolean {
-  const needle = query.toLowerCase();
-  return [project.name, project.fullName, project.description ?? ""]
-    .join("\n")
-    .toLowerCase()
-    .includes(needle);
+  return foldSearchCase(
+    [project.name, project.fullName, project.description ?? ""].join("\n"),
+  ).includes(foldSearchCase(query));
 }
 
 type GitHubSearchRequest = (
@@ -126,8 +123,6 @@ async function searchProjectsUncached(params: {
     params.token ? loadAffiliatedRepositories(params.request) : [],
     loadRepositorySearch(params.query, params.request),
   ]);
-  // Order is the ranking: exact owner/name hit, then affiliated repositories
-  // (API-sorted by recency), then global search in GitHub best-match order.
   const ranked = [
     ...(exact ? [exact] : []),
     ...affiliated.filter((project) => matchesAffiliatedQuery(project, params.query)),
@@ -146,7 +141,6 @@ async function searchProjectsUncached(params: {
   };
 }
 
-/** Searches affiliated and public GitHub repositories for the project picker. */
 export async function searchRemoteProjects(
   query: string,
   options: {
@@ -214,7 +208,6 @@ export async function searchRemoteProjects(
       assertSelected: assertTransportCurrent,
       revalidate: async () => assertTransportCurrent(),
     };
-    // Cache the actual page so distinct queries share affiliated repositories.
     const result = await cache
       .read(`${url}\0${host}\0${cacheScope}`, (previous) => {
         const load = async (): Promise<SearchPage> => {
@@ -253,7 +246,6 @@ export async function searchRemoteProjects(
             if (!optional) {
               throw error;
             }
-            // Failed enrichment stays quiet for the same TTL as successful pages.
             return {
               projects: [],
               credentialScope: gitHubPublicApi.githubApiCredentialCacheScope(token),
@@ -263,8 +255,6 @@ export async function searchRemoteProjects(
         return options.trackExecution?.(load) ?? load();
       })
       .catch((error: unknown) => {
-        // A shared enrichment load may lose its initiating caller. Each follower
-        // still checks its own authority before degrading to global search.
         assertTransportCurrent();
         if (!optional) {
           throw error;
@@ -275,7 +265,6 @@ export async function searchRemoteProjects(
     return result?.value.projects ?? [];
   };
   try {
-    // The Gateway owns refresh work; each dispatch still requires its initiating authority.
     const result = await racePromiseWithAbortSignal(
       searchProjectsUncached({ query: query.trim().toLowerCase(), request, token }),
       options.signal,

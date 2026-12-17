@@ -37,6 +37,12 @@ type KovaRecord = Partial<Record<"scenario" | "state" | "status" | "failureReaso
   violations?: Array<Record<string, unknown>>;
 };
 type KovaReport = Partial<Record<"runId" | "generatedAt" | "target", unknown>> & {
+  gate?: {
+    verdict?: unknown;
+    complete?: unknown;
+    missingRequiredCount?: unknown;
+    instrumentedPerformanceIncompleteCount?: unknown;
+  };
   summary?: { statuses?: Record<string, unknown> };
   performance?: {
     repeat?: unknown;
@@ -84,6 +90,12 @@ function renderSummary(reportLocal: KovaReport, options: SummaryOptions) {
   lines.push(`- Generated: ${value(reportLocal.generatedAt)}`);
   lines.push(`- Target: ${value(reportLocal.target)}`);
   lines.push(`- Statuses: ${statusText}`);
+  const gate = reportLocal.gate;
+  if (gate?.complete === false) {
+    lines.push(
+      `- Gate: ${value(gate.verdict)}: incomplete collection (missing required coverage: ${value(gate.missingRequiredCount)}, incomplete instrumented assessments: ${value(gate.instrumentedPerformanceIncompleteCount)})`,
+    );
+  }
   lines.push(`- Repeat: ${value(reportLocal.performance?.repeat)}`);
   if (options.reportUrl) {
     lines.push(`- Published report: ${options.reportUrl}`);
@@ -131,24 +143,30 @@ function renderSummary(reportLocal: KovaReport, options: SummaryOptions) {
 
   const violations = collectViolations(reportLocal.records);
   if (violations.length > 0) {
-    lines.push("## Threshold violations");
+    lines.push("## Violations");
     lines.push("");
-    lines.push("| Scenario | State | Metric | Actual | Threshold |");
-    lines.push("| --- | --- | --- | ---: | ---: |");
-    for (const item of violations.slice(0, 20)) {
+    lines.push(
+      `Found ${violations.length} violations. Each row shows one example from the Kova report.`,
+    );
+    lines.push("");
+    lines.push("| Kind | Metric | Count | Example scenario | State | Actual | Expected |");
+    lines.push("| --- | --- | ---: | --- | --- | ---: | --- |");
+    const byKindAndMetric = Map.groupBy(violations, (item) =>
+      JSON.stringify([item.kind, item.metric]),
+    );
+    for (const samples of byKindAndMetric.values()) {
+      const item = samples[0]!;
       lines.push(
         markdownRow([
+          item.kind,
+          item.metric,
+          String(samples.length),
           item.scenario,
           item.state,
-          item.metric,
           formatMetric(item.actual, item.unit),
           formatMetric(item.threshold, item.unit),
         ]),
       );
-    }
-    if (violations.length > 20) {
-      lines.push("");
-      lines.push(`_Only first 20 of ${violations.length} violations shown._`);
     }
     lines.push("");
   }
@@ -247,6 +265,7 @@ function collectViolations(records: KovaRecord[] | undefined) {
     return record.violations.map((violation) => ({
       scenario: value(record.scenario),
       state: value(stateValue(record.state)),
+      kind: value(violation.kind),
       metric: value(violation.metric || violation.id || violation.name),
       actual: violation.actual ?? violation.value,
       threshold: violation.threshold ?? violation.max ?? violation.expected,

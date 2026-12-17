@@ -9,7 +9,6 @@ import {
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveUpdateRehearsalRoot } from "../infra/update-rehearsal-paths.js";
 import { writeConfigMachineStateAsync } from "../state/config-machine-state-async.js";
-// Maintains config metadata fields written alongside user config.
 import { VERSION } from "../version.js";
 import { getConfigValueAtPath, unsetConfigValueAtPath } from "./config-paths.js";
 import { resolveConfigWriteTouchedVersion } from "./implicit-primary-era.js";
@@ -18,9 +17,7 @@ import { cloneConfigWithResolutionFacts } from "./resolution-facts.js";
 import { materializeSkillLibraryToolSplit } from "./skill-library-tool-split-migration.js";
 import { stampSkillWorkshopPluginMigration } from "./skill-workshop-plugin-migration.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
-import { materializeUtilityModelSeparation } from "./utility-model-separation-migration.js";
 
-/** Metadata keys automatically stamped on config writes. */
 export const AUTO_MANAGED_CONFIG_META_PATHS = [
   ["meta", "lastTouchedVersion"],
   ["meta", "migrations", "modelPolicyAllowlist"],
@@ -38,7 +35,6 @@ export function hasWebhookMigrationProgress(
   return before !== true && after !== undefined && !isDeepStrictEqual(before, after);
 }
 
-/** Publish migration pins beside includes so the root marker and pins roll back together. */
 export function projectWebhookMigrationIncludeWrite(
   previous: OpenClawConfig,
   next: OpenClawConfig,
@@ -74,7 +70,7 @@ export function projectWebhookMigrationIncludeWrite(
 
 export function stampConfigWriteMetadata(
   cfg: OpenClawConfig,
-  version: string = VERSION,
+  version?: string,
   previousConfig?: unknown,
   env: NodeJS.ProcessEnv = process.env,
 ): OpenClawConfig {
@@ -83,24 +79,17 @@ export function stampConfigWriteMetadata(
       ? cfg
       : materializeSkillLibraryToolSplit(
           stampSkillWorkshopPluginMigration(
-            materializeUtilityModelSeparation(
-              materializeModelPolicyAllowlist(cfg, previousConfig).config,
-              previousConfig,
-            ).config,
+            materializeModelPolicyAllowlist(cfg, previousConfig).config,
             previousConfig,
           ),
           previousConfig,
         ).config;
   if (resolveUpdateRehearsalRoot(env)) {
-    // Released drivers compare this copy before activation. Keep real migrations,
-    // but leave writer-only stamps for the subsequent live config write.
     const { meta: beforeMeta, ...before } = cfg;
     const { meta: afterMeta, ...after } = migrationStamped;
     const removedMarker =
       (beforeMeta?.migrations?.modelPolicyAllowlist &&
         !afterMeta?.migrations?.modelPolicyAllowlist) ||
-      (beforeMeta?.migrations?.utilityModelSeparation &&
-        !afterMeta?.migrations?.utilityModelSeparation) ||
       (beforeMeta?.migrations?.skillWorkshopPlugin &&
         !afterMeta?.migrations?.skillWorkshopPlugin) ||
       (beforeMeta?.migrations?.skillLibraryToolSplit &&
@@ -111,16 +100,17 @@ export function stampConfigWriteMetadata(
     ...migrationStamped,
     meta: {
       ...migrationStamped.meta,
-      lastTouchedVersion: resolveConfigWriteTouchedVersion(
-        migrationStamped,
-        previousConfig,
-        version,
-      ),
+      lastTouchedVersion:
+        version ??
+        resolveConfigWriteTouchedVersion(
+          migrationStamped,
+          previousConfig === undefined ? cfg : previousConfig,
+          VERSION,
+        ),
     },
   };
 }
 
-/** Config repairs remain available when their optional state database cannot be resolved. */
 export async function resolveConfigWriteStateSelection(
   config: OpenClawConfig,
   env: NodeJS.ProcessEnv,
@@ -137,7 +127,6 @@ export async function resolveConfigWriteStateSelection(
   }
 }
 
-/** An unresolved state target never falls back to a native database during config repair. */
 export function withConfigWriteState<T>(
   selection: Awaited<ReturnType<typeof resolveConfigWriteStateSelection>> | undefined,
   run: () => T,
@@ -145,7 +134,6 @@ export function withConfigWriteState<T>(
   return selection?.ok ? withDatabaseEngineSelection(selection.value, run) : null;
 }
 
-/** Persist machine-owned metadata only after the matching config file commit succeeds. */
 export async function recordConfigWriteMetadata(
   deps: { env: NodeJS.ProcessEnv; logger: Pick<typeof console, "warn"> },
   selection: Awaited<ReturnType<typeof resolveConfigWriteStateSelection>> | undefined,

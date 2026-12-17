@@ -37,8 +37,6 @@ export function updateSidebarSessionLayout(
   }
   const previous = layouts[key];
   const normalized = normalizeSidebarLayout(layout);
-  // Width/dock changes must not save a route/tool’s one-off presentation over
-  // an existing preference, particularly an unmarked legacy layout.
   const next =
     options?.geometryOnly && previous
       ? {
@@ -60,8 +58,6 @@ export function updateSidebarSessionLayout(
   delete layouts[key];
   layouts[key] = {
     ...next,
-    // Only an explicit presentation choice may replace the stored preference.
-    // Other layout writes can carry stale metadata from a retained pane.
     dashboardPresentationOverride:
       options?.dashboardPresentationOverride !== undefined
         ? options.dashboardPresentationOverride

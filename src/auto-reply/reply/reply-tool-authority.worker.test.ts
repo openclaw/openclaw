@@ -63,7 +63,10 @@ import {
   createTestReplyOperation,
   queueCurrentReplyRunMessage,
 } from "./reply-run-registry.test-helpers.js";
-import { prepareReplyToolAuthority } from "./reply-tool-authority.js";
+import {
+  prepareReplyToolAuthority,
+  type ReplyToolAuthorityNarrow,
+} from "./reply-tool-authority.js";
 import { createQueueTestRun, toolAuthorityOverlay } from "./reply-tool-authority.test-support.js";
 import { admitReplyTurn } from "./reply-turn-admission.js";
 
@@ -106,7 +109,6 @@ it("evaluates retained reply authority without main-thread filesystem polling", 
       .mockImplementation((databasePath, owner) => {
         release(databasePath, owner);
         if (databasePath === database && seedMaintenanceCompleted && owner.release) {
-          // The scheduler finishes synchronously after release, before idle-timer continuations.
           const scheduled = observeNextPeriodicMaintenance(
             (delay) =>
               delay > SESSION_ENTRY_MAINTENANCE_INTERVAL_MS / 2 &&
@@ -322,7 +324,6 @@ it.each(["main", "policy", "borrowed"] as const)(
       const classificationKey =
         policyAgent === "borrowed" ? executionKey : `agent:${policyAgent}:authority-policy`;
       await seed(classificationKey, { sessionId: "policy", sandboxMode: "off" }, policyAgentId);
-      // Settle setup maintenance before retaining the readers used across the policy change.
       await cleanupSessionStateForTest({ stateDir: state.stateDir, rootPath: state.root });
       const run = makeRun({
         sessionKey: executionKey,
@@ -368,7 +369,7 @@ it.each(["main", "policy", "borrowed"] as const)(
         });
         try {
           await operation.bindToolAuthoritySnapshotAsync(snapshot);
-          expect(initialEntries).toBe(policyAgent === "borrowed" ? 0 : 1);
+          expect(initialEntries).toBe(policyAgent === "borrowed" ? 0 : 2);
         } finally {
           initialRead.mockRestore();
         }
@@ -648,8 +649,6 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
             const store = capabilityReads.createSubagentSessionStore(storePath, "main");
             expect(store.get(sessionKey)?.sessionId).toBe(sessionId);
             return (async () => {
-              // The child inherits stale capability facts before host preparation, not
-              // just before a replay of an already-prepared authority snapshot.
               await patchSessionEntryCore(scope, () => ({ inheritedToolDeny: ["write"] }));
               await expect(
                 submit(async (prepared) => {
@@ -658,14 +657,15 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
                     toolAuthorityFingerprint: prepared.toolAuthorityFingerprint,
                   });
                   handle.messageInjectionV2 = createSteeredCliMessageInjection({
-                    context: { params: { workspaceDir: state.workspaceDir } },
+                    context: {
+                      params: { workspaceDir: state.workspaceDir },
+                      backendResolved: { id: "claude-cli" },
+                    },
                     signal: source.signal,
                     getInjection: () => ({
                       isAvailable: () => true,
                       async queueMessage(text, withCurrent) {
                         nativeQueueEntered = true;
-                        // The host already projected the refreshed child's policy. A
-                        // native queue wait must not carry it past a later revocation.
                         if (change !== "current") {
                           await patchSessionEntryCore(scope, () =>
                             change === "revoked policy"
@@ -676,8 +676,6 @@ it.each(["current", "revoked policy", "reassigned session"] as const)(
                                 },
                           );
                         }
-                        // Real host adapter owns final worker-backed admission; only
-                        // native transport I/O is substituted by the fixture.
                         await withCurrent(() => submitNative(text));
                       },
                     }),
@@ -765,6 +763,44 @@ it("propagates a lineage database failure before submitTurn", async () => {
       expect(submitTurn).not.toHaveBeenCalled();
     } finally {
       admission.close();
+    }
+  });
+});
+
+it("keeps the run session's required sandbox when a direct-message peer key classifies the turn", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const config: OpenClawConfig = { agents: { defaults: { sandbox: { mode: "off" } } } };
+    setRuntimeConfigSnapshot(config);
+    await seed("agent:main:main", {
+      sessionId: "main-session",
+      sandbox: "required",
+      createdActor: { type: "human", source: "profile", id: "guest" },
+    });
+    const run = makeRun({
+      sessionKey: "agent:main:main",
+      runtimePolicySessionKey: "agent:main:telegram:default:direct:guest-peer",
+      config,
+    });
+    const narrow = vi.fn<ReplyToolAuthorityNarrow>((input) => input);
+    const snapshot = prepareReplyToolAuthority(run, narrow);
+    try {
+      const fingerprint = await snapshot.fingerprintAsync(run.run);
+      expect(narrow.mock.calls.at(-1)?.[1]).toMatchObject({
+        sandboxed: true,
+        sandboxRequired: true,
+        isolationSubject: { kind: "profile", profileId: "guest" },
+      });
+      await expect(
+        prepareReplyToolAuthorityCallerRead(
+          snapshot.projectAsync,
+          undefined,
+          fingerprint,
+          run.run,
+          () => {},
+        ),
+      ).resolves.toBeDefined();
+    } finally {
+      snapshot.close();
     }
   });
 });

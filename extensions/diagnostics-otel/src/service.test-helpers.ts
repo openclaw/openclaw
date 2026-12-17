@@ -35,7 +35,6 @@ const emit = (event: Parameters<typeof emitTrustedDiagnosticEventWithPrivateData
   emitTrustedDiagnosticEventWithPrivateData(event, {});
 
 export async function emitRealSdkSignals(generation = "1") {
-  // Private providers require the real diagnostic recorders, not global APIs.
   const traceContext = createDiagnosticTraceContext();
   const run = { ...RUN_FIXTURE, runId: `run-${generation}`, trace: traceContext };
   emit({ type: "run.started", ...run });

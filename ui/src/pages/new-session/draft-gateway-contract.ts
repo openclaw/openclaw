@@ -24,7 +24,6 @@ export type DraftPreferenceOptions = {
 };
 
 export type DraftGatewayCallbacks = DraftPreferenceOptions & {
-  // Read apart from the snapshot: the snapshot's place fields depend on this policy.
   readAgents: () => ApplicationContext["agents"] | undefined;
   changed: () => void;
   updateComplete: () => Promise<unknown>;

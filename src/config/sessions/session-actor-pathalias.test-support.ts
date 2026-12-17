@@ -32,7 +32,6 @@ export async function createAliasedSessionStateRoot(
   return alias;
 }
 
-/** Exercise the same admitted-alias contract against SQLite and PostgreSQL owners. */
 export async function assertSessionActorPathAliasReuse(
   database: OpenClawAgentDatabase,
   otherDatabase: OpenClawAgentDatabase,

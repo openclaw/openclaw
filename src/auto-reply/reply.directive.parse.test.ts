@@ -153,7 +153,6 @@ const kimi = { provider: "fixture-moonshot", model: "kimi-k2-0905-preview" };
 const kimiKey = "fixture-moonshot/kimi-k2-0905-preview";
 const defaultKey = "fixture-anthropic/claude-opus-4-6";
 const minimax = "fixture-minimax";
-// Keep ranking fixtures independent of bundled provider policy loading.
 const metadataSnapshot = createPluginMetadataSnapshotFixture();
 
 function resolveModel(
@@ -163,7 +162,7 @@ function resolveModel(
     aliasIndex?: ModelAliasIndex;
     defaultProvider?: string;
     defaultModel?: string;
-  } = {},
+  },
 ) {
   return withPluginMetadataSnapshotScope(metadataSnapshot, () =>
     resolveModelDirectiveSelection({

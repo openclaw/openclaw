@@ -121,7 +121,6 @@ it.each([
         payload: { kind: "agentTurn", message: "creator", toolsAllow: ["message"] },
         scheduledToolPolicy: cronAccountPolicy(ownerSessionKey, "work"),
       });
-      // Created from that chat: the stored origin is the external channel.
       const created: CronStoredJob = {
         ...job,
         toolsAllowProvenance: {
@@ -148,7 +147,7 @@ it.each([
       const scope = createCronCreatorAuthorityRunScope(
         identity.operationalRunInstance.runId,
         turnOrigin,
-        { source: "channel-owner", isCurrent: () => true },
+        { source: "channel-owner" },
       );
       try {
         const grant = mintCronCreatorAuthorityGrant(scope, undefined, undefined, {

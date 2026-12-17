@@ -25,9 +25,6 @@ const LITELLM_SUPPORTED_SIZES = [
 ] as const;
 const LITELLM_MAX_INPUT_IMAGES = 5;
 
-// LiteLLM's default proxy is loopback. Auto-enable private-network access only
-// for loopback-style hosts; LAN/custom private endpoints should use the
-// explicit models.providers.litellm.request.allowPrivateNetwork opt-in.
 function shouldAutoAllowPrivateLitellmEndpoint(baseUrl: string): boolean {
   const url = URL.parse(baseUrl);
   if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
@@ -81,7 +78,6 @@ export function buildLitellmImageGenerationProvider(): ImageGenerationProvider {
         size: req.size ?? DEFAULT_SIZE,
       },
     }),
-    // LiteLLM requires multipart uploads; Gemini edits reject even explicit n=1.
     buildEditRequest: ({ req, inputImages, model, count }) => {
       const form = new FormData();
       form.set("model", model);
@@ -90,8 +86,6 @@ export function buildLitellmImageGenerationProvider(): ImageGenerationProvider {
         form.set("n", String(count));
       }
       form.set("size", req.size ?? DEFAULT_SIZE);
-      // OpenAI-compatible edits take repeated `image[]` parts when more than one
-      // reference is supplied, and a single `image` part otherwise.
       const partName = inputImages.length > 1 ? "image[]" : "image";
       for (const [index, image] of inputImages.entries()) {
         const mimeType = normalizeOptionalString(image.mimeType) ?? "image/png";

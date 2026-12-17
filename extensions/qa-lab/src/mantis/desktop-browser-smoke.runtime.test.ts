@@ -239,9 +239,13 @@ describe("mantis desktop browser smoke runtime", () => {
     expect(rsyncArgs).toContain(
       "crabbox@203.0.113.10:/tmp/openclaw-mantis-desktop-2026-05-04T12-00-00-000Z/",
     );
-    const remoteScript = commands
-      .find((entry) => entry.command === "/tmp/crabbox" && entry.args[0] === "run")
-      ?.args.at(-1);
+    const runArgs = commands.find(
+      (entry) => entry.command === "/tmp/crabbox" && entry.args[0] === "run",
+    )?.args;
+    expect(runArgs?.[runArgs.indexOf("--allow-env") + 1]).toBe(
+      "OPENCLAW_MANTIS_BROWSER_PROFILE_TGZ_B64",
+    );
+    const remoteScript = runArgs?.at(-1);
     for (const fragment of [
       "${BROWSER:-}",
       "${CHROME_BIN:-}",

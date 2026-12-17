@@ -259,7 +259,7 @@ only for behavior that really belongs to the backend.
 | `nativeToolMode`                   | Declare whether native tools are absent, always on, or host-selectable            |
 | `toolAvailabilityEnforcement`      | Declare whether exact tool caps are enforced in argv or execution staging         |
 | `projectNativeToolAuthority`       | Map the observed native tool list to standard OpenClaw capabilities for cron caps |
-| `sideQuestionToolMode`             | Declare disabled native tools for `/btw` side questions                           |
+| `sideQuestionToolMode`             | Declare disabled native tools for Side chat calls                                 |
 | `bundleMcp` / `bundleMcpMode`      | Opt into OpenClaw's loopback MCP tool bridge                                      |
 | `ownsNativeCompaction`             | Backend owns its own automatic compaction - OpenClaw defers                       |
 | `manualCompaction`                 | Atomic command, transport, and positive-acknowledgement contract                  |
@@ -284,7 +284,7 @@ and off remain unchanged. The field follows the session, agent, and model fast-m
 settings; backends may map it to their native arguments or ignore it. A spawned
 process keeps that decision for the invocation; it does not receive raw `"auto"`.
 
-`prepareExecution(ctx)` may also return an optional `execute` transport when a
+`prepareExecution(ctx)` may return an `executeV2` transport when a
 backend owns the installed CLI's protocol or SDK integration. The transport
 receives the exact prepared command, arguments, optional `argv0`, environment,
 prompt, session, and tool availability; it yields the backend's existing structured
@@ -302,8 +302,29 @@ recovery or subagent completion; mark it with the native runtime's non-user inpu
 marker, if it has one, so native history does not attribute it to the operator. Native tool actions must use the provided, run-bound
 `requestToolPermission` callback rather than creating independent approval
 authority. OpenClaw retains cancellation, watchdogs, session policy, and MCP
-grant ownership. Paired-node execution and
-manual compaction continue through the existing host-managed process path.
+grant ownership. `CliBackendExecuteContextV2.worktrees` supplies separately
+admitted host worktree creation and lossless removal. Pass the native request's
+repository and name to `worktrees.create`, use its returned path, and pass that
+path to `worktrees.remove`. Before each inherited OpenClaw MCP tool call, pass the
+native runtime's working directory and tool input to `worktrees.bindMcpToolCall`
+and forward the returned input unchanged. Refuse the tool call if binding fails.
+Expected worktree refusals use `CliBackendWorktreeRefusalError` from
+`openclaw/plugin-sdk/cli-backend`. Its `reason` is a closed code and its `message`
+is safe to return to the native caller. Preserve that message in the backend's
+existing error response. Use a generic fallback for unexpected errors; do not
+forward raw Git output or repository-controlled diagnostics.
+The host selects only workspaces admitted by this run and releases their bindings
+when the child hands back the checkout or its filesystem identity changes. The host binds the grant to the task, repository,
+owner-selected destination, and execution environment. Repository settings and
+plugin-local checks cannot authorize this host action.
+
+For a plugin transport, OpenClaw uses `executeV2` when both methods are present.
+Return `executeV2` from `prepareExecution` and implement `CliBackendExecuteV2`
+with `CliBackendExecuteContextV2` to use the host worktree capability.
+An existing plugin that returns only `execute` still runs. That method,
+`CliBackendExecute` and `CliBackendExecuteContext` are deprecated. No removal
+release has been assigned. Paired-node execution and manual compaction continue
+through the existing host-managed process path.
 
 Reusable transports receive a run-bound `liveSession` capability. Before creating
 an initial or replacement process, await `liveSession.restart()` unless the
@@ -324,10 +345,17 @@ tool authority before invoking it. Recheck native availability inside `submit`,
 so a turn that finalized during preparation refuses before writing. Reject when
 the input never started, so the host replays it as an ordinary queued turn rather
 than losing it; the host records a started input in the session transcript, so a
-runtime must not also write it there. `options.promptOrigin` and
+runtime must not also write it there. If the runtime records its own transcript,
+`queueMessage` can return `{ cliSessionId, externalId }` to identify the
+acknowledged input in that transcript. OpenClaw uses those IDs to match a message
+with attachments to its native row without comparing text.
+`options.promptOrigin` and
 `options.promptContext` belong to that queued input, with the same contracts as the
 initial prompt: deliver its context through the native private context mechanism,
-and never inherit the running turn's origin. The registration lives as long as the run.
+and never inherit the running turn's origin. Set `acceptsImages: true` on the sink
+when the runtime can deliver `options.images` (base64 data and MIME type, in
+order) to the model; otherwise, input with images waits for the next turn. The
+registration lives as long as the run.
 
 A runtime that can end its current turn without closing the session can offer
 `ctx.registerTurnInterrupt({ interrupt })`; `interrupt(reason)` requests a graceful
@@ -385,12 +413,12 @@ standard basenames in `nativeExecutableNames`. Other native commands remain
 unverified.
 
 `ctx.executionMode` is `"agent"` for normal turns and `"side-question"` for
-ephemeral `/btw` calls. Use it when the CLI needs different one-shot flags,
+ephemeral Side chat calls. Use it when the CLI needs different one-shot flags,
 such as disabling native tools, session persistence, or resume behavior for
-BTW. If a backend normally has `nativeToolMode: "always-on"` but its
+Side chat. If a backend normally has `nativeToolMode: "always-on"` but its
 side-question argv reliably disables those tools, also set
-`sideQuestionToolMode: "disabled"`; otherwise OpenClaw refuses to run when BTW
-requires a no-tools CLI run.
+`sideQuestionToolMode: "disabled"`; otherwise OpenClaw refuses to run when Side
+chat requires a no-tools CLI run.
 
 Set `nativeToolMode: "selectable"` only when the backend can disable every
 backend-native tool for an individual run. Restricted runs receive a shared
@@ -461,9 +489,10 @@ Lifecycle events are intentionally separate from this return union so existing
 plugins can continue to match it exhaustively. Use `parseJsonlLifecycleEvent`
 for backend-owned lifecycle records instead.
 
-Tool events describe work the backend already performed. OpenClaw renders and
-summarizes them, but does not treat them as host tool execution, trusted
-diagnostics, loopback correlation, or message-delivery evidence.
+A native tool start gives the running command the same bounded quiet time as
+other tool calls. Report its result with the same call ID to end that allowance.
+OpenClaw displays these events, but does not treat them as host tool execution,
+trusted diagnostics, loopback correlation, or message-delivery evidence.
 
 ### `classifyErrorCode`: backend-native failure details
 
@@ -530,6 +559,14 @@ the bounded raw process output and must require a backend-owned positive
 acknowledgement; a zero exit alone is not proof of compaction. Do not declare
 this capability for a command that creates a separate session or requires an
 ordinary model turn.
+
+A JSONL backend can implement `createJsonlValidator()` to read records beyond
+the raw capture limit. OpenClaw calls its `observeLine(line)` for each complete
+line and uses `finish()` for the validation result. Return
+`{ ok: true, resumeCheckpointId }` when a new transcript row can anchor a fork.
+Omit the checkpoint to preserve the stored value, or return `null` for the
+checkpoint when compaction invalidates it. Return `{ ok: true, compacted: false }`
+when the command skipped compaction. Include an optional `reason` to explain the skip in chat.
 
 ## MCP tool bridge
 

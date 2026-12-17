@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import type { ImageGenerationProvider, ImageGenerationRequest } from "./provider-types.js";
 import { generateImage, type GenerateImageParams } from "./runtime.js";
 
@@ -17,7 +18,7 @@ function imageConfig(primary: string, fallbacks: string[] = [], timeoutMs?: numb
   return { agents: { defaults: { mediaModels: { image: { primary, fallbacks, timeoutMs } } } } };
 }
 
-function runGenerateImage(params: Partial<GenerateImageParams> = {}) {
+function runGenerateImage(params: Partial<GenerateImageParams>) {
   return generateImage({ cfg: {}, prompt: "draw a cat", ...params }, runtimeDeps);
 }
 
@@ -114,6 +115,49 @@ describe("image-generation runtime", () => {
         model: "img-v1",
         error: "Image generation provider returned an empty image buffer at index 1.",
       },
+    ]);
+  });
+
+  it("keeps an explicit ratio distinct from a discarded size on fallback", async () => {
+    let primary: ImageGenerationRequest | undefined;
+    providers = [
+      createProvider("canvas", {
+        capabilitiesByModel: {
+          precise: {
+            ...geometryCapabilities(undefined, { supportsSize: true, supportsAspectRatio: true }),
+            output: { formats: ["webp"] },
+          },
+        },
+        async generateImage(req) {
+          primary = req;
+          throw new Error("incompatible geometry");
+        },
+      }),
+      createProvider("ratio", {
+        capabilities: geometryCapabilities(
+          { aspectRatios: ["16:9", "9:16"] },
+          { supportsSize: false, supportsAspectRatio: true },
+        ),
+      }),
+    ];
+    const hints = { size: "1280x720", aspectRatio: "9:16", outputFormat: "webp" } as const;
+    const result = await runGenerateImage({
+      cfg: imageConfig("canvas/precise", ["ratio/image"]),
+      autoProviderFallback: false,
+      ...hints,
+    });
+    expect(primary).toMatchObject(hints);
+    expect(seenRequest).toMatchObject({
+      provider: "ratio",
+      size: undefined,
+      aspectRatio: "9:16",
+      outputFormat: undefined,
+    });
+    expect(result.normalization?.aspectRatio?.derivedFrom).toBeUndefined();
+    expect(result.metadata).not.toHaveProperty("aspectRatioDerivedFromSize");
+    expect(result.ignoredOverrides).toEqual([
+      { key: "size", value: "1280x720" },
+      { key: "outputFormat", value: "webp" },
     ]);
   });
 
@@ -262,6 +306,20 @@ describe("image-generation runtime", () => {
     });
   });
 
+  it("compares returned dimensions against the preset sent by the provider", async () => {
+    const buffer = createSolidPngBuffer(3, 2, { r: 255, g: 0, b: 0 });
+    useProvider("canvas", {
+      capabilities: geometryCapabilities(undefined, { supportsSize: true }),
+      generateImage: async () => ({
+        images: [{ buffer, mimeType: "image/png" }],
+        metadata: { requestedSize: "6x4", normalizedSize: "3x2" },
+      }),
+    });
+    const result = await runGenerateImage({ modelOverride: "canvas/image", size: "6x4" });
+    expect(result.ignoredOverrides).toEqual([]);
+    expect(result.normalization?.size).toEqual({ requested: "6x4", applied: "3x2" });
+  });
+
   it("uses model-specific geometry lists before provider normalization", async () => {
     const model = "krea/v2/medium/text-to-image";
     useProvider("fal", {
@@ -317,6 +375,34 @@ describe("image-generation runtime", () => {
     formatsByModel: { extended: ["webp"] },
     backgroundsByModel: { extended: ["transparent"] },
   };
+  it.each([undefined, "webp"] as const)(
+    "reapplies %s output format for the fallback model",
+    async (outputFormat) => {
+      const requests: ImageGenerationRequest[] = [];
+      useProvider("image-plugin", {
+        capabilities: { generate: {}, edit: { enabled: false }, output: legacyOutput },
+        async generateImage(req) {
+          requests.push(req);
+          if (req.model === "legacy") {
+            throw new Error("primary unavailable");
+          }
+          return { images: imageResult.images };
+        },
+      });
+      const result = await runGenerateImage({
+        cfg: imageConfig("image-plugin/legacy", ["image-plugin/extended"]),
+        autoProviderFallback: false,
+        outputFormat,
+      });
+      expect(result.model).toBe("extended");
+      expect(requests.map((req) => [req.model, req.outputFormat])).toEqual([
+        ["legacy", undefined],
+        ["extended", outputFormat],
+      ]);
+      expect(result.ignoredOverrides).toEqual([]);
+    },
+  );
+
   it.each([
     ["missing", undefined, "low", "jpeg", false],
     ["legacy", legacyOutput, "max", "webp", true],

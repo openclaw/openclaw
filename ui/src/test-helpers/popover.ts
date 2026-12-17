@@ -1,4 +1,3 @@
-/** JSDOM native-popover fixture; browser suites own positioning, timing, and light dismissal. */
 export function installPopoverPolyfill(): () => void {
   if (typeof HTMLElement === "undefined" || "showPopover" in HTMLElement.prototype) {
     return () => {};
@@ -16,7 +15,6 @@ export function installPopoverPolyfill(): () => void {
   };
   const toggle = (element: HTMLElement, open: boolean) => {
     const connectedPopover = element.isConnected && element.hasAttribute("popover");
-    // Removing a native popover (or its attribute) already closes it.
     if (!open && !connectedPopover) {
       close(element);
       return;

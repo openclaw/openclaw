@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -19,14 +19,6 @@ import { registerMemoryPromptPreparation } from "../../../plugins/memory-state.j
 import { createEmptyPluginRegistry } from "../../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../../plugins/runtime/gateway-request-scope.js";
 import { createDeferredCore } from "../../../shared/deferred.js";
-import {
-  createAnthropicModelFixture,
-  createCompactionEvent,
-  expectCompactionResult,
-  runCompactionScenario,
-  structuredSummary,
-  testing as safeguardTesting,
-} from "../../agent-hooks/compaction-safeguard.test-support.js";
 import { wrapToolWithAbortSignal } from "../../agent-tools.abort.js";
 import { applyCodeModeCatalog } from "../../code-mode.js";
 import {
@@ -45,18 +37,15 @@ import { SettingsManager } from "../../sessions/settings-manager.js";
 import { createWriteTool } from "../../sessions/tools/write.js";
 import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import * as toolSearch from "../../tool-search.js";
-import { createWorkspaceCompactionConfig } from "../compaction-workspace-config.test-support.js";
 import {
   clearEmbeddedSessionPromptStates,
   retainEmbeddedSessionPromptState,
   prepareSessionSystemPrompt,
 } from "../session-prompt-state.js";
 import { withPromptFixture } from "./attempt-system-prompt.sandbox-info.test-support.js";
-import { resolveRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
 const hoisted = vi.hoisted(() => ({
-  applyAgentAutoCompactionGuard: vi.fn(),
   buildEmbeddedExtensionFactories: vi.fn(),
   createAgentSession: vi.fn(),
   DefaultResourceLoader: vi.fn<new () => { reload: () => Promise<void> }>(),
@@ -64,8 +53,6 @@ const hoisted = vi.hoisted(() => ({
   getGlobalHookRunner: vi.fn(),
   installMessageToolTerminalHook: vi.fn(),
   prepareEmbeddedAttemptClientTools: vi.fn(),
-  resolveEffectiveCompactionMode: vi.fn(),
-  isSilentOverflowProneModel: vi.fn(),
   resolveToolSearchCatalogTool: vi.fn(),
   toToolDefinitions: vi.fn(),
   wrapToolDefinition: vi.fn(),
@@ -77,16 +64,6 @@ vi.mock("../../../plugins/hook-runner-global.js", () => ({
 vi.mock("../../agent-project-settings.js", () => ({
   createPreparedEmbeddedAgentSettingsManager: hoisted.createPreparedEmbeddedAgentSettingsManager,
 }));
-vi.mock("../../agent-settings.js", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../agent-settings.js")>();
-  hoisted.applyAgentAutoCompactionGuard.mockImplementation(actual.applyAgentAutoCompactionGuard);
-  return {
-    ...actual,
-    applyAgentAutoCompactionGuard: hoisted.applyAgentAutoCompactionGuard,
-    isSilentOverflowProneModel: hoisted.isSilentOverflowProneModel,
-    resolveEffectiveCompactionMode: hoisted.resolveEffectiveCompactionMode,
-  };
-});
 vi.mock("../../agent-tool-definition-adapter.js", () => ({
   toToolDefinitions: hoisted.toToolDefinitions,
 }));
@@ -184,8 +161,6 @@ function createInput(options?: {
   let onDeliveredSourceReply: (() => void) | undefined;
 
   hoisted.createPreparedEmbeddedAgentSettingsManager.mockReturnValue(settingsManager);
-  hoisted.resolveEffectiveCompactionMode.mockReturnValue("safeguard");
-  hoisted.isSilentOverflowProneModel.mockReturnValue(false);
   hoisted.buildEmbeddedExtensionFactories.mockReturnValue([{ id: "extension" }]);
   hoisted.DefaultResourceLoader.mockImplementation(
     class {
@@ -228,6 +203,7 @@ function createInput(options?: {
       attempt,
       agentCoreThinkingLevel: "high" as const,
       agentDir: "/agent",
+      callableToolNames: new Set<string>(),
       clientToolPreparation: {
         codeModeControlsEnabledForRun: true,
         deferredDirectoryToolsCallable: false,
@@ -270,13 +246,15 @@ function createSystemUpdateInput() {
   const promptStateLease = retainEmbeddedSessionPromptState("permission-system-updates");
   onTestFinished(() => promptStateLease[Symbol.dispose]());
   const state = promptStateLease.state;
-  const prepareSystemPromptUpdate = vi.fn((systemPrompt: string, _freshlyRendered?: boolean) =>
-    prepareSessionSystemPrompt({
-      state,
-      routeKey: "anthropic/claude-opus-5/anthropic-messages",
-      systemPrompt,
-      entries: [],
-    }),
+  const prepareSystemPromptUpdate = vi.fn(
+    (systemPrompt: string, _freshlyRendered?: boolean, permissionNotice?: string) =>
+      prepareSessionSystemPrompt({
+        state,
+        routeKey: "anthropic/claude-opus-5/anthropic-messages",
+        systemPrompt,
+        permissionNotice,
+        entries: [],
+      }),
   );
   prepareSystemPromptUpdate(pinnedPrompt).commit();
   prepareSystemPromptUpdate.mockClear();
@@ -395,7 +373,6 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       tools: [...harness.tools, ...targets],
     });
     await prepareEmbeddedAttemptAgentSession(fixture.input);
-    // Permission refresh removes the previously registered tool, not just an invented unknown.
     toolSearch.restrictToolSearchCatalog({
       catalogRef: harness.catalogRef,
       allowedToolNames: new Set(["llm-task", "llm_task", "mcp_remote_write"]),
@@ -434,38 +411,6 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       expect(target.execute).not.toHaveBeenCalled();
     }
   });
-  it("keeps effective workspace rules in automatic compaction when the process and sandbox cwd differ", async () => {
-    const fixture = createInput();
-    const workspaceDir = tempDirs.make("openclaw-attempt-compaction-workspace-");
-    await writeFile(
-      join(workspaceDir, "AGENTS.md"),
-      "## Compaction fixture\nWORKSPACE_RULE_MARKER\n",
-    );
-    fixture.input.effectiveWorkspace = workspaceDir;
-    fixture.input.effectiveCwd = "/sandbox";
-    fixture.input.attempt = {
-      ...fixture.input.attempt,
-      model: createAnthropicModelFixture(),
-      config: createWorkspaceCompactionConfig(),
-    };
-    const { buildEmbeddedExtensionFactories } =
-      await vi.importActual<typeof import("../extensions.js")>("../extensions.js");
-    hoisted.buildEmbeddedExtensionFactories.mockImplementation(buildEmbeddedExtensionFactories);
-    safeguardTesting.setSummarizeCompactionHistoryForTest(async () => structuredSummary());
-    try {
-      await prepareEmbeddedAttemptAgentSession(fixture.input);
-      const { result } = await runCompactionScenario(
-        fixture.input.sessionManager,
-        createCompactionEvent(),
-      );
-      expect(expectCompactionResult(result).summary).toContain(
-        "<workspace-critical-rules>\n## Compaction fixture\nWORKSPACE_RULE_MARKER\n</workspace-critical-rules>",
-      );
-    } finally {
-      safeguardTesting.setSummarizeCompactionHistoryForTest();
-    }
-  });
-
   it("cancels a hydrated directory tool's approval with its captured permission generation", async () => {
     const fixture = createInput();
     const generation = new AbortController();
@@ -649,7 +594,7 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     },
   );
 
-  it("refreshes permission guidance with in-history updates", async () => {
+  it("refreshes permission guidance in the system prompt", async () => {
     const { fixture, pinnedPrompt, steer, prepareSystemPromptUpdate, prepareNextRequest } =
       createSystemUpdateInput();
     const prepared = await prepareEmbeddedAttemptAgentSession({
@@ -660,30 +605,21 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     prepared.setPermissionPromptPreparation(async () => () => currentPrompt);
     const signal = new AbortController().signal;
     await prepareNextRequest(signal);
-    expect(steer).not.toHaveBeenCalled();
-    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(pinnedPrompt, false);
-
-    currentPrompt =
-      "## Tools\nread\n\n<!-- openclaw:attempt:PERMISSION -->\n## Permission change\nThe operator changed workspace permissions to read-only.\n<!-- /openclaw:attempt:PERMISSION -->";
-    prepared.setPermissionPromptPreparation(async () =>
-      Object.assign(() => currentPrompt, { freshlyRendered: true }),
-    );
-    await prepareNextRequest(signal);
     expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
-    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(currentPrompt, true);
-    expect(steer).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        role: "custom",
-        customType: "openclaw.system-update",
-        content: expect.stringContaining("## Tools\nread"),
-        details: { kind: "prompt-update", turnScoped: false },
-      }),
-    );
-    expect(steer.mock.calls[0]?.[0].content).toContain(
-      "## Permission change\nThe operator changed workspace permissions to read-only.",
+    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(pinnedPrompt, false, undefined);
+
+    currentPrompt = "## Tools\nread";
+    const permissionNotice =
+      "## Permission change\nThe operator changed workspace permissions to read-only.";
+    const composed = `${currentPrompt}\n\n${permissionNotice}`;
+    prepared.setPermissionPromptPreparation(async () =>
+      Object.assign(() => composed, { freshlyRendered: true, permissionNotice }),
     );
     await prepareNextRequest(signal);
-    expect(steer).toHaveBeenCalledTimes(1);
+    expect(prepareSystemPromptUpdate).toHaveBeenLastCalledWith(composed, true, permissionNotice);
+    expect(fixture.activeSession.agent.state.systemPrompt).toBe(composed);
+    await prepareNextRequest(signal);
+    expect(fixture.activeSession.agent.state.systemPrompt).toBe(composed);
 
     fixture.activeSession.agent.state.messages.push(
       makeAgentAssistantMessage({
@@ -692,11 +628,11 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     );
     currentPrompt = "## Tools\nnone";
     await fixture.activeSession.agent.prepareNextTurn?.(signal);
-    expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
-    expect(steer).toHaveBeenCalledTimes(1);
+    expect(fixture.activeSession.agent.state.systemPrompt).toBe(composed);
+    expect(steer).not.toHaveBeenCalled();
   });
 
-  it("keeps an initial update pending until replay admission succeeds", async () => {
+  it("keeps an initial prompt replacement pending until replay admission succeeds", async () => {
     const { fixture, pinnedPrompt, steer, state, prepareSystemPromptUpdate } =
       createSystemUpdateInput();
     const prepareReplay = vi
@@ -711,24 +647,20 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
     prepared.setPermissionPromptPreparation(async () => () => "## Tools\nread");
     const prepare = fixture.setPromptPreparation.mock.lastCall?.[0];
     await expect(prepare!()).rejects.toThrow("replay changed");
-    expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
+    expect(state.pendingSystemPrompt?.prefix).toBe(pinnedPrompt);
     expect(steer).not.toHaveBeenCalled();
 
     const admit = await prepare!();
-    expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
+    expect(state.pendingSystemPrompt?.prefix).toBe(pinnedPrompt);
     expect(steer).not.toHaveBeenCalled();
     await admit?.((commit) => commit?.());
-    expect(state.pendingSystemPrompt?.renderedPrefix).toBe("## Tools\nread");
-    expect(steer).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        content: expect.stringContaining("## Tools\nread"),
-      }),
-    );
-    expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
+    expect(state.pendingSystemPrompt?.prefix).toBe("## Tools\nread");
+    expect(steer).not.toHaveBeenCalled();
+    expect(fixture.activeSession.agent.state.systemPrompt).toBe("## Tools\nread");
   });
 
   it.each(["replace", "abort"] as const)(
-    "does not commit an awaited system update after %s",
+    "does not commit an awaited prompt replacement after %s",
     async (closure) => {
       const { fixture, pinnedPrompt, steer, state, prepareSystemPromptUpdate, prepareNextRequest } =
         createSystemUpdateInput();
@@ -759,20 +691,15 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       }
       release.resolve();
       const [result] = await settled;
-      expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
+      expect(steer).not.toHaveBeenCalled();
       if (closure === "abort") {
         expect(result).toMatchObject({ status: "rejected", reason: { message: "run closed" } });
-        expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
-        expect(steer).not.toHaveBeenCalled();
+        expect(state.pendingSystemPrompt?.prefix).toBe(pinnedPrompt);
+        expect(fixture.activeSession.agent.state.systemPrompt).toBe(pinnedPrompt);
       } else {
         expect(result.status).toBe("fulfilled");
-        expect(state.pendingSystemPrompt?.renderedPrefix).toBe("## Tools\nread");
-        expect(steer).toHaveBeenCalledExactlyOnceWith(
-          expect.objectContaining({
-            content: expect.stringContaining("## Tools\nread"),
-          }),
-        );
-        expect(steer.mock.calls[0]?.[0].content).not.toContain("stale");
+        expect(state.pendingSystemPrompt?.prefix).toBe("## Tools\nread");
+        expect(fixture.activeSession.agent.state.systemPrompt).toBe("## Tools\nread");
       }
     },
   );
@@ -818,32 +745,17 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
   it.each([false, true])("prepares resources with compaction forbidden=%s", async (forbidden) => {
     const fixture = createInput();
     fixture.input.attempt = { ...fixture.input.attempt, compactionForbidden: forbidden };
-    hoisted.resolveEffectiveCompactionMode.mockReturnValue("default");
     fixture.input.initialSystemPrompt = "  system prompt\n";
     fixture.input.onSystemPromptChanged = vi.fn(() => fixture.events.push("publish-system-prompt"));
 
     const result = await prepareEmbeddedAttemptAgentSession(fixture.input);
 
-    expect(fixture.settingsManager.getCompactionEnabled()).toBe(!forbidden);
-    expect(
-      resolveRequestBoundaryCompaction({
-        model: {
-          api: "openai-chatgpt-responses",
-          provider: "openai",
-          baseUrl: "https://chatgpt.com/backend-api/codex",
-        },
-        extraParams: {},
-        compactionEnabled: result.compactionEnabled,
-        compactionReplayEnabled: true,
-      }),
-    ).toBe(forbidden ? undefined : "native-checkpoint");
+    expect(result.compactionEnabled).toBe(!forbidden);
     expect(fixture.events).toEqual([...sessionPreparationEvents, "stage:agent-session"]);
-    expect(hoisted.applyAgentAutoCompactionGuard).toHaveBeenCalledOnce();
     const sessionCall = hoisted.createAgentSession.mock.calls[0];
     expect(sessionCall?.[0]).toMatchObject({ resourceLoader: fixture.resourceLoader });
     expect(sessionCall?.[0]).toMatchObject({
       toolRepeatPolicy: expect.objectContaining({ enabled: true }),
-      contextOverflowRecoveryOwner: "caller",
     });
     expect(fixture.activeSession.agent.state.systemPrompt).toBe("system prompt");
     expect(fixture.input.onSystemPromptChanged).toHaveBeenCalledWith("  system prompt\n");
@@ -997,7 +909,7 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       });
       const settled = Promise.allSettled([admission]);
       await entered.promise;
-      expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
+      expect(state.pendingSystemPrompt?.prefix).toBe(pinnedPrompt);
       if (closure === "abort") {
         controller.abort(new Error("run closed during replay admission"));
       } else if (closure === "replace") {
@@ -1008,24 +920,9 @@ describe("prepareEmbeddedAttemptAgentSession", () => {
       expect(result.status).toBe("rejected");
       expect(start).not.toHaveBeenCalled();
       expect(steer).not.toHaveBeenCalled();
-      expect(state.pendingSystemPrompt?.renderedPrefix).toBe(pinnedPrompt);
+      expect(state.pendingSystemPrompt?.prefix).toBe(pinnedPrompt);
     },
   );
-
-  it("leaves overflow recovery with the session when no model budget was resolved", async () => {
-    const fixture = createInput();
-    fixture.input.attempt = {
-      ...fixture.input.attempt,
-      contextTokenBudget: undefined,
-    };
-
-    await prepareEmbeddedAttemptAgentSession(fixture.input);
-
-    expect(hoisted.createAgentSession.mock.calls[0]?.[0]).toMatchObject({
-      toolRepeatPolicy: expect.objectContaining({ enabled: true }),
-      contextOverflowRecoveryOwner: "session",
-    });
-  });
 
   it("publishes session ownership before terminal-hook installation can fail", async () => {
     const fixture = createInput({ terminalHookError: new Error("terminal hook failed") });

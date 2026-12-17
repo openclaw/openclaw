@@ -231,6 +231,26 @@ fi
   return { captureDir, packageTarball, result, root };
 }
 
+it("passes the measured migration budgets to direct legacy operator runs", () => {
+  const { captureDir, result } = runSurvivor({
+    OPENCLAW_CURRENT_PACKAGE_TGZ: undefined,
+    OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@2026.10.8",
+    OPENCLAW_UPGRADE_SURVIVOR_CANDIDATE: "openclaw@2026.11.10",
+    OPENCLAW_UPGRADE_SURVIVOR_SCENARIO: "legacy-operator-state",
+    OPENCLAW_UPGRADE_SURVIVOR_UPDATE_RESTART_MODE: "auto-auth",
+    OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT: undefined,
+    OPENCLAW_UPGRADE_SURVIVOR_DOCKER_RUN_TIMEOUT: undefined,
+  });
+  expect(result.status, result.stderr).toBe(0);
+  const args = read(captureDir, "docker-run-args").split("\0");
+  expect(args.slice(args.indexOf("timeout"), args.indexOf("timeout") + 3)).toEqual([
+    "timeout",
+    "--kill-after=30s",
+    "2700s",
+  ]);
+  expect(args).toContain("OPENCLAW_UPGRADE_SURVIVOR_COMMAND_TIMEOUT=1500s");
+});
+
 it("keeps synthetic state through inner finalization until the Docker owner joins", () => {
   const root = tempDirs.make("worker-cell-inner-finalization-");
   const runtime = join(root, "runtime");
@@ -303,7 +323,6 @@ describe.each(shells)("%s wrapper", (shell) => {
   });
 });
 
-// macOS /bin/bash is 3.2; PATH may select a newer Bash.
 it.each([
   ...shells.map((shell) => ["direct", shell, "prepare"]),
   ["published", "bash", "prepare"],
@@ -559,6 +578,31 @@ test "$LIVE_GEMINI_API_KEY" = fixture-google
   },
 );
 
+it("keeps the preserved Anthropic fixture out of the later mock OpenAI restart", () => {
+  const root = tempDirs.make("upgrade-survivor-restart-inference-");
+  const result = runInner(
+    root,
+    `
+trap - ERR EXIT HUP INT TERM
+openclaw_e2e_start_mock_openai() { echo fixture-pid; }
+openclaw_e2e_wait_mock_openai() { return 0; }
+openclaw_e2e_maybe_timeout() { shift; "$@"; }
+openclaw() { printf "%s\n" "$*" >> "$FIXTURE_ROOT/calls"; }
+printf '{}\n' > "$OPENCLAW_CONFIG_PATH"
+prepare_restart_inference
+test "$restart_inference" = mock-openai
+grep -Fx "config set plugins.entries.anthropic.enabled false --strict-json" "$FIXTURE_ROOT/calls"
+`,
+    {
+      PATH: process.env.PATH,
+      HOME: root,
+      FIXTURE_ROOT: root,
+      OPENCLAW_CONFIG_PATH: join(root, "openclaw.json"),
+    },
+  );
+  expect(result.status, result.stderr).toBe(0);
+});
+
 it("keeps legacy mock auth out of provider discovery and persists it for restarts", () => {
   const root = tempDirs.make("upgrade-survivor-legacy-env-");
   const result = runInner(
@@ -668,8 +712,6 @@ it.each([
   "checks the published plugin cohort for core %s (%s, %s, %s)",
   (baseline, pluginVersion, tag, errorCode) => {
     const root = tempDirs.make("openclaw-survivor-plugin-cohort-");
-    // Exercise registry preparation and installation together; only external
-    // npm/CLI operations are replaced so a corrected core never pins a nonexistent plugin.
     const result = runInner(
       root,
       `

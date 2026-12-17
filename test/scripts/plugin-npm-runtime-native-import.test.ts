@@ -20,12 +20,10 @@ function fixture(format = "esm", declaration = "peerDependencies") {
   const write = (relative: string, content: string) => writeFile(root, relative, content);
   fs.mkdirSync(path.join(root, "src"));
   write("pnpm-workspace.yaml", "packages:\n  - extensions/*\n");
-  // Setup runs source tooling with workspace aliases; native children below do not load tsx.
   writeFile(root, "tsconfig.json", {
     extends: path.resolve(import.meta.dirname, "../../tsconfig.json"),
   });
   write("tsconfig.native.json", "{}\n");
-  // The supported host predates the private FFmpeg and playback facades.
   const sdk = {
     "text-utility-runtime": "export {};\n",
     "media-runtime": 'export function resolveFfmpegBin() { return "host"; }\n',

@@ -90,7 +90,6 @@ it("reassembles large broker messages in order and preserves undefined in both d
   if (!received || typeof received !== "object" || !("bytes" in received)) {
     throw new Error("Missing echoed broker payload");
   }
-  // Compare every byte without treating the multi-megabyte Buffer as object properties.
   expect(Buffer.isBuffer(received.bytes) && received.bytes.equals(large.bytes)).toBe(true);
 });
 

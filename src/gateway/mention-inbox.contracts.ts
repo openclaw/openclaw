@@ -1,6 +1,7 @@
 import type { Result } from "@openclaw/normalization-core/result";
 import type {
   ErrorShape,
+  SessionMemberPermissionLevel,
   MentionsListResult,
   UsersMentionableParams,
   UsersMentionableResult,
@@ -10,18 +11,20 @@ import type { SessionEntry } from "../config/sessions/types.js";
 import type { MentionCommittedInput } from "./mention-inbox-input.js";
 import type { GatewayClient } from "./server-methods/client-types.js";
 
-/** Keep the Gateway context independent of its context-consuming Inbox implementation. */
 export type MentionInbox = {
   prepareInvitation: (
     client: GatewayClient | null,
     target: { agentId: string; sessionKey: string; entry: SessionEntry | undefined },
-    mentions: readonly { profileId: string; token: string }[],
+    mentions: readonly {
+      profileId: string;
+      token: string;
+      access?: SessionMemberPermissionLevel;
+    }[],
   ) => PreparedSessionMentionInvitation | undefined;
   mentionable: (
     client: GatewayClient | null,
     input: UsersMentionableParams,
     publish: (result: Result<UsersMentionableResult, ErrorShape>) => undefined,
-    /** Internal display lookup includes the reader, but never creates recipients. */
     displayProfileIds?: readonly string[],
   ) => Promise<void>;
   /** @deprecated Await validateRecipientsAsync. Removed in a later release after stable deprecation. */

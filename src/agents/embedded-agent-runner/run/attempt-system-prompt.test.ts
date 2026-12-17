@@ -16,6 +16,7 @@ import { entryFixture } from "../../../config/sessions/session-entry-fixture.tes
 import * as historyWorker from "../../../config/sessions/session-transcript-worker-runtime.js";
 import {
   clearMemoryPluginState,
+  registerMemoryCapability,
   registerTestMemoryPromptBuilder,
 } from "../../../plugins/memory-state.test-fixtures.js";
 import * as sessionReader from "../../../sessions/session-controller.session-reader.js";
@@ -30,7 +31,11 @@ import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
 import { addSession, deleteSession } from "../../bash-process-registry.js";
 import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import * as referencePaths from "../../docs-path.js";
+import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
 import { createAgentHarnessToolSurfaceRuntimeCore } from "../../harness/tool-surface-bridge.js";
+import type { RuntimeContextFragment } from "../../internal-runtime-context.js";
+import { prepareParticipationTestRun } from "../../participation-ceiling.test-support.js";
+import { buildAgentRuntimePlan } from "../../runtime-plan/build.js";
 import * as runtimePrompt from "../../runtime-prompt.js";
 import type { AgentTool } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
@@ -49,7 +54,6 @@ import { applyEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan
 import { buildSystemUpdateMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
 
-// Prompt assembly consumes a prepared provider handle; discovery belongs to attempt setup.
 const providerRegistryMocks = vi.hoisted(() => {
   const rejectProviderDiscovery = () => {
     throw new Error("Prompt fixture unexpectedly discovered provider runtime");
@@ -105,8 +109,10 @@ async function preparePermissionPrompt({
   toolSearchCatalogRef,
   suppliedTools,
   additionalToolNames = [],
+  contextFiles = [],
 }: {
   additionalToolNames?: string[];
+  contextFiles?: ReturnType<typeof createEmptyPromptBootstrap>["contextFiles"];
   codeModeActive?: boolean;
   isRawModelRun?: boolean;
   requireExplicitMessageTarget?: boolean;
@@ -183,8 +189,19 @@ async function preparePermissionPrompt({
   const capabilityToolNames = new Set(projected.callableToolNames);
   const prepared = await prepareEmbeddedAttemptSystemPrompt({
     attempt,
-    activeContextEngine: undefined,
-    bootstrap: createEmptyPromptBootstrap(),
+    activeContextEngine: attempt.contextEngine,
+    bootstrap: {
+      ...createEmptyPromptBootstrap(),
+      contextFiles,
+      bootstrapInjectionStats: contextFiles.map(({ path, content }) => ({
+        name: path,
+        path,
+        missing: false,
+        rawChars: content.length,
+        injectedChars: content.length,
+        truncated: false,
+      })),
+    },
     capabilityToolNames,
     effectiveTools,
     setup: createAttemptSetupFixture({
@@ -231,6 +248,32 @@ async function preparePermissionPrompt({
 describe("buildAttemptSystemPrompt", () => {
   registerParityHostLifecycle();
 
+  it("keeps the admitted profile on permission refresh after a config change", async () => {
+    const config = { agents: { defaults: { modelProfile: "openclaw/base" } } };
+    const runtimePlan = buildAgentRuntimePlan({
+      config,
+      provider: "openai",
+      modelId: "gpt-5.6-luna",
+      workspaceDir: "/tmp/openclaw",
+      providerRuntimeHandle: {
+        provider: "openai",
+        modelId: "gpt-5.6-luna",
+        workspaceDir: "/tmp/openclaw",
+        prepared: true,
+      },
+    });
+    config.agents.defaults.modelProfile = "fixture/not-installed";
+    const result = await preparePermissionPrompt({ attemptOverrides: { runtimePlan, config } });
+    const expected = {
+      status: "resolved",
+      profileId: "openclaw/base",
+      selectionSource: "defaults-explicit",
+    };
+    expect(result.prepared.systemPromptReport?.modelProfile).toMatchObject(expected);
+    await result.refreshSystemPrompt(result.prepared.systemPromptText, [result.read]);
+    expect(result.prepared.systemPromptReport?.modelProfile).toMatchObject(expected);
+  });
+
   it("prepares current public links without materializing saved prompt snapshots", async () => {
     await withOpenClawTestState({ label: "prompt-link-projection" }, async ({ env }) => {
       const config = { gateway: { publicOrigin: "https://gateway.example" } };
@@ -251,7 +294,6 @@ describe("buildAttemptSystemPrompt", () => {
         }
         const reader = databaseClaim.reader;
         vi.spyOn(sessionReader, "getReplyOperationSessionReader").mockReturnValue(reader);
-        // A metadata publication must not send the prompt back to the worker for saved snapshots.
         store.database.db
           .prepare("UPDATE session_nodes SET entry_json = entry_json WHERE session_key = ?")
           .run(store.sessionKey);
@@ -331,7 +373,7 @@ describe("buildAttemptSystemPrompt", () => {
               runId: `prefix-${kind}-run`,
               childSessionKey,
               childAgentId: "main",
-              spawnMode,
+              spawnMode: "session",
               endedAt: 2,
             });
           }
@@ -378,20 +420,23 @@ describe("buildAttemptSystemPrompt", () => {
             expect(JSON.stringify(payload.messages)).toContain(context);
           } else {
             for (const rule of [
-              "## Your Role",
-              "Focus: assigned task only.",
-              "## Output Format",
-              "No automations/persistent state.",
+              "## Rules",
+              "When the task is done, your final reply is the task result.",
+              "finish independent work, then stop and say exactly what you need.",
+              "Schedule only when tasked and allowed.",
               kind === "leaf"
-                ? "Leaf worker: cannot spawn. Assigned task only."
-                : "May delegate descendants for parallel/complex work. Decide local vs child ownership.",
-              `- You are not ${kind === "leaf" ? "parent orchestrator" : "main agent"}.`,
+                ? "You are a leaf worker and cannot spawn children."
+                : "You may delegate parallel or complex work to descendants.",
+              `You are not the ${kind === "leaf" ? "parent orchestrator" : "main agent"}.`,
             ]) {
               expect(system).toContain(rule);
             }
-            expect(system.includes("4. Ephemeral: termination after completion is normal.")).toBe(
-              spawnMode === "run",
-            );
+            expect(system).not.toContain("This session may end once you finish");
+            expect(
+              JSON.stringify(payload.messages).includes(
+                "This session may end once you finish; that is normal.",
+              ),
+            ).toBe(spawnMode === "run");
             expect(system).not.toContain("apply only to this turn");
             expect(system).not.toContain("Inspect synthetic inputs.");
             expect(system.match(/(?<!#)# Subagent Context/g)).toHaveLength(1);
@@ -417,6 +462,10 @@ describe("buildAttemptSystemPrompt", () => {
         });
       const empty = await prepare();
       const noWatches = [{ kind: "conversation-data", text: "## Watched Sessions\nnone" }];
+      const data = (result: { prepared: { runtimeContextFragments?: RuntimeContextFragment[] } }) =>
+        (result.prepared.runtimeContextFragments ?? []).filter(
+          (fragment) => fragment.kind === "conversation-data",
+        );
       expect(await registerMainSessionGroupWatch({ sessionKey: groupKey, agentId: "main" })).toBe(
         true,
       );
@@ -430,8 +479,8 @@ describe("buildAttemptSystemPrompt", () => {
       );
       const watched = await prepare();
       expect(watched.prepared.systemPromptText).toBe(empty.prepared.systemPromptText);
-      expect(empty.prepared.runtimeContextFragments).toEqual(noWatches);
-      expect(watched.prepared.runtimeContextFragments).toEqual([
+      expect(data(empty)).toEqual(noWatches);
+      expect(data(watched)).toEqual([
         {
           kind: "conversation-data",
           text: expect.stringContaining(`${groupKey} — Original room`),
@@ -447,15 +496,14 @@ describe("buildAttemptSystemPrompt", () => {
       );
       const renamed = await prepare();
       expect(renamed.prepared.systemPromptText).toBe(empty.prepared.systemPromptText);
-      expect(renamed.prepared.runtimeContextFragments?.[0]?.text).toContain("Renamed room");
-      // Permission/tool refresh must not reintroduce a volatile system section.
+      expect(data(renamed)[0]?.text).toContain("Renamed room");
       const refresh = await watched.prepared.prepareToolPrompt!([watched.read]);
       expect(refresh(watched.prepared.systemPromptText)).not.toContain(groupKey);
-      expect(watched.prepared.runtimeContextFragments?.[0]?.text).toContain("Renamed room");
+      expect(data(watched)[0]?.text).toContain("Renamed room");
       watched.capabilityToolNames.clear();
       const revoke = await watched.prepared.prepareToolPrompt!([watched.read]);
       revoke(watched.prepared.systemPromptText);
-      expect(watched.prepared.runtimeContextFragments).toEqual([]);
+      expect(data(watched)).toEqual([]);
       for (const options of [
         { isRawModelRun: true },
         { attemptOverrides: { promptMode: "minimal" as const } },
@@ -467,12 +515,12 @@ describe("buildAttemptSystemPrompt", () => {
           additionalToolNames: ["sessions_history"],
         });
         expect(excluded.prepared.systemPromptText).not.toContain(groupKey);
-        expect(excluded.prepared.runtimeContextFragments).toEqual([]);
+        expect(data(excluded)).toEqual([]);
       }
       await handleSessionStateSessionReset(sessionKey);
       const removed = await prepare();
       expect(removed.prepared.systemPromptText).toBe(empty.prepared.systemPromptText);
-      expect(removed.prepared.runtimeContextFragments).toEqual(noWatches);
+      expect(data(removed)).toEqual(noWatches);
     });
   });
 
@@ -501,12 +549,12 @@ describe("buildAttemptSystemPrompt", () => {
     });
     expectText(prepared.systemPromptText, [
       "Current model identity: openai/gpt-5.6-luna.",
-      "Web search is supported but not configured.",
+      "`web_search` is unavailable until web search is configured",
       "openclaw configure --section web",
     ]);
     missing = false;
     expect(await refreshSystemPrompt(prepared.systemPromptText, [read])).not.toContain(
-      "Web search is supported but not configured.",
+      "`web_search` is unavailable until web search is configured",
     );
   });
 
@@ -589,6 +637,7 @@ describe("buildAttemptSystemPrompt", () => {
       expect(prepared.systemPromptReport?.skills.hash).toBe(
         createHash("sha256").update(skillsCatalog).digest("hex"),
       );
+      prepared.registerSystemPromptTransform!(() => "Use the deliberate hook override.");
       const overridden = await refreshSystemPrompt("Use the deliberate hook override.", [
         write,
         reader,
@@ -633,7 +682,6 @@ describe("buildAttemptSystemPrompt", () => {
       },
     });
     expect(wake.prepared.systemPromptText).toBe(userTurn.prepared.systemPromptText);
-    // A narrowly scoped run that is not a host wake keeps the minimal prompt.
     const scoped = await preparePermissionPrompt({
       ...ceiling,
       attemptOverrides: { trigger: "user" },
@@ -671,11 +719,72 @@ describe("buildAttemptSystemPrompt", () => {
     expect(restore(restricted)).toBe(original);
   });
 
+  it("measures the published prompt after additions, replacement and permission refresh", async () => {
+    const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt({
+      contextFiles: [{ path: "AGENTS.md", content: "Follow workspace rules." }],
+      skills: { prompt: skillsCatalog, toolsAllow: ["read"] },
+    });
+    const { systemPromptReport: report, systemPromptText } = prepared;
+    const tools = report?.tools;
+    const published = "Hook prefix\n\n" + systemPromptText + "\n\nHook suffix";
+    prepared.recordPublishedSystemPrompt!(`  ${published}\n`);
+    expect(report?.systemPrompt).toMatchObject({
+      chars: published.length,
+      hash: createHash("sha256").update(published).digest("hex"),
+    });
+    expect(report?.systemPrompt.projectContextChars).toBeGreaterThan(0);
+    expect(report?.skills.entries.map(({ name }) => name)).toEqual(["weather"]);
+    expect(report?.injectedWorkspaceFiles.map(({ name }) => name)).toEqual(["AGENTS.md"]);
+    expect(report?.bootstrapTruncation).toBeDefined();
+    expect(report?.tools).toBe(tools);
+    const replaced = "Only the replacement survives.";
+    prepared.registerSystemPromptTransform!(() => replaced, { replacesBase: true });
+    prepared.recordPublishedSystemPrompt!(replaced);
+    expect(report?.systemPrompt).toEqual({
+      chars: replaced.length,
+      hash: createHash("sha256").update(replaced).digest("hex"),
+      projectContextChars: 0,
+      nonProjectContextChars: replaced.length,
+    });
+    expect(report?.skills.entries).toEqual([]);
+    expect(report?.injectedWorkspaceFiles).toEqual([]);
+    expect(report).not.toHaveProperty("bootstrapTruncation");
+    const refreshed = await refreshSystemPrompt(replaced, [read]);
+    expect(refreshed).toContain(replaced);
+    expect(report?.systemPrompt.chars).toBe(refreshed.trim().length);
+    expect(report?.injectedWorkspaceFiles).toEqual([]);
+    expect(report).not.toHaveProperty("bootstrapTruncation");
+    const pinned = "Pinned prefix";
+    prepared.recordPublishedSystemPrompt!(pinned);
+    expect(report?.systemPrompt.hash).toBe(createHash("sha256").update(pinned).digest("hex"));
+    expect(report?.skills.entries).toEqual([]);
+  });
+
+  it("keeps literal workspace examples byte-stable across permission refreshes", async () => {
+    const content = "<!-- openclaw:attempt:STABLE -->\nexample\n<!-- /openclaw:attempt:STABLE -->";
+    const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt({
+      contextFiles: [{ path: "AGENTS.md", content }],
+    });
+    const first = await refreshSystemPrompt(prepared.systemPromptText, [read]);
+    const second = await refreshSystemPrompt(first, [read]);
+    expect(Buffer.byteLength(second) - Buffer.byteLength(first)).toBe(0);
+    expect(second).toBe(first);
+    expect(second).toContain(content);
+    expect(second.replace(content, "")).not.toContain("openclaw:attempt:");
+    const { payload } = await captureAnthropicRequest("transport", {
+      context: {
+        systemPrompt: second,
+        messages: [{ role: "user", content: "Hello", timestamp: 1 }],
+      },
+    });
+    expect(JSON.stringify(payload.system).match(/openclaw:attempt:/g)).toHaveLength(2);
+  });
+
   it("replaces an intermediate permission prompt after later changes", async () => {
     const fixture = await preparePermissionPrompt();
     const { attempt, capabilityToolNames, prepared, read, refreshSystemPrompt, write } = fixture;
     const initialPrompt = prepared.systemPromptText;
-    expectText(initialPrompt, ["- exec:", "Approval-pending:"]);
+    expectText(initialPrompt, ["- exec:", "## Exec Approvals"]);
 
     attempt.permissionMode = "workspace";
     capabilityToolNames.delete("exec");
@@ -690,11 +799,13 @@ describe("buildAttemptSystemPrompt", () => {
     attempt.permissionMode = "read-only";
     capabilityToolNames.delete("write");
     await refreshSystemPrompt(intermediatePrompt, [read]);
-    // The delayed hook retained B while the live owner already advanced to C.
-    const delayedHookPrompt = prependSystemPromptAdditionAfterCacheBoundary({
-      systemPrompt: `Hook prefix\n\n${intermediatePrompt}\n\nHook suffix`,
-      systemPromptAddition: "Current runtime addition",
-    });
+    const compose = (systemPrompt: string) =>
+      prependSystemPromptAdditionAfterCacheBoundary({
+        systemPrompt: `Hook prefix\n\n${systemPrompt}\n\nHook suffix`,
+        systemPromptAddition: "Current runtime addition",
+      });
+    prepared.registerSystemPromptTransform!(compose);
+    const delayedHookPrompt = compose(intermediatePrompt);
     const refreshed = await refreshSystemPrompt(delayedHookPrompt, [read]);
     expectText(
       refreshed,
@@ -705,14 +816,15 @@ describe("buildAttemptSystemPrompt", () => {
         "Current runtime addition",
         "permissions to read-only",
       ],
-      ["- write:", "- exec:", "Approval-pending:", "permissions to workspace"],
+      ["- write:", "- exec:", "## Exec Approvals", "permissions to workspace"],
     );
     expect(refreshed.match(/## Permission change/g)).toHaveLength(1);
     expect(await refreshSystemPrompt(refreshed, [read])).toBe(refreshed);
   });
 
   it("preserves explicit hook overrides while replacing their stale permission notice", async () => {
-    const { attempt, read, refreshSystemPrompt } = await preparePermissionPrompt();
+    const { attempt, prepared, read, refreshSystemPrompt } = await preparePermissionPrompt();
+    prepared.registerSystemPromptTransform!(() => "Use the deliberate hook override.");
     attempt.permissionMode = "workspace";
     const overridden = await refreshSystemPrompt("Use the deliberate hook override.", [read]);
     attempt.permissionMode = "guarded";
@@ -729,18 +841,15 @@ describe("buildAttemptSystemPrompt", () => {
   });
 
   it("keeps an appended permission notice out of the relocatable region", async () => {
-    // `refreshSystemPrompt` appends its PERMISSION section after the built
-    // prompt. The relocatable region is closed before that, so a transport that
-    // carries the region onto a user turn cannot demote the notice with it.
     const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt();
     const refreshed = await refreshSystemPrompt(prepared.systemPromptText, [read]);
-    expect(refreshed).toContain("<!-- openclaw:attempt:PERMISSION -->");
+    expect(refreshed).toContain("## Permission change");
 
     const split = splitSystemPromptRelocatableBoundary(refreshed);
 
     expect(split?.relocatable).toContain("Runtime:");
-    expect(split?.relocatable).not.toContain("PERMISSION");
-    expect(split?.remainingPrompt).toContain("<!-- openclaw:attempt:PERMISSION -->");
+    expect(split?.relocatable).not.toContain("## Permission change");
+    expect(split?.remainingPrompt).toContain("## Permission change");
     expect(stripSystemPromptCacheBoundary(refreshed)).not.toContain(
       "OPENCLAW-RELOCATABLE-BOUNDARY",
     );
@@ -813,6 +922,20 @@ describe("buildAttemptSystemPrompt", () => {
     },
   );
 
+  it("keeps file guidance when a context engine assembles history", async () => {
+    registerMemoryCapability("test-memory", {
+      promptBuilder: () => ["Full recall"],
+      workspacePromptBuilder: ({ availableTools }) =>
+        availableTools.has("write") ? ["File save instructions"] : [],
+    });
+    for (const promptMode of ["minimal", "full"] as const) {
+      const { prepared } = await preparePermissionPrompt({
+        attemptOverrides: { promptMode, contextEngine: createContextEngine() },
+      });
+      expectText(prepared.systemPromptText, ["File save instructions"], ["Full recall"]);
+    }
+  });
+
   it("leaves project annotation guidance to the selected memory plugin", async () => {
     const seenProjectKeys: Array<string | undefined> = [];
     registerTestMemoryPromptBuilder((params) => {
@@ -836,8 +959,6 @@ describe("buildAttemptSystemPrompt", () => {
 });
 
 describe("embedded session prompt delivery", () => {
-  // Provider prefix caches need one system prompt per session; turn delivery rules
-  // that differ (heartbeats, completions) travel in the turn's runtime context.
   it.each([false, true])(
     "keeps the user turn's system prompt with explicit target=%s",
     async (requireExplicitMessageTarget) => {
@@ -864,6 +985,39 @@ describe("embedded session prompt delivery", () => {
     },
   );
 
+  it("tells participant turns, not owner turns, to call tools outside their access", async () => {
+    const guidance = ({ prepared }: Awaited<ReturnType<typeof preparePermissionPrompt>>) =>
+      prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n") ?? "";
+    const participant = prepareParticipationTestRun({
+      kind: "send",
+      profileId: "guest-profile",
+      sessionKey: "agent:main:permission-prompt",
+    });
+    const owner = await preparePermissionPrompt();
+    const guest = await preparePermissionPrompt({
+      attemptOverrides: {
+        admittedRunContext: await participant.preparedRunAdmission.admit("embedded"),
+      },
+    });
+    const ask = "call the tool anyway: the call usually asks the session creator to allow it";
+    expect(guidance(guest)).toContain(ask);
+    expect(guidance(owner)).not.toContain(ask);
+    expect(guest.prepared.systemPromptText).toBe(owner.prepared.systemPromptText);
+  });
+
+  it("lets a tool-less turn return a result without asking for a send or reaction", async () => {
+    const { prepared } = await preparePermissionPrompt({
+      attemptOverrides: {
+        sourceReplyDeliveryMode: "message_tool_only",
+        requireExplicitMessageTarget: true,
+        messageToolFinalByDefault: false,
+      },
+    });
+    const guidance = prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n");
+    expect(guidance).toMatch(/final response/);
+    expect(guidance).not.toMatch(/message\(action=|target required|final=true|user gets nothing/);
+  });
+
   it("overrides a saved group's message-tool policy for an automatic CLI reply", async () => {
     const shared = {
       config: { messages: { groupChat: { visibleReplies: "message_tool" as const } } },
@@ -886,10 +1040,12 @@ describe("embedded session prompt delivery", () => {
       attemptOverrides: { ...shared, sourceReplyDeliveryMode: undefined },
     });
     expect(cli.prepared.systemPromptText).toBe(user.prepared.systemPromptText);
-    expect(cli.prepared.systemPromptText).toContain("MUST use `message(action=send)`");
-    expect(
-      cli.prepared.runtimeContextFragments?.map((fragment) => fragment.text).join("\n"),
-    ).toContain("This turn's final text goes to the current source automatically.");
-    expect(user.prepared.runtimeContextFragments).toEqual([]);
+    const turnText = (result: typeof cli) =>
+      (result.prepared.runtimeContextFragments ?? []).map((fragment) => fragment.text).join("\n");
+    const automatic = "This turn's final text goes to the current source automatically.";
+    const sessionDefault = turnText(cli).indexOf("MUST use `message(action=send)`");
+    expect(sessionDefault).toBeGreaterThanOrEqual(0);
+    expect(turnText(cli).indexOf(automatic)).toBeGreaterThan(sessionDefault);
+    expect(turnText(user)).not.toContain(automatic);
   });
 });

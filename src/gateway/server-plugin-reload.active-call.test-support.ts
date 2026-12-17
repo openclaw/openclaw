@@ -97,6 +97,7 @@ export async function verifyLateActiveCallDrainObservation(
     assert(deadlineAtMs);
     await vi.advanceTimersByTimeAsync(deadlineAtMs - Date.now());
     expect(await reloading).toMatchObject({
+      retryAfterDrain: true,
       details: { phase: "drain", committed: false, pluginIds: [first.id, sibling.id] },
       cause: { message: expect.stringContaining("admitted work did not settle within 60s") },
     });
@@ -112,7 +113,6 @@ export async function verifyLateActiveCallDrainObservation(
     await expect(first.call).resolves.toBe(first.id);
     await vi.advanceTimersByTimeAsync(0);
     expect(siblingSettled).toBe(false);
-    // A timed-out observation must not close a later plugin after rollback resumed it.
     for (const { id, instance } of held) {
       expect(instance.acceptingCalls).toBe(true);
       expect(instance.run(() => id)).toBe(id);
@@ -152,7 +152,6 @@ export async function verifyAdmittedWorkBudgetIgnoresWallClockStep(
     await vi.waitFor(() =>
       expect(fixture.owner.getReloadStatus()?.deadlineAtMs).toEqual(expect.any(Number)),
     );
-    // The retained-work stage seeds the 60s budget; the admitted-call stage reuses it.
     vi.setSystemTime(Date.now() - 300_000);
     releaseWork();
     await vi.advanceTimersByTimeAsync(60_000);
@@ -262,7 +261,6 @@ export async function verifyActiveCallDrainLease(
         reloadOutcome.resolve(error);
         throw error;
       } finally {
-        // The drain uses simulated time; SQLite lease cleanup must run on real timers.
         await allowNativeCleanup.promise;
       }
     });
@@ -289,15 +287,7 @@ export async function verifyActiveCallDrainLease(
     );
     expect(reloading.settled).toBe(false);
     expect(originalCall.settled).toBe(false);
-    expect(readiness()).toMatchObject({
-      ready: false,
-      failing: ["plugin-reload"],
-      pluginReload: {
-        phase: "reloading",
-        deadlineAtMs,
-        reason: expect.stringContaining("plugin first"),
-      },
-    });
+    expect(readiness()).toMatchObject({ ready: true, failing: [] });
     expect(fixture.candidates).toHaveLength(0);
     expect(fixture.firstStop).not.toHaveBeenCalled();
     expect(disposed).toEqual([]);

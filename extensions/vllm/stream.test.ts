@@ -41,7 +41,6 @@ function expectPayload(params: PayloadCase, expected: Record<string, unknown>, t
         streamFn: baseStreamFn,
         extraParams: params.extraParams,
       } as never);
-  // Bypass cases still invoke the base stream and capture its unchanged payload.
   void (wrapped ?? baseStreamFn)(model, { messages: [] } as Context, {
     reasoning: params.reasoning,
   });
@@ -127,6 +126,25 @@ it.each(["off", "max"] as const)("maps DeepSeek %s and strips hosted fields", (r
       enable_thinking: reasoning !== "off",
       ...(reasoning !== "off" ? { reasoning_effort: reasoning } : {}),
     },
+  );
+});
+
+it.each([
+  ["1", 1],
+  ["50", 50],
+  ["100", 100],
+  ["0", "0"],
+  ["101", "101"],
+  ["050", "050"],
+  ["5.5", "5.5"],
+  ["high", "high"],
+])("sends DeepSeek mapped effort %j as %j", (mapped, expected) => {
+  expectPayload(
+    {
+      reasoning: "medium",
+      model: { id: "deepseek-v4.1-flash", thinkingLevelMap: { medium: mapped } },
+    },
+    { thinking: true, enable_thinking: true, reasoning_effort: expected },
   );
 });
 

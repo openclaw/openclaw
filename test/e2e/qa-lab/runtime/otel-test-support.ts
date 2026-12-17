@@ -96,7 +96,6 @@ export function createRecentTraceSummary() {
             : OTHER_SPAN_NAME;
         names.set(name, (names.get(name) ?? 0) + 1);
 
-        // Map insertion order owns recency; reinserting keeps the latest active trace last.
         traces.delete(traceId);
         traces.set(traceId, names);
         if (traces.size > MAX_RECENT_TRACE_SUMMARIES) {
@@ -163,7 +162,7 @@ function oversizedBodyError(label: string, actualBytes: number, maxBytes: number
   return error;
 }
 
-export async function readRequestBody(
+async function readRequestBody(
   req: IncomingMessage,
   maxBytes = MAX_OTLP_COMPRESSED_BODY_BYTES,
 ): Promise<Buffer> {
@@ -740,7 +739,6 @@ export function startLocalOtlpReceiver(
     async close(): Promise<void> {
       closePromise ??= new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
-        // Stop accepting first, then abort owned requests without stopping Bun's listener twice.
         for (const socket of sockets) {
           socket.destroy();
         }

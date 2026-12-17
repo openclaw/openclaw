@@ -58,7 +58,6 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
   }
 
   deferredSessionHydration: { resume?: () => void } | null = null;
-  /** Hidden-run acknowledgements in flight or sent, keyed by run and activity revision. */
   private readonly hiddenRunReadRequests = new Map<
     string,
     { revision: number | null; guard: SessionUnreadPatchGuard }
@@ -86,7 +85,6 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
 
   protected subscribeSessionRepositoryContext(): void {
     const sessionPullRequests = sessionPullRequestsForGateway(this.context.gateway);
-    // Publications reconcile watched request ownership and admission, not only displayed rows.
     this.chatState.addCleanup(
       sessionPullRequests.subscribe(() => {
         void this.refreshSessionPullRequests();
@@ -281,13 +279,10 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
         return;
       }
       hydration.resume = undefined;
-      // These affordances do not shape the transcript. Start them together only
-      // after the transcript paints; a DOM commit still runs before the browser can paint.
       scheduleControlUiAfterPaint(state, () => {
         if (isCurrent() && this.presented && document.visibilityState !== "hidden") {
           this.deferredSessionHydration = null;
           this.syncSessionReactions();
-          void this.refreshTaskSuggestions({ automatic: true });
           if (historyCommitted) {
             this.markSessionRead(selectedChatSessionRow(state));
           }
@@ -343,11 +338,8 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       sessionScope: true,
       session: row,
     });
-    // Read-only navigation must remain silent: absence of mutation access is
-    // not an operation failure and should not latch the unread retry guard.
     if (
       !access.allowed ||
-      // Shared visibility can still be capped to viewing by the caller's role.
       row.sharingRole === "viewer" ||
       this.sessionParticipationTracker.resolve({
         catalog: parseCatalogSessionKey(state.sessionKey) !== null,
@@ -358,7 +350,6 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     ) {
       return;
     }
-    // Hidden runs fold their unread state into this row, even after it was read.
     this.markHiddenRunsRead(row);
     if (!unread || !this.unreadPatchGuard.shouldPatch(state.sessionKey, true, row.markedUnreadAt)) {
       return;
@@ -406,7 +397,6 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
     const settlements = new Map<string, ReturnType<SessionUnreadPatchGuard["settlePatch"]>>();
     for (const run of runs) {
       const revision = run.updatedAt ?? null;
-      // Manual unread markers stay until the run itself is acknowledged.
       if (run.markedUnreadAt != null || run.sharingRole === "viewer") {
         continue;
       }
@@ -470,14 +460,12 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
       session: selectedChatSessionRow(scope.state),
     });
     if (!access.allowed) {
-      scope.state.lastError = access.reason;
-      scope.state.chatError = access.reason;
+      scope.state.setRecoverableChatError(access.reason);
       return;
     }
     const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? resolveChatAgentId(scope.state);
-    let failure: string | null = null;
+    let failure: unknown = null;
     try {
-      // The patch can resolve falsy on failure; the capability error explains it.
       const patched = await scope.sessions.patch(
         sessionKey,
         { archived: false },
@@ -487,11 +475,10 @@ export abstract class ChatPaneSession extends ChatPaneCatalog {
         failure = scope.sessions.state.error;
       }
     } catch (error) {
-      failure = formatUiError(error);
+      failure = error;
     }
     if (failure && this.isConnectionScopeCurrent(scope) && scope.state.sessionKey === sessionKey) {
-      scope.state.lastError = failure;
-      scope.state.chatError = failure;
+      scope.state.setRecoverableChatError(formatUiError(failure), failure);
     }
   }
 
