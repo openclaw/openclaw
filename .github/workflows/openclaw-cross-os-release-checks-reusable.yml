@@ -3,6 +3,10 @@ name: OpenClaw Cross-OS Release Checks (Reusable)
 on:
   workflow_dispatch:
     inputs:
+      diagnose_linux_refresh:
+        description: Non-qualifying 11.34 Linux refresh replay (dedicated diagnostic branch only)
+        type: boolean
+        default: false
       ref:
         description: Public OpenClaw ref to validate (tag, branch, or full commit SHA)
         required: true
@@ -272,6 +276,24 @@ jobs:
       source_sha: ${{ steps.candidate_metadata.outputs.source_sha }}
       workflow_ref: ${{ steps.workflow_ref.outputs.value }}
     steps:
+      - name: Reject non-direct or unpinned Linux refresh diagnostics
+        if: inputs.diagnose_linux_refresh
+        env:
+          DIAGNOSTIC_REQUEST: ${{ github.event.inputs.diagnose_linux_refresh }}
+          HARNESS_SHA: ${{ inputs.workflow_ref }}
+          SOURCE_SHA: ${{ inputs.ref }}
+          SUITES: ${{ inputs.suite_filter }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$DIAGNOSTIC_REQUEST" == true ]]
+          [[ "$GITHUB_WORKFLOW_REF" == openclaw/openclaw/.github/workflows/openclaw-cross-os-release-checks-reusable.yml@refs/heads/diagnostics/1134-linux-refresh ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" && "$HARNESS_SHA" == "$GITHUB_SHA" ]]
+          [[ "$SOURCE_SHA" == 0447df3addfef25d3ba8b684bfc9b0e09d057d39 || "$SOURCE_SHA" == 0b779ad2f6f2a3e4b9bb28d3104087ce1b797a16 ]]
+          [[ ( "$MODE" == upgrade && "$SUITES" == ubuntu/packaged-upgrade ) ||
+             ( "$MODE" == both && "$SUITES" == ubuntu/packaged-upgrade,windows/installer-fresh ) ]]
+          echo '::warning::Diagnostic only: instrumented installer cannot qualify a release.'
+
       - name: Validate provider secret availability
         env:
           PROVIDER: ${{ inputs.provider }}
@@ -900,6 +922,7 @@ jobs:
       candidate_run_id: ${{ needs.prepare.outputs.candidate_artifact_run_id }}
       candidate_sha256: ${{ needs.prepare.outputs.candidate_sha256 }}
       shell_installer_ref: ${{ needs.prepare.outputs.source_sha }}
+      diagnose_linux_refresh: ${{ inputs.diagnose_linux_refresh || false }}
       prepublish_plugin_registry_json: ${{ needs.prepare.outputs.prepublish_plugin_registry_json }}
 
   cross_os_release_checks:

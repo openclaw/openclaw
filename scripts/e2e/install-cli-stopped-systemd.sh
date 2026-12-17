@@ -38,6 +38,9 @@ if [[ ${1:-} == --vm ]]; then
   install -m 644 "$0" "$payload/test.sh"
   install -m 644 "$1" "$payload/candidate.tgz"
   install -m 644 "$2" "$payload/install.sh"
+  if [[ ${3:-} == --diagnose-refresh ]]; then
+    install -m 644 "$(dirname "$0")/diagnose-linux-refresh.mjs" "$payload/diagnose-linux-refresh.mjs"
+  fi
   registry_env=()
   if [[ -n "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ]]; then
     source "$(dirname "$0")/lib/prepublish-plugin-registry.sh"
@@ -54,7 +57,7 @@ if [[ ${1:-} == --vm ]]; then
   cd /home/openclaw-e2e
   runuser -u openclaw-e2e -- env -i HOME="$PWD" USER=openclaw-e2e LOGNAME=openclaw-e2e PATH="$PATH" \
     XDG_RUNTIME_DIR="/run/user/$uid" DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$uid/bus" \
-    "${registry_env[@]}" bash "$payload/test.sh" "$payload/candidate.tgz" "$payload/install.sh" </dev/null
+    "${registry_env[@]}" bash "$payload/test.sh" "$payload/candidate.tgz" "$payload/install.sh" "${@:3}" </dev/null
   exit
 fi
 pkg="$(realpath "${1:?expected a packed candidate}")"
@@ -66,6 +69,10 @@ field() { systemctl --user show "$unit" --property="$1" --value; }
 if [[ $(id -un) != openclaw-e2e || -e "$HOME/.openclaw" || $(field LoadState) != not-found ]]; then
   echo 'Expected a fresh disposable openclaw-e2e account with no Gateway.' >&2
   exit 1
+fi
+if [[ ${3:-} == --diagnose-refresh ]]; then
+  node "$(dirname "$0")/diagnose-linux-refresh.mjs" "$installer" "$HOME/diagnostic-install.sh"
+  installer="$HOME/diagnostic-install.sh"
 fi
 export npm_config_prefix="$HOME/.local" PATH="$HOME/.local/bin:$PATH"
 claw="$HOME/.local/bin/openclaw"

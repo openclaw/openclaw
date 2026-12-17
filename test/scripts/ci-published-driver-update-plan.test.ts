@@ -130,6 +130,44 @@ it("keeps candidate execution read-only with permissions granted by its caller",
   expect(download.with["github-token"]).toBe("${{ github.token }}");
 });
 
+it("admits the refresh diagnostic only on a direct, explicitly pinned replay", () => {
+  const caller = readWorkflow(".github/workflows/openclaw-cross-os-release-checks-reusable.yml");
+  const guard = requiredWorkflowStep(
+    caller.jobs.prepare.steps,
+    "Reject non-direct or unpinned Linux refresh diagnostics",
+  );
+  const sha = "a".repeat(40);
+  const direct =
+    "openclaw/openclaw/.github/workflows/openclaw-cross-os-release-checks-reusable.yml@refs/heads/diagnostics/1134-linux-refresh";
+  const env = {
+    DIAGNOSTIC_REQUEST: "true",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_WORKFLOW_REF: direct,
+    GITHUB_WORKFLOW_SHA: sha,
+    GITHUB_SHA: sha,
+    HARNESS_SHA: sha,
+    SOURCE_SHA: "0447df3addfef25d3ba8b684bfc9b0e09d057d39",
+    SUITES: "ubuntu/packaged-upgrade",
+    MODE: "upgrade",
+  };
+  const f = fixture("refresh");
+  expect(f.run(guard.run, env).status).toBe(0);
+  for (const invalid of [
+    { HARNESS_SHA: "" },
+    { GITHUB_WORKFLOW_REF: direct.replace("diagnostics/1134-linux-refresh", "release-ci/sealed") },
+    {
+      GITHUB_WORKFLOW_REF: direct.replace(
+        "openclaw-cross-os-release-checks-reusable",
+        "full-release-validation",
+      ),
+    },
+    { SOURCE_SHA: sha },
+    { DIAGNOSTIC_REQUEST: "false" },
+  ]) {
+    expect(f.run(guard.run, { ...env, ...invalid }).status).not.toBe(0);
+  }
+});
+
 it("passes the candidate companion registry through the native installer job", () => {
   const registry = {
     prepublishPluginRegistryArtifactId: "987654",

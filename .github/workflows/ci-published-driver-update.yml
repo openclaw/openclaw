@@ -20,6 +20,9 @@ on:
         description: Native service scope (system proves the 2026.11.12 manual hop then candidate root updater)
         default: user
         type: string
+      diagnose_linux_refresh:
+        type: boolean
+        default: false
       shell_installer_ref:
         description: Run only the shell-installer lane against this selected source SHA
         type: string
@@ -271,7 +274,7 @@ jobs:
           retention-days: 7
 
   shell-installer:
-    name: npm shell installer / native systemd
+    name: ${{ inputs.diagnose_linux_refresh && 'DIAGNOSTIC ONLY / Linux refresh (non-qualifying)' || 'npm shell installer / native systemd' }}
     if: inputs.shell_installer_ref != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -282,6 +285,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             scripts/e2e/install-cli-stopped-systemd.sh
+            scripts/e2e/diagnose-linux-refresh.mjs
             scripts/e2e/lib/prepublish-plugin-registry.sh
             scripts/e2e/lib/plugins/npm-registry-server.mjs
             scripts/prepublish-plugin-registry-artifact.mjs
@@ -325,6 +329,7 @@ jobs:
           CANDIDATE_FILE_NAME: ${{ inputs.candidate_file_name || 'openclaw-candidate.tgz' }}
           REGISTRY_IDENTITY_JSON: ${{ inputs.prepublish_plugin_registry_json }}
           SELECTED_SHA: ${{ inputs.shell_installer_ref }}
+          DIAGNOSE_REFRESH: ${{ inputs.diagnose_linux_refresh }}
         run: |
           set -euo pipefail
           [[ "$CANDIDATE_FILE_NAME" =~ ^[a-zA-Z0-9._-]+\.tgz$ && "$CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
@@ -346,5 +351,17 @@ jobs:
               OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256="$manifest_sha256"
             )
           fi
+          args=()
+          if [[ "$DIAGNOSE_REFRESH" == true ]]; then
+            [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]
+            jq -e '.inputs.diagnose_linux_refresh == "true"' "$GITHUB_EVENT_PATH" >/dev/null
+            [[ "$GITHUB_WORKFLOW_REF" == openclaw/openclaw/.github/workflows/openclaw-cross-os-release-checks-reusable.yml@refs/heads/diagnostics/1134-linux-refresh ]]
+            args+=(--diagnose-refresh)
+          fi
           sudo env -i PATH="$PATH" "${registry_env[@]}" bash scripts/e2e/install-cli-stopped-systemd.sh \
-            --vm "$package" "$installer"
+            --vm "$package" "$installer" "${args[@]}"
+      - name: Prevent diagnostic success from qualifying the installer
+        if: inputs.diagnose_linux_refresh && success()
+        run: |
+          echo '::error::Diagnostic completed with instrumented bytes; not release acceptance.'
+          exit 1
