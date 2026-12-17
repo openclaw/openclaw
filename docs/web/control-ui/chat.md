@@ -322,7 +322,7 @@ Other policies, modules, `crossorigin` or integrity attributes, and authored bas
 
 Ask to find or install a plugin or skill, such as “Find the WhatsApp plugin”, and the agent can show up to three ClawHub cards in the conversation using the `message` tool. With the `coding` tool profile, include `"message"` in `tools.alsoAllow` (for example, `tools: { profile: "coding", alsoAllow: ["message"] }`). See [Tool access configuration](/gateway/config-tools).
 
-Select a card to open its listing in **Plugins** or **Skills**. On an official plugin card, **Install** installs in place; community plugin and skill cards open their details, where you install from the overview. Install-policy warnings still require acknowledgment; see [Manage plugins](/web/control-ui/settings#manage-plugins). **Installed** means the package or skill is present; it may still need enabling or configuration. **Status unavailable · Retry** retries the status check. **Dismiss** removes the card from view.
+Select a card to open its **Plugins** or **Skills** listing. Official plugins install in chat; install community plugins and skills from their overview. During plugin installation, the card shows the current step, such as **Downloading plugin…**. Acknowledge any [install-policy warnings](/web/control-ui/settings#manage-plugins). **Installed** means the package or skill is present, not necessarily enabled or configured. **Status unavailable · Retry** checks again. **Dismiss** hides the card.
 
 The agent requests cards through `message`:
 

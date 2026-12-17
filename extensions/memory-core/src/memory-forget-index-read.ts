@@ -19,6 +19,7 @@ import type {
   ForgetIndexReadInput,
 } from "./memory-forget-index-task.js";
 import { isMemorySessionIndexable } from "./memory/manager-session-sync-state.js";
+import { hasSelectedSessionImport } from "./session-import-item.js";
 
 export async function readMemoryForgetIndexInWorker(
   request: ForgetIndexReadInput,
@@ -35,6 +36,7 @@ export async function readMemoryForgetIndexInWorker(
     excludedSessionIds: new Set(request.excludedSessionIds),
     entryKeys: new Set(request.entryKeys),
     corpusSnippets: new Set(request.corpusSnippets),
+    quotations: new Map(request.quotations.map(([length, hashes]) => [length, new Set(hashes)])),
   };
   const result = withFreshOpenClawAgentDatabaseReadOnly(({ db }) => {
     const postgres = isPostgresSqlConnection(db);
@@ -102,7 +104,8 @@ export async function readMemoryForgetIndexInWorker(
       pathChunks.push(metadata);
       if (
         chunk.source === "memory" &&
-        scrubMemoryContent({ ...params, content: chunk.text }).content !== chunk.text
+        (hasSelectedSessionImport(chunk.text, params.agentId, params.sessionIds) ||
+          scrubMemoryContent({ ...params, content: chunk.text }).content !== chunk.text)
       ) {
         changedPaths.add(chunk.path);
       }

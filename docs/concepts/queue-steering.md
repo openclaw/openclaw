@@ -66,10 +66,10 @@ A non-interruptible tool still has a steering boundary after completion, so it
 does not trigger immediate followup fallback. Provider token-stream state alone
 does not determine whether the local steering queue can accept input.
 
-Choose **Steer** on a queued message to give it priority. If the current
-reply cannot take it, the correction starts the next turn under its
-sender's permissions. Multiple corrections keep their submission order.
-The current reply continues. **Stop** ends it.
+The Control UI labels waiting messages **Queued**. Choose **Steer** to
+give one priority. If the current reply cannot take it, the correction
+starts the next turn under its sender's permissions. Multiple corrections
+keep their submission order. **Stop** ends the current turn.
 
 Slow-send logs distinguish admission waits with
 `detail.reply.admission.active_run_wait`, `mailbox_wait`, `inputs_wait`,
