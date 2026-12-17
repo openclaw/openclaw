@@ -18,7 +18,8 @@ it.each([
     method: "transcribeAudio",
     prompt: "   ",
     language: " pt-BR ",
-    expected: "Write the spoken words.\nTranscription language: pt-BR.",
+    expected: "Write the spoken words.",
+    generationConfig: { audioTranscriptionConfig: { languageCodes: ["pt-BR"] } },
   },
   {
     method: "transcribeAudio",
@@ -43,6 +44,7 @@ it.each([
   const { init } = getRequest();
   assert(typeof init?.body === "string", "Expected a JSON string request body");
   expect(JSON.parse(init.body)).toEqual({
+    ...("generationConfig" in row ? { generationConfig: row.generationConfig } : {}),
     contents: [
       {
         role: "user",
