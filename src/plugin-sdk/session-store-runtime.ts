@@ -40,7 +40,6 @@ import {
   assertSessionEntryPatchAuthority,
   type SessionEntryPatchAuthority,
 } from "../config/sessions/session-entry-patch-authority.js";
-import { projectPublicSessionEntry } from "../config/sessions/session-entry-projection.js";
 import { preserveGenerationPrivateFields } from "../config/sessions/session-entry-public-patch.js";
 import {
   readSessionEntrySummariesInWorker,
@@ -427,7 +426,7 @@ export async function applySessionEntryPatch(
 function sessionEntryPatchFields(params: Omit<PatchSessionEntryParams, "update">) {
   return {
     fallbackEntry: params.fallbackEntry
-      ? projectPublicSessionEntry(params.fallbackEntry)
+      ? projectPluginSessionEntryPatch(params.fallbackEntry)
       : undefined,
     maintenanceConfig:
       params.maintenanceConfig !== undefined
@@ -526,9 +525,7 @@ export async function updateSessionStoreEntry(
 }
 
 export async function upsertSessionEntry(params: UpsertSessionEntryParams): Promise<void> {
-  // The SDK read view tags saved titles and omits missing ones. On input, keep
-  // only the caller's route marker and preserve an explicit undefined clear.
-  const publicEntry = projectPublicSessionEntry(params.entry);
+  const publicEntry = projectPluginSessionEntryPatch(params.entry);
   await applySessionEntryOperation(
     toSessionAccessScope(params),
     { kind: "public-fields", patch: publicEntry },

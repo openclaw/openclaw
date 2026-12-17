@@ -470,7 +470,14 @@ type SessionEntryCore = SessionEntryProvenance &
     acp?: SessionAcpMeta;
   };
 
-export interface SessionEntry extends SessionEntryCore {}
+export interface SessionEntry extends SessionEntryCore {
+  /** SDK read metadata. A spread edit can be distinguished from an unchanged title replay. */
+  readonly topicNameSnapshot?: Readonly<{
+    name: string;
+    source?: SessionEntryCore["topicNameSource"];
+    detached?: boolean;
+  }>;
+}
 
 export type SessionProfileInvolvement = {
   hidden: boolean;
