@@ -63,6 +63,7 @@ export const SessionsListParamsSchema = closedObject({
   unreadAgentsOnly: Type.Optional(Type.Boolean()),
   includeAgentActivity: Type.Optional(Type.Boolean()),
   spawnedBy: Type.Optional(NonEmptyString),
+  sidebarChildren: Type.Optional(Type.Boolean()),
   subagentView: Type.Optional(stringLiteralUnion(["working", "finished"])),
   agentId: Type.Optional(NonEmptyString),
   search: Type.Optional(Type.String()),

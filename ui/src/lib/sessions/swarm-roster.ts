@@ -58,7 +58,10 @@ export async function hydrateSwarmSessionRows(params: {
   isCurrent: () => boolean;
   initialResult?: SessionsListResult;
 }): Promise<GatewaySessionRow[] | null> {
-  const rows = await fetchChildSessionRows({ ...params, pageSize: CHILD_SESSION_ROSTER_PAGE_SIZE });
+  const rows = await fetchChildSessionRows({
+    ...params,
+    query: childSessionListQuery(params.parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+  });
   const runtimeSampledAt = Date.now();
   return rows?.map((row) => params.sessions.inheritRow({ ...row, runtimeSampledAt }, row)) ?? null;
 }
