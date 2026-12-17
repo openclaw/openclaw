@@ -125,7 +125,7 @@ afterEach(() => {
 });
 const config = { agents: { entries: { main: { workspace: "/fixture/project" } } } };
 
-it.each(["shared", "equal", "nested", "system-temp", "separate"])(
+it.each(["shared", "equal", "nested", "system-temp", "nested-system-temp", "separate"])(
   "protects %s runtime state in idle home scratch",
   async (layout) => {
     const tempDirs = createTrackedTempDirs();
@@ -143,15 +143,18 @@ it.each(["shared", "equal", "nested", "system-temp", "separate"])(
       vi.stubEnv("OPENCLAW_HOME", "");
       vi.stubEnv("OPENCLAW_PROFILE", "");
       vi.stubEnv("OPENCLAW_STATE_DIR", layout === "shared" ? "" : state);
-      if (layout === "system-temp") {
-        vi.stubEnv("TMPDIR", scratch);
-        vi.stubEnv("TMP", scratch);
-        vi.stubEnv("TEMP", scratch);
+      if (layout === "system-temp" || layout === "nested-system-temp") {
+        const systemTemp =
+          layout === "nested-system-temp" ? path.join(scratch, "runtime-temp") : scratch;
+        vi.stubEnv("TMPDIR", systemTemp);
+        vi.stubEnv("TMP", systemTemp);
+        vi.stubEnv("TEMP", systemTemp);
       }
+      const fallbackCapture = `${await resolvePluginSourceCaptureFallbackPrefixAsync(state)}old`;
       const tempCaptures = [
         "openclaw-plugin-build-old",
         "openclaw-model-catalog-old",
-        `${await resolvePluginSourceCaptureFallbackPrefixAsync(state)}old`,
+        fallbackCapture,
       ];
       const runtime = [
         "plugin-captures",
@@ -170,7 +173,9 @@ it.each(["shared", "equal", "nested", "system-temp", "separate"])(
       const files =
         layout === "equal"
           ? [...persistent, "old-scratch/proof"]
-          : [...runtime, "custom/state", "old-scratch"].map((name) => path.join(name, "proof"));
+          : layout === "nested-system-temp"
+            ? [`runtime-temp/${fallbackCapture}/proof`, "old-scratch/proof"]
+            : [...runtime, "custom/state", "old-scratch"].map((name) => path.join(name, "proof"));
       for (const relative of files) {
         const file = path.join(scratch, relative);
         await fs.mkdir(path.dirname(file), { recursive: true });
@@ -201,8 +206,15 @@ it.each(["shared", "equal", "nested", "system-temp", "separate"])(
               ? ["custom"]
               : layout === "system-temp"
                 ? tempCaptures
-                : [];
+                : layout === "nested-system-temp"
+                  ? ["runtime-temp"]
+                  : [];
       expect((await fs.readdir(scratch)).toSorted()).toEqual(retained.toSorted());
+      if (layout === "nested-system-temp") {
+        expect(
+          await fs.readFile(path.join(scratch, "runtime-temp", fallbackCapture, "proof"), "utf8"),
+        ).toBe("old");
+      }
     } finally {
       pass?.release();
       await tempDirs.cleanup();

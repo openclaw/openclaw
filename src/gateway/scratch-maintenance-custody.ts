@@ -81,7 +81,7 @@ async function protectRuntimeState(
       continue;
     }
     const protectedNames = new Set<string>();
-    for (const directory of [state, stateTemp]) {
+    for (const directory of [state, stateTemp, systemTemp]) {
       if (isPathStrictlyInside(scratch, directory)) {
         protectedNames.add(path.relative(scratch, directory).split(path.sep)[0]!);
       }
