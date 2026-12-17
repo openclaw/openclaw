@@ -889,6 +889,7 @@ function maybeEmitFailureAlert(
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
     kind: "failure-alert",
     ...(plainOnly ? { plainOnly: true as const } : {}),
+    ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
       ...params,

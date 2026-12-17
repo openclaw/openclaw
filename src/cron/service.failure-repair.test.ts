@@ -261,7 +261,7 @@ describe("CronService failure repair", () => {
       });
       expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
         expect.stringContaining("replies"),
-        expect.anything(),
+        expect.objectContaining({ skipRepairAfterPost: true }),
       );
       await f.cron.run(job.id, "force");
       expectNotifications(f, 2, 2, 1);
