@@ -144,7 +144,9 @@ suite.define(() => {
 
         const link = panel.getByRole("link", { name: /^Open .+ chat$/ });
         expect(await link.getAttribute("href")).toBe("/chat/main");
-        expect(await panel.locator(".rail-header__title").textContent()).toBe("Release planning");
+        const agentName = await panel.locator(".assistant-panel-identity__name").textContent();
+        expect(agentName).toBeTruthy();
+        expect(await link.getAttribute("aria-label")).toBe(`Open ${agentName} chat`);
         expect(await panel.locator(".assistant-panel-header openclaw-mascot").count()).toBe(0);
         await link.click();
         await home.waitFor({ state: "hidden" });
@@ -172,14 +174,45 @@ suite.define(() => {
     });
   });
 
-  it("continues the Mac titlebar across the right assistant dock", async () => {
+  it("fades the Mac Home header and keeps the Ask OpenClaw titlebar solid", async () => {
     await suite.withPage(contextOptions, async ({ page }) => {
       await installNativeWebChrome(page);
       const { panel } = await openHome(page, custodianScenario);
       const background = (selector: string) =>
         page.locator(selector).evaluate((element) => getComputedStyle(element).backgroundColor);
       await panel.getByRole("link", { name: /^Open .+ chat$/ }).waitFor();
-      expect(await background(".assistant-panel-header")).toBe(await background(".shell-nav"));
+      const header = panel.locator(".assistant-panel-header");
+      const avatar = panel.locator(".assistant-panel-identity__avatar");
+      expect(
+        (await avatar.boundingBox())!.y - (await header.boundingBox())!.y,
+      ).toBeGreaterThanOrEqual(12);
+      const backdrop = await header.evaluate((element) => {
+        const fade = getComputedStyle(element, "::before");
+        return {
+          background: getComputedStyle(element).backgroundColor,
+          blur: fade.backdropFilter,
+          mask: fade.maskImage,
+          pointerEvents: fade.pointerEvents,
+        };
+      });
+      expect(backdrop).toMatchObject({
+        background: "rgba(0, 0, 0, 0)",
+        blur: expect.stringContaining("blur("),
+        mask: expect.stringContaining("linear-gradient("),
+        pointerEvents: "none",
+      });
+
+      const media = await page.context().newCDPSession(page);
+      await media.send("Emulation.setEmulatedMedia", {
+        features: [{ name: "prefers-reduced-transparency", value: "reduce" }],
+      });
+      const solid = await header.evaluate((element) => {
+        const fade = getComputedStyle(element, "::before");
+        return { background: fade.backgroundColor, blur: fade.backdropFilter };
+      });
+      expect(solid).toEqual({ background: await background(".shell-nav"), blur: "none" });
+      await media.send("Emulation.setEmulatedMedia", { features: [] });
+      await media.detach();
       expect(
         await panel.getByRole("button", { name: "Dock assistant sidebar at bottom" }).count(),
       ).toBe(0);

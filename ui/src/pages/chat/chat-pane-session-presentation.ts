@@ -63,6 +63,7 @@ export function chatSessionPresentationKey(
     result?.owners,
     publication.modelOverrides[state.sessionKey],
     Object.hasOwn(publication.modelOverrides, state.sessionKey),
+    state.sessions.isModelPatchPending(state.sessionKey),
     state.sessions.think(
       state.sessionKey,
       scopedAgentParamsForSession(state, state.sessionKey).agentId,

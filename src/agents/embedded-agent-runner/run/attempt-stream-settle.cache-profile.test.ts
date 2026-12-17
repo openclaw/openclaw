@@ -25,11 +25,17 @@ const { createFixture } = await vi.hoisted(
 afterEach(() => vi.unstubAllEnvs());
 
 describe("attempt prepared cache preference", () => {
-  it.each(["matched", "aliased", "retargeted", "wire-only", "base-only", "absent"] as const)(
-    "composes %s preference without replacing the provider stream",
-    async (route) => {
+  it.each(
+    (["matched", "aliased", "retargeted", "wire-only", "base-only", "absent"] as const).flatMap(
+      (route) => (["none", "long"] as const).map((retention) => ({ route, retention })),
+    ),
+  )(
+    "composes $route $retention preference without replacing the provider stream",
+    async ({ route, retention }) => {
       vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
       await withOpenClawTestState({ label: "attempt-cache-preference" }, async (testState) => {
+        const thinkingExplicit = retention === "long";
+        let wrapperOptions: StreamOptions | undefined;
         let observed: StreamOptions | undefined;
         let request: ReturnType<typeof buildOpenAIResponsesParams> | undefined;
         const providerStream = vi.fn<StreamFn>((model, context, options) => {
@@ -44,6 +50,12 @@ describe("attempt prepared cache preference", () => {
             label: "Cache fixture",
             auth: [],
             createStreamFn: () => providerStream,
+            wrapStreamFn:
+              ({ streamFn }) =>
+              (model, context, options) => {
+                wrapperOptions = options;
+                return streamFn!(model, context, options);
+              },
           },
         };
         const selected = attachModelProviderRuntimePluginHandle(
@@ -69,7 +81,7 @@ describe("attempt prepared cache preference", () => {
                   common: {
                     behavior: {
                       chat: {
-                        defaults: { cache: route === "absent" ? {} : { retention: "long" } },
+                        defaults: { cache: route === "absent" ? {} : { retention } },
                       },
                     },
                   },
@@ -115,12 +127,13 @@ describe("attempt prepared cache preference", () => {
           modelId: route === "retargeted" ? model.id : canonicalModelId,
           provider: model.provider,
           resolvedApiKey: "fixture-key",
+          thinkingExplicit,
           workspaceDir: testState.workspaceDir,
           runtimePlan: plan,
         });
         const session = fixture.input.prepared.sessionRuntime.agentSession.activeSession;
         bindStreamLlmRuntime(session.agent.streamFn!, defaultLlmRuntime);
-        await prepareEmbeddedAttemptTransport({
+        const transport = await prepareEmbeddedAttemptTransport({
           attempt: fixture.input.attempt,
           session,
           settingsManager: createAutoCompactionSettings(),
@@ -140,12 +153,18 @@ describe("attempt prepared cache preference", () => {
           await session.agent.streamFn!(model, { messages: [] }, { sessionId: "cache-session" })
         ).result();
         expect(providerStream).toHaveBeenCalledOnce();
+        expect(wrapperOptions).toHaveProperty("openclawThinkingExplicit", thinkingExplicit);
+        expect(observed).toHaveProperty("openclawThinkingExplicit", thinkingExplicit);
+        expect(request).not.toHaveProperty("openclawThinkingExplicit");
+        expect(transport.effectivePromptCacheRetention).toBeUndefined();
         expect(observed?.cacheRetention).toBeUndefined();
         expect(observed?.cacheRetentionDefault).toBe(
-          route === "matched" || route === "aliased" ? "long" : undefined,
+          route === "matched" || route === "aliased" ? retention : undefined,
         );
         expect(request?.prompt_cache_options).toEqual(
-          route === "matched" || route === "aliased" ? { ttl: "30m" } : undefined,
+          retention === "long" && (route === "matched" || route === "aliased")
+            ? { ttl: "30m" }
+            : undefined,
         );
       });
     },

@@ -86,7 +86,8 @@ export type CronExternalStateChange =
       error: string;
       statePatch: Partial<CronJob["state"]>;
       source?: CronExternalStreamSource;
-    };
+    }
+  | { kind: "review"; review: NonNullable<CronJob["state"]["review"]> };
 
 export type CronRuntimeMutationInputs = {
   "cron.importLegacyMemberSources": LegacyOpenClawIdMemberRoleImport;
@@ -169,6 +170,7 @@ export type CronRunFinalizationOutcome = CronJobExecutionResult & {
   executionPending?: boolean;
   activeJobMarker?: { jobRemoved?: true; scheduleMutated?: true; triggerMutated?: true };
   onceIntervalChangeId?: string;
+  onceDisarmBlocked?: boolean;
   request?: {
     runId?: string;
     preserveCadence: boolean;
@@ -258,7 +260,6 @@ export type CronRuntimeMutationContracts = {
       nowMs: number;
       defaultAgentId?: string;
       cronConfig?: CronConfig;
-      hostExecutionDisabled?: boolean;
       outcomes: CronRunFinalizationOutcome[];
     };
     outcome: {

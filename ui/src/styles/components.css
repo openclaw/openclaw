@@ -635,6 +635,7 @@ openclaw-session-owner-chip .viewer-avatar__initials {
 .btn--sm {
   padding: 6px 10px;
   font-size: 12px;
+  word-spacing: 1px;
 }
 
 .btn--xs {

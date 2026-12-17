@@ -3,7 +3,7 @@ import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runti
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { expect, it } from "vitest";
 import plugin from "./index.js";
-import { dynamicContext } from "./model.test-support.js";
+import { createModel, dynamicContext } from "./model.test-support.js";
 
 it.each(["catalog", "runtime"] as const)(
   "recovers exact-model metadata behind a protected proxy during %s preparation",
@@ -46,7 +46,7 @@ it.each(["catalog", "runtime"] as const)(
                   "X-Tenant-Key": "tenant-a",
                   authorization: "Bearer overridden-key",
                 },
-                models: [],
+                models: [createModel("private-model", "Private model")],
               },
             },
           },
@@ -57,6 +57,7 @@ it.each(["catalog", "runtime"] as const)(
             : (await provider.augmentModelCatalog?.({ config, env: {}, entries: [] }))?.[0];
         expect(model).toMatchObject({
           id: "private-model",
+          baseUrl,
           contextWindow: 65_536,
           contextTokens: 32_768,
           parameterCount: 500_000_000,

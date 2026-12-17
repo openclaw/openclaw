@@ -5,8 +5,38 @@ import Security
 import UserNotifications
 
 @MainActor
+protocol NotificationSendCenter {
+    func authorizationStatus() async -> UNAuthorizationStatus
+    func requestAuthorization(options: UNAuthorizationOptions) async throws -> Bool
+    func enqueue(_ request: sending UNNotificationRequest) async throws
+}
+
+extension UNUserNotificationCenter: NotificationSendCenter {
+    func authorizationStatus() async -> UNAuthorizationStatus {
+        await self.notificationSettings().authorizationStatus
+    }
+
+    func enqueue(_ request: sending UNNotificationRequest) async throws {
+        try await LiveNotificationCenter(center: self).add(request)
+    }
+}
+
+@MainActor
 struct NotificationManager {
+    enum SendResult: Sendable, Equatable {
+        case sent
+        case permissionDenied
+        case failed
+    }
+
     private let logger = Logger(subsystem: "ai.openclaw", category: "notifications")
+    private let makeCenter: () -> (any NotificationSendCenter)?
+
+    init(makeCenter: @escaping () -> (any NotificationSendCenter)? = {
+        PermissionManager.notificationCenterAvailable ? UNUserNotificationCenter.current() : nil
+    }) {
+        self.makeCenter = makeCenter
+    }
 
     private static let hasTimeSensitiveEntitlement: Bool = {
         guard let task = SecTaskCreateFromSelf(nil) else { return false }
@@ -22,31 +52,30 @@ struct NotificationManager {
         priority: OpenClawNotificationPriority? = nil,
         identifier: String = UUID().uuidString,
         requestPermission: Bool = true,
-        isCurrent: () -> Bool = { true }) async -> Bool
+        isCurrent: () -> Bool = { true }) async -> SendResult
     {
-        guard PermissionManager.notificationCenterAvailable else {
+        guard let center = self.makeCenter() else {
             self.logger.warning("notification skipped: process has no bundle identity")
-            return false
+            return .failed
         }
-        let center = UNUserNotificationCenter.current()
-        let status = await center.notificationSettings()
-        guard !Task.isCancelled else { return false }
-        if status.authorizationStatus == .notDetermined {
-            guard requestPermission else { return false }
+        let status = await center.authorizationStatus()
+        guard !Task.isCancelled else { return .failed }
+        if status == .notDetermined {
+            guard requestPermission else { return .failed }
             guard AppLaunchRuntimePlan.current.allowsActivation else {
                 self.logger.warning(
                     "Notification permission deferred by --no-activate; relaunch without the flag and retry.")
-                return false
+                return .failed
             }
             let granted = try? await center.requestAuthorization(options: [.alert, .sound, .badge])
-            guard !Task.isCancelled else { return false }
+            guard !Task.isCancelled else { return .failed }
             if granted != true {
-                self.logger.warning("notification permission denied (request)")
-                return false
+                self.logger.warning("notification permission not granted (request)")
+                return granted == false ? .permissionDenied : .failed
             }
-        } else if !PermissionManager.isNotificationAuthorized(status: status.authorizationStatus) {
-            self.logger.warning("notification permission denied status=\(status.authorizationStatus.rawValue)")
-            return false
+        } else if !PermissionManager.isNotificationAuthorized(status: status) {
+            self.logger.warning("notification permission denied status=\(status.rawValue)")
+            return status == .denied ? .permissionDenied : .failed
         }
 
         let content = UNMutableNotificationContent()
@@ -73,14 +102,14 @@ struct NotificationManager {
             }
         }
 
-        guard isCurrent() else { return false }
+        guard isCurrent() else { return .failed }
         let req = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         do {
-            try await LiveNotificationCenter(center: center).add(req)
-            return true
+            try await center.enqueue(req)
+            return .sent
         } catch {
             self.logger.error("notification send failed: \(error.localizedDescription)")
-            return false
+            return .failed
         }
     }
 }
@@ -155,14 +184,17 @@ final class BackgroundSessionNotifications: NSObject, UNUserNotificationCenterDe
         guard self.isRunning else { return }
         guard let admission = self.actions.begin(sourceIdentifier: identifier, open: open) else { return }
         self.remove(admission.retired)
-        let sent = await NotificationManager().send(
+        let result = await NotificationManager().send(
             title: "OpenClaw",
             body: "A background session finished. Open it to see the result.",
             sound: nil,
             identifier: admission.identifier,
             requestPermission: false,
             isCurrent: { self.actions.contains(admission.identifier) && isCurrent() })
-        self.remove(self.actions.finish(identifier: admission.identifier, sent: sent, sourceIsCurrent: isCurrent()))
+        self.remove(self.actions.finish(
+            identifier: admission.identifier,
+            sent: result == .sent,
+            sourceIsCurrent: isCurrent()))
     }
 
     private func remove(_ identifiers: [String]) {
@@ -207,7 +239,22 @@ final class BackgroundSessionNotifications: NSObject, UNUserNotificationCenterDe
 enum TestNotificationOutcome: Encodable, Equatable {
     case pending
     case sent
-    case error(String)
+    case error(Failure)
+
+    enum Failure: Equatable {
+        case permissionDenied
+        case failed
+
+        var message: String {
+            switch self {
+            case .permissionDenied:
+                String(localized:
+                    "Notifications are blocked. Allow OpenClaw in System Settings > Notifications, then try again.")
+            case .failed:
+                String(localized: "Couldn’t send the test notification. Try again.")
+            }
+        }
+    }
 
     private enum CodingKeys: String, CodingKey {
         case state
@@ -221,22 +268,27 @@ enum TestNotificationOutcome: Encodable, Equatable {
             try container.encode("pending", forKey: .state)
         case .sent:
             try container.encode("sent", forKey: .state)
-        case let .error(message):
+        case let .error(failure):
             try container.encode("error", forKey: .state)
-            try container.encode(message, forKey: .message)
+            try container.encode(failure.message, forKey: .message)
         }
     }
 }
 
 @MainActor
 enum TestNotificationAction {
-    static func send() async -> TestNotificationOutcome {
-        let sent = await NotificationManager().send(
+    static func send(using manager: NotificationManager = NotificationManager()) async -> TestNotificationOutcome {
+        let result = await manager.send(
             title: "OpenClaw",
             body: "Test notification",
             sound: nil)
-        return sent
-            ? .sent
-            : .error("Notification could not be sent. Check System Settings → Notifications and try again.")
+        switch result {
+        case .sent:
+            return .sent
+        case .permissionDenied:
+            return .error(.permissionDenied)
+        case .failed:
+            return .error(.failed)
+        }
     }
 }

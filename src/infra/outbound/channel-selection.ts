@@ -1,4 +1,5 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { assertChannelEnabled } from "../../channels/account-config-enabled.js";
 import { resolveChannelAccount } from "../../channels/account-resolution.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import { formatUnknownChannelMessage } from "../../cli/error-format.js";
@@ -125,6 +126,7 @@ async function listConfiguredMessageChannelPlugins(
   const plugins: ChannelPlugin[] = [];
   for (const plugin of listRuntimeVisibleChannelPlugins()) {
     if (
+      isAccountEnabled(cfg.channels?.[plugin.id]) &&
       resolveOutboundChannelPlugin({ channel: plugin.id, cfg }) &&
       (await isPluginConfigured(plugin, cfg, accountResolution))
     ) {
@@ -137,6 +139,8 @@ async function listConfiguredMessageChannelPlugins(
 export async function listConfiguredMessageChannels(cfg: OpenClawConfig): Promise<string[]> {
   return (await listConfiguredMessageChannelPlugins(cfg)).map((plugin) => plugin.id);
 }
+
+export class NoConfiguredMessageChannelError extends Error {}
 
 export async function resolveMessageChannelSelection(params: {
   cfg: OpenClawConfig;
@@ -157,6 +161,7 @@ export async function resolveMessageChannelSelection(params: {
     if (!channel) {
       continue;
     }
+    assertChannelEnabled(cfg, channel);
     const selectedPlugin = resolveOutboundChannelPlugin({
       channel,
       cfg,
@@ -203,7 +208,7 @@ export async function resolveMessageChannelSelection(params: {
         `Channel is required (no available channels detected). ${formatMissingOfficialExternalChannelsMessage(repairHints)}`,
       );
     }
-    throw new Error(
+    throw new NoConfiguredMessageChannelError(
       "Channel is required (no configured channels detected). " +
         "Run openclaw channels add to configure one, or pass --channel <channel> after enabling a channel. " +
         "Use openclaw channels list --all to see available channel ids.",

@@ -25,11 +25,12 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   resolveBedrockPromptCachePolicy,
   resolveBedrockCachePoint,
+  resolveModelProfileClasses,
   type BedrockPromptCachePolicy,
 } from "./bedrock-options.js";
 import { loadBedrockControlPlaneSdk, runBedrockControlPlaneRequest } from "./control-plane.js";
 import { bedrockMemoryEmbeddingProviderAdapter } from "./memory-embedding-adapter.js";
-import { streamSimpleBedrock } from "./stream.runtime.js";
+import { resolveBedrockOptions, streamSimpleBedrock } from "./stream.runtime.js";
 import {
   isAmazonErgoModel,
   resolveBedrockNativeThinkingLevelMap,
@@ -324,6 +325,14 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       };
     },
     supportsSystemPromptCacheBoundary: true,
+    resolveRequestOutputTokens: (model, options) =>
+      model.api === "bedrock-converse-stream"
+        ? resolveBedrockOptions(
+            // SAFETY: The API guard selects the same Converse model used by bedrockStreamFn.
+            model as Parameters<typeof streamSimpleBedrock>[0],
+            options,
+          ).maxTokens
+        : undefined,
     createStreamFn: ({ model }) =>
       model.api === "bedrock-converse-stream" ? bedrockStreamFn : undefined,
     ...anthropicByModelReplayHooks,
@@ -495,6 +504,7 @@ export function registerAmazonBedrockPlugin(api: OpenClawPluginApi): void {
       }
       return undefined;
     },
-    resolveThinkingProfile: ({ modelId, params }) => resolveBedrockThinkingProfile(modelId, params),
+    resolveModelProfileClasses,
+    resolveThinkingProfile: resolveBedrockThinkingProfile,
   });
 }

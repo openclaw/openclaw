@@ -47,8 +47,13 @@ function createMirroredTextReply(text: string, idempotencyKey: string) {
 
 beforeAll(globalBeforeAll0);
 
+function mainWebchatContext() {
+  return buildTestCtx({ Provider: "webchat", Surface: "webchat", SessionKey: "agent:main:main" });
+}
+
 describe("sendPolicy deny — suppress delivery, not processing (#53328)", () => {
   beforeEach(describe2BeforeEach0);
+  beforeEach(setNoAbort);
 
   it.each([
     {
@@ -66,11 +71,15 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     {
       name: "delivers marked /compact reply in room event when CommandSource is undefined (#87107)",
       text: "⚙️ Compacted (76k → 934 tokens)",
-      command: { CommandAuthorized: true, CommandBody: "/compact" },
+      command: {
+        Body: "/compact",
+        CommandSource: undefined,
+        CommandAuthorized: true,
+        CommandBody: "/compact",
+      },
       queuedFinal: true,
     },
   ] as const)("$name", async ({ text, command, queuedFinal }) => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const payload = setReplyPayloadMetadata(
@@ -79,18 +88,18 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     );
     const replyResolver = vi.fn(async () => payload satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({
-        ChatType: "group",
-        InboundEventKind: "room_event",
-        SessionKey: "test:session",
-        ...command,
-      }),
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: { sourceReplyDeliveryMode: "message_tool_only" },
-    });
+    const result = await dispatchReplyFromConfig(
+      createMessageToolOnlyDispatchArgs(
+        buildTestCtx({
+          ChatType: "group",
+          InboundEventKind: "room_event",
+          SessionKey: "test:session",
+          ...command,
+        }),
+        dispatcher,
+        replyResolver,
+      ),
+    );
 
     expect(replyResolver).toHaveBeenCalledTimes(1);
     expect(result.queuedFinal).toBe(queuedFinal);
@@ -148,7 +157,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       delivered: false,
     },
   ] as const)("$name", async ({ sendPolicy, ctx, delivered }) => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry(sendPolicy);
     const dispatcher = createDispatcher();
     const onBlockReplyQueued = vi.fn(async () => {});
@@ -211,7 +219,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       },
     },
   ])("delivers $name harness questions in direct message-tool-only turns", async ({ deliver }) => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
@@ -219,13 +226,13 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       return [];
     });
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ ChatType: "direct", SessionKey: "test:harness-question" }),
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: { sourceReplyDeliveryMode: "message_tool_only" },
-    });
+    const result = await dispatchReplyFromConfig(
+      createMessageToolOnlyDispatchArgs(
+        buildTestCtx({ ChatType: "direct", SessionKey: "test:harness-question" }),
+        dispatcher,
+        replyResolver,
+      ),
+    );
 
     expect(result.queuedFinal).toBe(false);
     expect(dispatcher.sendBlockReply).toHaveBeenCalledTimes(1);
@@ -243,7 +250,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   ] as const)(
     "$name authorized durable harness updates in message-tool-only turns",
     async ({ sendPolicy, delivered, context }) => {
-      setNoAbort();
       sessionStoreMocks.currentEntry = sendPolicySessionEntry(sendPolicy);
       const dispatcher = createDispatcher();
       const payload = setReplyPayloadMetadata(
@@ -257,17 +263,17 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
         return [];
       });
 
-      await dispatchReplyFromConfig({
-        ctx: buildTestCtx({
-          ChatType: "direct",
-          SessionKey: "test:async-harness-update",
-          ...context,
-        }),
-        cfg: emptyConfig,
-        dispatcher,
-        replyResolver,
-        replyOptions: { sourceReplyDeliveryMode: "message_tool_only" },
-      });
+      await dispatchReplyFromConfig(
+        createMessageToolOnlyDispatchArgs(
+          buildTestCtx({
+            ChatType: "direct",
+            SessionKey: "test:async-harness-update",
+            ...context,
+          }),
+          dispatcher,
+          replyResolver,
+        ),
+      );
 
       expect(dispatcher.sendBlockReply).toHaveBeenCalledTimes(delivered ? 1 : 0);
       expect(dispatcher.sendFinalReply).not.toHaveBeenCalled();
@@ -275,7 +281,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   );
 
   it("keeps hook-cancelled marked blocks out of delivery and queued callbacks", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const deliver = vi.fn(async (_payload: ReplyPayload) => {});
     const dispatcher = createReplyDispatcher({
@@ -311,7 +316,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("mirrors internal source reply payloads into the active transcript", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const deliver = vi.fn();
     const dispatcher = createReplyDispatcher({ deliver });
@@ -322,15 +326,9 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     const replyResolver = vi.fn(async () => sourceReply satisfies ReplyPayload);
     transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "webchat", Surface: "webchat", SessionKey: "agent:main:main" }),
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        sourceReplyDeliveryMode: "message_tool_only",
-      },
-    });
+    const result = await dispatchReplyFromConfig(
+      createMessageToolOnlyDispatchArgs(mainWebchatContext(), dispatcher, replyResolver),
+    );
     await settleReplyDispatcher({ dispatcher });
 
     expect(result.queuedFinal).toBe(true);
@@ -350,7 +348,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("mirrors post-hook internal source reply payloads into the active transcript", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const deliver = vi.fn();
     const dispatcher = createReplyDispatcher({ deliver });
@@ -384,15 +381,9 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     const replyResolver = vi.fn(async () => sourceReply satisfies ReplyPayload);
     transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "webchat", Surface: "webchat", SessionKey: "agent:main:main" }),
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        sourceReplyDeliveryMode: "message_tool_only",
-      },
-    });
+    const result = await dispatchReplyFromConfig(
+      createMessageToolOnlyDispatchArgs(mainWebchatContext(), dispatcher, replyResolver),
+    );
     await settleReplyDispatcher({ dispatcher });
 
     expect(result.queuedFinal).toBe(true);
@@ -414,7 +405,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("lets a queued same-session turn finish before mirroring delivered source replies", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = {
       sessionId: "s1",
       sessionKey: "agent:main:main",
@@ -490,7 +480,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("does not mirror internal source replies cancelled by dispatcher hooks", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const deliver = vi.fn();
     const dispatcher = createReplyDispatcher({ deliver, beforeDeliver: async () => null });
@@ -501,15 +490,9 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     const replyResolver = vi.fn(async () => sourceReply satisfies ReplyPayload);
     transcriptMocks.appendAssistantMessageToSessionTranscript.mockClear();
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "webchat", Surface: "webchat", SessionKey: "agent:main:main" }),
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        sourceReplyDeliveryMode: "message_tool_only",
-      },
-    });
+    const result = await dispatchReplyFromConfig(
+      createMessageToolOnlyDispatchArgs(mainWebchatContext(), dispatcher, replyResolver),
+    );
     const receipt = await settleReplyDispatcher({ dispatcher });
 
     expect(result.queuedFinal).toBe(true);
@@ -519,7 +502,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("keeps internal source reply metadata on TTS-cloned final payloads", async () => {
-    setNoAbort();
     ttsMocks.state.synthesizeFinalAudio = true;
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("allow");
     const dispatcher = createDispatcher();
@@ -529,15 +511,9 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
     );
     const replyResolver = vi.fn(async () => sourceReply satisfies ReplyPayload);
 
-    const result = await dispatchReplyFromConfig({
-      ctx: buildTestCtx({ Provider: "webchat", Surface: "webchat", SessionKey: "agent:main:main" }),
-      cfg: emptyConfig,
-      dispatcher,
-      replyResolver,
-      replyOptions: {
-        sourceReplyDeliveryMode: "message_tool_only",
-      },
-    });
+    const result = await dispatchReplyFromConfig(
+      createMessageToolOnlyDispatchArgs(mainWebchatContext(), dispatcher, replyResolver),
+    );
 
     expect(result.queuedFinal).toBe(true);
     const queuedPayload = (dispatcher.sendFinalReply as ReturnType<typeof vi.fn>).mock
@@ -554,7 +530,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("does not deliver marked runtime failure notices when sendPolicy denies delivery", async () => {
-    setNoAbort();
     sessionStoreMocks.currentEntry = sendPolicySessionEntry("deny");
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(
@@ -659,8 +634,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
       checkTyping: false,
     },
   ] as const)("$name", async ({ ctx, cfg, text, mode, queuedFinal, checkTyping }) => {
-    setNoAbort();
-    mocks.routeReply.mockClear();
     const dispatcher = createDispatcher();
     const replyResolver = vi.fn(async (_ctx: MsgContext, opts?: GetReplyOptions) => {
       expect(opts?.sourceReplyDeliveryMode).toBe(mode);
@@ -866,7 +839,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   ] satisfies HarnessDeliveryCase[])("$name", runHarnessDeliveryCase);
 
   it("records a rejected source delivery after a runtime-derived fallback", async () => {
-    setNoAbort();
     registerAgentHarness({
       id: "codex",
       label: "Codex",
@@ -909,7 +881,6 @@ describe("sendPolicy deny — suppress delivery, not processing (#53328)", () =>
   });
 
   it("honors parent model overrides before Codex direct source delivery defaults", async () => {
-    setNoAbort();
     registerAgentHarness({
       id: "codex",
       label: "Codex",

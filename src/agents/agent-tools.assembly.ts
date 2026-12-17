@@ -60,9 +60,10 @@ import { resolveExecToolConfig } from "./lazy-exec-tool.js";
 import { resolveLocalModelLeanPreserveToolNames } from "./local-model-lean.js";
 import { createMemoryWriteProvenanceObserver } from "./memory-write-provenance.js";
 import { gateToolsByClientCaps } from "./openclaw-tools.client-caps.js";
-import { filterParticipationTools, gateParticipationTool } from "./participation-ceiling.js";
+import { holdParticipationTool } from "./participation-access-hold.js";
+import { filterParticipationTools } from "./participation-ceiling.js";
 import { prepareCoreToolPolicy } from "./prepared-tool-surface.js";
-import { resolveSandboxFileIdentity } from "./sandbox/file-mutation-identity.js";
+import { resolveSandboxHostFileIdentity } from "./sandbox/file-mutation-identity.js";
 import { createEmbeddedMessageInvocationPolicy } from "./scheduled-message-invocation.js";
 import { resolveScheduledToolCallerContext } from "./scheduled-tool-policy.js";
 import { resolveSessionPlacementComputer } from "./session-placement-computer.js";
@@ -173,14 +174,37 @@ export function* assembleOpenClawCodingTools(
   const memoryWriteProvenance = createMemoryWriteProvenanceObserver({
     mutationRoot: sandboxRoot ?? workspaceRoot,
     workspaceDir: sandboxRoot ?? workspaceRoot,
-    resolvePath: sandboxFsBridge
+    resolveHostPath: sandboxFsBridge
       ? (filePath) =>
-          resolveSandboxFileIdentity({
+          resolveSandboxHostFileIdentity({
             bridge: sandboxFsBridge,
             filePath,
             cwd: sandboxRoot,
             signal: options?.abortSignal,
           })
+      : undefined,
+    resolveMemoryResource: sandboxFsBridge?.resolveMemoryResource
+      ? (filePath) =>
+          sandboxFsBridge.resolveMemoryResource!({
+            filePath,
+            cwd: sandboxRoot,
+            signal: options?.abortSignal,
+          })
+      : undefined,
+    withMutation: sandboxFsBridge?.withMemoryMutation
+      ? (operation) => sandboxFsBridge.withMemoryMutation!(operation, options?.abortSignal)
+      : undefined,
+    readMutationContent: sandboxFsBridge
+      ? (filePath) => {
+          const request = {
+            filePath,
+            cwd: sandboxRoot,
+            signal: options?.abortSignal,
+          };
+          return sandboxFsBridge.readMemoryResource
+            ? sandboxFsBridge.readMemoryResource(request)
+            : sandboxFsBridge.readFile(request);
+        }
       : undefined,
     resolveOriginClass: () =>
       options?.senderIsOwner === false || options?.isTurnTainted?.() === true
@@ -654,7 +678,7 @@ export function* assembleOpenClawCodingTools(
           toolsBeforeParticipation: completeTurnTools(
             messageInvocationPolicy.filter(capabilityProfile, undefined, "turn", undefined, false),
           ).filter((tool) => tool.name !== "message" || options?.disableMessageTool !== true),
-          gate: (tool) => gateParticipationTool(tool, participationCeiling),
+          gate: (tool, admitted) => holdParticipationTool(tool, participationCeiling, admitted),
         }
       : undefined,
     outsideTurnReason: handoff

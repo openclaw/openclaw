@@ -16,6 +16,7 @@ const httpMcp = process.argv.slice(3).includes("--http-mcp");
 const holdModeControl = process.argv.slice(3).includes("--hold-mode-control");
 const holdNewSession = process.argv.slice(3).includes("--hold-new-session");
 const holdPromptReply = process.argv.slice(3).includes("--hold-prompt-reply");
+const offerCompact = process.argv.slice(3).includes("--offer-compact");
 const imagePrompts = process.argv.slice(3).includes("--image-prompts");
 const promptGateUrl = process.argv
   .slice(3)
@@ -190,7 +191,30 @@ agent()
         .map((block) => block.text)
         .join(""),
     );
+    if (offerCompact && modelControls && state.history.at(-1) === "/compact") {
+      state.compactSettings = { model: state.currentModelId, effort: state.effort };
+    }
     await save(sessionId);
+    if (offerCompact && state.history.length === 1) {
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: "available_commands_update",
+          availableCommands: [{ name: "compact", description: "Compact the conversation" }],
+        },
+      });
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: "usage_update",
+          used: 90_000,
+          size: 100_000,
+          _meta: {
+            usage: { inputTokens: 20, outputTokens: 4, cachedReadTokens: 12, cachedWriteTokens: 3 },
+          },
+        },
+      });
+    }
     if (modelControls) {
       const effectsDirectory = path.join(directory, "effects");
       await fs.mkdir(effectsDirectory, { recursive: true });

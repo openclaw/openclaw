@@ -268,10 +268,9 @@ export async function prepareNodeHostRuntime(params?: {
     params?.receivesLocalMcpPolicy === true &&
     subprocessWorkers &&
     listEnabledNodeHostMcpServers(config.nodeHost?.mcp?.servers).length > 0;
-  const nativeInferenceSnapshot =
-    subprocessWorkers && platform !== "win32"
-      ? snapshotNodeWorkerNativeInference(config, env, platform)
-      : undefined;
+  const nativeInferenceSnapshot = subprocessWorkers
+    ? await snapshotNodeWorkerNativeInference(config, env, platform)
+    : undefined;
   const skills =
     commandAllowlist || config.nodeHost?.skills?.enabled === false ? null : scanNodeHostedSkills();
   const systemRunPty =

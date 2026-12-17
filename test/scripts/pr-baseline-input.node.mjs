@@ -212,8 +212,8 @@ if args and args[0]=='hash-object':
    else: sys.stderr.write('dependency lifetime was not retained\\n');sys.exit(94)
   finally: os.close(probe)
  if os.environ.get('INPUT_EARLY_CLOSE'):
-  os.close(0)
   sys.stdout.write(os.environ['INPUT_EXPECTED_OID']+'\\n');sys.stdout.flush()
+  os.close(0)
   if os.environ['INPUT_EARLY_CLOSE']=='hold': signal.pause()
   sys.exit(0)
  payload=sys.stdin.buffer.read()

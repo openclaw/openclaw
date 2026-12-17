@@ -238,7 +238,7 @@ verify_merge_route_projection() {
 
 # GitHub retains superseded same-lane cancellations in the rollup/UNSTABLE projection.
 # The watcher owns supersession; this one-shot admission predicate is not a pinned
-# snapshot fact (see docs/reference/scripts/merge-admission.md).
+# snapshot fact (see contributing/reference/scripts/merge-admission.md).
 verify_auto_merge_unstable_checks() {
   local pr="$1"
   # --timeout bounds the single pass's evidence reads; --once never waits.
