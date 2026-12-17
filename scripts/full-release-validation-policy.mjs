@@ -1639,6 +1639,9 @@ function validatePlanSourceAdmission(plan, expected) {
 
 function validateCandidatePlanBinding(plan, expectedCandidateRequest) {
   const request = validateRecordedFullReleaseCandidateRequest(plan.candidateRequest);
+  if (request.packageOnly && plan.rerunGroup !== "build-only") {
+    throw new Error("Package-only release candidate requires a build-only execution plan");
+  }
   if (plan.qualificationCoverage) {
     const baselines = validateQualificationBaselines(
       JSON.parse(plan.sourceAdmission.coverage.qualification_baselines_json),
