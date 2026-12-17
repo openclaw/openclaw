@@ -11,12 +11,15 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  renameSync,
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { gunzipSync } from "node:zlib";
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZipWithPolicy,
@@ -807,6 +810,23 @@ function normalizePackModes(directory) {
   }
 }
 
+function compressCoreTarball(path, tarballName) {
+  const packed = readBoundedRegularFile(path, { label: tarballName, maxBytes: MAX_TARBALL_BYTES });
+  const options = { maxOutputLength: 512 * 1024 * 1024 };
+  const tar = gunzipSync(packed, options);
+  const { gzip } = createRequire(import.meta.url)("libdeflate");
+  const smaller = gzip(tar, 12);
+  if (smaller.byteLength >= packed.byteLength) {
+    return;
+  }
+  if (!gunzipSync(smaller, options).equals(tar)) {
+    throw new Error("Optimized npm gzip changed the package tar stream");
+  }
+  const temporary = `${path}.optimized`;
+  writeFileSync(temporary, smaller, { flag: "wx" });
+  renameSync(temporary, path);
+}
+
 function runPackagePack(directory, destination, releaseRef, prepareRoot) {
   const options = {
     cwd: directory,
@@ -920,6 +940,9 @@ export function prepareNpmPackageBundle({
     }
     const tarballName = fileName(added[0]);
     const path = join(outputDir, tarballName);
+    if (packageName === "openclaw") {
+      compressCoreTarball(path, tarballName);
+    }
     const manifest = JSON.parse(
       execFileSync("tar", ["-xOf", path, "package/package.json"], {
         encoding: "utf8",

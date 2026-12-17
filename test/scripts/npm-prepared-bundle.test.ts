@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import JSZip from "jszip";
 import { afterEach, expect, it, vi } from "vitest";
 import * as npm from "../../scripts/npm-prepared-bundle.mjs";
@@ -596,6 +597,24 @@ it.each([false, true])(
     expect(existsSync(join(fixture.outputDir, "package-bundle.json"))).toBe(complete);
   },
 );
+
+it("seals the smaller core gzip without changing any tar bytes", () => {
+  const fixture = packageSourceFixture("2026.8.33");
+  let original = Buffer.alloc(0);
+  const prepared = npm.prepareNpmPackageBundle({
+    ...fixture,
+    runRootPack(directory: string, destination: string) {
+      packSourcePackage(directory, destination);
+      const path = join(destination, "openclaw-2026.8.33.tgz");
+      original = gzipSync(gunzipSync(readFileSync(path)), { level: 0 });
+      writeFileSync(path, original);
+    },
+  });
+  const packed = readFileSync(join(fixture.outputDir, prepared.tarballName));
+  expect(packed.length).toBeLessThan(original.length);
+  expect(gunzipSync(packed)).toEqual(gunzipSync(original));
+  expect(prepared.tarballSha256).toBe(hash(packed));
+});
 
 it("sanitizes with trusted tooling before inventory and hoisted packing", () => {
   const { runRootPack: _runRootPack, runPack, ...fixture } = packageSourceFixture("2026.8.33");

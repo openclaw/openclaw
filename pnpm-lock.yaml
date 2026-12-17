@@ -555,6 +555,9 @@ importers:
       jsdom:
         specifier: 30.1.3
         version: 30.1.3(@noble/hashes@2.4.0)
+      libdeflate:
+        specifier: 0.1.0
+        version: 0.1.0
       markdown-it:
         specifier: 15.0.3
         version: 15.0.3
