@@ -211,11 +211,6 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       isAgentRunApprovalAuthorityToolCancelled(trustedAgentRuntime.delegatedAuthority)) ||
     (approvalRunId !== undefined &&
       params.context.chatRunState?.hasAbortMarker?.(approvalRunId) === true);
-  // Admission still requires live run authority: a decision may only be taken while the
-  // source run owns it. The write boundary uses isApprovalCancelled alone, because a run
-  // that retires normally after the human decision must not undo the admitted apply
-  // (approved operation lifetime, #201998).
-  const isApprovalAdmissionOpen = (): boolean => isAuthorityActive() && !isApprovalCancelled();
   const releaseCancellation = () => releaseAgentRunApprovalAuthorityCancellation(approvalAuthority);
   const assertApprovalCurrent = (cancelled = false) => {
     if (cancelled || params.sessions.get(params.sessionId) !== params.session) {
@@ -264,7 +259,10 @@ export async function prepareDelegatedSystemAgentApproval(params: {
       }
     };
     return await withProposalFailureCleanup(async (): ReturnType<DelegatedProposalResolver> => {
-      assertApprovalCurrent(!isApprovalAdmissionOpen());
+      // Run authority was admitted once when the request started (#201998). Proposal
+      // resolution, including the admitted corrective continuation after normal source
+      // retirement, only stops for an explicit tool Stop or a replaced session.
+      assertApprovalCurrent(isApprovalCancelled());
       if (params.session.pendingApproval) {
         const pending = await reconcileSystemAgentApproval(
           params.session,
