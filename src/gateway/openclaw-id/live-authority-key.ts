@@ -60,12 +60,6 @@ export async function loadV2GatewaySigner(
   );
 }
 
-/** The retiring key of an unpublished reset, if it is still present. */
-export async function loadRetiringV2GatewaySigner(stateDir: string, retiring: string) {
-  const current = await signerAt(currentFile(stateDir));
-  return current?.gatewayKey === retiring ? current : null;
-}
-
 /** Replaces any earlier staged key with a fresh one for a new reset request. */
 export async function stageV2GatewaySigner(stateDir: string) {
   const file = stagedFile(stateDir);

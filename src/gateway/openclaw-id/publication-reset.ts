@@ -299,13 +299,13 @@ export async function reconcileReset(
   const read = () => local.readOutcome(operationId, resetDigest, signal);
   let outcome = await read();
   if (outcome === "unapplied") {
-    const prior = registrationFor(intent.predecessor);
-    requireCurrent(prior);
+    const holder = registrationFor(intent.predecessor) ?? registrationFor(trust.binding);
+    requireCurrent(holder);
     requireCurrent(
       equal(await publisher.read(trust.binding.clawId, signal), trust.delivery?.accepted),
     );
     signal.throwIfAborted();
-    requireCurrent(prior());
+    requireCurrent(holder());
     await local.publishIfApproved(structuredClone({ ...reset, evidence }), signal);
     outcome = await read();
   }

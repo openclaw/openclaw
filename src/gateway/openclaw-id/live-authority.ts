@@ -33,7 +33,6 @@ import {
 } from "./live-authority-inventory.js";
 import {
   discardStagedV2GatewaySigner,
-  loadRetiringV2GatewaySigner,
   loadV2GatewaySigner,
   promoteStagedV2GatewaySigner,
   stageV2GatewaySigner,
@@ -134,14 +133,15 @@ export async function createLiveAuthority(
   });
   /**
    * Release stays signable after shutdown begins, so a stopping run can hand over promptly.
-   * Until Discovery publishes a committed reset, the run keeps holding the predecessor pin.
+   * Only an incumbent lease can stay on the predecessor. Discovery requires the committed successor for acquisition.
    */
   function leasePin(releasing = false) {
     const stored = trust();
-    const predecessor = stored?.pendingReset?.publication?.request.current;
-    if (predecessor && !resetPublished()) {
+    const pending = stored?.pendingReset;
+    const predecessor = pending?.publication?.request.current;
+    if (predecessor && retiring && !resetPublished() && registration.current(pending.predecessor)) {
       const key = retiring;
-      return (releasing || active()) && key && predecessor.binding.gatewayKey === key.gatewayKey
+      return (releasing || active()) && predecessor.binding.gatewayKey === key.gatewayKey
         ? { binding: predecessor.binding, bindingDigest: predecessor.bindingDigest, sign: key.sign }
         : null;
     }
@@ -323,9 +323,7 @@ export async function createLiveAuthority(
       binding.gatewayKey,
       Boolean(record.client_trust.pendingReset),
     );
-    const predecessor = record.client_trust.pendingReset?.publication?.request.current.binding;
-    if (predecessor) {
-      retiring = (await loadRetiringV2GatewaySigner(stateDir, predecessor.gatewayKey)) ?? undefined;
+    if (record.client_trust.pendingReset?.publication) {
       staged = signer;
     }
   }

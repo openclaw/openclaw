@@ -1692,6 +1692,7 @@ function liveFixture(stateDir: string) {
   let instance: symbol | null = Symbol("instance");
   let stale = false;
   let holder = "synthetic";
+  let pendingPin: string | undefined;
   let leaseSigner: Parameters<LiveAuthorityInputs["exclusiveRegistration"]>[0] | undefined;
   let mapped = peer(19);
   let server = peer(18);
@@ -1708,7 +1709,7 @@ function liveFixture(stateDir: string) {
       return {
         run,
         current: ({ clawId, bindingDigest }) =>
-          instance && remote?.checkpoint.bindingDigest === bindingDigest
+          instance && (pendingPin ?? remote?.checkpoint.bindingDigest) === bindingDigest
             ? { run, instance, clawId, bindingDigest }
             : null,
         subscribe: () => () => {},
@@ -1806,7 +1807,8 @@ function liveFixture(stateDir: string) {
       remote = target;
     },
     pin: () => leaseSigner?.pin(),
-    rotate: (next = holder) => {
+    rotate: (next = holder, successor?: string) => {
+      pendingPin = successor;
       holder = next;
       instance = Symbol("reacquired");
     },
@@ -1917,7 +1919,7 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
     await service.stop();
     await closeOpenClawStateDatabaseAsync();
     holder = next;
-    f.rotate(next);
+    f.rotate(next, (await readStoredClaw())?.client_trust?.binding.bindingDigest);
     service = f.open(() => cron);
     return (await service.liveAuthority())!;
   };
@@ -1983,7 +1985,8 @@ it("resumes the approved live reset on fresh leases before and after Discovery a
       requestId: "original-request",
       operationId: approval!.operationId,
     });
-    expect(f.pin()?.bindingDigest).toBe(plan.bindingDigest);
+    expect(f.pin()?.bindingDigest).toBe(pending.status()?.bindingDigest);
+    expect(f.pin()?.bindingDigest).not.toBe(plan.bindingDigest);
     expect(pending.browserMembership()).toBeNull();
     await expect(pending.reset.start()).rejects.toThrow(/in progress/);
     await vi.waitFor(() => expect(applied).toBe(true), { timeout: 5000 });
