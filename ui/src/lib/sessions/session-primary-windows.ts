@@ -21,8 +21,18 @@ function presentedSnapshot(
   if (!entry.query.involvingMe || !result?.sessions.some((row) => row.hiddenFromInvolvingMe)) {
     return snapshot;
   }
-  const sessions = result.sessions.filter((row) => !row.hiddenFromInvolvingMe);
-  return { ...snapshot, result: { ...result, sessions, count: sessions.length } };
+  const activityExclusions = result.agentActivity ? new Map(result.activityExclusions) : undefined;
+  const sessions = result.sessions.filter((row) => {
+    if (row.hiddenFromInvolvingMe) {
+      activityExclusions?.set(row.key, "hidden");
+      return false;
+    }
+    return true;
+  });
+  return {
+    ...snapshot,
+    result: { ...result, activityExclusions, sessions, count: sessions.length },
+  };
 }
 
 export function createSessionPrimaryWindows(

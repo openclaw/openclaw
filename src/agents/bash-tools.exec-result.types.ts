@@ -16,6 +16,7 @@ export type ExecToolApprovalReview = Omit<ToolApprovalReview, "userAuthorization
 
 export type ExecToolDetails = {
   permissionMissing?: NodePermissionRequest;
+  approvalNote?: { decision: ExecApprovalDecision; text: string };
   approvalReviews?: readonly ExecToolApprovalReview[];
   approvalReviewOutcome?: "approved" | "denied" | "reviewing";
 } & (

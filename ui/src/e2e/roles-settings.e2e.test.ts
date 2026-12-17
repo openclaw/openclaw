@@ -531,6 +531,71 @@ suite.define(() => {
     });
   });
 
+  it("reports a duplicated role whose move failed and retries only the move", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const gateway = await openRoles(page, undefined, "?role=collaborator");
+      await page.getByText("What this role allows").waitFor();
+      await page.getByRole("button", { name: "Duplicate", exact: true }).click();
+      const dialog = page.locator(".roles-dialog");
+      await dialog.locator("label.roles-picker__row").filter({ hasText: "Maya Chen" }).click();
+      await gateway.setMethodResponse("users.setRole", {
+        __mockError: { code: "UNAVAILABLE", message: "directory busy" },
+      });
+      await dialog.getByRole("button", { name: "Duplicate", exact: true }).click();
+      await dialog
+        .getByText("collaborator-copy was created, but not everyone you chose has it yet.", {
+          exact: false,
+        })
+        .waitFor();
+      expect(await dialog.getByLabel("Role name").isDisabled()).toBe(true);
+      await gateway.setMethodResponse("users.setRole", {});
+      await dialog.getByRole("button", { name: "Retry assignment" }).click();
+      await expect.poll(async () => (await gateway.getRequests("users.setRole")).length).toBe(2);
+      expect((await gateway.getRequests("config.patch")).length).toBe(1);
+      await expect.poll(() => new URL(page.url()).search).toBe("?role=collaborator-copy");
+    });
+  });
+
+  it("lists a default-tools role's added tools and removes one", async () => {
+    await suite.withPage(pageOptions, async ({ page }) => {
+      const config = rolesConfig();
+      const collaborator: { sessions: Record<string, unknown> } =
+        config.gateway.roles.definitions.collaborator;
+      collaborator.sessions.invitedAlsoAllow = ["session_status"];
+      const gateway = await openRoles(page, undefined, "?role=collaborator", { config });
+      await page.getByText("What this role allows").waitFor();
+      const tools = page.locator("label.roles-tool");
+      await tools.first().evaluate((row) => row.scrollIntoView({ block: "center" }));
+      await proof(page, "roles-editor-added-tools");
+      const counted = await page
+        .getByText(/^\d+ tools\. /)
+        .first()
+        .textContent();
+      expect(await tools.count()).toBe(Number(counted?.split(" ")[0]));
+      const added = tools.filter({ hasText: "session_status" });
+      await added.getByText("Added", { exact: true }).waitFor();
+      expect(await added.locator("input").isChecked()).toBe(true);
+      expect(await added.locator("input").isDisabled()).toBe(false);
+      await added.locator("input").uncheck();
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await expect.poll(async () => (await gateway.getRequests("config.patch")).length).toBe(1);
+      const [request] = await gateway.getRequests("config.patch");
+      assert(request && isRecord(request.params) && typeof request.params.raw === "string");
+      expect(JSON.parse(request.params.raw)).toEqual({
+        gateway: {
+          roles: {
+            definitions: {
+              collaborator: {
+                ...rolesConfig().gateway.roles.definitions.collaborator,
+                sessions: { others: "invited", maxInvitedAccess: "send", invitedAlsoAllow: null },
+              },
+            },
+          },
+        },
+      });
+    });
+  });
+
   it("tells non-administrators that only administrators manage roles", async () => {
     await suite.withPage(pageOptions, async ({ page }) => {
       await openRoles(page, ["operator.read", "operator.write"]);

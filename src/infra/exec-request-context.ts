@@ -125,7 +125,7 @@ export function bindExecRequestTurn(
 
 export type ExecRequestCustody = Readonly<OwnedEvent>;
 
-function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
+export function createExecRequestOwner(identity: ExecRequestIdentity): ExecRequestOwner {
   const controller = new AbortController();
   return {
     identity: Object.freeze({ ...identity }),
@@ -158,6 +158,7 @@ export function captureExecRequestProcessOwnership(source?: ExecRequestIdentity)
     });
   return (independentService: boolean) => ({
     requestOwners: independentService ? undefined : requestOwners,
+    wakeOwners: independentService ? requestOwners : undefined,
     independentService,
     accessLossOwners: independentService ? forkExecRequestOwners(requestOwners) : undefined,
   });

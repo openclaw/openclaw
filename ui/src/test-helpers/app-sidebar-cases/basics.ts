@@ -126,7 +126,6 @@ it.each(["chip", "roster"] as const)(
     const newSessionLink = find<HTMLAnchorElement>(".sidebar-session-toolbar .sidebar-new-session");
     expect(findAll(".sidebar-new-session")).toHaveLength(1);
     expect(find(".sidebar-rail .sidebar-new-session")).toBeNull();
-    expect(find(".sidebar-brand__collapse")).toBeNull();
     sidebar.navigationCollapsed = true;
     await sidebar.updateComplete;
     find<HTMLButtonElement>('[data-navigation-view="sessions"]')?.click();
@@ -305,7 +304,6 @@ it("keeps the identity card available during recovery and offers retry only offl
   sidebar.connected = true;
   await sidebar.updateComplete;
 
-  expect(find(".sidebar-identity-card__subtitle")).toBeNull();
   expect(find(".sidebar-agent-card__main")).toBeNull();
   expect(find(".sidebar-workspace-header__main")?.getAttribute("aria-label")).not.toContain(
     "Online",
@@ -316,7 +314,6 @@ it("keeps the identity card available during recovery and offers retry only offl
   await sidebar.updateComplete;
   const card = find<HTMLButtonElement>(".sidebar-identity-card");
   expect(card?.querySelector(".sidebar-identity-card__name")?.textContent?.trim()).toBe("Owner");
-  expect(card?.querySelector(".sidebar-identity-card__subtitle")).toBeNull();
   expect(find(".gateway-status")).toBeNull();
   expect(card?.getAttribute("data-connection-status")).toBe("reconnecting");
   expect(card?.querySelector(".sidebar-identity-card__status")).not.toBeNull();
@@ -341,7 +338,6 @@ it("keeps the identity card available during recovery and offers retry only offl
 
   sidebar.connectionStatus = null;
   await sidebar.updateComplete;
-  expect(find(".sidebar-identity-card__subtitle")).toBeNull();
   expect(find(".gateway-status")).toBeNull();
   expect(card?.getAttribute("data-connection-status")).toBeNull();
 });

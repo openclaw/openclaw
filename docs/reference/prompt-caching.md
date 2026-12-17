@@ -26,12 +26,12 @@ The tool set and every tool definition are fixed at the first request of a promp
 - Tool Search settings (`tools.toolSearch` on or off, any `mode`, `include`, or `exclude`) and Code Mode do not change the list between turns.
 - `message` is listed on every turn of a session that has a supported source or a configured messaging route. A turn whose delivery or tool policy does not allow it refuses the call with a visible message. A session with neither, such as `openclaw agent --local` without channels, omits it. Its description and schema follow the session's channel, bound account, and configured bindings, not the current turn's source.
 - A run's `toolsAllow` (scheduled runs, queued follow-ups, cross-session events) and group `tools` / `toolsBySender` policy keep tools listed and refuse calls they do not allow, including calls through `dispatch_action`. A group or sender deny of an MCP tool (`bundle-mcp`, `group:plugins`, `<server>__*`, or the exact tool name) keeps the server connected and refuses that sender's calls. The first narrowed turn waits for those servers to list their tools. CLI backends and the Codex harness still connect only the servers the current turn allows.
-- Tools that need a client capability (`screen`, plugin tools with `requiredClientCaps`) and `ask_user` are listed on every turn. A turn that lacks the capability refuses the call and names it.
-- The deferred MCP tool directory is part of the system prompt, not the `tool_search` definition. MCP servers that connect, disconnect, or change tools later reach the model as an appended prompt update. A change to a requester's MCP listing starts a new series.
-- With Tool Search or Code Mode active, `computer` and `github_publish` can stay deferred for the whole series. Code Mode keeps its `exec` and `wait` schemas stable when the catalog changes.
+- Tools that need a client capability (`screen`, plugin tools with `requiredClientCaps`) and `ask_user` are listed on every turn. A turn that lacks the capability refuses the call and names it. Their definitions do not depend on the requesting client: `show_widget` and `screen` keep the same guidance on a client such as the TUI.
+- The deferred MCP tool directory is part of the system prompt, not the `tool_search` definition. MCP servers that connect, disconnect, or change tools later reach the model in the next turn's system prompt. A change to a requester's MCP listing starts a new series.
+- With Tool Search or Code Mode active, `computer` and `github_publish` can stay deferred for the whole series. Code Mode keeps its `exec` and `wait` schemas stable when the catalog changes; a changed callable index replaces the system prompt on the next turn.
 - The automations definition depends only on `tools.gatewayPolicy.automations.scope`, `allowCommandJobs`, `cron.triggers.enabled`, and whether the session is a job-scoped automation session. Each call is then checked against the turn's own authority. `scope: "caller"` keeps the narrower schema.
 
-An invited participant's turn lists the owner's tools, so switching between owner and participant keeps the cache. A call outside the participant's limit (including through Tool Search) is refused with a message that says whether the session creator can grant that tool. Code Mode stays off for participant turns, so a Code Mode session lists different tools for the owner and a participant. An isolated cron run and a Side chat question each start their own series with only the tools allowed for that run.
+An invited participant's turn lists the owner's tools, so switching between owner and participant keeps the cache. A call outside the participant's limit (including through Tool Search) is refused with a message that says whether the session creator can grant that tool. Under the QuickJS Code Mode executor, a participant turn reuses the owner's Code Mode list once an owner turn started it and it covers the participant's tools. Under the default `node` executor, or without QuickJS, participant turns run without Code Mode, so the owner and a participant see different lists. An isolated cron run and a Side chat question each start their own series with only the tools allowed for that run.
 
 A tool already in the pinned list keeps its pinned definition. If a turn builds it with a different description or schema, the pinned definition is sent, calls are validated against it, and the Gateway logs `tool definition differs from the session pin` once per session and tool. The new definition applies after compaction, `/new` or `/reset`, a model or route change, or a tool policy change. Listing a tool never grants it: execution gates still check each call against the current turn.
 
@@ -206,7 +206,7 @@ Model Studio caches tool definitions with the system prompt, so OpenClaw puts no
 - ChatGPT-backed Responses routes send the same key, honor `none`, and omit lifetime fields. With the Codex runtime on ChatGPT, each new Codex thread normally starts cold; runs with their own cache key (isolated automations, session forks) send a session id derived from that key, the agent, and the account, so repeated runs of one automation reuse the prefix.
 - Azure OpenAI Responses sends the key by default and honors `none`; set `compat.supportsPromptCacheKey: false` on deployments that reject it.
 - Hits come from `usage.prompt_tokens_details.cached_tokens` (Chat Completions) or `input_tokens_details.cached_tokens` (Responses), mapped to `cacheRead`. `input_tokens_details.cache_write_tokens` and `prompt_tokens_details.cache_write_tokens` map to `cacheWrite` when present; otherwise `cacheWrite` stays `0`.
-- On native Responses routes the system prompt is pinned and sent as `instructions`; later section changes arrive as instruction messages after the current user turn. See [Context](/concepts/context#how-openclaw-builds-the-system-prompt) and [Session prefix stability](#session-prefix-stability).
+- On native Responses routes the system prompt is pinned and sent as `instructions` while it renders the same. Per-turn facts (temporal context, channel guidance, reasoning setting) travel as runtime context after the current user turn. An edit to persistent instructions (skills, workspace files, the tool directory, permissions) replaces `instructions` once on the next request and costs one cache miss. See [Context](/concepts/context#how-openclaw-builds-the-system-prompt) and [Session prefix stability](#session-prefix-stability).
 - Models with `compat.cachesInstructions: false` (including GPT-6.2 Astra and Sol) never cache `instructions`. On the API-key Responses route OpenClaw sends the pinned prompt as a `developer` input item instead. `/responses/compact` still uses `instructions`.
 - Reported reuse grows in provider-sized steps (observed: 1,024 tokens on the ChatGPT-backed route), so `cacheRead` can lag the full prompt.
 
@@ -372,6 +372,10 @@ diagnostics:
 | `OPENCLAW_CACHE_TRACE_SYSTEM=0\|1`   | Toggles system prompt capture                        |
 | `OPENCLAW_PROMPT_CACHE_ASSERT=1`     | Throws on an unexpected prefix change (test default) |
 
+Stream options omit internal tool-repeat state because its comparison keys contain
+tool arguments. These switches suppress the named payload fields; other diagnostic
+metadata can still contain content, so inspect traces before sharing them.
+
 ### What to inspect
 
 - `cacheRead` and `cacheWrite` show in `/usage tokens`, `/status`, session usage summaries, and `messages.usageTemplate` layouts. Anthropic reports both; OpenAI reports `cacheRead` and, on Responses payloads that include it, `cacheWrite`. Use the usage payload, not headers such as `x-request-id` or `x-ratelimit-*`, for cache accounting.
@@ -385,7 +389,7 @@ diagnostics:
 
 Every embedded Gateway session pins its system prompt and tool definitions at start, on every route. Each later request extends the previous one byte for byte.
 
-State snapshots in runtime-context carriers (exec sessions, subagents, media tasks, approved executables, temporal context, watched sessions, granted deferred tools) are sent only when they change. Runtime facts (exec wakes, inter-session input, subagent completions) go out as appended user-side context. Persistent prompt changes (skills, workspace files, permissions) use an in-history system message where the API supports one, otherwise a user-role note. Reordering `##` sections sends the complete current prompt as an update.
+State snapshots in runtime-context carriers (exec sessions, subagents, media tasks, approved executables, temporal context, watched sessions, granted deferred tools) are sent only when they change. Runtime facts (exec wakes, inter-session input, subagent completions) go out as appended user-side context. The turn environment (channel messaging, formatting, approval-card, and reaction guidance, the reasoning setting, the channel and active node) is one of these snapshots, so a channel switch or `/reasoning` toggle does not change the system prompt. Persistent prompt changes (skills, workspace files, the deferred tool directory, permissions) send the newly rendered system prompt in place of the old one on the next request, once; they never appear as chat text. A turn that renders the same prompt, including a `continuation-skip` turn, keeps the pinned bytes.
 
 The session prompt rebuilds only at these points:
 
@@ -393,12 +397,13 @@ The session prompt rebuilds only at these points:
 - An explicit compaction (`/compact` or automatic compaction).
 - A move from the default workspace into a project when the session had the project move tool.
 - A model or provider switch, including a change of API, base URL, agent harness, tool surface (direct tools, tool search, or Code Mode), or the session's selected personal profile.
+- A change to the rendered system prompt (an edited workspace file, a new skill, a changed MCP tool directory, or a permission change). It costs one cache miss.
 
 Use `/compact` or `/new` to make the model see a fully re-rendered prompt.
 
-Routes that merge consecutive user turns (strict Chat Completions, Google, Bedrock) can rewrite the last message once when a turn with a prompt update ends without an assistant reply.
+Routes that merge consecutive user turns (strict Chat Completions, Google, Bedrock) can rewrite the last message once when a session saved by an older version ends with a prompt update and no assistant reply.
 
-Outside these points, a changed prefix is a bug. The Gateway logs one `[prompt-cache] prefix changed within session outside a rebuild point` warning per session and changed component (`systemPrompt`, `systemPromptSuffix`, `tools`, or `historyRewrite`).
+Outside these points, a changed prefix is a bug. Tests fail on it (`OPENCLAW_PROMPT_CACHE_ASSERT=1`). The Gateway logs one `[prompt-cache] prefix changed within session outside a rebuild point` warning per session and changed component (`systemPrompt`, `systemPromptSuffix`, `tools`, or `historyRewrite`).
 
 ## Quick troubleshooting
 

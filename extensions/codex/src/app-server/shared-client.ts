@@ -743,12 +743,18 @@ async function startInitializedCodexAppServerClientOnce(
     }
     assertStartupCurrent();
     let starting: Promise<CodexAppServerClient> | undefined;
+    let startupSuperseded = false;
     let client: CodexAppServerClient;
     try {
       client = await waitForStartup(() => {
         starting = CodexAppServerClient.start(startOptions, async () => {
-          await params.assertCurrentAsync?.();
-          assertStartupCurrent();
+          try {
+            await params.assertCurrentAsync?.();
+            assertStartupCurrent();
+          } catch (error) {
+            startupSuperseded = true;
+            throw error;
+          }
         });
         return starting;
       });
@@ -765,7 +771,7 @@ async function startInitializedCodexAppServerClientOnce(
           ),
         );
       }
-      if (yieldInstalledCodex(index, startOptions.command, error)) {
+      if (!startupSuperseded && yieldInstalledCodex(index, startOptions.command, error)) {
         continue;
       }
       throw error;
