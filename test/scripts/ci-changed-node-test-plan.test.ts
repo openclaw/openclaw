@@ -730,7 +730,9 @@ describe("CI changed Node test plan", () => {
       );
       const envScratch = argvTempDirs.make("shell-owner-env-");
       const files = selectedFiles(selected);
-      expect(files).not.toContain("test/scripts/ci-workflow-planning.test.ts");
+      expect(files.filter((file) => file.startsWith("test/scripts/ci-workflow-planning."))).toEqual(
+        [],
+      );
       for (const target of targets) {
         expect(watched).toContain(target);
         expect(isRuntimeTestFileIncluded(target, { ...options, changedPaths })).toBe(true);

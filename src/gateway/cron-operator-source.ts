@@ -195,6 +195,7 @@ export async function restoreCronScriptOperatorSource(
 
 type CronSourceCapture = {
   operatorSource?: RestartRecoveryOperatorSource;
+  usesStandingAuthority?: true;
   assertOperatorSourceCurrent?: () => void;
   disposeOperatorSource?: () => void;
 };
@@ -205,7 +206,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   ownerDeviceAction?: "control" | "replace";
   capture: T;
   context: GatewayRequestContext;
-}): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent"> {
+}): T & Pick<CronSourceCapture, "assertOperatorSourceCurrent" | "usesStandingAuthority"> {
   const previous = params.job.operatorSource;
   const fresh = params.capture.operatorSource;
   if (!previous) {
@@ -266,6 +267,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
     const scopes = intersectOperatorScopes(fresh.snapshot.scopes, previous.source.snapshot.scopes);
     return {
       ...params.capture,
+      usesStandingAuthority: true,
       operatorSource: freezeJsonSnapshot({
         ...fresh,
         snapshot: {
@@ -303,6 +305,7 @@ export function retainCronControlSource<T extends CronSourceCapture>(params: {
   }
   return {
     ...params.capture,
+    usesStandingAuthority: true,
     operatorSource: previous.source,
     assertOperatorSourceCurrent: () => {
       if (!isDeepStrictEqual(params.context.cron.getJob(params.job.id)?.operatorSource, previous)) {

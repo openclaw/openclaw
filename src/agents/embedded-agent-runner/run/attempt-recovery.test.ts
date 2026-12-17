@@ -34,6 +34,7 @@ import {
   outputLimitScenario,
   outputLimitScenarios,
   handleAssistantFailureAfterRecovery,
+  collectedHelpers,
   recoverAfterTransportDrop,
   settledEffectsCoveringReply,
   settledEffectsOwingReply,
@@ -289,6 +290,61 @@ describe("recoverEmbeddedRunAttempt", () => {
       );
     },
   );
+  it.each<[string, string, TransportDropScenario, number?]>([
+    ["accepted", "degenerate_output", { priorEffects: collectedHelpers }],
+    ["rejected", "stopped_output_retry_used", { priorEffects: collectedHelpers }, 2],
+    ["rejected", "retries_disabled", { retryAvailable: false }],
+    ["rejected", "retries_disabled", { retryTransientErrors: false }],
+    [
+      "rejected",
+      "reply_handed_off",
+      {
+        priorEffects: {
+          acceptedSessionSpawns: [
+            {
+              runId: "a",
+              childSessionKey: "agent:main:subagent:a",
+              expectsCompletionMessage: true,
+            },
+          ],
+        },
+      },
+    ],
+    ["rejected", "replay_unsafe", { yieldDetected: true }],
+    ["rejected", "reply_delivered", { sourceReplyDelivered: true }],
+    ["rejected", "reply_delivered", { resolveReplyDelivery: async () => "delivered" }],
+    ["rejected", "reply_composed", { content: [{ type: "text", text: "Already answered." }] }],
+    ["rejected", "replay_unsafe", { missingToolResult: true }],
+  ])(
+    "records a blank tool call as %s with reason %s",
+    async (decision, reason, scenario, calls = 1) => {
+      const path = join(tempDirs.make("openclaw-recovery-timeline-"), "timeline.jsonl");
+      await withEnvAsync(
+        { OPENCLAW_DIAGNOSTICS: undefined, OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: path },
+        async () => {
+          const fixture = await recoverAfterTransportDrop({
+            config: { diagnostics: { flags: ["timeline"] } },
+            errorCode: "degenerate_output",
+            errorMessage: "Tool-call argument stream exceeded the consecutive whitespace limit",
+            diagnostics: [],
+            ...scenario,
+          });
+          for (let call = 1; call < calls; call += 1) {
+            await fixture.recover();
+          }
+          flushDiagnosticsTimeline();
+        },
+      );
+      const decisions = readFileSync(path, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => requireRecord(JSON.parse(line), "recovery timeline event"))
+        .filter((event) => event.name === "model.recovery.decision");
+      expect(decisions).toHaveLength(calls);
+      expect(decisions.at(-1)).toMatchObject({ attributes: { decision, reason } });
+    },
+  );
+
   it.each(settledEffectsOwingReply)(
     "continues an empty length stop that follows %s",
     async (_name, priorEffects) => {
