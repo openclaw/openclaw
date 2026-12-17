@@ -4,10 +4,14 @@ import { t } from "../../i18n/index.ts";
 import { registerChatCommandResultsEnglish } from "../../i18n/locales/en-chat-command-results.ts";
 import type { ChatAttachment, ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity.ts";
+import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
 import type { StoredChatOutbox } from "../../lib/chat/outbox-store-projection.ts";
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
+import {
+  visibleDeliverySessionMatches,
+  visibleSessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import {
   isUiSelectedGlobalSessionKey,
   resolveStoredUiConversationIdentity,
@@ -294,6 +298,9 @@ export async function executeQueuedChatCommand(
       sendError,
       sendState,
     }));
+  if (!visibleSessionMatches(host, route, outbox.agentId)) {
+    return "blocked";
+  }
   chatOutboxOwner(host).syncHost(host);
   if (commandName === "reset") {
     const resetTarget = captureChatCommandTarget(host);
@@ -344,6 +351,18 @@ export async function executeQueuedChatCommand(
     }
     return "continue";
   }
+  const target = captureChatCommandTarget(host);
+  if (!target) {
+    return "blocked";
+  }
+  const ownerKey = outboxOwnerKey(host);
+  const physicalSessionId = host.currentSessionId ?? null;
+  // History recovery can finish after navigation or reconnect; it cannot retarget a command.
+  const commandScopeIsCurrent = () =>
+    isChatCommandTargetCurrent(host, target) &&
+    outboxOwnerKey(host) === ownerKey &&
+    (host.currentSessionId ?? null) === physicalSessionId &&
+    visibleSessionMatches(host, route, outbox.agentId);
   const freshAdmission = state.freshAdmissions.delete(item.id);
   state.pendingOptions.delete(item.id);
   if (!freshAdmission) {
@@ -355,6 +374,9 @@ export async function executeQueuedChatCommand(
       return "continue";
     }
   }
+  if (!commandScopeIsCurrent()) {
+    return "blocked";
+  }
   if (holdReason(host, route, false, outbox.agentId)) {
     return "stop";
   }
@@ -362,14 +384,7 @@ export async function executeQueuedChatCommand(
   if (!claimed) {
     return "stop";
   }
-  const capturedCommandKey = host.sessionKey;
-  const commandClient = host.client;
-  const commandConnectionEpoch = host.connectionEpoch;
-  const commandScopeIsCurrent = () =>
-    host.connected &&
-    host.client === commandClient &&
-    host.connectionEpoch === commandConnectionEpoch &&
-    visibleDeliverySessionMatches(host, outbox, routingSessionKey, capturedCommandKey);
+  const capturedCommandKey = target.sessionKey;
   const failCommand = (error: string, expose = false): void => {
     const updated = setCommandState("failed", error);
     if (!updated || expose) {

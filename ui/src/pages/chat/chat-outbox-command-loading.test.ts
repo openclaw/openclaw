@@ -63,12 +63,13 @@ it.each([
       scenario === "load failure" || scenario === "stale load failure",
     );
     const confirm = vi.fn(async () => true);
+    const initialKey = scenario === "legacy route" ? second : first;
     const host = makeChatHost({
-      sessionKey: first,
+      sessionKey: initialKey,
       confirmConversationReset: confirm,
       chatQueue: [
         {
-          ...createQueuedLocalCommand("held-command", "/reset", { sessionKey: first }),
+          ...createQueuedLocalCommand("held-command", "/reset", { sessionKey: initialKey }),
           ...(scenario === "legacy route" ? {} : { routingSessionKey: first }),
           sendState: "waiting-idle",
         },
@@ -107,7 +108,7 @@ it.each([
         scenario === "legacy route" ||
         scenario === "stale load failure"
       ) {
-        host.sessionKey = second;
+        host.sessionKey = scenario === "legacy route" ? first : second;
         host.chatError = "Sibling error";
       } else if (scenario === "client") {
         host.client = makeChatHost({ requestHandlers: {} }).client;

@@ -172,7 +172,7 @@ async function drainStoredChatOutbox(
     }
     const freshActiveRunItem = outbox.queue.find(
       (entry) =>
-        !blockedRoutes.has(entry.routingSessionKey ?? "") &&
+        !blockedRoutes.has(entry.routingSessionKey ?? outbox.sessionKey) &&
         lane.freshAdmissions.has(entry.id) &&
         (entry.queueMode ||
           (!entry.intent && lane.pendingOptions.get(entry.id)?.allowActiveRunSend)),
@@ -182,7 +182,7 @@ async function drainStoredChatOutbox(
       freshActiveRunItem ??
       outbox.queue.find(
         (entry) =>
-          !blockedRoutes.has(entry.routingSessionKey ?? "") &&
+          !blockedRoutes.has(entry.routingSessionKey ?? outbox.sessionKey) &&
           (lane.freshAdmissions.has(entry.id) ||
             (!parked?.has(entry.id) && (entry.sendState !== "failed" || entry.localCommandName))),
       );
@@ -251,8 +251,10 @@ async function drainStoredChatOutbox(
     }
     const visible = matches(host, route, outbox.agentId);
     if (item.localCommandName) {
-      if (!visible || isChatBusy(host)) {
-        lane.waitingForVisibleOwner = !visible;
+      // Commands execute against the current pane, including a legacy row's stored destination.
+      const commandVisible = visibleSessionMatches(host, route, outbox.agentId);
+      if (!commandVisible || isChatBusy(host)) {
+        lane.waitingForVisibleOwner = !commandVisible;
         lane.freshAdmissions.delete(item.id);
         lane.pendingOptions.delete(item.id);
         if (blockRoute()) {

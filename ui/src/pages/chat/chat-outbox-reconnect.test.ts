@@ -1,12 +1,16 @@
 /* @vitest-environment jsdom */
-import { expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
-import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
+import {
+  admitHostQueueItems,
+  createQueuedLocalCommand,
+  idleChatHistory,
+} from "./chat-outbox-recovery.test-support.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
 import { keepVolatileQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import {
@@ -673,3 +677,165 @@ it.each(["recorded", "legacy"] as const)(
     ]);
   },
 );
+
+describe("mixed recorded and legacy destination ownership", () => {
+  it.each([false, true])(
+    "keeps a legacy fallback behind its held recorded destination (case-distinct: %s)",
+    async (caseDistinct) => {
+      const fallback = caseDistinct ? "agent:main:main:thread:$ab" : "agent:main:main";
+      const selected = caseDistinct ? "agent:main:main:thread:$Ab" : fallback;
+      const host = makeChatHost({
+        sessionKey: selected,
+        chatQueue: [
+          {
+            ...queued("held-recorded", "Held recorded input", 1, "held"),
+            routingSessionKey: fallback,
+          },
+          queued("legacy-later", "Legacy input must wait", 2, "waiting-idle"),
+          ...(caseDistinct
+            ? [
+                {
+                  ...queued("ready-other", "Other destination may send", 3, "waiting-idle"),
+                  routingSessionKey: selected,
+                },
+              ]
+            : []),
+        ],
+        requestHandlers: {
+          "chat.history": (params: unknown) =>
+            idleChatHistory(String(requireRecord(params, "history").sessionKey)),
+          "chat.send": ack("ok"),
+        },
+      });
+      admitHostQueueItems(host);
+      onTestFinished(chatOutboxOwner(host).subscribe(host));
+
+      await flushChatQueueForEvent(host);
+
+      expect(
+        requestCalls(host.request, "chat.send").map(
+          ([, params]) => requireRecord(params, "send").message,
+        ),
+      ).toEqual(caseDistinct ? ["Other destination may send"] : []);
+      expect(
+        new Set(
+          requestCalls(host.request, "chat.history").map(
+            ([, params]) => requireRecord(params, "history").sessionKey,
+          ),
+        ),
+      ).toEqual(new Set(caseDistinct ? [selected] : []));
+      expect(listStoredChatOutboxes(host)[0]?.queue.map((item) => item.id)).toEqual([
+        "held-recorded",
+        "legacy-later",
+      ]);
+    },
+  );
+
+  it("waits for a legacy command's actual fallback pane, then compacts it once", async () => {
+    const selected = "agent:main:main:thread:$Ab";
+    const fallback = "agent:main:main:thread:$ab";
+    const host = makeChatHost({
+      sessionKey: selected,
+      chatQueue: [
+        {
+          ...createQueuedLocalCommand("legacy-compact", "/compact", { sessionKey: fallback }),
+          sendState: "waiting-idle",
+        },
+      ],
+      requestHandlers: {
+        "chat.history": idleChatHistory(fallback),
+        "sessions.compact": { ok: true, compacted: true },
+      },
+    });
+    admitHostQueueItems(host);
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    host.chatError = "Selected pane error";
+
+    await resumeStoredChatOutboxes(host);
+
+    expect(requestCalls(host.request, "sessions.compact")).toEqual([]);
+    expect(owner.locate(host, "legacy-compact")?.item).toMatchObject({ sendState: "waiting-idle" });
+    expect(host.chatError).toBe("Selected pane error");
+    host.sessionKey = fallback;
+    owner.syncHost(host);
+    await resumeStoredChatOutboxes(host);
+    expect(requestCalls(host.request, "sessions.compact").map(([, params]) => params)).toEqual([
+      { key: fallback },
+    ]);
+    expect(owner.locate(host, "legacy-compact")).toBeUndefined();
+  });
+
+  it.each(["current", "route", "physical session", "connection"] as const)(
+    "keeps a queued command owned across history recovery (%s)",
+    async (change) => {
+      const selected = "agent:main:main:thread:$Ab";
+      const sibling = "agent:main:main:thread:$ab";
+      const started = createDeferred();
+      const history = createDeferred<ReturnType<typeof idleChatHistory>>();
+      const host = makeChatHost({
+        sessionKey: selected,
+        currentSessionId: "physical-before-history",
+        chatQueue: [
+          {
+            ...createQueuedLocalCommand("recover-compact", "/compact", { sessionKey: selected }),
+            routingSessionKey: selected,
+            sendState: "waiting-idle",
+          },
+        ],
+        requestHandlers: {
+          "chat.history": () => {
+            started.resolve();
+            return history.promise;
+          },
+          "sessions.compact": { ok: true, compacted: true },
+        },
+      });
+      admitHostQueueItems(host);
+      const owner = chatOutboxOwner(host);
+      onTestFinished(owner.subscribe(host));
+      const draining = resumeStoredChatOutboxes(host);
+      onTestFinished(async () => {
+        history.resolve(idleChatHistory(selected));
+        await draining;
+      });
+      await awaitGateBeforeSettlement(
+        started.promise,
+        draining,
+        "queued command did not request recovery history",
+      );
+      if (change === "route") {
+        host.sessionKey = sibling;
+      } else if (change === "physical session") {
+        host.currentSessionId = "physical-after-history";
+      } else if (change === "connection") {
+        host.connectionEpoch += 1;
+      }
+      host.chatError = "Current pane error";
+      history.resolve(idleChatHistory(selected));
+      await draining;
+
+      if (change === "current") {
+        expect(requestCalls(host.request, "sessions.compact").map(([, params]) => params)).toEqual([
+          { key: selected },
+        ]);
+        expect(owner.locate(host, "recover-compact")).toBeUndefined();
+      } else {
+        expect(requestCalls(host.request, "sessions.compact")).toEqual([]);
+        expect(owner.locate(host, "recover-compact")?.item).toMatchObject({
+          sendState: "waiting-idle",
+        });
+        expect(host.chatError).toBe("Current pane error");
+        if (change === "route") {
+          host.sessionKey = selected;
+          owner.syncHost(host);
+          await resumeStoredChatOutboxes(host);
+          expect(
+            requestCalls(host.request, "sessions.compact").map(([, params]) => params),
+          ).toEqual([{ key: selected }]);
+          expect(owner.locate(host, "recover-compact")).toBeUndefined();
+        }
+      }
+    },
+  );
+});
