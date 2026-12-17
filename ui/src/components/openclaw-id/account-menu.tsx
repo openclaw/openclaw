@@ -1,4 +1,5 @@
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
+import type { ApplicationGateway } from "../../app/gateway.ts";
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import { registerOpenClawIdEnglish } from "../../i18n/locales/en-openclaw-id.ts";
 import { copyToClipboard } from "../../lib/clipboard.ts";
@@ -33,6 +34,7 @@ const SIGN_OUT = `${VALUE_PREFIX}sign-out`;
 const COPY_LINK = `${VALUE_PREFIX}copy-link`;
 const MOVE_KEYS = `${VALUE_PREFIX}move-keys`;
 const PUBLISH_KEYS = `${VALUE_PREFIX}publish-keys`;
+const RESET = `${VALUE_PREFIX}reset`;
 const UNLINK = `${VALUE_PREFIX}unlink`;
 
 export function openClawIdMenuIdentity(status: OpenClawIdStatusResult) {
@@ -218,10 +220,15 @@ export function openClawIdMenuEntries(
   status: OpenClawIdStatusResult | null,
   publication?: OpenClawIdPublication | null,
   copied: () => boolean = () => false,
+  canReset = false,
 ): MenuEntry[] {
   if (!status || status.status.state === "off") {
     return [];
   }
+  const reset =
+    canReset && status.channel === "local_operator" && status.link.linked
+      ? renderSidebarMenuAction(RESET, t("openclawId.resetRemoteAccess"), "key")
+      : null;
   const standbyWarning = status.channel === "local_operator" ? standbyRow(status) : null;
   if (status.channel !== "tunnel" && !openClawIdAccount()) {
     const blocker = !status.accountSignIn
@@ -277,7 +284,7 @@ export function openClawIdMenuEntries(
           </button>
         ),
       },
-      ...unlinkEntries(status),
+      ...(reset ? [reset] : unlinkEntries(status)),
     ];
   }
   const card: MenuEntry[] = [];
@@ -383,7 +390,9 @@ export function openClawIdMenuEntries(
       items: card,
     },
   ];
-  if (status.channel === "local_operator" && status.link.linked && openClawIdAccount()) {
+  if (reset) {
+    entries.push(reset);
+  } else if (status.channel === "local_operator" && status.link.linked && openClawIdAccount()) {
     entries.push(...keyAttentionEntries(status, publication));
     entries.push(renderSidebarMenuAction(MOVE_KEYS, t("openclawId.moveToNewKeys"), "key"));
     entries.push(...unlinkEntries(status));
@@ -496,6 +505,7 @@ export function selectOpenClawIdMenuValue(
     status: OpenClawIdStatusResult | null;
     client: GatewayBrowserClient | null | undefined;
     basePath: string;
+    resetGateway?: ApplicationGateway;
     onKeysChanged?: () => void;
     onLinkCopied?: () => void;
   },
@@ -563,6 +573,21 @@ export function selectOpenClawIdMenuValue(
     );
   } else if (value === MAKE_REACHABLE && client && status?.services.loaderDomain) {
     startMakeReachable(client, status.services.loaderDomain, status);
+  } else if (
+    value === RESET &&
+    client &&
+    status.channel === "local_operator" &&
+    status.link.linked &&
+    context.resetGateway
+  ) {
+    const gateway = context.resetGateway;
+    const revision = gateway.connectionRevision;
+    openDialog(async () => {
+      const { showResetDialog } = await retryControlUiImport(() => import("./reset-dialog.tsx"));
+      if (await showResetDialog({ client, gateway, revision })) {
+        context.onKeysChanged?.();
+      }
+    });
   } else if (value === MOVE_KEYS && client && status.link.hostname) {
     const signedIn = localSignedIn(status);
     const hostname = status.link.hostname;

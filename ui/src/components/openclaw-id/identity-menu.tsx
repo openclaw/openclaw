@@ -38,6 +38,25 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
         .catch(() => null) ?? null,
     { loadingValue: null },
   );
+  const canReset = createMemo(
+    async () => {
+      const current = status();
+      const owner = connection();
+      if (
+        !owner ||
+        current?.channel !== "local_operator" ||
+        !current.link.linked ||
+        current.status.state === "off"
+      ) {
+        return false;
+      }
+      return owner.client.request<{ state: string }>("openclawId.reset", { action: "status" }).then(
+        (result) => Boolean(result.state),
+        () => false,
+      );
+    },
+    { loadingValue: false },
+  );
   const publication = createMemo(() => {
     const owner = connection();
     const current = status();
@@ -69,11 +88,12 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
     }
     return {
       identity: openClawIdMenuIdentity(current),
-      entries: openClawIdMenuEntries(current, publication()?.(), copied),
+      entries: openClawIdMenuEntries(current, publication()?.(), copied, canReset()),
       signOut: openClawIdSignOutEntries(current),
       onSelect: (value: string) =>
         selectOpenClawIdMenuValue(value, {
           status: status(),
+          resetGateway: canReset() ? context.gateway : undefined,
           client: context.gateway.snapshot.client,
           basePath: props.basePath,
           onLinkCopied: () => {
