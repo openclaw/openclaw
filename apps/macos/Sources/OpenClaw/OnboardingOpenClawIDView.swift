@@ -120,11 +120,25 @@ struct OnboardingOpenClawIDContent: View {
         case .signIn:
             self.heading("Sign in with OpenClaw ID", subtitle: "Find the claws you own or were invited to.")
             Image(systemName: "person.crop.circle").font(.system(size: 56)).foregroundStyle(.tint)
-            Button("Sign in") { self.action(.signIn) }
+            Button("Recover after a reset…") { self.action(.importV2Approval) }
                 .buttonStyle(.borderedProminent).disabled(self.unavailableReason != nil)
+            Button("Sign in") { self.action(.signIn) }
+                .disabled(self.unavailableReason != nil)
             if let unavailableReason {
                 Text(unavailableReason).font(.callout).foregroundStyle(.secondary)
             }
+        case let .confirmV2(claw, peer):
+            self.heading("Recover access to \(claw)", subtitle: "Check the address against your approved reset.")
+            self.row(
+                "This Mac’s public relay ID",
+                detail: "Register this ID with the Gateway before continuing. It does not grant access by itself.",
+                icon: "laptopcomputer")
+            Text(verbatim: peer).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            self.note("Sign in as the owner and choose the new kit. The kit stays on this Mac.", font: .callout)
+            Button("Sign in and choose kit…") { self.action(.recoverV2) }.buttonStyle(.borderedProminent)
+            Button("Back") { self.action(.cancelV2) }.buttonStyle(.link)
+        case let .connectedV2(claw):
+            self.heading("Opening \(claw)", subtitle: "This Mac can use chat and the dashboard without running tools.")
         case let .claws(account, claws):
             self.heading("Which claw?", subtitle: "Signed in as \(account).")
             if claws.isEmpty {

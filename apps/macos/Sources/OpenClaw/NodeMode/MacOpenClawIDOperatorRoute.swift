@@ -19,6 +19,7 @@ struct MacOpenClawIDOperatorCredential: Sendable {
     let verifiedTarget: @Sendable () async throws -> (serverKey: String, relayURL: URL)
     /// Releases enrollment-owned resources (such as a trust store) after the route retires.
     let close: @Sendable () async -> Void
+    var channel: OpenClawIDV2Channel? = nil
 }
 
 /// One live operator route: the tunnel the primary Gateway connection uses directly, and the
@@ -161,19 +162,25 @@ final class MacOpenClawIDOperatorRoute {
             try authority.check()
             let endpoint = try await OpenClawIDNodeNativeEndpoint.bind(
                 identity: credential.identity, relayURL: relayURL)
-            let tunnel = OpenClawIDNodeTunnel(
-                endpoint: endpoint,
-                verifiedServerKey: {
-                    let refreshed = try await credential.verifiedTarget()
-                    // The endpoint and tunnel bind one relay; a moved relay needs a new route.
-                    guard refreshed.relayURL == relayURL else {
-                        onInvalidated()
-                        throw OpenClawIDNodeTransportError.closed
-                    }
-                    return refreshed.serverKey
-                },
-                relayURL: relayURL)
+            let tunnel: OpenClawIDNodeTunnel
+            if let channel = credential.channel {
+                tunnel = OpenClawIDNodeTunnel(endpoint: endpoint, channel: channel, relayURL: relayURL)
+            } else {
+                tunnel = OpenClawIDNodeTunnel(
+                    endpoint: endpoint,
+                    verifiedServerKey: {
+                        let refreshed = try await credential.verifiedTarget()
+                        guard refreshed.relayURL == relayURL else {
+                            onInvalidated()
+                            throw OpenClawIDNodeTransportError.closed
+                        }
+                        return refreshed.serverKey
+                    },
+                    relayURL: relayURL)
+            }
             do {
+                if credential.channel != nil { try await tunnel.authenticate() }
+                try authority.check()
                 let proxy = try await MacOpenClawIDDashboardProxy.start(
                     tunnel: tunnel, logicalOrigin: origin, onUnexpectedStop: onInvalidated)
                 do {

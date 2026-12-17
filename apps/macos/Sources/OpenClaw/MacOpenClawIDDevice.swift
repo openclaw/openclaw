@@ -4,7 +4,7 @@ import OpenClawKit
 /// This Mac as an OpenClaw ID device of one claw. Preferences select it; D, W and W_node live in
 /// their own Keychain items and the pin and restart inputs in the native trust store.
 struct MacOpenClawIDDevice: Equatable {
-    enum Approval: String { case device, recoveryKit, invite }
+    enum Approval: String { case device, recoveryKit, invite, recoveryV2 }
 
     let hostname: String
     let clawID: String
@@ -80,6 +80,11 @@ final class MacOpenClawIDDeviceStore {
             approvedWith: approval,
             memberRole: fields["memberRole"],
             memberAccountID: fields["memberAccountID"])
+    }
+
+    func requiresV2(hostname: String, clawID: String) -> Bool {
+        guard let saved = self.load(), saved.approvedWith == .recoveryV2 else { return false }
+        return saved.hostname == hostname || saved.clawID == clawID
     }
 
     func save(_ device: MacOpenClawIDDevice?) {
@@ -198,7 +203,8 @@ final class MacOpenClawIDDeviceStore {
 
     /// The node coordinator's selection for this device's W_node, if it runs tools.
     func nodeTarget(_ device: MacOpenClawIDDevice) -> MacNodeOpenClawIDTarget? {
-        device.nodeEnrollmentID.map {
+        guard device.approvedWith != .recoveryV2 else { return nil }
+        return device.nodeEnrollmentID.map {
             MacNodeOpenClawIDTarget(
                 hostname: device.hostname,
                 enrollmentID: $0,
@@ -214,6 +220,17 @@ final class MacOpenClawIDDeviceStore {
         guard let device = self.load() else { return nil }
         let databaseURL = self.databaseURL
         return .init(id: device.deviceEnrollmentID, hostname: device.hostname) {
+            if device.approvedWith == .recoveryV2 {
+                let store = OpenClawIDNodeNativeTrustStore(
+                    databaseURL: databaseURL, enrollmentID: device.deviceEnrollmentID, assertCurrent: {})
+                let saved = try await OpenClawIDV2Credential.restore(
+                    enrollmentID: device.deviceEnrollmentID, hostname: device.hostname, clawID: device.clawID,
+                    discoveryOrigin: device.discoveryOrigin, store: store)
+                await store.close()
+                return MacOpenClawIDOperatorCredential(
+                    identity: saved.identity, verifiedTarget: { (saved.serverKey, saved.relayURL) },
+                    close: {}, channel: saved.channel)
+            }
             let peer = try await OpenClawIDNodeIdentity.loadOrCreate(store: OpenClawIDNodeIdentityKeychainStore(
                 enrollmentID: device.deviceEnrollmentID, purpose: .devicePeer))
             let store = OpenClawIDNodeNativeTrustStore(
@@ -251,7 +268,8 @@ final class MacOpenClawIDDeviceStore {
 
     /// D for this device's own membership writes; it never crosses the node bridge.
     func deviceKey(_ device: MacOpenClawIDDevice) async throws -> OpenClawIDNodeIdentity {
-        try await OpenClawIDNodeIdentity.loadOrCreate(store: OpenClawIDNodeIdentityKeychainStore(
+        guard device.approvedWith != .recoveryV2 else { throw OpenClawIDNodeEnrollmentError.unsupportedVersion }
+        return try await OpenClawIDNodeIdentity.loadOrCreate(store: OpenClawIDNodeIdentityKeychainStore(
             enrollmentID: device.deviceEnrollmentID, purpose: .device))
     }
 
@@ -262,6 +280,7 @@ final class MacOpenClawIDDeviceStore {
 
     /// Deletes D and W (and W_node) of one enrollment from the Keychain.
     static func forgetKeys(device: UUID, node: UUID? = nil) async {
+        OpenClawIDV2Credential.forget(enrollmentID: device)
         var stores = [
             OpenClawIDNodeIdentityKeychainStore(enrollmentID: device, purpose: .device),
             OpenClawIDNodeIdentityKeychainStore(enrollmentID: device, purpose: .devicePeer),

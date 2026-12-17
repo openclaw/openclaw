@@ -4,6 +4,7 @@ import SwiftUI
 /// What Settings shows about this Mac's OpenClaw ID access. Display data only.
 enum OpenClawIDSettingsPresentation: Equatable {
     case signIn(removal: MacOpenClawIDRemoval?)
+    case remoteOwner(claw: String)
     /// Connected through another route (Tailscale, token, SSH); offer to switch.
     case migrate(claw: String, route: String, address: String)
     /// `needsSignIn`: without a node, the route re-reads the claw with the person's Discovery
@@ -55,6 +56,9 @@ final class OpenClawIDSettingsModel {
     func presentation(state: AppState) -> OpenClawIDSettingsPresentation? {
         _ = self.revision
         let device = InstanceIdentity.displayName
+        if let enrolled = self.store.load(), enrolled.approvedWith == .recoveryV2 {
+            return .remoteOwner(claw: enrolled.hostname)
+        }
         if let enrolled = self.store.load(), enrolled.memberRole != nil {
             return .member(
                 claw: enrolled.hostname,
@@ -172,7 +176,8 @@ final class OpenClawIDSettingsModel {
     }
 
     private func startTools() async throws {
-        guard var device = self.store.load(), device.nodeEnrollmentID == nil else { return }
+        guard var device = self.store.load(), device.approvedWith != .recoveryV2,
+              device.nodeEnrollmentID == nil else { return }
         let nodeID = UUID()
         let node = try await OpenClawIDNodeIdentity.loadOrCreate(
             store: OpenClawIDNodeIdentityKeychainStore(enrollmentID: nodeID, purpose: .node))
@@ -275,6 +280,14 @@ struct OpenClawIDSettingsSection: View {
                     }
                     .buttonStyle(.borderedProminent)
                 }
+            case let .remoteOwner(claw):
+                self.header(
+                    "Your device on \(claw)", detail: "Chat and dashboard access only. This Mac doesn’t run tools.",
+                    icon: "checkmark.seal.fill")
+                HStack {
+                    Button("Open Dashboard") { self.model.retryPrimarySelection() }
+                    Button("Recover after a reset…") { MacOpenClawIDSignInPresenter.shared.present() }
+                }.disabled(self.model.busy)
             case let .owner(claw, device, runsTools, approvedWith, needsSignIn):
                 self.header(
                     "\(device) · Your device on \(claw)",

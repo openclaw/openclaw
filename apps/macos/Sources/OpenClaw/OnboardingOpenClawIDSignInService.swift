@@ -23,6 +23,10 @@ struct OnboardingOpenClawIDSignInEnvironment {
         OpenClawIDNodeNativeTrustStore(databaseURL: $0, enrollmentID: $1, assertCurrent: {})
     }
 
+    var readV2File: (_ approval: Bool) async throws -> Data? = { approval in
+        try await OnboardingOpenClawIDSignInService.chooseV2File(approval: approval)
+    }
+
     var readKitFile: () async -> String? = { await OnboardingOpenClawIDSignInService.chooseKitFile() }
     /// The copied invite link, read only when the person chooses Paste and never kept in view state.
     var readInviteLink: () -> String? = { NSPasteboard.general.string(forType: .string) }
@@ -61,6 +65,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     private let databaseURL: URL
     private var session: OpenClawIDDiscoverySession?
     private var freshLogin = false
+    private var recovery: OpenClawIDV2Enrollment?
     private var claws: [OpenClawIDDiscoveryClaw] = []
     private var claw: OpenClawIDDiscoveryClaw?
     private var approval: Task<(MacOpenClawIDDevice, OpenClawIDDiscoverySession), Error>?
@@ -150,6 +155,16 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     func perform(_ action: OnboardingOpenClawIDAction) async throws -> OnboardingOpenClawIDStep {
         if let step = try await self.performMemberJoin(action) { return step }
         switch action {
+        case .importV2Approval:
+            guard self.configuration != nil, let data = try await self.environment.readV2File(true) else { return .signIn }
+            let enrollment = try OpenClawIDV2Enrollment(approval: data)
+            self.recovery = enrollment
+            return .confirmV2(claw: enrollment.hostname, peer: enrollment.peerKey)
+        case .recoverV2:
+            return try await self.recoverV2()
+        case .cancelV2:
+            self.cancel()
+            return .signIn
         case .pasteNodeInvitation, .requestNode:
             return try await self.nodeInvitations.perform(action)
         case .checkApproval where self.approval == nil:
@@ -200,6 +215,7 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     }
 
     func cancel() {
+        self.recovery = nil
         self.environment.cancelSignIn()
         self.approval?.cancel()
         self.approval = nil
@@ -216,6 +232,34 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
 
     private func discovery(_ configuration: MacOpenClawIDConfiguration) -> OpenClawIDDiscoveryAccount {
         .init(origin: configuration.discoveryOrigin, http: self.environment.discovery(configuration))
+    }
+
+    private func recoverV2() async throws -> OnboardingOpenClawIDStep {
+        guard let configuration, let recovery else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+        let token: String
+        do {
+            token = try await self.environment.signIn(true)
+        } catch MacOpenClawIDSignInError.cancelled {
+            return .confirmV2(claw: recovery.hostname, peer: recovery.peerKey)
+        }
+        let discovery = self.discovery(configuration)
+        let session = try await discovery.createSession(idToken: token)
+        guard let data = try await self.environment.readV2File(false) else {
+            return .confirmV2(claw: recovery.hostname, peer: recovery.peerKey)
+        }
+        guard let kit = String(bytes: data, encoding: .utf8) else { throw OpenClawIDNodeEnrollmentError.malformed }
+        let id = try await recovery.recover(
+            kit: kit, session: session, idToken: token, discovery: discovery, databaseURL: self.databaseURL)
+        guard !Task.isCancelled, self.recovery?.peerKey == recovery.peerKey else {
+            OpenClawIDV2Credential.forget(enrollmentID: id)
+            throw CancellationError()
+        }
+        self.recovery = nil
+        let device = MacOpenClawIDDevice(
+            hostname: recovery.hostname, clawID: recovery.clawID, discoveryOrigin: configuration.discoveryOrigin,
+            deviceEnrollmentID: id, nodeEnrollmentID: nil, approvedWith: .recoveryV2)
+        self.environment.install(device, session)
+        return .connectedV2(claw: device.hostname)
     }
 
     private func signIn() async throws -> OnboardingOpenClawIDStep {
@@ -237,7 +281,9 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
 
     private func refreshClaws() async throws -> OnboardingOpenClawIDStep {
         guard let configuration, let session else { return .signIn }
-        self.claws = try await self.discovery(configuration).listClaws(session)
+        self.claws = try await self.discovery(configuration).listClaws(session).filter {
+            !self.environment.store.requiresV2(hostname: $0.hostname, clawID: $0.id)
+        }
         let account = session.email ?? session.accountID
         guard !self.claws.isEmpty else { return .problem(.notInvited(account: account)) }
         let claws = self.claws.map {
@@ -437,7 +483,8 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
     /// The saved member request of this account, if any. The wait checks admission before it
     /// treats an old request as expired: an owner may have approved it while this Mac was closed.
     private func resumeJoin(session: OpenClawIDDiscoverySession) async -> OnboardingOpenClawIDStep? {
-        guard let join = self.environment.store.pendingJoin(), join.accountID == session.accountID else { return nil }
+        guard let join = self.environment.store.pendingJoin(), join.accountID == session.accountID,
+              !self.environment.store.requiresV2(hostname: join.hostname, clawID: join.clawID) else { return nil }
         self.pending = join
         return .memberPending(claw: join.hostname, device: self.environment.deviceName())
     }
@@ -471,6 +518,9 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
         do {
             clawID = try await client.clawID(hostname: link.hostname, session: session)
         } catch OpenClawIDNodeEnrollmentError.wrongHost {
+            return .problem(.inviteInvalid)
+        }
+        guard !self.environment.store.requiresV2(hostname: link.hostname, clawID: clawID) else {
             return .problem(.inviteInvalid)
         }
         let store = self.environment.keyStore
@@ -597,6 +647,25 @@ final class OnboardingOpenClawIDSignInService: OnboardingOpenClawIDService {
 
     private static func spaced(_ code: String) -> String {
         code.count == 6 ? "\(code.prefix(3)) \(code.suffix(3))" : code
+    }
+
+    static func chooseV2File(approval: Bool) async throws -> Data? {
+        guard AppLaunchRuntimePlan.current.allowsActivation else { return nil }
+        let panel = NSOpenPanel()
+        panel.message = approval ? "Choose the trusted device approval from your reset." : "Choose your new recovery kit."
+        panel.allowedContentTypes = [.json, .plainText, .data]
+        panel.allowsMultipleSelection = false
+        let response = await withCheckedContinuation { continuation in
+            panel.begin { continuation.resume(returning: $0) }
+        }
+        guard response == .OK, let url = panel.url else { return nil }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        let limit = approval ? 262144 : 32768
+        guard let data = try file.read(upToCount: limit + 1), data.count <= limit else {
+            throw OpenClawIDNodeEnrollmentError.malformed
+        }
+        return data
     }
 
     /// The recovery code from a saved kit file. The file is read once and not kept.

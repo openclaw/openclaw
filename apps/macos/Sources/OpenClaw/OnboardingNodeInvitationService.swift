@@ -15,6 +15,7 @@ final class OnboardingNodeInvitationService: OnboardingOpenClawIDService {
 
     private let databaseURL: URL
     private let readInvitation: () throws -> String
+    private let requiresV2: (String, String) -> Bool
     private let describeNode: () async throws -> OpenClawIDNodeEnrollmentDescription
     private let identityStore: (UUID) -> any OpenClawIDNodeIdentityStore
     private let http: any OpenClawIDNodeEnrollmentHTTP
@@ -40,6 +41,7 @@ final class OnboardingNodeInvitationService: OnboardingOpenClawIDService {
                 }
                 return link
             },
+            requiresV2: { MacOpenClawIDDeviceStore.shared.requiresV2(hostname: $0, clawID: $1) },
             describeNode: { try await MacNodeModeCoordinator.shared.openClawIDEnrollmentDescription() },
             install: {
                 MacNodeModeCoordinator.shared.selectOpenClawIDTarget($0)
@@ -52,6 +54,7 @@ final class OnboardingNodeInvitationService: OnboardingOpenClawIDService {
         databaseURL: URL,
         unavailableReason: String? = nil,
         readInvitation: @escaping () throws -> String,
+        requiresV2: @escaping (String, String) -> Bool = { _, _ in false },
         describeNode: @escaping () async throws -> OpenClawIDNodeEnrollmentDescription,
         identityStore: @escaping (UUID) -> any OpenClawIDNodeIdentityStore = {
             OpenClawIDNodeIdentityKeychainStore(enrollmentID: $0)
@@ -64,6 +67,7 @@ final class OnboardingNodeInvitationService: OnboardingOpenClawIDService {
         self.databaseURL = databaseURL
         self.unavailableReason = unavailableReason
         self.readInvitation = readInvitation
+        self.requiresV2 = requiresV2
         self.describeNode = describeNode
         self.identityStore = identityStore
         self.http = http
@@ -92,6 +96,9 @@ final class OnboardingNodeInvitationService: OnboardingOpenClawIDService {
                 ? nil : try OpenClawIDNodeEnrollmentLink.discoveryOrigin(discoveryOrigin)
             let invitation = try self.readInvitation()
             let link = try OpenClawIDNodeEnrollmentLink(invitation)
+            guard !self.requiresV2(link.hostname, link.clawID) else {
+                throw OpenClawIDNodeEnrollmentError.unsupportedVersion
+            }
             guard let origin = entered ?? link.discoveryOrigin else {
                 throw OpenClawIDNodeEnrollmentError.discoveryOriginRequired
             }

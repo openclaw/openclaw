@@ -23,6 +23,37 @@ struct OnboardingOpenClawIDSignInTests {
         #expect(service.accountUnavailableReason != nil)
     }
 
+    @Test func `a v1 approval cannot start reset recovery or trigger legacy sign in`() async throws {
+        var environment = Self.environment(http: Discovery())
+        environment.readV2File = { _ in Data(#"{"v":1,"root":"fp:old"}"#.utf8) }
+        environment.signIn = { _ in
+            Issue.record("A legacy approval must not reach sign-in")
+            throw MacOpenClawIDSignInError.refused
+        }
+        let service = OnboardingOpenClawIDSignInService(
+            configuration: Self.configuration, databaseURL: Self.database(), nodeInvitations: Self.nodeInvitations(),
+            environment: environment)
+        await #expect(throws: OpenClawIDNodeEnrollmentError.malformed) {
+            try await service.perform(.importV2Approval)
+        }
+        await #expect(throws: OpenClawIDNodeEnrollmentError.notAdmitted) {
+            try await service.perform(.recoverV2)
+        }
+    }
+
+    @Test func `saved v2 claw never supplies a v1 node target or device key`() async throws {
+        let store = Self.environment(http: Discovery()).store
+        let device = MacOpenClawIDDevice(
+            hostname: "studio.example.test", clawID: "studio", discoveryOrigin: Self.configuration.discoveryOrigin,
+            deviceEnrollmentID: UUID(), nodeEnrollmentID: UUID(), approvedWith: .recoveryV2)
+        store.save(device)
+        defer { store.save(nil) }
+        #expect(store.requiresV2(hostname: device.hostname, clawID: "other"))
+        #expect(store.requiresV2(hostname: "other.example.test", clawID: device.clawID))
+        #expect(store.nodeTarget(device) == nil)
+        await #expect(throws: OpenClawIDNodeEnrollmentError.unsupportedVersion) { try await store.deviceKey(device) }
+    }
+
     @Test func `callback must carry this attempt's state and issuer`() throws {
         let issuer = Self.configuration.issuer
         let good =
