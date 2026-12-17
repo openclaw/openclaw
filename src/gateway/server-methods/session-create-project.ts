@@ -273,14 +273,15 @@ export function prepareSessionWorkspace(params: {
   let workspaceReady = false;
   const { agentId, storePath, cfg } = session;
   const admitted = admission.admittedSessionEntry;
+  const selection = admitted ?? entry;
   const previewKey = JSON.stringify([
     storePath,
     agentId,
     sessionKey,
-    entry.sessionId,
-    entry.lifecycleRevision,
-    entry.projectId,
-    entry.pendingWorktree,
+    selection.sessionId,
+    selection.lifecycleRevision,
+    selection.projectId,
+    selection.pendingWorktree,
     resolveManagedWorktreeRoot(process.env, cfg.worktreeRoot),
   ]);
   const prepare = async (promote?: CheckoutPreview) => {
@@ -297,7 +298,6 @@ export function prepareSessionWorkspace(params: {
         !admitted.worktree &&
         !admitted.spawnedBy &&
         !admitted.pendingProjectGitUrl &&
-        admitted.lifecycleRevision === entry.lifecycleRevision &&
         admitted.projectId === entry.projectId &&
         isDeepStrictEqual(admitted.pendingWorktree, entry.pendingWorktree) &&
         readGitMetadataDirectories(admitted.pendingWorktree.workspace)?.commonDir ===
