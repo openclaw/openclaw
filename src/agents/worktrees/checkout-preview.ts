@@ -181,7 +181,7 @@ export async function prepareCheckoutPreview(params: {
     }
     return entries;
   }
-  const preparing = new Map<string, Promise<boolean>>();
+  const preparing = new Map<string, Promise<boolean | Buffer>>();
   let restoreIndex: Promise<void> | undefined;
   async function prepareRead(file: string) {
     if (!isPathInside(directory, file) || (await worktreePathExists(file))) {
@@ -213,12 +213,7 @@ export async function prepareCheckoutPreview(params: {
           .digest("hex");
         if (oid === entry.oid) {
           params.assertCurrent?.();
-          await fs.mkdir(path.dirname(file), { recursive: true });
-          await fs.writeFile(file, source.buffer, {
-            flag: "wx",
-            mode: entry.mode === "100755" ? 0o755 : 0o644,
-          });
-          return true;
+          return source.buffer;
         }
       }
     }
@@ -256,12 +251,21 @@ export async function prepareCheckoutPreview(params: {
       return {
         [Symbol.dispose]() {
           readers.delete(read.promise);
+          if (readers.size === 0) {
+            preparing.clear();
+          }
           read.resolve();
         },
       };
     },
     prepareRead(file: string) {
-      return getOrCreatePromise(preparing, file, () => prepareRead(file), { evictOnSettled: true });
+      return getOrCreatePromise(preparing, file, () => prepareRead(file), {
+        cacheRejections: false,
+      });
+    },
+    async readBuffer(file: string) {
+      const prepared = await preparing.get(file);
+      return Buffer.isBuffer(prepared) ? prepared : undefined;
     },
     async readDirectory(file: string) {
       if (!isPathInside(directory, file)) {

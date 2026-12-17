@@ -10,6 +10,7 @@ export type AgentWorkspaceReadiness = Readonly<{
     | "canonicalWorkspaceDir"
     | "projectKey"
     | "prepareRead"
+    | "readBuffer"
     | "readDirectory"
     | "retainRead"
     | "disposed"

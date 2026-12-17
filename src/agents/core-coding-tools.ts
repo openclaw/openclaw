@@ -347,6 +347,7 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             modelHasVision: options.modelHasVision,
           },
           resolveSelectedSkillRead,
+          preview?.readBuffer,
         );
     const guarded = options.workspaceOnly
       ? wrapToolWorkspaceRootGuardWithOptions(

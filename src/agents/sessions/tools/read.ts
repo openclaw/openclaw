@@ -445,6 +445,7 @@ function createReadToolDefinitionInternal(
   cwd: string,
   options?: ReadToolOptions,
   resolveSkillRoot?: (absolutePath: string) => SkillReadPath | undefined,
+  readPreview?: (absolutePath: string) => Promise<Buffer | undefined>,
 ): ToolDefinition<typeof readToolInputSchema, ReadToolDetails> {
   const autoResizeImages = options?.autoResizeImages ?? true;
   const ops = options?.operations ?? defaultReadOperations;
@@ -500,6 +501,14 @@ function createReadToolDefinitionInternal(
                 async () => {
                   const absoluteInputPath = await inputPathResolution;
                   const skillRoot = resolveSkillRoot?.(absoluteInputPath);
+                  if (!skillRoot && readPreview) {
+                    const verified = await readPreview(absoluteInputPath);
+                    if (verified) {
+                      assertFileToolNotAborted(signal);
+                      capture = sourceCapture?.forPath(absoluteInputPath);
+                      return { absolutePath: absoluteInputPath, buffer: verified, text: undefined };
+                    }
+                  }
                   const selectedPath = (candidate: string) => {
                     const selected = resolveSkillRoot?.(candidate);
                     if (!selected) {
@@ -757,8 +766,11 @@ export function createSkillRootReadTool(
   cwd: string,
   options: ReadToolOptions,
   resolveSkillRoot: (absolutePath: string) => SkillReadPath | undefined,
+  readPreview?: (absolutePath: string) => Promise<Buffer | undefined>,
 ): AgentTool<typeof readToolInputSchema, ReadToolDetails> {
-  return wrapToolDefinition(createReadToolDefinitionInternal(cwd, options, resolveSkillRoot));
+  return wrapToolDefinition(
+    createReadToolDefinitionInternal(cwd, options, resolveSkillRoot, readPreview),
+  );
 }
 
 export function createReadTool(
