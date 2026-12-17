@@ -91,6 +91,7 @@ import {
   selectLiveRestartResumeSessions,
   type SessionIdentity,
 } from "./session-restart-resume-selection.js";
+import { settleRestartStoreMetadata } from "./session-restart-resume-settlement.js";
 import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
@@ -445,12 +446,13 @@ export async function resumeMarkedSessions(
 
 async function resumeRestartStore(
   { context, signal, log }: RestartResumeParams,
-  { target, entries, orphaned, outOfScope, windows, sessions }: PreparedRestartStore,
+  store: PreparedRestartStore,
   deferred: Map<string, () => Promise<void>>,
   background: { turn: Promise<void>; drained: Deferred },
   predecessors: ReadonlyMap<string, PreparedRestartSession>,
   previousCustody: Map<string, () => Promise<RestartCompletionCustody>>,
 ): Promise<boolean> {
+  const { target, entries, orphaned, outOfScope, windows, sessions } = store;
   let completed = true;
   const summary = createRestartResumeSummary("startup");
   const entriesByKey = new Map(entries.map((row) => [row.sessionKey, row.entry]));
@@ -485,6 +487,12 @@ async function resumeRestartStore(
     for (const sessionKey of entriesByKey.keys()) {
       previousCustody.set(sessionKey, () => prepareCustody(sessionKey));
     }
+    const settledMetadata = await settleRestartStoreMetadata(
+      { signal, log },
+      store,
+      predecessors,
+      summary.record,
+    );
     const resumeEntry = async (
       sessionKey: string,
       snapshotEntry: InternalSessionEntry,
@@ -892,6 +900,9 @@ async function resumeRestartStore(
       return work;
     };
     for (const [sessionKey, { requested }] of sessions) {
+      if (settledMetadata.has(sessionKey)) {
+        continue;
+      }
       void requested.promise
         .then(async () => {
           if (!acceptingRequests || signal.aborted || executing.has(sessionKey)) {
@@ -904,7 +915,7 @@ async function resumeRestartStore(
     try {
       await background.turn;
       for (const sessionKey of sessions.keys()) {
-        if (!executing.has(sessionKey)) {
+        if (!settledMetadata.has(sessionKey) && !executing.has(sessionKey)) {
           await startSession(sessionKey);
         }
       }

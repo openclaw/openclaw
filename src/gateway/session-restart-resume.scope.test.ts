@@ -1,14 +1,17 @@
 import { expect, it, vi } from "vitest";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import * as sessionAccessor from "../config/sessions/session-accessor.js";
 import {
   appendTranscriptMessage,
   loadExactSessionEntry,
 } from "../config/sessions/session-accessor.js";
 import { stageSessionPendingInput } from "../config/sessions/session-accessor.pending-inputs.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import * as replacementProjection from "../config/sessions/session-accessor.sqlite-replacement-projection.js";
 import { retainSessionColdNavigationInTransaction } from "../config/sessions/session-cold-storage-navigation.js";
 import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
+import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
 import { readSessionPendingInput } from "../config/sessions/session-pending-input-history.js";
 import { createLiveRestartResumeMarker } from "../config/sessions/session-restart-resume-scope.js";
 import {
@@ -25,6 +28,176 @@ import * as systemTurnAuthority from "./session-sharing-authorization-async.js";
 const cfg = { agents: { entries: { main: {} } } };
 const setScope = (scope: string | undefined) =>
   vi.stubEnv("OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE", scope);
+
+function markFinished(target: { agentId: string; sessionKey: string; sessionId: string }) {
+  const entry = {
+    sessionId: target.sessionId,
+    updatedAt: 1,
+    status: "done",
+    lastRunId: target.sessionId,
+  } as const;
+  replaceSessionEntrySync(target, entry);
+  replaceSessionEntrySync(target, {
+    ...entry,
+    resumeAfterRestart: { sourceRunId: target.sessionId },
+  });
+  expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeDefined();
+}
+
+it("settles finished markers in bulk without taking a per-session replacement snapshot", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const targets = Array.from({ length: 12 }, (_, index) => ({
+      agentId: "main",
+      sessionKey: `agent:main:finished-${index}`,
+      sessionId: `finished-${index}`,
+    }));
+    for (const target of targets) {
+      markFinished(target);
+    }
+    using loads = vi.spyOn(sessionAccessor, "applySessionEntryReplacements");
+    const warn = vi.fn();
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn },
+    });
+    expect(warn.mock.calls).toEqual([]);
+    expect(loads).not.toHaveBeenCalled();
+    for (const target of targets) {
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+    }
+  }));
+
+it("keeps committed decisions when restart recovery stops between settlement pages", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const targets = Array.from({ length: 70 }, (_, index) => ({
+      agentId: "main",
+      sessionKey: `agent:main:finished-${String(index).padStart(2, "0")}`,
+      sessionId: `finished-${index}`,
+    }));
+    for (const target of targets) {
+      markFinished(target);
+    }
+    const abort = new AbortController();
+    const settle = replacementProjection.settleSessionEntryExactReplacements;
+    const committed = new Set<string>();
+    using batch = vi
+      .spyOn(replacementProjection, "settleSessionEntryExactReplacements")
+      .mockImplementationOnce(async (params) => {
+        for (const key of await settle(params)) {
+          committed.add(key);
+        }
+        abort.abort(new Error("Gateway stopped between restart settlement pages"));
+        return committed;
+      });
+    const recover = (signal: AbortSignal) =>
+      resumeMarkedSessions({
+        context: createContext([], () => cfg),
+        signal,
+        log: { warn: vi.fn() },
+      });
+    await expect(recover(abort.signal)).rejects.toThrow("Gateway stopped");
+    expect(committed.size).toBeGreaterThan(0);
+    expect(committed.size).toBeLessThan(targets.length);
+    for (const target of targets) {
+      expect(Boolean(loadExactSessionEntry(target)?.entry.resumeAfterRestart)).toBe(
+        !committed.has(target.sessionKey),
+      );
+    }
+    batch.mockClear();
+    await recover(new AbortController().signal);
+    expect(batch.mock.calls.flatMap(([params]) => params.sessionKeys).toSorted()).toEqual(
+      targets.map(({ sessionKey }) => sessionKey).filter((key) => !committed.has(key)),
+    );
+    for (const target of targets) {
+      expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+    }
+  }));
+
+it("rechecks changed lifecycle facts on the normal path after discovery", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const target = { agentId: "main", sessionKey: "agent:main:changed", sessionId: "changed" };
+    markFinished(target);
+    const read = entryReads.readSessionEntrySummariesInWorker;
+    using _ = vi
+      .spyOn(entryReads, "readSessionEntrySummariesInWorker")
+      .mockImplementationOnce(async (params) => {
+        const discovered = await read(params);
+        replaceSessionEntrySync(target, {
+          sessionId: target.sessionId,
+          updatedAt: 2,
+          status: "done",
+          lastRunId: "replacement",
+          resumeAfterRestart: { sourceRunId: "replacement" },
+        });
+        return discovered;
+      });
+    using loads = vi.spyOn(sessionAccessor, "applySessionEntryReplacements");
+    using resume = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    expect(loads).toHaveBeenCalledTimes(1);
+    expect(resume).not.toHaveBeenCalled();
+    expect(loadExactSessionEntry(target)?.entry).toMatchObject({ lastRunId: "replacement" });
+    expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toBeUndefined();
+  }));
+
+it("settles unchanged rows when a run finishes after the replacement snapshot", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    setRuntimeConfigSnapshot(cfg);
+    const changed = { agentId: "main", sessionKey: "agent:main:changing", sessionId: "changing" };
+    const stable = { agentId: "main", sessionKey: "agent:main:finished", sessionId: "finished" };
+    for (const target of [changed, stable]) {
+      markFinished(target);
+    }
+    const settle = replacementProjection.settleSessionEntryExactReplacements;
+    const committed = new Set<string>();
+    using _ = vi
+      .spyOn(replacementProjection, "settleSessionEntryExactReplacements")
+      .mockImplementationOnce(async (params) => {
+        const rows = await settle({
+          ...params,
+          update(current) {
+            const replacements = params.update(current);
+            runOpenClawAgentWriteTransaction(
+              ({ db }) => {
+                db.prepare(
+                  "UPDATE session_nodes SET entry_json = json_patch(entry_json, ?) WHERE session_key = ?",
+                ).run(
+                  JSON.stringify({
+                    lastRunId: "finished-later",
+                    resumeAfterRestart: { sourceRunId: "finished-later" },
+                  }),
+                  changed.sessionKey,
+                );
+              },
+              { agentId: "main" },
+            );
+            return replacements;
+          },
+        });
+        for (const key of rows) {
+          committed.add(key);
+        }
+        return rows;
+      });
+    using loads = vi.spyOn(sessionAccessor, "applySessionEntryReplacements");
+    await resumeMarkedSessions({
+      context: createContext([], () => cfg),
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    expect([...committed]).toEqual([stable.sessionKey]);
+    expect(loads.mock.calls.map(([params]) => params.sessionKeys)).toEqual([[changed.sessionKey]]);
+    expect(loadExactSessionEntry(changed)?.entry).toMatchObject({ lastRunId: "finished-later" });
+    expect(loadExactSessionEntry(changed)?.entry.resumeAfterRestart).toBeUndefined();
+  }));
 
 it("retains the interrupted source across shutdown only within the same pending continuation", () => {
   const entry = { resumeAfterRestart: { scope: "first", sourceRunId: "original" } };
