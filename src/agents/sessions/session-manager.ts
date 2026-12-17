@@ -156,7 +156,7 @@ export class SessionManager extends SessionManagerBranching {
       : null;
   }
 
-  async [sessionManagerReadInitialContext]() {
+  async [sessionManagerReadInitialContext](options?: { historyGuard?: boolean }) {
     const restore = (branch: SessionEntry[]) => {
       const through = this.getHeader()?.inheritedThrough;
       this[sessionManagerInheritedMessages] = through?.length
@@ -173,6 +173,19 @@ export class SessionManager extends SessionManagerBranching {
         : undefined;
       return buildCoreSessionContext(branch);
     };
+    if (
+      options?.historyGuard &&
+      this.boundedContextLimits &&
+      !("compaction" in this.boundedContextLimits)
+    ) {
+      const pressure = this.getHistoryGuardPressure(this.boundedContextLimits);
+      if (pressure.shouldCompact) {
+        await this.loadCompactionHistory();
+        this.historyGuardDropped = pressure.historyDropped;
+        this.preparedInitialContext = undefined;
+        return restore(this[sessionManagerReadTranscriptBranch]());
+      }
+    }
     const prepared = this.preparedInitialContext;
     this.preparedInitialContext = undefined;
     if (

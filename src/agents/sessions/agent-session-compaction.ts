@@ -81,7 +81,7 @@ const unselectedCheckpoint = {
   reason: "The stored checkpoint is outside the selected branch view",
 } as const;
 
-type CompactionReason = "manual" | "threshold";
+type CompactionReason = "manual" | "threshold" | "history_guard";
 type AutomaticCompactionOptions = CompactionRequestConstraints & {
   onSummaryReady?: () => void;
   itemId?: string;
@@ -106,6 +106,7 @@ type CompactionWorkOptions = {
   warmSummary?: WarmCheckpointSummary;
   precomputed?: PromptCacheIdleCompaction;
   summaryTimeoutMs?: number;
+  historyDropped?: boolean;
 };
 
 /** @internal */
@@ -148,6 +149,8 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
     summary: WarmCheckpointSummary | undefined,
     options: {
       timeoutMs: number;
+      reason?: "history_guard";
+      historyDropped?: boolean;
       hooksHandled?: boolean;
       precomputed?: PromptCacheIdleCompaction;
       onError?: (error: unknown) => void;
@@ -351,6 +354,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
         willRetry: false,
         ...(details?.qualityDegraded ? { qualityDegraded: true } : {}),
         ...(details?.summaryRefused ? { summaryRefused: true } : {}),
+        ...(details?.historyDropped ? { historyDropped: true } : {}),
       },
     });
   }
@@ -510,8 +514,9 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
           ),
           previousSummary: preparation.previousSummary,
           historyDropped:
-            this.sessionManager.startsAfterOmittedHistory() &&
-            !pathEntries.some((entry) => entry.type === "compaction"),
+            options.historyDropped ||
+            (this.sessionManager.startsAfterOmittedHistory() &&
+              !pathEntries.some((entry) => entry.type === "compaction")),
         },
         toolNames: this.callableToolNames ?? new Set(tools.map((tool) => tool.name)),
         additionalInstructions: buildCoreCompactionInstructions(
@@ -718,22 +723,29 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
   private async completeAutoCompaction(warm: {
     summary?: WarmCheckpointSummary;
     timeoutMs: number;
+    reason?: "history_guard";
+    historyDropped?: boolean;
     hooksHandled?: boolean;
     precomputed?: PromptCacheIdleCompaction;
     onError?: (error: unknown) => void;
   }): Promise<{ result: CompactionResult; tokensAfter: number } | undefined> {
     const settings = this.settingsManager.getCompactionSettings();
+    const reason = warm.reason ?? "threshold";
     const hooksHandled: { hooksHandled?: true } = warm.hooksHandled ? { hooksHandled: true } : {};
 
     const itemId = generateSessionEntryId();
-    this.emit({ type: "compaction_start", reason: "threshold", itemId, ...hooksHandled });
+    this.emit({ type: "compaction_start", reason, itemId, ...hooksHandled });
     const abortController = new AbortController();
     this.autoCompactionAbortController = abortController;
 
     try {
+      if (warm.reason === "history_guard") {
+        await this.sessionManager.loadCompactionHistory(abortController.signal);
+      }
       const outcome = await this.runCompactionWork({
         itemId,
         mode: "auto",
+        ...(warm.historyDropped ? { historyDropped: true } : {}),
         requestBudget: this.modelWindowRequestBudget(),
         settings,
         signal: abortController.signal,
@@ -744,14 +756,14 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       if (outcome.status !== "completed") {
         this.emit({
           type: "compaction_end",
-          reason: "threshold",
+          reason,
           itemId,
           outcome,
           ...hooksHandled,
         });
         return undefined;
       }
-      this.emitCompletedCompaction("threshold", itemId, outcome, hooksHandled);
+      this.emitCompletedCompaction(reason, itemId, outcome, hooksHandled);
       return outcome;
     } catch (error) {
       if (warm.precomputed?.pendingAppend) {
@@ -760,7 +772,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       if (abortController.signal.aborted) {
         this.emit({
           type: "compaction_end",
-          reason: "threshold",
+          reason,
           itemId,
           outcome: { status: "aborted" },
           ...hooksHandled,
@@ -770,7 +782,7 @@ export abstract class AgentSessionCompaction extends AgentSessionInspection {
       const errorMessage = compactionErrorMessage(error, "compaction failed");
       this.emit({
         type: "compaction_end",
-        reason: "threshold",
+        reason,
         itemId,
         ...hooksHandled,
         outcome: { status: "failed", reason: `Auto-compaction failed: ${errorMessage}` },

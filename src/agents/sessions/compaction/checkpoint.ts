@@ -650,6 +650,7 @@ export async function runCheckpointCompaction(params: {
           ? { latestUnresolvedUserRequest: preparation.latestUnresolvedUserRequest }
           : {}),
         ...(qualityDegraded || source.historyDropped ? { qualityDegraded: true } : {}),
+        ...(source.historyDropped ? { historyDropped: true } : {}),
       },
     };
   };

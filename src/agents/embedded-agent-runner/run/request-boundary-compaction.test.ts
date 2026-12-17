@@ -342,6 +342,8 @@ async function outputResolver(selected: Model, provider?: string | null) {
 async function fixture(
   options: {
     boundary?: boolean;
+    initialHistoryGuard?: boolean;
+    sessionKey?: string;
     toolSafe?: boolean;
     engineRequest?: Parameters<typeof createRequestBoundaryCompaction>[0]["engineRequest"];
     compactBeforeRequest?: (
@@ -377,6 +379,7 @@ async function fixture(
   }
   const { session, modelRegistry, settingsManager } = await createTestSession({
     model: activeModel,
+    initialHistoryGuard: options.initialHistoryGuard,
     extension: options.extension,
     sessionManager,
     systemPrompt,
@@ -445,12 +448,12 @@ async function fixture(
             : {}),
           hookContext: {
             sessionId: session.sessionId,
-            sessionKey: "agent:main:main",
+            sessionKey: options.sessionKey ?? "agent:main:main",
             sessionAgentId: "main",
             workspaceDir: "/tmp/warm-workspace",
           },
           postCompaction: {
-            sessionKey: "agent:main:main",
+            sessionKey: options.sessionKey ?? "agent:main:main",
             agentId: "main",
             sessionFile: "warm.sqlite",
             ...(options.config ? { config: options.config } : {}),
@@ -460,6 +463,7 @@ async function fixture(
     submitEmbeddedAttemptPrompt({
       attempt: {
         sessionId: session.sessionId,
+        sessionKey: options.sessionKey,
         userTurnTranscriptRecorder: options.recorder,
         replayCurrentTranscript: options.replayCurrentTranscript,
       },
@@ -519,6 +523,206 @@ async function fixture(
 
 const completedCompactions = (events: AgentSessionEvent[]) =>
   events.filter((event) => event.type === "compaction_end" && event.outcome.status === "completed");
+
+describe("history guard compaction at the request boundary", () => {
+  const dirs = useSessionStoreTempDirs(afterAll, "openclaw-history-guard-");
+  const guardModel = { ...model, contextWindow: 128_000 };
+  const settings = () =>
+    SettingsManager.inMemory({
+      compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 1 },
+      retry: { enabled: false },
+    });
+  async function stored(sessionKey = "agent:main:main") {
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      sessionId: "guard",
+      storePath: path.join(dirs.make(), "sessions.json"),
+    };
+    await upsertSessionEntryCore(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    return { scope, writer: await SessionManager.openAsync(scope) };
+  }
+  async function appendTurn(manager: SessionManager, index: number) {
+    await manager.appendMessageAsync({
+      role: "user",
+      content: `rolling history marker ${index}`,
+      timestamp: index,
+    });
+    await manager.appendMessageAsync(createAssistant(guardModel, "acknowledged", "stop", 100));
+  }
+  const open = (
+    scope: Awaited<ReturnType<typeof stored>>["scope"],
+    limits = { maxBytes: 65_536, maxEvents: 40 },
+  ) => SessionManager.openBoundedAsync(scope, limits);
+  const run = (history: SessionManager, sessionKey?: string) =>
+    fixture({
+      history,
+      sessionKey,
+      initialHistoryGuard: true,
+      model: guardModel,
+      contextTokenBudget: 128_000,
+      settingsManager: settings(),
+    });
+
+  it.each(["agent:main:main", "agent:main:telegram:group:-100123:topic:7"])(
+    "compacts before the same event guard in %s",
+    async (sessionKey) => {
+      const { scope, writer } = await stored(sessionKey);
+      for (let i = 0; i < 15; i++) {
+        await appendTurn(writer, i);
+      }
+      const manager = await open(scope);
+      const f = await run(manager, sessionKey);
+      await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+      expect(requests).toHaveLength(0);
+      await appendTurn(manager, 15);
+      replies = ["summary"];
+      await expect(f.prepareRequest(100)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(completedCompactions(f.events)).toMatchObject([
+        { reason: "history_guard", outcome: { status: "completed" } },
+      ]);
+      expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.qualityDegraded");
+      expect(JSON.stringify(requests)).toContain("rolling history marker 0");
+      const reopened = await open(scope);
+      expect(reopened.startsAfterOmittedHistory()).toBe(false);
+      expect(reopened.buildSessionContext().messages[0]?.role).toBe("compactionSummary");
+      expect(
+        reopened.getEntries().findLast((entry) => entry.type === "compaction")?.details,
+      ).not.toHaveProperty("qualityDegraded");
+    },
+  );
+
+  it("rolls through repeated growth and reloads without losing an unsummarized slice", async () => {
+    const { scope } = await stored();
+    let history = await open(scope);
+    replies = ["summary", "summary", "summary"];
+    let index = 0;
+    for (let slice = 0; slice < 3; slice++) {
+      const firstMarker = index;
+      const f = await run(history);
+      for (let turn = 0; turn < 20; turn++) {
+        await appendTurn(history, index++);
+        try {
+          await f.prepareRequest(100);
+        } catch (error) {
+          expect(error).toMatchObject({ name: "RequestBoundaryCompactedSignal" });
+          break;
+        }
+      }
+      expect(completedCompactions(f.events)).toHaveLength(1);
+      expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.qualityDegraded");
+      expect(requests).toHaveLength(slice + 1);
+      for (let marker = firstMarker; marker < index; marker++) {
+        expect(JSON.stringify(requests[slice])).toContain(`rolling history marker ${marker}`);
+      }
+      history = await open(scope);
+      expect(
+        history.getEntries().findLast((entry) => entry.type === "compaction")?.details,
+      ).not.toHaveProperty("historyDropped");
+      f.session.dispose();
+    }
+    expect(requests).toHaveLength(3);
+    expect(requests.every(isSummaryRequest)).toBe(true);
+  });
+
+  it("counts stored UTF-8 bytes even when metadata is absent from model messages", async () => {
+    const { scope, writer } = await stored();
+    await appendTurn(writer, 0);
+    await appendTurn(writer, 1);
+    await writer.appendCustomEntryAsync("large-metadata", { text: "é".repeat(13_000) });
+    const manager = await open(scope, { maxBytes: 32_768, maxEvents: 1_000 });
+    const f = await run(manager);
+    expect(JSON.stringify(f.session.messages)).not.toContain("large-metadata");
+    replies = ["summary"];
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+    expect(completedCompactions(f.events)[0]).not.toHaveProperty("outcome.qualityDegraded");
+  });
+
+  it("recovers an oversized persisted tool result and reports the previously missing view", async () => {
+    const { scope, writer } = await stored();
+    await appendTurn(writer, 0);
+    await writer.appendMessageAsync(
+      createAssistant(
+        guardModel,
+        [{ type: "toolCall", id: "large", name: "lookup", arguments: {} }],
+        "toolUse",
+      ),
+    );
+    await writer.appendMessageAsync({
+      role: "toolResult",
+      toolCallId: "large",
+      toolName: "lookup",
+      content: [{ type: "text", text: "large result ".repeat(6_000) }],
+      isError: false,
+      timestamp: 3,
+    });
+    const manager = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
+    const f = await run(manager);
+    replies = ["summary"];
+    await expect(f.prepareRequest(100)).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(JSON.stringify(requests)).toContain("rolling history marker 0");
+    expect(completedCompactions(f.events)).toMatchObject([
+      { reason: "history_guard", outcome: { historyDropped: true } },
+    ]);
+  });
+
+  it("refreshes pressure after a same-leaf rewrite and an intentional reset", async () => {
+    const { scope, writer } = await stored();
+    const appended = await writer.appendMessageWithTranscriptAnchorAsync({
+      role: "user",
+      content: "small",
+      timestamp: 1,
+    });
+    expect(appended.anchor).toBeDefined();
+    const limits = { maxBytes: 16_384, maxEvents: 1_000 };
+    const manager = await open(scope, limits);
+    const leaf = manager.getLeafId();
+    expect(manager.getHistoryGuardPressure(limits)).toEqual({
+      shouldCompact: false,
+      historyDropped: false,
+    });
+    await rewritePreparedTranscriptMessageAtAnchor(expectDefined(appended.anchor), () => ({
+      ...appended.message,
+      content: "expanded ".repeat(1_600),
+    }));
+    await manager.reloadPersistedTranscriptAsync();
+    expect(manager.getLeafId()).toBe(leaf);
+    expect(manager.getHistoryGuardPressure(limits).shouldCompact).toBe(true);
+    await manager.appendResetBoundaryAsync("new");
+    expect(manager.getHistoryGuardPressure(limits)).toEqual({
+      shouldCompact: false,
+      historyDropped: false,
+    });
+    const reopened = await open(scope, limits);
+    expect(reopened.getHistoryGuardPressure(limits)).toEqual({
+      shouldCompact: false,
+      historyDropped: false,
+    });
+  });
+
+  it("does not send a normal request when guard summarization fails", async () => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 16; i++) {
+      await appendTurn(writer, i);
+    }
+    const manager = await open(scope);
+    const f = await run(manager);
+    replies = ["done", "done"];
+    await expect(f.prepareRequest(100)).rejects.toThrow("History maintenance could not summarize");
+    expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
+    expect(requests.every(isSummaryRequest)).toBe(true);
+    expect((await open(scope)).getEntries().some((entry) => entry.type === "compaction")).toBe(
+      false,
+    );
+  });
+});
 
 describe("warm text compaction at the request boundary", () => {
   it.each([
