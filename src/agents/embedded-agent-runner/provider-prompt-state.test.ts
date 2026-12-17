@@ -9,14 +9,16 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { prepareModelRequestBody } from "../../../packages/ai/src/transports/model-request-body.js";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import type { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { WorkerTaskError, type WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import { createZeroUsageFixture } from "../test-helpers/usage-fixtures.js";
+import { fingerprintMessage } from "./prompt-cache-history.js";
 import { prepareProviderPrompt } from "./provider-prompt-serialization.js";
 import {
   clearProviderPromptState,
   getProviderPromptState,
   markLastProviderPromptContextRejected,
+  preparePromptCacheHistory,
   type PromptPreparationResult,
   type PromptPreparationTask,
   type ProviderPromptState,
@@ -443,5 +445,148 @@ describe("final model request gate", () => {
     });
     await expect(wrapped(model, context, { signal: controller.signal })).rejects.toThrow();
     expect(gate).toHaveBeenCalledTimes(3);
+  });
+
+  describe("worker capacity wait", () => {
+    const getPool = () =>
+      resolveGlobalSingleton<WorkerTaskPool<PromptPreparationTask, PromptPreparationResult>>(
+        Symbol.for("openclaw.providerPromptHashPool"),
+        () => {
+          throw new Error("Expected provider prompt state to initialize its worker pool");
+        },
+      );
+
+    const sendPayload = (
+      payload: unknown,
+      promptState: ProviderPromptState,
+      signal?: AbortSignal,
+    ) =>
+      observe(promptState, async (_model, _context, options) => {
+        await options?.onPayload?.(payload, model);
+        return createAssistantMessageEventStream();
+      })(model, context, { signal });
+
+    it("waits and retries without inline fallback on transient overload for provider and history", async () => {
+      const cap1 = createDeferred();
+      const cap2 = createDeferred();
+      const blocked1 = createDeferred();
+      const blocked2 = createDeferred();
+      const prepared = {
+        ...prepareProviderPrompt({ payload: { input: "ok" }, encode: false }),
+        digest: "worker-digest",
+      };
+      const msg = Object.freeze({ role: "user" as const, content: "hi", timestamp: 1 });
+      const fp = fingerprintMessage({ ...msg });
+      let calls = 0;
+      const run = vi.spyOn(getPool(), "run").mockImplementation(() => {
+        calls += 1;
+        if (calls === 1) {
+          blocked1.resolve();
+          return Promise.reject(
+            new WorkerTaskError("busy", "overloaded", { capacityAvailable: cap1.promise }),
+          );
+        }
+        if (calls === 2) {
+          return Promise.resolve({ kind: "provider", prompt: prepared });
+        }
+        if (calls === 3) {
+          blocked2.resolve();
+          return Promise.reject(
+            new WorkerTaskError("busy", "overloaded", { capacityAvailable: cap2.promise }),
+          );
+        }
+        return Promise.resolve({ kind: "history", fingerprints: [fp] });
+      });
+      try {
+        const p1 = sendPayload({ input: "ok" }, state);
+        await blocked1.promise;
+        expect(state.lastAttempt).toBeUndefined();
+        cap1.resolve();
+        await p1;
+        expect(state.lastAttempt?.digest).toBe("worker-digest");
+
+        const p2 = preparePromptCacheHistory([msg]);
+        await blocked2.promise;
+        cap2.resolve();
+        await p2;
+        expect(calls).toBe(4);
+      } finally {
+        run.mockRestore();
+      }
+    });
+
+    it("rejects with signal.reason on abort during wait without inline work", async () => {
+      const blocked = createDeferred();
+      const controller = new AbortController();
+      const reason = new Error("caller aborted");
+      const run = vi.spyOn(getPool(), "run").mockImplementation(() => {
+        blocked.resolve();
+        return Promise.reject(
+          new WorkerTaskError("busy", "overloaded", {
+            capacityAvailable: new Promise<void>(() => {}),
+          }),
+        );
+      });
+      try {
+        const pending = sendPayload({ input: "abort-me" }, state, controller.signal);
+        await blocked.promise;
+        await new Promise<void>((resolve) => {
+          setTimeout(resolve, 0);
+        });
+        controller.abort(reason);
+        await expect(pending).rejects.toBe(reason);
+        expect(state.lastAttempt).toBeUndefined();
+      } finally {
+        run.mockRestore();
+      }
+    });
+
+    it("keeps inline fallback when error has no capacityAvailable or after pool close", async () => {
+      const cap = createDeferred();
+      const blocked = createDeferred();
+      let calls = 0;
+      const run = vi.spyOn(getPool(), "run").mockImplementation(() => {
+        calls += 1;
+        if (calls === 1) {
+          return Promise.reject(new WorkerTaskError("too large", "overloaded"));
+        }
+        if (calls === 2) {
+          blocked.resolve();
+          return Promise.reject(
+            new WorkerTaskError("busy", "overloaded", { capacityAvailable: cap.promise }),
+          );
+        }
+        return Promise.reject(new WorkerTaskError("closed", "unavailable"));
+      });
+      try {
+        const oversized = { input: "huge" };
+        await sendPayload(oversized, state);
+        expect(state.lastAttempt?.digest).toBe(
+          prepareProviderPrompt({ payload: oversized, encode: false }).digest,
+        );
+
+        const state2: ProviderPromptState = {};
+        const pending = sendPayload({ input: "after-close" }, state2);
+        await blocked.promise;
+        cap.resolve();
+        await pending;
+        expect(state2.lastAttempt?.digest).toBe(
+          prepareProviderPrompt({ payload: { input: "after-close" }, encode: false }).digest,
+        );
+        expect(calls).toBe(3);
+
+        const controller = new AbortController();
+        const normalized = new Error("cancel");
+        run.mockImplementationOnce(() => {
+          controller.abort("cancel");
+          return Promise.reject(normalized);
+        });
+        await expect(sendPayload({ input: "admitted-abort" }, {}, controller.signal)).rejects.toBe(
+          normalized,
+        );
+      } finally {
+        run.mockRestore();
+      }
+    });
   });
 });

@@ -15,8 +15,9 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import type { Model } from "openclaw/plugin-sdk/llm";
 import { isOwnedTranscriptPayload } from "../../config/sessions/transcript-json.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
-import { WorkerTaskPool } from "../../infra/worker-task-pool.js";
+import { WorkerTaskError, WorkerTaskPool } from "../../infra/worker-task-pool.js";
 import type { Message } from "../../llm/types.js";
 import { NESTED_TOOL_ACTIVITY_CUSTOM_TYPE } from "../../sessions/nested-tool-activity.js";
 import type {
@@ -233,6 +234,20 @@ const promptHashPool = resolveGlobalSingleton(
     }),
 );
 
+async function runWithCapacityWait<T>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+  for (;;) {
+    signal?.throwIfAborted();
+    try {
+      return await run();
+    } catch (error) {
+      if (!(error instanceof WorkerTaskError) || !error.capacityAvailable) {
+        throw error;
+      }
+      await racePromiseWithAbortSignal(error.capacityAvailable, signal, (s) => s.reason);
+    }
+  }
+}
+
 function providerPromptWorkerBytes(
   value: unknown,
   seen = new WeakSet<object>(),
@@ -298,8 +313,10 @@ async function recordProviderPrompt(params: {
   const task = { payload: params.payload, encode: params.encode === true };
   const payload =
     inputBytes !== undefined
-      ? await promptHashPool
-          .run(() => task, { inputBytes, signal: params.signal })
+      ? await runWithCapacityWait(
+          () => promptHashPool.run(() => task, { inputBytes, signal: params.signal }),
+          params.signal,
+        )
           .then((result) => {
             if (result.kind !== "provider") {
               throw new Error("Unexpected prompt preparation result");
@@ -516,9 +533,10 @@ export async function preparePromptCacheHistory(
     const batch = missing.slice(start, start + 128);
     let fingerprints: PromptHistoryFingerprint[];
     try {
-      const result = await promptHashPool.run(
-        { history: batch },
-        { signal, inputBytes: promptHistoryInputBytes(batch) },
+      const inputBytes = promptHistoryInputBytes(batch);
+      const result = await runWithCapacityWait(
+        () => promptHashPool.run({ history: batch }, { signal, inputBytes }),
+        signal,
       );
       if (result.kind !== "history") {
         throw new Error("Unexpected history preparation result");
