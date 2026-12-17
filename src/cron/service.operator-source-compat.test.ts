@@ -16,7 +16,7 @@ it.each([false, true])(
     client.connect.scopes = ["operator.write"];
     delete client.internal?.authenticatedControlUi;
     const recipient = ensureProfileForEmail("transfer-recipient@example.test").id;
-    using _catalog = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+    using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
     if (enabled) {
       expect(
         await fixture.requestFromUi("cron.update", {
