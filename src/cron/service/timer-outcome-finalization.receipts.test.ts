@@ -221,7 +221,8 @@ describe("cron outcome receipt finalization", () => {
         job.state.runningReceiptId = receipt.receiptId;
         await saveCronStore(storePath, { version: 1, jobs: [job] });
       }
-      const state = createState(storePath, startedAt + 10);
+      const onEvent = vi.fn<NonNullable<CronServiceDeps["onEvent"]>>();
+      const state = createState(storePath, startedAt + 10, { onEvent });
       const settled = createDeferred<{ hadPotentialSideEffects: boolean }>();
       const settlements: Promise<unknown>[] = [];
       await finalizeCompletedCronRunOutcomes(
@@ -260,6 +261,11 @@ describe("cron outcome receipt finalization", () => {
         });
       } else {
         expect(stored.state.restartResume).toBeUndefined();
+      }
+      const finished = onEvent.mock.calls.filter(([event]) => event.action === "finished");
+      expect(finished).toHaveLength(detached && !effects ? 0 : 1);
+      if (finished.length) {
+        expect(finished[0]?.[0]).toMatchObject({ jobId: job.id, status: "error" });
       }
       expect(receiptStatus(receipt)).toEqual({
         status: detached && !effects ? "running" : "interrupted",
