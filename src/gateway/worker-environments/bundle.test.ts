@@ -7,6 +7,7 @@ import {
   planStandaloneRuntime,
   pruneStandaloneRuntime,
 } from "../../../scripts/lib/bun-standalone-sidecar.mjs";
+import { preparePackagedWorkerBundle } from "../../../scripts/package-worker-bundle.mts";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import * as processExec from "../../process/exec.js";
 import {
@@ -249,6 +250,29 @@ describe("worker bundle producer", () => {
       });
     },
   );
+
+  it("restores npm Zstd storage to portable gzip and verifies the package even on cache hits", async () => {
+    await withTestDir({ prefix: "openclaw-worker-zstd-" }, async (root) => {
+      const packageRoot = path.join(root, "package");
+      const cacheDir = path.join(root, "cache");
+      await writeFixture(packageRoot);
+      const source = await producer(packageRoot, path.join(root, "source-cache")).prepare();
+      const archive = await preparePackagedWorkerBundle(packageRoot, "zstd");
+      expect(path.basename(archive)).toBe(`${source.bundleHash}.tar.zst`);
+      await fs.rm(path.join(packageRoot, "dist/worker"), { recursive: true });
+      const prepare = () => producer(packageRoot, cacheDir).prepare();
+      const restored = await prepare();
+      expect(restored).toEqual({
+        ...source,
+        tarballPath: path.join(cacheDir, `${source.bundleHash}.tgz`),
+      });
+      await fs.copyFile(archive, restored.tarballPath);
+      expect(await prepare()).toEqual(restored);
+      await fs.truncate(archive, 16);
+      await expect(prepare()).rejects.toThrow();
+      expect(await fs.readdir(cacheDir)).toEqual([`${source.bundleHash}.tgz`]);
+    });
+  });
 
   it("hashes and archives only the dedicated deploy artifacts", async () => {
     await withTestDir({ prefix: "openclaw-worker-bundle-" }, async (root) => {
