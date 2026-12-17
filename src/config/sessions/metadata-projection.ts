@@ -292,7 +292,7 @@ export function projectSessionDeliveryChange(
     return {
       delivery: nextDelivery,
       topicNameRoute: null,
-      ...(existing.displayName === existing.topicName ? {displayName:undefined}:{}),
+      ...(existing.displayName === existing.topicName ? { displayName: undefined } : {}),
     };
   }
   return {

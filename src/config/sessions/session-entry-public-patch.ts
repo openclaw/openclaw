@@ -74,10 +74,11 @@ export function preserveGenerationPrivateFields(
   }
   return {
     ...publicPatch,
-    ...(!Object.hasOwn(publicPatch, "lifecycleRevision") && persistedEntry.lifecycleRevision !== undefined
+    ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
+    persistedEntry.lifecycleRevision !== undefined
       ? { lifecycleRevision: persistedEntry.lifecycleRevision }
       : {}),
-    ...sameSessionPrivateFields(persistedEntry,publicPatch),
+    ...sameSessionPrivateFields(persistedEntry, publicPatch),
     ...(Object.hasOwn(publicPatch, "delivery")
       ? projectSessionDeliveryChange(persistedEntry, publicPatch.delivery)
       : {}),
