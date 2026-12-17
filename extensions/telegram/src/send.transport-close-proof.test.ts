@@ -89,7 +89,9 @@ describe("Telegram request contracts through real clients", () => {
           const rejected = expect(action).rejects.toMatchObject({
             name: "PlatformMessageNotDispatchedError",
             retryable: false,
-            ...(reason === "permission revocation" ? { cause: denial, message: denial.message } : {}),
+            ...(reason === "permission revocation"
+              ? { cause: denial, message: denial.message }
+              : {}),
           });
           await queued.promise;
           if (reason === "permission revocation") {

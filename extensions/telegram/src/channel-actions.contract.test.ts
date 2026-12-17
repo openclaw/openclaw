@@ -66,7 +66,9 @@ describe("telegram actions contract", () => {
     const args = { target: "456:topic:77", account: "Work" };
     const confirmDelete = "work:bot:123456:456:topic:77";
     for (const request of [args, { ...args, confirmDelete }]) {
-      expect(pluginActions?.resolveCliActionRequest?.({ action: "thread-delete", args: request })).toEqual({
+      expect(
+        pluginActions?.resolveCliActionRequest?.({ action: "thread-delete", args: request }),
+      ).toEqual({
         action: "thread-delete",
         args: { ...request, account: "work" },
       });

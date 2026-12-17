@@ -551,7 +551,9 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(Boolean(listing.resolve({ target }))).toBe(visible);
     };
     telegram.botToken = "123456:original";
-    await expect(remove(`default:${target}`)).rejects.toThrow(/--confirm-delete default:bot:123456:456:topic:77/);
+    await expect(remove(`default:${target}`)).rejects.toThrow(
+      /--confirm-delete default:bot:123456:456:topic:77/,
+    );
     expect(requests).toEqual([]);
     expect((await remove()).details).toMatchObject({ deleted: true });
     telegram.botToken = "123456:rotated";

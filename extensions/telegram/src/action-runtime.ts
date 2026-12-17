@@ -745,7 +745,12 @@ export async function handleTelegramAction(
     }
     const target = readTelegramThreadControlTarget(params, action);
     const token = requireToken();
-    assertTelegramTopicDeleteConfirmation(params, accountId, target, resolveTelegramBotUserIdFromToken(token));
+    assertTelegramTopicDeleteConfirmation(
+      params,
+      accountId,
+      target,
+      resolveTelegramBotUserIdFromToken(token),
+    );
     return jsonResult(await deleteForumTopicTelegram(target, { ...apiOptions, accountId, token }));
   }
 
