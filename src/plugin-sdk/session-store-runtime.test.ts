@@ -553,6 +553,52 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(["apply", "prepare"])(
+    "binds a local replacement without transferring an unattributed title (%s)",
+    async (write) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      await seedSessionEntry(scope.sessionKey, {
+        sessionId: "unassigned",
+        updatedAt: 1,
+        topicName: "Unassigned",
+        displayName: "Local label",
+        delivery: normalizeSessionDeliveryState({
+          origin: { provider: "telegram", chatType: "direct", to: "telegram:456", threadId: 77 },
+        }),
+      });
+      const select = (accountId: string) =>
+        updateLastRoute({ ...scope, channel: "telegram", to: "telegram:456", threadId: 77, accountId });
+      await select("work");
+      expect(loadInternalSessionEntry(scope)).toMatchObject({
+        topicName: "Unassigned",
+        topicNameRoute: null,
+      });
+      const delivery = (await read("work"))?.delivery;
+      if (write === "apply") {
+        await applySessionEntryPatch({ ...scope, patch: { topicName: "Forecast" } });
+      } else {
+        await prepareSessionEntryPatch({
+          ...scope,
+          prepare: () => ({ topicName: "Forecast", delivery }),
+        });
+      }
+      expect.soft((await read("work"))?.topicName).toBe("Forecast");
+      await select("alerts");
+      expect((await read("alerts"))?.topicName).toBeUndefined();
+      await select("work");
+      expect.soft(await read("work")).toMatchObject({ topicName: "Forecast", displayName: "Local label" });
+      expect(loadInternalSessionEntry(scope)?.otherThreadTitles).toMatchObject({
+        unattributed: { topicName: "Unassigned" },
+      });
+    },
+  );
+
   it.each(["mirrored", "untitled", "route"])(
     "keeps a rename from the previous bot out of the active Gateway session (%s)",
     async (previous) => {
