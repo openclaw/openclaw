@@ -55,6 +55,21 @@ it("keeps cold native context without inventing a loaded runtime cap", () => {
   }
 });
 
+it.each(["loading", "unloaded", "failed"])("ignores stale slot limits for a %s model", (value) => {
+  const model = mapLlamaServerModel(
+    {
+      ...row("cold"),
+      status: { value, failed: value === "failed" },
+      meta: { n_ctx_train: 40960, n_ctx: 2048 },
+      max_model_len: 1024,
+    },
+    undefined,
+    false,
+  );
+  expect(model?.config.contextWindow).toBe(40960);
+  expect(model?.config.contextTokens).toBeUndefined();
+});
+
 it("keeps loaded native context and effective limits separate", () => {
   const discovered = mapLlamaServerModel(
     { ...row("model"), context_length: 40960, meta: { n_ctx: 4096, n_ctx_train: 40960 } },

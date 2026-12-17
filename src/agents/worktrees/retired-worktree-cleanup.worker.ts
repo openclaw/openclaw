@@ -19,26 +19,20 @@ import { inspectIdleRetiredCheckout } from "./retired-worktree-process-use.js";
 
 const run = promisify(execFile);
 const directory = process.argv[2] ?? "";
-if (!directory) {
-  throw new Error("Retired checkout path is required");
-}
-
-if (process.argv[3] === "backlog") {
-  process.stdout.write(JSON.stringify(scanRetiredCheckoutBacklog(directory)));
-} else {
-  try {
-    if (process.argv[3] === "preflight") {
-      await inspectIdleRetiredCheckout(directory);
-    } else {
-      await cleanup();
-    }
-  } catch (error) {
-    if (!(error instanceof RetiredCheckoutInUseError)) {
-      throw error;
-    }
-    process.stderr.write(error.message);
-    process.exitCode = RETIRED_CHECKOUT_IN_USE;
+try {
+  if (!directory) {
+    throw new Error("Retired checkout path is required");
   }
+  if (process.argv[3] === "backlog") {
+    process.stdout.write(JSON.stringify(scanRetiredCheckoutBacklog(directory)));
+  } else if (process.argv[3] === "preflight") {
+    await inspectIdleRetiredCheckout(directory);
+  } else {
+    await cleanup();
+  }
+} catch (error) {
+  process.stderr.write(error instanceof Error ? error.message : String(error));
+  process.exitCode = error instanceof RetiredCheckoutInUseError ? RETIRED_CHECKOUT_IN_USE : 1;
 }
 
 function hasTrustedSubvolumeParents(target: string, uid: number): boolean {

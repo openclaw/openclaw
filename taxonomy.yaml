@@ -23,7 +23,6 @@ profiles:
       - gateway.hello-ok-snapshot
       - gateway.websocket-transport
       - plugins.activation-lifecycle
-      - session-memory.memory-files-dreaming
       - telegram.built-in-commands
   - id: personal-agent
     description: Local personal-assistant reliability proof selected by semantic coverage targets.
@@ -2239,12 +2238,6 @@ surfaces:
           - name: "Embedding Search — Memory recall"
             coverageIds: [session-memory.embedding-search-memory-recall]
             description: "Exact coverage for memory recall within Embedding Search."
-          - name: "Memory Files — Dreaming"
-            coverageIds: [session-memory.memory-files-dreaming]
-            description: "Exact coverage for dreaming within Memory Files."
-          - name: "Memory Files — Promotion"
-            coverageIds: [session-memory.memory-files-promotion]
-            description: "Exact coverage for promotion within Memory Files."
           - name: "Memory Files — Artifact safety"
             coverageIds: [session-memory.memory-files-artifact-safety]
             description: "Exact coverage for artifact safety within Memory Files."
@@ -3009,12 +3002,6 @@ surfaces:
           - name: Secrets Storage
             coverageIds: [security.secrets-storage]
             description: Covers Secrets Storage across SecretRef contract and providers, runtime secret snapshots, gateway auth SecretRefs, auth-profile and generated model residues, and related secrets storage, redaction, and configuration hygiene behavior.
-          - name: "Redaction — Dreaming"
-            coverageIds: [security.redaction-dreaming]
-            description: "Exact coverage for dreaming within Redaction."
-          - name: "Redaction — Promotion"
-            coverageIds: [security.redaction-promotion]
-            description: "Exact coverage for promotion within Redaction."
           - name: "Redaction — Diagnostics"
             coverageIds: [security.redaction-diagnostics]
             description: "Exact coverage for diagnostics within Redaction."
@@ -4480,19 +4467,19 @@ surfaces:
             description: Covers RPC timing telemetry across Debug, Logs, Update, Activity, and related diagnostics, logs, update, and activity behavior.
           - name: Channels/login
             coverageIds: [control-ui.channels-login]
-            description: "Covers Channels/login across non-config operator panels in the browser Control UI: channels and login, instances/presence, sessions, cron jobs, skills, nodes, exec approvals, agents, usage, dreams, and the dashboard navigation that surfaces them."
+            description: "Covers Channels/login across non-config operator panels in the browser Control UI: channels and login, instances/presence, sessions, cron jobs, skills, nodes, exec approvals, agents, usage, and the dashboard navigation that surfaces them."
           - name: Session manager and history
             coverageIds: [control-ui.session-manager-and-history]
             description: Covers browser Control UI session manager, session history, instance presence, approvals, diagnostics, and log tabs.
           - name: Cron
             coverageIds: [control-ui.cron]
-            description: "Covers Cron across non-config operator panels in the browser Control UI: channels and login, instances/presence, sessions, cron jobs, skills, nodes, exec approvals, agents, usage, dreams, and the dashboard navigation that surfaces them."
+            description: "Covers Cron across non-config operator panels in the browser Control UI: channels and login, instances/presence, sessions, cron jobs, skills, nodes, exec approvals, agents, usage, and the dashboard navigation that surfaces them."
           - name: Skills/nodes
             coverageIds: [control-ui.skills-nodes]
-            description: "Covers Skills/nodes across non-config operator panels in the browser Control UI: channels and login, instances/presence, sessions, cron jobs, skills, nodes, exec approvals, agents, usage, dreams, and the dashboard navigation that surfaces them."
+            description: "Covers Skills/nodes across non-config operator panels in the browser Control UI: channels and login, instances/presence, sessions, cron jobs, skills, nodes, exec approvals, agents, usage, and the dashboard navigation that surfaces them."
           - name: Exec approvals/agents
             coverageIds: [control-ui.exec-approvals-agents]
-            description: "Covers Exec approvals/agents across non-config operator panels in the browser Control UI: channels and login, instances/presence, sessions, cron jobs, skills, nodes, exec approvals, agents, usage, dreams, and the dashboard navigation that surfaces them."
+            description: "Covers Exec approvals/agents across non-config operator panels in the browser Control UI: channels and login, instances/presence, sessions, cron jobs, skills, nodes, exec approvals, agents, usage, and the dashboard navigation that surfaces them."
         docs:
           - docs/web/control-ui.md
           - docs/gateway/health.md
