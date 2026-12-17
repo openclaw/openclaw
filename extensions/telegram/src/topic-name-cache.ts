@@ -286,9 +286,7 @@ export async function getTopicMetadata(
       ? await refresh(creators, owner)
       : undefined;
   const topic =
-    observation || state.store.has(key)
-      ? await refresh(state, scope, observation)
-      : undefined;
+    observation || state.store.has(key) ? await refresh(state, scope, observation) : undefined;
   const entry =
     creator?.creatorUserId !== undefined
       ? { updatedAt: creator.updatedAt, ...topic, creatorUserId: creator.creatorUserId }

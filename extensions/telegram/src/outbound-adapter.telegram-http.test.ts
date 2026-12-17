@@ -897,7 +897,7 @@ describe("Telegram registered adapter conformance over HTTP", () => {
       });
       await topic("topic-edit", { threadId: 99, iconCustomEmojiId: "5231419410191111111" });
       const scope = (ownerAgentId: string, accountId = "work") =>
-        resolveTelegramTopicNameCacheScope({cfg:actionCfg, accountId, ownerAgentId});
+        resolveTelegramTopicNameCacheScope({ cfg: actionCfg, accountId, ownerAgentId });
       const opsStore = scope("ops");
       await expect(getTopicMetadata("-1001", 99, opsStore)).resolves.toMatchObject({
         name: "Renamed",
