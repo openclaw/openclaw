@@ -95,11 +95,12 @@ suite.define(() => {
   ])(
     "attaches chat before admission and commits only the confirmed URL (incognito: $incognito, replacement: $canonicalReplacement)",
     async ({ incognito, canonicalReplacement }) => {
+      const viewport = incognito ? { width: 1280, height: 800 } : { width: 390, height: 844 };
       await suite.withPage(
         {
           locale: "en-US",
           serviceWorkers: "block",
-          viewport: incognito ? { width: 1280, height: 800 } : { width: 390, height: 844 },
+          viewport,
         },
         async ({ page }) => {
           const gateway = await installMockGateway(page, {
@@ -153,8 +154,15 @@ suite.define(() => {
           );
           if (!incognito) {
             await navigationDrawerToggle(page).click();
-            // The sliding drawer can hover a tooltip under the stationary pointer.
-            await page.mouse.move(0, 0);
+            // Park over the exposed backdrop, outside the sliding drawer. An open
+            // tooltip owns Escape before the drawer's document listener does.
+            await page.locator(".shell-nav-backdrop").hover({
+              position: { x: viewport.width - 12, y: viewport.height / 2 },
+            });
+            await expect
+              .poll(() => page.locator('.shell-nav[aria-modal="true"]:focus-within').count())
+              .toBe(1);
+            await expect.poll(() => page.locator("openclaw-tooltip[open]").count()).toBe(0);
             await expect
               .poll(() => navigationDrawerToggle(page).getAttribute("aria-expanded"))
               .toBe("true");
