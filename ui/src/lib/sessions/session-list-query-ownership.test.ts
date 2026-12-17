@@ -68,6 +68,9 @@ it("reads the primary snapshot once per list check and rechecks later events", (
     },
     ancestorSessions: [],
   };
+  expect(canApplySessionListSnapshot(null, payload, {})).toBe(false);
+  expect(canApplySessionListSnapshot(null, payload, { unreadAgentsOnly: true })).toBe(false);
+  expect(reads).toBe(0);
   expect(canApplySessionListSnapshot(result, payload, {})).toBe(true);
   expect(reads).toBe(1);
   const missing = { ...payload, ancestorSessions: [row("missing")] };

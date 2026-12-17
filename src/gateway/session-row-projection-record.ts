@@ -183,6 +183,7 @@ export type Query = {
   agentId?: string;
   storePath?: string;
   key?: string;
+  label?: string;
   sessionIdOrKey?: string;
   candidateSessionIdsOrKeys?: ReadonlySet<string>;
   parentSessionKey?: string | Pick<Row, "key" | "agentId">;

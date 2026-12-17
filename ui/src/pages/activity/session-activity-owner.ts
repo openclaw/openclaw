@@ -392,12 +392,18 @@ export function createSessionActivity(notify: () => void) {
     runningLimit = active.hasMore
       ? { total: active.totalCount ?? active.sessions.length }
       : undefined;
-    const kept = currentResult.sessions.filter((row) => !unconfirmed.has(activityRowIdentity(row)));
+    const kept = unconfirmed.size
+      ? currentResult.sessions.filter((row) => !unconfirmed.has(activityRowIdentity(row)))
+      : currentResult.sessions;
     const merged = withActiveSessions({ ...currentResult, sessions: kept }, active);
-    const held = new Set(kept.map(activityRowIdentity));
-    runningExtras = new Set(
-      merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
-    );
+    if (merged.sessions === kept) {
+      runningExtras = new Set();
+    } else {
+      const held = new Set(kept.map(activityRowIdentity));
+      runningExtras = new Set(
+        merged.sessions.map(activityRowIdentity).filter((identity) => !held.has(identity)),
+      );
+    }
     currentResult = reconcileSessionActivityRead(merged, currentResult, historyRows, revision);
   }
 

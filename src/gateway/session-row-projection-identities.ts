@@ -302,6 +302,9 @@ export function indexSessionRow(
     row.entry?.$sidebarParentKey ? "sidebar:moved" : undefined,
     previous?.entry?.$sidebarParentKey ? "sidebar:moved" : undefined,
   );
+  const label = (row.storedEntry ?? row.entry)?.label;
+  const oldLabel = (previous?.storedEntry ?? previous?.entry)?.label;
+  replaceIndex(byKey, label && `label:${label}`, oldLabel && `label:${oldLabel}`);
   const uuid = parseAgentSessionKey(row.key)?.rest.match(SESSION_UUID_SUFFIX_RE)?.[1];
   if (uuid) {
     if (!previous) {

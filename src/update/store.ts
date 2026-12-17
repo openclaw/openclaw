@@ -3,12 +3,13 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { acquireFileLock } from "@openclaw/fs-safe/file-lock";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { resolveStateDir, resolveConfigPath } from "../config/paths.js";
+import { resolveConfigPath } from "../config/paths.js";
 import { syncDirectoryIfSupported } from "../infra/directory-durability.js";
 import { visitDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
-import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
+import { resolveGitReleasePrefix, servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { readJsonIfExists } from "../infra/json-files.js";
+import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { collectPackageReleases } from "../infra/package-release-retention.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import {
@@ -51,13 +52,9 @@ export type UpdateLock = {
   starttime?: number | null;
 };
 
-export function resolvePrefix(env: NodeJS.ProcessEnv = process.env): string {
-  return path.join(resolveStateDir(env), "git-install");
-}
+export const resolvePrefix = resolveGitReleasePrefix;
 
-export async function hasReleaseUpdateOwner(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<boolean> {
+export async function hasReleaseUpdateOwner(env = process.env) {
   const prefix = resolvePrefix(env);
   return Boolean(
     readPackageReleaseSlotSync(servingGitReleaseSlot(prefix)) || (await readTrial(prefix))?.v === 2,
@@ -270,11 +267,19 @@ export async function switchLink(target: string, prefix = resolvePrefix()): Prom
   });
 }
 
-export async function collectReleases(prefix = resolvePrefix()) {
+export async function collectReleases(
+  prefix = resolvePrefix(),
+  options: { env?: NodeJS.ProcessEnv; keep?: readonly string[]; reclaimSurplus?: boolean } = {},
+) {
   const trial = await readTrial(prefix);
+  const { env, keep = [], reclaimSurplus } = options;
+  const targets = trial ? [trial.target, trial.previous].map((p) => path.resolve(prefix, p)) : [];
+  const updater = reclaimSurplus && resolveOpenClawPackageRootSync({ moduleUrl: import.meta.url });
   return collectPackageReleases({
     prefix,
+    env,
     slot: path.join(prefix, "openclaw"),
-    keep: trial ? [trial.target, trial.previous].map((target) => path.resolve(prefix, target)) : [],
+    keep: [...keep, ...targets, ...(updater ? [updater] : [])],
+    reclaimSurplus: Boolean(reclaimSurplus && trial?.v === 2),
   });
 }

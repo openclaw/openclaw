@@ -9,6 +9,7 @@ import {
   type MemoryCorpusSearchResult,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
+import { isMemoryEmbeddingBillingInactiveError } from "./memory/manager-embedding-errors.js";
 import { createPausedDeadline } from "./memory/paused-deadline.js";
 import {
   createMemorySearchDeadlineError,
@@ -28,7 +29,12 @@ type MemorySupplementReadResult = Omit<MemorySupplementGetResult, "content"> & {
   text: string;
 };
 
-export type MemoryCorpusFailure = { error: string; code?: string; deadline: boolean };
+export type MemoryCorpusFailure = {
+  error: string;
+  code?: string;
+  billingInactive?: boolean;
+  deadline: boolean;
+};
 type UnavailableMemoryCorpus<T> = {
   corpus: MemoryCorpus;
   outcome: "unavailable";
@@ -47,6 +53,7 @@ export function unavailableMemoryCorpus<T>(
   error: unknown,
 ): UnavailableMemoryCorpus<T> {
   const code = extractErrorCode(error);
+  const billingInactive = isMemoryEmbeddingBillingInactiveError(error);
   return {
     corpus,
     outcome: "unavailable",
@@ -54,6 +61,7 @@ export function unavailableMemoryCorpus<T>(
     error: formatErrorMessage(error),
     deadline: isMemorySearchDeadlineError(error),
     ...(code ? { code } : {}),
+    ...(billingInactive ? { billingInactive: true } : {}),
   };
 }
 

@@ -81,7 +81,7 @@ export function canApplySessionListSnapshot(
   observedRow?: SessionListRowLookup,
   viewerProfileId?: string,
 ): boolean {
-  const parsed = parseSessionChangedEvent(payload);
+  const parsed = result && parseSessionChangedEvent(payload);
   if (options.unreadAgentsOnly) {
     if (!result?.unreadAgentIds || !parsed) {
       return false;
