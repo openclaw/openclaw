@@ -477,7 +477,6 @@ const repositoryScriptEntries = [
   "scripts/e2e/lib/upgrade-survivor/diagnostics.mjs!",
   "scripts/upgrade-survivor-diagnostics.mjs!",
   // run.sh invokes this CLI and preloads it into updater/Doctor children.
-  "scripts/e2e/lib/upgrade-survivor/dreaming-cron.mjs!",
   "scripts/e2e/lib/upgrade-survivor/formerly-bundled-plugin-doctor.mjs!",
   // git-release.sh runs this helper and preloads the launcher-kill hook by path.
   "scripts/e2e/lib/upgrade-survivor/git-release.mjs!",
@@ -1837,6 +1836,10 @@ const config = {
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qianfan`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qwen`]: bundledPluginWorkspace(),
     [`${BUNDLED_PLUGIN_ROOT_DIR}/qa-lab`]: bundledPluginWorkspace([
+      "src/performance-cli.mts!",
+      "src/performance-source-cli.mts!",
+      "src/performance-observer.mjs!",
+      "src/performance-profiler.mjs!",
       // The private QA Gateway package profile builds this entry by path.
       "gateway-entry.ts!",
       // Core loads the CLI facade by basename; QA Lab also owns a nested Vite app.

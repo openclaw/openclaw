@@ -116,6 +116,7 @@ export async function checkLocalWorkspaceExpiry(
     : undefined;
   let accepted = baseline;
   let manifest: WorkerWorkspaceManifest | undefined;
+  let inspectReceiptFile: Parameters<typeof readActualWorkspaceManifestImpl>[1];
   if (action.checkReceipt && row.pending_ref) {
     const receipt = await loadStagedWorkerWorkspace(
       action.worktree.repoRoot,
@@ -144,6 +145,16 @@ export async function checkLocalWorkspaceExpiry(
     }
     accepted = { rawManifest: receipt.currentManifestRaw, manifestRef: receipt.currentManifestRef };
     manifest = receipt.current;
+    if (action.worktree.removedAt !== undefined) {
+      const { currentNodes } = receipt.nodes;
+      inspectReceiptFile = (path, stats) => {
+        const entry = currentNodes.get(path);
+        if (entry?.type === "file") {
+          assertUnchanged(entry.size === Number(stats.size));
+        }
+        return undefined;
+      };
+    }
   } else if (accepted) {
     manifest = parseWorkerWorkspaceManifest(accepted.rawManifest, accepted.manifestRef, retained);
   }
@@ -165,7 +176,7 @@ export async function checkLocalWorkspaceExpiry(
             }),
           )
         : undefined;
-    const actual = await capture(directories, gitIgnore);
+    const actual = await capture(directories, gitIgnore, inspectReceiptFile);
     assertUnchanged(
       actual.rawManifest === accepted.rawManifest ||
         actual.rawManifest === serializeWorkerWorkspaceManifest(manifest),
