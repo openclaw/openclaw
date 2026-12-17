@@ -210,8 +210,9 @@ suite.define(() => {
         await page.locator(".chat-group.user").getByText(prompt, { exact: true }).count(),
       ).toBe(0);
       expect(
-        await queue.locator(".chat-queue__steer, .chat-queue__retry, .chat-queue__grip").count(),
-      ).toBe(0);
+        await queue.getByRole("button", { name: "Steer queued message", exact: true }).isEnabled(),
+      ).toBe(true);
+      expect(await queue.locator(".chat-queue__retry, .chat-queue__grip").count()).toBe(0);
       expect(await statusBand.count()).toBe(0);
       if (captureUiProofEnabled) {
         await page.screenshot({ path: suite.artifactDir + "/queued-message.png" });

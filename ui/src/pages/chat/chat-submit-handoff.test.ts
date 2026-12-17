@@ -216,7 +216,7 @@ describe("chat submission handoff", () => {
     { policy: "steer", mode: "interrupt" },
     { policy: "queue", mode: "steer" },
   ] as const)(
-    "preserves active-run $policy admission alongside an older FIFO row during the input yield",
+    "gives only explicit Steer priority over an older row after the input yield ($policy)",
     async ({ policy, mode }) => {
       const host = makeChatHost({
         chatMessage: "follow up on the active run",
@@ -238,24 +238,29 @@ describe("chat submission handoff", () => {
         expect.objectContaining({ text: "older queued input", sendState: "waiting-idle" }),
       ]);
       const predecessorSnapshot = { ...host.chatQueue[0] };
-      let handoffState: ChatQueueItem["sendState"];
       const accepted = await submitAcrossBrowserInput(host, (queued) => {
         expect(queued).toMatchObject({ sendState: "waiting-idle", sendAttempts: 0 });
         expect(queued.queueMode).toBe(mode);
-        handoffState = host.chatQueue.find((item) => item.id === queued.id)?.sendState;
+        expect(host.chatQueue.find((item) => item.id === queued.id)?.sendState).toBe("submitting");
         expect(host.request.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
       });
 
       expect(accepted).toBe(true);
       const sends = host.request.mock.calls.filter(([method]) => method === "chat.send");
-      expect(sends).toHaveLength(1);
-      const payload = requireRecord(sends[0]?.[1], "active-run default send");
-      expect(payload.message).toBe("follow up on the active run");
-      expect(payload.queueMode).toBe(mode);
-      expect(handoffState).toBe("submitting");
-      expect(host.chatQueue.find((item) => item.id === predecessorSnapshot.id)).toEqual(
-        predecessorSnapshot,
-      );
+      if (mode === "interrupt") {
+        expect(sends).toHaveLength(1);
+        expect(sends[0]?.[1]).toMatchObject({
+          message: "follow up on the active run",
+          queueMode: "interrupt",
+        });
+        expect(host.chatQueue[0]).toEqual(predecessorSnapshot);
+      } else {
+        expect(sends).toHaveLength(0);
+        expect(host.chatQueue).toEqual([
+          predecessorSnapshot,
+          expect.objectContaining({ text: "follow up on the active run", sendAttempts: 0 }),
+        ]);
+      }
     },
   );
 
