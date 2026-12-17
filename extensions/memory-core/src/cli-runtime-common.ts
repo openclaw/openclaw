@@ -37,6 +37,7 @@ export type MemoryManager = NonNullable<
 export async function syncMemoryWithProgress(params: {
   sync: NonNullable<MemoryManager["sync"]>;
   options: Pick<MemoryCommandOptions, "force" | "verbose">;
+  signal?: AbortSignal;
   elapsed?: boolean;
   onError?: (error: unknown) => void;
 }): Promise<void> {
@@ -67,6 +68,7 @@ export async function syncMemoryWithProgress(params: {
         await params.sync({
           reason: "cli",
           force: Boolean(params.options.force),
+          signal: params.signal,
           progress: (syncUpdate) => {
             if (syncUpdate.label) {
               lastLabel = terminalText`${syncUpdate.label}`;

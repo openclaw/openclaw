@@ -95,6 +95,7 @@ export type MemorySyncParams = {
   sessions?: MemorySessionSyncTarget[];
   archiveFiles?: string[];
   progress?: (update: MemorySyncProgressUpdate) => void;
+  signal?: AbortSignal;
 };
 
 export type MemorySearchRuntimeDebug = {

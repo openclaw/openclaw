@@ -55,14 +55,14 @@ function collectMemoryCliValues(value: string, previous: string[]): string[] {
   return [...previous, value];
 }
 
-function runMemoryCliCommand(run: () => Promise<void>): Promise<void> {
+function runMemoryCliCommand(run: (signal: AbortSignal) => Promise<void>): Promise<void> {
   return runWithLocalStateOwner({
     method: "memory.cli",
     params: {},
     target: "memory stores",
     databaseEngine: "configured",
     onForeignOwner: "refuse",
-    runLocal: run,
+    runLocal: (scope) => run(scope.signal),
   });
 }
 
@@ -74,7 +74,6 @@ export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRunt
     (
       name:
         | "runMemoryStatus"
-        | "runMemoryIndex"
         | "runMemoryReset"
         | "runMemoryPromote"
         | "runMemoryRemHarness"
@@ -163,7 +162,12 @@ export function registerMemoryCli(program: Command, hostOptions?: MemoryCoreRunt
   agentCommand("index", "Reindex memory files", true)
     .option("--force", "Force full reindex", false)
     .option("--verbose", "Verbose logging", false)
-    .action(lazyAction("runMemoryIndex"));
+    .action(async (opts: MemoryCommandOptions) => {
+      await runMemoryCliCommand(async (signal) => {
+        const runtime = await import("./cli.runtime.js");
+        await runtime.runMemoryIndex(opts, hostOptions, signal);
+      });
+    });
 
   agentCommand(
     "reset",

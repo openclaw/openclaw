@@ -49,6 +49,7 @@ export type MemorySyncProgressState = {
   total: number;
   label?: string;
   report: (update: MemorySyncProgressUpdate) => void;
+  signal?: AbortSignal;
 };
 
 export type MemoryEmbeddingBatchConfig = {

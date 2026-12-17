@@ -230,6 +230,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       await withMemoryWorkspaceLock(this.workspaceDir, async () => {
         await withMemoryIndexGeneration(dbPath, "write", async () => {
           const assertCurrent = () => {
+            progress?.signal?.throwIfAborted();
             weightsChanged?.throwIfAborted();
             if (
               this.closed ||

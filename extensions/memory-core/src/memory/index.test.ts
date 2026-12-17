@@ -93,6 +93,31 @@ describe("memory index", () => {
     ).toEqual({ value_json: JSON.stringify({ value: "keep-me" }) });
   });
 
+  it("aborts a forced reindex on signal before publishing the rebuilt index", async () => {
+    const manager = await getManager();
+    try {
+      await manager.sync({ reason: "test", force: true });
+      const countChunks = () =>
+        read(manager, "SELECT COUNT(*) AS count FROM memory_index_chunks").get();
+      const before = countChunks();
+      await fs.writeFile(path.join(fixture.paths.memory, "added.md"), "Added after first index.");
+      const controller = new AbortController();
+
+      await expect(
+        manager.sync({
+          reason: "cli",
+          force: true,
+          signal: controller.signal,
+          progress: () => controller.abort(new Error("interrupted")),
+        }),
+      ).rejects.toThrow("interrupted");
+
+      expect(countChunks()).toEqual(before);
+    } finally {
+      await manager.close();
+    }
+  });
+
   const writeMemory = (filename: string, content: string) =>
     fs.writeFile(path.join(fixture.paths.memory, filename), content);
   const writeWorkspace = (filename: string, content: string) =>

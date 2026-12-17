@@ -118,12 +118,15 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
 
   private createSyncProgress(
     onProgress: (update: MemorySyncProgressUpdate) => void,
+    signal?: AbortSignal,
   ): MemorySyncProgressState {
     const state: MemorySyncProgressState = {
       completed: 0,
       total: 0,
       label: undefined,
+      signal,
       report: (update) => {
+        signal?.throwIfAborted();
         if (update.label) {
           state.label = update.label;
         }
@@ -174,7 +177,9 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     const syncProvider = this.syncProviderGeneration
       ? this.syncProviderGeneration.provider
       : this.provider;
-    const progress = params?.progress ? this.createSyncProgress(params.progress) : undefined;
+    const progress = params?.progress
+      ? this.createSyncProgress(params.progress, params.signal)
+      : undefined;
     let hasTargetArchiveFiles = hasTargetSessionRequest;
     let recoveringSessionFullRetry = false;
     let syncingSources = false;

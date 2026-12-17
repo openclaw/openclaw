@@ -63,6 +63,7 @@ function formatSourceLabel(source: string, workspaceDir: string): string {
 export async function runMemoryIndex(
   opts: MemoryCommandOptions,
   hostOptions?: MemoryCoreRuntimeHost,
+  signal?: AbortSignal,
 ) {
   setVerbose(Boolean(opts.verbose));
   await withMemoryCommand({
@@ -109,7 +110,7 @@ export async function runMemoryIndex(
           defaultRuntime.log("Memory backend does not support manual reindex.");
           return;
         }
-        await syncMemoryWithProgress({ sync: syncFn, options: opts, elapsed: true });
+        await syncMemoryWithProgress({ sync: syncFn, options: opts, signal, elapsed: true });
         let postIndexStatus = await readMemorySearchManagerStatus(manager);
         if (postIndexStatus.lastSyncError) {
           throw new Error(postIndexStatus.lastSyncError);
