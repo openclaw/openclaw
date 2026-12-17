@@ -182,7 +182,9 @@ export function getAgentWorkspaceMemoryResources(): ReadonlyArray<
   }
 > {
   return [...memoryResources.values()].map(({ resource, legacyWorkspaceKeys, hostRoots }) => ({
-    ...resource,
+    version: resource.version,
+    id: resource.id,
+    hostRoot: resource.hostRoot,
     legacyWorkspaceKeys: [...legacyWorkspaceKeys],
     hostRoots: [...hostRoots],
   }));
