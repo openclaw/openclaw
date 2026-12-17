@@ -26,6 +26,7 @@ import {
   buildTelegramConversationId,
   resolveTelegramDeliveryThread,
   resolveTelegramTargetThread,
+  telegramTargetForAccount,
 } from "./topic-conversation.js";
 
 export async function prepareTelegramConversationRouteOwnersAsync(
@@ -39,14 +40,22 @@ export async function prepareTelegramConversationRouteOwnersAsync(
 ) {
   const prepared = inputs.map((params) => {
     const conversation = params.conversation;
-    const target = parseTelegramTarget(conversation.target?.trim() || conversation.peerId);
+    const accountId = normalizeAccountId(params.accountId);
+    const address = telegramTargetForAccount(
+      conversation.target?.trim() || conversation.peerId,
+      accountId,
+    );
+    const peerId = telegramTargetForAccount(conversation.peerId, accountId);
+    if (!address || peerId === undefined) {
+      return null;
+    }
+    const target = parseTelegramTarget(address);
     const chatId = target.chatId.trim();
     if (!chatId) {
       return null;
     }
     const threadSpec = resolveTelegramTargetThread(target, conversation.threadId);
-    const peer =
-      conversation.kind === "direct" ? parseTelegramTarget(conversation.peerId) : undefined;
+    const peer = conversation.kind === "direct" ? parseTelegramTarget(peerId) : undefined;
     if (
       peer?.messageThreadId !== undefined &&
       (peer.chatId !== chatId ||
@@ -55,7 +64,6 @@ export async function prepareTelegramConversationRouteOwnersAsync(
     ) {
       return null;
     }
-    const accountId = normalizeAccountId(params.accountId);
     const accountConfig = mergeTelegramAccountConfig(params.cfg, accountId);
     if (
       params.cfg.channels?.telegram?.enabled === false ||
@@ -131,8 +139,9 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
   const chats = new Map<string, { scope: string; topics: Set<string> }>();
   const wildcardKinds = new Set<"group" | "direct">();
   const include = (target: string) => {
-    const parsed = parseTelegramTarget(target);
-    if (!isNumericTelegramChatId(parsed.chatId)) {
+    const address = telegramTargetForAccount(target, accountId);
+    const parsed = address ? parseTelegramTarget(address) : undefined;
+    if (!parsed || !isNumericTelegramChatId(parsed.chatId)) {
       return;
     }
     const chat = chats.get(parsed.chatId) ?? { scope: parsed.chatId, topics: new Set<string>() };
