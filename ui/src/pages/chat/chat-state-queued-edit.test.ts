@@ -92,7 +92,7 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     onTestFinished(releaseOther);
     expect(canReloadControlUiDocument(true)).toBe(false);
     recovery.toast.mock.lastCall?.[0].onAction?.();
-    expect(recovery.review).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(recovery.review).toHaveBeenCalledOnce());
     if (scenario === "edit") {
       state.handleChatDraftChange("newer private edit", []);
     }
@@ -105,7 +105,9 @@ it.each(["edit", "guard", "discard", "fallback"] as const)(
     const outcomes = await Promise.all(reload.mock.results.map(({ value }) => value));
     expect(outcomes).toEqual(scenario === "edit" ? [] : [scenario !== "guard"]);
     if (scenario === "edit") {
-      expect(recovery.toast.mock.lastCall?.[0].message).toContain("draft changed");
+      await vi.waitFor(() =>
+        expect(recovery.toast.mock.lastCall?.[0].message).toContain("draft changed"),
+      );
     }
     releaseOther();
     dispose();
@@ -130,7 +132,7 @@ it("reviews the reserved Incognito draft during prompt recall", async () => {
   recovery.review.mockReturnValue(pending.promise);
   expect(canReloadControlUiDocument(true)).toBe(false);
   recovery.toast.mock.lastCall?.[0].onAction?.();
-  expect(recovery.review).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(recovery.review).toHaveBeenCalledOnce());
   const [review] = recovery.review.mock.lastCall!;
   expect(review.text).toBe(draft);
 
@@ -148,4 +150,18 @@ it("reviews the reserved Incognito draft during prompt recall", async () => {
   expect(review.isCurrent()).toBe(false);
   pending.resolve(false);
   await pending.promise;
+});
+
+it("does not open a stale private review after an edit during loading", async () => {
+  const { state } = createControllerFixture();
+  state.sessionKey = "agent:main:dashboard:incognito-private-review";
+  state.handleChatDraftChange("private draft before review", []);
+  expect(canReloadControlUiDocument(true)).toBe(false);
+  recovery.toast.mock.lastCall?.[0].onAction?.();
+  state.handleChatDraftChange("newer private edit", []);
+  await vi.waitFor(() =>
+    expect(recovery.toast.mock.lastCall?.[0].message).toContain("draft changed"),
+  );
+  expect(recovery.review).not.toHaveBeenCalled();
+  expect(state.chatMessage).toBe("newer private edit");
 });
