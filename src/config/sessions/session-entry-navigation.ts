@@ -3,11 +3,13 @@ import type {
   SessionEntry,
   SessionEntryBase,
 } from "../../agents/sessions/session-manager-types.js";
+import type { SessionTranscriptBoundedActiveContext } from "./session-accessor.sqlite-contract.js";
 import {
   isIndexedSessionEntry,
   parseOpaqueLeafEntry,
   parseParentLinkedOpaqueEntry,
 } from "./session-entry-codec.js";
+import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 import type { SessionTranscriptTreeNode } from "./transcript-tree.js";
 
 export type SessionNavigationEntry = Pick<SessionEntryBase, "id" | "parentId"> & {
@@ -19,6 +21,25 @@ export type SessionNavigationEntry = Pick<SessionEntryBase, "id" | "parentId"> &
   );
 
 type SessionParentEntry = Pick<SessionEntryBase, "id" | "parentId">;
+
+export function hasCompleteSessionTranscriptNavigation(
+  events: readonly unknown[],
+  version: SessionTranscriptContextVersion | undefined,
+  bounded:
+    | Pick<SessionTranscriptBoundedActiveContext, "activeLeafEntryId" | "completeActivePath">
+    | undefined,
+): boolean {
+  if (!bounded) {
+    return version?.rawSeq === events.length - 1;
+  }
+  const tail = events.at(-1);
+  return (
+    bounded.completeActivePath === true &&
+    isRecord(tail) &&
+    typeof tail.id === "string" &&
+    tail.id === bounded.activeLeafEntryId
+  );
+}
 
 export function* walkSessionCurrentTurn(
   initialParentId: string | null,

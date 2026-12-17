@@ -113,18 +113,18 @@ When no Gateway service is installed, the update says the release is prepared
 but not active and names `openclaw gateway run`.
 Running `openclaw --container <name> gateway run` targets the container, not the
 host Gateway, so it leaves the host release pending even if the lookup fails.
-The first conversion keeps existing PATH shims working through forwarding
-entries and stages an owned user service's launcher definition with a backup.
-System-owned service definitions keep their forwarding entries.
-`openclaw update --dry-run` before the first conversion lists the managed release
-and the forwarding entry it will add.
+The first conversion backs up the user service before switching it to the launcher.
+`openclaw update --dry-run` previews the managed release and explains when
+the global command will follow it. On Linux, a [named profile](#older-linux-user-services-for-named-profiles)
+that starts its own launcher leaves the shared package command unchanged.
+System-owned services keep their forwarding entries.
 
 Installing a newer package with `npm i -g openclaw@<version>` after conversion
 replaces the npm package, not a running Gateway. Run `openclaw update`, or use
 your next managed `openclaw gateway start` or `openclaw gateway restart`, to apply
 that installed package through the same release checks and trial. The old
-Gateway keeps serving during preparation. The npm entry then follows the
-resident launcher's selected release, including automatic rollback.
+Gateway keeps serving during preparation. A forwarding entry, when present, follows
+the selected release through automatic rollback.
 If the Gateway is already running, `gateway start` leaves it running and reports
 the old serving version and the prepared new version. Run
 `openclaw gateway restart` to apply the prepared release.
@@ -265,6 +265,10 @@ Before upgrading, follow the [preflight checklist](/install/updating/rollback-an
 Before a significant update, [create a verified backup](#before-updating-create-a-verified-backup).
 Automatic config copies and migration recovery originals are not a full-state
 backup.
+
+## Older Linux user services for named profiles
+
+See [legacy profile updates and recovery](/install/updating/legacy-linux-profiles).
 
 ## Linux system service run by another account
 
@@ -767,10 +771,11 @@ service PID. Run `openclaw node stop`, rerun `openclaw update`, then run
 updaters fail in Doctor with `database is locked` and refuse rollback; run
 `openclaw node stop`, then `openclaw update repair`, then `openclaw node start`.
 
-The Mac app's node worker releases its SQLite reader after each read. An older
-app can keep the reader open. If an in-place update names that worker during
-candidate admission, the Gateway is still serving its previous version. Quit
-OpenClaw.app, rerun `openclaw update`, and reopen the app.
+Candidate admission refuses an in-place update, leaving the old Gateway
+serving, when an older Mac app's node worker keeps the state open (quit
+OpenClaw.app, rerun `openclaw update`, reopen the app), or when a foreground
+Gateway that the update cannot stop owns state needing migration
+(`database-migration-owner-live`; stop it with Ctrl+C, rerun, restart it).
 
 A node-only package install can keep a Gateway update that was prepared before
 its node service existed and never started. Earlier updaters then report the

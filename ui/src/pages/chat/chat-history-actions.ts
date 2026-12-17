@@ -15,7 +15,7 @@ import {
 import { generateAttachmentId, releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { loadChatBranches } from "./chat-history-branches.ts";
+import { refreshChatBranches } from "./chat-history-branches.ts";
 import { resetChatHistoryProjection, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { getChatPendingInputs, mutateChatPendingInput } from "./chat-pending-inputs.ts";
@@ -196,7 +196,7 @@ export async function rewindChatHistory(
         .filter((entry) => !entry.pending)
         .map((entry) => entry.message);
       resetChatHistoryProjection(state, agentParams.agentId, retainedHistory);
-      await Promise.all([loadChatHistory(state), loadChatBranches(state)]);
+      await Promise.all([loadChatHistory(state), refreshChatBranches(state)]);
     };
     if (!connectionIsCurrent() || !ownsComposer() || readComposer() !== composerSignature) {
       await reload();
@@ -252,7 +252,7 @@ export async function switchChatHistoryBranch(
       return false;
     }
     resetChatHistoryProjection(state, agentParams.agentId);
-    await Promise.all([loadChatHistory(state), loadChatBranches(state)]);
+    await Promise.all([loadChatHistory(state), refreshChatBranches(state)]);
     return viewIsCurrent();
   } catch (error) {
     if (viewIsCurrent()) {

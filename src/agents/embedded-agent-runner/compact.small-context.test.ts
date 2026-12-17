@@ -56,7 +56,9 @@ async function compactWithSentTools(
     supportsTools,
     bootstrapWorkspaceDir,
     failOver = false,
+    checkpoint = "current",
   }: {
+    checkpoint?: "current" | "primary" | "routed" | "absent";
     failOver?: boolean;
     disableAutomatic?: boolean;
     supportsTools?: boolean;
@@ -76,7 +78,9 @@ async function compactWithSentTools(
   };
   const manager = SessionManager.inMemory(prepared.workspaceDir);
   const sent = { name: "tool_search", description: "Search deferred tools.", parameters: {} };
-  await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
+  if (checkpoint === "current") {
+    await manager.appendCustomEntryAsync("openclaw.system-prompt", { tools: [sent] });
+  }
   const deferred = { ...sent, description: "d".repeat(3_000), label: "", execute: vi.fn() };
   const registry = Array.from({ length: 40 }, (_, index) => ({ ...deferred, name: `d${index}` }));
   if (supportsTools !== false) {
@@ -145,10 +149,34 @@ async function compactWithSentTools(
     strategy: "session-custom",
   });
 
-  const history = structuredClone(manager.getEntries());
   const lastMessage = manager.buildSessionContext().messages.at(-1);
   const runtime = {};
   const primary = "gpt-5.4-pro";
+  if (checkpoint === "primary" || checkpoint === "routed") {
+    const prompt = await import("./session-prompt-state.js");
+    const { createStubTool } = await import("../test-helpers/agent-tool-stubs.js");
+    using lease = prompt.retainEmbeddedSessionPromptState(prepared.sessionId);
+    const routeKey = prompt.buildSystemPromptRouteKey({
+      provider: model.provider,
+      model: checkpoint === "primary" ? primary : model.id,
+      api: model.api,
+      baseUrl: model.baseUrl,
+    });
+    const scope = {
+      state: lease.state,
+      routeKey,
+      entries: manager.getBranch(),
+      toolPolicy: "fixture",
+    };
+    prompt.prepareSessionToolSurface({
+      ...scope,
+      tools: [createStubTool(checkpoint === "primary" ? "primary_only" : sent.name)],
+    });
+    prompt.prepareSessionSystemPrompt({ ...scope, systemPrompt: "Pinned" }).commit();
+    await prompt.persistSessionSystemPrompt(lease.state, (type, data) =>
+      manager.appendCustomEntryAsync(type, data),
+    );
+  }
   if (failOver) {
     // A failed primary leaves its foreground budget on the shared recovery context.
     const { attachCompactionAccountingRecorder } =
@@ -171,6 +199,7 @@ async function compactWithSentTools(
       }),
     });
   }
+  const history = structuredClone(manager.getEntries());
   const result = await compact({
     agentId: "main",
     sessionId: prepared.sessionId,
@@ -212,7 +241,9 @@ async function compactWithSentTools(
   }
   expect(body).toMatchObject({ model: model.id, stream: true, tool_choice: "none" });
   expect(body.tools).toEqual(
-    supportsTools === false ? [] : [expect.objectContaining({ name: sent.name })],
+    supportsTools === false || checkpoint === "primary" || checkpoint === "absent"
+      ? []
+      : [expect.objectContaining({ name: sent.name })],
   );
   expect(body).not.toHaveProperty("context_management");
   expect(body.input).not.toContainEqual(expect.objectContaining({ type: "compaction" }));
@@ -271,6 +302,18 @@ it.each(["manual", "overflow"] as const)(
     await compactWithSentTools(trigger, { failOver: true });
   },
 );
+
+it("keeps the matching route's pinned schemas during recovery", async () => {
+  await compactWithSentTools("overflow", { failOver: true, checkpoint: "routed" });
+});
+
+it("skips the primary's schemas and the deferred registry after a preparation failure", async () => {
+  await compactWithSentTools("overflow", { failOver: true, checkpoint: "primary" });
+});
+
+it.each(["manual", "overflow"] as const)("omits unpinned schemas on %s", async (trigger) => {
+  await compactWithSentTools(trigger, { checkpoint: "absent" });
+});
 
 it("omits pinned schemas when the current model cannot use tools", async () => {
   await compactWithSentTools("manual", { supportsTools: false });

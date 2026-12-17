@@ -53,9 +53,14 @@ describe("Codex app-server attempt results", () => {
     },
   ])("reports the $kind owner and prevents automatic replay", ({ kind, message }) => {
     expect(
-      buildCodexAppServerPromptTimeoutOutcome({ kind, elapsedMs: 120_000, timeoutMs: 120_000 }),
+      buildCodexAppServerPromptTimeoutOutcome({
+        kind,
+        elapsedMs: 120_003,
+        timeoutMs: 120_000,
+        pendingStage: "transcript/checkpoint",
+      }),
     ).toEqual({
-      message,
+      message: `${message}\n\nError details: ${kind === "execution" ? "Execution" : "Result processing"} time limit reached; elapsed: 120.003s; limit: 120s; pending stage: saving conversation progress.`,
       replayInvalid: true,
       livenessState: "abandoned",
     });
