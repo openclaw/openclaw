@@ -6,7 +6,8 @@ import {
   detectInlineEvalArgv,
   detectShellWrapperThroughCarrierArgv,
 } from "../command-analysis/risks.js";
-import { SOURCE_EXECUTABLES } from "../command-carriers.js";
+import { parseEnvInvocationPrelude, SOURCE_EXECUTABLES } from "../command-carriers.js";
+import { resolveDispatchWrapperTrustPlan } from "../dispatch-wrapper-resolution.js";
 import { normalizeExecutableToken } from "../exec-wrapper-resolution.js";
 import { POSIX_INLINE_COMMAND_FLAGS, resolveInlineCommandMatch } from "../shell-inline-command.js";
 import {
@@ -16,7 +17,12 @@ import {
   resolveShellWrapperTransportArgv,
 } from "../shell-wrapper-resolution.js";
 import { decodeShellText, hasEscapedLineContinuation, shellWordValue } from "./shell-text.js";
-import { findUnparsedSource } from "./token-gaps.js";
+import {
+  findUnparsedSource,
+  preserveEscapedTrailingBlank,
+  recoverLiteralWords,
+  type RecoveredWord,
+} from "./token-gaps.js";
 import {
   resolveCommandOperators,
   type CommandOperatorSource,
@@ -46,17 +52,18 @@ type MutableExplanation = {
   remainingNodes: number;
 };
 
+type SourceCoverage = { source: string; gap?: ReturnType<typeof findUnparsedSource> };
+
 type CommandArgument = {
-  text: string;
   value: string;
   span: SourceSpan;
-  node: TreeSitterNode;
+  node: TreeSitterNode | RecoveredWord;
 };
 
 type CommandArgv = {
   argv: string[];
   arguments: CommandArgument[];
-  dynamicArguments: CommandArgument[];
+  dynamicArguments: (CommandArgument & { text: string })[];
 };
 
 type WalkState = {
@@ -157,14 +164,15 @@ function decodedSourceOffsetsForNode(node: TreeSitterNode, value: string): numbe
 }
 
 function argumentSourceOffsets({ node, value }: CommandArgument) {
-  if (node.type !== "concatenation") {
+  if (!("parts" in node) && node.type !== "concatenation") {
     const offsets = decodedSourceOffsetsForNode(node, value);
     return { start: offsets, end: offsets };
   }
   const start: number[] = [];
   const end: number[] = [];
-  for (const part of node.namedChildren) {
-    const offsets = decodedSourceOffsetsForNode(part, shellWordValue(part).value);
+  for (const part of "parts" in node ? node.parts : node.namedChildren) {
+    const offsets =
+      "type" in part ? decodedSourceOffsetsForNode(part, shellWordValue(part).value) : [0, 2];
     const base = part.startIndex - node.startIndex;
     const cursor = start.length;
     for (const [index, offset] of offsets.entries()) {
@@ -195,15 +203,14 @@ const COMMAND_ARGUMENT_NODE_TYPES = new Set([
 
 function appendCommandArgument(node: TreeSitterNode, parsed: CommandArgv, state: WalkState): void {
   const value = shellWordValue(node);
-  const argument: CommandArgument = {
-    text: node.text,
+  const argument = {
     value: value.value,
     span: spanFromNode(node, state.spanBase),
     node,
   };
   parsed.arguments.push(argument);
   if (value.kind === "dynamic") {
-    parsed.dynamicArguments.push(argument);
+    parsed.dynamicArguments.push({ ...argument, text: node.text });
   }
   parsed.argv.push(value.value);
 }
@@ -212,6 +219,7 @@ function argvFromCommand(
   node: TreeSitterNode,
   nameNode: TreeSitterNode | null,
   state: WalkState,
+  words: RecoveredWord[] | null,
 ): CommandArgv | null {
   let executable: string;
   if (node.type === "command") {
@@ -237,6 +245,17 @@ function argvFromCommand(
     return null;
   }
   const parsed: CommandArgv = { argv: [executable], arguments: [], dynamicArguments: [] };
+  if (words) {
+    for (const word of words) {
+      parsed.arguments.push({
+        node: word,
+        value: word.value,
+        span: translateSpan(word, state.spanBase),
+      });
+      parsed.argv.push(word.value);
+    }
+    return parsed;
+  }
   const children =
     node.type === "command" ? node.childrenForFieldName("argument") : node.namedChildren;
   for (const child of children) {
@@ -369,23 +388,44 @@ function canParseShellWrapperPayload(transportArgv: string[], commandFlag: strin
   return lowerFlag === "-c" || lowerFlag === "--command" || /^-[^-]*c[^-]*$/i.test(lowerFlag);
 }
 
-function payloadBaseFromArguments(
-  payload: string,
-  transportArgv: string[],
-  argumentsList: CommandArgument[],
-  parentBase: SpanBase,
-): SpanBase | null {
+export function resolvePosixInlineSource(transportArgv: string[], payload: string) {
   const { valueTokenIndex } = resolveInlineCommandMatch(transportArgv, POSIX_INLINE_COMMAND_FLAGS, {
     allowCombinedC: true,
   });
+  const token = valueTokenIndex === null ? undefined : transportArgv[valueTokenIndex];
+  if (token === undefined) {
+    return { valueTokenIndex: null, command: payload };
+  }
+  return { valueTokenIndex, command: preserveEscapedTrailingBlank(payload, token) };
+}
+
+function payloadBaseFromArguments(
+  payload: string,
+  valueTokenIndex: number | null,
+  transportArgv: string[],
+  parsed: CommandArgv,
+  parentBase: SpanBase,
+): SpanBase | null {
   if (valueTokenIndex === null) {
     return null;
   }
-  const argument = argumentsList.at(valueTokenIndex - transportArgv.length);
+  let argument = parsed.arguments.at(valueTokenIndex - transportArgv.length);
+  const split = argument?.value !== transportArgv[valueTokenIndex];
+  if (split) {
+    const dispatch = resolveDispatchWrapperTrustPlan(parsed.argv).wrapperInvocations.at(-1);
+    const env = dispatch && parseEnvInvocationPrelude(dispatch.sourceArgv);
+    if (!dispatch || !env?.splitArgv) {
+      return null;
+    }
+    const trailing = dispatch.sourceArgv.length - env.commandIndex;
+    argument = parsed.arguments.at(-1 - trailing);
+  }
   if (!argument) {
     return null;
   }
-  const payloadOffset = argument.value.lastIndexOf(payload);
+  const payloadOffset = split
+    ? argument.value.indexOf(payload)
+    : argument.value.lastIndexOf(payload);
   const sourceOffsets = argumentSourceOffsets(argument);
   const rawPayloadOffset = sourceOffsets.start[payloadOffset];
   if (rawPayloadOffset === undefined) {
@@ -441,14 +481,19 @@ function recordCommandRisks(
       !dynamicArguments.some((argument) => argument.value === shellWrapperPayload) &&
       canParseShellWrapperPayload(transportArgv, commandFlag?.flag ?? null)
     ) {
-      const spanBase = payloadBaseFromArguments(
-        shellWrapperPayload,
+      const { command, valueTokenIndex } = resolvePosixInlineSource(
         transportArgv,
-        parsed.arguments,
+        shellWrapperPayload,
+      );
+      const spanBase = payloadBaseFromArguments(
+        command,
+        valueTokenIndex,
+        transportArgv,
+        parsed,
         parentBase,
       );
       if (spanBase) {
-        wrapperPayload = { command: shellWrapperPayload, spanBase };
+        wrapperPayload = { command, spanBase };
       }
     }
     if (isShellWrapperExecutable(executable)) {
@@ -456,7 +501,7 @@ function recordCommandRisks(
         kind: "shell-wrapper",
         executable: shellExecutable,
         flag: commandFlag?.flag ?? "-c",
-        payload: shellWrapperPayload,
+        payload: wrapperPayload?.command ?? shellWrapperPayload,
         span,
       });
     } else {
@@ -512,8 +557,10 @@ function visitNode(
   output: MutableExplanation,
   context: CommandContext,
   state: WalkState,
+  coverage: SourceCoverage,
 ): CommandContext {
   recordShape(node, output);
+  let missing = findUnparsedSource(coverage.source, node);
 
   const span = spanFromNode(node, state.spanBase);
   let childContext = context;
@@ -551,7 +598,14 @@ function visitNode(
 
   if (isCommandLikeNode(node)) {
     const nameNode = node.type === "command" ? node.childForFieldName("name") : null;
-    const parsed = argvFromCommand(node, nameNode, state);
+    const words =
+      missing && nameNode && !node.hasError && missing.startIndex >= nameNode.endIndex
+        ? recoverLiteralWords(coverage.source, nameNode.endIndex, node)
+        : null;
+    const parsed = argvFromCommand(node, nameNode, state, words);
+    if (parsed && words) {
+      missing = undefined;
+    }
     if (node.type === "command" && nameNode && !parsed) {
       output.risks.push({
         kind: "dynamic-executable",
@@ -617,6 +671,7 @@ function visitNode(
       }
     }
   }
+  coverage.gap ??= missing;
   return childContext;
 }
 
@@ -657,12 +712,11 @@ function walk(
   output.remainingNodes -= root.descendantCount;
 
   const initialRiskCount = output.risks.length;
-  let gap: ReturnType<typeof findUnparsedSource>;
+  const coverage: SourceCoverage = { source };
   const pending: WalkFrame[] = [{ node: root, context: rootContext, state: rootState }];
   for (let frame = pending.pop(); frame; frame = pending.pop()) {
     const { node, context, state } = frame;
-    gap ??= findUnparsedSource(source, node);
-    const childContext = visitNode(node, output, context, state);
+    const childContext = visitNode(node, output, context, state, coverage);
     for (let index = node.children.length - 1; index >= 0; index -= 1) {
       const child = node.children[index];
       if (child?.isNamed) {
@@ -678,10 +732,10 @@ function walk(
   ) {
     throw new CommandExplanationUnsupportedControlCharacterError();
   }
-  if (gap) {
+  if (coverage.gap) {
     output.risks.push({
       kind: "unparsed-source",
-      span: translateSpan(gap, rootState.spanBase),
+      span: translateSpan(coverage.gap, rootState.spanBase),
     });
   }
 }

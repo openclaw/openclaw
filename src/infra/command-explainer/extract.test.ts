@@ -208,12 +208,11 @@ describe("command explainer tree-sitter runtime", () => {
 
   it.each([
     [" \n \\ # note\ntrue", "\\ ", 1, 1],
-    ["true λ🦀  \\\tnote", "\\\t", 0, 10],
-    ["true 'text\rvalue' \\ label", "\\ ", 0, 18],
-    ["bash -c $'sh -c \\x27true \\\\ word\\x27'", "\\\\ ", 0, 25],
-    ["sh -c 'true '\"\\ \"'word'", "\\ ", 0, 14],
-    ["sh -c ' true \\ label' 'true \\ label'", "\\ ", 0, 13],
-    ["timeout 1 sh -c ' true \\ label' 'true \\ label'", "\\ ", 0, 23],
+    ["true λ🦀  \\\t# note", "\\\t", 0, 10],
+    ["bash -c $'sh -c \\x27true \\\\ # note\\x27'", "\\\\ ", 0, 25],
+    ["sh -c 'true '\"\\ \"'# note'", "\\ ", 0, 14],
+    ["sh -c ' true \\ # note' 'true \\ # note'", "\\ ", 0, 13],
+    ["timeout 1 sh -c ' true \\ # note' 'true \\ # note'", "\\ ", 0, 23],
   ] as const)(
     "locates unparsed source in the original command: %s",
     async (source, text, row, column) => {
@@ -235,20 +234,57 @@ describe("command explainer tree-sitter runtime", () => {
     },
   );
 
-  it("maps nested arguments and missing text after a long wrapper line", async () => {
+  it.each([
+    ["true \\ label", ["true", " label"], "\\ label"],
+    ["true \\ \\ label", ["true", "  label"], "\\ \\ label"],
+    ["true \\  label", ["true", " ", "label"], "\\ "],
+    ["true a\\\tb", ["true", "a\tb"], "a\\\tb"],
+    ["true label\\ ", ["true", "label "], "label\\ "],
+    ["sh -c 'true label\\  '", ["true", "label "], "label\\ "],
+    ["true \\ 'two words'", ["true", " two words"], "\\ 'two words'"],
+    ["sh -c 'true \\\tword'", ["true", "\tword"], "\\\tword"],
+    ["bash -c $'sh -c \\x27true \\\\ word\\x27'", ["true", " word"], "\\\\ word"],
+    ["sh -c 'true '\"\\ \"'word'", ["true", " word"], "\\ \"'word"],
+  ] as const)("binds literal whitespace to its source word in %s", async (source, argv, raw) => {
+    const explanation = await explainShellCommand(source);
+    const step = [...explanation.topLevelCommands, ...explanation.nestedCommands].at(-1);
+    expect(step?.argv).toEqual(argv);
+    const span = step?.argvSpans?.[1];
+    expect(source.slice(span?.startIndex, span?.endIndex)).toBe(raw);
+    expect(explanation.risks.map((risk) => risk.kind)).not.toContain("unparsed-source");
+  });
+
+  it("preserves literal controls and source positions when recovering whitespace", async () => {
+    const explanation = await explainShellCommand("true 'text\rvalue' \\ label");
+    expectCommand(explanation.topLevelCommands, ["true", "text\rvalue", " label"]);
+    expect(explanation.topLevelCommands[0]?.argvSpans?.[2]?.startPosition).toEqual({
+      row: 0,
+      column: 18,
+    });
+  });
+
+  it.each(["env -S", "env -iS", "env --split-string=", "timeout 1 env -S"])(
+    "keeps the nested executable span when %s splits its argument",
+    async (prefix) => {
+      const source = prefix + (prefix.endsWith("=") ? "" : " ") + "'sh -c \"echo hi\" demo'";
+      const explanation = await explainShellCommand(source);
+      expectCommand(explanation.nestedCommands, ["echo", "hi"]);
+      const span = explanation.nestedCommands[0]?.executableSpan;
+      expect(source.slice(span?.startIndex, span?.endIndex)).toBe("echo");
+    },
+  );
+
+  it("maps nested arguments after a long wrapper line", async () => {
     const inner = "true " + "word ".repeat(128) + "\\ label";
     const line = 'sh -c "' + inner + '"';
     const source = "bash -c '#" + "x".repeat(4096) + "\n" + line + "'";
     const explanation = await explainShellCommand(source);
     const words = explanation.nestedCommands.at(-1)?.argvSpans;
     expect(words).toHaveLength(130);
-    expect(words?.at(-1)?.startPosition).toEqual({ row: 1, column: line.indexOf("label") });
-    expectRisk(explanation.risks, {
-      kind: "unparsed-source",
-      span: expect.objectContaining({
-        startIndex: source.indexOf("\\ "),
-        startPosition: { row: 1, column: line.indexOf("\\ ") },
-      }),
+    expect(words?.at(-1)).toMatchObject({
+      startIndex: source.indexOf("\\ "),
+      startPosition: { row: 1, column: line.indexOf("\\ ") },
+      endPosition: { row: 1, column: line.indexOf("label") + 5 },
     });
   });
 

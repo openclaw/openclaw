@@ -1,5 +1,6 @@
 import path from "node:path";
 import { splitShellArgs } from "../utils/shell-argv.js";
+import { preserveEscapedTrailingBlank } from "./command-explainer/token-gaps.js";
 import { sha256Hex } from "./crypto-digest.js";
 import type { ExecCommandSegment } from "./exec-approvals-analysis.js";
 import type {
@@ -563,7 +564,7 @@ export async function prepareSystemRunMutableFileBinding(params: {
   }
 
   const plan = await planShellAuthorization({
-    command: commandText,
+    command: preserveEscapedTrailingBlank(commandText, params.command.text),
     cwd: params.cwd,
     env: params.env,
     platform: params.platform,
@@ -679,7 +680,13 @@ export async function prepareSystemRunMutableFileApproval(params: {
     cwd: params.cwd,
   });
   if (!prepared.ok) {
-    return { ok: false, message: prepared.message };
+    return {
+      ok: false,
+      message:
+        prepared.message === APPROVAL_UNPARSED_SOURCE_DENIED_MESSAGE
+          ? `${prepared.message}. ${UNPARSED_SHELL_SOURCE.recovery}`
+          : prepared.message,
+    };
   }
   const binding = prepared.binding;
   return {

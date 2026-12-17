@@ -1,5 +1,5 @@
 import { uniqueStrings } from "@openclaw/normalization-core/string-normalization";
-import { explainShellCommand } from "./command-explainer/extract.js";
+import { explainShellCommand, resolvePosixInlineSource } from "./command-explainer/extract.js";
 import type {
   CommandExplanation,
   CommandOperator,
@@ -598,13 +598,19 @@ export async function planExecAuthorization(params: {
 
   if (params.analysis.segments.length === 1) {
     const wrapperSegment = params.analysis.segments[0];
-    const inlineCommand = extractBindableShellWrapperInlineCommand(argv);
-    if (inlineCommand && wrapperSegment && canUseWrapperShellInvocation(wrapperSegment)) {
+    const payload = extractBindableShellWrapperInlineCommand(argv);
+    if (payload && wrapperSegment && canUseWrapperShellInvocation(wrapperSegment)) {
+      const inlineCommand = payload.endsWith("\\")
+        ? resolvePosixInlineSource(argv, payload).command
+        : payload;
       const shellPlan = await planShellAuthorization({
         command: inlineCommand,
         cwd: params.cwd,
         env: params.env,
       });
+      if (!shellPlan.ok && shellPlan.reason === "unparsed-source") {
+        return unanalyzablePlan({ dialect: "argv", command, reason: shellPlan.reason });
+      }
       if (shellPlan.ok) {
         const nestedSegments = shellPlan.groups.flatMap((group) =>
           group.candidates.map((candidate) => candidate.sourceSegment),

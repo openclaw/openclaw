@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildGatewayExecAllowlistDeniedMessage } from "../agents/bash-tools.exec-host-gateway.output.js";
+import { analyzeArgvCommand } from "./exec-approvals-analysis.js";
 import {
   makeExecutable,
   makePathEnv,
@@ -11,10 +12,12 @@ import {
   resolveAllowAlwaysPersistenceDecision,
   resolveSafeBins,
 } from "./exec-approvals.js";
+import { planExecAuthorization } from "./exec-authorization-plan.js";
 import { detectUnsafeExecControlShellCommand } from "./exec-control-command-guard.js";
 import { getTrustedSafeBinDirs } from "./exec-safe-bin-trust.js";
 import {
   formatSystemRunBindingRecovery,
+  prepareSystemRunMutableFileApproval,
   prepareSystemRunMutableFileBinding,
 } from "./system-run-approval-binding.js";
 
@@ -96,9 +99,8 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
   );
 
   it.each([
-    ["true \\ label\ncat <<'END'\nopenclaw channels login\nEND", null],
-    ["true 'text\rvalue' \\ label", null],
-    ["true \\ label\nopenclaw channels login", "channel-login"],
+    ["true \\ # note\ncat <<'END'\nopenclaw channels login\nEND", null],
+    ["true \\ # note\nopenclaw channels login", "channel-login"],
   ] as const)(
     "keeps control inspection independent of source coverage: %s",
     async (command, expected) => {
@@ -110,19 +112,85 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     },
   );
 
-  it("explains how to quote whitespace with or without approval prompts", async () => {
-    const command = "true \\ label";
-    const binding = await prepareSystemRunMutableFileBinding({
-      command: { kind: "shell", text: command },
-    });
-    expect(binding.ok).toBe(false);
-    if (!binding.ok) {
-      const recovery = formatSystemRunBindingRecovery(binding.message);
-      expect(recovery).toMatch(/quote.*argument/i);
-      expect(buildGatewayExecAllowlistDeniedMessage(await evaluate(command))).toContain(recovery);
-    }
-    expect(await evaluate("true ' label'")).toMatchObject({ allowlistSatisfied: true });
+  it("keeps a verified literal control argument eligible after whitespace recovery", async () => {
+    const command = "true 'text\rvalue' \\ label";
+    expect(await detectUnsafeExecControlShellCommand(command)).toBeNull();
+    expect(await evaluate(command)).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
   });
+
+  it("requires complete coverage before using an exact wrapper plan", async () => {
+    const plan = async (payload: string) =>
+      planExecAuthorization({
+        analysis: await analyzeArgvCommand({ argv: ["sh", "-c", payload] }),
+      });
+    expect(await plan("true \\ # note")).toMatchObject({ ok: false, reason: "unparsed-source" });
+    expect(await plan("true \\ ")).toMatchObject({ ok: false, reason: "unparsed-source" });
+    expect((await plan("true \\ label")).groups[0]?.candidates[0]?.sourceSegment.argv).toEqual([
+      "true",
+      " label",
+    ]);
+    expect((await plan("true label\\ ")).groups[0]?.candidates[0]?.sourceSegment.argv).toEqual([
+      "true",
+      "label ",
+    ]);
+  });
+
+  it.each([
+    ["tool \\ label", " label"],
+    ["sh -c 'tool \\ label'", " label"],
+    ["tool label\\ ", "label "],
+    ["sh -c 'tool label\\ '", "label "],
+  ])(
+    "applies normal approval policy to the exact recovered argument in %s",
+    async (command, argument) => {
+      const cwd = makeExecApprovalsTempDir();
+      const pattern = makeExecutable(cwd, "tool");
+      const env = makePathEnv(cwd);
+      const check = (argPattern: string) =>
+        evaluate(command, { cwd, env, allowlist: [{ pattern, argPattern }] });
+      const match = await check("^" + argument + "$");
+      expect(match).toMatchObject({ analysisOk: true, allowlistSatisfied: true });
+      expect(match.authorizationPlan?.groups[0]?.candidates[0]?.sourceSegment.argv).toEqual([
+        "tool",
+        argument,
+      ]);
+      const miss = await check("^label$");
+      expect(miss).toMatchObject({ analysisOk: true, allowlistSatisfied: false });
+      expect(requiresExecApproval({ ask: "on-miss", security: "allowlist", ...miss })).toBe(true);
+      expect(
+        await prepareSystemRunMutableFileBinding({
+          command: { kind: "shell", text: command },
+          cwd,
+          env,
+        }),
+      ).toMatchObject({ ok: true, binding: { commands: [["tool", argument]] } });
+    },
+  );
+
+  it.each([
+    ["true \\ # note", "true ' #' note"],
+    ["sh -c 'true \\ # note'", `sh -c "true ' #' note"`],
+    ["true \\ ", "true ' '"],
+    ["sh -c 'true label\\\t'", `sh -c "true 'label\t'"`],
+  ])(
+    "explains how to quote incomplete arguments with or without approval prompts for %s",
+    async (command, quoted) => {
+      const binding = await prepareSystemRunMutableFileBinding({
+        command: { kind: "shell", text: command },
+      });
+      expect(binding.ok).toBe(false);
+      if (!binding.ok) {
+        const recovery = formatSystemRunBindingRecovery(binding.message);
+        expect(recovery).toMatch(/quote.*argument/i);
+        expect(buildGatewayExecAllowlistDeniedMessage(await evaluate(command))).toContain(recovery);
+        expect(await prepareSystemRunMutableFileApproval({ command })).toMatchObject({
+          ok: false,
+          message: expect.stringMatching(/quote.*argument/i),
+        });
+      }
+      expect(await evaluate(quoted)).toMatchObject({ allowlistSatisfied: true });
+    },
+  );
 
   it("requires complete input before applying a safe-bin profile", async () => {
     const dir = makeExecApprovalsTempDir();
@@ -211,17 +279,9 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
     ["echo safe \\\nunsafe", ["echo"], "line-continuation", null],
     ["tr x\n\\id", ["tr"], "line-continuation", null],
     ["\\ # note\ntrue", [], "unparsed-source", [["true"]]],
-    ["true \\ word", [], "unparsed-source", null],
-    ["sh -c 'true \\ label > output'", [], "unparsed-source", null],
-    [
-      "sh -c 'true \\\tword'",
-      [],
-      "unparsed-source",
-      [
-        ["sh", "-c", "true \\\tword"],
-        ["true", "word"],
-      ],
-    ],
+    ["true \\ # note", [], "unparsed-source", null],
+    ["sh -c 'true > output \\ # note'", [], "unparsed-source", null],
+    ["sh -c 'true \\\t# note'", [], "unparsed-source", [["sh", "-c", "true \\\t# note"], ["true"]]],
     ["y='a[$(id)]'; x=$((y)); :", [], "dynamic-assignment", null],
     ["x[y]=1; true", [], "dynamic-assignment", null],
     ["y='a[$(id)]'; x=([y]=1); true", [], "dynamic-assignment", null],
