@@ -1,8 +1,12 @@
 import { t } from "../../../i18n/index.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { ChatAttachment } from "../../../lib/chat/chat-types.ts";
-import { readHumanMentionClipboard } from "../../../lib/chat/human-mention-clipboard.ts";
-import { MAX_HUMAN_MENTIONS, updateHumanMentions } from "../../../lib/chat/human-mentions.ts";
+import { parseHumanMentionTransfer } from "../../../lib/chat/human-mention-clipboard.ts";
+import {
+  HUMAN_MENTION_CLIPBOARD_TYPE,
+  MAX_HUMAN_MENTIONS,
+  updateHumanMentions,
+} from "../../../lib/chat/human-mentions.ts";
 import { readComposerEditor } from "../../../lib/composer-input.ts";
 import { listen } from "../../../lib/reactive/listener.ts";
 import { showToast } from "../../../lib/toast.ts";
@@ -255,8 +259,11 @@ export function handleChatAttachmentPaste(
         retainedMentions.length -
         countPastedTextMentions(currentAttachments(props)),
     );
-    const mentions = readHumanMentionClipboard(e.clipboardData)
-      ?.mentions.slice(0, room)
+    const copied = !e.clipboardData.files.length
+      ? parseHumanMentionTransfer(text, e.clipboardData.getData(HUMAN_MENTION_CLIPBOARD_TYPE))
+      : undefined;
+    const mentions = copied?.mentions
+      .slice(0, room)
       .map(({ profileId, start, end }) => ({ profileId, start, end }));
     if (field && selected > 0) {
       deleteSelection(field);

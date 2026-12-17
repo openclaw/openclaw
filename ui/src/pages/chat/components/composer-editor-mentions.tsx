@@ -19,11 +19,7 @@ import { PersonReferenceLabel } from "../../../components/solid/person-reference
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import type { HumanMention } from "../../../lib/chat/chat-types.ts";
 import {
-  MENTION_AFTER,
-  MENTION_BEFORE,
   parseHumanMentionTransfer,
-  prepareHumanMentionPaste,
-  readHumanMentionClipboard,
   type HumanMentionTransfer,
 } from "../../../lib/chat/human-mention-clipboard.ts";
 import {
@@ -42,6 +38,40 @@ import {
 } from "./composer-editor-view.tsx";
 
 registerEnglishCatalog(registerChatComposerEnglish);
+
+function readHumanMentionClipboard(data: DataTransfer | null): HumanMentionTransfer | undefined {
+  return data && !data.files.length
+    ? parseHumanMentionTransfer(
+        data.getData("text/plain"),
+        data.getData(HUMAN_MENTION_CLIPBOARD_TYPE),
+      )
+    : undefined;
+}
+
+const MENTION_BEFORE = /[\p{L}\p{N}\p{M}_@.%+-]$/u;
+const MENTION_AFTER = /^[\p{L}\p{N}\p{M}_-]/u;
+
+function prepareHumanMentionPaste(
+  value: string,
+  start: number,
+  end: number,
+  copied: HumanMentionTransfer,
+): HumanMentionTransfer {
+  const prefix =
+    copied.mentions[0]?.start === 0 && MENTION_BEFORE.test(value.slice(0, start)) ? " " : "";
+  const suffix =
+    copied.mentions.at(-1)?.end === copied.text.length && MENTION_AFTER.test(value.slice(end))
+      ? " "
+      : "";
+  return {
+    text: prefix + copied.text + suffix,
+    mentions: copied.mentions.map((mention) => ({
+      profileId: mention.profileId,
+      start: mention.start + prefix.length,
+      end: mention.end + prefix.length,
+    })),
+  };
+}
 
 const mentionTheme = EditorView.theme({
   ".chat-composer-mention": {

@@ -447,6 +447,44 @@ describe.each(["chat", "new-session"] as const)(
       });
     });
 
+    it("keeps ordered recipient cards before and after the preview loads", async () => {
+      const f = composerFixture(kind, "Before replace after");
+      const input = f.query<HTMLTextAreaElement>("textarea")!;
+      focusComposerInput(input);
+      selectComposerInput(input, 7, 14);
+      const paste = (profileId: string, label: string) => {
+        const clipboard = new DataTransfer();
+        clipboard.setData("text/plain", label + " review notes".repeat(90));
+        clipboard.setData(
+          "application/x-openclaw-mentions",
+          JSON.stringify([mention(profileId, 0, label.length)]),
+        );
+        input.dispatchEvent(
+          new ClipboardEvent("paste", {
+            bubbles: true,
+            cancelable: true,
+            clipboardData: clipboard,
+          }),
+        );
+      };
+      expect(readComposerEditor(input)).toBeUndefined();
+      paste("alex-one", "@Alex");
+      f.expectValue("Before  after");
+      const first = { origin: "paste", mentions: [mention("alex-one", 0, 5)] };
+      expect(f.attachments()).toMatchObject([first]);
+      vi.useRealTimers();
+      await expect
+        .poll(() => f.query(".chat-attachment-recipients")?.textContent)
+        .toContain("Alex");
+      expect(readComposerEditor(input)).toBeUndefined();
+      paste("sam-one", "@Sam");
+      const orderedCards = [first, { origin: "paste", mentions: [mention("sam-one", 0, 4)] }];
+      expect(f.attachments()).toMatchObject(orderedCards);
+      await vi.dynamicImportSettled();
+      f.expectValue("Before  after");
+      expect(f.attachments()).toMatchObject(orderedCards);
+    });
+
     it("keeps recipients in a pasted-text card and restores them with its text", async () => {
       const intro = "Please review this draft.\n";
       const paragraph =
