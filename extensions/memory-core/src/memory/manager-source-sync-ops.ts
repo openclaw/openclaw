@@ -11,7 +11,10 @@ import {
   runWithConcurrency,
   type MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
-import { listHistoricalMemoryArtifactWrites } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
+import {
+  listHistoricalMemoryArtifactWrites,
+  normalizeMemoryArtifactRelativePath,
+} from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { withMemoryWorkspaceLock } from "../memory-workspace-lock.js";
 import { MemoryIndexRevisionConflictError } from "./manager-db-kernel.js";
 import type { MemoryIndexEntry } from "./manager-index-preparation.js";
@@ -139,7 +142,9 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     });
     const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
     const activePaths = new Set(fileEntries.map((entry) => entry.path));
-    const retainedHistory = existingRows.some((row) => row.fileQuarantine)
+    const isFileQuarantine = (row: MemorySourceFileStateRow) =>
+      row.fileQuarantine && normalizeMemoryArtifactRelativePath(row.path) !== undefined;
+    const retainedHistory = existingRows.some(isFileQuarantine)
       ? await listHistoricalMemoryArtifactWrites({
           workspaceDir: this.workspaceDir,
           resourceId: this.memoryFiles ? undefined : null,
@@ -168,8 +173,9 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     for (const entry of fileEntries) {
       const existing = existingByPath.get(entry.path);
       if (!params.needsFullReindex && existing?.hash === entry.hash) {
+        const fileQuarantine = isFileQuarantine(existing);
         const repairCandidate =
-          existing.fileQuarantine &&
+          fileQuarantine &&
           typeof existing.mtime === "number" &&
           entry.kind !== "multimodal" &&
           historicalQuarantine.has(JSON.stringify([entry.path, entry.hash]));
@@ -185,13 +191,13 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
           indexedSource?.pathClassification.originClass === "agent" &&
           hashText(indexedSource.content) === entry.hash;
         const unresolvedRepair =
-          (existing.fileQuarantine && retainedHistory === undefined) ||
+          (fileQuarantine && retainedHistory === undefined) ||
           (repairCandidate && !restoreProvenance);
         if (unresolvedRepair) {
           this.dirty = true;
         }
         const refreshMetadata =
-          (!existing.fileQuarantine || restoreProvenance) &&
+          (!fileQuarantine || restoreProvenance) &&
           (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
         if (restoreProvenance || refreshMetadata) {
           await withMemoryWorkspaceLock(this.workspaceDir, async () => {
