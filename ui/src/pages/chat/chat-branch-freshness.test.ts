@@ -61,9 +61,10 @@ describe("chat branch freshness", () => {
     async (pending) => {
       const client = createTestGatewayClient(vi.fn());
       const state = makeChatHost({ sessionKey: "foo", client });
-      const roster = {
+      const roster: NonNullable<ChatPageHost["agentsList"]> = {
         defaultId: "first",
         mainKey: "main",
+        scope: "per-sender",
         agents: [{ id: "first" }, { id: "second" }, { id: "research" }],
       };
       applyChatAgentsList(state, roster, client);
