@@ -1,7 +1,13 @@
 import { asNullableRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { readNodePermissionRequest } from "../../../../packages/gateway-protocol/src/node-permissions.js";
+import { isExecLikeToolName } from "../../../../src/agents/tool-error-summary.ts";
+import {
+  type ContextHandoffFact,
+  readContextHandoffFact,
+} from "../../../../src/shared/context-handoff-fact.js";
 import { readModelFallbackNotice } from "../../../../src/shared/model-fallback-notice.js";
+import { normalizeToolApprovalNote } from "../../../../src/shared/tool-approval-reviews.js";
 import { t } from "../../i18n/index.ts";
 import {
   type ChatItem,
@@ -19,8 +25,10 @@ import {
 } from "../../lib/chat/message-normalizer.ts";
 import { pluginInlineViewItems } from "../../lib/chat/plugin-inline-views.ts";
 import { extractToolCardsCached } from "../../lib/chat/tool-cards.ts";
+import { formatCompactTokenCount } from "../../lib/format.ts";
 import { placeAutomationCardsAtTurnEnd } from "./chat-automation-card-placement.ts";
 import { hasAutomationActivity } from "./chat-automation-projection-loader.ts";
+import { promptTokens } from "./chat-context-growth.ts";
 import { fallbackSpeedLabel } from "./chat-fallback-speed.ts";
 import {
   buildCompactionActivityItem,
@@ -92,6 +100,8 @@ import {
   createStreamSegmentProjector,
 } from "./chat-thread-stream-projection.ts";
 import { readProjectedContinuation, safeNormalizeMessage } from "./chat-turn-boundary.ts";
+import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
+import { buildToolStreamIdentity } from "./tool-stream-identity.ts";
 
 export type { BuildChatItemsProps } from "./chat-thread-build.types.ts";
 
@@ -178,6 +188,35 @@ export function buildChatItems(
     props.showToolCalls ||
     hasHandoffToolCall(message) ||
     extractToolCardsCached(message).some(toolCardNeedsUserAction);
+  const approvalKeys = new Set<string>();
+  function approvalNotice(message: unknown, itemKey: string): ChatItem | undefined {
+    const card = extractToolCardsCached(message).find(
+      (entry) => asRecord(entry.details)?.approvalNote && isExecLikeToolName(entry.name),
+    );
+    const note = normalizeToolApprovalNote(asRecord(card?.details)?.approvalNote);
+    if (!note) {
+      return undefined;
+    }
+    const key =
+      card?.runId && card.callId
+        ? `approval:${buildToolStreamIdentity(card.runId, card.callId)}`
+        : `${itemKey}:approval`;
+    if (approvalKeys.has(key)) {
+      return undefined;
+    }
+    approvalKeys.add(key);
+    return {
+      kind: "notice",
+      key,
+      text: t(
+        note.decision === "deny"
+          ? "chat.systemNotice.commandDenied"
+          : "chat.systemNotice.commandAllowed",
+        { note: note.text },
+      ),
+      timestamp: rawMessageTimestamp(message) ?? Date.now(),
+    };
+  }
   const automation =
     props.projectAutomations &&
     (history.some(hasAutomationActivity) || tools.some(hasAutomationActivity))
@@ -193,8 +232,106 @@ export function buildChatItems(
   let latestResetAt: number | undefined;
   let lastModelTransition: string | undefined;
   const projectSubmittedModel = createSubmittedModelNoticeProjector();
+  // A recorded switch view relabels the turn's last model change into the model that received it
+  // (a fallback after a selected model, when both happen); a fallback notice may follow the reply
+  // that records the view. A view with no change shown in its turn (a changed default) adds one.
+  type Transition = {
+    index: number;
+    timestamp: number;
+    from: string;
+    to: string;
+    description?: string;
+    added?: true;
+    /** A selection names the selected origin; the view records the model that last answered. */
+    selected?: true;
+  };
+  let transitions: Transition[] = [];
+  // Each handoff carries its inline sizes, or its hover detail when no sizes are known; read when its reply was built.
+  const handoffs = new Map<string, ContextHandoffFact & { detail?: string; metric?: string }>();
+  const settleHandoff = () => {
+    const target = transitions.findLast((entry) => handoffs.has(entry.to));
+    if (target) {
+      const { index, timestamp, to, description } = target;
+      const handoff = handoffs.get(to)!;
+      const from = (target.selected && handoff.previousModel) || target.from;
+      items[index] = {
+        kind: "notice",
+        key: items[index]!.key,
+        timestamp,
+        icon: "arrowLeftRight",
+        label: t("chat.systemNotice.contextHandoff", { from, to }),
+        modelChange: { from, to },
+        ...(handoff.metric ? { handoffMetric: handoff.metric } : { handoffDetail: handoff.detail }),
+        ...(description ? { description } : {}),
+        text: "",
+      };
+    }
+    transitions = [];
+    handoffs.clear();
+  };
+  // Prompt size of the latest reply, which a handoff's first reply is compared against.
+  let lastPrompt: number | undefined;
+  const handoffSizes = (reply: Record<string, unknown>) => {
+    const after = promptTokens(reply);
+    return lastPrompt === undefined || after === undefined
+      ? undefined
+      : { before: formatCompactTokenCount(lastPrompt), after: formatCompactTokenCount(after) };
+  };
+  const idleLabel = (sizes: ReturnType<typeof handoffSizes>) =>
+    sizes
+      ? t("chat.systemNotice.idleCompactedTokens", sizes)
+      : t("chat.systemNotice.idleCompacted");
   for (const [i, item] of historyItems.entries()) {
     const { message: msg, key: itemKey } = item;
+    const record = asRecord(msg);
+    if (record?.role === "user") {
+      // Late media and input steered into the running request stay within its turn.
+      if (asRecord(record["__openclaw"])?.lateMedia !== true && !persistedSteerTargetRunId(msg)) {
+        settleHandoff();
+      }
+    } else {
+      // Every reply of the request records its view, failed attempts included.
+      const handoff = readContextHandoffFact(msg);
+      // A cold return of the same model has no change to relabel; its turn gets its own line.
+      if (handoff?.idle && !handoffs.has("idle")) {
+        handoffs.set("idle", handoff);
+        items.push({
+          kind: "notice",
+          key: `notice:context-handoff:${itemKey}`,
+          timestamp: rawMessageTimestamp(msg) ?? Date.now(),
+          icon: "arrowLeftRight",
+          label: idleLabel(handoffSizes(record!)),
+          text: "",
+        });
+      } else if (handoff && !handoffs.has(handoff.route)) {
+        const sizes = handoffSizes(record!);
+        handoffs.set(handoff.route, {
+          ...handoff,
+          ...(sizes
+            ? { metric: t("chat.systemNotice.contextHandoffSizes", sizes) }
+            : { detail: t("chat.systemNotice.contextHandoffDone") }),
+        });
+        const to = handoff.route;
+        if (handoff.previousModel && !transitions.some((entry) => entry.to === to)) {
+          const change = { from: handoff.previousModel, to };
+          const timestamp = rawMessageTimestamp(msg) ?? Date.now();
+          transitions.push({ index: items.length, timestamp, ...change, added: true });
+          items.push({
+            kind: "notice",
+            key: `notice:context-handoff:${itemKey}`,
+            timestamp,
+            label: t("chat.systemNotice.modelChanged", change),
+            modelChange: change,
+            text: "",
+          });
+        }
+      }
+      // A reply that reports no usable prompt size ends the baseline; rows without usage (notices)
+      // were no model request and keep it.
+      if (record?.role === "assistant" && record.usage !== undefined) {
+        lastPrompt = promptTokens(record);
+      }
+    }
     for (const card of automation?.cards.get(msg) ?? []) {
       hideSearchMiss(card.message, card.key);
       items.push(card);
@@ -218,6 +355,14 @@ export function buildChatItems(
     const modelNotice = projectSubmittedModel(item);
     if (modelNotice) {
       items.push(modelNotice);
+      if (modelNotice.kind === "notice" && modelNotice.modelChange) {
+        transitions.push({
+          index: items.length - 1,
+          timestamp: modelNotice.timestamp,
+          ...modelNotice.modelChange,
+          selected: true,
+        });
+      }
     }
     const reset = marker?.kind === "reset";
     if (
@@ -237,27 +382,36 @@ export function buildChatItems(
         continue;
       }
       lastModelTransition = transition;
-      items.push({
+      const reason = fallback.reason
+        ? t("chat.composer.fallbackReason", { reason: fallback.reason.replace(/_/g, " ") })
+        : undefined;
+      // A change added for the reply this notice follows takes the notice's place.
+      const added = transitions.find((entry) => entry.added && entry.to === fallback.toModel);
+      const timestamp = added?.timestamp ?? rawMessageTimestamp(msg) ?? Date.now();
+      const index = added?.index ?? items.length;
+      transitions = transitions.filter((entry) => entry !== added);
+      transitions.push({
+        index,
+        timestamp,
+        from: fallback.fromModel,
+        to: fallback.toModel,
+        description:
+          [restored ? t("chat.systemNotice.contextHandoffRestored") : undefined, speed, reason]
+            .filter(Boolean)
+            .join(" · ") || undefined,
+      });
+      items[index] = {
         kind: "divider",
         key: `divider:model-fallback:${itemKey}`,
+        fallback: { phase: restored ? "restored" : "active", source: msg },
         systemEvent: "info",
         label: t(
           restored ? "chat.composer.modelRestoredEvent" : "chat.composer.modelFallbackEvent",
           { from: fallback.fromModel, to: fallback.toModel },
         ),
-        description:
-          [
-            speed,
-            fallback.reason
-              ? t("chat.composer.fallbackReason", {
-                  reason: fallback.reason.replace(/_/g, " "),
-                })
-              : undefined,
-          ]
-            .filter(Boolean)
-            .join(" · ") || undefined,
-        timestamp: rawMessageTimestamp(msg) ?? Date.now(),
-      });
+        description: [speed, reason].filter(Boolean).join(" · ") || undefined,
+        timestamp,
+      };
       continue;
     }
     if (marker?.kind === "compaction" || isContextCompactionMessage(msg)) {
@@ -307,6 +461,12 @@ export function buildChatItems(
     }
 
     const isToolResult = normalized.role.toLowerCase() === "toolresult";
+    if (isToolResult && asRecord(raw.details)?.approvalNote) {
+      const notice = approvalNotice(msg, itemKey);
+      if (notice) {
+        items.push(notice);
+      }
+    }
     const source = isToolResult ? extractChatMessagePreview(msg) : null;
     if (source) {
       const first = claimCanvas(msg, source, facts);
@@ -358,6 +518,7 @@ export function buildChatItems(
       items.push(inline);
     }
   }
+  settleHandoff();
   const group = (source: ChatItem[], onset?: Extract<ChatItem, { kind: "stream" }>) =>
     groupChatDisplayItems(
       props,
@@ -617,6 +778,14 @@ export function buildChatItems(
     toolItems.map((tool) => tool.projection),
   );
   for (const { projection, runId, afterSend } of toolItems) {
+    const notice = approvalNotice(projection.item.message, projection.item.key);
+    if (notice) {
+      projections.push({
+        item: notice,
+        bounds: projection.bounds ?? resolveProjectionBounds(runId, afterSend),
+        predecessorKey: projection.item.key,
+      });
+    }
     const views = pluginInlineViewItems(projection.item, inlineInvocations);
     let index =
       props.showToolCalls && views.length

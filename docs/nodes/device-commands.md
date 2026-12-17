@@ -130,6 +130,7 @@ Available families:
 - `photos.latest` — iOS, Android.
 - `contacts.search` — iOS, Android (read-only default); `contacts.add` is dangerous and needs `gateway.nodes.commands.allow`.
 - `calendar.events` — iOS, Android (read-only default); `calendar.add` is dangerous and needs `gateway.nodes.commands.allow`.
+  On iOS, a nonblank `calendarId` selects the destination. If the device cannot resolve that ID, the command fails even when `calendarTitle` matches another calendar. Retry with a current ID. To select by name, omit `calendarId` and pass `calendarTitle`. Omit both to use the default calendar.
 - `reminders.list`, `reminders.add` — iOS only. `reminders.list` is read-only and allowed by default; `reminders.add` is dangerous and needs `gateway.nodes.commands.allow`.
 - `callLog.search` — Android only.
 - `motion.activity`, `motion.pedometer` — iOS, Android; capability-gated by available sensors.

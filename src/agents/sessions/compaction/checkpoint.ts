@@ -17,14 +17,23 @@ import {
   compactionUserRole,
   computeFileLists,
   extractCompactionMessageText,
+  formatFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/utils.js";
 import {
   iterateSessionContextEntries,
   projectSessionContextMessage,
 } from "../../../../packages/agent-core/src/harness/session/session.js";
+import { classifyToolPairingFacts } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
+import { collectToolPairingMessageFact } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import {
+  hasNonzeroUsage,
+  hasRecordedUsageCost,
+  normalizeUsage,
+  type UsageLike,
+} from "../../usage.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 
@@ -45,7 +54,9 @@ export const CHECKPOINT_SECTIONS = [
 
 export const CHECKPOINT_INSTRUCTION_MARKER = "Write the context checkpoint for this session now.";
 
+const CHECKPOINT_HEADINGS = CHECKPOINT_SECTIONS.map((section) => `## ${section}`).join("\n");
 const RECENT_MESSAGES_HEADING = "## Recent messages (verbatim)";
+const FILE_OPERATIONS_HEADING = "## Recorded file operations";
 const RECOVERY_FOOTER =
   'Older messages and tool output are archived in this session. To recover an exact detail, use the `sessions_search` tool (`sessionKey: "current"`), then the `sessions_history` tool with `includeTools: true` around the hit; if they are not listed directly, find them in the tool catalog. Do not guess.';
 const INDEX_PREVIEW_CHARS = 100;
@@ -70,6 +81,7 @@ export type CheckpointSource = {
 };
 
 export type CheckpointReply = Pick<AssistantMessage, "content" | "stopReason" | "errorMessage"> & {
+  usage?: UsageLike;
   historyDropped?: boolean;
 };
 export type CheckpointRequest = (
@@ -125,9 +137,11 @@ function readPreviousCheckpoint(summary: string): PreviousCheckpoint {
     }
   }
   if (recentStart >= 0) {
+    const contentStart = recentStart + RECENT_MESSAGES_HEADING.length + 2;
+    const filesStart = summary.indexOf("\n" + FILE_OPERATIONS_HEADING + "\n", contentStart);
     let recent: CheckpointMessage | undefined;
     for (const line of summary
-      .slice(recentStart + RECENT_MESSAGES_HEADING.length + 2)
+      .slice(contentStart, filesStart < 0 ? undefined : filesStart)
       .split("\n")) {
       const start = RECENT_START.exec(line);
       if (start) {
@@ -197,7 +211,7 @@ function buildCheckpointInstruction(params: {
     `${CHECKPOINT_INSTRUCTION_MARKER} It replaces the conversation above except the most recent messages, which stay verbatim after it; another model continues the work from it alone. Do not continue the conversation, answer questions in it, or call tools. Reply with the checkpoint only.`,
     [
       `Budget: ${params.budgetTokens} tokens. Use exactly these headings, in this order, each on its own line. Write (none) under a heading with nothing to record; never drop a heading.`,
-      ...CHECKPOINT_SECTIONS.map((section) => `## ${section}`),
+      CHECKPOINT_HEADINGS,
     ].join("\n"),
     [
       "Rules:",
@@ -233,6 +247,10 @@ function buildCheckpointInstruction(params: {
   return parts.join("\n\n");
 }
 
+function checkpointReplyLimit(budgetTokens: number) {
+  return Math.floor(budgetTokens * CHECKPOINT_TOLERANCE);
+}
+
 function validateCheckpoint(
   text: string,
   refs: ReadonlySet<number>,
@@ -255,7 +273,7 @@ function validateCheckpoint(
     );
   }
   const tokens = estimateTokens(text);
-  const oversized = tokens > Math.floor(budgetTokens * CHECKPOINT_TOLERANCE);
+  const oversized = tokens > checkpointReplyLimit(budgetTokens);
   if (oversized) {
     problems.push(
       `the checkpoint is about ${tokens} tokens; keep it within the ${budgetTokens}-token budget`,
@@ -318,15 +336,14 @@ function renderCheckpointSummary(params: {
   messages: ReadonlyMap<number, CheckpointMessage>;
   index: readonly CheckpointMessage[];
   historyTools: boolean;
-  summaryTokenBudget?: number;
+  fileOperations: string;
+  summaryContentBudget?: number;
 }): string {
   const { historyTools } = params;
   const room =
-    params.summaryTokenBudget === undefined
+    params.summaryContentBudget === undefined
       ? QUOTES_MAX_TOKENS
-      : params.summaryTokenBudget -
-        estimateTokens(params.checkpoint) -
-        renderOverheadTokens(historyTools);
+      : params.summaryContentBudget - estimateTokens(params.checkpoint);
   const allowance = { tokens: Math.max(0, Math.min(QUOTES_MAX_TOKENS, room)) };
   let omitted = 0;
   const quoted = new Set<number>();
@@ -373,6 +390,9 @@ function renderCheckpointSummary(params: {
     lines.join("\n"),
     `${RECENT_MESSAGES_HEADING}\n${recent.length > 0 ? recent.join("\n\n") : "(none)"}`,
   ];
+  if (params.fileOperations) {
+    sections.push(params.fileOperations);
+  }
   if (historyTools) {
     sections.push(RECOVERY_FOOTER);
   }
@@ -386,10 +406,9 @@ export function fitColdHistory(
   maxTokens: number,
 ): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
-  let tokens = messages.reduce(
-    (total, message) => total + estimateMessageTokenPressure(message),
-    0,
-  );
+  const costs = messages.map((message) => estimateMessageTokenPressure(message));
+  const totalCost = () => costs.reduce((total, cost) => total + cost, 0);
+  let tokens = totalCost();
   for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
@@ -401,7 +420,9 @@ export function fitColdHistory(
         { type: "text", text: `[tool result omitted: ${message.toolName}, message ${id}]` },
       ],
     };
-    tokens += estimateMessageTokenPressure(stub) - estimateMessageTokenPressure(message);
+    const cost = estimateMessageTokenPressure(stub);
+    tokens += cost - costs[index]!;
+    costs[index] = cost;
     messages[index] = stub;
   }
   const leadTokens = estimateMessageTokenPressure({
@@ -409,20 +430,49 @@ export function fitColdHistory(
     content: EARLIER_OMITTED,
     timestamp: 0,
   });
+  const needsCut = (index: number) =>
+    index < messages.length &&
+    (messages[index]!.role === "toolResult" ||
+      tokens + (messages[index]!.role === "assistant" ? leadTokens : 0) > maxTokens);
+  const owners = new Map<number, number>();
+  const trimResults = needsCut(0) && messages.some((message) => message.role === "toolResult");
+  if (trimResults) {
+    // Match the original messages so stubs cannot obscure synthetic replacements. A delayed
+    // result belongs to its call even if a new user turn arrived between them.
+    const facts = history.map(({ message }) => collectToolPairingMessageFact(message));
+    for (const frame of classifyToolPairingFacts(facts)) {
+      for (const { result } of frame.occurrences) {
+        if (result) {
+          owners.set(result.index, frame.startIndex);
+          costs[frame.startIndex]! += costs[result.index]!;
+        }
+      }
+    }
+    // Release the whole pair at the call. Superseded placeholders cost nothing.
+    for (const [index, message] of messages.entries()) {
+      if (message.role === "toolResult") {
+        costs[index] = 0;
+      }
+    }
+    tokens = totalCost();
+  }
   let start = 0;
-  while (
-    start < messages.length &&
-    (messages[start]!.role === "toolResult" ||
-      tokens + (messages[start]!.role === "assistant" ? leadTokens : 0) > maxTokens)
-  ) {
-    tokens -= estimateMessageTokenPressure(messages[start]!);
+  while (needsCut(start)) {
+    tokens -= costs[start]!;
     start += 1;
   }
-  const fitted = start > 0 ? messages.slice(start) : messages;
+  const fitted =
+    start > 0 || trimResults
+      ? messages.filter(
+          (message, index) =>
+            index >= start && (message.role !== "toolResult" || (owners.get(index) ?? -1) >= start),
+        )
+      : messages;
+  const dropped = fitted.length < messages.length;
   if (fitted[0]?.role === "assistant") {
     fitted.unshift({ role: "user", content: EARLIER_OMITTED, timestamp: fitted[0].timestamp });
   }
-  return { messages: fitted, dropped: start > 0 };
+  return { messages: fitted, dropped };
 }
 
 function withoutImages(message: AgentMessage, id: string): AgentMessage {
@@ -498,9 +548,18 @@ export function createColdCheckpointRequest(params: {
 
 export class CheckpointSummaryError extends Error {
   override name = "CheckpointSummaryError";
+
+  constructor(
+    message: string,
+    readonly hasRequestFailure: boolean,
+  ) {
+    super(message);
+  }
 }
 
-type Attempt = { text: string; historyDropped: boolean } | { failure: string };
+type Attempt =
+  | { text: string; historyDropped: boolean }
+  | { failure: string; requestFailed: boolean };
 
 async function ask(
   request: CheckpointRequest,
@@ -512,18 +571,19 @@ async function ask(
     reply = await request(instruction, signal);
   } catch (error) {
     signal.throwIfAborted();
-    return { failure: formatErrorMessage(error) };
+    return { failure: formatErrorMessage(error), requestFailed: true };
   }
   signal.throwIfAborted();
   if (reply.stopReason !== "stop") {
     return {
       failure: `the reply ended with ${reply.stopReason}${reply.errorMessage ? `: ${reply.errorMessage}` : ""}`,
+      requestFailed: reply.stopReason === "error" || reply.stopReason === "aborted",
     };
   }
   const text = readCheckpointReplyText(reply);
   return text
     ? { text, historyDropped: reply.historyDropped === true }
-    : { failure: "the reply was empty" };
+    : { failure: "the reply was empty", requestFailed: false };
 }
 
 export function readCheckpointReplyText(reply: CheckpointReply): string | undefined {
@@ -542,8 +602,10 @@ export async function runCheckpointCompaction(params: {
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
   signal: AbortSignal;
+  recordUsage?: (usage: UsageLike) => void;
 }): Promise<CompactionResult> {
   const { preparation, source, signal } = params;
+  signal.throwIfAborted();
   const previous =
     source.previousSummary === undefined
       ? undefined
@@ -571,16 +633,28 @@ export async function runCheckpointCompaction(params: {
   const refs = new Set([...messages.keys(), ...previousCited]);
   const historyTools =
     params.toolNames.has("sessions_search") && params.toolNames.has("sessions_history");
-  const budgetTokens =
+  const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
+  const formattedFiles = formatFileOperations(readFiles, modifiedFiles);
+  const fileSection = formattedFiles ? FILE_OPERATIONS_HEADING + formattedFiles : "";
+  const fileSectionTokens = fileSection ? estimateTokens("\n\n" + fileSection) : 0;
+  const contentRoom =
     preparation.summaryTokenBudget === undefined
+      ? undefined
+      : preparation.summaryTokenBudget - renderOverheadTokens(historyTools);
+  const includeFiles = contentRoom === undefined || fileSectionTokens <= contentRoom / 4;
+  const summaryContentBudget =
+    contentRoom === undefined ? undefined : contentRoom - (includeFiles ? fileSectionTokens : 0);
+  const budgetTokens =
+    summaryContentBudget === undefined
       ? CHECKPOINT_BUDGET_TOKENS
-      : Math.min(
-          CHECKPOINT_BUDGET_TOKENS,
-          Math.floor(
-            (preparation.summaryTokenBudget - renderOverheadTokens(historyTools)) /
-              CHECKPOINT_TOLERANCE,
-          ),
-        );
+      : Math.min(CHECKPOINT_BUDGET_TOKENS, Math.floor(summaryContentBudget / CHECKPOINT_TOLERANCE));
+  // Even a rewrite must include every heading. Both request paths use the same reply limit.
+  if (checkpointReplyLimit(budgetTokens) < estimateTokens(CHECKPOINT_HEADINGS)) {
+    throw new CheckpointSummaryError(
+      "The checkpoint headings cannot fit in the remaining context. Shorten the request or select a larger context window.",
+      false,
+    );
+  }
   const index = [...messages.values()].toSorted((left, right) => left.ref - right.ref);
   const instruction = buildCheckpointInstruction({
     index,
@@ -590,14 +664,14 @@ export async function runCheckpointCompaction(params: {
     budgetTokens,
   });
   const finish = (checkpoint: string, qualityDegraded: boolean): CompactionResult => {
-    const { readFiles, modifiedFiles } = computeFileLists(preparation.fileOps);
     return {
       summary: renderCheckpointSummary({
         checkpoint,
         messages,
         index,
         historyTools,
-        summaryTokenBudget: preparation.summaryTokenBudget,
+        fileOperations: includeFiles ? fileSection : "",
+        summaryContentBudget,
       }),
       firstKeptEntryId: preparation.firstKeptEntryId,
       tokensBefore: preparation.tokensBefore,
@@ -612,6 +686,7 @@ export async function runCheckpointCompaction(params: {
     };
   };
   const failures: string[] = [];
+  let hasRequestFailure = false;
   const attempts = params.warm
     ? ([
         ["warm", params.warm],
@@ -621,12 +696,21 @@ export async function runCheckpointCompaction(params: {
         ["cold", params.cold],
         ["second cold", params.cold],
       ] as const);
-  for (const [variant, request] of attempts) {
-    if (!request) {
+  for (const [variant, summarize] of attempts) {
+    if (!summarize) {
       continue;
     }
+    const request: CheckpointRequest = async (...args) => {
+      const reply = await summarize(...args);
+      const { usage } = reply;
+      if (usage && (hasNonzeroUsage(normalizeUsage(usage)) || hasRecordedUsageCost(usage.cost))) {
+        params.recordUsage?.(usage);
+      }
+      return reply;
+    };
     let attempt = await ask(request, instruction, signal);
     if ("failure" in attempt) {
+      hasRequestFailure ||= attempt.requestFailed;
       failures.push(`${variant} summary: ${attempt.failure}`);
       continue;
     }
@@ -640,6 +724,7 @@ export async function runCheckpointCompaction(params: {
       signal,
     );
     if ("failure" in attempt) {
+      hasRequestFailure ||= attempt.requestFailed;
       failures.push(`${variant} summary retry: ${attempt.failure}`);
       continue;
     }
@@ -651,5 +736,6 @@ export async function runCheckpointCompaction(params: {
   }
   throw new CheckpointSummaryError(
     `Compaction could not produce a summary, so nothing was compacted (${failures.join("; ")}).`,
+    hasRequestFailure,
   );
 }

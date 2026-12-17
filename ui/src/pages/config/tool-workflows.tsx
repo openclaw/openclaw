@@ -50,7 +50,13 @@ export function ToolWorkflows(props: {
         setting="tools.codeMode.executor"
         nested
         title={t("configView.toolWorkflows.executor")}
-        description={t("configView.toolWorkflows.executorDescription")}
+        description={
+          <>
+            {t("configView.toolWorkflows.executorDescription")}
+            <br />
+            {t("configView.toolWorkflows.executorQuickjsGuests")}
+          </>
+        }
         value={asNullableRecord(codeMode())?.executor === "quickjs" ? "quickjs" : "node"}
         disabled={props.disabled}
         options={[

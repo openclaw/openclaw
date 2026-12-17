@@ -77,6 +77,7 @@ function readExcludedEventType(
 type LiveBinding = SourceBinding & {
   /** Set after HeaderMismatch so the next attempt re-reads the event type before it subscribes. */
   staleDefinition?: boolean;
+  renewOnRestore?: boolean;
   pending?: Promise<void>;
   writes: Promise<void>;
 };
@@ -176,6 +177,7 @@ export class McpEventsService {
       }
       this.bindings.set(facts.bindingId, {
         facts,
+        renewOnRestore: facts.status === "active" && facts.failures === 0,
         live: facts.status !== "revoked",
         writes: Promise.resolve(),
       });
@@ -278,7 +280,7 @@ export class McpEventsService {
         if (binding.pending) {
           continue;
         }
-        if (binding.facts.nextAttemptAt <= this.now) {
+        if (binding.renewOnRestore || binding.facts.nextAttemptAt <= this.now) {
           started.push(this.begin(binding, this.refresh.bind(this, binding)));
         } else {
           this.armRefresh(binding);
@@ -450,6 +452,8 @@ export class McpEventsService {
   }
 
   private async refresh(binding: LiveBinding) {
+    const earlyRenewal = binding.renewOnRestore && binding.facts.nextAttemptAt > this.now;
+    binding.renewOnRestore = false;
     let retryAt: number | undefined;
     try {
       await this.authority.refresh(binding);
@@ -464,7 +468,7 @@ export class McpEventsService {
         );
         await this.mutate(binding, (facts) => {
           facts.definition = definition;
-          if (rotate) {
+          if (rotate && !earlyRenewal) {
             facts.pendingSecret ??= createSigningSecret();
           }
         });
@@ -501,8 +505,9 @@ export class McpEventsService {
         facts.failures = 0;
         delete facts.lastError;
         delete facts.lastErrorDetail;
-        facts.nextAttemptAt =
+        const refreshAt =
           this.now + Math.max(1, Math.floor((result.refreshBefore - this.now) * 0.8));
+        facts.nextAttemptAt = earlyRenewal ? Math.min(facts.nextAttemptAt, refreshAt) : refreshAt;
       });
     } catch (error) {
       if (!binding.live || this.signal.aborted) {

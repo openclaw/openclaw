@@ -1,4 +1,4 @@
-export type ComposerEditorBridge = {
+type ComposerEditorBridge = {
   element: HTMLElement;
   focusElement: HTMLElement;
   scrollElement: HTMLElement;

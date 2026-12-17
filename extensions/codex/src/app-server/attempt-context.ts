@@ -1,4 +1,7 @@
-import { shouldIncludeAgentHarnessRuntimeContext } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  buildModelProfileReport,
+  shouldIncludeAgentHarnessRuntimeContext,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   compactCatalogForSkillRead,
   embeddedAgentLog,
@@ -41,6 +44,7 @@ import {
   readCodexMirroredSessionHistoryMessages,
   type CodexMirroredSessionHistoryTarget,
 } from "./session-history.js";
+import type { PreparedCodexThreadPrompt } from "./thread-configuration-options.js";
 import {
   buildContextEngineBinding,
   isContextEngineBindingCompatible,
@@ -50,6 +54,7 @@ import {
   stabilizeJsonValue,
   areCodexDynamicToolFingerprintsCompatible,
 } from "./thread-fingerprints.js";
+import type { CodexAppServerThreadLifecycleBinding } from "./thread-lifecycle-types.js";
 
 export type CodexSystemPromptReport = NonNullable<EmbeddedRunAttemptResult["systemPromptReport"]>;
 type CodexToolReportEntry = CodexSystemPromptReport["tools"]["entries"][number];
@@ -151,6 +156,31 @@ export function resolveContextEngineBootstrapProjectionDecision(params: {
   return { project: false, reason: "matching-thread-bootstrap-binding" };
 }
 
+export function buildCodexThreadModelReport(
+  binding: Pick<
+    CodexAppServerThreadLifecycleBinding,
+    "model" | "modelProvider" | "admittedModelIdentity"
+  >,
+  profile: PreparedCodexThreadPrompt["modelProfile"],
+): Pick<CodexSystemPromptReport, "provider" | "model" | "modelProfile"> {
+  const { model, modelProvider } = binding.admittedModelIdentity ?? binding;
+  const context = profile?.resolved.context;
+  return {
+    provider: modelProvider,
+    model,
+    modelProfile:
+      profile &&
+      context?.runtime === "codex" &&
+      context.task === "chat" &&
+      modelProvider &&
+      modelProvider === context.providerId &&
+      model &&
+      model === context.canonicalModelId
+        ? buildModelProfileReport(profile)
+        : { status: "native-deferred" },
+  };
+}
+
 export function buildCodexSystemPromptReport(params: {
   attempt: CodexRunAttemptParams;
   sessionKey: string;
@@ -163,6 +193,7 @@ export function buildCodexSystemPromptReport(params: {
   tools: CodexDynamicToolSpec[];
   sourceTools?: readonly AnyAgentTool[];
   nativeModelContext?: CodexNativeModelContext;
+  threadModel?: ReturnType<typeof buildCodexThreadModelReport>;
   instructionSources?: CodexEphemeralThreadPolicy["instructionSources"];
   remoteWorkspace?: { localWorkspaceRoot: string; remoteWorkspaceRoot: string };
 }): CodexSystemPromptReport {
@@ -195,8 +226,9 @@ export function buildCodexSystemPromptReport(params: {
     generatedAt: Date.now(),
     sessionId: params.attempt.sessionId,
     sessionKey: params.sessionKey,
-    provider: params.attempt.provider,
-    model: params.attempt.modelId,
+    provider: params.threadModel ? params.threadModel.provider : params.attempt.provider,
+    model: params.threadModel ? params.threadModel.model : params.attempt.modelId,
+    modelProfile: params.threadModel?.modelProfile ?? { status: "native-deferred" },
     workspaceDir: params.workspaceDir,
     ...(bootstrapMaxChars ? { bootstrapMaxChars } : {}),
     ...(bootstrapTotalMaxChars ? { bootstrapTotalMaxChars } : {}),
@@ -397,9 +429,11 @@ function buildCodexBootstrapInjectionStats(
       baseName === CODEX_MEMORY_CONTEXT_BASENAME &&
       context.memoryToolRouted === true &&
       memoryToolRoutedPaths.has(normalizeCodexContextFilePath(pathValue));
+    const projectedPath = context.projectPath?.(pathValue) ?? pathValue;
     const injected = memoryToolRoutedFile
       ? undefined
-      : (readInjected(pathValue, fileName) ?? readDeveloperInstruction(pathValue, fileName));
+      : (readInjected(projectedPath, fileName) ??
+        readDeveloperInstruction(projectedPath, fileName));
     if (
       !file.missing &&
       injected === undefined &&
@@ -446,7 +480,7 @@ function buildCodexBootstrapInjectionStats(
     const omitted =
       (!params.parentLocalEgress && file.personalUser === true) ||
       memoryToolRoutedFile ||
-      (params.omitWorkspaceReferences && readInjected(pathValue, fileName) !== undefined);
+      (params.omitWorkspaceReferences && readInjected(projectedPath, fileName) !== undefined);
     const injectedChars = omitted ? 0 : (injected?.length ?? 0);
     const truncated = omitted ? false : !file.missing && injectedChars < rawChars;
     return {
@@ -479,6 +513,9 @@ function indexCodexContextFileContent(files: EmbeddedContextFile[]) {
   }
   return (pathValue: string, fileName: string | undefined): string | undefined => {
     const baseName = getCodexContextFileBasename(fileName ?? pathValue);
+    if (CODEX_NATIVE_PROJECT_DOC_BASENAMES.has(baseName)) {
+      return byPath.get(pathValue);
+    }
     return (
       byPath.get(pathValue) ??
       (fileName ? byPath.get(fileName) : undefined) ??

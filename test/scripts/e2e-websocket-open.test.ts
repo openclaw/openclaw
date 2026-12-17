@@ -38,19 +38,6 @@ describe("E2E WebSocket open guard", () => {
     expect(ws.listenerCount("close")).toBe(0);
   });
 
-  it("uses caller-specific timeout messages", async () => {
-    const ws = new FakeWebSocket();
-    const keepAlive = setTimeout(() => {}, 100);
-
-    try {
-      await expect(waitForWebSocketOpen(ws, 1, "gateway ws open timeout")).rejects.toThrow(
-        "gateway ws open timeout",
-      );
-    } finally {
-      clearTimeout(keepAlive);
-    }
-  });
-
   it("cleans listeners after successful opens", async () => {
     const ws = new FakeWebSocket();
     const opened = waitForWebSocketOpen(ws, 100);

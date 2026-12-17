@@ -10,6 +10,7 @@ import type { LoadedRecord } from "./model.js";
 import {
   CorrectInput,
   correctInputErrors,
+  type CorrectToolInput,
   WithdrawInput,
   type Receipt,
   MergeInput,
@@ -24,7 +25,12 @@ import { canonical, scopeKey, type Prepared } from "./storage-types.js";
 import { planSupersede } from "./supersede.js";
 import { digest } from "./vault.js";
 export class StorageLifecycle extends StorageEdits {
-  async correct(input: CorrectInput, access: VaultAccess, actor: string): Promise<Receipt> {
+  async correct(
+    input: CorrectToolInput,
+    access: VaultAccess,
+    actor: string,
+    authoredExcerpt?: string,
+  ): Promise<Receipt> {
     if (!Check(CorrectInput, input)) {
       throw new Error(
         `Invalid correction input: ${correctInputErrors(input).slice(0, 5).join("; ")}`,
@@ -45,6 +51,7 @@ export class StorageLifecycle extends StorageEdits {
       access,
       actor,
       input,
+      authoredExcerpt,
     );
   }
   async withdraw(input: WithdrawInput, access: VaultAccess, actor: string): Promise<Receipt> {

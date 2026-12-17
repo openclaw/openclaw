@@ -5,9 +5,16 @@ import {
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
 import { createSqliteQueryCache } from "../../infra/kysely-sync.js";
-import { sqlPublicationAnchor, type EngineConnection } from "../../infra/sql-connection.js";
+import { LruCache } from "../../infra/lru-cache.js";
 import {
+  isPostgresSqlConnection,
+  sqlPublicationAnchor,
+  type EngineConnection,
+} from "../../infra/sql-connection.js";
+import {
+  canShareSqliteDatabaseAdmissions,
   readSqliteDatabaseScopedWriteToken,
+  readSqliteDatabaseWriteRevision,
   sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
@@ -56,6 +63,7 @@ type NavigationSnapshot = {
   anchorId?: string;
   leafId: string | null;
   appendParentId: string | null;
+  compacted: boolean;
   pages: Map<number, NavigationPage>;
   rows: Map<number, ModelContextNavigationRow>;
   requests: ModelContextRequest[];
@@ -69,10 +77,12 @@ type NavigationSnapshot = {
   pairing: ReturnType<typeof createModelContextPairing>;
 };
 
+const MAX_NAVIGATION_SNAPSHOT_CACHE = 16;
+
 const navigationCache = createSqliteQueryCache((database) => {
-  const cache: { snapshot?: NavigationSnapshot } = {};
+  const cache = new LruCache<NavigationSnapshot>(MAX_NAVIGATION_SNAPSHOT_CACHE);
   registerNodeSqliteDisposeCallback(sqlPublicationAnchor(database), () => {
-    cache.snapshot = undefined;
+    cache.clear();
   });
   return cache;
 });
@@ -85,7 +95,7 @@ function rowBytes(row: ModelContextNavigationRow, omitCheckpoint: boolean): numb
   return omitCheckpoint ? row.withoutCheckpointBytes : row.bytes;
 }
 
-function rebuildEntries(snapshot: NavigationSnapshot): void {
+function rebuildEntries(snapshot: NavigationSnapshot, ordered: readonly ContextEntry[]): void {
   const entries = new Map(
     [...snapshot.requests, ...snapshot.pending].map(({ entry }) => [entry.seq, entry]),
   );
@@ -100,10 +110,16 @@ function rebuildEntries(snapshot: NavigationSnapshot): void {
   if (snapshot.thinking) {
     entries.set(snapshot.thinking.seq, snapshot.thinking);
   }
-  snapshot.entries = [...entries.values()].toSorted((a, b) => a.seq - b.seq);
+  snapshot.entries = [];
+  for (const entry of ordered) {
+    const retained = entries.get(entry.seq);
+    if (retained) {
+      snapshot.entries.push(retained);
+    }
+  }
 }
 
-function trimRequests(snapshot: NavigationSnapshot): void {
+function trimRequests(snapshot: NavigationSnapshot, ordered: readonly ContextEntry[]): void {
   const boundary = snapshot.requests.find(
     ({ entry }) => entry.type === "compaction" || entry.type === "reset",
   );
@@ -124,7 +140,7 @@ function trimRequests(snapshot: NavigationSnapshot): void {
   }
   snapshot.requests = boundary ? [boundary, ...candidates] : candidates;
   snapshot.pairing.retain(messages(snapshot.requests));
-  rebuildEntries(snapshot);
+  rebuildEntries(snapshot, ordered);
 }
 
 function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRow[]): boolean {
@@ -192,12 +208,30 @@ function appendRows(snapshot: NavigationSnapshot, rows: ModelContextNavigationRo
   }
   snapshot.leafId = leafId;
   snapshot.appendParentId = appendParentId;
-  trimRequests(snapshot);
+  trimRequests(snapshot, [...snapshot.entries, ...entries]);
   return true;
+}
+
+export function readModelContextNavigationRevision(
+  database: EngineConnection,
+): number | "version-only" | undefined {
+  const revision = readSqliteDatabaseWriteRevision(database, { requireSettled: true });
+  // A standalone worker can predate this database. An inherited revision still
+  // counts, even without a relay, and an unsettled writer must block reuse.
+  if (
+    revision === undefined &&
+    !isPostgresSqlConnection(database) &&
+    !canShareSqliteDatabaseAdmissions() &&
+    readSqliteDatabaseWriteRevision(database) === undefined
+  ) {
+    return "version-only";
+  }
+  return revision;
 }
 
 export function readModelContextNavigationPages(params: {
   database: EngineConnection;
+  navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>;
   sessionId: string;
   version: SessionTranscriptContextVersion;
   through: number;
@@ -212,21 +246,41 @@ export function readModelContextNavigationPages(params: {
     | undefined;
   readRows: (after: number, through: number) => Iterable<ModelContextNavigationRow>;
 }) {
-  const { database, sessionId, version, through, anchorId, maxEvents, readRows } = params;
+  const {
+    database,
+    navigationWriteRevision,
+    sessionId,
+    version,
+    through,
+    anchorId,
+    maxEvents,
+    readRows,
+  } = params;
   const cache = navigationCache(database);
+  const existing = cache.peek(sessionId);
+  // Page receipts are live while SQL rows are pinned. Cache them together only
+  // if no write spanned the read snapshot and receipt collection.
+  const receiptsMatchSnapshot = () =>
+    navigationWriteRevision !== undefined &&
+    navigationWriteRevision === readModelContextNavigationRevision(database);
   const cacheable =
     version.generation !== null &&
     maxEvents !== undefined &&
     !hasUncommittedSqliteWrites(database) &&
-    (anchorId === undefined ||
-      cache.snapshot?.sessionId !== sessionId ||
-      cache.snapshot.anchorId !== undefined);
-  let snapshot = cacheable ? cache.snapshot : undefined;
+    receiptsMatchSnapshot() &&
+    (anchorId === undefined || existing === undefined || existing.anchorId !== undefined);
+  let snapshot = cacheable ? existing : undefined;
+  const unchanged =
+    snapshot !== undefined &&
+    version.rawSeq !== null &&
+    version.updatedAt !== null &&
+    sameSessionTranscriptContextVersion(snapshot.version, version);
   if (
     snapshot?.sessionId !== sessionId ||
     snapshot.version.generation !== version.generation ||
     (maxEvents !== undefined && snapshot.maxEvents < maxEvents) ||
     snapshot.anchorId !== anchorId ||
+    (navigationWriteRevision === "version-only" && (snapshot.through !== through || !unchanged)) ||
     through < snapshot.through ||
     (anchorId !== undefined && anchorId !== snapshot.leafId)
   ) {
@@ -242,23 +296,27 @@ export function readModelContextNavigationPages(params: {
       pages.set(pageIndex, { token: readPageToken(pageIndex), bytes: 0 });
     }
   };
+  const refresh: Array<{ after: number; through: number }> = [];
+  const addRange = (after: number, end: number) => {
+    const previous = refresh.at(-1);
+    if (previous?.through === after) {
+      previous.through = end;
+    } else {
+      refresh.push({ after, through: end });
+    }
+  };
   if (snapshot) {
-    const unchanged =
-      version.rawSeq !== null &&
-      version.updatedAt !== null &&
-      sameSessionTranscriptContextVersion(snapshot.version, version);
-    const refresh: Array<{ after: number; through: number }> = [];
-    const addRange = (after: number, end: number) => {
-      const previous = refresh.at(-1);
-      if (previous?.through === after) {
-        previous.through = end;
-      } else {
-        refresh.push({ after, through: end });
-      }
-    };
+    // Refresh mutates the pages in place. Republish only after validating the receipts.
+    cache.delete(sessionId);
+    let dirtyPages = 0;
     for (const [pageIndex, page] of snapshot.pages) {
       const token = readPageToken(pageIndex);
       if (page.token !== token || (token === undefined && !unchanged)) {
+        dirtyPages++;
+        if (snapshot.compacted && dirtyPages === snapshot.pages.size) {
+          snapshot = undefined;
+          break;
+        }
         page.token = token;
         addRange(
           pageIndex * MODEL_CONTEXT_PAGE_SIZE - 1,
@@ -266,6 +324,8 @@ export function readModelContextNavigationPages(params: {
         );
       }
     }
+  }
+  if (snapshot) {
     if (through > snapshot.through) {
       addRange(snapshot.through, through);
     }
@@ -296,9 +356,10 @@ export function readModelContextNavigationPages(params: {
         page.bytes = bytes;
       }
     }
-    if (appendRows(snapshot, appended)) {
+    if (appendRows(snapshot, appended) && receiptsMatchSnapshot()) {
       snapshot.version = { ...version };
       snapshot.through = through;
+      cache.set(sessionId, snapshot);
       return {
         rows: snapshot.rows,
         entries: snapshot.entries,
@@ -358,6 +419,7 @@ export function readModelContextNavigationPages(params: {
       anchorId,
       leafId: anchorId ?? leafId,
       appendParentId,
+      compacted: compacted !== undefined,
       pages,
       rows: new Map(
         [...requests, ...pending].map(({ entry }) => [entry.seq, rows.get(entry.seq)!]),
@@ -378,8 +440,10 @@ export function readModelContextNavigationPages(params: {
       thinking: entries.findLast((entry) => entry.type === "thinking_level_change"),
       pairing: createModelContextPairing(messages(requests), messages(requests.slice(-maxEvents))),
     };
-    trimRequests(snapshot);
-    cache.snapshot = snapshot;
+    trimRequests(snapshot, entries);
+    if (receiptsMatchSnapshot()) {
+      cache.set(sessionId, snapshot);
+    }
   }
   return { rows, entries, anchorFound, prepared: undefined };
 }

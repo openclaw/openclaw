@@ -36,7 +36,6 @@ import {
 import { scriptModuleEntrypoints } from "../../scripts/script-module-runtime.test-support.mjs";
 import {
   parseExtensionIds,
-  parseExactVitestExcludePaths,
   resolveExtensionBatchParallelism,
   runExtensionBatchPlan,
 } from "../../scripts/test-extension-batch-run.mts";
@@ -671,8 +670,8 @@ it("confines extension roots without selecting path lookalikes", async () => {
     vitestArgs: [],
   });
   expect(result).toBe(0);
-  expect(runGroup).toHaveBeenCalledOnce();
-  const invocation = firstInvocation(runGroup);
+  expect(runGroup).toHaveBeenCalled();
+  const invocations = runGroup.mock.calls.map(([invocation]) => invocation);
   const candidates = [
     "extensions/policy/src/example.test.ts",
     "extensions/file-transfer/src/shared/policy.test.ts",
@@ -682,12 +681,14 @@ it("confines extension roots without selecting path lookalikes", async () => {
   ];
   expect(
     candidates.filter((file) =>
-      matchesVitestCliSelection(
-        file,
-        ["extensions/**/*.test.ts"],
-        ["run", "--config", invocation.config, ...invocation.args, ...invocation.targets],
-        "extensions",
-        invocation.env ?? {},
+      invocations.some((invocation) =>
+        matchesVitestCliSelection(
+          file,
+          ["extensions/**/*.test.ts"],
+          ["run", "--config", invocation.config, ...invocation.args, ...invocation.targets],
+          "extensions",
+          invocation.env ?? {},
+        ),
       ),
     ),
   ).toEqual([
@@ -905,16 +906,6 @@ it.each([
     expect(runGroup).not.toHaveBeenCalled();
   },
 );
-
-it("detects exact Vitest excludes in extension batch args", () => {
-  expect([
-    ...parseExactVitestExcludePaths([
-      "--exclude",
-      "extensions/codex/src/app-server/run-attempt.test.ts",
-    ]),
-  ]).toEqual(["extensions/codex/src/app-server/run-attempt.test.ts"]);
-  expect([...parseExactVitestExcludePaths(["--exclude=extensions/**/*.test.ts"])]).toEqual([]);
-});
 
 it("reports single-plugin preparation rejection as infrastructure failure", () => {
   const result = runScriptResult(["firecrawl"], undefined, {

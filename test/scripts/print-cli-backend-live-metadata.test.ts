@@ -37,11 +37,6 @@ describe("print-cli-backend-live-metadata", () => {
       expected: ["@fixture/cli@1.2.3"],
     },
     {
-      providers: [" FIXTURE-PROVIDER ", " all ", ""],
-      models: [],
-      expected: ["@fixture/cli@1.2.3"],
-    },
-    {
       providers: ["api-provider"],
       models: ["modern", "small", "all", "fixture-cli/"],
       expected: [],

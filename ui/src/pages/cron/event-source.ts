@@ -20,7 +20,7 @@ export type McpEventDefinition = {
   inputSchema: JsonSchemaValue;
   payloadSchema: JsonSchemaValue;
 };
-export type McpEventSubscription = {
+type McpEventSubscription = {
   jobId: string;
   sourceIdentity: string;
   serverName: string;

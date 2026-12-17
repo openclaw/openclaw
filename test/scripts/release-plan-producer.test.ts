@@ -26,7 +26,6 @@ import {
   parseReleasePlanLockJson,
   validateReleasePlan,
   type ReleasePlan,
-  type ReleasePlanLock,
 } from "../../scripts/release-plan-contract.mjs";
 import {
   deriveReleasePlanPolicy,
@@ -34,7 +33,6 @@ import {
 } from "../../scripts/release-plan-producer-core.mts";
 import {
   produceReleasePlan as trustedCheckoutProduceReleasePlan,
-  produceVerifiedReleaseInventory as trustedCheckoutProduceVerifiedReleaseInventory,
   verifyReleasePlanLock as trustedCheckoutVerifyReleasePlanLock,
   type MainQualificationValidationIntent,
   type ReleasePlanIntent,
@@ -289,10 +287,6 @@ function runCoreOperation(
 
 function produceReleasePlan(params: ReleasePlanSource) {
   return runCoreOperation({ operation: "produce", params }) as ReleasePlan;
-}
-
-function verifyReleasePlanLock(lockJson: string, params: ReleasePlanSource) {
-  return runCoreOperation({ operation: "verify-lock", lockJson, params }) as ReleasePlanLock;
 }
 
 type YamlPackageHarnessParams = {
@@ -1234,12 +1228,6 @@ exit 1
     expect(existsSync(sentinelPath)).toBe(false);
   });
 
-  it("exports bootstrap operations for trusted-checkout callers", () => {
-    expect(trustedCheckoutProduceReleasePlan).toBeTypeOf("function");
-    expect(trustedCheckoutProduceVerifiedReleaseInventory).toBeTypeOf("function");
-    expect(trustedCheckoutVerifyReleasePlanLock).toBeTypeOf("function");
-  });
-
   it("rejects a forged remote tooling SHA before executing ambient tooling", () => {
     const { result, sentinelPath } = runYamlPackageSubprocess({
       mutate: ({ fixture, sentinelPath: sentinel }) => {
@@ -1656,19 +1644,21 @@ mutateModule.syncBuiltinESMExports();
 
   it("shares current sourced platforms across inventory, plans, and verified locks", () => {
     const fixture = createFixtureRepo();
-    for (const path of [
-      ".github/workflows/openclaw-release-publish.yml",
-      "scripts/lib/release-publish-children.sh",
-    ]) {
-      writeFixture(fixture.root, path, readFileSync(resolve(path), "utf8"));
-    }
-    const toolingSha = commit(fixture.root, "current publication source");
+    const toolingSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const objects = execFileSync(
+      "git",
+      ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
+      { encoding: "utf8" },
+    ).trim();
+    // The public bootstrap must read its own immutable tooling commit while the
+    // candidate remains synthetic. Share objects only with this temporary fixture.
+    writeFixture(fixture.root, ".git/objects/info/alternates", `${objects}\n`);
     const params = sourceParams({
       ...fixture,
       toolingSha,
       toolingFullRef: `refs/tags/release-publish/${toolingSha.slice(0, 12)}-1`,
     });
-    const plan = produceReleasePlan(params);
+    const plan = trustedCheckoutProduceReleasePlan(params);
     const inventory = runCoreOperation({
       operation: "produce-inventory",
       params,
@@ -1682,13 +1672,19 @@ mutateModule.syncBuiltinESMExports();
       { id: "windows", source: ".github/workflows/windows-node-release.yml" },
     ]);
     expect(
-      verifyReleasePlanLock(canonicalReleasePlanLockJson(createReleasePlanLock(plan)), params).plan,
+      trustedCheckoutVerifyReleasePlanLock(
+        canonicalReleasePlanLockJson(createReleasePlanLock(plan)),
+        params,
+      ).plan,
     ).toEqual(plan);
     for (const omitted of ["android", "linux", "windows"]) {
       const partial = structuredClone(plan);
       partial.inventory.platforms = partial.inventory.platforms.filter(({ id }) => id !== omitted);
       expect(() =>
-        verifyReleasePlanLock(canonicalReleasePlanLockJson(createReleasePlanLock(partial)), params),
+        trustedCheckoutVerifyReleasePlanLock(
+          canonicalReleasePlanLockJson(createReleasePlanLock(partial)),
+          params,
+        ),
       ).toThrow("repository-derived authority");
     }
   });

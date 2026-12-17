@@ -13,7 +13,7 @@ import type { SessionColdReadPreparation } from "./session-cold-storage-read.js"
 import { restoreSessionColdTranscript } from "./session-cold-storage.js";
 import type { SessionColdMutationResult } from "./session-cold-storage.types.js";
 
-type Receipt = { result: SessionColdMutationResult; cleanupIncomplete?: boolean };
+type Receipt = { result: SessionColdMutationResult };
 const observed = vi.hoisted(() => ({
   worker: vi.fn<(params: Parameters<typeof ArchiveWorker>[0]) => Promise<Receipt[]>>(),
   admit: vi.fn<(signal?: AbortSignal) => void | Promise<void>>(),
@@ -240,25 +240,40 @@ it("publishes the committed key exactly once after the worker settles, without h
   });
 });
 
-it.each(["cleanup incomplete", "database", "caller", "request"])(
-  "does not publish after restoration loses completion or authority: %s",
+it.each([false, true])(
+  "does not publish without a successful worker receipt (failed: %s)",
+  async (failed) => {
+    if (failed) {
+      observed.worker.mockRejectedValue(
+        new Error("Cold transcript worker cleanup is incomplete (lease release)"),
+      );
+    } else {
+      observed.worker.mockResolvedValue([]);
+    }
+    await expect(restore()).rejects.toThrow(
+      failed ? "cleanup is incomplete (lease release)" : "cleanup is incomplete",
+    );
+    expect(changes).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["database", "caller", "request"] as const)(
+  "does not publish after restoration loses its %s authority",
   async (outcome) => {
     observed.worker.mockImplementation(async () => {
       if (outcome === "database") {
         observed.claimCurrent = false;
-      } else if (outcome === "caller" || outcome === "request") {
+      } else {
         observed[outcome].mockImplementation(() => {
           throw new Error("restore authority retired");
         });
       }
-      return [{ result, ...(outcome === "cleanup incomplete" ? { cleanupIncomplete: true } : {}) }];
+      return [{ result }];
     });
     if (outcome === "database") {
       await restore();
     } else {
-      await expect(restore()).rejects.toThrow(
-        outcome === "cleanup incomplete" ? /cleanup is incomplete/ : "restore authority retired",
-      );
+      await expect(restore()).rejects.toThrow("restore authority retired");
     }
     expect(changes).not.toHaveBeenCalled();
   },

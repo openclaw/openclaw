@@ -1,7 +1,7 @@
 import path from "node:path";
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import type { LegacyConfigUpdatePlan } from "../../commands/doctor/legacy-config-repair.js";
-import { resolveStateDir } from "../../config/paths.js";
+import { isNamedProfile, resolveStateDir } from "../../config/paths.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "../../config/types.openclaw.js";
 import { NODE_SERVICE_KIND } from "../../daemon/constants.js";
 import { resolveNodeService } from "../../daemon/node-service.js";
@@ -24,7 +24,10 @@ import type { UpdateChannel } from "../../infra/update-channels.js";
 import { resolveUpdateSqlitePath } from "../../infra/update-database-path.js";
 import type { DevUpdateTarget } from "../../infra/update-dev-target.js";
 import type { UpdateFailureFact } from "../../infra/update-failure-facts.js";
-import { canResolveRegistryVersionForPackageTarget } from "../../infra/update-global.js";
+import {
+  canResolveRegistryVersionForPackageTarget,
+  isMainPackageTarget,
+} from "../../infra/update-global.js";
 import { getUpdateRun, recordUpdateRunPhase } from "../../infra/update-run-ledger.js";
 import { prepareGitCandidateNodeRuntime } from "../../infra/update-runner-git-node-preflight.js";
 import { defaultRuntime } from "../../runtime.js";
@@ -35,8 +38,16 @@ import {
   parsePackageOpenClawSchemaVersions,
   type OpenClawSchemaVersions,
 } from "../../state/openclaw-schema-versions.js";
+import { isArtifactPreservingStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
-import { gitPinDowngradeRisk, readGitPinInstallation } from "../../update/installation-identity.js";
+import {
+  gitPinDowngradeRisk,
+  isNodeOnlyUpdateInstallation,
+  readGitPinInstallation,
+} from "../../update/installation-identity.js";
+import { checkGatewayReleasePin } from "../../update/preflight.js";
+import { assertNoLiveSlotSibling } from "../../update/serving-release.js";
+import { hasReleaseUpdateOwner, resolvePrefix } from "../../update/store.js";
 import { VERSION } from "../../version.js";
 import { formatCliCommand } from "../command-format.js";
 import { formatGatewayServiceRootRedirect } from "../daemon-cli/shared.js";
@@ -50,10 +61,12 @@ import {
 } from "./schema-preflight.js";
 import {
   DEFAULT_PACKAGE_NAME,
+  normalizeTag,
   resolveGitInstallDir,
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
+import { findSystemServicePackageUnit } from "./update-command-admit-service-account.js";
 import { createUpdateConfigFailure } from "./update-command-config-failure.js";
 import type { RefuseUpdate } from "./update-command-result.js";
 import type { prepareUpdateCommand } from "./update-command-run.js";
@@ -111,6 +124,10 @@ export async function previewUpdateCommand(params: {
     if (target.inspectionWarning) {
       preflight.preflightNotes.push(target.inspectionWarning);
     }
+    const reportRefusal = (failure: UpdateDryRunFailure) => {
+      preflight.preflightFailures.push(failure);
+      preflight.preflightNotes.push(`Would refuse update: ${failure.message}`);
+    };
     if (
       target.packageInstallTarget &&
       !target.previewFrontend &&
@@ -123,7 +140,7 @@ export async function previewUpdateCommand(params: {
           DEFAULT_PACKAGE_NAME,
       );
       if (admission?.stderrTail) {
-        preflight.preflightFailures.push({
+        reportRefusal({
           reason:
             admission.name === "package-permissions"
               ? UPDATE_GLOBAL_PERMISSION_REASON
@@ -131,12 +148,40 @@ export async function previewUpdateCommand(params: {
           message: admission.stderrTail,
           failureFacts: admission.failureFacts,
         });
-        preflight.preflightNotes.push(`Would refuse update: ${admission.stderrTail}`);
       }
+    }
+    const env = opts.run?.env ?? process.env;
+    const owned = await hasReleaseUpdateOwner(env);
+    const pin =
+      target.previewFrontend && !target.packageAlreadyCurrent
+        ? await checkGatewayReleasePin(resolvePrefix(env), env)
+        : undefined;
+    if (pin) {
+      reportRefusal(pin);
+    } else if (!target.packageAlreadyCurrent && owned) {
+      await assertNoLiveSlotSibling(path.join(resolvePrefix(env), "openclaw"), env).catch(
+        (error: unknown) => {
+          if (!(error instanceof UpdatePreMutationError)) {
+            throw error;
+          }
+          const { reason, message, failureFacts } = error;
+          reportRefusal({ reason, message, failureFacts });
+        },
+      );
     }
     const mode = target.mode;
 
     const currentRelease = target.previewFrontend && target.packageAlreadyCurrent;
+    // The first update of a package install also prepares a managed release (tryRunReleaseUpdateCommand).
+    // Root may instead replace the package of a system unit (tryRunSystemServicePackageUpdate).
+    const firstRelease =
+      !owned &&
+      prepared.installKind === "package" &&
+      target.updateInstallKind === "package" &&
+      !target.packageAlreadyCurrent &&
+      !isMainPackageTarget(normalizeTag(opts.tag)) &&
+      !(await findSystemServicePackageUnit(env, target.root)) &&
+      !(await isNodeOnlyUpdateInstallation(env));
     const actions: string[] = [];
     if (prepared.requestedChannel && prepared.requestedChannel !== target.storedChannel) {
       actions.push(`Persist update.channel=${prepared.requestedChannel} in config`);
@@ -157,10 +202,17 @@ export async function previewUpdateCommand(params: {
       actions.push(
         `Core ${target.currentVersion} is already current; check for plugin updates on the serving release`,
       );
-    } else if (target.previewFrontend) {
+    } else if (target.previewFrontend || firstRelease) {
       actions.push(
-        `Prepare package release ${target.packageInstallSpec ?? target.tag} beside the serving release`,
+        `Prepare package release ${target.packageInstallSpec ?? target.tag} ${firstRelease ? "under the state directory" : "beside the serving release"}`,
       );
+      if (firstRelease) {
+        actions.push(
+          process.platform === "linux" && isNamedProfile(env)
+            ? "Leave the global openclaw command unchanged if this profile’s service uses its own launcher"
+            : "Make the global openclaw command forward to the managed release launcher",
+        );
+      }
     } else if (target.packageAlreadyCurrent) {
       actions.push(
         `Refresh package install with spec ${target.packageInstallSpec ?? target.tag}; current version already matches ${target.targetVersion}`,
@@ -178,7 +230,9 @@ export async function previewUpdateCommand(params: {
     }
     const restartAction = currentRelease
       ? "Restart the running Gateway only if plugins change"
-      : "Restart gateway service and run doctor checks";
+      : target.previewFrontend || firstRelease
+        ? "Restart the Gateway to activate the prepared release (without a Gateway service, at its next start)"
+        : "Restart gateway service and run doctor checks";
     actions.push(
       prepared.shouldRestart ? restartAction : "Skip restart (because --no-restart is set)",
     );
@@ -251,7 +305,7 @@ export async function previewUpdateCommand(params: {
       downgradeRisk: preflight.gitPin
         ? gitPinDowngradeRisk(currentVersion, preflight.releaseVersion)
         : target.downgradeRisk,
-      actions,
+      actions: pin ? [] : actions,
       notes,
       ...(preflight.preflightFailures?.length ? { failures: preflight.preflightFailures } : {}),
     };
@@ -287,6 +341,9 @@ export async function previewUpdateCommand(params: {
       }
 
       const printSection = (heading: string, lines: string[], format = (line: string) => line) => {
+        if (lines.length === 0) {
+          return;
+        }
         defaultRuntime.log("");
         defaultRuntime.log(theme.heading(heading));
         for (const line of lines) {
@@ -294,9 +351,7 @@ export async function previewUpdateCommand(params: {
         }
       };
       printSection("Planned actions:", preview.actions);
-      if (preview.notes.length > 0) {
-        printSection("Notes:", preview.notes, theme.muted);
-      }
+      printSection("Notes:", preview.notes, theme.muted);
       await printResult(
         {
           runId: params.runId,
@@ -617,6 +672,7 @@ export async function captureUpdateActivationSchemas(params: {
           env: params.env,
           timeoutMs: params.timeoutMs,
           includeRetainedAgentPaths: true,
+          preserveSourceArtifacts: isArtifactPreservingStateRead(),
           onInventory: (files) => addAgentInventoryPaths(agentPaths, files),
         })
       : undefined;

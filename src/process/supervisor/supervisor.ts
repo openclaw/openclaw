@@ -252,11 +252,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
 
     let cancelAdapter: ((reason: TerminationReason) => void) | null = null;
     const constructionAbort = new AbortController();
-    const constructionAbortError = new Error("adapter construction aborted");
-    const constructionAbortPromise = new Promise<never>((_, reject) => {
-      const rejectConstruction = () => reject(constructionAbortError);
-      constructionAbort.signal.addEventListener("abort", rejectConstruction, { once: true });
-    });
+    const constructionCancelled = createDeferredCore<TerminationReason>();
 
     const requestCancel = (reason: TerminationReason) => {
       if (!forcedReason && !resultSettled) {
@@ -265,6 +261,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       input.onCancel?.(reason);
       cancelAdapter?.(reason);
       if (!cancelAdapter) {
+        constructionCancelled.resolve(forcedReason ?? reason);
         constructionAbort.abort();
       }
     };
@@ -326,6 +323,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       void cleanup.promise.catch(() => undefined);
       let constructionCleanup: Promise<ProcessExtinctionResult> | undefined;
       let ownedAdapter: SpawnProcessAdapter | undefined;
+      let pendingLaunch: (() => boolean) | undefined;
       overallDeadline.reset();
       outputDeadline.reset();
       const construction = {
@@ -369,6 +367,17 @@ export function createProcessSupervisor(): ProcessSupervisor & {
                 windowsVerbatimArguments: input.windowsVerbatimArguments,
                 input: input.input,
                 prepareInput: input.prepareInput,
+                ...(input.onInputSubmitted && {
+                  onPendingLaunch: (mayHaveStarted) => {
+                    pendingLaunch = mayHaveStarted;
+                  },
+                  onInputSubmitted: () => {
+                    pendingLaunch = undefined;
+                    if (!resultSettled) {
+                      input.onInputSubmitted?.();
+                    }
+                  },
+                }),
                 stdinMode: input.stdinMode,
                 secretInput: input.secretInput,
               });
@@ -457,16 +466,14 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       );
       const settleAbortedConstruction = (reason: TerminationReason) => {
         settleResult(ownedAdapter);
+        if (input.mode === "child" && pendingLaunch?.()) {
+          input.onInputSubmitted?.();
+        }
         return settleConstructionResult(reason, cleanup.promise, { ...captured, lastOutputAtMs });
       };
-      let startup: Awaited<typeof startupPromise>;
-      try {
-        startup = await Promise.race([startupPromise, constructionAbortPromise]);
-      } catch (err) {
-        if (err !== constructionAbortError || !forcedReason) {
-          throw err;
-        }
-        return settleAbortedConstruction(forcedReason);
+      const startup = await Promise.race([startupPromise, constructionCancelled.promise]);
+      if (typeof startup === "string") {
+        return settleAbortedConstruction(startup);
       }
       const adapter = startup.adapter;
 
@@ -502,14 +509,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
         );
       }
 
+      let cancelled: TerminationReason | void;
       try {
-        await Promise.race([startup.ready, constructionAbortPromise]);
+        cancelled = await Promise.race([startup.ready, constructionCancelled.promise]);
       } catch (error) {
-        if (error === constructionAbortError && forcedReason) {
-          return settleAbortedConstruction(forcedReason);
-        }
         settleResult(adapter);
         throw error;
+      }
+      if (cancelled) {
+        return settleAbortedConstruction(cancelled);
       }
 
       cancelAdapter = (reason: TerminationReason) => {

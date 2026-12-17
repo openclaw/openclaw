@@ -12,6 +12,7 @@ import {
   parseFiniteNumber as readFiniteNumber,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { DEFAULT_DEEPGRAM_AUDIO_BASE_URL, DEFAULT_DEEPGRAM_AUDIO_MODEL } from "./audio.js";
+import { DEEPGRAM_REALTIME_TRANSCRIPTION_DEFAULTS } from "./model-profiles/realtime-transcription.generated.js";
 
 type DeepgramRealtimeTranscriptionEncoding = "linear16" | "mulaw" | "alaw";
 
@@ -32,7 +33,6 @@ type DeepgramRealtimeTranscriptionEvent = {
 
 const DEEPGRAM_REALTIME_DEFAULT_SAMPLE_RATE = 8000;
 const DEEPGRAM_REALTIME_DEFAULT_ENCODING: DeepgramRealtimeTranscriptionEncoding = "mulaw";
-const DEEPGRAM_REALTIME_DEFAULT_ENDPOINTING_MS = 800;
 const DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS = 5_000;
 const DEEPGRAM_REALTIME_MAX_RETAINED_TRANSCRIPT_BYTES = 256 * 1024;
 const DEEPGRAM_REALTIME_FINALIZE_FALLBACK_MS = DEEPGRAM_REALTIME_CLOSE_TIMEOUT_MS - 100;
@@ -83,7 +83,10 @@ function normalizeDeepgramRealtimeBaseUrl(value?: string): string {
   return resolved;
 }
 
-function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
+function normalizeProviderConfig(
+  config: RealtimeTranscriptionProviderConfig,
+  requestedModel?: string,
+) {
   const raw = readNestedDeepgramConfig(config);
   return {
     apiKey: normalizeResolvedSecretInputString({
@@ -91,7 +94,7 @@ function normalizeProviderConfig(config: RealtimeTranscriptionProviderConfig) {
       path: "plugins.entries.voice-call.config.streaming.providers.deepgram.apiKey",
     }),
     baseUrl: normalizeOptionalString(raw.baseUrl),
-    model: normalizeOptionalString(raw.model ?? raw.sttModel),
+    model: requestedModel ?? normalizeOptionalString(raw.model ?? raw.sttModel),
     language: normalizeOptionalString(raw.language),
     sampleRate: readFiniteNumber(raw.sampleRate ?? raw.sample_rate),
     encoding: normalizeDeepgramEncoding(raw.encoding),
@@ -125,11 +128,16 @@ export function buildDeepgramRealtimeTranscriptionProvider({
   }) => Boolean(normalizeProviderConfig(providerConfig).apiKey || process.env.DEEPGRAM_API_KEY);
   return {
     id: "deepgram",
+    get local() {
+      return normalizeOptionalString(process.env.DEEPGRAM_BASE_URL) ? undefined : false;
+    },
+    apiKeyRequired: true,
     label: "Deepgram Realtime Transcription",
     aliases: ["deepgram-realtime", "nova-3-streaming"],
     defaultModel: DEFAULT_DEEPGRAM_AUDIO_MODEL,
     autoSelectOrder: 35,
-    resolveConfig: ({ rawConfig }) => normalizeProviderConfig(rawConfig),
+    resolveConfig: ({ rawConfig, requestedModel }) =>
+      normalizeProviderConfig(rawConfig, requestedModel),
     isConfigured,
     isConfiguredAsync: async (ctx) =>
       isConfigured(ctx) ||
@@ -149,7 +157,9 @@ export function buildDeepgramRealtimeTranscriptionProvider({
         sampleRate: normalizedConfig.sampleRate ?? DEEPGRAM_REALTIME_DEFAULT_SAMPLE_RATE,
         encoding: normalizedConfig.encoding ?? DEEPGRAM_REALTIME_DEFAULT_ENCODING,
         interimResults: normalizedConfig.interimResults ?? true,
-        endpointingMs: normalizedConfig.endpointingMs ?? DEEPGRAM_REALTIME_DEFAULT_ENDPOINTING_MS,
+        endpointingMs:
+          normalizedConfig.endpointingMs ??
+          DEEPGRAM_REALTIME_TRANSCRIPTION_DEFAULTS.segmentation.endpointingMs,
         language: normalizedConfig.language,
       };
       let speechStarted = false;

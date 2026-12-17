@@ -3,23 +3,6 @@ import type { GetReplyOptions } from "openclaw/plugin-sdk/reply-runtime";
 import { expect, vi } from "vitest";
 import { requireRecord } from "./dispatch.preview.test-support.js";
 
-export function expectRecordFields(
-  record: Record<string, unknown>,
-  fields: Record<string, unknown>,
-) {
-  for (const [key, value] of Object.entries(fields)) {
-    expect(record[key]).toEqual(value);
-  }
-}
-
-export function requireMockCall(mock: unknown, index: number, label: string): unknown[] {
-  const call = (mock as { mock?: { calls?: unknown[][] } }).mock?.calls?.[index];
-  if (!call) {
-    throw new Error(`missing ${label} call ${index + 1}`);
-  }
-  return call;
-}
-
 export function planUpdate(title: string) {
   return { type: "plan_update", title };
 }

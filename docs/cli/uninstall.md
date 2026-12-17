@@ -68,6 +68,9 @@ Uninstall reports each requested scope and exits nonzero if any requested cleanu
 
 - Run `openclaw backup create` first for a restorable snapshot before removing
   state or workspaces.
+- Workspace-only removal preserves credentials and session stores. If a retained
+  storage or plugin-discovery path cannot be verified, follow the [same-path recovery steps](/install/uninstall#workspace-only-removal)
+  before retrying; do not substitute a different credential file.
 - Before removing state, `--state` requires exclusive state ownership. If an
   unmanaged or externally supervised Gateway is still running, uninstall
   refuses and asks you to stop it first.

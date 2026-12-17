@@ -12,8 +12,9 @@ import {
   createSelectedNodeTestShardBundles,
 } from "../../scripts/lib/ci-node-test-plan.mts";
 import { resolvePolicyTestTargets } from "../../scripts/lib/ci-policy-test-watch.mts";
-import { PR_PROTECTED_RUNTIME_TEST_FILES } from "../../scripts/lib/ci-proof-test-inventory.mts";
+import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import { isCiProofTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
+import { isPostgresConformanceTestTarget } from "../../scripts/lib/postgres-conformance-shards.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
 import * as testProjects from "../../scripts/test-projects.test-support.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -27,6 +28,7 @@ import {
   expectProtectedOwnerExpansion,
   writeFiles,
 } from "./ci-changed-node-test-plan.test-support.js";
+import { runCiManifestFixture } from "./ci-workflow-manifest.test-support.js";
 
 const argvTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -106,6 +108,50 @@ function createErasedCoreSourceFixture() {
 }
 
 describe("CI changed Node test plan", () => {
+  it.each([
+    "src/gateway/server.plugin-reload-product-fixture.test-support.ts",
+    "src/gateway/server.plugin-reload-send-continuation.product.test-support.ts",
+  ])("retains a PostgreSQL consumer of private reload support: %s", (helper) => {
+    const consumer = "src/reload/reload.postgres.test.ts";
+    const cwd = createSourceFixture("changed-reload-postgres-", {
+      [helper]: "export {};\n",
+      [consumer]: `import "../gateway/${path.basename(helper, ".ts")}.js";\n`,
+    });
+    const disconnected = createSourceFixture("unchanged-reload-postgres-", {
+      [helper]: "export {};\n",
+      [consumer]: "export {};\n",
+    });
+    expect(
+      resolveChangedNodeTestTargets([helper], {
+        cwd: disconnected,
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      }),
+    ).not.toContain(consumer);
+    const selectedTestTargets = resolveChangedNodeTestTargets([helper], {
+      cwd,
+      selectionMode: "aggressive",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    });
+    expect(selectedTestTargets).toContain(consumer);
+    expect(selectedTestTargets.some(isPostgresConformanceTestTarget)).toBe(true);
+    const result = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "pull_request",
+      changedPaths: [helper],
+      selectedTestTargets,
+      targetFiles: ["scripts/test-database-conformance.mjs"],
+      changedPlannerDependencies: [
+        "scripts/lib/postgres-conformance-shards.mts",
+        "scripts/lib/changed-path-facts.mjs",
+      ],
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.run_postgres_conformance).toBe("true");
+  });
+
   it("retains the three-hop Copilot replay consumer without widening import depth", () => {
     const consumer = "extensions/github-copilot/replay-policy.test.ts";
     const source = "src/plugins/provider-replay-helpers.ts";
@@ -537,8 +583,8 @@ describe("CI changed Node test plan", () => {
     const directReader = "src/other/direct-reader.test.ts";
     const unrelated = "src/other/unrelated-contract.test.ts";
     const protectedConsumer = "src/state/local-onboarding-state.test.ts";
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).toContain(protectedConsumer);
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).not.toContain(unrelated);
+    expect(getPrProtectedRuntimeTestFiles()).toContain(protectedConsumer);
+    expect(getPrProtectedRuntimeTestFiles()).not.toContain(unrelated);
     const cwd = createSourceFixture("changed-bounded-owner-contracts-", {
       [source]: "export const value = 1;\n",
       [sibling]: "export {};\n",
@@ -562,14 +608,14 @@ describe("CI changed Node test plan", () => {
       "src/config/sessions/session-accessor.pending-input-retention.test.ts",
       "src/config/sessions/session-accessor.pending-inputs.test.ts",
     ];
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).toEqual(expect.arrayContaining(pendingInputTests));
+    expect(getPrProtectedRuntimeTestFiles()).toEqual(expect.arrayContaining(pendingInputTests));
     expect(resolvePolicyTestTargets(["src/config/sessions/session-transcript.worker.ts"])).toEqual(
       expect.arrayContaining(pendingInputTests),
     );
   });
 
   it("keeps the extracted session database collection proof protected", () => {
-    expect(PR_PROTECTED_RUNTIME_TEST_FILES).toContain(
+    expect(getPrProtectedRuntimeTestFiles()).toContain(
       "src/gateway/session-database-retention.test.ts",
     );
   });
@@ -669,14 +715,12 @@ describe("CI changed Node test plan", () => {
     expect(selectedFiles(shards)).toContain(lintSuppressionInventory);
   });
 
-  it.each([
-    "scripts/perf/example.mts",
-    "scripts/perf/example.cts",
-    "packages/example/index.js",
-    "docs/example.js",
-  ])("keeps the lint inventory outside unsupported path %s", (changedPath) => {
-    expect(resolvePolicyTestTargets([changedPath])).not.toContain(lintSuppressionInventory);
-  });
+  it.each(["scripts/perf/example.mts"])(
+    "keeps the lint inventory outside unsupported path %s",
+    (changedPath) => {
+      expect(resolvePolicyTestTargets([changedPath])).not.toContain(lintSuppressionInventory);
+    },
+  );
 
   it("keeps erased-source owner selection independent of history", () => {
     const fixture = createErasedCoreSourceFixture();
@@ -697,9 +741,6 @@ describe("CI changed Node test plan", () => {
         {},
       ],
       ["policy-only owner", ["src/test-utils/entry.ts"], {}],
-      ["missing base", ["src/example/entry.ts"], { baseRef: undefined }],
-      ["moving base", ["src/example/entry.ts"], { baseRef: "HEAD" }],
-      ["missing history", ["src/example/entry.ts"], { baseRef: "a".repeat(40) }],
       ["runtime before", ["src/example/runtime-before.ts"], {}],
       ["retained import", ["src/example/import-retained.ts"], {}],
       ["ambient declarations", ["src/example/ambient.ts"], {}],

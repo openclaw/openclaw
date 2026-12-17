@@ -97,7 +97,7 @@ it("reads the overview's session facts from the index as the entry parser does",
     db,
     kysely
       .selectFrom(
-        sql`(${sessionNodeUsageFactsQuery([...Object.keys(entries), "not-json", "moved"])})`.as(
+        sql`(${sessionNodeUsageFactsQuery(db, [...Object.keys(entries), "not-json", "moved"])})`.as(
           "q",
         ),
       )
@@ -132,13 +132,19 @@ it("reads the overview's session facts from the index as the entry parser does",
   });
 });
 
-it("reads the facts only through the covering index, which older readers accept", () => {
+it("reads the facts through an index, which older readers accept", () => {
   const db = agentDatabase();
   const kysely = getNodeSqliteKysely(db);
-  for (const query of [
-    sessionNodeUsageFactsQuery("history"),
-    sessionNodeUsageFactsQuery(["a", "b"]),
-  ]) {
+  for (const [query, expected] of [
+    [
+      sessionNodeUsageFactsQuery(db, ["a", "b"], true),
+      "SCAN session_nodes USING COVERING INDEX session_nodes_usage_creator",
+    ],
+    [
+      sessionNodeUsageFactsQuery(db, ["a", "b"]),
+      "SEARCH session_nodes USING INDEX idx_agent_session_nodes_current_session_id (current_session_id=?)",
+    ],
+  ] as const) {
     const compiled = kysely
       .selectFrom(sql`(${query})`.as("q"))
       .selectAll()
@@ -150,9 +156,7 @@ it("reads the facts only through the covering index, which older readers accept"
         detail: string;
       }>
     ).map((row) => row.detail);
-    expect(plan.filter((detail) => detail.includes("session_nodes"))).toEqual([
-      "SCAN session_nodes USING COVERING INDEX session_nodes_usage_creator",
-    ]);
+    expect(plan.filter((detail) => detail.includes("session_nodes"))).toEqual([expected]);
   }
   expect(
     collectSqliteSchemaIssues(db, OPENCLAW_AGENT_SCHEMA_SQL, AGENT_SCHEMA_COMPATIBILITY),

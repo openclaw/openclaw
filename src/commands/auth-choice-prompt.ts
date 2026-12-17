@@ -24,6 +24,7 @@ type PromptAuthChoiceGroupedParams = Parameters<typeof buildAuthChoiceGroups>[0]
   allowedChoices?: ReadonlySet<string>;
   additionalGroups?: readonly AuthChoiceGroup[];
   allowKeepCurrentProvider?: boolean;
+  expiredSignInProviderIds?: ReadonlySet<string>;
 };
 
 export function isKeepCurrentAuthChoice(value: unknown): value is KeepCurrentAuthChoice {
@@ -80,13 +81,15 @@ export async function promptAuthChoiceGrouped(
       .filter((group) => !isDetectedGroup(group) && isFeaturedAuthChoiceGroup(group))
       .toSorted(compareAuthChoiceGroups),
   ];
-  const moreGroups = availableBuiltInGroups
-    .filter((group) => !isDetectedGroup(group) && !isFeaturedAuthChoiceGroup(group))
-    .toSorted(compareAuthChoiceGroups);
+  const searchGroups = availableGroups.toSorted(compareAuthChoiceGroups);
+  const hasMoreGroups = availableGroups.length > featuredGroups.length;
   const configuredModelRef = resolveAgentModelPrimaryValue(params.config?.agents?.defaults?.model);
   const configuredProvider = params.allowKeepCurrentProvider
     ? resolveConfiguredProvider(configuredModelRef)
     : undefined;
+  const configuredSignInExpired =
+    configuredProvider !== undefined &&
+    params.expiredSignInProviderIds?.has(configuredProvider) === true;
 
   const pickMethod = async (group: AuthChoiceGroup): Promise<AuthChoiceOrBack> => {
     const keepCurrentOption = groupMatchesProvider(group, configuredProvider)
@@ -99,11 +102,13 @@ export async function promptAuthChoiceGrouped(
     if (group.options.length === 1 && !keepCurrentOption) {
       return expectDefined(group.options[0], "options entry at 0").value;
     }
+    const keepOptions = keepCurrentOption ? [keepCurrentOption] : [];
     return await params.prompter.select({
       message: group.methodMessage ?? `${group.label} auth method`,
       options: [
-        ...(keepCurrentOption ? [keepCurrentOption] : []),
+        ...(configuredSignInExpired ? [] : keepOptions),
         ...group.options,
+        ...(configuredSignInExpired ? keepOptions : []),
         { value: BACK_VALUE, label: "Back" },
       ],
     });
@@ -113,7 +118,7 @@ export async function promptAuthChoiceGrouped(
   let showingMore = false;
   while (true) {
     const searchable = showingMore || !hasFeaturedGroups;
-    const pageGroups = searchable ? moreGroups : featuredGroups;
+    const pageGroups = searchable ? searchGroups : featuredGroups;
     const options: WizardSelectOption[] = pageGroups.map((group) => {
       const configured = groupMatchesProvider(group, configuredProvider);
       const detected = [...(params.detectedProviderIds ?? [])].some((provider) =>
@@ -121,7 +126,9 @@ export async function promptAuthChoiceGrouped(
       );
       const statuses = [
         ...(detected ? ["detected"] : []),
-        ...(configured ? ["currently configured"] : []),
+        ...(configured
+          ? [configuredSignInExpired ? "sign-in expired" : "currently configured"]
+          : []),
       ];
       return {
         value: group.value,
@@ -132,7 +139,7 @@ export async function promptAuthChoiceGrouped(
     if (showingMore) {
       options.push({ value: BACK_VALUE, label: "Back" });
     } else {
-      if (hasFeaturedGroups && moreGroups.length > 0) {
+      if (hasFeaturedGroups && hasMoreGroups) {
         options.push({ value: MORE_VALUE, label: "More…" });
       }
       if (skipOption) {

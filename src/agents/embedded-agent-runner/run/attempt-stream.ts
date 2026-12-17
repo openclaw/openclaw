@@ -9,6 +9,8 @@ import {
   assertOperatorModelAllowed,
   readRunOperatorAuthority,
 } from "../../admitted-run-context.js";
+import { isAgentToolExecutionAvailable } from "../../agent-tool-availability.js";
+import { getToolDefinitionSource } from "../../agent-tool-definition-adapter.js";
 import { shouldAllowProviderOwnedThinkingReplay } from "../../embedded-agent-helpers/turns.js";
 import { modelRunOutputObservers } from "../../model-run-output-observers.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
@@ -25,6 +27,7 @@ import {
   type MeasuredRequestContext,
 } from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
+import { readReservedMcpNames } from "../session-prompt-state.js";
 import { repairRejectedThinkingReplayInSessionManager } from "../thinking-replay-repair.js";
 import {
   dropReasoningFromHistory,
@@ -146,6 +149,7 @@ export function installEmbeddedAttemptStreamGuards(
       cacheRetention: effectivePromptCacheRetention,
       streamStrategy,
       transport: effectiveAgentTransport,
+      prepareHistoryPressure: attempt.sessionForkRequest !== undefined,
       getSystemPromptSeries: () => input.prepared.sessionRuntime.state.systemPromptSeries,
     },
     (observation, snapshot) => {
@@ -247,6 +251,22 @@ export function installEmbeddedAttemptStreamGuards(
     transcriptPolicy,
     attempt.provider,
   );
+  const toolCallGuard = {
+    unknownToolThreshold: 10,
+    isCallable(name: string) {
+      const definition = session.getToolDefinition?.(name);
+      return definition
+        ? input.prepared.promptToolPolicy.current.callableToolNames.includes(name) &&
+            isAgentToolExecutionAvailable(getToolDefinitionSource(definition) ?? definition)
+        : undefined;
+    },
+    get reservedToolNames() {
+      const fork = attempt.memoryFlushPin ?? attempt.sessionForkRequest?.pin;
+      const state = input.prepared.sessionRuntime.sessionPromptState;
+      const pin = fork ?? state?.pendingToolSurface ?? state?.toolSurface;
+      return pin && readReservedMcpNames(pin);
+    },
+  };
   let lastReplyScrubbedEndingToolName: string | undefined;
   installStreamWrapper(
     wrapStreamFnPromoteStandaloneTextToolCalls,
@@ -254,10 +274,9 @@ export function installEmbeddedAttemptStreamGuards(
     (value) => {
       lastReplyScrubbedEndingToolName = value;
     },
+    toolCallGuard,
   );
-  installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, {
-    unknownToolThreshold: 10,
-  });
+  installStreamWrapper(wrapStreamFnTrimToolCallNames, liveAllowedToolNames, toolCallGuard);
 
   if (
     shouldRepairMalformedToolCallArguments({
