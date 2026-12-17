@@ -1,3 +1,4 @@
+import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
 import type {
   AssistantMessage,
   Message,
@@ -28,6 +29,7 @@ import { collectToolPairingMessageFact } from "../../../../packages/agent-core/s
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
+import { sanitizeToolUseResultPairingForModel } from "../../session-transcript-repair.js";
 import {
   hasNonzeroUsage,
   hasRecordedUsageCost,
@@ -504,7 +506,7 @@ export function createColdCheckpointRequest(params: {
   promptTokens: number;
   onResponse?: (response: AssistantMessage) => void;
 }): CheckpointRequest {
-  const history = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
+  const projected = Array.from(iterateSessionContextEntries(params.pathEntries)).flatMap(
     (selected) => {
       const message = projectSessionContextMessage(selected);
       return message && message.role !== "compactionSummary"
@@ -512,6 +514,16 @@ export function createColdCheckpointRequest(params: {
         : [];
     },
   );
+  const idsByMessage = new Map<AgentMessage, string>(
+    projected.map(({ id, message }) => [message, id] as const),
+  );
+  const history = sanitizeToolUseResultPairingForModel(
+    projected.map(({ message }) => message),
+    isOpenAIResponsesApi(params.model.api),
+  ).map((message, index) => ({
+    id: idsByMessage.get(message) ?? `synthetic-${index}`,
+    message,
+  }));
   return async (instruction, signal, onProgress) => {
     const request: AgentMessage = {
       role: "user",

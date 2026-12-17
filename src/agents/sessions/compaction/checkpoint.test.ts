@@ -698,12 +698,28 @@ describe("checkpoint compaction", () => {
         parentId: "e0",
         timestamp: "2026-01-01T00:00:00.000Z",
         message: {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "call-1", name: "browser", arguments: {} }],
+          api: "anthropic-messages",
+          provider: "fixture",
+          model: "fixture",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          stopReason: "toolUse",
+          timestamp: 2,
+        },
+      },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
           role: "toolResult",
           toolCallId: "call-1",
           toolName: "browser",
           content: [image],
           isError: false,
-          timestamp: 2,
+          timestamp: 3,
         },
       },
     ] as SessionEntry[];
@@ -744,8 +760,129 @@ describe("checkpoint compaction", () => {
         { type: "text", text: "[image omitted, message e0]" },
       ],
     });
+    expect(sent[2]).toMatchObject({
+      content: [{ type: "text", text: "[image omitted, message e2]" }],
+    });
+  });
+
+  it("repairs tool-call/result pairing in the cold request history", async () => {
+    const pathEntries = [
+      {
+        type: "message",
+        id: "e0",
+        parentId: null,
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: { role: "user", content: "Run the tests.", timestamp: 1 },
+      },
+      {
+        type: "message",
+        id: "e1",
+        parentId: "e0",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "assistant",
+          content: [
+            { type: "toolCall", id: "call-1", name: "exec", arguments: { command: "pnpm test" } },
+          ],
+          api: "openai-completions",
+          provider: "fixture",
+          model: "fixture",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          stopReason: "toolUse",
+          timestamp: 2,
+        },
+      },
+      {
+        type: "message",
+        id: "e2",
+        parentId: "e1",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "Running the tests." }],
+          openclawDelivery: { mediaUrls: [] },
+          api: "openai-completions",
+          provider: "fixture",
+          model: "fixture",
+          usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+          stopReason: "stop",
+          timestamp: 3,
+        },
+      },
+      {
+        type: "custom_message",
+        id: "e3",
+        parentId: "e2",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        customType: "openclaw.nested-tool.v1",
+        content: "Nested tool event.",
+        display: false,
+        excludeFromContext: true,
+      },
+      {
+        type: "message",
+        id: "e4",
+        parentId: "e3",
+        timestamp: "2026-01-01T00:00:00.000Z",
+        message: {
+          role: "toolResult",
+          toolCallId: "call-1",
+          toolName: "exec",
+          content: [{ type: "text", text: "tests passed" }],
+          isError: false,
+          timestamp: 4,
+        },
+      },
+    ] as SessionEntry[];
+    let sent: AgentMessage[] = [];
+    const streamFn: StreamFn = (model, context) => {
+      sent = context.messages as AgentMessage[];
+      const stream = createAssistantMessageEventStream();
+      const message = {
+        role: "assistant",
+        content: [{ type: "text", text: checkpointText() }],
+        api: model.api,
+        provider: model.provider,
+        model: model.id,
+        usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+        stopReason: "stop",
+        timestamp: 1,
+      } as AssistantMessage;
+      stream.push({ type: "done", reason: "stop", message });
+      stream.end(message);
+      return stream;
+    };
+    const cold = createColdCheckpointRequest({
+      pathEntries,
+      model: { api: "openai-completions", provider: "fixture", id: "fixture" } as Model,
+      streamFn,
+      convertToLlm: (messages) => messages as never,
+      systemPrompt: "",
+      options: {},
+      promptTokens: 100_000,
+    });
+
+    await run({ cold });
+
+    expect(sent.map((message) => message.role)).toEqual([
+      "user",
+      "assistant",
+      "toolResult",
+      "assistant",
+      "user",
+    ]);
     expect(sent[1]).toMatchObject({
-      content: [{ type: "text", text: "[image omitted, message e1]" }],
+      content: [{ type: "toolCall", id: "call-1", name: "exec" }],
+    });
+    expect(sent[2]).toMatchObject({
+      role: "toolResult",
+      toolCallId: "call-1",
+      toolName: "exec",
+    });
+    expect(sent[3]).toMatchObject({
+      role: "assistant",
+      openclawDelivery: { mediaUrls: [] },
+      content: [{ type: "text", text: "Running the tests." }],
     });
   });
 
