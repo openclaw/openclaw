@@ -59,7 +59,11 @@ async function createHandoffFixture(
   expect(await retainCodexAppServerLiveThread(old.client, threadId, async () => undefined)).toBe(
     true,
   );
-  const handoff = (signal?: AbortSignal, onHandoffCancelled?: () => void) =>
+  const handoff = (
+    signal?: AbortSignal,
+    onHandoffCancelled?: () => void,
+    withCurrent?: (write: () => void) => Promise<void>,
+  ) =>
     releaseCodexBoundLiveThread({
       client: successor.client,
       clientId: successor.client.getInstanceId(),
@@ -68,6 +72,7 @@ async function createHandoffFixture(
       lifecycleTiming: createCodexThreadLifecycleTimingTracker(false),
       resumeStart: createAppServerOptions().start,
       onHandoffCancelled,
+      withCurrent,
       signal,
     });
   return {
@@ -434,6 +439,27 @@ it("cancels a passive old-thread read without stopping sibling work", async () =
   } finally {
     fixture.old.emitExit();
     await Promise.allSettled([handoff]);
+    fixture.cleanup();
+  }
+});
+
+it("reports a superseded session instead of waiting for writer shutdown", async () => {
+  const fixture = await createHandoffFixture("superseded");
+  const refused = new Error("session superseded");
+  const abandoned = vi.fn();
+  try {
+    const handoff = fixture
+      .handoff(undefined, abandoned, async () => {
+        throw refused;
+      })
+      .catch((error: unknown) => error);
+    await setImmediate();
+    fixture.old.emitExit();
+    await expect(handoff).resolves.toMatchObject({ cause: refused });
+    expect(abandoned).toHaveBeenCalledOnce();
+    expect(fixture.old.writes).toEqual([]);
+    expect(fixture.successor.writes).toEqual([]);
+  } finally {
     fixture.cleanup();
   }
 });

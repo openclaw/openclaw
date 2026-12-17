@@ -41,6 +41,7 @@ import {
 } from "./plugin-thread-config.js";
 import { isJsonObject, type CodexThread } from "./protocol.js";
 import { instructionPathKey } from "./remote-workspace-path.js";
+import { CodexAppServerScopedRequestRejectedError } from "./rpc-error.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
 import { retainSharedCodexAppServerClientByInstanceId } from "./shared-client.js";
 import {
@@ -329,7 +330,13 @@ export async function releaseCodexBoundLiveThread(
                   }
                   return thread.status?.type === "notLoaded" ? undefined : ownerExit;
                 },
-                () => ownerExit,
+                (error: unknown) => {
+                  if (error instanceof CodexAppServerScopedRequestRejectedError) {
+                    options.onHandoffCancelled?.();
+                    throw error;
+                  }
+                  return ownerExit;
+                },
               ),
           );
         }
