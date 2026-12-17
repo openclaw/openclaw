@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { parseTelegramTopicConversation, resolveTelegramStoredConversation, telegramTargetForAccount } from "./topic-conversation.js";
+import {
+  parseTelegramTopicConversation,
+  resolveTelegramStoredConversation,
+  telegramTargetForAccount,
+} from "./topic-conversation.js";
 
 it.each([
   ["channel:-1001", "-1001"],
