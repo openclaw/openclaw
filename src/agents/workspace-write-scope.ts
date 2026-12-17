@@ -34,17 +34,46 @@ function* canonicalPath(filePath: string, synchronous: boolean): WorkspaceReads<
 function* realpath(filePath: string, synchronous: boolean): WorkspaceReads<string> {
   return yield* read(
     synchronous,
-    () => fs.realpathSync(filePath),
+    () => fs.realpathSync.native(filePath),
     () => asyncFs.realpath(filePath),
   );
 }
 
-function* readGitFile(filePath: string, synchronous: boolean): WorkspaceReads<string> {
+function* statPath(filePath: string, synchronous: boolean): WorkspaceReads<fs.Stats> {
   return yield* read(
+    synchronous,
+    () => fs.statSync(filePath),
+    () => asyncFs.stat(filePath),
+  );
+}
+
+function* readGitPath(filePath: string, synchronous: boolean, prefix = ""): WorkspaceReads<string> {
+  const contents = yield* read(
     synchronous,
     () => fs.readFileSync(filePath, "utf8"),
     () => asyncFs.readFile(filePath, "utf8"),
   );
+  const target = contents.slice(prefix.length).replace(/[\r\n]+$/u, "");
+  if (!contents.startsWith(prefix) || !target || /[\r\n]/u.test(target)) {
+    throw new Error("Invalid Git path");
+  }
+  const absolute = path.isAbsolute(target)
+    ? target
+    : `${path.dirname(filePath)}${path.sep}${target}`;
+  return yield* realpath(absolute, synchronous);
+}
+
+function* readGitDirectory(
+  filePath: string,
+  synchronous: boolean,
+  prefix = "",
+): WorkspaceReads<string | undefined> {
+  try {
+    const directory = yield* readGitPath(filePath, synchronous, prefix);
+    return (yield* statPath(directory, synchronous)).isDirectory() ? directory : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 type Repository = {
@@ -52,7 +81,7 @@ type Repository = {
   gitFile: string;
   gitDir: string;
   commonDir: string;
-  linked: boolean;
+  kind: "primary" | "linked" | "metadata";
 };
 
 function* findRepository(
@@ -81,24 +110,28 @@ function* findRepository(
     }
     try {
       if (stat.isDirectory()) {
-        const commonDir = yield* realpath(gitFile, synchronous);
-        return { directory, gitFile, gitDir: commonDir, commonDir, linked: false };
+        const gitDir = yield* realpath(gitFile, synchronous);
+        return { directory, gitFile, gitDir, commonDir: gitDir, kind: "primary" };
       }
-      if (!stat.isFile()) {
+      const symlink = stat.isSymbolicLink();
+      const marker = symlink ? yield* realpath(gitFile, synchronous) : gitFile;
+      const entry = symlink ? yield* statPath(marker, synchronous) : stat;
+      const gitDir = entry.isFile()
+        ? yield* readGitDirectory(gitFile, synchronous, "gitdir: ")
+        : entry.isDirectory()
+          ? marker
+          : undefined;
+      if (!gitDir) {
         return undefined;
       }
-      const gitContents = yield* readGitFile(gitFile, synchronous);
-      const pointer = /^gitdir: (.+)$/.exec(gitContents.trim())?.[1];
-      if (!pointer) {
-        return undefined;
-      }
-      const gitDirPath = path.resolve(directory, pointer);
-      const gitDir = yield* realpath(gitDirPath, synchronous);
-      const commonFile = path.join(gitDir, "commondir");
-      const commonContents = yield* readGitFile(commonFile, synchronous);
-      const commonPath = path.resolve(gitDir, commonContents.trim());
-      const commonDir = yield* realpath(commonPath, synchronous);
-      return { directory, gitFile, gitDir, commonDir, linked: true };
+      const commonDir = yield* readGitDirectory(path.join(gitDir, "commondir"), synchronous);
+      return {
+        directory,
+        gitFile: marker,
+        gitDir,
+        commonDir: commonDir ?? gitDir,
+        kind: commonDir && !symlink ? "linked" : "metadata",
+      };
     } catch {
       return undefined;
     }
@@ -109,14 +142,15 @@ function* isRegisteredWorktree(
   repository: Repository,
   synchronous: boolean,
 ): WorkspaceReads<boolean> {
-  if (path.dirname(repository.gitDir) !== path.join(repository.commonDir, "worktrees")) {
+  if (
+    repository.kind !== "linked" ||
+    path.dirname(repository.gitDir) !== path.join(repository.commonDir, "worktrees")
+  ) {
     return false;
   }
   try {
     const backpointer = path.join(repository.gitDir, "gitdir");
-    const contents = yield* readGitFile(backpointer, synchronous);
-    const registeredPath = path.resolve(repository.gitDir, contents.trim());
-    const registeredGitFile = yield* realpath(registeredPath, synchronous);
+    const registeredGitFile = yield* readGitPath(backpointer, synchronous);
     const gitFile = yield* realpath(repository.gitFile, synchronous);
     return registeredGitFile === gitFile;
   } catch {
@@ -141,7 +175,8 @@ function* selectHostWorkspaceRoot(
       entry.split(path.sep).some((segment) => segment.toLowerCase() === ".git"),
     ) ||
     (repository &&
-      (isPathInside(repository.commonDir, canonicalTarget) ||
+      (repository.gitFile === canonicalTarget ||
+        isPathInside(repository.commonDir, canonicalTarget) ||
         isPathInside(repository.gitDir, canonicalTarget)))
   ) {
     throw new Error(`Git metadata is outside the writable workspace: ${absolutePath}`);
@@ -150,13 +185,13 @@ function* selectHostWorkspaceRoot(
     strictWorkspaceRoot ||
     isPathInside(resolvedRoot, target) ||
     !repository ||
-    (repository.linked && !(yield* isRegisteredWorktree(repository, synchronous)))
+    (repository.kind !== "primary" && !(yield* isRegisteredWorktree(repository, synchronous)))
   ) {
     return resolvedRoot;
   }
   const candidate = yield* findRepository(canonicalTarget, synchronous);
   if (
-    !candidate?.linked ||
+    !candidate ||
     candidate.commonDir !== repository.commonDir ||
     !(yield* isRegisteredWorktree(candidate, synchronous))
   ) {

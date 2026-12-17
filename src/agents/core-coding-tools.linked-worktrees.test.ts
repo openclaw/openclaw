@@ -282,6 +282,67 @@ it("uses newly registered linked worktrees for host file tools and observes unre
   await expect(fs.readFile(target, "utf8")).resolves.toBe("patched\n");
 });
 
+async function expectMutationsDenied(
+  execute: ReturnType<typeof fileTools>,
+  target: string,
+  reason: RegExp,
+) {
+  const before = await fs.readFile(target);
+  const operations = [
+    ["write", { path: target, content: "denied\n" }],
+    ["edit", { path: target, edits: [{ oldText: "created", newText: "denied" }] }],
+    [
+      "apply_patch",
+      {
+        input: `*** Begin Patch\n*** Update File: ${target}\n@@\n-created\n+denied\n*** End Patch`,
+      },
+    ],
+  ] as const;
+  for (const [name, args] of operations) {
+    await expect(execute(name, args), name).rejects.toThrow(reason);
+    await expect(fs.readFile(target)).resolves.toEqual(before);
+  }
+}
+
+it.each(["separate directory", "directory symlink", "gitfile symlink"])(
+  "keeps Git metadata read-only through a %s while ordinary workspace names stay writable",
+  async (layout) => {
+    const root = tempDirs.make("openclaw-workspace-metadata-");
+    const metadata = path.join(root, "storage");
+    const execute = fileTools(root);
+    if (layout === "separate directory") {
+      await git(root, "init", "--template=", `--separate-git-dir=${metadata}`, root);
+    } else {
+      await git(root, "init", "--template=", "--bare", metadata);
+      const marker = path.join(root, ".git");
+      if (layout === "directory symlink") {
+        await fs.symlink(metadata, marker, "dir");
+      } else {
+        const pointer = path.join(root, "checkout");
+        await fs.writeFile(pointer, "gitdir: storage\n");
+        await fs.symlink(pointer, marker, "file");
+        await expect(execute("write", { path: pointer, content: "denied\n" })).rejects.toThrow(
+          /Git metadata/,
+        );
+        await expect(fs.readFile(pointer, "utf8")).resolves.toBe("gitdir: storage\n");
+      }
+    }
+    const target = path.join(metadata, "description");
+    await fs.writeFile(target, "created\n");
+    await expectMutationsDenied(execute, target, /Git metadata/);
+    const pending = path.join(metadata, "pending");
+    await expect(
+      execute("write", { path: path.join(pending, "note"), content: "denied\n" }),
+    ).rejects.toThrow(/Git metadata/);
+    await expect(fs.stat(pending)).rejects.toMatchObject({ code: "ENOENT" });
+    for (const name of ["HEAD", "config", "objects"]) {
+      const file = path.join(root, name);
+      await execute("write", { path: file, content: "created\n" });
+      await expect(fs.readFile(file, "utf8")).resolves.toBe("created\n");
+    }
+  },
+);
+
 it("refuses forged registrations, foreign worktrees, Git metadata, and linked-worktree escapes", async () => {
   const fixture = await fs.realpath(tempDirs.make("openclaw-linked-worktree-denials-"));
   const root = await repository(fixture, "repo");
@@ -310,20 +371,6 @@ it("refuses forged registrations, foreign worktrees, Git metadata, and linked-wo
     if (!target.endsWith(".git") && !target.endsWith("config")) {
       await fs.writeFile(target, "created\n");
     }
-    const before = await fs.readFile(target, "utf8");
-    const operations = [
-      ["write", { path: target, content: "denied\n" }],
-      ["edit", { path: target, edits: [{ oldText: "created", newText: "denied" }] }],
-      [
-        "apply_patch",
-        {
-          input: `*** Begin Patch\n*** Update File: ${target}\n@@\n-created\n+denied\n*** End Patch`,
-        },
-      ],
-    ] as const;
-    for (const [name, args] of operations) {
-      await expect(execute(name, args)).rejects.toThrow(/escapes .*root|Git metadata/);
-      await expect(fs.readFile(target, "utf8")).resolves.toBe(before);
-    }
+    await expectMutationsDenied(execute, target, /escapes .*root|Git metadata/);
   }
 });
