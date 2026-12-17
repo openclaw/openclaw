@@ -869,10 +869,12 @@ describe("usage archive identity", () => {
     expect(await discoverAllSessions({ agentId: "main" })).toEqual([
       expect.objectContaining({ sessionId, sessionFile, mtime: archiveTime + 2000 }),
     ]);
-    expect(await overview()).toMatchObject({ staleSessionFiles: [sessionFile] });
-    expect(await refreshCostUsageCacheForAgent({ ...main, waitForRefresh: true })).toBe(
-      "refreshed",
-    );
+    await withWork(async (work) => {
+      expect(await work.track(overview)).toMatchObject({ staleSessionFiles: [sessionFile] });
+      await work.runWhenIdle(() => undefined);
+    });
+    expect(await overview()).toMatchObject({ staleSessionFiles: [] });
+    expect(await refreshCostUsageCacheForAgent(main)).toBe("refreshed");
     expect(await overview()).toMatchObject({ staleSessionFiles: [] });
     expect(await sessionSummary(lookup)).toMatchObject({ sessionFile, totalTokens: 46 });
     await expectFreshTotal(

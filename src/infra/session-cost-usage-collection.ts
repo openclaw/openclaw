@@ -5,6 +5,7 @@ import {
   isPrimarySessionTranscriptFileName,
   isUsageCountedSessionTranscriptFileName,
   parseUsageCountedSessionIdFromFileName,
+  resolveUsageCountedPrimaryFileName,
 } from "../config/sessions/artifacts.js";
 import {
   formatSqliteSessionFileMarker,
@@ -222,12 +223,8 @@ export function resolveUsageCostTranscriptSourcePath(
   if (source.kind === "sqlite" || sourcePath.endsWith(".jsonl")) {
     return sourcePath;
   }
-  const id = parseUsageCountedSessionIdFromFileName(path.basename(sourcePath));
-  // A registered ID can normalize to another session's basename. Keep its
-  // physical archive key instead of treating that session as its primary.
-  return id && (source.sessionId === undefined || source.sessionId === id)
-    ? path.join(path.dirname(sourcePath), id + ".jsonl")
-    : sourcePath;
+  const primary = resolveUsageCountedPrimaryFileName(path.basename(sourcePath), source.sessionId);
+  return primary ? path.join(path.dirname(sourcePath), primary) : sourcePath;
 }
 
 export async function listUsageCountedTranscriptFiles(
@@ -360,7 +357,9 @@ async function resolveUsageCostTranscriptSources(
     }
     return () => readUsageJsonlSource(sessionFile);
   });
-  const { results, hasError, firstError } = await runTasksWithConcurrency({
+  const { results, hasError, firstError } = await runTasksWithConcurrency<
+    UsageCostTranscriptSource | undefined
+  >({
     tasks,
     limit: USAGE_COST_TRANSCRIPT_STAT_CONCURRENCY,
   });
