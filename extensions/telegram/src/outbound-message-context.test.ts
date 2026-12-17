@@ -129,6 +129,22 @@ describe("recordOutboundMessageForPromptContext", () => {
     },
   );
 
+  it.each([false, true])("checks topic evidence on a contextual private reply (%s)", async (isTopic) => {
+    const cached = await recordAndRead(
+      {
+        chat: privateChat,
+        message_thread_id: 77,
+        text: "reply",
+        ...(isTopic ? { is_topic_message: true } : {}),
+      },
+      { contextThread: { scope: "dm", id: 77 } },
+    );
+    expect(cached?.threadId).toBe("77");
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+    const snapshot = await readTelegramTopicSnapshot("42", scope);
+    expect(Boolean(snapshot.get(77)?.observedAt)).toBe(isTopic);
+  });
+
   it("keeps an unthreaded group reply chain out of the thread scope", async () => {
     const cached = await recordAndRead(
       {

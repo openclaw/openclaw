@@ -335,7 +335,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
         topicNameSource: "automatic",
       });
       const context = topicContext("Review an invoice", "New Thread");
-      const scope = resolveTelegramDirectTopicNameCacheScope(context.turn.storePath, "default");
+      const scope = resolveTelegramAccountTopicCacheScope(context.turn.storePath, "default");
       const log = vi.spyOn(runtimeEnv, "logVerbose");
       const bot = createBot();
       vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
