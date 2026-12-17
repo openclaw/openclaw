@@ -3784,16 +3784,43 @@ describe("runReplyAgent typing", () => {
   });
 
   it.each([
-    ["direct chats", "direct", "whatsapp", true, "on", undefined],
-    ["direct chats with verbosity off", "direct", "whatsapp", true, "off", undefined],
-    ["the owner's direct chat", "direct", "whatsapp", true, "on", "owner"],
-    ["a non-owner's direct chat", "direct", "whatsapp", false, "on", "member"],
-    ["internal clients", "direct", "webchat", true, "on", undefined],
-    ["group chats", "group", "whatsapp", false, "on", undefined],
-    ["channels", "channel", "whatsapp", false, "on", undefined],
+    ["direct chats", "direct", "whatsapp", true, "on", undefined, undefined],
+    [
+      "direct chats with notices explicitly enabled",
+      "direct",
+      "whatsapp",
+      true,
+      "on",
+      undefined,
+      true,
+    ],
+    ["direct chats with notices disabled", "direct", "whatsapp", false, "off", undefined, false],
+    ["direct chats with verbosity off", "direct", "whatsapp", true, "off", undefined, undefined],
+    ["the owner's direct chat", "direct", "whatsapp", true, "on", "owner", undefined],
+    [
+      "the owner's direct chat with notices disabled",
+      "direct",
+      "whatsapp",
+      false,
+      "on",
+      "owner",
+      false,
+    ],
+    ["a non-owner's direct chat", "direct", "whatsapp", false, "on", "member", undefined],
+    ["internal clients", "direct", "webchat", true, "on", undefined, undefined],
+    ["group chats", "group", "whatsapp", false, "on", undefined, true],
+    ["channels", "channel", "whatsapp", false, "on", undefined, undefined],
   ] as const)(
     "controls fallback notices for %s without changing state or lifecycle",
-    async (_label, chatType, messageProvider, noticeVisible, verbose, audience) => {
+    async (
+      _label,
+      chatType,
+      messageProvider,
+      noticeVisible,
+      verbose,
+      audience,
+      modelFallbackNotices,
+    ) => {
       const { sessionStore, storePath } = await makeSessionFixture();
       let callCount = 0;
 
@@ -3838,7 +3865,12 @@ describe("runReplyAgent typing", () => {
               ChatType: chatType,
               MessageSid: `fallback-${++turnIndex}`,
             },
-            runOverrides: { messageProvider },
+            runOverrides: {
+              messageProvider,
+              ...(modelFallbackNotices !== undefined
+                ? { config: { messages: { modelFallbackNotices } } }
+                : {}),
+            },
           });
           minimal.followupRun.providerFailureAudience = audience;
           return minimal.run();
@@ -3967,18 +3999,21 @@ describe("runReplyAgent typing", () => {
     [
       "direct",
       "fast",
+      undefined,
       "↪️ Requested speed switched from Ultrafast to Fast: openai/gpt-5.5 does not support Ultrafast.",
     ],
     [
       "direct",
       "standard",
+      undefined,
       "↪️ Requested speed switched from Ultrafast to Standard: openai/gpt-5.5 does not support Ultrafast or Fast.",
     ],
-    ["group", "fast", undefined],
-    ["direct", undefined, undefined],
+    ["direct", "fast", false, undefined],
+    ["group", "fast", undefined, undefined],
+    ["direct", undefined, undefined, undefined],
   ] as const)(
-    "delivers Ultrafast fallback notices in %s chats for %s",
-    async (chatType, ultrafastFallback, expectedNotice) => {
+    "delivers Ultrafast fallback notices in %s chats for %s (notices=%s)",
+    async (chatType, ultrafastFallback, modelFallbackNotices, expectedNotice) => {
       const { sessionEntry, sessionStore, storePath } = await makeSessionFixture({
         modelProvider: "openai",
         model: "gpt-5.5",
@@ -3995,7 +4030,13 @@ describe("runReplyAgent typing", () => {
           sessionKey: "main",
           storePath,
           sessionCtx: { ChatType: chatType, Provider: "telegram", MessageSid: `speed-${turn}` },
-          runOverrides: { provider: "openai", model: "gpt-5.5" },
+          runOverrides: {
+            provider: "openai",
+            model: "gpt-5.5",
+            ...(modelFallbackNotices !== undefined
+              ? { config: { messages: { modelFallbackNotices } } }
+              : {}),
+          },
         });
         const result = await run();
         turns.push(Array.isArray(result) ? result : [result]);

@@ -73,6 +73,7 @@ const ResponseUsageModeSchema = z.enum(["on", "off", "tokens", "full"]);
 
 export const MessagesSchema = z
   .strictObject({
+    modelFallbackNotices: z.boolean().optional(),
     visibleReplies: VisibleRepliesSchema.optional(),
     providerErrorDetails: z
       .strictObject({
