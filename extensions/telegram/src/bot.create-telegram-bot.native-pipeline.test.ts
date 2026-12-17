@@ -502,6 +502,10 @@ it.each([
       [`telegram:${chat.id}`, "77"],
       [`telegram:${chat.id}:topic:77`, "77"],
     ]);
+    expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.ConversationRoutePeerId)).toEqual([
+      String(chat.id),
+      `${chat.id}:topic:77`,
+    ]);
     if (text === "/reset") {
       expect(harness.replySpy.mock.calls.map(([ctx]) => ctx.CommandSource)).toEqual([
         "native",

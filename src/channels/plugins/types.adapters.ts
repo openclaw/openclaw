@@ -318,7 +318,7 @@ export type ChannelDirectoryAdapter = {
   }) => Promise<{
     parent: string;
     entries: readonly ChannelDirectoryEntry[];
-    resolve: (conversation: { target: string; threadId?: string }) =>
+    resolve: (conversation: { target: string; peerId?: string; threadId?: string }) =>
       | {
           target: string;
           threadId: string;

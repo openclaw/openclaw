@@ -273,6 +273,7 @@ export async function runGatewayConversationList(params: {
           if (listing && expected) {
             const resolved = listing.resolve({
               target: identity.deliveryTarget,
+              peerId: identity.peerId,
               threadId: identity.threadId,
             });
             if (resolved?.target !== expected.target || resolved.threadId !== expected.threadId) {

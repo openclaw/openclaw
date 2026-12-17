@@ -531,6 +531,10 @@ export async function buildTelegramInboundContextPayload(
         ),
       )
     : undefined;
+  const routePeerId =
+    isGroup || params.dmTopicId != null
+      ? buildTelegramConversationId({ chatId, thread: threadSpec })
+      : resolveTelegramDirectPeerId({ chatId, senderId });
   const ctxPayload = await sessionRuntime.buildChannelInboundEventContext({
     channel: "telegram",
     channelIngress,
@@ -549,12 +553,7 @@ export async function buildTelegramInboundContextPayload(
       avatar: params.conversationAvatar,
       kind: conversationKind,
       id: String(chatId),
-      routePeer: {
-        kind: conversationKind,
-        id: isGroup
-          ? buildTelegramConversationId({ chatId, thread: threadSpec })
-          : resolveTelegramDirectPeerId({ chatId, senderId }),
-      },
+      routePeer: { kind: conversationKind, id: routePeerId },
       label: conversationLabel,
       parentId: buildTelegramParentPeer({
         isGroup,
@@ -572,10 +571,7 @@ export async function buildTelegramInboundContextPayload(
       to: telegramTo,
       // Keep the delivery chat stable. Only native topics qualify the
       // origin consumed by delegated tools and the saved conversation.
-      originatingTo:
-        params.dmTopicId != null
-          ? `telegram:${buildTelegramConversationId({ chatId, thread: threadSpec })}`
-          : undefined,
+      originatingTo: params.dmTopicId != null ? `telegram:${routePeerId}` : undefined,
       replyToId: replyHead?.messageId ?? visibleReplyTarget?.id,
       messageThreadId: threadSpec.id,
     },

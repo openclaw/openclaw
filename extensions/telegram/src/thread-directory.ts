@@ -15,11 +15,7 @@ import {
   configuredBindingPeersForAccount,
   listBindingsForAccount,
 } from "./thread-bindings-state.js";
-import {
-  buildTelegramConversationId,
-  resolveTelegramConversationRef,
-  telegramTargetForAccount,
-} from "./topic-conversation.js";
+import { buildTelegramConversationId, resolveTelegramStoredConversation } from "./topic-conversation.js";
 import { openTelegramTopicProgress } from "./topic-discovery-state.js";
 import {
   readTelegramTopicSnapshot,
@@ -78,25 +74,13 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   const sources = new Map<number, "binding" | "observed" | "configured">();
-  function match(target: string, threadId?: string) {
-    const conversationId = telegramTargetForAccount(target, accountId);
-    const separateId = parseStrictPositiveInteger(threadId);
-    // Private replies have delivery IDs too. A bare DM needs independent topic
-    // evidence, including legacy titles already registered on a previous page.
-    const useSeparateId =
-      !direct ||
-      (separateId !== undefined && (sources.has(separateId) || snapshot?.has(separateId)));
-    const parsed = conversationId
-      ? resolveTelegramConversationRef({
-          conversationId,
-          threadId: useSeparateId ? separateId : undefined,
-        })
-      : null;
-    if (parsed?.chatId !== chatId || parsed.thread.scope !== kind) {
+  function match(target: string, threadId?: string, peerId?: string) {
+    const stored = resolveTelegramStoredConversation({ target, threadId, peerId }, accountId, direct);
+    if (stored?.chatId !== chatId || stored.threadSpec.scope !== kind || (direct && !stored.isDmTopic)) {
       return undefined;
     }
-    const id = parsed.thread.id;
-    if (!id || (threadId && id !== separateId)) {
+    const id = stored.threadSpec.id;
+    if (!id || (threadId && id !== parseStrictPositiveInteger(threadId))) {
       return undefined;
     }
     return allowed(id) ? id : undefined;
@@ -152,8 +136,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       id: address(id),
       name: snapshot?.get(id)?.name,
     })),
-    resolve({ target, threadId }) {
-      const id = match(target, threadId);
+    resolve({ target, threadId, peerId }) {
+      const id = match(target, threadId, peerId);
       if (!id) {
         return undefined;
       }

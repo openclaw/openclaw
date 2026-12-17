@@ -120,6 +120,42 @@ export function resolveTelegramTargetThread(
     : { id, scope: resolveTelegramChatType(target.chatId) === "direct" ? "dm" : "forum" };
 }
 
+export function resolveTelegramStoredConversation(
+  conversation: { target?: string; peerId?: string; threadId?: string },
+  accountId: string,
+  direct: boolean,
+) {
+  const address = telegramTargetForAccount(
+    conversation.target?.trim() || conversation.peerId || "",
+    accountId,
+  );
+  const peerId = telegramTargetForAccount(conversation.peerId ?? "", accountId);
+  if (!address || peerId === undefined) {
+    return null;
+  }
+  const target = parseTelegramTarget(address);
+  const chatId = target.chatId.trim();
+  if (!chatId) {
+    return null;
+  }
+  const threadSpec = resolveTelegramTargetThread(target, conversation.threadId);
+  const peer = direct && peerId ? parseTelegramTarget(peerId) : undefined;
+  if (
+    peer?.messageThreadId !== undefined &&
+    (peer.chatId !== chatId ||
+      peer.messageThreadId !== threadSpec.id ||
+      threadSpec.scope !== "dm")
+  ) {
+    return null;
+  }
+  // A delivery ID alone can be an ordinary private reply. Only a topic
+  // address on this record establishes ownership, even when a binding shares its ID.
+  const isDmTopic =
+    threadSpec.scope === "dm" &&
+    (target.messageThreadId !== undefined || peer?.messageThreadId !== undefined);
+  return { chatId, threadSpec, isDmTopic, senderId: peer?.chatId };
+}
+
 export function resolveTelegramDeliveryThread(
   target: TelegramTarget,
   messageThreadId?: number | null,

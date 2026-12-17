@@ -982,7 +982,7 @@ describe("Telegram registered action authority and input contracts", () => {
     await enabled.onRegistered?.();
     const restored = await prepareTelegramThreadListing(input);
     expect(restored.entries).toEqual([]);
-    expect(restored.resolve({ target: "telegram:456", threadId: "77" })?.name).toBe("Paused");
+    expect(restored.resolve({ target: "telegram:456", peerId: "456:topic:77", threadId: "77" })?.name).toBe("Paused");
   });
 
   it.each([false, true])(
@@ -1025,7 +1025,7 @@ describe("Telegram registered action authority and input contracts", () => {
         const reopened = await prepareTelegramThreadListing(input);
         expect(reopened.entries.map(({ id }) => id)).toEqual(["456:topic:78"]);
         expect(reopened.onRegistered).toBeUndefined();
-        expect(reopened.resolve({ target: "456", threadId: "77" })?.name).toBe("Prior DM");
+        expect(reopened.resolve({ target: "456:topic:77", threadId: "77" })?.name).toBe("Prior DM");
       } finally {
         open.mockRestore();
         lookup.mockRestore();
@@ -1163,7 +1163,7 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests).toEqual([]);
   });
 
-  it("requires independent topic evidence for a saved private reply ID", async () => {
+  it("requires an addressed private conversation even when the reply ID matches a known topic", async () => {
     const input = {
       cfg,
       accountId: "default",
@@ -1172,6 +1172,7 @@ describe("Telegram registered action authority and input contracts", () => {
       assertCurrent: () => {},
     };
     const bare = { target: "telegram:456", threadId: "77" };
+    const topic = { ...bare, peerId: "456:topic:77" };
     const page = await prepareTelegramThreadListing(input);
     expect(page.resolve(bare)).toBeUndefined();
     expect(page.resolve({ ...bare, target: "tg:default:456" })).toBeUndefined();
@@ -1179,7 +1180,9 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(page.resolve({ ...bare, target: "456:topic:78" })).toBeUndefined();
 
     cfg.channels!.telegram!.direct = { "456": { topics: { "77": {} } } };
-    expect((await prepareTelegramThreadListing(input)).resolve(bare)).toMatchObject({
+    const configured = await prepareTelegramThreadListing(input);
+    expect(configured.resolve(bare)).toBeUndefined();
+    expect(configured.resolve(topic)).toMatchObject({
       target: "456:topic:77",
       source: "configured",
     });
@@ -1187,7 +1190,11 @@ describe("Telegram registered action authority and input contracts", () => {
     const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
     await recordTopicCreation("456", 77, { name: "Confirmed" }, scope, "inbound");
     const observed = await prepareTelegramThreadListing(input);
-    expect(observed.resolve(bare)).toMatchObject({ target: "456:topic:77", name: "Confirmed" });
+    expect(observed.resolve(bare)).toBeUndefined();
+    expect(observed.resolve({ ...topic, peerId: "456:topic:78" })).toBeUndefined();
+    expect(observed.resolve({ ...topic, peerId: "tg:other:456:77" })).toBeUndefined();
+    expect(observed.resolve({ ...topic, peerId: "654:topic:77" })).toBeUndefined();
+    expect(observed.resolve(topic)).toMatchObject({ target: "456:topic:77", name: "Confirmed" });
     expect(observed.resolve({ ...bare, threadId: "78" })).toBeUndefined();
     expect(requests).toEqual([]);
   });

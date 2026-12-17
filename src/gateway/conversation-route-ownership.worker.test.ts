@@ -5,8 +5,10 @@ import { observeHostDataSql } from "../../test/helpers/sqlite-statement-executio
 import type { ChannelMessagingAdapter } from "../channels/plugins/types.core.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { beginConversationDeliveryOperation } from "../config/sessions/conversation-delivery-store.js";
+import { conversationIdentityFromMsgContext } from "../config/sessions/conversation-identity-inbound.js";
 import {
   readConversation,
+  registerConversationAddresses,
   withConversationAuthority,
 } from "../config/sessions/conversation-registry.js";
 import { resolveConversationRouteFingerprint } from "../config/sessions/conversation-route-fingerprint.js";
@@ -93,7 +95,7 @@ function seedConversation(peerId: string) {
   return { scope, sessionKey, conversationRef };
 }
 
-it("keeps owned Telegram topics eligible beside an unassigned sibling", async () => {
+async function installTelegramManager(cfg: OpenClawConfig) {
   const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
     pluginId: "telegram",
     artifactBasename: "channel-plugin-api.ts",
@@ -110,13 +112,6 @@ it("keeps owned Telegram topics eligible beside an unassigned sibling", async ()
     resetPluginStateStoreForTests();
   });
   runtime.setTelegramPluginStateRuntimeForTests();
-  const topics = { "7": { agentId: "invoices" }, "8": {}, "9": { agentId: "main" } };
-  const cfg: OpenClawConfig = {
-    agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
-    channels: {
-      telegram: { botToken: "123456:topic-fixture", groups: { "-1001": { topics } } },
-    },
-  };
   const manager = await telegramPlugin.conversationBindings?.createManager?.({
     cfg,
     accountId: "default",
@@ -125,6 +120,63 @@ it("keeps owned Telegram topics eligible beside an unassigned sibling", async ()
     throw new Error("Telegram did not register a conversation binding manager");
   }
   onTestFinished(() => manager.stop());
+}
+
+it("keeps a saved private reply with its owner when a Telegram topic shares the ID", async () => {
+  const cfg: OpenClawConfig = {
+    agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
+    channels: { telegram: { botToken: "123456:topic-fixture" } },
+    bindings: [
+      { agentId: "main", match: { channel: "telegram", peer: { kind: "direct", id: "456" } } },
+      { agentId: "invoices", match: { channel: "telegram", peer: { kind: "direct", id: "456:topic:77" } } },
+    ],
+  };
+  await installTelegramManager(cfg);
+  const scope = { storePath, agentId: "main" };
+  const rows = ["456", "456:topic:77"].map((peerId) => {
+    const identity = conversationIdentityFromMsgContext({
+      ctx: {
+        Body: "hello",
+        From: "telegram:456",
+        To: "telegram:456",
+        ChatType: "direct",
+        Provider: "telegram",
+        AccountId: "default",
+        OriginatingChannel: "telegram",
+        OriginatingTo: `telegram:${peerId}`,
+        ConversationRoutePeerId: peerId,
+        MessageThreadId: 77,
+      },
+    });
+    if (!identity) {
+      throw new Error("Missing Telegram conversation identity");
+    }
+    return identity;
+  });
+  await registerConversationAddresses(scope, rows);
+  const conversations = await Promise.all(rows.map(async ({ conversationRef, peerId }) => {
+    const row = await readConversation(scope, conversationRef);
+    if (!row) {
+      throw new Error("Missing Telegram conversation");
+    }
+    expect(row).toMatchObject({ peerId, target: "telegram:456", threadId: "77" });
+    return row;
+  }));
+  const owners = (agentId: string) =>
+    resolveConversationRouteEligibilitiesForAgent({ config: cfg, agentId, conversations });
+  expect(await owners("main")).toEqual(["eligible", "denied"]);
+  expect(await owners("invoices")).toEqual(["denied", "eligible"]);
+});
+
+it("keeps owned Telegram topics eligible beside an unassigned sibling", async () => {
+  const topics = { "7": { agentId: "invoices" }, "8": {}, "9": { agentId: "main" } };
+  const cfg: OpenClawConfig = {
+    agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
+    channels: {
+      telegram: { botToken: "123456:topic-fixture", groups: { "-1001": { topics } } },
+    },
+  };
+  await installTelegramManager(cfg);
   const eligibility = await resolveConversationRouteEligibilitiesForAgent({
     config: cfg,
     agentId: "invoices",
