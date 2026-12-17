@@ -42,6 +42,9 @@ export function projectClaudeCliNativeCatalog(
       provider: CLAUDE_CLI_RUNTIME_ID,
       name: entry.name,
       reasoning: entry.reasoning,
+      // A hosted row can supply canonical metadata, but the native menu owns
+      // its selectors and capabilities even for an identical model id.
+      ...(entry.params ? { params: { ...donor?.params, ...entry.params } } : {}),
       thinkingLevelMap: entry.thinkingLevelMap,
       input: donor?.input?.filter((item) => item !== "document") ?? entry.input,
     };
