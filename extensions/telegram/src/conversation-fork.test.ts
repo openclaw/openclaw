@@ -15,7 +15,11 @@ const params = () => ({
     channels: { telegram: { accounts: { work: { botToken: "123456:telegram-fork-fixture" } } } },
   },
   accountId: "work",
-  source: { conversationId: "-1012345678901:topic:7", parentConversationId: "-1012345678901", threadId: "7" },
+  source: {
+    conversationId: "-1012345678901:topic:7",
+    parentConversationId: "-1012345678901",
+    threadId: "7",
+  },
   isGroup: true,
   senderId: "42",
   assertCurrent: vi.fn(),
@@ -68,42 +72,70 @@ describe("Telegram conversation fork", () => {
   });
 
   it("binds a private fork only to the sender's own bot topic and never constructs a group URL", async () => {
-    const input = { ...params(), isGroup:false, source:{conversationId:"42:topic:7",parentConversationId:"42",threadId:"7"} };
+    const input = {
+      ...params(),
+      isGroup: false,
+      channelContext: { chat: { topicId: 7 } },
+      source: { conversationId: "42:topic:7", parentConversationId: "42", threadId: "7" },
+    };
     for (const invalid of [
-      {...input,senderId:"43"},
-      {...input,source:{...input.source,parentConversationId:"43"}},
-      {...input,source:{...input.source,threadId:"43:topic:7"}},
-      {...input,source:{...input.source,threadId:"8"}},
-      {...input,source:{conversationId:"42"}},
+      { ...input, channelContext: undefined },
+      { ...input, channelContext: { chat: { topicId: 8 } } },
+      { ...input, senderId: "43" },
+      { ...input, source: { ...input.source, parentConversationId: "43" } },
+      { ...input, source: { ...input.source, threadId: "43:topic:7" } },
+      { ...input, source: { ...input.source, threadId: "8" } },
+      { ...input, source: { conversationId: "42" } },
     ]) {
       expect((await prepareTelegramConversationFork(invalid)).ok).toBe(false);
     }
     expect(mocks.create).not.toHaveBeenCalled();
-    mocks.create.mockResolvedValue({chatId:"42",topicId:89});
+    mocks.create.mockResolvedValue({ chatId: "42", topicId: 89 });
     const prepared = await prepareTelegramConversationFork(input);
     if (!prepared.ok) {
       throw new Error(prepared.reason);
     }
-    const result=await prepared.create("agent:main:fork:private");
+    const result = await prepared.create("agent:main:fork:private");
     expect(result.url).toBeUndefined();
-    expect(mocks.bind).toHaveBeenCalledWith(expect.objectContaining({
-      targetSessionKey:"agent:main:fork:private",
-      conversation:{channel:"telegram",accountId:"work",conversationId:"42:topic:89",parentConversationId:"42"},
-    }));
+    expect(mocks.bind).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetSessionKey: "agent:main:fork:private",
+        conversation: {
+          channel: "telegram",
+          accountId: "work",
+          conversationId: "42:topic:89",
+          parentConversationId: "42",
+        },
+      }),
+    );
   });
 
   it("honors the topic creation switch and never binds a different chat", async () => {
-    const request=params();
-    const disabled=await prepareTelegramConversationFork({
+    const request = params();
+    const disabled = await prepareTelegramConversationFork({
       ...request,
-      cfg:{channels:{telegram:{accounts:{work:{...request.cfg.channels.telegram.accounts.work,actions:{createForumTopic:false}}}}}},
+      cfg: {
+        channels: {
+          telegram: {
+            accounts: {
+              work: {
+                ...request.cfg.channels.telegram.accounts.work,
+                actions: { createForumTopic: false },
+              },
+            },
+          },
+        },
+      },
     });
-    expect(disabled).toMatchObject({ok:false,reason:expect.stringContaining("createForumTopic")});
-    const prepared=await prepareTelegramConversationFork(request);
+    expect(disabled).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/bot administrator.*actions\.createForumTopic/),
+    });
+    const prepared = await prepareTelegramConversationFork(request);
     if (!prepared.ok) {
       throw new Error(prepared.reason);
     }
-    mocks.create.mockResolvedValue({chatId:"-100999",topicId:89});
+    mocks.create.mockResolvedValue({ chatId: "-100999", topicId: 89 });
     await expect(prepared.create("agent:main:fork:unexpected")).rejects.toThrow(/different chat/);
     expect(mocks.bind).not.toHaveBeenCalled();
   });
@@ -120,7 +152,10 @@ describe("Telegram conversation fork", () => {
       (await prepareTelegramConversationFork({ ...params(), title: "x".repeat(129) })).ok,
     ).toBe(false);
     mocks.capabilities.mockReturnValue({ bindSupported: false, placements: [] });
-    expect((await prepareTelegramConversationFork(params())).ok).toBe(false);
+    expect(await prepareTelegramConversationFork(params())).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/bot administrator.*threadBindings\.enabled/),
+    });
     expect(mocks.create).not.toHaveBeenCalled();
     expect(mocks.bind).not.toHaveBeenCalled();
   });

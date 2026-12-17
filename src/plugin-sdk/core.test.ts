@@ -103,11 +103,11 @@ describe("createChatChannelPlugin", () => {
         operations: {
           reply: {
             action: "send",
-            resolveTarget({target,threadId}) {
+            resolveTarget({ target, threadId }) {
               if (!threadId) {
                 throw new Error("A root message is required");
               }
-              return {target,threadId};
+              return { target, threadId };
             },
           },
         },
@@ -115,7 +115,7 @@ describe("createChatChannelPlugin", () => {
     });
     const target = { target: "channel", threadId: "0001.0002" };
     expect(plugin.threading?.operations?.reply?.resolveTarget(target)).toEqual(target);
-    expect(plugin.threading?.discovery).toEqual({source:"known",scope:"parent"});
+    expect(plugin.threading?.discovery).toEqual({ source: "known", scope: "parent" });
     expect(plugin.threading?.resolveReplyToMode).toBeTypeOf("function");
     expect(base.threading).toBeUndefined();
   });

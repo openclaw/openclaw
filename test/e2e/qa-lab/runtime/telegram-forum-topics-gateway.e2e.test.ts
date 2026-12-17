@@ -40,7 +40,45 @@ test("a Telegram topic keeps its address through operator actions and a General 
               actions: { manageForumTopics: true, deleteForumTopic: true },
               groups: { "-1001": {} },
             }),
-            mutateConfig: bindTelegramProof,
+            mutateConfig: (cfg) => {
+              bindTelegramProof(cfg);
+              cfg.agents!.entries!.ops = { workspace: path.join(workspace, "ops") };
+              cfg.bindings!.push(
+                {
+                  agentId: "qa",
+                  match: {
+                    channel: "telegram",
+                    accountId: "proof",
+                    peer: { kind: "direct", id: "456" },
+                  },
+                },
+                {
+                  agentId: "ops",
+                  match: {
+                    channel: "telegram",
+                    accountId: "proof",
+                    peer: { kind: "direct", id: "tg:proof:456:77" },
+                  },
+                },
+                {
+                  agentId: "qa",
+                  match: {
+                    channel: "telegram",
+                    accountId: "proof",
+                    peer: { kind: "group", id: "-1001" },
+                  },
+                },
+                {
+                  agentId: "ops",
+                  match: {
+                    channel: "telegram",
+                    accountId: "proof",
+                    peer: { kind: "group", id: "tg:proof:group:-1001:7" },
+                  },
+                },
+              );
+              return cfg;
+            },
           }),
         );
         let request = 0;
@@ -55,14 +93,28 @@ test("a Telegram topic keeps its address through operator actions and a General 
             idempotencyKey: `forum-${++request}`,
           });
         const to = String(chat.id);
+        const list = (agentId = "qa", parent = to) =>
+          gateway.call("conversations.list", {
+            agentId,
+            channel: "telegram",
+            threads: { accountId: "proof", parent },
+          });
+        const bound = {
+          conversations: [
+            { target: "-1001:topic:7", threadId: "7", thread: { source: "binding" } },
+          ],
+        };
+        expect(await list("qa", "456")).toMatchObject({ conversations: [] });
+        expect(await list("ops", "456")).toMatchObject({
+          conversations: [
+            { target: "456:topic:77", threadId: "77", thread: { source: "binding" } },
+          ],
+        });
+        expect(await list()).toMatchObject({ conversations: [] });
+        expect(await list("ops")).toMatchObject(bound);
         const created = await act("topic-create", { to, name: "Builds" });
         expect(created).toMatchObject({ ok: true, topicId: 77 });
-        const list = () =>
-          gateway.call("conversations.list", {
-            agentId: "qa",
-            channel: "telegram",
-            threads: { accountId: "proof", parent: to },
-          });
+        expect(await list("ops")).toMatchObject(bound);
         expect(await list()).toMatchObject({
           threads: { parent: to, partial: true, hasMore: false },
           conversations: [{ accountId: "proof", target: "-1001:topic:77", label: "Builds" }],
@@ -78,26 +130,54 @@ test("a Telegram topic keeps its address through operator actions and a General 
         expect(await list()).toMatchObject({ conversations: [{ thread: { closed: false } }] });
         await expect(act("thread-hide", topic)).rejects.toThrow(/General/);
         await act("thread-hide", { to: `${to}:topic:1` });
-        await act("thread-unhide", { to: `${to}:topic:1` });
+        expect(await act("thread-unhide", { to: `${to}:topic:1` })).toMatchObject({
+          closed: true,
+          hidden: false,
+        });
         await expect(act("thread-delete", topic)).rejects.toThrow(/confirm-delete/);
         await act("thread-delete", { ...topic, confirmDelete: "proof:-1001:topic:77" });
         const remaining = (await list()) as { conversations: { target: string }[] };
         expect(remaining.conversations.map((row) => row.target)).not.toContain(topic.to);
-        const importBatch = (apply:boolean, id="78") => gateway.call("conversations.list",{
-          agentId:"qa", channel:"telegram", threads:{accountId:"proof",parent:to,
-            import:{apply,entries:[{id,name:"Archive"},{id},{id:"79"}]}}
+        const importBatch = (apply: boolean, id = "78") =>
+          gateway.call("conversations.list", {
+            agentId: "qa",
+            channel: "telegram",
+            threads: {
+              accountId: "proof",
+              parent: to,
+              import: { apply, entries: [{ id, name: "Archive" }, { id }, { id: "79" }] },
+            },
+          });
+        await expect(importBatch(true, "77")).rejects.toThrow(/deleted/);
+        await expect(importBatch(true, "https://t.me/c/12345678901/88")).rejects.toThrow(
+          /selected chat/,
+        );
+        expect(await importBatch(false)).toMatchObject({
+          threads: {
+            import: {
+              targets: ["-1001:topic:78", "-1001:topic:79"],
+              duplicates: 1,
+              alreadyKnown: 0,
+              applied: false,
+            },
+          },
         });
-        await expect(importBatch(true,"77")).rejects.toThrow(/deleted/);
-        await expect(importBatch(true,"https://t.me/c/12345678901/88")).rejects.toThrow(/selected chat/);
-        expect(await importBatch(false)).toMatchObject({threads:{import:{
-          targets:["-1001:topic:78","-1001:topic:79"],duplicates:1,alreadyKnown:0,applied:false,
-        }}});
-        expect(await list()).not.toMatchObject({conversations:expect.arrayContaining([expect.objectContaining({target:"-1001:topic:78"})])});
-        expect(await importBatch(true)).toMatchObject({threads:{import:{applied:true}}});
-        expect(await importBatch(true)).toMatchObject({threads:{import:{alreadyKnown:2}}});
-        expect(await list()).toMatchObject({conversations:expect.arrayContaining([expect.objectContaining({
-          target:"-1001:topic:78",label:"Archive",thread:expect.objectContaining({source:"imported"})
-        })])});
+        expect(await list()).not.toMatchObject({
+          conversations: expect.arrayContaining([
+            expect.objectContaining({ target: "-1001:topic:78" }),
+          ]),
+        });
+        expect(await importBatch(true)).toMatchObject({ threads: { import: { applied: true } } });
+        expect(await importBatch(true)).toMatchObject({ threads: { import: { alreadyKnown: 2 } } });
+        expect(await list()).toMatchObject({
+          conversations: expect.arrayContaining([
+            expect.objectContaining({
+              target: "-1001:topic:78",
+              label: "Archive",
+              thread: expect.objectContaining({ source: "imported" }),
+            }),
+          ]),
+        });
         expect(
           api.calls
             .filter(({ method }) => method.includes("ForumTopic") || method === "sendMessage")

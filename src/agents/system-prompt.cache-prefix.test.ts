@@ -68,8 +68,14 @@ it.each([false, true])("preserves system authority with literal markers=%s", (ma
   );
   if (markers) {
     expect(first.messages).toHaveLength(2);
-    expect(first.messages[1]).toEqual({ role: "user", content: "hello" });
-    expectMessage(first.messages[0], "system", "Keep project policy.", "session=alpha");
+    expectMessage(
+      first.messages[0],
+      "system",
+      "Project instructions.",
+      "Documented example.",
+      "Keep project policy.",
+    );
+    expectMessage(first.messages[1], "user", "hello", "session=alpha");
   } else {
     const second = request("beta");
     expect(first.messages[0]).toEqual(second.messages[0]);
@@ -139,8 +145,19 @@ it.each([true, false])(
     );
     expect(prompt).toContain('- "ops-a"');
     expect(prompt.includes(description)).toBe(!search);
+    expect(prompt.includes("If a result fits, read it by its returned name")).toBe(search);
   },
 );
+
+it("uses search result locations when only file reads are available", () => {
+  const prompt = renderSkills(["skills_search", "read"], "");
+  expect(prompt).toContain(
+    "search with `skills_search` unless you can read a clear match directly",
+  );
+  expect(prompt).toContain("Use the exact name or a few workflow keywords");
+  expect(prompt).toContain("If a result fits, read it by its returned location");
+  expect(prompt).not.toContain("skills_read");
+});
 
 it("adds Ultra orchestration only when sessions_spawn is callable", () => {
   const base: PromptOptions = { toolNames: ["sessions_spawn"], subagentDelegationMode: "prefer" };

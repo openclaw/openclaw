@@ -42,10 +42,7 @@ import {
 import { enforceTelegramDmAccess } from "./dm-access.js";
 import { getTelegramAdoptedDmThreadId } from "./dm-topic-adopt.js";
 import { isTelegramForumServiceMessage } from "./forum-service-message.js";
-import {
-  resolveTelegramForumTopicMetadata,
-  type TelegramTopicNameSource,
-} from "./forum-topic-metadata.js";
+import { resolveTelegramForumTopicMetadata } from "./forum-topic-metadata.js";
 import { evaluateTelegramGroupBaseAccess } from "./group-access.js";
 import { resolveTelegramNativeCommandAdmission } from "./ingress.js";
 import {
@@ -56,7 +53,10 @@ import {
   resolveTelegramReactionVariant,
   resolveTelegramStatusReactionEmojis,
 } from "./status-reaction-variants.js";
-import { resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
+import {
+  resolveTelegramTopicNameCacheScope,
+  type TelegramTopicNameSource,
+} from "./topic-name-cache.js";
 
 export type {
   BuildTelegramMessageContextParams,
@@ -88,6 +88,7 @@ export type TelegramMessageContext = {
   threadSpec: ReturnType<typeof resolveTelegramThreadSpec>;
   replyThreadId?: number;
   isForum: boolean;
+  topicName?: string;
   topicNameSource?: TelegramTopicNameSource;
   historyKey?: string;
   historyLimit: BuildTelegramMessageContextParams["historyLimit"];
@@ -154,17 +155,16 @@ export const buildTelegramMessageContext = async ({
       : undefined;
   const replyThreadId = threadSpec.id;
   const dmThreadId = threadSpec.scope === "dm" ? threadSpec.id : undefined;
-  const resolveTopicMetadata = async (threadId: number, direct = false) => {
+  const resolveTopicMetadata = async (threadId: number) => {
     const scope = resolveTelegramTopicNameCacheScope({
       cfg,
       accountId: account.accountId,
-      direct,
     });
     return resolveTelegramForumTopicMetadata({
       msg,
       threadId,
       scope,
-      observedBy: account.accountId,
+      observation: "observe",
     });
   };
   let topicName: string | undefined;
@@ -225,7 +225,8 @@ export const buildTelegramMessageContext = async ({
   const hasGroupAllowOverride = groupAllowOverride !== undefined;
   const senderUsername = msg.from?.username ?? "";
   const commandAuthorizedByConfig = await resolveTelegramNativeCommandAdmission({
-    msg,
+    // A joined forward burst drops forward_origin; its originals still carry it.
+    msg: options?.bufferedMessages?.find((m) => m.forward_origin) ?? msg,
     nativeCommandNames,
     botUsername: primaryCtx.me?.username,
     cfg,
@@ -315,7 +316,7 @@ export const buildTelegramMessageContext = async ({
     isBotOwnedThread = primaryCtx.me?.id !== undefined && topic.creatorUserId === primaryCtx.me.id;
   }
   if (!isGroup && isDmTopic && dmThreadId != null) {
-    const topic = await resolveTopicMetadata(dmThreadId, true);
+    const topic = await resolveTopicMetadata(dmThreadId);
     topicName = topic.topicName;
     topicNameSource = topic.nameSource;
   }
@@ -435,6 +436,8 @@ export const buildTelegramMessageContext = async ({
     promptContext: senderMedia?.promptContext ?? promptContext,
     isForum,
     dmThreadId,
+    // Ordinary reply threads can carry a transport id without being private topics.
+    dmTopicId: botHasTopicsEnabled ? dmThreadId : undefined,
     dmThreadHasOwnSession: hasTelegramDmThreadSession({
       bindingMode,
       dmThreadId,
@@ -447,7 +450,7 @@ export const buildTelegramMessageContext = async ({
     groupRequireMention,
     dmAllowFrom: dmAllow.allowFrom,
     topicName,
-    topicNameSource: topicNameSource === "quoted" ? undefined : topicNameSource,
+    topicNameSource,
     sessionRuntime,
   });
   if (options?.cancelledQueuedCount) {
@@ -576,6 +579,7 @@ export const buildTelegramMessageContext = async ({
     threadSpec,
     replyThreadId,
     isForum,
+    topicName,
     topicNameSource,
     historyKey: bodyResult.historyKey ?? "",
     historyLimit,

@@ -9,6 +9,7 @@ import {
 } from "../../plugins/prepared-message-tool-catalog.js";
 import { defaultRuntime } from "../../runtime.js";
 import { isAccountEnabled } from "../../shared/account-enabled.js";
+import { hasChannelMessageSender } from "../message/adapter.js";
 import { normalizeAnyChannelId } from "../registry.js";
 import { getChannelPlugin, getLoadedChannelPlugin, listChannelPlugins } from "./index.js";
 import type { ChannelMessageCapability } from "./message-capabilities.js";
@@ -17,6 +18,7 @@ import {
   type ChannelMessageToolDiscoveryAdapter,
 } from "./message-tool-api.js";
 import { createConfiguredMessageToolDiscoveryAdapter } from "./outbound-message-tool-discovery.js";
+import type { AnyChannelPlugin } from "./types.plugin.js";
 import type {
   ChannelMessageActionDiscoveryContext,
   ChannelMessageActionName,
@@ -264,6 +266,27 @@ export async function resolveMessageActionDiscoveryForPluginAsync(
   params: MessageActionDiscoveryRequest,
 ): Promise<ResolvedChannelMessageActionDiscovery> {
   return projectMessageActionDiscovery(params, await describeMessageToolAsync(params));
+}
+
+export async function listAccountMessageActions(
+  plugin: AnyChannelPlugin,
+  params: ChannelMessageActionDiscoveryParams,
+  directOperator: boolean,
+): Promise<ChannelMessageActionName[]> {
+  const context = createMessageActionDiscoveryContext(params);
+  const { actions } = await resolveMessageActionDiscoveryForPluginAsync({
+    pluginId: plugin.id,
+    actions: plugin.actions,
+    context,
+    includeActions: true,
+  });
+  if (!plugin.actions && hasChannelMessageSender(plugin)) {
+    actions.push("send");
+  }
+  if (directOperator) {
+    actions.push(...(plugin.actions?.describeOperatorThreadActions?.(context) ?? []));
+  }
+  return actions;
 }
 
 async function describeMessageToolAsync(

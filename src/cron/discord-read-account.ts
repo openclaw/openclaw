@@ -29,7 +29,7 @@ export function bindDashboardDiscordRead(
       return undefined;
     }
     return normalizeOptionalAccountId(
-      resolveMessageAgentBinding(cfg, agentId, "discord", plugin, target) ??
+      resolveMessageAgentBinding(cfg, agentId, "discord", plugin, { target }) ??
         resolveChannelDefaultAccountId({ cfg, plugin }),
     );
   };
