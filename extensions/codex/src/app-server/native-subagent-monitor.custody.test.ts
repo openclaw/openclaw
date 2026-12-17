@@ -1004,6 +1004,67 @@ it.each(["during cleanup", "between attempts"] as const)(
   },
 );
 
+it.each(["ordered", "missing", "earlier", "reversed", "resumed"] as const)(
+  "recovers the next accepted reply from history alone after interruption (%s)",
+  async (snapshot) => {
+    vi.useFakeTimers();
+    const custody = createCustody(() => true);
+    const { client, runtime, submissionStore, expectDelivered } = await queueFollowups(
+      custody.root,
+    );
+    const history = threadRead({ turnId: "turn-a", result: "result A" });
+    const read = vi.fn(() => history);
+    client.setThreadReadFactory("child-thread", read);
+    await startTurn(client, "turn-b");
+    const a = history.thread.turns ?? [];
+    const b = threadRead({ turnId: "turn-b", status: "interrupted" }).thread.turns ?? [];
+    const c =
+      threadRead({ turnId: "turn-c", result: "result C", resultPhase: "final_answer" }).thread
+        .turns ?? [];
+    if (snapshot === "resumed") {
+      const resumed =
+        threadRead({ turnId: "turn-x", result: "resumed B", resultPhase: "final_answer" }).thread
+          .turns ?? [];
+      history.thread.turns = [...a, ...b, ...resumed, ...c];
+      // The receipt read sees C but the current assignment's read ends before B resumes.
+      read
+        .mockReturnValueOnce(history)
+        .mockReturnValueOnce({ ...history, thread: { ...history.thread, turns: [...a, ...b] } });
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(
+        runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+          event.childSessionKey,
+          event.result,
+        ]),
+      ).toEqual([
+        ["codex-thread:child-thread:turn:turn-b", "resumed B"],
+        ["codex-thread:child-thread:turn:turn-c", "result C"],
+      ]);
+      expect(await submissionStore.read()).toEqual([]);
+    } else {
+      if (snapshot !== "ordered") {
+        history.thread.turns =
+          snapshot === "missing"
+            ? [...a, ...c]
+            : snapshot === "earlier"
+              ? [...a, ...c, ...b]
+              : [...b, ...a, ...c];
+        await vi.advanceTimersByTimeAsync(4_000);
+        expect(read).toHaveBeenCalled();
+        expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+        expect(await submissionStore.read()).toHaveLength(2);
+        if (snapshot !== "missing") {
+          expect(custody.executions.size).toBe(0);
+        }
+      }
+      history.thread.turns = [...a, ...b, ...c];
+      await vi.advanceTimersByTimeAsync(20_000);
+      await expectDelivered();
+    }
+    expect(custody.live()).toEqual([]);
+  },
+);
+
 it.each(["delayed", "missing"] as const)(
   "keeps a separate submission across an interrupted history snapshot when its start is %s",
   async (start) => {

@@ -186,7 +186,9 @@ class Monitor {
       client,
       this.knownChildren,
       this.childStates,
-      (threadId, turnId) => this.submissions.hasSubmission(threadId, turnId),
+      // An out-of-order snapshot can put an earlier answer after an interruption.
+      // That predecessor is no more a continuation than a new submission is.
+      (threadId, turnId) => this.submissions.hasSubmission(threadId, turnId, true),
     );
     this.completionDelivery = new CodexNativeSubagentCompletionDelivery({
       deliver: (params) => runtime.deliverAgentHarnessCompletion(params),

@@ -228,7 +228,11 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
-  hasSubmission(childThreadId: string, turnId: string | undefined): boolean {
+  hasSubmission(
+    childThreadId: string,
+    turnId: string | undefined,
+    includePredecessors = false,
+  ): boolean {
     const known = this.dependencies.knownChildren.get(childThreadId);
     if (!known || !turnId) {
       return false;
@@ -240,7 +244,8 @@ export class CodexNativeSubagentSubmissionOwner {
       if (
         phase !== "settled" &&
         receipt.childThreadId === childThreadId &&
-        receipt.submissionId === turnId
+        (receipt.submissionId === turnId ||
+          (includePredecessors && receipt.predecessorNativeTurnId === turnId))
       ) {
         return true;
       }
@@ -677,17 +682,20 @@ export class CodexNativeSubagentSubmissionOwner {
     state: ParentState,
     custody: SubmissionCustody,
     turn: JsonObject,
-    historyValidated = false,
+    history?: readonly JsonObject[],
   ): void {
     if (this.beginObservation(state, custody) !== true) {
       return;
     }
-    if (!this.admitTurn(state, custody, turn, historyValidated)) {
+    if (!this.admitTurn(state, custody, turn, history)) {
       this.pauseWhileWaiting(state, custody);
       return;
     }
 
     custody.phase = "promoting";
+    // The child or queued turn retained its own execution. The receipt now only
+    // needs acknowledgement and must not hold the Gateway open on interruption.
+    custody.completionCustody?.settleExecution();
     custody.resumeExecution = undefined;
     clearTimeout(custody.timer);
     custody.release();
@@ -761,7 +769,7 @@ export class CodexNativeSubagentSubmissionOwner {
   private async readSubmissionTurn(
     state: ParentState,
     custody: SubmissionCustody,
-  ): Promise<JsonObject | undefined> {
+  ): Promise<{ turn: JsonObject; turns: JsonObject[] } | undefined> {
     const receipt = custody.receipt;
     const childThreadId = receipt.childThreadId;
     if (!this.dependencies.prepareReceiver(state, childThreadId)) {
@@ -797,7 +805,7 @@ export class CodexNativeSubagentSubmissionOwner {
     if (previous && !previous.terminal && previous.nativeTurnId !== receipt.submissionId) {
       await this.dependencies.recovery.reconcileRegisteredChild(previous);
     }
-    return this.isObserving(state, custody) ? turn : undefined;
+    return this.isObserving(state, custody) ? { turn, turns } : undefined;
   }
 
   private async reconcile(state: ParentState, custody: SubmissionCustody): Promise<void> {
@@ -805,9 +813,9 @@ export class CodexNativeSubagentSubmissionOwner {
       return;
     }
     try {
-      const turn = await this.readSubmissionTurn(state, custody);
-      if (turn) {
-        this.promote(state, custody, turn, true);
+      const observed = await this.readSubmissionTurn(state, custody);
+      if (observed) {
+        this.promote(state, custody, observed.turn, observed.turns);
       }
     } catch (error) {
       embeddedAgentLog.warn("Failed to reconcile an accepted native follow-up receipt", {
@@ -858,7 +866,7 @@ export class CodexNativeSubagentSubmissionOwner {
     state: ParentState,
     { receipt, owner, completionCustody }: SubmissionCustody,
     turn: JsonObject,
-    historyValidated: boolean,
+    history?: readonly JsonObject[],
   ): boolean {
     if (
       readString(turn, "id") !== receipt.submissionId ||
@@ -870,7 +878,7 @@ export class CodexNativeSubagentSubmissionOwner {
     const runId = codexNativeSubagentRunId(receipt.childThreadId, receipt.submissionId);
     let known = this.dependencies.knownChildren.get(receipt.childThreadId);
     if (!known) {
-      if (!historyValidated) {
+      if (!history) {
         return false;
       }
       this.dependencies.restoreKnownChild(state, {
@@ -891,7 +899,34 @@ export class CodexNativeSubagentSubmissionOwner {
       known.assignment.runId !== runId &&
       !known.pendingTurns.some((pending) => pending.turnId === receipt.submissionId)
     ) {
-      return false;
+      // Two accepted inputs can name the same predecessor. Only cross the intervening
+      // assignment when the same worker snapshot proves predecessor, assignment, then input.
+      if (!history || known.pendingTurns.length || !known.assignment.nativeTurnId) {
+        return false;
+      }
+      const prior = findCodexNativeSuccessorTurn(
+        history,
+        receipt.predecessorNativeTurnId,
+        known.assignment.nativeTurnId,
+      );
+      if (!prior) {
+        return false;
+      }
+      const distance = history.indexOf(turn) - history.indexOf(prior);
+      const end = readNativeTurnEnd(prior);
+      const current = this.dependencies.currentChild(receipt.childThreadId);
+      if (
+        distance < 1 ||
+        !end ||
+        current?.cancellationRequested ||
+        // A concurrent read may end at the interruption. Recover any intervening
+        // continuation under its old assignment before retiring that assignment.
+        (end === "interrupted"
+          ? distance !== 1 || current?.nativeTurnState !== "interrupted"
+          : !known.assignment.terminal)
+      ) {
+        return false;
+      }
     }
     if (
       known.assignment.runId === receipt.predecessorRunId &&
@@ -929,6 +964,19 @@ export class CodexNativeSubagentSubmissionOwner {
       pending.state = nativeState;
       pending.admittedSubmission = receipt;
       pending.completionCustody ??= completionCustody?.retain();
+      // Retiring an interrupted assignment is asynchronous. Keep the observed answer
+      // on its own queued turn until the monitor transfers ownership.
+      if (
+        history &&
+        (nativeState === "completed" || nativeState === "failed") &&
+        Array.isArray(turn.items) &&
+        this.dependencies.currentChild(receipt.childThreadId)?.nativeTurnState === "interrupted"
+      ) {
+        pending.completion ??= {
+          method: "turn/completed",
+          params: { threadId: receipt.childThreadId, turn },
+        };
+      }
       if (
         !pending.completion &&
         owner &&
@@ -950,7 +998,7 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     if (nativeState === "active") {
       this.dependencies.resumeChild(child);
-      if (historyValidated) {
+      if (history) {
         this.resumeActivity(child);
       }
     } else if (Array.isArray(turn.items)) {
