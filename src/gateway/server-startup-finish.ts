@@ -371,6 +371,7 @@ export async function finishGatewayStartup(params: {
           },
           onSidecarsReady: () => {
             postAttachSidecarsReady = true;
+            void earlyRuntime.startSkillsDiscovery?.();
             if (sidecarStartup === "defer" || postAttachSpanSettled) {
               kernel.markSidecarsReady();
             }

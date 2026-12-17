@@ -3,10 +3,12 @@ import { isNixMode } from "../config/paths.js";
 import type { GatewayTailscaleMode } from "../config/types.gateway.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayActiveWorkInspectors } from "../infra/gateway-active-work.js";
+import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
+import { createLazyPromise } from "../shared/lazy-promise.js";
 import type { GatewayDiscovery } from "./server-discovery-runtime.js";
 import type { GatewayContextResolver } from "./server-methods/types.js";
 import { measureStartup, type GatewayStartupTrace } from "./server-startup-trace.js";
@@ -54,6 +56,7 @@ export async function startGatewayEarlyRuntime(params: {
 }) {
   await setSessionMcpRuntimeScheduler(params.scheduler);
   const startSideRuntimes = !params.minimalTestGateway && !params.updateCanary;
+  const eagerSkills = startSideRuntimes && getResourceProfile() !== "lean";
   params.swapDiscovery(
     await measureStartup(params.startupTrace, "runtime.early.discovery", async () => {
       if (!startSideRuntimes) {
@@ -100,8 +103,12 @@ export async function startGatewayEarlyRuntime(params: {
     : await measureStartup(params.startupTrace, "runtime.early.skills-listener", async () => {
         const skillsRuntimePromise = import("../skills/runtime/refresh.js");
         const remoteSkillsRuntimePromise = import("../skills/runtime/remote.js");
-        const { closeSkillsWatchers, detachSkillsWatchers, registerSkillsChangeListener } =
-          await skillsRuntimePromise;
+        const {
+          closeSkillsWatchers,
+          detachSkillsWatchers,
+          prewarmSkillsDiscoveryWorker,
+          registerSkillsChangeListener,
+        } = await skillsRuntimePromise;
         const { refreshRemoteBinsForConnectedNodes } = await remoteSkillsRuntimePromise;
         const unregister = registerSkillsChangeListener((event) => {
           if (params.isClosing()) {
@@ -132,11 +139,37 @@ export async function startGatewayEarlyRuntime(params: {
             },
           });
         });
+        if (eagerSkills && !params.isClosing()) {
+          void prewarmSkillsDiscoveryWorker().catch((error: unknown) => {
+            if (!params.isClosing()) {
+              params.log.warn(`failed to prewarm skills discovery: ${String(error)}`);
+            }
+          });
+        }
         return async ({ exitAfterClose = false }: { exitAfterClose?: boolean } = {}) => {
           unregister();
           await (exitAfterClose ? detachSkillsWatchers() : closeSkillsWatchers());
         };
       });
+
+  const discoverSkills = createLazyPromise(async () => {
+    if (!startSideRuntimes || params.isClosing()) {
+      return;
+    }
+    const { refreshSkillsDiscovery } = await import("../skills/runtime/refresh.js");
+    if (!params.isClosing()) {
+      await refreshSkillsDiscovery({
+        config: params.getRuntimeConfig(),
+        pluginMetadataSnapshot: params.getPluginMetadataSnapshot(),
+      });
+    }
+  });
+  const startSkillsDiscovery = () =>
+    discoverSkills().catch((error: unknown) => {
+      if (!params.isClosing()) {
+        params.log.warn(`failed to refresh skills during startup: ${String(error)}`);
+      }
+    });
 
   const startMaintenance = async (
     activeWorkInspectors: Partial<GatewayActiveWorkInspectors>,
@@ -146,21 +179,8 @@ export async function startGatewayEarlyRuntime(params: {
       return null;
     }
     return await measureStartup(params.startupTrace, "post-ready.maintenance", async () => {
-      const [{ refreshSkillsDiscovery }, { startGatewayMaintenanceTimers }] = await Promise.all([
-        import("../skills/runtime/refresh.js"),
-        import("./server-maintenance.js"),
-      ]);
-      if (params.isClosing()) {
-        return null;
-      }
-      try {
-        await refreshSkillsDiscovery({
-          config: params.getRuntimeConfig(),
-          pluginMetadataSnapshot: params.getPluginMetadataSnapshot(),
-        });
-      } catch (error) {
-        params.log.warn(`failed to refresh skills during startup: ${String(error)}`);
-      }
+      const { startGatewayMaintenanceTimers } = await import("./server-maintenance.js");
+      await startSkillsDiscovery();
       if (params.isClosing()) {
         return null;
       }
@@ -183,6 +203,7 @@ export async function startGatewayEarlyRuntime(params: {
 
   return {
     skillsChangeUnsub,
+    startSkillsDiscovery: eagerSkills ? startSkillsDiscovery : undefined,
     startMaintenance,
   };
 }

@@ -146,6 +146,9 @@ const runTask: WorkerTaskHandler<SkillsDiscoveryOutput, SkillsDiscoveryInput> = 
   control,
 ) => {
   channel?.consumeInput();
+  if (request.kind === "prewarm") {
+    return { kind: "prewarm" };
+  }
   if (request.kind === "companion") {
     return (async () => {
       const resource = await openSkillReadRoot(request);
