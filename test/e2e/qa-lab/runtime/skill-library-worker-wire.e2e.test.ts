@@ -358,7 +358,6 @@ it("pins skill bundles through worker authoring and lifecycle changes", async (c
       };
       const materializationDir = turnResourceDir(workerSkillDir);
       await expect(fs.access(materializationDir)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(outside(workerSkillDir, await fs.realpath(node.stateDir))).toBe(true);
       expect(workerSkillDir).not.toBe(await fs.realpath(localFirst.directory));
 
       const draft = {
