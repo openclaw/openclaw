@@ -12,7 +12,7 @@ import {
 import { hasTelegramApprovalCallbackPrefix } from "./approval-callback-data.js";
 import {
   getCachedTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  resolveTelegramDmTopicMode,
   resolveTelegramMessageForumFlagHint,
   resolveTelegramMessageThreadSpec,
   shouldUseTelegramDmThreadSession,
@@ -199,7 +199,7 @@ export function getTelegramSequentialKey(ctx: TelegramSequentialKeyContext): str
     threadSpec?.scope === "dm" || dmThreadId !== undefined
       ? shouldUseTelegramDmThreadSession({
           dmThreadId,
-          botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(ctx.me),
+          botHasTopicsEnabled: resolveTelegramDmTopicMode(ctx.me, msg).botHasTopicsEnabled,
         })
         ? dmThreadId
         : undefined

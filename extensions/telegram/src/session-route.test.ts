@@ -156,6 +156,7 @@ describe("telegram session route", () => {
         chatId: 12345,
         isGroup: false,
         threadSpec: { id: 21, scope: "dm" },
+        botHasTopicsEnabled: true,
         senderId: 12345,
       });
       const inboundSessionKey = resolveTelegramTargetSession({
@@ -383,7 +384,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
           ],
         },
       );
-      const chat = { cfg, accountId: "staff", chatId: 456, isGroup: false };
+      const chat = { cfg, accountId: "staff", chatId: 456, isGroup: false, botHasTopicsEnabled: true };
       const topic = { ...chat, threadSpec: { scope: "dm" as const, id: 77 } };
       const inspect = (target: string) =>
         inspectTelegramConversationRouteOwner({
@@ -391,6 +392,12 @@ describe("inspectTelegramConversationRouteOwner", () => {
           accountId: "staff",
           conversation: { kind: "direct", peerId: "456", target },
         });
+      const reply = await resolveTelegramConversationRoute({
+        ...topic,
+        senderId: 456,
+        botHasTopicsEnabled: false,
+      });
+      expect(reply.route).toMatchObject({ agentId: "main", matchedBy: "binding.peer" });
       const inbound = await resolveTelegramConversationRoute({ ...topic, senderId: 456 });
       expect(inbound.route).toMatchObject({ agentId: "invoices", matchedBy: "binding.peer" });
       const baseSessionKey = "agent:invoices:telegram:staff:direct:456";
@@ -792,7 +799,12 @@ describe("Telegram conversation bindings", () => {
         const resolve = inspect
           ? inspectTelegramConversationRouteAsync
           : resolveTelegramConversationRoute;
-        const resolved = await resolve({ ...params, threadSpec });
+        if (topic === 42) {
+          const reply = await resolve({ ...params, threadSpec, botHasTopicsEnabled: false });
+          expect(reply.bindingMode.kind).toBe("none");
+          expect(reply.route.sessionKey).toBe("agent:main:main");
+        }
+        const resolved = await resolve({ ...params, threadSpec, botHasTopicsEnabled: true });
         expect(
           resolveTelegramTargetSession({
             ...params,

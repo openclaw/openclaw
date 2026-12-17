@@ -17,7 +17,7 @@ import type { TelegramBotOptions } from "./bot.types.js";
 import {
   buildTelegramThreadParams,
   extractTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  resolveTelegramDmTopicMode,
   resolveTelegramForumFlag,
   resolveTelegramGroupAllowFromContext,
   resolveTelegramMessageThreadSpec,
@@ -157,7 +157,9 @@ async function resolveTelegramCommandAuth(params: {
     await resolveTelegramNativeCommandThreadContext({ msg, bot });
   const senderId = msg.from?.id ? String(msg.from.id) : "";
   const scopedConfig = params.resolveTelegramGroupConfig(chatId, threadSpec.id, cfg);
+  const { botHasTopicsEnabled } = resolveTelegramDmTopicMode(params.botUser, msg);
   const inspectedRoute = await inspectTelegramConversationRouteAsync({
+    botHasTopicsEnabled,
     cfg,
     accountId,
     chatId,
@@ -175,7 +177,7 @@ async function resolveTelegramCommandAuth(params: {
     isGroup,
     senderId,
     dmThreadId: threadSpec.scope === "dm" ? threadSpec.id : undefined,
-    botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(params.botUser),
+    botHasTopicsEnabled,
   });
   const ingressParams = {
     cfg,

@@ -51,7 +51,7 @@ import {
 } from "./bot-processing-outcome.js";
 import {
   resolveTelegramForumFlag,
-  resolveTelegramBotHasTopicsEnabled,
+  resolveTelegramDmTopicMode,
   resolveTelegramMessageThreadSpec,
   withResolvedTelegramForumFlag,
 } from "./bot/helpers.js";
@@ -363,7 +363,7 @@ export function createTelegramCallbackRouter({
           chatId,
           isGroup,
           threadSpec,
-          botHasTopicsEnabled: resolveTelegramBotHasTopicsEnabled(ctx.me),
+          botHasTopicsEnabled: resolveTelegramDmTopicMode(ctx.me, callbackMessage).botHasTopicsEnabled,
           senderId,
           runtimeCfg,
         });

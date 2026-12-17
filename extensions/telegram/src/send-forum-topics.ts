@@ -63,6 +63,7 @@ async function recordPrivateTopicRename(
     ...peer,
     accountId: account.accountId,
     threadSpec: { scope: "dm", id },
+    botHasTopicsEnabled: true,
     topicAgentId: topicConfig?.agentId,
   });
   const target = { ...peer, route, bindingMode, dmThreadId: id, botHasTopicsEnabled: true };
