@@ -694,7 +694,10 @@ describe("history guard compaction at the request boundary", () => {
     "reports an omitted active slice after an oversized tool result (prior checkpoint: %s)",
     async (priorCheckpoint) => {
       const { scope, writer } = await stored();
+      const selectedModel = { ...guardModel, id: "retained-reasoning-model", reasoning: true };
       await appendTurn(writer, 0);
+      await writer.appendModelChange(selectedModel.provider, selectedModel.id);
+      await writer.appendThinkingLevelChange("high");
       if (priorCheckpoint) {
         await writer.appendCompactionAsync(
           checkpointText({ Goal: "Preserve earlier history." }),
@@ -704,7 +707,7 @@ describe("history guard compaction at the request boundary", () => {
       }
       await writer.appendMessageAsync(
         createAssistant(
-          guardModel,
+          selectedModel,
           [{ type: "toolCall", id: "large", name: "lookup", arguments: {} }],
           "toolUse",
         ),
@@ -722,7 +725,22 @@ describe("history guard compaction at the request boundary", () => {
         shouldCompact: true,
         historyDropped: true,
       });
-      const f = await run(manager);
+      const f = await fixture({
+        history: manager,
+        initialHistoryGuard: true,
+        model: selectedModel,
+        contextTokenBudget: 128_000,
+        settingsManager: SettingsManager.inMemory({
+          defaultThinkingLevel: "high",
+          compaction: { enabled: true, reserveTokens: 1_024, keepRecentTokens: 1 },
+          retry: { enabled: false },
+        }),
+      });
+      expect(manager.buildSessionContext().thinkingLevel).toBe("high");
+      expect(manager.buildSessionContext().model).toEqual({
+        provider: selectedModel.provider,
+        modelId: selectedModel.id,
+      });
       replies = ["summary"];
       await expect(f.prepareRequest(100)).rejects.toMatchObject({
         name: "RequestBoundaryCompactedSignal",
@@ -734,10 +752,23 @@ describe("history guard compaction at the request boundary", () => {
         { reason: "history_guard", outcome: { historyDropped: true, qualityDegraded: true } },
       ]);
       expect(JSON.stringify(requests)).toContain("large result");
+      const savedState = (await SessionManager.openAsync(scope)).buildSessionContext();
+      expect(savedState.thinkingLevel).toBe("high");
+      expect(savedState.model).toEqual({
+        provider: selectedModel.provider,
+        modelId: selectedModel.id,
+      });
       const reopened = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
-      expect(
-        reopened.getEntries().findLast((entry) => entry.type === "compaction")?.details,
-      ).toMatchObject({ historyDropped: true, qualityDegraded: true });
+      const checkpoint = expectDefined(
+        reopened.getEntries().findLast((entry) => entry.type === "compaction"),
+      );
+      expect(checkpoint.firstKeptEntryId).toBe(checkpoint.id);
+      expect(checkpoint.details).toMatchObject({ historyDropped: true, qualityDegraded: true });
+      expect(reopened.buildSessionContext().thinkingLevel).toBe("high");
+      expect(reopened.buildSessionContext().model).toEqual({
+        provider: selectedModel.provider,
+        modelId: selectedModel.id,
+      });
       expect(reopened.getHistoryGuardPressure({ maxBytes: 32_768, maxEvents: 40 })).toEqual({
         shouldCompact: false,
         historyDropped: false,
