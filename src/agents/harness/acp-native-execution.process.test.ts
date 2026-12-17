@@ -22,6 +22,7 @@ import { projectInFlightRunSnapshot } from "../../gateway/chat-inflight-snapshot
 import { createAgentEventTestHarness } from "../../gateway/server-chat.agent-events.test-harness.js";
 import { subscribeAgentEvents } from "../../gateway/server-chat.agent-events.test-helpers.js";
 import type { AgentEventPayload } from "../../infra/agent-events.js";
+import { discoverAllSessions, loadSessionCostSummary } from "../../infra/session-cost-usage.js";
 import { upsertSessionEntry } from "../../plugin-sdk/session-store-runtime.js";
 import {
   appendSessionTranscriptMessageByIdentityStrict,
@@ -31,6 +32,7 @@ import {
   onInternalSessionTranscriptUpdate,
   readSessionTranscriptRunId,
 } from "../../sessions/transcript-events.js";
+import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
@@ -255,6 +257,47 @@ it.each([
   },
   60000,
 );
+
+it("counts a native turn without request counters once as unpriced, including after replay", async () => {
+  await withNativeAttempt(
+    async ({ attempt, config }) => {
+      const { agentId, sessionId } = attempt.target;
+      const { db } = openOpenClawAgentDatabase({ agentId });
+      await appendSessionTranscriptMessageByIdentityStrict({
+        ...attempt.target,
+        message: { role: "user", content: "Earlier conversation", timestamp: Date.now() },
+      });
+      const [file] = await discoverAllSessions({ agentId });
+      assert(file);
+      const summary = () =>
+        loadSessionCostSummary({ agentId, sessionId, sessionFile: file.sessionFile, config });
+      await summary();
+      const result = await runAgentHarnessAttempt(attempt.input);
+      expect(result.terminal).toEqual({ kind: "ok" });
+      assert(result.currentAttemptAssistant);
+      const usage = () =>
+        db
+          .prepare(
+            "SELECT calls, total_tokens, missing_cost_entries FROM session_usage_models JOIN session_usage_sources USING (source_id) WHERE session_id = ? AND provider = ? AND model = ?",
+          )
+          .all(sessionId, attempt.input.provider, attempt.input.modelId);
+      const expected = [{ calls: 1, total_tokens: 0, missing_cost_entries: 1 }];
+      expect(usage()).toEqual(expected);
+      await appendSessionTranscriptMessageByIdentityStrict({
+        ...attempt.target,
+        message: result.currentAttemptAssistant,
+      });
+      db.prepare("UPDATE session_usage_sources SET applied_seq = NULL WHERE session_id = ?").run(
+        sessionId,
+      );
+      expect(await summary()).toMatchObject({ totalTokens: 0, missingCostEntries: 1 });
+      expect(usage()).toEqual(expected);
+    },
+    { tools: { profile: "full" } },
+    {},
+    "antigravity",
+  );
+}, 60000);
 
 it("restores Antigravity's catalog effort after clearing an explicit level", async () => {
   await withNativeAttempt(

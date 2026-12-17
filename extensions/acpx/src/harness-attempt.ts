@@ -16,7 +16,10 @@ import {
   serializeConversation,
   shouldCompact,
 } from "openclaw/plugin-sdk/agent-core";
-import { buildCurrentInboundPrompt } from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
+import {
+  buildCurrentInboundPrompt,
+  createAgentHarnessAssistantMessage,
+} from "openclaw/plugin-sdk/agent-harness-attempt-runtime";
 import {
   AgentHarnessPreflightError,
   awaitAgentEndSideEffects,
@@ -1838,85 +1841,69 @@ export async function runAcpHarnessAttempt(params: {
       }
       return undefined;
     });
-    const [firstUsage, retryUsage] = [requestId, retryRequestId(requestId)].map(
-      (id) => finalStatus?.usage?.perRequest?.[id],
-    );
-    const addUsage = (a: number | undefined, b: number | undefined) =>
-      a === undefined || b === undefined ? (a ?? b) : a + b;
-    const requestTotal = (request: NonNullable<typeof firstUsage>) =>
-      request.totalTokens ??
-      (request.inputTokens ?? 0) +
-        (request.outputTokens ?? 0) +
-        (request.cachedReadTokens ?? 0) +
-        (request.cachedWriteTokens ?? 0);
-    const usage =
-      firstUsage && retryUsage
-        ? {
-            inputTokens: addUsage(firstUsage.inputTokens, retryUsage.inputTokens),
-            outputTokens: addUsage(firstUsage.outputTokens, retryUsage.outputTokens),
-            cachedReadTokens: addUsage(firstUsage.cachedReadTokens, retryUsage.cachedReadTokens),
-            cachedWriteTokens: addUsage(firstUsage.cachedWriteTokens, retryUsage.cachedWriteTokens),
-            thoughtTokens: addUsage(firstUsage.thoughtTokens, retryUsage.thoughtTokens),
-            totalTokens: requestTotal(firstUsage) + requestTotal(retryUsage),
-          }
-        : (firstUsage ?? retryUsage);
     assertActive();
-    const inputTokens = usage?.inputTokens ?? 0;
-    const outputTokens = usage?.outputTokens ?? 0;
-    const cacheReadTokens = usage?.cachedReadTokens ?? 0;
-    const cacheWriteTokens = usage?.cachedWriteTokens ?? 0;
-    const totalTokens =
-      usage?.totalTokens ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
-    const contextUsage =
-      contextUsed !== undefined
-        ? {
-            state: "available" as const,
-            promptTokens: contextUsed,
-            totalTokens: contextUsed,
-          }
-        : undefined;
-    if (usage || contextUsage) {
+    if (contextUsed !== undefined) {
       attemptUsage = {
-        ...(usage
-          ? {
-              input: inputTokens,
-              output: outputTokens,
-              ...(usage.cachedReadTokens !== undefined
-                ? { cacheRead: usage.cachedReadTokens }
-                : {}),
-              ...(usage.cachedWriteTokens !== undefined
-                ? { cacheWrite: usage.cachedWriteTokens }
-                : {}),
-              total: totalTokens,
-              ...(usage.thoughtTokens !== undefined
-                ? { reasoningTokens: usage.thoughtTokens }
-                : {}),
-            }
-          : {}),
-        ...(contextUsage ? { contextUsage } : {}),
+        contextUsage: { state: "available", promptTokens: contextUsed, totalTokens: contextUsed },
       };
     }
-    assistant = {
-      role: "assistant",
+    let unpriced = false;
+    const requestIds = turn.requestId === requestId ? [requestId] : [requestId, turn.requestId];
+    for (const id of requestIds) {
+      const usage = finalStatus?.usage?.perRequest?.[id];
+      if (!usage) {
+        unpriced = true;
+        continue;
+      }
+      const {
+        inputTokens,
+        outputTokens,
+        cachedReadTokens,
+        cachedWriteTokens,
+        thoughtTokens,
+        totalTokens,
+      } = usage;
+      unpriced ||= totalTokens !== 0 && (inputTokens === undefined || outputTokens === undefined);
+      attemptUsage ??= {};
+      attemptUsage.input = (attemptUsage.input ?? 0) + (inputTokens ?? 0);
+      attemptUsage.output = (attemptUsage.output ?? 0) + (outputTokens ?? 0);
+      if (cachedReadTokens !== undefined) {
+        attemptUsage.cacheRead = (attemptUsage.cacheRead ?? 0) + cachedReadTokens;
+      }
+      if (cachedWriteTokens !== undefined) {
+        attemptUsage.cacheWrite = (attemptUsage.cacheWrite ?? 0) + cachedWriteTokens;
+      }
+      if (thoughtTokens !== undefined) {
+        attemptUsage.reasoningTokens = (attemptUsage.reasoningTokens ?? 0) + thoughtTokens;
+      }
+      attemptUsage.total =
+        (attemptUsage.total ?? 0) +
+        (totalTokens ??
+          (inputTokens ?? 0) +
+            (outputTokens ?? 0) +
+            (cachedReadTokens ?? 0) +
+            (cachedWriteTokens ?? 0));
+    }
+    const attribution = {
       provider: input.provider,
-      model: input.modelId,
+      modelId:
+        (input.provider === params.harnessId && finalStatus?.lastRequestId === turn.requestId
+          ? finalStatus.models?.currentModelId?.trim()
+          : undefined) || input.modelId,
       api: input.model.api,
+    };
+    const reply = createAgentHarnessAssistantMessage(attribution, text, {
+      tokenUsage: attemptUsage,
+      aborted: cancelled,
       content: [
         ...(reasoning ? [{ type: "thinking" as const, thinking: reasoning }] : []),
         ...(text ? [{ type: "text" as const, text }] : []),
       ],
-      stopReason: cancelled ? "aborted" : "stop",
-      timestamp: Date.now(),
-      usage: {
-        input: inputTokens,
-        output: outputTokens,
-        cacheRead: cacheReadTokens,
-        cacheWrite: cacheWriteTokens,
-        totalTokens,
-        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-        ...(contextUsage ? { contextUsage } : {}),
-      },
-    };
+    });
+    if (unpriced) {
+      reply.usage.cost.status = "unavailable";
+    }
+    assistant = reply;
     const preparation = {
       source: createNativeSessionBindingScope(input.hostCapabilities.assertActive)
         .assertLegacyCurrent,
@@ -1939,10 +1926,10 @@ export async function runAcpHarnessAttempt(params: {
       }
       return written.result;
     };
-    for (const { message, idempotencyKey } of toolCalls.transcript(
-      { api: input.model.api, provider: input.provider, modelId: input.modelId },
-      requestId,
-    )) {
+    for (const { message, idempotencyKey } of toolCalls.transcript(attribution, requestId)) {
+      if (message.role === "assistant") {
+        message.usage.usageReport = { state: "unavailable" };
+      }
       await append(message, idempotencyKey, "tool");
     }
     const written = await append(
@@ -1995,7 +1982,7 @@ export async function runAcpHarnessAttempt(params: {
     sessionIdUsed: input.sessionId,
     sessionFileUsed: input.sessionFile,
     agentHarnessId: params.harnessId,
-    runtimeModelSelection: { provider: input.provider, model: input.modelId },
+    runtimeModelSelection: { provider: input.provider, model: assistant?.model ?? input.modelId },
     ...(contextTokens
       ? input.authoredContextTokenCap === undefined
         ? { contextTokens, contextTokensSource: "runtime" }

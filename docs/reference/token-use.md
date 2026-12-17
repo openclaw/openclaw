@@ -193,6 +193,10 @@ model response, including responses before a retry or cancellation. Missing
 response counts stay unknown; they do not erase already observed usage. A
 missing final response snapshot leaves context usage unavailable.
 
+Native ACP turns use the token counts reported for the request and any retry.
+If the agent reports only context occupancy or a session total, Usage marks the
+turn as unpriced. An explicit request total of zero still counts as zero.
+
 ## Cost estimation (when shown)
 
 Costs are estimated from your model pricing config:
