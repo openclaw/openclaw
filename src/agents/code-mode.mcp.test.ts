@@ -97,6 +97,20 @@ afterEach(async () => {
 });
 
 describe("Code Mode MCP namespace", () => {
+  it("warns for discarded MCP calls but not namespace discovery", async () => {
+    const target = invoiceTool("save");
+    target.resultContentSource = "network";
+    const h = harness([target]);
+    const discovery = resultDetails(await h.run(`await MCP.accounting.$api();`));
+    expect(discovery.status).toBe("completed");
+    expect(discovery.warnings).toBeUndefined();
+    const text = resultText(await h.run(`await MCP.accounting.save({});`));
+    expect(target.execute).toHaveBeenCalledOnce();
+    expect(text).toMatch(
+      /<<<END_EXTERNAL_UNTRUSTED_CONTENT.*>>>\s+.*Check for effects before retrying/u,
+    );
+  });
+
   it("renders bundled MCP declarations once across execs until the catalog changes", async () => {
     using renderFiles = vi.spyOn(mcpApi, "createMcpApiVirtualFiles");
     const exec = async (index: number, prompts: boolean) => {

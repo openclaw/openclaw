@@ -8,13 +8,14 @@ import {
   restoreRegisteredEmbeddingProviders,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { expect, it, vi } from "vitest";
+import plugin from "./index.js";
 import { memoryFixture } from "./memory-provider.test-support.js";
 import type { Recall } from "./model.js";
 import type { RecallInput } from "./mutation-contract.js";
 import { createKnowledgeService } from "./service.js";
 import type { Stores } from "./stores.js";
-import { afterTest, useTestTempDirs, defaultOrder } from "./test-support.js";
-import { leanToolResults } from "./tool-results.js";
+import { afterTest, useTestTempDirs, defaultOrder, sessionActions } from "./test-support.js";
+import { captureToolFactories } from "./tool-results.test-support.js";
 
 const tempDirs = useTestTempDirs();
 
@@ -50,25 +51,35 @@ it("uses only the selected vault's provider for both search surfaces", async () 
     }),
   });
   const spec = { provider: "test-semantic", model: "fixture", minScore: 0.7 };
-  const configured = (vault: string) =>
-    createKnowledgeService({
-      ...f.api,
-      pluginConfig: { semanticSearch: { [vault]: spec } },
+  const registered = (vault?: string) => {
+    const { factories, registerTool } = captureToolFactories();
+    const api = Object.assign({ ...f.api }, sessionActions(), {
+      registerTool,
+      pluginConfig: vault ? { semanticSearch: { [vault]: spec } } : {},
     });
-  expect((await f.service.grep({ query: question }, f.tool)).total).toBe(0);
-  expect((await configured(randomUUID()).grep({ query: question }, f.tool)).total).toBe(0);
-  const service = configured(f.vaultId);
-  const tool = leanToolResults(service);
-  expect((await service.grep({ query: question, mode: "phrase" }, f.tool)).total).toBe(0);
-  expect((await service.grep({ query: question, mode: "all" }, f.tool)).total).toBe(0);
+    plugin.register(api);
+    return async (query: string, mode?: "all" | "phrase") => {
+      const tool = factories.get("knowledge_grep")?.(f.tool.tool);
+      if (!tool || Array.isArray(tool)) {
+        throw new Error("Expected registered knowledge_grep");
+      }
+      const input = mode ? { query, mode } : { query };
+      const args = tool.prepareArguments ? tool.prepareArguments(input) : input;
+      return (await tool.execute(randomUUID(), args)).details;
+    };
+  };
+  expect(await registered()("Reise")).toMatchObject({ hits: [{ id: saved.id }] });
+  expect(await registered(randomUUID())(question)).toMatchObject({ total: 0 });
+  const grep = registered(f.vaultId);
+  expect(await grep(question, "phrase")).toMatchObject({ total: 0 });
+  expect(await grep(question, "all")).toMatchObject({ total: 0 });
   expect(calls).toEqual([]);
-  const cold = await tool.grep({ query: question }, f.tool);
+  const cold = await grep(question);
   expect(cold).toMatchObject({ semantic: "building", hits: [] });
   hold.resolve();
   await vi.waitFor(
     async () => {
-      const ready = await tool.grep({ query: question }, f.tool);
-      expect(ready.hits[0]).toMatchObject({ id: saved.id, semantic: true });
+      expect(await grep(question)).toMatchObject({ hits: [{ id: saved.id, semantic: true }] });
     },
     { timeout: 5000 },
   );
@@ -87,7 +98,7 @@ it("uses only the selected vault's provider for both search surfaces", async () 
   await provider.close();
   calls.length = 0;
   f.setAudience(f.conversation);
-  expect((await service.grep({ query: question }, f.tool)).total).toBe(0);
+  expect(await grep(question)).toMatchObject({ total: 0 });
   expect(calls).toEqual([]);
 });
 

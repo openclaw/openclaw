@@ -425,6 +425,15 @@ export async function prepareWorktreeTemplate(params: {
     preparing: WorktreeTemplateRecord,
     options: WorktreeAllocationGuard,
   ) => Promise<boolean>;
+  advance?: {
+    inPlace: boolean;
+    compatible: (
+      existing: WorktreeTemplateRecord,
+      options: WorktreeAllocationGuard,
+      validated: boolean,
+    ) => Promise<boolean>;
+    checkout: (existing: WorktreeTemplateRecord, options: WorktreeAllocationGuard) => Promise<void>;
+  };
   prepare: (record: WorktreeTemplateRecord, options: WorktreeAllocationGuard) => Promise<void>;
 }): Promise<PreparedWorktreeTemplate | undefined> {
   setWorktreePreparationTemplate(undefined, {
@@ -433,8 +442,9 @@ export async function prepareWorktreeTemplate(params: {
     checkoutPolicyComponent: undefined,
     refreshErrorClass: undefined,
   });
-  const { validate } = params;
+  const { validate, advance } = params;
   const retainCommits = params.refresh !== undefined;
+  const tracksUse = retainCommits || advance !== undefined;
   let built = false;
   let retained: PreparedWorktreeTemplate | undefined;
   let preparationKey: string | undefined;
@@ -485,7 +495,7 @@ export async function prepareWorktreeTemplate(params: {
           cacheKey: params.cacheKey,
           contentKey: params.contentKey,
           backend: params.backend,
-          now: retainCommits ? (params.backgroundUsedAt ?? params.now()) : undefined,
+          now: tracksUse ? (params.backgroundUsedAt ?? params.now()) : undefined,
         },
         assertCallerCurrent,
         undefined,
@@ -595,9 +605,77 @@ export async function prepareWorktreeTemplate(params: {
           existing?.status === "ready" &&
           existing.backend === params.backend &&
           (existing.contentKey === params.contentKey ||
-            (params.refresh && !params.reuseOnly && (!hasReaders || retainCommits)))
+            (!params.reuseOnly && (advance || (params.refresh && (!hasReaders || retainCommits)))))
         ) {
           const valid = hasReaders || (await validateExisting(existing, options));
+          const advancing =
+            valid &&
+            advance &&
+            existing.contentKey !== params.contentKey &&
+            (await advance.compatible(existing, options, !hasReaders));
+          if (advancing && !advance.inPlace) {
+            retained = await retainWorktreeTemplate(
+              params.env,
+              existing,
+              assertCurrent,
+              undefined,
+              options.workerAuthority,
+            );
+            const usedAt = params.now();
+            if (retained && !hasReaders && usedAt > existing.lastUsedAt) {
+              await markTemplateReadyAsync(
+                params.env,
+                existing.id,
+                usedAt,
+                assertCurrent,
+                undefined,
+                options.workerAuthority,
+              );
+            }
+            setWorktreePreparationTemplate("warm", {
+              reason: "ancestor",
+              missReason: "commit-changed",
+              priorSourceCommit: existing.sourceCommit.slice(0, 12),
+              requestedSourceCommit: params.sourceCommit.slice(0, 12),
+            });
+            return retained;
+          }
+          if (advancing) {
+            await params.requireSpace(options);
+            retained = await retainWorktreeTemplate(
+              params.env,
+              existing,
+              assertCurrent,
+              true,
+              options.workerAuthority,
+            );
+            if (!retained) {
+              setWorktreePreparationTemplate("unavailable", { reason: "stale-template-in-use" });
+              return undefined;
+            }
+            setWorktreePreparationTemplate("warm", { reason: "template-advance" });
+            await advance.checkout(existing, options);
+            const advanced = {
+              ...existing,
+              sourceCommit: params.sourceCommit,
+              contentKey: params.contentKey,
+            };
+            if (validate && !(await validate(advanced, options))) {
+              throw new Error("Advanced worktree template failed validation");
+            }
+            const usedAt = Math.max(params.backgroundUsedAt ?? params.now(), existing.lastUsedAt);
+            await markTemplateReadyAsync(
+              params.env,
+              existing.id,
+              usedAt,
+              assertCurrent,
+              undefined,
+              options.workerAuthority,
+              { sourceCommit: params.sourceCommit, contentKey: params.contentKey },
+            );
+            setWorktreePreparationTemplate("warm", { reason: "ready" });
+            return { ...retained, ...advanced, status: "ready" as const, lastUsedAt: usedAt };
+          }
           if (valid && existing.contentKey === params.contentKey) {
             retained = await retainWorktreeTemplate(
               params.env,

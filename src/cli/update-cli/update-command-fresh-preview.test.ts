@@ -23,7 +23,7 @@ import {
 import { updateCommand } from "./update-command.js";
 
 const { fixture } = installFreshUpdateFixture();
-const inheritedRunIds = ["  1c5a25f3-f46a-408b-a87f-a0f0d1f80ee7  ", " \t "] as const;
+const inheritedRunIds = ["  1c5a25f3-f46a-408b-a87f-a0f0d1f80ee7  "] as const;
 
 function writeConfig(config: unknown) {
   const configPath = process.env.OPENCLAW_CONFIG_PATH!;

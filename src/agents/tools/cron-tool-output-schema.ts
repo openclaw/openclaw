@@ -150,6 +150,7 @@ const CronRunOutputSchema = Type.Union([
       Type.Literal("ownerless"),
     ]),
     processInstanceId,
+    note: Type.Optional(Type.String()),
   }),
 ]);
 

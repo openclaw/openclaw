@@ -19,9 +19,10 @@ import {
 } from "../../infra/agent-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
+import { resolveOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { SQLITE_SESSION_WRITER_QUEUES } from "../../state/openclaw-agent-write-admission-state.js";
-import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
+import { trajectoryLogQueue, trajectoryLogPath } from "../../trajectory/runtime-log.js";
 import type { WorkerConnectionIdentity as Identity } from "./connection-identity.js";
 import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
 import { createWorkerLiveEventReceiver } from "./live-events.js";
@@ -127,11 +128,16 @@ export function useWorkerLiveReceiver(label: string) {
   };
 }
 
-export function holdWorkerTranscriptWriter(storePath: string) {
+export function holdWorkerTrajectoryWriter(storePath: string, sessionId = SID) {
   const entered = createDeferredCore();
   const release = createDeferredCore();
-  const done = runOpenClawAgentWorkerWrite(
-    toDatabaseOptions(resolveSqliteReadScope({ agentId: "main", storePath })),
+  const done = trajectoryLogQueue.enqueue(
+    trajectoryLogPath(
+      resolveOpenClawAgentSqlitePath(
+        toDatabaseOptions(resolveSqliteReadScope({ agentId: "main", storePath })),
+      ),
+      sessionId,
+    ),
     async () => {
       entered.resolve();
       await release.promise;

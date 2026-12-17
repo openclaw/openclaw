@@ -240,13 +240,13 @@ export async function searchKnowledge(
   stores: Stores,
   runtime: StoreRuntime,
   access: VaultAccess,
-  input: SearchInput,
+  { includeMatchOffset, ...input }: SearchInput & { includeMatchOffset?: boolean },
   minScore?: number,
 ): Promise<SearchOutput> {
   if (!Check(SearchInput, input)) {
     throw new Error("Invalid keyword search input.");
   }
-  const lexical = { ...input, ...(minScore === undefined ? {} : { minScore }) };
+  const lexical = { ...input, includeMatchOffset, ...(minScore === undefined ? {} : { minScore }) };
   // Model startup and inference must never occupy the store's operation queue.
   const search = (semantic?: SemanticQuery) =>
     runtime.enqueue(

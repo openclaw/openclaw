@@ -111,7 +111,11 @@ export const operations = {
   partitions: (s: Storage) => s.partitions(),
   maintenanceRelink: (s: Storage, a: Access, input: In<Storage["relink"]>) =>
     s.relink(input, a, "maintenance"),
-  correct: (s: Storage, a: Access, input: In<Storage["correct"]>) => s.correct(input, a, "agent"),
+  correct: (
+    s: Storage,
+    a: Access,
+    input: { value: In<Storage["correct"]>; authoredExcerpt?: string },
+  ) => s.correct(input.value, a, "agent", input.authoredExcerpt),
   withdraw: (s: Storage, a: Access, input: In<Storage["withdraw"]>) =>
     s.withdraw(input, a, "agent"),
   supersede: (s: Storage, a: Access, input: In<Storage["supersede"]>) =>
@@ -144,13 +148,15 @@ export const operations = {
     a: Access,
     {
       minScore,
+      includeMatchOffset,
       semantic,
       ...input
     }: In<Storage["search"]> & {
       minScore?: number;
+      includeMatchOffset?: boolean;
       semantic?: import("./semantic-search.js").SemanticQuery;
     },
-  ) => s.search(input, a, minScore, semantic),
+  ) => s.search(input, a, minScore, semantic, includeMatchOffset),
   lookup: (s: Storage, a: Access, input: In<Storage["lookup"]>) => s.lookup(input, a),
   evidenceRead: (
     s: Storage,
