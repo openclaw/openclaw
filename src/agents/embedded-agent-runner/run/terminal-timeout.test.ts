@@ -1,5 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { deriveGatewaySessionLifecycleSnapshot } from "../../../gateway/session-lifecycle-projection.js";
 import * as agentEvents from "../../../infra/agent-events.js";
 import { createAgentCommandLifecycle } from "../../command/lifecycle.js";
@@ -164,6 +165,23 @@ it.each(["compaction", "tool_execution"] as const)(
     expect(reportEmbeddedRunSuccessfulAuthBinding).not.toHaveBeenCalled();
   },
 );
+
+it("preserves native timeout details for audience filtering", async () => {
+  const detail =
+    "Execution time limit reached; elapsed: 1200.004s; limit: 1200s; pending stage: saving conversation progress.";
+  const { result } = await resolveTerminal({
+    promptTimeoutOutcome: {
+      message: "The request timed out.\n\nError details: " + detail,
+      replayInvalid: true,
+    },
+  });
+  const payload = result.payloads?.find((entry) => entry.isError);
+  expect(payload?.text).toContain(detail);
+  expect(payload && getReplyPayloadMetadata(payload)?.providerFailure).toEqual({
+    reason: "timeout",
+    rawError: detail,
+  });
+});
 
 it("keeps a completed answer from masking a final tool-execution timeout", async () => {
   const text = "The command is done.";

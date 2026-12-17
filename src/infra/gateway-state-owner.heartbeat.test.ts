@@ -229,6 +229,12 @@ async function startRuntime(
   };
   return {
     lastBeat,
+    async verify(lockPath: string) {
+      const received = once(events.port1, "message");
+      parent.port1.postMessage({ type: "verify", id: 1, paths: [lockPath] });
+      const [result] = await received;
+      return result;
+    },
     readEvents() {
       const messages: unknown[] = [];
       let message;
@@ -730,6 +736,32 @@ it("keeps renewing the root when a projection disappears during its heartbeat", 
       error: `${projectionPath}: owner lock was removed or replaced`,
     },
   ]);
+});
+
+it("checks the retained lock path once per verification and refuses a successor", async () => {
+  const { locks, rootPath } = lockFixture("openclaw-owner-verify-work-");
+  await using runtime = await startRuntime(locks);
+  expect(runtime.readEvents()).toEqual([null]);
+  const inspect = vi.spyOn(fs, "lstatSync");
+
+  await expect(runtime.verify(rootPath)).resolves.toEqual({
+    type: "verified",
+    id: 1,
+    current: true,
+  });
+  expect(inspect.mock.calls.filter(([pathname]) => pathname === rootPath)).toHaveLength(1);
+
+  const read = fs.readSync;
+  vi.spyOn(fs, "readSync").mockImplementationOnce((...args) => {
+    fs.renameSync(rootPath, `${rootPath}.retired`);
+    fs.writeFileSync(rootPath, locks[rootPath]!);
+    return Reflect.apply(read, fs, args);
+  });
+  await expect(runtime.verify(rootPath)).resolves.toEqual({
+    type: "verified",
+    id: 1,
+    current: false,
+  });
 });
 
 it("reports queued root loss before worker exit rejects pending verification", async () => {

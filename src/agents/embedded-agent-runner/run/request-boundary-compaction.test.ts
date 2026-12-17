@@ -348,6 +348,7 @@ async function fixture(
       session: AgentSession,
     ) => Parameters<typeof submitEmbeddedAttemptPrompt>[0]["compactBeforeRequest"];
     history?: SessionManager;
+    callableToolNames?: ReadonlySet<string>;
     settingsManager?: SettingsManager;
     contextTokenBudget?: number;
     extension?: NonNullable<Parameters<typeof createTestSession>[0]>["extension"];
@@ -377,6 +378,7 @@ async function fixture(
   }
   const { session, modelRegistry, settingsManager } = await createTestSession({
     model: activeModel,
+    callableToolNames: options.callableToolNames,
     extension: options.extension,
     sessionManager,
     systemPrompt,
@@ -1351,6 +1353,7 @@ describe("idle summary held by keep-warm", () => {
     options: {
       endedAt?: number;
       firstKeptEntryId?: string;
+      callableToolNames?: ReadonlySet<string>;
       config?: OpenClawConfig;
       toolSafe?: boolean;
       beforeBoundaryCompaction?: () => Promise<string>;
@@ -1392,6 +1395,7 @@ describe("idle summary held by keep-warm", () => {
       ...(await fixture({
         history: manager,
         config: options.config ?? idleOn,
+        callableToolNames: options.callableToolNames,
         toolSafe: options.toolSafe,
         beforeBoundaryCompaction: options.beforeBoundaryCompaction,
       })),
@@ -1613,6 +1617,27 @@ describe("idle summary held by keep-warm", () => {
     expect(compactionEntries(await SessionManager.openAsync(f.scope)).map((e) => e.id)).toEqual([
       itemId,
     ]);
+  });
+
+  it("recovers the committed recovery advice once when a later turn has different tools", async () => {
+    const f = await idleSession({
+      callableToolNames: new Set(["sessions_search", "sessions_history"]),
+    });
+    const held = expectDefined(heldFor(f.manager), "neutral checkpoint");
+    const itemId = await loseCheckpointAcknowledgement(f);
+    expect(held.result.summary).toBe(heldSummary);
+    const reopened = await SessionManager.openAsync(f.scope);
+    const committed = expectDefined(compactionEntries(reopened)[0], "committed checkpoint");
+    expect(committed.id).toBe(itemId);
+    expect(committed.summary).toContain("use the `sessions_search` tool");
+    const recovery = await observeRecovery(reopened);
+    await expect(recovery.prepareRequest()).rejects.toMatchObject({
+      name: "RequestBoundaryCompactedSignal",
+    });
+    expect(JSON.stringify(recovery.session.messages)).toContain("use the `sessions_search` tool");
+    expect(completedCompactions(recovery.events)).toHaveLength(1);
+    expect(recovery.retry).not.toHaveBeenCalled();
+    expect(heldFor(reopened)).toBeUndefined();
   });
 
   it("commits a held summary on a cold return without a summary request", async () => {
