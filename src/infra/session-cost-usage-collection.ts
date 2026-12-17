@@ -64,6 +64,7 @@ function usageCostTranscriptSourceFile(source: UsageCostTranscriptSource): Usage
   const { sourcePath, stats } = source;
   return {
     filePath: resolveUsageCostTranscriptSourcePath(source),
+    ...(source.aliases ? { aliases: source.aliases } : {}),
     sourcePath,
     kind: "jsonl",
     sessionId: source.sessionId,
@@ -78,6 +79,7 @@ async function listUsageCountedTranscriptFileSources(
   agentId: string,
   params: {
     minMtimeMs?: number;
+    sessionIds?: ReadonlySet<string>;
     sessionsDir: string;
     storePath: string;
   } & UsageCostCollectionAccess,
@@ -93,6 +95,8 @@ async function listUsageCountedTranscriptFileSources(
     (entry) =>
       entry.isFile() &&
       isUsageCountedSessionTranscriptFileName(entry.name) &&
+      (!params.sessionIds ||
+        params.sessionIds.has(parseUsageCountedSessionIdFromFileName(entry.name) ?? "")) &&
       !sessionArchiveCachePrefix(path.join(sessionsDir, entry.name)),
   );
   const archiveNames = transcripts.map((entry) => entry.name);
@@ -352,12 +356,56 @@ async function resolveUsageCostTranscriptSources(
   return results;
 }
 
+// A targeted refresh writes the same key as a full refresh. Select its winner
+// from the same directory and keep every matching alias for legacy cleanup.
+async function selectRefreshSources(
+  sources: Array<UsageCostTranscriptSource | undefined>,
+  access: UsageCostCollectionAccess,
+  scope: { agentId: string; storePath: string },
+) {
+  const directories = new Map<string, Set<string>>();
+  for (const source of sources) {
+    if (source?.kind !== "jsonl" || !source.sessionId) {
+      continue;
+    }
+    const directory = path.dirname(source.sourcePath);
+    const ids = directories.get(directory) ?? new Set<string>();
+    ids.add(source.sessionId);
+    directories.set(directory, ids);
+  }
+  if (directories.size === 0) {
+    return sources;
+  }
+  const byPath = new Map<string, UsageCostJsonlSource>();
+  for (const [sessionsDir, sessionIds] of directories) {
+    const selected = await listUsageCountedTranscriptFileSources(normalizeAgentId(scope.agentId), {
+      ...access,
+      sessionsDir,
+      sessionIds,
+      storePath: scope.storePath,
+    });
+    for (const file of selected) {
+      byPath.set(file.sourcePath, file);
+      for (const alias of file.aliases ?? []) {
+        byPath.set(alias, file);
+      }
+    }
+  }
+  return sources.map((source) =>
+    source?.kind === "jsonl" && source.sessionId
+      ? byPath.get(path.normalize(source.sourcePath))
+      : source,
+  );
+}
+
 export async function resolveUsageCostTranscriptFiles(
   sessionFiles: readonly string[],
   access: UsageCostCollectionAccess,
+  refresh?: { agentId: string; storePath: string },
 ): Promise<Array<UsageCostTranscriptFile | undefined>> {
   const sources = await resolveUsageCostTranscriptSources(sessionFiles, access);
-  return sources.map((source) => source && usageCostTranscriptSourceFile(source));
+  const selected = refresh ? await selectRefreshSources(sources, access, refresh) : sources;
+  return selected.map((source) => source && usageCostTranscriptSourceFile(source));
 }
 
 export async function resolveUsageCostTranscriptPaths(

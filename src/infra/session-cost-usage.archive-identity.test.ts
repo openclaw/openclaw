@@ -688,7 +688,7 @@ describe("usage archive identity", () => {
     expect(readRollups("main").map((row) => row.key)).toEqual([file]);
   });
 
-  it.each(["readable", "corrupt", "live", "targeted-corrupt"])(
+  it.each(["readable", "corrupt", "live", "targeted-corrupt", "targeted-live", "targeted-primary"])(
     "migrates previous-root usage only after recovery (%s)",
     async (scenario) => {
       const { manager, sessionFile, sessionId } = await archiveFixture();
@@ -725,19 +725,36 @@ describe("usage archive identity", () => {
           .where("rollup_key", "=", original),
       );
       expect(sources()).toEqual([{ rollup_key: legacy }]);
+      const withLive =
+        scenario === "live" || scenario === "targeted-live" || scenario === "targeted-primary";
       if (scenario === "corrupt" || scenario === "targeted-corrupt") {
         await fs.writeFile(sessionFile, "not a zstd frame");
-      } else if (scenario === "live") {
+      } else if (withLive) {
         manager.appendMessage(assistant(29));
         await fs.writeFile(primary, serialize(manager));
         await fs.utimes(primary, new Date(archiveTime), new Date(archiveTime));
+        if (scenario !== "live") {
+          // Seed a current primary beside the old cache key before exposing the archive again.
+          const hidden = sessionFile + ".hidden";
+          await fs.rename(sessionFile, hidden);
+          try {
+            await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [primary] });
+          } finally {
+            await fs.rename(hidden, sessionFile);
+          }
+          expect(
+            sources()
+              .map((row) => row.rollup_key)
+              .toSorted(),
+          ).toEqual([legacy, primary].toSorted());
+        }
       }
-      const totalTokens = scenario === "live" ? 46 : 17;
+      const totalTokens = withLive ? 46 : 17;
       for (let pass = 0; pass < 2; pass++) {
         await refreshCostUsageCacheForAgent({
           ...main,
-          ...(scenario === "targeted-corrupt"
-            ? { sessionFiles: [sessionFile] }
+          ...(scenario.startsWith("targeted-")
+            ? { sessionFiles: [scenario === "targeted-primary" ? primary : sessionFile] }
             : { startMs: Date.now() }),
         });
         expect(sources()).toEqual([{ rollup_key: primary }]);
@@ -752,12 +769,18 @@ describe("usage archive identity", () => {
   it("keeps newest-archive and primary precedence with compressed archives", async () => {
     const manager = transcript();
     const sessionId = manager.getSessionId();
-    await writeArchive(manager);
+    const olderArchive = await writeArchive(manager);
+    manager.appendMessage(assistant(29));
     const newestArchive = await writeArchive(manager, {
       reason: "deleted",
       mtime: archiveTime + 1000,
     });
     await expectDiscovery("main", sessionId, newestArchive);
+    await expectTotal("main", 46);
+    await refreshCostUsageCacheForAgent({ ...main, sessionFiles: [olderArchive] });
+    expect(
+      await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+    ).toMatchObject({ totals: { totalTokens: 46, totalCost: 0.046 } });
     const primary = path.join(state.sessionsDir(), `${sessionId}.jsonl`);
     await fs.writeFile(primary, serialize(manager));
     await fs.utimes(primary, new Date(archiveTime - 1000), new Date(archiveTime - 1000));

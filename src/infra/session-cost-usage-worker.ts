@@ -393,7 +393,7 @@ export async function executeUsageCostWorker(
   const decodeEnvelope = (row: SessionCostUsageRollupRow) =>
     decodeUsageCostRollupEnvelope(row.valueJson, operation.pricingFingerprint);
   const selectedFiles = operation.sessionFiles
-    ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access)
+    ? await resolveUsageCostTranscriptFiles(operation.sessionFiles, access, location)
     : [];
 
   const disappearedDuringScan: string[] = [];
@@ -461,9 +461,7 @@ export async function executeUsageCostWorker(
   const currentSqlite = new Set<string>();
   const supersededArchiveKey = createSupersededArchiveKeyResolver(
     operation.sessionFiles
-      ? requestedFiles
-          .filter((file) => !sourceUpdates?.has(file.filePath))
-          .map((file) => [file.filePath, file] as const)
+      ? requestedFiles.map((file) => [file.filePath, file] as const)
       : sourcesByPath,
   );
   const legacy = new Map<string, { key: string; updatedAt: number }>();
