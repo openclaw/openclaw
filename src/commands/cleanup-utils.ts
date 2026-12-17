@@ -1,4 +1,5 @@
 // Shared destructive-cleanup planning and guarded removal helpers.
+import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { hasNodeErrorCode, isPathInside } from "@openclaw/fs-safe/path";
@@ -26,6 +27,7 @@ import {
 } from "../infra/gateway-lock.js";
 import { realpathViaExistingPrefix } from "../infra/path-containment.js";
 import {
+  lstatIfExists,
   pathEntryExists as pathExists,
   resolveIdentityPathViaExistingAncestorSync,
 } from "../infra/path-existence.js";
@@ -56,6 +58,7 @@ type StateCleanupPaths = Pick<CleanupResolvedPaths, "configPath" | "stateDir">;
 type AgentSessionCleanup = StateCleanupPaths & { cfg: OpenClawConfig };
 
 type RemovalOptions = {
+  configFile?: boolean;
   dryRun?: boolean;
   label?: string;
 };
@@ -254,6 +257,14 @@ async function withStateCleanupOwnership<T>(
   }
 }
 
+function assertConfigFile(stat: Stats) {
+  if (!stat.isFile() && !stat.isSymbolicLink()) {
+    throw new Error(
+      "Cannot remove the selected config because it is not a file or symlink. Check OPENCLAW_CONFIG_PATH and retry with the config file path.",
+    );
+  }
+}
+
 async function removePathPreserving(
   target: string,
   preservePaths: readonly string[],
@@ -276,14 +287,27 @@ async function removePathPreserving(
   const nestedPreservedPaths = preservePaths.filter((preservePath) =>
     isPathInside(resolved, preservePath),
   );
-  if (opts?.dryRun) {
-    const suffix = nestedPreservedPaths.length
-      ? ` preserving ${nestedPreservedPaths.map((preservePath) => shortenHomeInString(preservePath)).join(", ")}`
-      : "";
-    runtime.log(`[dry-run] remove ${displayLabel}${suffix}`);
-    return { ok: true };
-  }
   try {
+    if (opts?.configFile) {
+      const stat = await lstatIfExists(resolved, "ENOENT");
+      if (stat) {
+        assertConfigFile(stat);
+      }
+      if (!opts.dryRun) {
+        if (stat) {
+          await fs.unlink(resolved);
+        }
+        runtime.log(stat ? `Removed ${displayLabel}` : `Not found: ${displayLabel}`);
+        return { ok: true };
+      }
+    }
+    if (opts?.dryRun) {
+      const suffix = nestedPreservedPaths.length
+        ? ` preserving ${nestedPreservedPaths.map((preservePath) => shortenHomeInString(preservePath)).join(", ")}`
+        : "";
+      runtime.log(`[dry-run] remove ${displayLabel}${suffix}`);
+      return { ok: true };
+    }
     if (nestedPreservedPaths.length > 0 && (await fs.lstat(resolved)).isDirectory()) {
       for (const entry of await fs.readdir(resolved)) {
         const result = await removePathPreserving(
@@ -303,6 +327,10 @@ async function removePathPreserving(
     }
     return { ok: true };
   } catch (err) {
+    if (opts?.configFile && hasNodeErrorCode(err, "ENOENT")) {
+      runtime.log(`Not found: ${displayLabel}`);
+      return { ok: true };
+    }
     runtime.error(`Failed to remove ${displayLabel}: ${String(err)}`);
     return { ok: false };
   }
@@ -728,7 +756,11 @@ export async function removeConfigCredentialsAndSessions(
         }
         lock.assertCurrent();
       }
-      const result = await removePath(entry, runtime, { dryRun, label: target });
+      const result = await removePath(entry, runtime, {
+        dryRun,
+        label: target,
+        configFile: target === cleanup.configPath,
+      });
       removed &&= result.ok;
     }
     return removed;
