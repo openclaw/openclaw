@@ -55,7 +55,9 @@ describe("device enrollment", () => {
       const changed = { ...request, ...patch };
       expect(await verify(changed)).toBe(false);
       expect(await verifyDeviceEnrollment(changed, proof, nativeMlDsa87)).toBe(false);
-      if (changed.method === "approval") expect(await deviceEnrollmentCode(changed)).not.toBe(code);
+      if (changed.method === "approval") {
+        expect(await deviceEnrollmentCode(changed)).not.toBe(code);
+      }
     }
     expect(
       await verifyDeviceEnrollment(

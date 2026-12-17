@@ -110,6 +110,8 @@ export async function verifyEnrollmentChallenge(
 }
 
 export async function deviceEnrollmentCode(request: ClientRecoveryRequest) {
-  if (request.method !== "approval") throw new Error("Expected device approval");
+  if (request.method !== "approval") {
+    throw new Error("Expected device approval");
+  }
   return (await clientRecoveryEnrollmentForRequest(request)).requestDigest.slice(0, 8);
 }
