@@ -168,24 +168,30 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     for (const entry of fileEntries) {
       const existing = existingByPath.get(entry.path);
       if (!params.needsFullReindex && existing?.hash === entry.hash) {
-        const refreshMetadata =
-          !(existing.fileQuarantine && retainedHistory === undefined) &&
-          (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
-        const indexedSource =
+        const repairCandidate =
           existing.fileQuarantine &&
           typeof existing.mtime === "number" &&
           entry.kind !== "multimodal" &&
-          historicalQuarantine.has(JSON.stringify([entry.path, entry.hash]))
-            ? await readMemoryIndexSource({
-                absolutePath: entry.absPath,
-                workspaceDir: this.workspaceDir,
-                source: "memory",
-                memoryFiles: this.memoryFiles,
-              })
-            : undefined;
+          historicalQuarantine.has(JSON.stringify([entry.path, entry.hash]));
+        const indexedSource = repairCandidate
+          ? await readMemoryIndexSource({
+              absolutePath: entry.absPath,
+              workspaceDir: this.workspaceDir,
+              source: "memory",
+              memoryFiles: this.memoryFiles,
+            })
+          : undefined;
         const restoreProvenance =
           indexedSource?.pathClassification.originClass === "agent" &&
           hashText(indexedSource.content) === entry.hash;
+        const unresolvedRepair =
+          (existing.fileQuarantine && retainedHistory === undefined) ||
+          (repairCandidate && !restoreProvenance);
+        if (unresolvedRepair) {
+          this.dirty = true;
+        }
+        const refreshMetadata =
+          !unresolvedRepair && (existing.mtime !== entry.mtimeMs || existing.size !== entry.size);
         if (restoreProvenance || refreshMetadata) {
           await withMemoryWorkspaceLock(this.workspaceDir, async () => {
             const database = this.database;

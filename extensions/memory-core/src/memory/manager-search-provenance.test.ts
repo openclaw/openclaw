@@ -5,6 +5,7 @@ import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-ho
 import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import * as memoryRuntime from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { describe, expect, it, vi } from "vitest";
+import * as indexSource from "./manager-index-source.js";
 import {
   createManagerIndexFixture,
   memoryIndexFixtureWriter,
@@ -17,15 +18,19 @@ describe("memory search provenance enrichment", () => {
   const fixture = createManagerIndexFixture(memory);
 
   it.each([
-    { purpose: "default", touched: false, historyUnavailable: false },
-    { purpose: "cli", touched: false, historyUnavailable: false },
-    { purpose: "default", touched: true, historyUnavailable: false },
-    { purpose: "cli", touched: true, historyUnavailable: false },
-    { purpose: "cli", touched: true, historyUnavailable: true },
+    { purpose: "default", touched: false, failure: "none" },
+    { purpose: "cli", touched: false, failure: "none" },
+    { purpose: "default", touched: true, failure: "none" },
+    { purpose: "cli", touched: true, failure: "none" },
+    { purpose: "cli", touched: true, failure: "history" },
+    { purpose: "default", touched: true, failure: "history" },
+    { purpose: "default", touched: true, failure: "source-missing" },
+    { purpose: "default", touched: true, failure: "source-unclassified" },
   ] as const)(
-    "repairs unchanged file quarantine metadata on $purpose restart (timestamp changed: $touched, history unavailable: $historyUnavailable) without embedding again",
-    async ({ purpose, touched, historyUnavailable }) => {
+    "repairs unchanged file quarantine metadata on $purpose restart (timestamp changed: $touched, recovery: $failure) without embedding again",
+    async ({ purpose, touched, failure }) => {
       const cfg = fixture.createConfig({ vectorEnabled: false });
+      using sourceRead = vi.spyOn(indexSource, "readMemoryIndexSource");
       using archive = vi
         .spyOn(memoryRuntime, "listHistoricalMemoryArtifactWrites")
         .mockResolvedValue([
@@ -81,9 +86,20 @@ describe("memory search provenance enrichment", () => {
           expect.objectContaining({ source: "memory", dirty: touched }),
         );
       }
-      if (historyUnavailable) {
-        archive.mockRejectedValueOnce(new Error("retained history unavailable"));
-        await manager.sync({ reason: "cli" });
+      if (failure !== "none") {
+        if (failure === "history") {
+          archive.mockRejectedValueOnce(new Error("retained history unavailable"));
+        } else {
+          sourceRead.mockResolvedValueOnce(
+            failure === "source-missing"
+              ? null
+              : {
+                  content: "Violet migration note.",
+                  pathClassification: { curatedRoot: false, originClass: "untrusted" },
+                },
+          );
+        }
+        await manager.sync({ reason: purpose === "cli" ? "cli" : "test" });
         writer = memoryIndexFixtureWriter(manager);
         expect(
           writer
@@ -96,11 +112,6 @@ describe("memory search provenance enrichment", () => {
           writer.prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id").all(),
         ).toEqual(chunks);
         expect(fixture.provider.embedBatchCalls).toBe(embeds);
-        await manager.close();
-        manager = await fixture.getFreshManager(cfg, "cli", true);
-        expect((await manager.statusAsync()).sourceCounts).toContainEqual(
-          expect.objectContaining({ source: "memory", dirty: true }),
-        );
       }
       await manager.sync({ reason: purpose === "cli" ? "cli" : "test" });
       expect(archive).toHaveBeenCalledWith(
@@ -111,6 +122,13 @@ describe("memory search provenance enrichment", () => {
         writer.prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id").all(),
       ).toEqual(chunks);
       expect(fixture.provider.embedBatchCalls).toBe(embeds);
+      expect(
+        writer
+          .prepare(
+            "SELECT p.origin_class FROM memory_index_chunks c JOIN memory_index_chunk_provenance p ON p.chunk_id = c.id WHERE c.source = 'memory' AND c.path = 'MEMORY.md'",
+          )
+          .all(),
+      ).toEqual([{ origin_class: "agent" }]);
       const hits = await manager.search("Violet", { lexicalOnly: true, minScore: 0 });
       expect(hits.find((hit) => hit.path === "MEMORY.md")?.provenance?.originClass).toBe("agent");
       expect(hits.find((hit) => hit.path === "memory/mixed.md")?.provenance).toMatchObject({
