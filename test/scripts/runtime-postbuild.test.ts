@@ -1414,6 +1414,39 @@ describe("previous release update compatibility", () => {
     expect(replay.result.stderr).toContain("already recorded");
   });
 
+  it("checks the review budget and historical omissions against a qualified inventory offline", () => {
+    const root = createTempDir("update-compat-review-");
+    const baseline = writeWindowInventory(root);
+    const output = path.join(root, "proposal.json");
+    const inventory = readUpdateCompatibilityInventory(baseline);
+    const original = JSON.stringify(inventory, null, 2);
+    fsSync.writeFileSync(baseline, original);
+    const compare = (limit: number) =>
+      runInventoryCli([
+        "--output",
+        output,
+        "--compare-with",
+        baseline,
+        "--max-changed-lines",
+        String(limit),
+      ]);
+    const first = inventory.releases[0]!;
+    inventory.releases.push({ ...first, version: "2026.9.4" });
+    fsSync.writeFileSync(output, JSON.stringify(inventory, null, 2));
+    const appended = compare(1000);
+    expect(appended.result.status, appended.result.stderr).toBe(0);
+    expect(appended.calls).toEqual([]);
+    expect(compare(1).result.stderr).toContain("changed lines exceed budget 1");
+    inventory.releases[1]!.chunks = first.chunks;
+    const proposal = JSON.stringify(inventory, null, 2);
+    fsSync.writeFileSync(output, proposal);
+    const restored = compare(1000);
+    expect(restored.result.status).toBe(1);
+    expect(restored.result.stderr).toContain(`2026.9.2: ${first.chunks[0]!.path}`);
+    expect(fsSync.readFileSync(baseline, "utf8")).toBe(original);
+    expect(fsSync.readFileSync(output, "utf8")).toBe(proposal);
+  });
+
   it("retires only explicitly expired releases without regenerating surviving bridges", () => {
     const output = writeWindowInventory(createTempDir("update-compat-expire-"));
     const history = readUpdateCompatibilityInventory(output).releases;

@@ -177,6 +177,52 @@ function checkRegistryCoverage(inventory: UpdateCompatibilityInventory, output: 
   );
 }
 
+function compareInventory(baseline: string, output: string, budget: number) {
+  const qualified = readUpdateCompatibilityInventory(baseline);
+  const proposal = readUpdateCompatibilityInventory(output);
+  const historical = new Map(
+    qualified.releases.map((row) => [row.version, new Set(row.chunks.map((chunk) => chunk.path))]),
+  );
+  const restored: string[] = [];
+  for (const row of proposal.releases) {
+    const paths = historical.get(row.version);
+    if (!paths) {
+      continue;
+    }
+    for (const chunk of row.chunks) {
+      if (!paths.has(chunk.path)) {
+        restored.push(`${row.version}: ${chunk.path}`);
+      }
+    }
+  }
+  const diff = childProcess.spawnSync(
+    "git",
+    ["diff", "--no-index", "--no-ext-diff", "--numstat", "--", baseline, output],
+    { encoding: "utf8" },
+  );
+  if (diff.error || (diff.status !== 0 && diff.status !== 1)) {
+    throw diff.error ?? new Error(`Cannot compare inventory: ${diff.stderr}`);
+  }
+  const counts = /^(\d+)\t(\d+)\t/u.exec(diff.stdout);
+  if (diff.status === 1 && !counts) {
+    throw new Error("Cannot count changed inventory lines");
+  }
+  const changed = counts ? Number(counts[1]) + Number(counts[2]) : 0;
+  console.log(`Inventory: ${changed} changed lines; ${restored.length} new historical paths`);
+  const issues = [];
+  if (changed > budget) {
+    issues.push(`${changed} changed lines exceed budget ${budget}`);
+  }
+  if (restored.length) {
+    issues.push(
+      `Paths absent from the qualified release rows:\n${restored.slice(0, 10).join("\n")}`,
+    );
+  }
+  if (issues.length) {
+    throw new Error(issues.join("\n"));
+  }
+}
+
 async function runUpdateCompatibilityInventory(
   args: string[] = process.argv.slice(2),
 ): Promise<void> {
@@ -187,6 +233,8 @@ async function runUpdateCompatibilityInventory(
       "registry-release": { type: "string", multiple: true },
       "expire-release": { type: "string", multiple: true },
       output: { type: "string", default: DEFAULT_OUTPUT },
+      "compare-with": { type: "string" },
+      "max-changed-lines": { type: "string" },
       check: { type: "boolean", default: false },
     },
   });
@@ -194,6 +242,24 @@ async function runUpdateCompatibilityInventory(
   let inventory: UpdateCompatibilityInventory;
   const expired = new Set(values["expire-release"]);
   const appending = values.release?.length || values["registry-release"]?.length;
+  if (values["compare-with"] !== undefined || values["max-changed-lines"] !== undefined) {
+    const baseline = values["compare-with"];
+    const budget = Number(values["max-changed-lines"]);
+    if (
+      !baseline ||
+      !values["max-changed-lines"]?.trim() ||
+      !Number.isSafeInteger(budget) ||
+      budget < 0 ||
+      appending ||
+      expired.size ||
+      values.check
+    ) {
+      throw new Error(
+        "Use --compare-with <qualified-file> --max-changed-lines <nonnegative integer> separately from generation and --check",
+      );
+    }
+    return compareInventory(path.resolve(baseline), output, budget);
+  }
   if (expired.size && (appending || values.check)) {
     throw new Error("Use --expire-release separately from generation and --check");
   }

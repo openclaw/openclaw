@@ -23,6 +23,12 @@ Generation appends; omission never retires a release. Keep empty entries. When a
 version leaves the supported window, separately run `pnpm update:compat:gen
 --expire-release <version>` (repeat the flag for each expired version) and remove
 its obsolete recorder corrections. Never hand-edit surviving origins.
+Before proposing the inventory diff, save the qualified base inventory outside
+the checkout and run `pnpm update:compat:gen --compare-with <base-file>
+--max-changed-lines <review-budget>`. This offline, read-only comparison counts
+added plus deleted lines and rejects paths newly introduced into retained
+releases. New releases count toward size but not historical omissions. It does
+not verify bridge exports or authorize retiring rows.
 Build the candidate with `pnpm build`, then run
 `pnpm update:compat:check`: it validates every recorded bridge against that
 checkout's `dist` without modifying build output, then reports npm
