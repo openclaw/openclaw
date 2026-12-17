@@ -381,19 +381,25 @@ async function dispatchChannelTurnWithDeliveryOwner(
       : bindChannelDeliveryOwner(params.delivery);
   const pendingAttempts: PendingChannelDeliveryAttempt[] = [];
   const suppressedAttempts: PendingChannelDeliveryAttempt[] = [];
-  let agentRun: [runId?: string, executionIdentityToken?: ExecutionToken] = [];
+  let agentRun: { runId?: string; executionIdentityToken?: ExecutionToken } = {
+    ...(replyPipeline.replyOptions?.runId ? { runId: replyPipeline.replyOptions.runId } : {}),
+  };
+  let messageSentEmitter: ReturnType<typeof createMessageSentEmitter> | undefined;
   const replyOptions: InternalGetReplyOptions = {
     ...replyPipeline.replyOptions,
     assertChannelAuthority: params.assertAuthority,
     pinnedMainDmRouteSessionKey: resolvePinnedMainDmRouteSessionKey(params.record?.updateLastRoute),
     ...observeAgentRunStart(replyPipeline.replyOptions, (start) => {
-      agentRun = [start.runId, start.executionIdentityToken];
+      agentRun = {
+        runId: start.runId || replyPipeline.replyOptions?.runId,
+        executionIdentityToken: start.executionIdentityToken,
+      };
+      messageSentEmitter = undefined;
     }),
   };
   const hookCtx = delivery.observeMessageSent
     ? deriveInboundMessageHookContext(params.ctxPayload)
     : undefined;
-  let messageSentEmitter: ReturnType<typeof createMessageSentEmitter> | undefined;
   const getMessageSentEmitter = () => {
     if (!delivery.observeMessageSent || !hookCtx) {
       return undefined;
@@ -408,7 +414,7 @@ async function dispatchChannelTurnWithDeliveryOwner(
       to: resolveInboundReplyHookTarget(params.ctxPayload, hookCtx),
       accountId: params.accountId,
       sessionKeyForInternalHooks: group?.ctx.SessionKey ?? params.routeSessionKey,
-      runId: group ? group.runState.runId : agentRun[0],
+      runId: group ? group.runState.runId : agentRun.runId,
       isGroup: hookCtx.isGroup,
       groupId: hookCtx.groupId,
       logPrefix: "dispatchAssembledChannelTurn",
@@ -473,14 +479,15 @@ async function dispatchChannelTurnWithDeliveryOwner(
         : declaredDurable;
     if (durableOptions) {
       const durable = await operation.deliverDurable(preparedValue, {
+        ...durableOptions,
         cfg: params.cfg,
         channel: params.channel,
         accountId: params.accountId,
         agentId: params.agentId,
         ctxPayload: params.ctxPayload,
         info,
-        executionIdentityToken: agentRun[1],
-        ...durableOptions,
+        runId: agentRun.runId,
+        executionIdentityToken: agentRun.executionIdentityToken,
       });
       if (durable.status === "failed" && isPlatformMessageNotDispatchedError(durable.error)) {
         await settleFailedPendingFinalDelivery(preparedPayload, durable.error);
