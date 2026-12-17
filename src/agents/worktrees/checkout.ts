@@ -114,7 +114,7 @@ const templateCacheKey = (
 
 // The published template a create snapshots as-is. Background refresh owns its fetch,
 // advance and validation, so a create never waits for them. Only that owner writes a ready
-// template, and an advance unpublishes it first, so a create does not revalidate it.
+// template, and an advance unpublishes it first, so a create does not revalidate its files.
 // Accepted: a template edited outside OpenClaw is copied as-is until the next advance.
 export async function readReadyManagedTemplate(
   options: Pick<
@@ -136,10 +136,26 @@ export async function readReadyManagedTemplate(
 
 export async function prepareManagedWorktreeTemplate(options: CheckoutOptions) {
   const ready = options.readyTemplate;
-  if (ready?.record.sourceCommit === options.base) {
-    // The background refresh computed and validated this template's checkout key; a create
-    // reuses it. Accepted: a Git config change after that refresh reaches new sessions
-    // only once the template is refreshed again.
+  // The background refresh validated this template's contents. Its checkout policy can still
+  // change without a new commit (for example core.autocrlf), so the create compares the current
+  // key and otherwise rebuilds through the path below.
+  if (
+    ready?.record.sourceCommit === options.base &&
+    (await withWorktreeGitConfig(
+      options.destination,
+      options.sourceOnly === true,
+      gitOptions(options),
+      (git) =>
+        resolveWorktreeCheckoutKey({
+          commonDir: options.commonDir,
+          destination: options.destination,
+          commit: options.base,
+          expectedContentKey: ready.record.contentKey,
+          gitOptions: gitOptions(options),
+          git,
+        }),
+    )) === ready.record.contentKey
+  ) {
     const record = await retainWorktreeTemplate(
       options.env,
       {

@@ -199,7 +199,7 @@ it("retires a template whose in-place advance is aborted instead of leaving it p
   expect(await git(next.path, "status", "--porcelain")).toBe("");
 });
 
-it("creates from a ready template without fetching, advancing, checking out or rescanning", async () => {
+it("creates from a ready template without fetching, advancing, checking out or refreshing its index", async () => {
   const f = await fixture();
   await f.create("first");
   const [template] = await sourceTemplates();
@@ -216,15 +216,7 @@ it("creates from a ready template without fetching, advancing, checking out or r
   expect(await git(second.path, "status", "--porcelain")).toBe("");
   expect(vi.mocked(f.backend.cloneTemplate).mock.calls.length - clones).toBe(1);
   expect(f.backend.createTemplate).toHaveBeenCalledOnce();
-  const slowPath = new Set([
-    "fetch",
-    "ls-remote",
-    "read-tree",
-    "checkout-index",
-    "update-index",
-    "--git-path",
-    "--list",
-  ]);
+  const slowPath = new Set(["fetch", "ls-remote", "read-tree", "checkout-index", "update-index"]);
   expect(commands.mock.calls.filter(([, args]) => args.some((arg) => slowPath.has(arg)))).toEqual(
     [],
   );
