@@ -70,7 +70,7 @@ docs/concepts/context-engine.md	49
 docs/concepts/decision-models.md	40
 docs/concepts/dreaming.md	32
 docs/concepts/experimental-features.md	68
-docs/concepts/managed-worktrees.md	250
+docs/concepts/managed-worktrees.md	251
 docs/concepts/mantis.md	39
 docs/concepts/memory-architecture.md	37
 docs/concepts/memory-builtin.md	42
