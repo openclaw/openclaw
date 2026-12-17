@@ -207,7 +207,13 @@ export function normalizeMessageActionInput(params: {
     }
     normalizedArgs.threadId = String(threadId);
   }
-  if (params.route && toolContext && params.threading?.resolveCurrentChannelId && threadTarget === "delivery" && target) {
+  if (
+    params.route &&
+    toolContext &&
+    params.threading?.resolveCurrentChannelId &&
+    threadTarget === "delivery" &&
+    target
+  ) {
     resolveAndApplyOutboundThreadId(normalizedArgs, {
       ...params.route,
       to: target,

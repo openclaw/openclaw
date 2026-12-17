@@ -562,9 +562,10 @@ describe("gateway send conversation ownership", () => {
       threading: {
         resolveConfirmedThread,
         deliveryThreadIds: {
-          send: ({ threadId }) => threadId === "-1001:topic:77" ? "77" : undefined,
+          send: ({ threadId }) => (threadId === "-1001:topic:77" ? "77" : undefined),
         },
-        resolveCurrentChannelId: ({ to, threadId }) => threadId == null ? to : `${to}:topic:${threadId}`,
+        resolveCurrentChannelId: ({ to, threadId }) =>
+          threadId == null ? to : `${to}:topic:${threadId}`,
       },
     });
     plugin.config = { ...plugin.config, listAccountIds: () => ["default", "builds"] };
@@ -572,13 +573,17 @@ describe("gateway send conversation ownership", () => {
     const result = { ok: true, chatId: "-1001", receipt: { threadId: "77" } };
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult(result));
     const send = (idempotencyKey: string, accountId?: string) =>
-      runMessageActionRequest({
-        channel: "telegram",
-        agentId: "qa",
-        idempotencyKey,
-        ...(accountId ? { accountId } : {}),
-        params: { target: "-1001", threadId: "-1001:topic:77", message: "hi" },
-      }, directCliClient(), context);
+      runMessageActionRequest(
+        {
+          channel: "telegram",
+          agentId: "qa",
+          idempotencyKey,
+          ...(accountId ? { accountId } : {}),
+          params: { target: "-1001", threadId: "-1001:topic:77", message: "hi" },
+        },
+        directCliClient(),
+        context,
+      );
 
     const first = await send("bound-send");
     expect(firstRespondCall(first.respond).slice(0, 3)).toEqual([true, result, undefined]);

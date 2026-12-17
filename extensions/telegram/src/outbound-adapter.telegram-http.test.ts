@@ -487,24 +487,27 @@ describe("Telegram registered adapter conformance over HTTP", () => {
   );
 
   it("confirms the location thread from a core delivery receipt", async () => {
-    fixture.responseFor = (method) => method === "sendLocation"
-      ? {
-          message_id: 102,
-          date: 1_700_000_000,
-          chat: { id: -1001, type: "supergroup", title: "Fixture group" },
-          message_thread_id: 77,
-          is_topic_message: true,
-        }
-      : undefined;
+    fixture.responseFor = (method) =>
+      method === "sendLocation"
+        ? {
+            message_id: 102,
+            date: 1_700_000_000,
+            chat: { id: -1001, type: "supergroup", title: "Fixture group" },
+            message_thread_id: 77,
+            is_topic_message: true,
+          }
+        : undefined;
     const params = { to: "-1001", threadId: "77" };
     const result = await sendPayload({ location }, params);
     expectMethods("sendLocation");
     expectFields({ chat_id: "-1001", message_thread_id: 77 });
-    expect(telegramPlugin.threading?.resolveConfirmedThread?.({
-      action: "send",
-      params,
-      result: { channel: "telegram", deliveryStatus: "sent", result },
-    })).toMatchObject({ id: "-1001:topic:77", threadId: "77" });
+    expect(
+      telegramPlugin.threading?.resolveConfirmedThread?.({
+        action: "send",
+        params,
+        result: { channel: "telegram", deliveryStatus: "sent", result },
+      }),
+    ).toMatchObject({ id: "-1001:topic:77", threadId: "77" });
   });
 
   it("keeps the native reply on the location after its origin marker", async () => {

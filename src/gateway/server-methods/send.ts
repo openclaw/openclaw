@@ -220,7 +220,16 @@ export const sendHandlers: GatewayRequestHandlers = {
             aliasSpec: plugin.actions?.messageActionTargetAliases?.send ?? null,
           }) &&
           !resolveImplicitMessageActionTarget(trustedContext.toolContext);
-        return { cfg, channel, plugin, canonicalAction, sessionKey, agentId, sendAgentId, needsDefaultTarget };
+        return {
+          cfg,
+          channel,
+          plugin,
+          canonicalAction,
+          sessionKey,
+          agentId,
+          sendAgentId,
+          needsDefaultTarget,
+        };
       },
       routeAccountIds: (binding, { cfg, channel, plugin, sendAgentId, needsDefaultTarget }) => {
         const selected = messageAuthority.routeAccountId ?? scopedRead?.requesterAccountId;
@@ -232,7 +241,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           !sendAgentId ||
           needsDefaultTarget ||
           (action !== "send" &&
-          (conversationReadOrigin !== "direct-operator" || !isBoundThreadControl(action)))
+            (conversationReadOrigin !== "direct-operator" || !isBoundThreadControl(action)))
         ) {
           return [selected, request.params.accountId, reserved];
         }
