@@ -50,6 +50,7 @@ import {
   type AgentToolGatewayRequestCaller,
 } from "./in-process-gateway.js";
 import { recordSessionToolActionFact } from "./sessions-access.js";
+import type { SessionsSendReplyDestination } from "./sessions-send-tool.types.js";
 
 export const callSessionsSendGateway: AgentToolGatewayRequestCaller = async <T>(
   request: Parameters<AgentToolGatewayRequestCaller>[0],
@@ -62,17 +63,25 @@ export function buildSessionsSendAgentParams(params: {
   idempotencyKey: string;
   nativeChild: boolean;
   inputProvenance: InputProvenance;
+  replyDestination?: SessionsSendReplyDestination;
 }) {
+  const destination = params.replyDestination;
   return {
     message: params.message,
     agentId: params.agentId,
     sessionKey: params.sessionKey,
     idempotencyKey: params.idempotencyKey,
-    deliver: false,
-    sourceReplyDeliveryMode: params.nativeChild
-      ? ("automatic" as const)
-      : ("message_tool_only" as const),
-    channel: INTERNAL_MESSAGE_CHANNEL,
+    deliver: destination !== undefined,
+    sourceReplyDeliveryMode:
+      params.nativeChild || destination ? ("automatic" as const) : ("message_tool_only" as const),
+    channel: destination?.channel ?? INTERNAL_MESSAGE_CHANNEL,
+    ...(destination
+      ? {
+          to: destination.to,
+          ...(destination.accountId ? { accountId: destination.accountId } : {}),
+          ...(destination.threadId ? { threadId: destination.threadId } : {}),
+        }
+      : {}),
     lane: resolveNestedAgentLaneForSession(params.sessionKey),
     inputProvenance: params.inputProvenance,
   };

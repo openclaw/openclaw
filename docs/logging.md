@@ -1370,26 +1370,27 @@ For shorter delays, [profiler flags](/diagnostics/flags#profiler-flags) lower th
 warning thresholds. They are not required to diagnose a multi-second startup
 stall.
 
-`main-thread stall` warnings include `stallStartMs`, `stallEndMs`, and
-`reportedAtMs` as Unix timestamps in milliseconds. Scoped callbacks have measured
-start and end times. Unattributed active-loop stalls use the observed gap between
-20 ms heartbeats; these bounds describe a blocked-loop observation, not an exact
-JavaScript callback lifetime. Idle monitoring uses the missed wake deadline and
-the resumed wake instead, without adding idle heartbeats.
+`main-thread stall` warnings give `stallStartMs`, `stallEndMs`, and `reportedAtMs`
+in Unix milliseconds. The Gateway measures scoped callback bounds. Unattributed
+stalls use the gap between 20 ms heartbeats or, while idle, the missed wake
+deadline and the resumed wake. These times bound the observed gap.
 
-A `main-thread stall profile` describes the longest reported stall in a batch,
-not every stall. To count the stalls the Gateway reported, use `main-thread
-stall` warnings that include `stallStartMs` and `stallEndMs`. `windowStartMs`
-and `windowEndMs` identify the selected profile interval; `reportedAtMs`
-identifies profile emission.
+Count `main-thread stall` warnings with `stallStartMs` and `stallEndMs`.
+`main-thread stall profile` covers the longest stall in the batch.
+`windowStartMs` and `windowEndMs` bound the profile interval. `reportedAtMs` marks
+emission.
 
-On Node 26, the CPU flight recorder samples every 25 ms and uses only samples
-inside the saved interval. Counts can include idle samples whose frames are
-omitted from `inclusive`, so a single listed stack did not necessarily occupy
-the whole interval. On Node 24, `sampleMode=interrupt` reports up to three
-point-in-time stacks, not CPU-duration samples. `cpuProfile=unavailable`
-means no CPU samples were captured; Linux kernel evidence can still be present.
+On Node 26, the CPU recorder samples every 25 ms and reports samples within the
+stall interval. Counts can include idle samples whose frames `inclusive` omits.
+On Node 24, `sampleMode=interrupt` reports up to three point-in-time stacks.
+`cpuProfile=unavailable` can accompany Linux kernel evidence.
 See [CPU pressure and event-loop delay](/gateway/health#cpu-pressure-and-event-loop-delay) for runtime limits.
+
+For a Linux stall with a `state=D` observation, `postReturnStack` can show up to
+12 redacted JavaScript frames from a separate inspector interrupt. The marker
+`postReturnStackMode=interrupt-may-be-next-tick` means JavaScript may have resumed
+in a later callback by the time the interrupt ran. CPU sample counts and durations
+still describe the CPU profile.
 
 The report also includes `self`, up to ten sampled leaf frames as
 `[frame, samples, sampledMs, nearestAppFrame]`. The `nearestAppFrame` is the

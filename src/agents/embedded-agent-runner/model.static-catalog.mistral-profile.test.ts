@@ -1,28 +1,18 @@
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
-import { createAiTransportHost, getAiTransportHost, runWithAiTransportHost } from "@openclaw/ai";
+import { runWithAiTransportHost } from "@openclaw/ai";
 import { streamSimpleOpenAICompletions } from "@openclaw/ai/internal/openai";
 import { buildOpenAICompletionsParams } from "@openclaw/ai/transports";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { resolveSupportedThinkingLevel } from "../../auto-reply/thinking.js";
-import type { ModelProviderConfig } from "../../config/types.models.js";
-import {
-  buildOpenAICompatibleLiveModels,
-  clearLiveCatalogCacheForTests,
-  type LiveModelCatalogFetchGuard,
-} from "../../plugin-sdk/provider-catalog-live-runtime.js";
+import type { LiveModelCatalogFetchGuard } from "../../plugin-sdk/provider-catalog-live-runtime.js";
 import { createPluginRuntimeMock } from "../../plugin-sdk/test-helpers/plugin-runtime-mock.js";
 import { getGatewayPluginMetadataSnapshot } from "../../plugins/current-plugin-metadata-state.js";
 import { createPluginRecord } from "../../plugins/loader-records.js";
 import { resolvePluginCapabilityCatalogContext } from "../../plugins/loader-runtime-load.js";
 import { loadBundledPluginManifestRegistry } from "../../plugins/manifest-registry-build.js";
-import { clearPluginMetadataLifecycleCaches } from "../../plugins/plugin-metadata-lifecycle.js";
 import {
   normalizePluginDiscoveryResult,
-  runProviderCatalog,
   runProviderStaticCatalog,
 } from "../../plugins/provider-discovery.js";
 import {
@@ -34,7 +24,6 @@ import { createPluginRegistry } from "../../plugins/registry.js";
 import { disposePluginRegistryInstances } from "../../plugins/runtime.js";
 import type { OpenClawPluginApi } from "../../plugins/types.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
-import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import {
   model as configuredModel,
   providerConfig,
@@ -51,9 +40,11 @@ import {
   registerAgentSessionLoopTestLifecycle,
   streamMocks,
 } from "../sessions/agent-session-loop-correctness.test-support.js";
-import { completionChunk } from "../simple-completion.test-support.js";
-import { buildInlineProviderModels, completeInlineProviderModel } from "./model.inline-provider.js";
 import { resolveBundledStaticCatalogModel } from "./model.static-catalog.js";
+import {
+  createProfileTransport,
+  useProfileCatalog,
+} from "./model.static-catalog.profile.test-support.js";
 import { resolveInitialThinkLevel } from "./run/runtime-resolution.js";
 import { mapThinkingLevel, mapThinkingLevelForProvider } from "./utils.js";
 
@@ -124,52 +115,11 @@ const profiles = (
   identity: { provider, modelId, wireModelId: modelId },
 }));
 registerAgentSessionLoopTestLifecycle();
-const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-  afterEach(async () => {
-    catalogFetch.mockReset();
-    clearLiveCatalogCacheForTests();
-    await closeStateDatabaseForTest();
-    vi.unstubAllEnvs();
-    clearPluginMetadataLifecycleCaches();
-    cleanup();
-  }),
+const { installColdManifest, runtimeRows, listModels, accountOptOutRows } = useProfileCatalog(
+  provider,
+  catalogFetch,
+  ["index.ts", "capability-catalog.ts"],
 );
-
-function runtimeRows(config: ModelProviderConfig) {
-  return buildInlineProviderModels({ [provider]: config }).map((row) =>
-    completeInlineProviderModel(row, config),
-  );
-}
-
-function installColdManifest() {
-  clearPluginMetadataLifecycleCaches();
-  const root = tempDirs.make("openclaw-mistral-profile-");
-  const bundledRoot = path.join(root, "bundled");
-  const pluginRoot = path.join(bundledRoot, provider);
-  fs.mkdirSync(pluginRoot, { recursive: true });
-  for (const file of ["openclaw.plugin.json", "package.json"]) {
-    fs.copyFileSync(
-      path.resolve(import.meta.dirname, "../../../extensions/mistral", file),
-      path.join(pluginRoot, file),
-    );
-  }
-  for (const file of ["index.ts", "capability-catalog.ts"]) {
-    fs.writeFileSync(
-      path.join(pluginRoot, file),
-      'throw new Error("cold lookup loaded runtime");\n',
-    );
-  }
-  vi.stubEnv("HOME", root);
-  vi.stubEnv("OPENCLAW_HOME", root);
-  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
-  vi.stubEnv("OPENCLAW_BUNDLED_PLUGINS_DIR", bundledRoot);
-  vi.stubEnv("OPENCLAW_TEST_TRUST_BUNDLED_PLUGINS_DIR", "1");
-  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_PLUGINS", "0");
-  vi.stubEnv("OPENCLAW_DISABLE_BUNDLED_SOURCE_OVERLAYS", "1");
-  vi.stubEnv("VITEST", "true");
-  expect(getGatewayPluginMetadataSnapshot()).toBeUndefined();
-  return bundledRoot;
-}
 
 async function registerMistral(bundledRoot: string) {
   const registry = loadBundledPluginManifestRegistry({ bundledRoot });
@@ -395,21 +345,7 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
     );
   }
   const preview = `${modelId}-preview`;
-  const url = `${result.provider.baseUrl}/models`;
-  clearLiveCatalogCacheForTests();
-  catalogFetch.mockResolvedValueOnce({
-    response: Response.json({ data: [{ id: modelId }, { id: preview }] }),
-    finalUrl: url,
-    release: async () => {},
-  });
-  const listing = await runProviderCatalog({
-    provider: owner,
-    config: {},
-    env: {},
-    resolveProviderApiKey: () => ({ apiKey: "synthetic-key" }),
-    resolveProviderAuth: () => ({ apiKey: undefined, mode: "none", source: "none" }),
-  });
-  expect(catalogFetch).toHaveBeenCalledWith(expect.objectContaining({ url }));
+  const listing = await listModels(owner, result.provider.baseUrl, modelId, preview);
   const listed = normalizePluginDiscoveryResult({ provider: owner, result: listing });
   const live = runtimeRows(expectDefined(listed[provider], "live Mistral catalog"));
   expect(live.map((row) => row.id)).toEqual([modelId, preview]);
@@ -461,7 +397,6 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
     });
     expect(hasProfileDefaultOrigin(normalized.compat)).toBe(true);
     expect(captureProfileDefaultSources([normalized.compat])).toEqual([source]);
-    expect(captureProfileDefaultSources([normalized.compat])[0]?.scope).toBe("catalog");
     expect(captureProfileDefaultSources([normalized.compat])[0]).toBe(
       captureProfileDefaultSources([model.compat])[0],
     );
@@ -507,14 +442,7 @@ it.each(profiles)("honors $modelId opt-out and leaves previews unowned", async (
   const { modelId, route, identity } = target;
   const { owner, result } = await registerMistral(installColdManifest());
   const preview = `${modelId}-preview`;
-  const models = buildOpenAICompatibleLiveModels(
-    [{ id: modelId, capabilities: { thinking: { supported: false } } }, { id: preview }],
-    result.provider,
-    undefined,
-    undefined,
-    "account",
-  );
-  const [disabled, sibling] = runtimeRows({ ...result.provider, models });
+  const [disabled, sibling] = accountOptOutRows(result.provider, modelId, preview);
   assert(disabled && sibling);
   expect(disabled.id).toBe(modelId);
   expect(disabled.reasoning).toBe(false);
@@ -664,16 +592,7 @@ it.each(profiles)("records $modelId session levels and sends mapped efforts", as
       }
     }
   }
-  const requests: Request[] = [];
-  const host = createAiTransportHost({
-    ...getAiTransportHost(),
-    buildModelFetch: () => async (input, init) => {
-      requests.push(new Request(input, init));
-      return new Response(completionChunk("ok", modelId), {
-        headers: { "content-type": "text/event-stream" },
-      });
-    },
-  });
+  const { host, requests } = createProfileTransport(modelId);
   streamMocks.streamSimple.mockImplementation((wireModel, context, options) => {
     assert(wireModel.api === "openai-completions");
     return runWithAiTransportHost(host, () =>
