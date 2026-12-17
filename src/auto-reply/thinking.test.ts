@@ -30,6 +30,7 @@ const {
   resolveThinkingDefaultForModel,
   resolveThinkingProfile,
   resolveThinkingSelectionForModel,
+  toThinkingCatalogEntry,
 } = await import("./thinking.js");
 
 beforeEach(() => {
@@ -938,6 +939,26 @@ describe("Ultra provider boundary", () => {
     });
     expect(resolveProviderThinkingLevel({ ...params, level: "ultra" })).toBe("max");
     expect(resolveThinkingSelectionForModel(params).requestedLevel).not.toBe("ultra");
+  });
+
+  it("lowers Ultra consistently when a model requires thinking without an effort ladder", () => {
+    const params = {
+      ...thinkingModel({ reasoning: false, compat: { thinkingRequired: true } }),
+      agentRuntime: "openclaw",
+    };
+    expect(resolveThinkingProfile(params).levels.map(({ id }) => id)).toContain("high");
+    expect(resolveProviderThinkingLevel({ ...params, level: "ultra" })).toBe("high");
+  });
+
+  it.each([
+    { adaptiveThinking: true },
+    { thinkingLevelLabels: { high: "thorough" } },
+    { thinkingRequired: false },
+  ])("preserves standalone catalog metadata through runtime projection %j", (compat) => {
+    const params = thinkingModel({ reasoning: true, compat });
+    const catalog = params.catalog.map(toThinkingCatalogEntry);
+    expect(catalog[0]?.compat).toBe(compat);
+    expect(resolveThinkingProfile({ ...params, catalog })).toEqual(resolveThinkingProfile(params));
   });
 
   it("boosts nonreasoning models only in the host harness", () => {

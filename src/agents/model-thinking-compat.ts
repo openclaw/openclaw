@@ -40,7 +40,7 @@ const profileFields = [
   "thinkingRequired",
   "thinkingLevelLabels",
 ] as const;
-const thinkingFields = [
+export const THINKING_COMPAT_FIELDS = [
   ...profileFields,
   "thinkingFormat",
   "supportedReasoningEfforts",
@@ -55,7 +55,7 @@ export function projectCatalogThinkingFields(
   if (!compat) {
     return undefined;
   }
-  const fields = scope === "profile" ? profileFields : thinkingFields;
+  const fields = scope === "profile" ? profileFields : THINKING_COMPAT_FIELDS;
   const selected = fields.flatMap((key) => (compat[key] === undefined ? [] : [[key, compat[key]]]));
   return selected.length
     ? copyProfileDefaultOrigin(Object.fromEntries(selected), compat)
