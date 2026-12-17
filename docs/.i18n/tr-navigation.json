@@ -1007,18 +1007,6 @@
               "pages": [
                 "tr/concepts/qa-e2e-automation/command-surface"
               ]
-            },
-            {
-              "group": "Test kılavuzu",
-              "pages": [
-                "tr/help/testing/suites"
-              ]
-            },
-            {
-              "group": "Canlı test kılavuzu",
-              "pages": [
-                "tr/help/testing-live/quick-smokes"
-              ]
             }
           ]
         }

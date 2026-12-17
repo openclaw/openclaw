@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveStateDir } from "../config/paths.js";
 import { sha256Hex } from "../infra/crypto-digest.js";
 import { createNullWriter } from "../shared/null-writer.js";
+import { resolveLegacyGatewayProfileUnit } from "./constants.js";
 import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { probeLaunchAgentState, resolveLaunchAgentGuiDomain } from "./launchd-runtime.js";
 import {
@@ -54,17 +55,22 @@ type Context = {
 };
 type SelectedContext = Context & { systemdReadTarget?: SystemdServiceReadTarget };
 
-async function selectDefinitionContext(params: Context): Promise<SelectedContext> {
+async function selectedDefinition<T extends Context>(
+  params: T,
+): Promise<T & { systemdReadTarget?: SystemdServiceReadTarget }> {
   params.assertCurrent();
-  return process.platform === "linux"
-    ? {
-        ...params,
-        systemdReadTarget: await resolveSystemdManagedDefinitionTarget(
-          params.env,
-          params.command.sourcePath,
-        ),
-      }
-    : params;
+  if (process.platform !== "linux") {
+    return params;
+  }
+  const target = await resolveSystemdManagedDefinitionTarget(params.env, params.command.sourcePath);
+  const legacy = resolveLegacyGatewayProfileUnit(params.env.OPENCLAW_PROFILE);
+  const env =
+    !params.env.OPENCLAW_SYSTEMD_UNIT?.trim() &&
+    target.unitName === legacy &&
+    params.command.sourcePath === target.unitPath
+      ? { ...params.env, OPENCLAW_SYSTEMD_UNIT: legacy }
+      : params.env;
+  return { ...params, env, systemdReadTarget: target };
 }
 const backupPath = (file: string, id: string) => `${file}.reconcile-${id}.bak`;
 const taskBytes = (xml: string) =>
@@ -243,6 +249,13 @@ function mutationHooks(
     assertCurrent();
   };
   return {
+    systemdUserUnit:
+      process.platform === "linux" && params.command.sourcePath
+        ? {
+            unitName: path.basename(params.command.sourcePath),
+            savedUnit: params.command.environment?.OPENCLAW_SYSTEMD_UNIT,
+          }
+        : undefined,
     assertCurrent,
     beforeWrite,
     filePrepared: async (sourcePath, temporaryPath) => {
@@ -296,10 +309,11 @@ function mutationHooks(
 }
 
 export async function captureGatewayServiceDefinitionBackup(
-  params: Context & { inspect?: () => Promise<void> },
+  input: Context & { inspect?: (env: GatewayServiceEnv) => Promise<void> },
 ) {
-  const context = await selectDefinitionContext(params);
-  const paths = definitionFiles(context);
+  const params = await selectedDefinition(input);
+  params.assertCurrent();
+  const paths = definitionFiles(params);
   const receipt: GatewayServiceDefinitionBackupReceipt = {
     id: randomUUID(),
     files: await Promise.all(
@@ -337,8 +351,8 @@ export async function captureGatewayServiceDefinitionBackup(
       afterPolicySha256: taskPolicy(originalXml),
     };
   }
-  const hooks = mutationHooks(context, receipt);
-  await params.inspect?.();
+  const hooks = mutationHooks(params, receipt);
+  await params.inspect?.(params.env);
   await hooks.beforeWrite();
   const backupPaths = await Promise.all(
     originals.map(async ({ sourcePath, contents }) => {
@@ -360,7 +374,7 @@ export async function captureGatewayServiceDefinitionBackup(
       return receipt;
     },
     compensate: async (): Promise<boolean> => {
-      const prepared = await prepareGatewayServiceDefinitionRestore({ ...context, receipt });
+      const prepared = await prepareGatewayServiceDefinitionRestore({ ...params, receipt });
       const changed =
         prepared.receipt.files.some((file) => !isDeepStrictEqual(file.before, file.after)) ||
         (prepared.task !== null &&
@@ -369,7 +383,7 @@ export async function captureGatewayServiceDefinitionBackup(
       if (!changed) {
         return false;
       }
-      await restorePreparedGatewayServiceDefinitionBackup(context, prepared);
+      await restorePreparedGatewayServiceDefinitionBackup(params, prepared);
       return true;
     },
   };
@@ -412,17 +426,16 @@ async function prepareGatewayServiceDefinitionRestore(
 export async function verifyGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
-  const context = await selectDefinitionContext(params);
-  await prepareGatewayServiceDefinitionRestore({ ...context, receipt: params.receipt });
+  await prepareGatewayServiceDefinitionRestore(await selectedDefinition(params));
 }
 
 export async function restoreGatewayServiceDefinitionBackup(
   params: Context & { receipt: GatewayServiceDefinitionBackupReceipt },
 ): Promise<void> {
-  const context = await selectDefinitionContext(params);
+  const selected = await selectedDefinition(params);
   await restorePreparedGatewayServiceDefinitionBackup(
-    context,
-    await prepareGatewayServiceDefinitionRestore({ ...context, receipt: params.receipt }),
+    selected,
+    await prepareGatewayServiceDefinitionRestore(selected),
   );
 }
 

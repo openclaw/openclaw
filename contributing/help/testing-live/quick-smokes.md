@@ -46,4 +46,4 @@ loopback URLs are rejected because those providers cannot reach them.
 - Optional target overrides:
   - `OPENCLAW_ANDROID_NODE_ID` or `OPENCLAW_ANDROID_NODE_NAME`.
   - `OPENCLAW_ANDROID_GATEWAY_URL` / `OPENCLAW_ANDROID_GATEWAY_TOKEN` / `OPENCLAW_ANDROID_GATEWAY_PASSWORD`.
-- Full Android setup details: [Android App](/platforms/android)
+- Full Android setup details: [Android App](https://docs.openclaw.ai/platforms/android)

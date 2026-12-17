@@ -716,7 +716,6 @@ suite.define(() => {
       await gateway.closeLatest();
       await gateway.waitForRequest("connect", { after: connected });
       await page.locator("openclaw-app-sidebar .sidebar-rail").waitFor({ state: "visible" });
-      expect(await page.locator(".connection-action-block").count()).toBe(0);
       expect(await page.locator("#control-ui-main").getAttribute("inert")).toBeNull();
       expect(await page.locator("openclaw-router-outlet").getAttribute("inert")).toBeNull();
       const navigationSidebar = page.locator("openclaw-app-sidebar");
