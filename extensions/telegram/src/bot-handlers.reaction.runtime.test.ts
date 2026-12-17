@@ -499,7 +499,10 @@ describe("registerTelegramReactionHandler forum topic recovery", () => {
       }
       const sessionKey = `agent:${agent}:telegram:direct:5678:thread:5678:77`;
       expect(enqueueRoutedSystemEvent).toHaveBeenCalledOnce();
-      expect(enqueueRoutedSystemEvent.mock.calls[0]?.[1]).toMatchObject({ agentId: agent, sessionKey });
+      expect(enqueueRoutedSystemEvent.mock.calls[0]?.[1]).toMatchObject({
+        agentId: agent,
+        sessionKey,
+      });
       expect(peekSystemEventEntries(sessionKey)).toEqual([privateTopicEvent()]);
     },
   );
