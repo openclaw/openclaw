@@ -424,9 +424,16 @@ describe("session-store-runtime", () => {
         updatedAt: Date.now(),
         ...(source === "entry"
           ? { chatType: "group" as const }
-          : { delivery: normalizeSessionDeliveryState({
-              origin: { provider: "telegram", chatType: "group", to: "telegram:-1001", threadId: 42 },
-            }) }),
+          : {
+              delivery: normalizeSessionDeliveryState({
+                origin: {
+                  provider: "telegram",
+                  chatType: "group",
+                  to: "telegram:-1001",
+                  threadId: 42,
+                },
+              }),
+            }),
       };
       const title = { topicName: "Builds", displayName: "Release group" };
       await seedSessionEntry(scope.sessionKey, { ...replacement, ...title });

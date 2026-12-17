@@ -1,7 +1,11 @@
 import { projectSessionDeliveryChange, projectThreadTitle } from "./metadata-projection.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
-import { deliveryWithoutMirroredTitle, mayHavePrivateThreadTitle, sessionThreadTitleRoute } from "./thread-title.js";
+import {
+  deliveryWithoutMirroredTitle,
+  mayHavePrivateThreadTitle,
+  sessionThreadTitleRoute,
+} from "./thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 function sameSessionPrivateFields(
@@ -125,7 +129,9 @@ function projectSameSessionFields(
   // merge them, so only a private title needs protection from a blank view.
   const keepTitle =
     scopedSnapshot ||
-    (!writesTitle && (topicName || topicNameRoute !== undefined) && mayHavePrivateThreadTitle(persistedEntry));
+    (!writesTitle &&
+      (topicName || topicNameRoute !== undefined) &&
+      mayHavePrivateThreadTitle(persistedEntry));
   const editTitle = editScopedTitle || (writesTitle && publicPatch.topicName !== topicName);
   const nextDelivery = editTitle
     ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })

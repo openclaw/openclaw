@@ -121,8 +121,7 @@ export function projectPluginSessionEntry(
       result.topicNameRoute = route;
     }
   }
-  const blankDirectTopic =
-    !result.topicName && privateTitle && sessionThreadTitleRoute(result);
+  const blankDirectTopic = !result.topicName && privateTitle && sessionThreadTitleRoute(result);
   if (threadTitleFor || blankDirectTopic || result.topicNameRoute !== undefined) {
     // Even a blank view belongs to the requested route. A subsequent spread
     // must not edit the active bot's title just because this bot has none.

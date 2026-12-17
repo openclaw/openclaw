@@ -158,15 +158,12 @@ export async function editForumTopicTelegram(
         : {}),
     };
     let warning: string | undefined;
-    await updateTopicMetadata(
-      chatId,
-      messageThreadId,
-      changes,
-      topicScope(context, chatId),
-    ).catch((err: unknown) => {
-      warning = TOPIC_WRITE_WARNING;
-      logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
-    });
+    await updateTopicMetadata(chatId, messageThreadId, changes, topicScope(context, chatId)).catch(
+      (err: unknown) => {
+        warning = TOPIC_WRITE_WARNING;
+        logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
+      },
+    );
     if (trimmedName && resolveTelegramTargetChatType(chatId) === "direct") {
       await recordPrivateTopicRename(context, chatId, messageThreadId, trimmedName).catch(
         (err: unknown) => {
