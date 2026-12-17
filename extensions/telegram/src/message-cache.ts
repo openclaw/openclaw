@@ -519,7 +519,10 @@ export function createTelegramMessageCache(params?: { scope?: string }): Telegra
       if (!retained) {
         await hydrateMessageCacheBucket(bucket, maxMessages, scopeKey, hasRetainedStore);
       }
-      const threadBinding = createTelegramMessageThreadBinding(providerObservedThread, confirmedDmTopic);
+      const threadBinding = createTelegramMessageThreadBinding(
+        providerObservedThread,
+        confirmedDmTopic,
+      );
       const observations = normalizeMessageNodes(msg, {
         threadId,
         editUpdateId,

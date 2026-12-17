@@ -162,9 +162,12 @@ describe("telegram message cache", () => {
       providerObservedThread: thread,
       confirmedDmTopic: true,
     });
-    await record(botMessage(8, "Edited", { message_thread_id: thread.id, edit_date: 1_736_380_720 }), {
-      providerObservedThread: thread,
-    });
+    await record(
+      botMessage(8, "Edited", { message_thread_id: thread.id, edit_date: 1_736_380_720 }),
+      {
+        providerObservedThread: thread,
+      },
+    );
     const edited = await reloadGet("8");
     expect(edited?.threadBinding?.confirmedDmTopic).toBe(true);
     expect(edited?.sourceMessage.is_topic_message).toBeUndefined();

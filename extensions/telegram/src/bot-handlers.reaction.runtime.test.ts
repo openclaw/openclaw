@@ -481,7 +481,9 @@ describe("registerTelegramReactionHandler forum topic recovery", () => {
           opts: {},
           telegramCfg: cfg.channels?.telegram ?? {},
         });
-        resolveCachedMessageThreadSpec.mockImplementationOnce(runtime.resolveCachedMessageThreadSpec);
+        resolveCachedMessageThreadSpec.mockImplementationOnce(
+          runtime.resolveCachedMessageThreadSpec,
+        );
         await registerHandler(cfg)({ ...privateTopicReaction(), me: { has_topics_enabled: true } });
       } finally {
         resetTelegramMessageCacheForTest();
