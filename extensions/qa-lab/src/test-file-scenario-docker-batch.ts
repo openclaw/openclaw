@@ -15,7 +15,7 @@ import {
 
 const QA_DOCKER_E2E_LANE_SCRIPT = "test/e2e/qa-lab/runtime/docker-e2e-lane.ts";
 const DOCKER_CANDIDATE_ENV_KEY =
-  /^(?:OPENCLAW_DOCKER_E2E_SELECTED_SHA|OPENCLAW_CURRENT_PACKAGE_(?:TGZ|VERSION|SHA256)|OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_(?:DIR|CANDIDATE_VERSION|MANIFEST_SHA256))$/u;
+  /^(?:OPENCLAW_DOCKER_E2E_(?:SELECTED_SHA|REPO_ROOT|(?:BARE|FUNCTIONAL)_IMAGE)|OPENCLAW_CURRENT_PACKAGE_(?:TGZ|VERSION|SHA256)|OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_(?:DIR|CANDIDATE_VERSION|MANIFEST_SHA256))$/u;
 const dockerRegistrySchema = z.strictObject({
   dir: z.string(),
   candidateVersion: z.string(),
@@ -27,19 +27,24 @@ const dockerPackageSchema = z.strictObject({
   version: z.string(),
   sha256: z.string(),
 });
+const dockerImageIdSchema = z.string().regex(/^sha256:[0-9a-f]{64}$/u);
 const dockerCandidateManifestSchema = z.strictObject({
   schema: z.literal("openclaw.qa-docker-candidate/v1"),
   schemaVersion: z.literal(1),
   sourceSha: z.string(),
+  sourceRoot: z.string(),
   candidate: z
     .strictObject({
       package: dockerPackageSchema,
       registry: dockerRegistrySchema.nullable(),
     })
     .nullable(),
+  images: z.strictObject({ bare: dockerImageIdSchema, functional: dockerImageIdSchema }).nullable(),
+  upgradeBaseline: z.string().nullable(),
 });
 
 export type QaPreparedDockerEvidence = {
+  origin: "checkout" | "supplied";
   receipt: QaEvidenceOccurrence["receipts"][number];
   environment: Readonly<Record<string, string>>;
 };
@@ -111,6 +116,7 @@ export async function prepareDockerE2eEnvironment(params: {
   outputDir: string;
   repoRoot: string;
   scenarios: readonly QaSeedScenarioWithSource[];
+  suppliedManifestPath?: string;
   onPrepared?: (evidence: QaPreparedDockerEvidence) => void;
 }): Promise<Readonly<NodeJS.ProcessEnv> | undefined> {
   const laneNames = [
@@ -135,26 +141,31 @@ export async function prepareDockerE2eEnvironment(params: {
     }
   }
   await fs.mkdir(prepDir);
-  const result = await runQaScenarioCommandLifecycle({
-    command: process.execPath,
-    args: ["scripts/test-docker-all.mjs", `--prepare-only=${manifestPath}`],
-    cwd: params.repoRoot,
-    env: {
-      ...env,
-      OPENCLAW_DOCKER_ALL_LANES: laneNames.join(","),
-      OPENCLAW_DOCKER_ALL_LOG_DIR: prepDir,
-      OPENCLAW_DOCKER_E2E_REPO_ROOT: params.repoRoot,
-    },
-  });
-  if (result.exitCode !== 0) {
-    throw new Error(
-      result.failureMessage || result.stderr.trim() || "Docker candidate prep failed",
-    );
+  if (params.suppliedManifestPath) {
+    await fs.copyFile(params.suppliedManifestPath, manifestPath);
+  } else {
+    const result = await runQaScenarioCommandLifecycle({
+      command: process.execPath,
+      args: ["scripts/test-docker-all.mjs", `--prepare-only=${manifestPath}`],
+      cwd: params.repoRoot,
+      env: {
+        ...env,
+        OPENCLAW_DOCKER_ALL_LANES: laneNames.join(","),
+        OPENCLAW_DOCKER_ALL_LOG_DIR: prepDir,
+        OPENCLAW_DOCKER_E2E_REPO_ROOT: params.repoRoot,
+      },
+    });
+    if (result.exitCode !== 0) {
+      throw new Error(
+        result.failureMessage || result.stderr.trim() || "Docker candidate prep failed",
+      );
+    }
   }
   const manifestBytes = await fs.readFile(manifestPath);
   const manifest = dockerCandidateManifestSchema.parse(JSON.parse(manifestBytes.toString()));
   const publish = (environment: Readonly<NodeJS.ProcessEnv>) => {
     params.onPrepared?.({
+      origin: params.suppliedManifestPath ? "supplied" : "checkout",
       environment: Object.freeze(candidateEnvironment(environment)),
       receipt: {
         id: `docker-candidate:${preparationId}`,
@@ -184,8 +195,14 @@ export async function prepareDockerE2eEnvironment(params: {
     });
     return environment;
   };
-  env.OPENCLAW_DOCKER_E2E_REPO_ROOT = params.repoRoot;
+  env.OPENCLAW_DOCKER_E2E_REPO_ROOT = manifest.sourceRoot;
+  if (manifest.upgradeBaseline) {
+    env.OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC = manifest.upgradeBaseline;
+  }
   if (manifest.candidate === null) {
+    if (params.suppliedManifestPath) {
+      throw new Error("Supplied Docker candidate manifest does not contain a package");
+    }
     return publish(Object.freeze(env));
   }
   const { package: packageCandidate, registry } = manifest.candidate;
@@ -201,6 +218,13 @@ export async function prepareDockerE2eEnvironment(params: {
               OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR: registry.dir,
               OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_CANDIDATE_VERSION: registry.candidateVersion,
               OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_MANIFEST_SHA256: registry.manifestSha256,
+            }
+          : {}),
+        ...(manifest.images
+          ? {
+              OPENCLAW_DOCKER_E2E_BARE_IMAGE: manifest.images.bare,
+              OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE: manifest.images.functional,
+              OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
             }
           : {}),
       }),
@@ -269,7 +293,7 @@ export async function runDockerE2eBatch(params: {
       cwd: params.repoRoot,
       env: {
         ...params.env,
-        OPENCLAW_DOCKER_ALL_BUILD: "1",
+        OPENCLAW_DOCKER_ALL_BUILD: params.env.OPENCLAW_DOCKER_E2E_BARE_IMAGE ? "0" : "1",
         OPENCLAW_DOCKER_ALL_FAIL_FAST: "0",
         OPENCLAW_DOCKER_ALL_LANES: laneNames.join(","),
         OPENCLAW_DOCKER_ALL_LANE_TIMEOUT_MS: String(params.commandTimeoutMs),

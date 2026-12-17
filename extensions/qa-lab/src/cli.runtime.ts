@@ -121,6 +121,7 @@ type QaScenarioRunCommandOptions = QaScenarioProviderCommandOptions & {
   concurrency?: number;
   allowFailures?: boolean;
   failFast?: boolean;
+  dockerCandidate?: string;
 };
 export type QaProfileCommandOptions = QaScenarioRunCommandOptions & {
   profile: string;
@@ -644,6 +645,7 @@ export async function runQaProfileCommand(opts: QaProfileCommandOptions) {
       alternateModel: opts.alternateModel,
       fastMode: opts.fastMode,
       failFast: opts.failFast,
+      dockerCandidate: opts.dockerCandidate,
       scenarioIds: scenarios.map((scenario) => scenario.id),
       explicitScenarioSelection: requestedScenarioIds.length > 0,
       concurrency: opts.concurrency,
@@ -784,6 +786,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
   }
   if (runner !== "host" && runner !== "multipass") {
     throw new Error(`--runner must be one of host or multipass, got "${opts.runner}".`);
+  }
+  if (opts.dockerCandidate && runner !== "host") {
+    throw new Error("--docker-candidate requires --runner host.");
   }
   if (opts.preflight === true && runner !== "host") {
     throw new Error("--preflight requires --runner host.");
@@ -929,6 +934,9 @@ export async function runQaSuiteCommand(opts: QaSuiteCommandOptions) {
     repoRoot,
     outputDir: resolveRepoRelativeOutputDir(repoRoot, opts.outputDir),
     evidenceMode: opts.evidenceMode,
+    ...(opts.dockerCandidate
+      ? { dockerCandidateManifestPath: path.resolve(opts.dockerCandidate) }
+      : {}),
     transportId,
     channelDriver,
     ...(opts.expandScenarioChannels ? { expandScenarioChannels: true } : {}),

@@ -126,6 +126,21 @@ pnpm openclaw qa run \
   --output-dir .artifacts/qa-e2e/smoke-ci-profile-dispatch
 ```
 
+Docker scenarios normally pack the current checkout. To test an existing
+candidate instead, pass its manifest to `qa run` or `qa suite`:
+
+```bash
+pnpm openclaw qa suite \
+  --scenario docker-update-restart-auth \
+  --docker-candidate /absolute/path/to/manifest.json
+```
+
+The manifest names the candidate's source checkout, package, plugin registry,
+Docker image IDs, and upgrade baseline. The run stops if the package or registry
+does not match its recorded digest, and it never repacks the candidate. When the
+manifest includes image IDs, those images must already be loaded locally.
+`--docker-candidate` requires the host runner.
+
 Use `smoke-ci` for repeatable profile proof with mock model providers and
 Crabline local provider servers. Use `release` for Stable/LTS proof against
 live channels. Use `all` only for explicit full-taxonomy evidence runs; it

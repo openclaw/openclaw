@@ -48,12 +48,15 @@ function candidateManifest(repoRoot?: string, registry = false, packageName = "c
     schema: "openclaw.qa-docker-candidate/v1",
     schemaVersion: 1,
     sourceSha: "a".repeat(40),
+    sourceRoot: repoRoot ?? "/checkout",
     candidate: repoRoot
       ? {
           package: { ...packageInfo, path: path.join(repoRoot, packageName) },
           registry: registry ? { ...registryInfo, dir: path.join(repoRoot, "registry") } : null,
         }
       : null,
+    images: null as { bare: string; functional: string } | null,
+    upgradeBaseline: null as string | null,
   };
 }
 
@@ -243,6 +246,92 @@ it("keeps prepared Docker receipts immutable and rejects launch/environment mism
     );
     expect(runCommand).not.toHaveBeenCalled();
   }
+});
+
+it("runs a supplied release candidate from its own checkout without repacking or rebuilding", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-supplied-");
+  const candidateRoot = await makeTempRepo("qa-docker-supplied-source-");
+  const manifestPath = path.join(candidateRoot, "manifest.json");
+  const images = { bare: `sha256:${"d".repeat(64)}`, functional: `sha256:${"e".repeat(64)}` };
+  const manifestBytes = JSON.stringify({
+    ...candidateManifest(candidateRoot, true),
+    images,
+    upgradeBaseline: "openclaw@2026.7.1",
+  });
+  await fs.writeFile(manifestPath, manifestBytes);
+  const scenario = makeDockerE2eScenario("one", "update-restart-auth");
+  const prepareCommand = vi.fn(async () => commandResult());
+  const captured: QaPreparedDockerEvidence[] = [];
+  const env = await prepare(repoRoot, {
+    env: {
+      OPENCLAW_CURRENT_PACKAGE_TGZ: "/stale.tgz",
+      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@latest",
+    },
+    scenarios: [scenario],
+    suppliedManifestPath: manifestPath,
+    onPrepared: (evidence) => captured.push(evidence),
+    runCommand: prepareCommand,
+  });
+  expect(prepareCommand).not.toHaveBeenCalled();
+  expect(captured[0]!.receipt.artifact.sha256).toBe(
+    createHash("sha256").update(manifestBytes).digest("hex"),
+  );
+
+  const toolingSha = "f".repeat(40);
+  const owner = createQaEvidenceInvocation({
+    scenarios: [scenario],
+    channel: null,
+    launch: {
+      ...captured[0]!.receipt.identity,
+      source: { ref: toolingSha, integrity: null },
+      package: null,
+    },
+  });
+  const runCommand = vi.fn(async (command: QaScenarioCommandExecution) => {
+    await writeSummary(command, { "update-restart-auth": 1 });
+    return commandResult(1);
+  });
+  const result = await run(repoRoot, {
+    env,
+    envMode: "replace",
+    preparedDockerEvidence: captured[0],
+    evidenceAnchors: owner.anchors,
+    scenarios: [scenario],
+    runCommand,
+  });
+  expect(runCommand.mock.calls[0]![0]).toMatchObject({
+    cwd: repoRoot,
+    env: {
+      OPENCLAW_DOCKER_ALL_BUILD: "0",
+      OPENCLAW_DOCKER_E2E_REPO_ROOT: candidateRoot,
+      OPENCLAW_DOCKER_E2E_SELECTED_SHA: "a".repeat(40),
+      OPENCLAW_CURRENT_PACKAGE_TGZ: path.join(candidateRoot, "candidate.tgz"),
+      OPENCLAW_DOCKER_E2E_BARE_IMAGE: images.bare,
+      OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE: images.functional,
+      OPENCLAW_DOCKER_E2E_REQUIRE_LOCAL_IMAGE: "1",
+      OPENCLAW_UPGRADE_SURVIVOR_BASELINE_SPEC: "openclaw@2026.7.1",
+    },
+  });
+  expect(result.results[0]?.status).toBe("fail");
+  const observed = result.evidence.occurrences.find((entry) =>
+    entry.receipts.some((receipt) => receipt.id === captured[0]!.receipt.id),
+  );
+  expect(observed?.launch.source.ref).toBe(toolingSha);
+});
+
+it("refuses a supplied manifest without a package instead of packing the checkout", async () => {
+  const repoRoot = await makeTempRepo("qa-docker-supplied-empty-");
+  const manifestPath = path.join(repoRoot, "manifest.json");
+  await fs.writeFile(manifestPath, JSON.stringify(candidateManifest()));
+  const runCommand = vi.fn(async () => commandResult());
+  await expect(
+    prepare(repoRoot, {
+      scenarios: [makeDockerE2eScenario("one", "update-restart-auth")],
+      suppliedManifestPath: manifestPath,
+      runCommand,
+    }),
+  ).rejects.toThrow("does not contain a package");
+  expect(runCommand).not.toHaveBeenCalled();
 });
 
 describe("qa test file scenario runner", () => {

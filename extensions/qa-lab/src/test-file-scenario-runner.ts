@@ -275,8 +275,14 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
     params.evidenceAnchors?.[0]?.launch ?? (await captureQaEvidenceLaunchIdentity(params.repoRoot));
   if (params.preparedDockerEvidence) {
     assertQaPreparedDockerEnvironment(params.preparedDockerEvidence, env);
-    const candidateRef = params.preparedDockerEvidence.receipt.identity.source.ref;
-    if (launch.source.ref && candidateRef && launch.source.ref !== candidateRef) {
+    const { origin, receipt } = params.preparedDockerEvidence;
+    const candidateRef = receipt.identity.source.ref;
+    if (
+      origin === "checkout" &&
+      launch.source.ref &&
+      candidateRef &&
+      launch.source.ref !== candidateRef
+    ) {
       throw new Error("Docker candidate source differs from the captured invocation source");
     }
   }

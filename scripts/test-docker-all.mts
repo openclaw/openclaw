@@ -1363,7 +1363,7 @@ async function prepareDockerCandidate(
   try {
     fs.writeFileSync(
       manifestPath,
-      `${JSON.stringify({ schema: "openclaw.qa-docker-candidate/v1", schemaVersion: 1, sourceSha, candidate }, null, 2)}\n`,
+      `${JSON.stringify({ schema: "openclaw.qa-docker-candidate/v1", schemaVersion: 1, sourceSha, sourceRoot: ROOT_DIR, candidate, images: null, upgradeBaseline: null }, null, 2)}\n`,
     );
   } catch (error) {
     recordPublicationFailure(error);

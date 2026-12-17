@@ -1265,6 +1265,7 @@ async function runUnifiedQaSuite(params: {
         outputDir,
         repoRoot,
         scenarios: scriptScenarios,
+        suppliedManifestPath: params.runParams?.dockerCandidateManifestPath,
         onPrepared: (evidence) => {
           preparedDockerEvidence = evidence;
         },
