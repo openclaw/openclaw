@@ -4,7 +4,6 @@ import {
   requireSuccessfulPersistedNativeCommandExecution,
 } from "./gateway-codex-harness.command-evidence.live-helpers.js";
 import {
-  buildCodexHarnessAgents,
   CODEX_HARNESS_MAX_LARGE_OUTPUT_BYTES,
   isExpectedCodexModelsCommandText,
   isExpectedCodexStatusCommandText,
@@ -12,9 +11,12 @@ import {
   isRetryableCodexHarnessLiveError,
   isStrictExpectedCodexModelsCommandText,
   requireSuccessfulNativeCommandExecution,
-  resolveCodexHarnessNativeSession,
   shouldUseCodexHarnessSubagentOnlyFastPath,
 } from "./gateway-codex-harness.live-helpers.js";
+import {
+  buildCodexHarnessAgents,
+  resolveCodexHarnessNativeSession,
+} from "./gateway-codex-harness.session.live-helpers.js";
 
 it.each(["low", "max"] as const)(
   "keeps Luna fanout separate from native V2 at %s",

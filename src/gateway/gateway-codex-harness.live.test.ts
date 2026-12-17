@@ -67,7 +67,6 @@ import {
 } from "./gateway-cli-backend.live-helpers.js";
 import { requireSuccessfulNativeCommandCompactionEvidence } from "./gateway-codex-harness.command-evidence.live-helpers.js";
 import {
-  buildCodexHarnessAgents,
   buildCodexHarnessAppServerArgs,
   buildCodexHarnessLargeOutputCommand,
   CODEX_HARNESS_MAX_LARGE_OUTPUT_BYTES,
@@ -76,9 +75,9 @@ import {
   isExpectedYieldedAgentTimeout,
   isRetryableCodexHarnessLiveError,
   isStrictExpectedCodexModelsCommandText,
-  resolveCodexHarnessNativeSession,
   shouldUseCodexHarnessSubagentOnlyFastPath,
 } from "./gateway-codex-harness.live-helpers.js";
+import * as sessionSetup from "./gateway-codex-harness.session.live-helpers.js";
 import {
   assertCronJobMatches,
   assertCronJobVisibleViaCli,
@@ -210,7 +209,7 @@ const describeDisabled = LIVE && !CODEX_HARNESS_LIVE ? describe : describe.skip;
 const CODEX_HARNESS_TIMEOUT_MS = CODEX_HARNESS_RESTART_STRESS ? 3_600_000 : 900_000;
 const CODEX_HARNESS_MODEL = process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? "openai/gpt-5.6-luna";
 const nativeSession = CODEX_HARNESS_SUBAGENT_PROBE
-  ? resolveCodexHarnessNativeSession(CODEX_HARNESS_MODEL, CODEX_HARNESS_THINKING)
+  ? sessionSetup.resolveCodexHarnessNativeSession(CODEX_HARNESS_MODEL, CODEX_HARNESS_THINKING)
   : undefined;
 const GATEWAY_CONNECT_TIMEOUT_MS = 60_000;
 // Request-local tool observation requires a negotiated capability, even for admin clients.
@@ -494,7 +493,7 @@ async function writeLiveGatewayConfig(params: {
         },
       },
     },
-    agents: buildCodexHarnessAgents({
+    agents: sessionSetup.buildCodexHarnessAgents({
       workspace: params.workspace,
       modelKey: params.modelKey,
       nativeModel: params.nativeModel,
