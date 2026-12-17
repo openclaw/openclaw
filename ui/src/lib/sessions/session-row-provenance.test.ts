@@ -102,6 +102,7 @@ describe("session row provenance", () => {
       const expectedDetails = structuredClone(details);
       const descriptor = row({
         ...details,
+        channel: "example",
         updatedAt: 100,
         snapshotAt: 100,
         label: "Before",
@@ -113,6 +114,7 @@ describe("session row provenance", () => {
       provenance.observeReadRow(reads[1], 2);
       const merged = provenance.mergeRow(reads[0], reads[1]);
       expect(merged).toMatchObject({ label: "Current", ...expectedDetails });
+      expect(merged.channel).toBe(rowMode === "dashboard" ? "example" : undefined);
 
       const cleared = row({ updatedAt: 300, snapshotAt: 300, label: "Current" });
       provenance.observeReadRow(cleared, 3);
