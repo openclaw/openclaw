@@ -12,20 +12,25 @@ export function createDictationAudio(): DictationAudio {
     setDictationAudioEnabled(false);
   });
   let clip: { wavBase64: string } | undefined = { wavBase64: "clip" };
+  let length = clip.wavBase64.length;
   return {
     consent: expectDefined(dictationAudioConsent(), "consent"),
     get wavBase64Length() {
-      return clip?.wavBase64.length ?? 0;
+      return length;
     },
     get available() {
       return clip !== undefined;
     },
-    discard() {
+    releaseSamples() {
       clip = undefined;
+    },
+    discard() {
+      this.releaseSamples();
+      length = 0;
     },
     take() {
       const payload = clip;
-      clip = undefined;
+      this.discard();
       return payload;
     },
   };

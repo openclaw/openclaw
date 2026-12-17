@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { setDictationAudioEnabled } from "../../app/settings.ts";
+import * as dialogs from "../../components/confirm-dialog.ts";
 import { i18n } from "../../i18n/index.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { normalizeStoredQueueItem } from "../../lib/chat/outbox-store-codec.ts";
@@ -111,7 +112,7 @@ it.each(["app", "work", "resume"])(
 
 async function holdDictationPreflight(onHandoff?: (host: ChatHost) => void) {
   const dictationAudio = createDictationAudio();
-  const support = createDeferred<{ supported: boolean }>();
+  const support = createDeferred<{ supported: boolean; maxRequestBytes?: number }>();
   const send = vi.fn().mockResolvedValue({ status: "started" });
   const sessionKey = "agent:main:dictation-preflight";
   const sessionId = "idle-session";
@@ -142,8 +143,8 @@ async function holdDictationPreflight(onHandoff?: (host: ChatHost) => void) {
   });
   expect(send).not.toHaveBeenCalled();
   const item = expectDefined(host.chatQueue[0], "pending transcript");
-  async function release(supported: boolean) {
-    support.resolve({ supported });
+  async function release(supported: boolean, maxRequestBytes?: number) {
+    support.resolve({ supported, maxRequestBytes });
     await submitting;
     expect(chatOutboxOwner(host).admissions.has({ sessionKey, agentId: item.agentId })).toBe(false);
   }
@@ -431,6 +432,52 @@ describe.each(["cancel", "submit"])("queued editor %s", (action) => {
     );
   });
 });
+
+it.each(["save edit", "save after reconnect", "keep draft", "send text"])(
+  "respects a queued editor already open when a size limit arrives: %s",
+  async (action) => {
+    const choice = vi.spyOn(dialogs, "showConfirmDialog").mockResolvedValue(action === "send text");
+    onTestFinished(() => choice.mockRestore());
+    const pending = await holdDictationPreflight();
+    const { host, item, send, release } = pending;
+    expect(beginQueuedMessageEdit(host, item.id)).toBe("started");
+    const settled = release(true, 4);
+    await afterMicrotasks();
+    expect(choice).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(pending.dictationAudio.available).toBe(false);
+    if (action === "save after reconnect") {
+      host.connected = false;
+      host.connectionEpoch++;
+      markQueuedChatSendsWaitingForReconnect(host);
+      await settled;
+      host.connected = true;
+      await resumeStoredChatOutboxes(host);
+      expect(send).not.toHaveBeenCalled();
+    }
+    const save = action === "save edit" || action === "save after reconnect";
+    if (save) {
+      expect(updateQueuedMessageEdit(host, "Use these words")).toBe(true);
+      await handleSendChat(host, "Use these words", { resumeQueuedMessageEditId: item.id });
+    } else {
+      expect(cancelQueuedMessageEdit(host)).toBe(true);
+    }
+    await settled;
+    await resumeStoredChatOutboxes(host);
+    expect(choice).toHaveBeenCalledTimes(save ? 0 : 1);
+    expect(host.chatQueuedEdit).toBeNull();
+    if (action === "keep draft") {
+      expect(send).not.toHaveBeenCalled();
+      expect(host.chatMessage).toBe(item.text);
+      expect(host.chatQueue).toEqual([]);
+      return;
+    }
+    await expectRetiredDictation(pending);
+    const payload = findChatSendPayload(host);
+    expect(payload.message).toBe(save ? "Use these words" : item.text);
+    expect(payload).not.toHaveProperty("dictationAudio");
+  },
+);
 
 it.each(["pending", "supported", "unsupported", "edited", "revoked"])(
   "requires explicit text retry after reconnect and edit cancellation: %s",

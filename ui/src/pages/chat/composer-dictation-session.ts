@@ -42,8 +42,12 @@ export class DictationClip {
     this.stopListening = listen(consent, "abort", this.discard, { once: true });
   }
 
-  readonly discard = () => {
+  releaseSamples() {
     this.frames = undefined;
+  }
+
+  readonly discard = () => {
+    this.releaseSamples();
     this.length = 0;
     this.stopListening();
   };
@@ -54,7 +58,7 @@ export class DictationClip {
     }
     this.length += samples.length * 2;
     if (this.wavBase64Length > Math.min(this.maxPayload, MAX_PAYLOAD_BYTES)) {
-      this.frames = undefined;
+      this.releaseSamples();
       return;
     }
     this.frames.push(floatToPcm16(samples));

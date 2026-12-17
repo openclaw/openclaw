@@ -36,6 +36,7 @@ export type DictationAudio = {
   readonly consent: AbortSignal;
   readonly available: boolean;
   readonly wavBase64Length: number;
+  releaseSamples(): void;
   discard(): void;
   take(): { wavBase64: string } | undefined;
 };
@@ -134,14 +135,17 @@ export class DictationSubmission {
       this.discard();
       return false;
     }
-    if (!this.eligible || this.interrupted) {
-      return false;
-    }
     if (
-      !this.clip.available ||
+      this.clip.available &&
       this.clip.wavBase64Length + new TextEncoder().encode(JSON.stringify(message)).byteLength >
         maxBytes
     ) {
+      this.clip.releaseSamples();
+    }
+    if (!(await this.awaitHandoff()) || !this.eligible) {
+      return false;
+    }
+    if (!this.clip.available) {
       await this.confirmTextOnly(signal);
       return false;
     }

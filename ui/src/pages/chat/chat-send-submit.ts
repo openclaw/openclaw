@@ -781,7 +781,7 @@ export async function handleSendChat(
             hold.signal,
           );
           const current = pendingRecordingRow();
-          if (!current) {
+          if (!current || editing()) {
             return false;
           }
           queued = current;
@@ -793,8 +793,6 @@ export async function handleSendChat(
           }
           if (supported && canSendRecording()) {
             dictationAudio = recording;
-          } else if (editing()) {
-            return false;
           }
         }
       }
