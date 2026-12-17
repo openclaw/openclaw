@@ -379,7 +379,7 @@ export async function hasLegacyStateSources(
         if (source.status === "present" && source.size > 0) {
           const rows = await inspectSharedAuthLegacyRowsReadOnlyAsync(sourcePath, {
             artifactPreservingReadOnly: hasRollbackJournal(sourcePath),
-            ...(skipCorruptAgentStores && { agentId: ownerId }),
+            ...(skipCorruptAgentStores && { agentId: ownerId ?? "main" }),
           }).catch((error: unknown) => {
             if (skipCorruptAgentStores && error instanceof AgentDatabaseAdmissionError) {
               return { store: null, state: null };

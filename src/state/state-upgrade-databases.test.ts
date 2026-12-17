@@ -232,6 +232,24 @@ function openCurrentStores(root: string, sql: string) {
   };
 }
 
+it("skips a corrupt legacy main auth source at Gateway start beside a fresh agent", async () => {
+  const root = dirs.make("state-boundary-legacy-main-corrupt-");
+  const { state, main, stores } = openCurrentStores(root, "CREATE TABLE rig (v)");
+  state.db
+    .prepare("INSERT INTO config_machine_state VALUES ('auth.sharedStore', ?, 1)")
+    .run(JSON.stringify({ location: "legacy-main" }));
+  stores.forEach((db) => db.close());
+  fs.writeFileSync(main.file, Buffer.alloc(4096, "X"));
+  const env = { OPENCLAW_STATE_DIR: root };
+  const config = { agents: { entries: { main: {}, pending: {} } } };
+  await expect(discoverDatabases(root, config, env)).rejects.toThrow("Cannot inspect database");
+  const { targets } = await discoverDatabases(root, config, env, { skipCorruptAgentStores: true });
+  expect(targets.map((target) => target.path)).not.toContain(main.file);
+  expect(listAgentDatabaseAdmissionRefusals({ env })).toEqual([
+    expect.objectContaining({ agentId: "main" }),
+  ]);
+});
+
 it("inventories live stores in place during the update check while a writer commits", async () => {
   const root = dirs.make("state-boundary-in-place-");
   const sql = "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0; CREATE TABLE rig (v)";
