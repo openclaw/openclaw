@@ -223,6 +223,18 @@ function retireKilledSubagentObligations(entry: SubagentRunRecord): Promise<void
   });
 }
 
+function detachAnsweredMessageWaitRequester(entry: SubagentRunRecord): Promise<void> {
+  return subagentLifecycleController.retireSubagentObligations(
+    entry,
+    () => {
+      if (!isSameSubagentRunOwner(subagentRuns.get(entry.runId), entry)) {
+        throw new Error("Answered subagent message wait changed before requester detach.");
+      }
+    },
+    { detachRequester: true },
+  );
+}
+
 const settlingKillOwners = new Map<string, { owners: number; deferred: boolean }>();
 
 export async function withSubagentKillOwner<T>(
@@ -423,6 +435,7 @@ const subagentSweeper = createSubagentRegistrySweeper({
   callGateway: callSubagentRegistryGateway,
   retireSupersededRun: retireSupersededSubagentRun,
   retireObligations: retireKilledSubagentObligations,
+  detachRequester: detachAnsweredMessageWaitRequester,
   deliverLateExecCompletion: (entry) =>
     activeGatewayContextResolver
       ? deliverLateExecCompletion(entry, activeGatewayContextResolver)
@@ -442,6 +455,7 @@ const subagentListener = createSubagentRegistryListener({
       childAgentId: entry.childAgentId,
     }),
   completeSubagentRunWithRecovery: completionRuntime.completeSubagentRunWithRecovery,
+  detachRequester: detachAnsweredMessageWaitRequester,
 });
 
 const subagentRunManager = createSubagentRunManager({
@@ -627,6 +641,7 @@ export async function settleRestartRetainedSubagentRun(childSessionKey: string):
       runId: entry.runId,
       entry,
       complete: completeSubagentRunWithRecovery,
+      detachRequester: detachAnsweredMessageWaitRequester,
       processStartedAt: Number.POSITIVE_INFINITY,
     });
     return;
