@@ -15,7 +15,7 @@ function installTabAudio(initiallyMuted: boolean): void {
   const media = new Set<HTMLMediaElement>();
   const silenced = new WeakSet<HTMLMediaElement>();
   const prototype = HTMLMediaElement.prototype;
-  const setMuted = Object.getOwnPropertyDescriptor(prototype, "muted")!.set!;
+  const mutedProperty = Object.getOwnPropertyDescriptor(prototype, "muted")!;
   Object.defineProperty(prototype, "muted", {
     set(this: HTMLMediaElement, value: boolean) {
       silenced.delete(this);
@@ -23,7 +23,7 @@ function installTabAudio(initiallyMuted: boolean): void {
         silenced.add(this);
         return;
       }
-      setMuted.call(this, value);
+      mutedProperty.set!.call(this, value);
     },
   });
   const outputs = new Map<AudioContext, { gain: GainNode; meter: AnalyserNode }>();
@@ -36,9 +36,9 @@ function installTabAudio(initiallyMuted: boolean): void {
       const stopped = element.paused || element.ended;
       if (muted && !stopped && !element.muted) {
         silenced.add(element);
-        setMuted.call(element, true);
+        mutedProperty.set!.call(element, true);
       } else if ((!muted || stopped) && silenced.delete(element)) {
-        setMuted.call(element, false);
+        mutedProperty.set!.call(element, false);
       }
       if (stopped) {
         media.delete(element);
@@ -87,13 +87,13 @@ function installTabAudio(initiallyMuted: boolean): void {
     observe(this);
     return result;
   };
-  const setAutoplay = Object.getOwnPropertyDescriptor(prototype, "autoplay")!.set!;
+  const autoplayProperty = Object.getOwnPropertyDescriptor(prototype, "autoplay")!;
   Object.defineProperty(prototype, "autoplay", {
     set(this: HTMLMediaElement, value: boolean) {
       if (value) {
         this.addEventListener("play", onPlay);
       }
-      setAutoplay.call(this, value);
+      autoplayProperty.set!.call(this, value);
     },
   });
   const connect: AudioNode["connect"] = Reflect.get(AudioNode.prototype, "connect");

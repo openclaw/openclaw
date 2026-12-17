@@ -93,9 +93,9 @@ describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
         path: "/tabs",
         query: { profile },
       });
-      const tab = (tabs.body as { tabs: { targetId: string; muted?: boolean }[] }).tabs.find(
-        (entry) => entry.muted,
-      );
+      const tab = (
+        tabs.body as { tabs: { targetId: string; tabId: string; muted?: boolean }[] }
+      ).tabs.find((entry) => entry.muted);
       expect(tab).toBeDefined();
       const agentPage = await getPageForTargetId({
         cdpUrl: `http://127.0.0.1:${port}`,
@@ -126,7 +126,7 @@ describe.runIf(process.env.OPENCLAW_BROWSER_INVOCATION_E2E === "1")(
         method: "POST",
         path: "/tabs/mute",
         query: { profile },
-        body: { targetId: tab!.targetId, muted: false },
+        body: { targetId: tab!.tabId, muted: false },
       });
       expect(result.status).toBe(200);
       expect(

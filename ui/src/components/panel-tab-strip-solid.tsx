@@ -271,7 +271,9 @@ function TabGroupView<T extends SolidPanelTabStripTab>(
                       aria-label={`${audio().label}: ${tab().label}`}
                       onClick={() => void audio().toggle()}
                     >
-                      <Icon name={audio().muted ? "volumeX" : "volume2"} />
+                      <Icon
+                        name={audio().muted ? "volumeX" : audio().audible ? "volume2" : "volume"}
+                      />
                     </button>
                   )}
                 </Show>

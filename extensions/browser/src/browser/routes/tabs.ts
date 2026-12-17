@@ -323,15 +323,10 @@ export function registerBrowserTabRoutes(app: BrowserRouteRegistrar, ctx: Browse
       mapTabError: true,
       run: async (profileCtx, signal) => {
         const { profile } = profileCtx;
-        const target = { cdpUrl: profile.cdpUrl, targetId };
+        const tab = resolveBrowserTabOrThrow(targetId, await profileCtx.listTabs({ signal }));
+        const target = { cdpUrl: profile.cdpUrl, targetId: tab.targetId };
         if (!isLocalManagedProfile(profile) || !tabAudio(target)) {
           return jsonError(res, 501, "Tab audio is unavailable");
-        }
-        const tab = (await profileCtx.listTabs({ signal })).find(
-          (entry) => entry.targetId === targetId,
-        );
-        if (!tab) {
-          throw new BrowserTabNotFoundError();
         }
         await assertBrowserNavigationResultAllowed({
           url: tab.url,

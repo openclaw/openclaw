@@ -615,7 +615,7 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       void snapshots.refreshTabs(client, () => operations.captureClient() === client);
     },
 
-    async muteTab(targetId: string, muted: boolean): Promise<void> {
+    muteTab: async (targetId: string, muted: boolean): Promise<void> => {
       await panel.runAction(async (client) => {
         const audio = await muteBrowserTab(client, targetId, muted);
         if (operations.captureClient() === client) {
