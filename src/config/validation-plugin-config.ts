@@ -333,6 +333,7 @@ export function validateExplicitPluginConfig(params: {
               mapJsonSchemaIssueToConfigIssue(
                 error,
                 ["plugins", "entries", entryId, "config"],
+                entry?.config,
                 `invalid config: ${error.message}`,
               ),
             );

@@ -1,4 +1,4 @@
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { asOptionalObjectRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { z } from "zod";
 import type { JsonSchemaValidationError } from "../plugins/schema-validator.js";
 import { unsupportedSecretRefSurfacePolicy } from "../secrets/unsupported-surface-policy.js";
@@ -28,6 +28,7 @@ export function withConfigIssuePath(
 export function mapJsonSchemaIssueToConfigIssue(
   error: JsonSchemaValidationError,
   base: readonly ConfigPathSegment[],
+  value: unknown,
   message: string,
   pluginId?: string,
 ): ConfigValidationIssue {
@@ -39,9 +40,16 @@ export function mapJsonSchemaIssueToConfigIssue(
     allowedValuesHiddenCount: error.allowedValuesHiddenCount,
   };
   const keys = error.additionalProperties;
-  return keys && error.valuePath
-    ? withConfigIssuePath(issue, [...base, ...error.valuePath], { keys, pluginId })
-    : issue;
+  if (!keys || !error.valuePath) {
+    return issue;
+  }
+  const segments = [...base];
+  let parent = value;
+  for (const key of error.valuePath) {
+    segments.push(Array.isArray(parent) ? Number(key) : key);
+    parent = asOptionalObjectRecord(parent)?.[key];
+  }
+  return withConfigIssuePath(issue, segments, { keys, pluginId });
 }
 
 function appendNumericBoundHint(message: string, record: z.core.$ZodIssue): string {

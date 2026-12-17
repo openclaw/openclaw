@@ -184,6 +184,13 @@ describe("config validation metadata", () => {
     );
   });
 
+  it("distinguishes a numeric channel key from an array index in an unknown setting path", () => {
+    install(feishuPlugin(objectSchema({ "0": { type: "array", items: objectSchema({}) } })));
+    const result = validateFeishu({ "0": [{ typo: true }] });
+    assert(!result.ok);
+    expect(result.issues[0]?.pathSegments).toEqual(["channels", "feishu", "0", 0]);
+  });
+
   it.each([false, true])("materializes plugin defaults only in normal mode=%s", (materialized) => {
     const loadPluginMetadataSnapshot = vi.fn(() => ({
       manifestRegistry: pluginDefaultsRegistry(),

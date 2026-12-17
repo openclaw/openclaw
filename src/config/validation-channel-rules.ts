@@ -192,6 +192,7 @@ export function collectRawBundledChannelConfigIssues(
         mapJsonSchemaIssueToConfigIssue(
           error,
           ["channels", channelId],
+          config.channels[channelId],
           appendChannelSchemaEnumHint("invalid config: " + message, error, entry.uiHints),
         ),
       );

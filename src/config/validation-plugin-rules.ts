@@ -439,6 +439,7 @@ export function validatePreparedConfigWithPlugins(
                   mapJsonSchemaIssueToConfigIssue(
                     error,
                     base,
+                    entry.params,
                     `invalid model params: ${error.message}`,
                   ),
                 ),
@@ -579,6 +580,7 @@ export function validatePreparedConfigWithPlugins(
             mapJsonSchemaIssueToConfigIssue(
               error,
               ["channels", trimmed],
+              config.channels[trimmed],
               appendChannelSchemaEnumHint(
                 `${prefix}: ${error.message}`,
                 error,
