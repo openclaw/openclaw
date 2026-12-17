@@ -172,7 +172,7 @@ describe("model route compatibility", () => {
         ...stores,
         preparedModelRuntime,
         skipAgentDiscovery: true,
-        authProfileMode: "api-key",
+        authProfileMode: "api_key",
         runtimeHooks: {
           ...resolveRuntimeHooks({ skipProviderRuntimeHooks: true }),
           prepareProviderDynamicModel: async () => {
