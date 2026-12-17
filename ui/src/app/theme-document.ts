@@ -8,6 +8,7 @@ import {
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
 import { configuredUiDevGateway } from "../dev-gateway.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
+import { resolveControlUiDocumentMode } from "./approval-deep-link.ts";
 import { resolveControlUiPaths } from "./browser.ts";
 import { parseImportedCustomTheme } from "./custom-theme.ts";
 import { documentPreferencesForConnection } from "./document-preferences.ts";
@@ -35,7 +36,8 @@ function initializeDocumentTheme(): void {
   const storage = getSafeLocalStorage();
   const remote = isRemoteControlUiIngress();
   const defaults = deriveDefaultGatewayUrl();
-  const resourceBasePath = resolveControlUiPaths(location.pathname)[1];
+  const [basePath, resourceBasePath] = resolveControlUiPaths(location.pathname);
+  const documentMode = resolveControlUiDocumentMode(location.pathname, basePath);
   const hash = new URLSearchParams(location.hash.replace(/^#/, ""));
   const query = new URLSearchParams(location.search);
   const { auth: nativeAuth } = readNativeControlAuth(location.hash, remote);
@@ -49,6 +51,7 @@ function initializeDocumentTheme(): void {
   const stored = source?.parsed;
   const gatewayUrl =
     target ??
+    (documentMode ? defaults.effectiveUrl : undefined) ??
     (source?.gatewayUrl === defaults.pageUrl ? defaults.effectiveUrl : source?.gatewayUrl) ??
     defaults.effectiveUrl;
   const nativeIOS = nativeEmbedHost()?.platform === "ios";

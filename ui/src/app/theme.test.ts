@@ -7,6 +7,7 @@ import {
   createThemePaletteFixture,
 } from "../../../test/helpers/theme-fixture.ts";
 import { inlineControlUiDocumentTheme } from "../../config/control-ui-document-theme.ts";
+import { normalizeControlUiBuildInfo } from "../build-info-normalizers.ts";
 import { normalizeThemePalette } from "./theme-palette.ts";
 import { parseThemeSelection, resolveTheme, type ThemeName } from "./theme.ts";
 
@@ -120,8 +121,74 @@ const localCustom = {
   dark: normalizeThemePalette("dark", palette, undefined),
 };
 
+it.each([undefined, "wss://remote.example.test/control"])(
+  "uses the app's development gateway and palette path before first paint: %s",
+  async (target) => {
+    vi.stubEnv("OPENCLAW_UI_DEV_GATEWAY_URL", target ?? "");
+    const { default: createConfig } = await import("../../vite.config.ts");
+    try {
+      const config = createConfig({
+        command: "serve",
+        buildInfo: normalizeControlUiBuildInfo(undefined),
+      });
+      const plugin = config.plugins?.find(
+        (entry) =>
+          entry &&
+          typeof entry === "object" &&
+          "name" in entry &&
+          entry.name === "control-ui-document-theme",
+      );
+      if (
+        !plugin ||
+        typeof plugin !== "object" ||
+        !("transformIndexHtml" in plugin) ||
+        typeof plugin.transformIndexHtml !== "object"
+      ) {
+        throw new Error("The development document theme transform is missing");
+      }
+      const html = await plugin.transformIndexHtml.handler(
+        await readFile(new URL("../../index.html", import.meta.url), "utf8"),
+        { path: "/settings/appearance", filename: "ui/index.html" },
+      );
+      if (typeof html !== "string") {
+        throw new Error("The development document theme transform did not return HTML");
+      }
+      const page = new JSDOM(html, {
+        url: "http://localhost:5173/settings/appearance",
+        runScripts: "dangerously",
+        beforeParse(window) {
+          window.localStorage.setItem(
+            `openclaw.control.settings.v1:${target ?? "ws://localhost:18789"}`,
+            JSON.stringify({ theme: "rose", themeMode: "light" }),
+          );
+        },
+      });
+      try {
+        expect(page.window.document.documentElement.dataset.theme).toBe("rose-light");
+        const paletteLink = page.window.document.getElementById("openclaw-theme-palette-rose");
+        expect(paletteLink?.getAttribute("href")).toBe(
+          target
+            ? `/__openclaw_dev_gateway__/${encodeURIComponent(target)}/control/themes/rose.css`
+            : "/themes/rose.css",
+        );
+      } finally {
+        page.window.close();
+      }
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  },
+);
+
 it.each([
   { name: "profile dynamic theme", local: { theme: "claw" }, expected: "custom-light" },
+  {
+    name: "page-bound approval with another gateway selected",
+    local: { theme: "claw" },
+    pathname: "/approve/synthetic-request",
+    otherGateway: true,
+    expected: "custom-light",
+  },
   {
     name: "pending selection",
     local: { theme: "claw" },
@@ -150,7 +217,7 @@ it.each([
   },
 ])(
   "uses shared reconciliation before first paint: $name",
-  ({ local, pending, retained, previous, expected }) => {
+  ({ local, pending, retained, previous, pathname, otherGateway, expected }) => {
     const config = {
       basePath: "",
       preferences: {
@@ -164,11 +231,21 @@ it.each([
       `<html lang="en" data-openclaw-bootstrap-config='${JSON.stringify(config)}'>`,
     );
     const page = new JSDOM(html, {
-      url: "https://gateway.example/",
+      url: `https://gateway.example${pathname ?? "/"}`,
       runScripts: "dangerously",
       beforeParse(window) {
         window.matchMedia = () => ({ matches: false }) as MediaQueryList;
         window.localStorage.setItem(settingsKey, JSON.stringify({ ...local, themeMode: "dark" }));
+        if (otherGateway) {
+          window.localStorage.setItem(
+            `openclaw.control.currentGateway.v1:${scope}`,
+            "wss://other.example",
+          );
+          window.localStorage.setItem(
+            "openclaw.control.settings.v1:wss://other.example",
+            JSON.stringify({ theme: "rose", themeMode: "dark" }),
+          );
+        }
         if (pending) {
           window.localStorage.setItem(
             `openclaw.control.serverPrefs.pending.v1:${profileScope}`,

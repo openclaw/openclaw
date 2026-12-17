@@ -795,6 +795,12 @@ export default function controlUiViteConfig(
     options.command === "serve"
       ? createControlUiDevGateway(process.env.OPENCLAW_UI_DEV_GATEWAY_URL)
       : undefined;
+  const runtimeDefines = {
+    ...controlUiRuntimeDefines(options.command, buildInfo),
+    "globalThis.OPENCLAW_UI_DEV_GATEWAY": devGateway
+      ? JSON.stringify(devGateway.gateway)
+      : "undefined",
+  };
   const staticImports = new Map<string, readonly string[]>();
   const styledChunks = new Set<string>();
   const parallelStyleTargets = new Set<string>();
@@ -852,12 +858,7 @@ export default function controlUiViteConfig(
         output: { codeSplitting: false },
       },
     },
-    define: {
-      ...controlUiRuntimeDefines(options.command, buildInfo),
-      "globalThis.OPENCLAW_UI_DEV_GATEWAY": devGateway
-        ? JSON.stringify(devGateway.gateway)
-        : "undefined",
-    },
+    define: runtimeDefines,
     publicDir: path.resolve(here, "public"),
     css: {
       postcss: {
@@ -908,7 +909,10 @@ export default function controlUiViteConfig(
     plugins: [
       {
         name: "control-ui-document-theme",
-        transformIndexHtml: { order: "pre", handler: inlineControlUiDocumentTheme },
+        transformIndexHtml: {
+          order: "pre",
+          handler: (html) => inlineControlUiDocumentTheme(html, runtimeDefines),
+        },
       },
       controlUiSolidPlugin(),
       peleClassicBundlePlugin(),

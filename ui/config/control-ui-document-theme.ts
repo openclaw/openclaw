@@ -1,7 +1,10 @@
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
-export async function inlineControlUiDocumentTheme(html: string): Promise<string> {
+export async function inlineControlUiDocumentTheme(
+  html: string,
+  define: Record<string, string> = {},
+): Promise<string> {
   const root = fileURLToPath(new URL("../../", import.meta.url));
   const result = await build({
     absWorkingDir: root,
@@ -12,7 +15,7 @@ export async function inlineControlUiDocumentTheme(html: string): Promise<string
     platform: "browser",
     target: "es2022",
     minify: true,
-    define: { "import.meta.env.MODE": '"production"' },
+    define: { "import.meta.env.MODE": '"production"', ...define },
   });
   return html.replace(
     "/* control-ui-document-theme */",
