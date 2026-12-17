@@ -380,14 +380,13 @@ it("auto-reviews an absolute direct command through real node preparation and ex
   expect(invokeCount).toBe(1);
 });
 
-it("keeps directory-changing node payloads one-shot inside the prepared shell", async () => {
+it("rejects an unbindable directory-changing node payload before approval or dispatch", async () => {
   resolveDecision({ decision: "deny" });
   savePolicy({ security: "allowlist", ask: "on-miss" });
   await expect(executeWithApproval({ command: "cd /tmp && /bin/pwd" })).rejects.toThrow(
-    "user-denied",
+    "cannot safely bind",
   );
-  const approval = rpc.mock.calls.find(([method]) => method === "exec.approval.request")?.[2];
-  expect(approval?.unavailableDecisions).toContain("allow-always");
+  expect(calledRpc("exec.approval.request")).toBe(false);
   expect(invokeCount).toBe(0);
 });
 
