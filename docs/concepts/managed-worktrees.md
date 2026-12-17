@@ -1094,10 +1094,9 @@ scan sets `bytesComplete` to false. Shared file extents can keep some of those b
 allocated after deletion.
 
 The Gateway sweeps for retired artifacts at startup and every five minutes,
-independently of paced logical cleanup. The sweep handles already-retired
-directories first and stops taking more candidates after four minutes so other
-Gateway maintenance can run between sweeps. The next sweep continues with the
-remaining candidates before revisiting earlier skips. Other orphan removals
+independently of paced logical cleanup. After four minutes, cleanup stops starting
+new checks. Later sweeps resume where they stopped. When snapshots are waiting,
+every fourth sweep gives them priority over checkout deletion. Other orphan removals
 still share the logical removal rate limit and host I/O backoff. The batch log
 reports deletions, the remaining count from the sweep's directory inventory,
 and reasons for skipped entries.
@@ -1136,7 +1135,7 @@ Idle artifact sweeps skip the allocation lease when all observed checkout direct
 
 If checkout deletion fails or is interrupted, OpenClaw preserves the completed capture at `refs/openclaw/removals/<id>`. A later removal refuses to replace that capture with files from a possibly partial checkout. Preserve the remaining files, recorded branch, snapshot refs, and shared-state database for recovery. Inspect the original removal error and Git worktree registration before attempting cleanup; do not repeatedly force removal or prune registrations. A normal completed removal, successful restore, or snapshot expiry clears this recovery ref. A failure after checkout removal can leave its branch retained and require operator reconciliation before restore can recreate that branch.
 
-Snapshot expiry retires the snapshot and its associated recovery refs in one Git transaction. If Git cannot lock a ref or an observed snapshot or restore receipt has changed, the transaction preserves all of those refs and cleanup reports the failure for a later retry. Existing snapshots use this behavior after an update without a migration.
+Scheduled cleanup pauses between snapshots when time runs out. Failed expiry checks normally wait 30 minutes before retry. Manual cleanup can retry immediately. Git retires each snapshot and its recovery refs together. If a lock fails or the snapshot or restore receipt changes, cleanup reports the failure and preserves all those refs. No migration is needed.
 
 For an interrupted **ordinary clean snapshot** removal, use the exact pending commit:
 
