@@ -245,3 +245,38 @@ it.each([true, false])("resets a changed sliced export (rendered pages: %s)", as
     }
   });
 });
+
+it("keeps automation delivery mirrors out of ingestion renders of SQLite transcripts", async () => {
+  await withOpenClawTestState({ label: "session-memory-entry-automation" }, async (state) => {
+    const scope = scopeFor(path.join(state.sessionsDir(), "sessions.json"), "automation");
+    replaceSessionEntrySync(scope, { sessionId: scope.sessionId, updatedAt: 1 });
+    expect(
+      replaceTranscriptEventsSync(scope, [
+        userEvent("question", "Plant the tomatoes by the fence."),
+        { type: "message", id: "answer", message: { role: "assistant", content: "Noted." } },
+        {
+          type: "message",
+          id: "digest",
+          message: {
+            role: "assistant",
+            content: "Cron digest delivered.",
+            openclawAutomation: { kind: "cron", jobId: "daily-digest", runId: "run-1" },
+          },
+        },
+      ]),
+    ).toBe(true);
+    const read = async (forIngestion: boolean) =>
+      await collectSessionMemoryEntries([
+        { absPath: scope.sessionKey, options: { ...scope, forIngestion } },
+      ]);
+
+    expect(await read(true)).toMatchObject([
+      contentEntry("User: Plant the tomatoes by the fence.\nAssistant: Noted."),
+    ]);
+    expect(await read(false)).toMatchObject([
+      contentEntry(
+        "User: Plant the tomatoes by the fence.\nAssistant: Noted.\nAssistant: Cron digest delivered.",
+      ),
+    ]);
+  });
+});

@@ -130,6 +130,7 @@ export function projectSessionEntryRecord(
   const message = record.type === "message" ? asOptionalRecord(record.message) : undefined;
   const metadata = asOptionalRecord(message?.["__openclaw"]);
   const provenance = asOptionalRecord(message?.provenance);
+  const automation = asOptionalRecord(message?.openclawAutomation);
   const data = asOptionalRecord(record.data);
   const timestamp = (candidate: unknown) =>
     typeof candidate === "string" || typeof candidate === "number" ? candidate : undefined;
@@ -166,6 +167,7 @@ export function projectSessionEntryRecord(
             kind: readStringValue(provenance?.kind),
             sourceTool: readStringValue(provenance?.sourceTool),
           },
+          ...(automation ? { openclawAutomation: { kind: readStringValue(automation.kind) } } : {}),
           __openclaw: {
             runId: readStringValue(metadata?.runId),
             senderIsOwner: metadata?.senderIsOwner === true,
