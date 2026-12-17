@@ -327,6 +327,28 @@ describe("update progress", () => {
     expect(text).toContain("doctor-failed");
   });
 
+  it.each(["succeeded", "rolled-back"] as const)(
+    "reports applied settings migrations only after success (%s)",
+    async (status) => {
+      const message = "Moved legacy heartbeat settings to Automations.";
+      run.status = status;
+      run.phase = "finished";
+      run.steps = [
+        {
+          step: "doctor-config:openclaw doctor:0",
+          status: "completed",
+          configChange: { kind: "migration", message },
+        },
+      ];
+      await printResult(result, { run: context });
+      if (status === "succeeded") {
+        expect(printed()).toContain(message);
+      } else {
+        expect(printed()).not.toContain(message);
+      }
+    },
+  );
+
   it("emits pending recovery without reopening retained history", async () => {
     const output = jsonOutput();
     silenceErrors();

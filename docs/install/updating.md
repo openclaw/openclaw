@@ -134,10 +134,10 @@ that CLI to preview the change without restarting the Gateway. If your service
 uses the selected release, the preview shows it as current and the local
 package as the target. Use `--tag` or `--channel` to preview a different target.
 
-`openclaw update status` shows the invoking CLI, selected release, pending
-trial, and observed Gateway separately. An unavailable or remote Gateway is
-not treated as a verified local release. Saved update results are historical,
-not a current health check.
+`openclaw update status` separates the invoking CLI, selected release, pending
+trial, and observed Gateway. Successful terminal summaries include recorded
+settings migrations. Saved results aren't health checks. Unavailable or remote
+Gateways aren't verified local releases.
 
 An update requested in a chat can send one completion notice when the successor
 Gateway is ready. A run that finishes while the Gateway watches it can also send

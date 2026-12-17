@@ -33,7 +33,9 @@ export type AutomaticHeartbeatRepairAdmission = {
   snapshot: ConfigFileSnapshot;
 };
 
-const changes = ["Retired heartbeat configuration after ordinary automation data was verified."];
+const changes = [
+  "Moved legacy heartbeat settings to Automations. Review the converted automations’ schedules and delivery settings.",
+];
 
 function assertHeartbeatRepairSourceCurrent(before: ConfigFileSnapshot, after: ConfigFileSnapshot) {
   const unreadable = [before, after].find(isConfigReadFailure);
