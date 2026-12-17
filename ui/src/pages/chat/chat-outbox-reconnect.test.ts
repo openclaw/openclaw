@@ -24,6 +24,35 @@ const ack = (status: string) => (params: unknown) => ({
   status,
 });
 
+it("flushes a stored folded Matrix DM outbox for its selected live conversation", async () => {
+  const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+  const host = makeChatHost({
+    sessionKey,
+    chatQueue: [
+      queued("retained-input", "Keep this input", 1, "waiting-idle", {
+        sendRunId: "retained-matrix-send",
+      }),
+    ],
+    requestHandlers: {
+      "chat.history": idleChatHistory(sessionKey),
+      "chat.send": ack("ok"),
+    },
+  });
+  admitHostQueueItems(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  expect(listStoredChatOutboxes(host)[0]?.sessionKey).toBe(sessionKey.toLowerCase());
+
+  await flushChatQueueForEvent(host);
+
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(requestCalls(host.request, "chat.send")[0]?.[1]).toMatchObject({
+    sessionKey: sessionKey.toLowerCase(),
+    message: "Keep this input",
+    idempotencyKey: "retained-matrix-send",
+  });
+  await waitForFast(() => expect(host.chatQueue).toEqual([]));
+});
+
 it("holds unbound attempted sends until review has a conversation identity", async () => {
   const host = makeChatHost({
     currentSessionId: "reviewed-physical-session",

@@ -9,7 +9,7 @@ import type { BoardFace } from "../../lib/board/settings.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import { projectOwner, projectSource } from "../../lib/reactive/projection.ts";
 import {
-  areUiSessionKeysEquivalent,
+  areUiLiveSessionKeysEquivalent,
   isUiGlobalSessionKey,
   resolveUiGlobalAliasAgentId,
 } from "../../lib/sessions/session-key.ts";
@@ -248,7 +248,7 @@ export function createChatPageState(
       singlePane &&
       singleColumn &&
       !mcpAppUnmountGate.retiring &&
-      areUiSessionKeysEquivalent(singlePane.sessionKey, data?.sessionKey ?? "")
+      areUiLiveSessionKeysEquivalent(singlePane.sessionKey, data?.sessionKey ?? "")
     ) {
       state.classicColumnId = singleColumn.id;
       state.classicPaneId = singlePane.id;
@@ -459,7 +459,7 @@ export function createChatPageState(
     }
     const resolvedLayout = state.splitLayout ?? classicLayout();
     const pane = findPane(resolvedLayout, paneId)?.pane;
-    if (!pane || !areUiSessionKeysEquivalent(pane.sessionKey, sourceSessionKey)) {
+    if (!pane || !areUiLiveSessionKeysEquivalent(pane.sessionKey, sourceSessionKey)) {
       return false;
     }
     if (
@@ -475,7 +475,7 @@ export function createChatPageState(
       trimmed = pane.sessionKey;
     }
     if (!state.splitLayout) {
-      if (areUiSessionKeysEquivalent(pane.sessionKey, trimmed)) {
+      if (areUiLiveSessionKeysEquivalent(pane.sessionKey, trimmed)) {
         syncRouteBindings();
         return true;
       }
@@ -498,12 +498,12 @@ export function createChatPageState(
     }
     const selectedSessionKey = findPane(state.splitLayout ?? classicLayout(), paneId)?.pane
       .sessionKey;
-    if (!selectedSessionKey || !areUiSessionKeysEquivalent(selectedSessionKey, sessionKey)) {
+    if (!selectedSessionKey || !areUiLiveSessionKeysEquivalent(selectedSessionKey, sessionKey)) {
       return;
     }
     if (
       (!state.splitLayout || state.splitLayout.activePaneId === paneId) &&
-      areUiSessionKeysEquivalent(props.data.sessionKey, sessionKey) &&
+      areUiLiveSessionKeysEquivalent(props.data.sessionKey, sessionKey) &&
       (props.data.face ?? "chat") === face
     ) {
       syncRouteBindings();
@@ -544,7 +544,9 @@ export function createChatPageState(
       if (survivingLocation) {
         state.classicColumnId = survivingLocation.column.id;
         state.classicPaneId = survivingPane.id;
-        if (!areUiSessionKeysEquivalent(survivingPane.sessionKey, paneData()?.sessionKey ?? "")) {
+        if (
+          !areUiLiveSessionKeysEquivalent(survivingPane.sessionKey, paneData()?.sessionKey ?? "")
+        ) {
           next = classicLayout(survivingPane.sessionKey);
         }
       }

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 
@@ -167,6 +167,22 @@ it("preserves live ordering across one shared import and retires superseded pane
     retiredPanes.push(pane);
   }
 
+  const opaqueRetired = await harness();
+  opaqueRetired.state.sessionKey = "agent:main:main:thread:$Ab";
+  opaqueRetired.send("chat", {
+    sessionKey: "agent:main:main:thread:$ab",
+    runId: "retired-opaque-run",
+    state: "delta",
+    message: { role: "assistant", content: [{ type: "text", text: "Wrong opaque owner" }] },
+  });
+  opaqueRetired.state.sessionKey = "agent:main:main:thread:$ab";
+  retiredPanes.push(opaqueRetired);
+
+  const opaqueAlias = await harness();
+  opaqueAlias.state.sessionKey = "agent:main:main:thread:$Ab";
+  opaqueAlias.chat("opaque-alias-run", "delta", "Same opaque owner");
+  opaqueAlias.state.sessionKey = "Agent:Main:Main:Thread:$Ab";
+
   const tools = await import("./chat-live-tools.ts");
   const loadToolsNow = tools.loadChatLiveTools;
   const loadTools = vi.spyOn(tools, "loadChatLiveTools").mockImplementation(async () => {
@@ -218,6 +234,7 @@ it("preserves live ordering across one shared import and retires superseded pane
   expect(pendingImport.dispatchImports).toBe(1);
   expect(foreign.state.chatRunId).toBe("run-1");
   expect(foreign.state.chatStream).toBe("Current reply");
+  expect(opaqueAlias.state.chatStream).toBe("Same opaque owner");
   for (const pane of [...resetPanes, ...terminalPanes, ...retiredPanes]) {
     expect(pane.state).toMatchObject({ chatRunId: null, chatStream: null });
   }
@@ -231,6 +248,80 @@ it("preserves live ordering across one shared import and retires superseded pane
     expect(pane.state.chatMessages).toEqual([]);
   }
 });
+
+it.each(["selected", "replacement"] as const)(
+  "keeps a Matrix DM pending reload when a foreign terminal matches the %s pane",
+  async (paneKind) => {
+    pendingImport.release();
+    const { handleChatLiveEvent } = await import("./chat-live-events.runtime.ts");
+    const pane = await harness();
+    const selected = "agent:main:main:thread:$Ab";
+    const distinct = "agent:main:main:thread:$ab";
+    pane.state.sessionKey = paneKind === "selected" ? selected : distinct;
+    pane.state.pendingSessionMessageReloadSessionKey = selected;
+    const request = vi.spyOn(pane.state.client!, "request");
+
+    handleChatLiveEvent(pane.state, {
+      type: "event",
+      event: "chat",
+      payload: { sessionKey: distinct, runId: "foreign-terminal", state: "aborted" },
+    });
+    await vi.dynamicImportSettled();
+    expect(pane.state.pendingSessionMessageReloadSessionKey).toBe(selected);
+    expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(0);
+
+    pane.state.sessionKey = selected;
+    handleChatLiveEvent(pane.state, {
+      type: "event",
+      event: "chat",
+      payload: { sessionKey: selected, runId: "own-terminal", state: "aborted" },
+    });
+    await vi.dynamicImportSettled();
+    expect(pane.state.pendingSessionMessageReloadSessionKey).toBeNull();
+    expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(1);
+  },
+);
+
+it.each([false, true])(
+  "fences Matrix DM queue recovery after a held history read (same thread: %s)",
+  async (sameThread) => {
+    pendingImport.release();
+    const historyOwner = await import("./chat-history.ts");
+    const sendOwner = await import("./chat-send-actions.ts");
+    const held = Promise.withResolvers<undefined>();
+    const history = vi.spyOn(historyOwner, "loadChatHistory").mockReturnValue(held.promise);
+    const flushQueue = vi.spyOn(sendOwner, "flushChatQueueForEvent").mockResolvedValue(undefined);
+    onTestFinished(async () => {
+      held.resolve(undefined);
+      await held.promise;
+      history.mockRestore();
+      flushQueue.mockRestore();
+    });
+    const pane = await harness("held-history-run");
+    const selected = "agent:main:main:thread:$Ab";
+    pane.state.sessionKey = selected;
+    pane.state.chatRunId = "held-history-run";
+    Object.assign(pane.state.sessionsResult!.sessions[0]!, {
+      key: selected,
+      lastRunId: "held-history-run",
+      hasActiveRun: false,
+      activeRunIds: [],
+      status: "done",
+    });
+    pane.send("session.message", {
+      key: selected,
+      runId: "held-history-run",
+      hasActiveRun: false,
+    });
+    expect(history).toHaveBeenCalledOnce();
+    pane.state.sessionKey = sameThread
+      ? "Agent:Main:Main:Thread:$Ab"
+      : selected.replace("$Ab", "$ab");
+    held.resolve(undefined);
+    await held.promise;
+    expect(flushQueue).toHaveBeenCalledTimes(sameThread ? 1 : 0);
+  },
+);
 
 it.each([
   { label: "visible error", dismissed: false, errorKind: undefined },

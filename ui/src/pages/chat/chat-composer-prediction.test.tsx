@@ -15,7 +15,7 @@ import {
 afterEach(() => resetComposerFixture());
 const suggestion = "Show me the smaller implementation first.";
 
-function fixture({ pending = false, runActive = false } = {}) {
+function fixture({ pending = false, runActive = false, sessionKey = "main" } = {}) {
   const response = createDeferred<{ text: string | null }>();
   let listener: ((event: GatewayEventFrame) => void) | undefined;
   const subscribeEvents = (next: (event: GatewayEventFrame) => void) => {
@@ -34,6 +34,7 @@ function fixture({ pending = false, runActive = false } = {}) {
   );
   const props = createComposerProps({
     runActive,
+    sessionKey,
     currentSessionId: "session-a",
     // SAFETY: This composer fixture exercises only the typed prediction request.
     gatewayClient: { request } as unknown as GatewayBrowserClient,
@@ -48,11 +49,11 @@ function fixture({ pending = false, runActive = false } = {}) {
   paint();
   const input = container.querySelector("textarea")!;
   const prediction = () => container.querySelector(".agent-chat__composer-prediction");
-  const finish = (runId = "run-a") =>
+  const finish = (runId = "run-a", eventSessionKey = sessionKey) =>
     listener?.({
       type: "event",
       event: "chat",
-      payload: { sessionKey: "main", runId, state: "final" },
+      payload: { sessionKey: eventSessionKey, runId, state: "final" },
     });
   if (pending) {
     finish();
@@ -185,4 +186,15 @@ it("retires the event subscription and pending prediction when the composer unmo
   expect(f.predictions()).toHaveLength(1);
   await f.settle();
   expect(f.prediction()).toBeNull();
+});
+
+it("ignores a foreign Matrix DM final before requesting a composer prediction", async () => {
+  const sessionKey = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+  const f = fixture({ sessionKey });
+  f.finish("foreign-run", sessionKey.replace("$Ab", "$ab"));
+  await Promise.resolve();
+  expect(f.predictions()).toHaveLength(0);
+  f.finish("own-run");
+  await waitForSolid(() => expect(f.prediction()?.textContent).toContain(suggestion));
+  expect(f.predictions()).toHaveLength(1);
 });

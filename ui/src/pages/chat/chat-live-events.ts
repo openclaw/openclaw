@@ -1,7 +1,7 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import { t } from "../../i18n/index.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import { areUiLiveSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId } from "./chat-state-route.ts";
 
@@ -64,7 +64,7 @@ export function dispatchChatLiveEvent(
       !pending.disposed &&
       state.client === client &&
       state.connectionEpoch === connectionEpoch &&
-      areUiSessionKeysEquivalent(state.sessionKey, sessionKey) &&
+      areUiLiveSessionKeysEquivalent(state.sessionKey, sessionKey) &&
       resolveChatAgentId(state) === agentId &&
       (!sessionId || state.currentSessionId === sessionId),
   });

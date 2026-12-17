@@ -9,10 +9,10 @@ import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-disp
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { pickFreshestObserverDigest } from "../../lib/observer-digest.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
-  areUiSessionKeysEquivalent,
+  areUiLiveSessionKeysEquivalent,
   isUiGlobalSessionKey,
+  uiLiveConversationMatches,
   resolveUiConversationIdentity,
 } from "../../lib/sessions/session-key.ts";
 import { selectedGlobalEventAgentId } from "./chat-agent-id.ts";
@@ -68,8 +68,8 @@ function replayPendingSessionMessageReload(
   if (
     !pendingSessionKey ||
     !payloadSessionKey ||
-    !areUiSessionKeysEquivalent(pendingSessionKey, payloadSessionKey) ||
-    !areUiSessionKeysEquivalent(payloadSessionKey, state.sessionKey) ||
+    !areUiLiveSessionKeysEquivalent(pendingSessionKey, payloadSessionKey) ||
+    !areUiLiveSessionKeysEquivalent(payloadSessionKey, state.sessionKey) ||
     state.chatRunId
   ) {
     return false;
@@ -97,7 +97,7 @@ function finalAssistantReplyHasPullRequestLink(
 ): boolean {
   if (
     payload?.state !== "final" ||
-    !visibleSessionMatches(state, payload.sessionKey, payload.agentId)
+    !uiLiveConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId)
   ) {
     return false;
   }
@@ -168,7 +168,8 @@ function applyPageGatewayEvent(
       chatRunPresentation(state).batch(
         () => {
           const sessionMatches = Boolean(
-            payload && visibleSessionMatches(state, payload.sessionKey, payload.agentId),
+            payload &&
+            uiLiveConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId),
           );
           const recoveryRunId =
             (payload?.state === "error" || payload?.state === "final") &&
@@ -289,7 +290,7 @@ function applyPageGatewayEvent(
     const payload = event.payload as SessionObserverDigest | undefined;
     if (
       !payload ||
-      !visibleSessionMatches(state, payload.sessionKey, payload.agentId) ||
+      !uiLiveConversationMatches(state, state.sessionKey, payload.sessionKey, payload.agentId) ||
       !observerDigestMatchesAuthoritativeRun(state, payload)
     ) {
       return;

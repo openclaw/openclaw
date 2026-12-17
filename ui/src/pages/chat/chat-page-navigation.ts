@@ -10,7 +10,7 @@ import {
   isUiGlobalSessionKey,
   isUiGlobalScopeConfigured,
   resolveUiConfiguredMainKey,
-  uiConversationMatches,
+  uiLiveConversationMatches,
 } from "../../lib/sessions/session-key.ts";
 import { currentRouteLocation } from "./chat-canonical-location.ts";
 import { locationWithoutDraft } from "./route-draft.ts";
@@ -29,7 +29,7 @@ export function sameChatPaneRoute(
   return Boolean(
     before &&
     after &&
-    uiConversationMatches(
+    uiLiveConversationMatches(
       { agentsList: context.agents.state.agentsList, hello: context.gateway.snapshot.hello },
       before.sessionKey,
       after.sessionKey,
@@ -90,7 +90,7 @@ export function navigateChatPage(
   const agentId = resolveSessionNavigationAgentId(context, targetAgentId ?? data?.agentId);
   const sameSession =
     data &&
-    uiConversationMatches(
+    uiLiveConversationMatches(
       {
         agentsList: context.agents.state.agentsList,
         hello: context.gateway.snapshot.hello,

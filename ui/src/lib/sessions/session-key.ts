@@ -12,6 +12,7 @@ import {
   parseAgentSessionKeyParts,
   type ParsedAgentSessionKey,
 } from "@openclaw/session-url-contract";
+import { matrixDmThreadEventId } from "@openclaw/session-url-contract/session-key-normalization";
 import type { GatewayHelloOk } from "../../api/gateway.ts";
 
 export { buildAgentMainSessionKey, DEFAULT_MAIN_KEY };
@@ -221,6 +222,19 @@ export function resolveUiConversationIdentity(
   return { sessionKey: canonicalKey, agentId };
 }
 
+export function resolveUiLiveConversationIdentity(
+  host: UiSessionDefaultsHost,
+  sessionKey: string,
+  agentIdOverride?: string | null,
+): { sessionKey: string; agentId?: string } {
+  const identity = resolveUiConversationIdentity(host, sessionKey, agentIdOverride);
+  const raw = sessionKey.trim();
+  const eventId = matrixDmThreadEventId(raw);
+  return eventId
+    ? { ...identity, sessionKey: raw.slice(0, -eventId.length).toLowerCase() + eventId }
+    : identity;
+}
+
 export function hasUiSessionDefaults(host: UiSessionDefaultsHost): boolean {
   return host.agentsList != null || readSessionDefaults(host) !== undefined;
 }
@@ -291,6 +305,38 @@ export function uiConversationMatches(
   )(candidateKey, candidateAgentId);
 }
 
+// Live event and pane ownership must retain opaque DM event IDs, while
+// stored outbox addresses keep their existing comparison contract.
+function sameUiLiveThread(
+  left: string | undefined | null,
+  right: string | undefined | null,
+): boolean {
+  return (
+    matrixDmThreadEventId(normalizeOptionalString(left) ?? "") ===
+    matrixDmThreadEventId(normalizeOptionalString(right) ?? "")
+  );
+}
+
+export function uiLiveConversationMatches(
+  host: UiSessionDefaultsHost,
+  selectedKey: string | undefined | null,
+  candidateKey: string | undefined | null,
+  candidateAgentId?: string | null,
+  selectedAgentId?: string | null,
+): boolean {
+  return (
+    uiConversationMatches(host, selectedKey, candidateKey, candidateAgentId, selectedAgentId) &&
+    sameUiLiveThread(selectedKey, candidateKey)
+  );
+}
+
+export function areUiLiveSessionKeysEquivalent(
+  left: string | undefined | null,
+  right: string | undefined | null,
+): boolean {
+  return areUiSessionKeysEquivalent(left, right) && sameUiLiveThread(left, right);
+}
+
 export function createUiSessionRowMatcher(
   host: UiSessionDefaultsHost,
   selectedSessionKey: string | undefined | null,
@@ -305,7 +351,7 @@ export function uiSessionEventMatches(
 ): boolean {
   return (
     !normalizeOptionalString(eventSessionKey) ||
-    uiConversationMatches(host, host.sessionKey, eventSessionKey, eventAgentId)
+    uiLiveConversationMatches(host, host.sessionKey, eventSessionKey, eventAgentId)
   );
 }
 

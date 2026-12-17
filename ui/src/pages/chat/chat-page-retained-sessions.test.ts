@@ -28,7 +28,10 @@ import {
 import { sessionNavigationTarget } from "../../lib/sessions/route-navigation.ts";
 import { createFrameClock } from "../../test-helpers/animation-frame-clock.ts";
 import { createChatPageFixture, useChatPageFixture } from "./chat-page-lifecycle.test-support.ts";
-import { QUEUED_EDIT_RETENTION_CHANGE_EVENT } from "./chat-page-retained-sessions.ts";
+import {
+  ChatPageRetainedSessions,
+  QUEUED_EDIT_RETENTION_CHANGE_EVENT,
+} from "./chat-page-retained-sessions.ts";
 import { settleChatPage, setNavigationContext, showSession } from "./chat-page.test-support.ts";
 import { type ChatPaneElement, registerChatPane } from "./chat-pane-elements.ts";
 import type { ChatPaneProps } from "./chat-pane-inputs.ts";
@@ -118,6 +121,53 @@ function navigationIntent(
 
 describe("chat page retained sessions", () => {
   useChatPageFixture();
+
+  it("keeps case-distinct Matrix DM panes separate across same-pane navigation", async () => {
+    const selected = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
+    const distinct = "agent:main:matrix:direct:@alice:example.org:thread:$ab";
+    const { page, paneFor, navigation } = await mountRetainedPage(selected);
+    const original = expectDefined(paneFor(selected), "selected Matrix DM pane");
+    navigation.navigate.mockClear();
+
+    expect(original.onPaneSessionChange?.(original.paneId, distinct)).toBe(true);
+    expect(navigation.navigate).toHaveBeenCalledOnce();
+    await showSession(page, distinct);
+    const replacement = expectDefined(paneFor(distinct), "distinct Matrix DM pane");
+    expect(replacement).not.toBe(original);
+    expectPresentation(original, { visible: false, presented: false, active: false, inert: true });
+    expectPresentation(replacement, { visible: true, presented: true, active: true, inert: false });
+
+    await showSession(page, selected);
+    expect(paneFor(selected)).toBe(original);
+    expectPresentation(original, { visible: true, presented: true, active: true, inert: false });
+    expectPresentation(replacement, {
+      visible: false,
+      presented: false,
+      active: false,
+      inert: true,
+    });
+  });
+
+  it("allocates a provisional slot for a case-distinct Matrix DM thread", () => {
+    const selected = "agent:main:main:thread:$Ab";
+    const distinct = "agent:main:main:thread:$ab";
+    const pane = { id: "p1", sessionKey: selected };
+    const retention = new ChatPageRetainedSessions(document.createElement("div"), {
+      context: () => undefined,
+      presented: () => true,
+      routeHref: () => window.location.href,
+      layout: () => ({ activePaneId: "p1", columns: [], columnWeights: [] }),
+      narrow: () => false,
+      selectReplacement: () => {},
+      adoptNavigation: () => {},
+    });
+    retention.retain([pane]);
+    expect(retention.retainProvisional([{ ...pane, sessionKey: distinct }]).get("p1")).toEqual([
+      selected,
+      distinct,
+      undefined,
+    ]);
+  });
 
   it("keeps inactive native conversations visible and synchronizes routes selected while hidden", async ({
     onTestFinished,

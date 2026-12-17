@@ -13,7 +13,7 @@ import {
   type SessionNavigationIntent,
 } from "../../lib/sessions/navigation-handoff.ts";
 import {
-  areUiSessionKeysEquivalent,
+  areUiLiveSessionKeysEquivalent,
   isUiGlobalSessionKey,
 } from "../../lib/sessions/session-key.ts";
 import { chatPanesWithin } from "./chat-pane-elements.ts";
@@ -260,7 +260,7 @@ export class ChatPageRetainedSessions {
         for (const [key, slot] of this.sessionsByPane.get(pane.id) ?? []) {
           slots[slot] = key;
         }
-        if (!slots.some((key) => key && areUiSessionKeysEquivalent(key, pane.sessionKey))) {
+        if (!slots.some((key) => key && areUiLiveSessionKeysEquivalent(key, pane.sessionKey))) {
           const emptySlot = slots.indexOf(undefined);
           slots[emptySlot < 0 ? slots.length : emptySlot] = pane.sessionKey;
         }
@@ -284,7 +284,7 @@ export class ChatPageRetainedSessions {
     }
     const retainedKey =
       [...retained.keys()].find(
-        (key) => key === pane.sessionKey || areUiSessionKeysEquivalent(key, pane.sessionKey),
+        (key) => key === pane.sessionKey || areUiLiveSessionKeysEquivalent(key, pane.sessionKey),
       ) ?? pane.sessionKey;
     let slot = retained.get(retainedKey);
     if (slot === undefined) {
@@ -355,7 +355,8 @@ export class ChatPageRetainedSessions {
     }
     const retained = this.sessionsByPane.get(paneId);
     const retainedKey =
-      retained && [...retained.keys()].find((key) => areUiSessionKeysEquivalent(key, sessionKey));
+      retained &&
+      [...retained.keys()].find((key) => areUiLiveSessionKeysEquivalent(key, sessionKey));
     if (retainedKey !== undefined) {
       retained?.delete(retainedKey);
     }
@@ -364,12 +365,12 @@ export class ChatPageRetainedSessions {
     }
     if (
       this.preview?.paneId === paneId &&
-      areUiSessionKeysEquivalent(this.preview.sessionKey, sessionKey)
+      areUiLiveSessionKeysEquivalent(this.preview.sessionKey, sessionKey)
     ) {
       this.cancelPreview();
     }
     const selectedSessionKey = findPane(this.bindings.layout(), paneId)?.pane.sessionKey;
-    if (selectedSessionKey && areUiSessionKeysEquivalent(selectedSessionKey, sessionKey)) {
+    if (selectedSessionKey && areUiLiveSessionKeysEquivalent(selectedSessionKey, sessionKey)) {
       this.bindings.selectReplacement(paneId, sessionKey, replacementSessionKey);
     } else {
       this.publish();
@@ -379,7 +380,7 @@ export class ChatPageRetainedSessions {
   findPane(paneId: string, sessionKey: string): ChatPaneElement | undefined {
     return chatPanesWithin(this.host).find(
       (pane) =>
-        pane.paneId === paneId && areUiSessionKeysEquivalent(pane.sessionKey ?? "", sessionKey),
+        pane.paneId === paneId && areUiLiveSessionKeysEquivalent(pane.sessionKey ?? "", sessionKey),
     );
   }
 
@@ -412,13 +413,13 @@ export class ChatPageRetainedSessions {
       return;
     }
     const retainedKey = [...(this.sessionsByPane.get(activePane?.id ?? "")?.keys() ?? [])].find(
-      (key) => areUiSessionKeysEquivalent(key, intent.sessionKey),
+      (key) => areUiLiveSessionKeysEquivalent(key, intent.sessionKey),
     );
     if (
       !activePane ||
       !retainedKey ||
       (this.findPane(activePane.id, retainedKey)?.routeFace ?? "chat") !== intent.face ||
-      areUiSessionKeysEquivalent(activePane.sessionKey, retainedKey)
+      areUiLiveSessionKeysEquivalent(activePane.sessionKey, retainedKey)
     ) {
       return;
     }
@@ -462,7 +463,7 @@ export class ChatPageRetainedSessions {
       if (pane.paneId !== paneId) {
         continue;
       }
-      const selected = areUiSessionKeysEquivalent(pane.sessionKey ?? "", sessionKey);
+      const selected = areUiLiveSessionKeysEquivalent(pane.sessionKey ?? "", sessionKey);
       const presented = this.bindings.presented() && visible && selected;
       pane.classList.toggle("chat-pane-cache__pane--visible", selected);
       pane.visuallyPresented = presented;

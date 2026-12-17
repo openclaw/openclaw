@@ -20,7 +20,7 @@ import {
   buildAgentMainSessionKey,
   isUiGlobalSessionKey,
   parseAgentSessionKey,
-  resolveUiConversationIdentity,
+  resolveUiLiveConversationIdentity,
   resolveUiConfiguredMainKey,
   resolveUiDefaultAgentId,
 } from "../lib/sessions/session-key.ts";
@@ -244,7 +244,7 @@ export async function resolveInitialApplicationLocation(params: {
     sessionKey = buildAgentMainSessionKey({ agentId, mainKey });
   }
 
-  const identity = resolveUiConversationIdentity(defaults, sessionKey, agentId);
+  const identity = resolveUiLiveConversationIdentity(defaults, sessionKey, agentId);
   sessionKey = identity.sessionKey;
   agentId = identity.agentId ?? agentId;
   const parsed = parseAgentSessionKey(sessionKey);

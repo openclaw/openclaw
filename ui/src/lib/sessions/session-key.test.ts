@@ -146,6 +146,27 @@ function identityHost(
   return { agentsList: { defaultId, mainKey, scope }, assistantAgentId: "main", sessionKey };
 }
 
+it.each([
+  [
+    "agent:main:matrix:direct:@alice:example.org:thread:$Ab",
+    "Agent:Main:Matrix:Direct:@alice:example.org:Thread:$Ab",
+  ],
+  ["agent:main:main:thread:$Ab", "Agent:Main:Main:Thread:$Ab"],
+])("keeps case-distinct Matrix DM thread live events separate: %s", (selectedKey, alias) => {
+  const otherThread = selectedKey.replace("$Ab", "$ab");
+  const host = identityHost(selectedKey);
+
+  expect(K.uiSessionEventMatches(host, alias, "main")).toBe(true);
+  expect(K.uiSessionEventMatches(host, `  ${alias}  `, "main")).toBe(true);
+  expect(K.uiSessionEventMatches(host, selectedKey, "other")).toBe(false);
+  expect(K.uiSessionEventMatches(host, otherThread, "main")).toBe(false);
+});
+
+it("preserves non-Matrix thread case equivalence for live events", () => {
+  const key = "agent:main:slack:channel:work:thread:$Ab";
+  expect(K.uiSessionEventMatches(identityHost(key), key.toLowerCase(), "main")).toBe(true);
+});
+
 it("distinguishes targeted events from unscoped broadcasts", () => {
   const host = identityHost("agent:main:main");
   for (const [key, agent, expected] of [

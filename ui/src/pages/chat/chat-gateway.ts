@@ -12,8 +12,11 @@ import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-disp
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { hasPrivateChatDisplay } from "../../lib/chat/private-command-display.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import { isUiGlobalSessionKey, resolveUiDefaultAgentId } from "../../lib/sessions/session-key.ts";
+import {
+  isUiGlobalSessionKey,
+  resolveUiDefaultAgentId,
+  uiLiveConversationMatches,
+} from "../../lib/sessions/session-key.ts";
 import { materializeVisibleAssistantStreamMessages } from "./chat-history-stream.ts";
 import type { ChatEventPayload } from "./chat-history.ts";
 import { withChatReasoning } from "./chat-reasoning.ts";
@@ -136,7 +139,12 @@ export function handleChatGatewayEvent(
     payload.state === "final" && payload.seq === 0 && payload.runId?.startsWith("inject-")
       ? payload.runId.slice("inject-".length)
       : null;
-  const sessionMatches = visibleSessionMatches(state, payload.sessionKey, payload.agentId);
+  const sessionMatches = uiLiveConversationMatches(
+    state,
+    state.sessionKey,
+    payload.sessionKey,
+    payload.agentId,
+  );
   const incomingFinalMessage =
     payload.state === "final"
       ? sessionMatches && (!state.chatRunId || payload.runId === state.chatRunId)
