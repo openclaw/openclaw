@@ -38,10 +38,11 @@ Five rules shape everything below:
    was written matters more than how it is indexed (LongMemEval,
    arXiv:2410.10813). OpenClaw therefore moves curation off the busy reply
    path and into a dedicated background pass.
-3. **The write path is the security boundary.** Content-level scanning of
-   memory cannot catch poisoned facts reliably, so OpenClaw enforces
-   provenance at write time and gates promotion structurally instead of
-   trying to detect bad memories later.
+3. **Workspace access and session provenance have different jobs.** Workspace
+   permissions control who can edit memory files. Session ingestion records
+   provenance and gates promotion structurally. Content-level scanning cannot
+   reliably detect poisoned facts, and workspace files do not have an additional
+   automatic quarantine gate.
 4. **Fixed checks, model judgment inside them.** Scoring, thresholds,
    eligibility, matching, and lifecycle use fixed code rules. The language
    model is used where language judgment is genuinely needed, always inside
@@ -52,25 +53,26 @@ Five rules shape everything below:
 
 ## The tier model
 
-| Tier         | Surface                                                 | Written by                                          | Injected                                               |
-| ------------ | ------------------------------------------------------- | --------------------------------------------------- | ------------------------------------------------------ |
-| Instructions | `AGENTS.md` and workspace instruction files             | Human only                                          | Always, at session start                               |
-| Curated core | `MEMORY.md`, `USER.md`                                  | Dreaming consolidation; direct user request         | At session start when provenance is eligible; budgeted |
-| Episodic     | `memory/YYYY-MM-DD.md` daily notes, session transcripts | Agent during work; memory flush; transcript capture | On recall; not at session start                        |
-| Prospective  | Standing intents (SQLite) and cron jobs                 | `intent` tool; scheduled tasks                      | Only when a trigger fires                              |
-| Review       | `DREAMS.md`, dreaming reports                           | Dreaming phases                                     | Never; for human reading                               |
+| Tier         | Surface                                                 | Written by                                          | Injected                            |
+| ------------ | ------------------------------------------------------- | --------------------------------------------------- | ----------------------------------- |
+| Instructions | `AGENTS.md` and workspace instruction files             | Human only                                          | Always, at session start            |
+| Curated core | `MEMORY.md`, `USER.md`                                  | Dreaming consolidation; authorized workspace edits  | At eligible session start; budgeted |
+| Episodic     | `memory/YYYY-MM-DD.md` daily notes, session transcripts | Agent during work; memory flush; transcript capture | On recall; not at session start     |
+| Prospective  | Standing intents (SQLite) and cron jobs                 | `intent` tool; scheduled tasks                      | Only when a trigger fires           |
+| Review       | `DREAMS.md`, dreaming reports                           | Dreaming phases                                     | Never; for human reading            |
 
 The boundary that matters most is between the **curated core** and the
-**episodic** tier. Curated files are small, normally in context when their
-provenance is eligible, and written only through gated consolidation. Episodic
+**episodic** tier. Curated files are small, normally in context for eligible
+sessions, and can be edited through ordinary workspace access. Episodic
 files are large, append-friendly, and retrieved through search tools or
 Active Memory rather than loaded at session start. With
 `memory.search.rememberAcrossConversations` enabled and Active Memory on,
 relevant excerpts from the same agent's other recognized private conversations
 can inform reply context before generation. See
 [Remember across conversations](/concepts/active-memory/enabling#remember-across-conversations)
-for eligibility and privacy boundaries. Nothing crosses from episodic to curated
-without passing the promotion gates described below.
+for eligibility and privacy boundaries. Automatic dreaming consolidation uses
+the promotion gates described below; authorized workspace edits follow ordinary
+file rules.
 
 ## Provenance: every memory knows where it came from
 
@@ -131,8 +133,8 @@ run keeps that run's taint.
 
 ## The write path
 
-Durable memory has exactly one primary writer: the dreaming consolidation
-pass. Everything else feeds it.
+The dreaming consolidation pass is the primary automatic curator of durable
+memory. Authorized users and tools can also edit workspace memory directly.
 
 ```mermaid
 flowchart LR

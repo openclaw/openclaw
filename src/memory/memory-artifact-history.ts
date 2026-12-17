@@ -133,6 +133,16 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       }
     }
     if (targetRoot) {
+      for (let ancestor = path.dirname(targetRoot); ; ancestor = path.dirname(ancestor)) {
+        const key = resourceWorkspaceKey(ancestor, null);
+        sources.push({ namespace: "workspace-files", key, physicalRoot: ancestor });
+        if (await historyStore("workspace-legacy-snapshots").lookup(key)) {
+          sources.push({ namespace: `workspace-legacy-${key}`, key, physicalRoot: ancestor });
+        }
+        if (path.dirname(ancestor) === ancestor) {
+          break;
+        }
+      }
       const contains = (root: string, target: string) => {
         const relative = path.relative(root, target);
         return (

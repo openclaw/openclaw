@@ -200,17 +200,17 @@ it("projects retained local ancestor writes into a nested workspace", () =>
       { relativePath: "MEMORY.md", provenance: observation("ancestor") },
       { relativePath: "USER.md", provenance: observation("ancestor-snapshot") },
     ];
-    expect(await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null })).toEqual(
-      expect.arrayContaining(expected),
-    );
+    const local = await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null });
+    expect(local).toEqual(expect.arrayContaining(expected));
+    expect(local).toHaveLength(expected.length);
     const logicalRoot = path.join(stateDir, "mapped");
     declareAgentWorkspaceAccess(logicalRoot, {
       version: 1,
       id: "nested-history-resource",
       hostRoot: workspaceDir,
     });
-    expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: logicalRoot })).toEqual(
-      expect.arrayContaining(expected),
-    );
+    const mapped = await listHistoricalMemoryArtifactWrites({ workspaceDir: logicalRoot });
+    expect(mapped).toEqual(expect.arrayContaining(expected));
+    expect(mapped).toHaveLength(expected.length);
     expect(await archive.entries()).toEqual(before);
   }));
