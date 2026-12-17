@@ -147,14 +147,18 @@ describe("message send with run", () => {
       sessionsSend,
       ...overrides,
     });
-    const merged: Record<string, unknown> = { channel: "slack", target: "channel:C42", ...args };
+    const merged = { channel: "slack", target: "channel:C42", ...args } as {
+      channel?: string;
+      target: string;
+      threadId?: string;
+    };
     await run.checkRoute(
       await resolveOutboundSessionRoute({
         cfg: overrides.cfg ?? config,
-        channel: String(merged.channel ?? "slack"),
+        channel: merged.channel ?? "slack",
         agentId: "main",
-        target: String(merged.target),
-        ...(merged.threadId ? { threadId: String(merged.threadId) } : {}),
+        target: merged.target,
+        ...(merged.threadId ? { threadId: merged.threadId } : {}),
       }),
     );
     return run;

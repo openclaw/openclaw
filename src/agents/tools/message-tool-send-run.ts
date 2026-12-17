@@ -103,15 +103,14 @@ export function prepareMessageSendRun(params: {
             ) ||
             route.baseSessionKey !==
               buildAgentPeerSessionKey({
-                agentId: agentId,
+                agentId,
                 channel,
                 accountId: params.accountId,
                 peerKind: "direct",
                 peerId: route.peer.id,
                 dmScope: "per-account-channel-peer",
               }))) ||
-        route.sessionKey ===
-          buildAgentMainSessionKey({ agentId: agentId, mainKey: cfg.session?.mainKey })
+        route.sessionKey === buildAgentMainSessionKey({ agentId, mainKey: cfg.session?.mainKey })
       ) {
         refuse(`${channel} cannot resolve a session of its own for this target.`);
       }
@@ -124,9 +123,9 @@ export function prepareMessageSendRun(params: {
       ) {
         refuse("starting a thread or topic session needs tools.sessions.allowThreadTargets.");
       }
-      const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId: agentId });
+      const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId });
       const entry = await readSessionEntryReadOnlyInWorker({
-        agentId: agentId,
+        agentId,
         sessionKey: route.sessionKey,
         storePath,
       });
@@ -137,7 +136,7 @@ export function prepareMessageSendRun(params: {
       }
       for (const sessionKey of new Set(params.ownSessionKeys)) {
         const own = sessionKey
-          ? await readSessionEntryReadOnlyInWorker({ agentId: agentId, sessionKey, storePath })
+          ? await readSessionEntryReadOnlyInWorker({ agentId, sessionKey, storePath })
           : undefined;
         if (own?.completionOwnerSessionKey === route.sessionKey) {
           refuse("the target receives this session's completion report; it does not start a turn.");
