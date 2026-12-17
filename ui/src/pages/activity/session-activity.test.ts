@@ -30,6 +30,23 @@ it("discards retained activity after access is revoked and preserves the explici
   expect(controller.error).toBe(message);
 });
 
+it("records the first Activity page without comparing rows", () => {
+  const provenance = createSessionRowProvenance();
+  const identity = vi.spyOn(provenance, "identity");
+  let clockReads = 0;
+  const row = {
+    ...active,
+    get lastActivityAt() {
+      clockReads += 1;
+      return 100;
+    },
+  };
+  const read = reconcileSessionActivityRead(listing([row]), undefined, provenance, 1);
+  expect(read.sessions[0]).toBe(row);
+  expect(provenance.rowRevision(row)).toBe(1);
+  expect([identity.mock.calls.length, clockReads]).toEqual([0, 0]);
+});
+
 it("orders refreshed membership by the activity timestamps actually displayed", () => {
   const provenance = createSessionRowProvenance();
   const older = {
