@@ -488,6 +488,44 @@ describe("session-store-runtime", () => {
     expect(resolveGatewaySessionDisplayName(scope.sessionKey, await active())).toBe("Taylor");
   });
 
+  it.each([
+    {owner:"alerts", write:"upsert", local:undefined},
+    {owner:"alerts", write:"patch", local:"Local title"},
+    {owner:undefined, write:"prepare", local:undefined},
+    {owner:undefined, write:"upsert", local:"Local title"},
+  ])("keeps ownership on a public $write from $owner with $local", async ({owner,write,local}) => {
+    const scope = {sessionKey: "agent:main:main:thread:456:77", storePath};
+    const latest = {...scope, readConsistency:"latest"} as const;
+    const route = (accountId?:string,label?:string) => normalizeSessionDeliveryState({
+      origin:{provider:"telegram", chatType:"direct",accountId, to:"telegram:456",threadId:77,label},
+    });
+    await seedSessionEntry(scope.sessionKey, {
+      sessionId:"moved-topic",updatedAt:Date.now(),topicName:"Budget",
+      displayName:local ?? "Budget", delivery:route(owner,"Budget"),
+    });
+    const prior = await getSessionEntryAsync(latest);
+    if (!prior) { throw new Error("Missing saved session"); }
+    const delivery = route("work","Taylor");
+    const entry = {...prior,delivery};
+    if (write==="upsert") {
+      await upsertSessionEntry({...scope,entry});
+    } else if (write==="patch") {
+      await applySessionEntryPatch({...scope,patch:entry});
+    } else {
+      await prepareSessionEntryPatch({...scope,prepare:()=>({delivery})});
+    }
+    const current = await getSessionEntryAsync(latest);
+    expect.soft(current?.delivery).toEqual(delivery);
+    expect.soft(current?.displayName).toBe(local);
+    expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey,current)).toBe(local??"Taylor");
+    expect.soft(current?.topicName).toBe(owner ? undefined : "Budget");
+    expect.soft(current?.topicNameRoute).toBe(owner ? undefined : null);
+    for (const accountId of ["work","alerts"]) {
+      const scoped = await getSessionEntryAsync({...latest,threadTitleFor:{channel:"telegram",accountId,peerId:"456",threadId:77}});
+      expect.soft(scoped?.topicName).toBe(accountId===owner ? "Budget" : undefined);
+    }
+  });
+
   function seedMirroredTopic(sessionKey: string) {
     return seedSessionEntry(sessionKey, {
       sessionId: "private-title",

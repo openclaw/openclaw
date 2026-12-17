@@ -289,7 +289,11 @@ export function projectSessionDeliveryChange(
         topicNameRoute: existing.topicNameRoute,
       });
   if (existing.topicName && !owner) {
-    return { delivery: nextDelivery, topicNameRoute: null };
+    return {
+      delivery: nextDelivery,
+      topicNameRoute: null,
+      ...(existing.displayName === existing.topicName ? {displayName:undefined}:{}),
+    };
   }
   return {
     delivery: nextDelivery,
