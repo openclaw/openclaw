@@ -161,12 +161,25 @@ export function readCompactedModelContextNavigation(
               !through
                 ? eb("identity.parent_id", "is not", eb.ref("identity.event_id"))
                 : eb.or([
-                    eb("identity.parent_id", "is", null),
+                    eb.and([
+                      eb("active.active_position", "=", 0),
+                      eb("identity.parent_id", "is", null),
+                    ]),
                     eb.exists(
                       eb
-                        .selectFrom("transcript_event_identities as parent")
+                        .selectFrom("session_transcript_active_events as previous")
+                        .innerJoin("transcript_event_identities as parent", (join) =>
+                          join
+                            .onRef("parent.session_id", "=", "previous.session_id")
+                            .onRef("parent.seq", "=", "previous.event_seq"),
+                        )
                         .select("parent.seq")
-                        .whereRef("parent.session_id", "=", "identity.session_id")
+                        .whereRef("previous.session_id", "=", "active.session_id")
+                        .where(
+                          "previous.active_position",
+                          "=",
+                          eb("active.active_position", "-", 1),
+                        )
                         .whereRef("parent.event_id", "=", "identity.parent_id")
                         .whereRef("parent.seq", "<", "identity.seq"),
                     ),

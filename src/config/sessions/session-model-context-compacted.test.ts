@@ -668,6 +668,7 @@ it.each([
   "reset",
   "reuse",
   "gap",
+  "swapped",
   "forward",
   "prefix-forward",
 ] as const)("matches the canonical completed-turn read: %s", (kind) =>
@@ -679,6 +680,7 @@ it.each([
       storePath: state.statePath("transcript.sqlite"),
     };
     const cyclic = kind === "cyclic-ancestor";
+    const withMiddle = kind === "gap" || kind === "forward" || kind === "swapped";
     const history = cyclic ? 1 : kind === "checkpoint" ? 4096 : MODEL_CONTEXT_PAGE_SIZE - 6;
     await importSqliteSessionRowsBatch([
       {
@@ -705,7 +707,7 @@ it.each([
             type: "message",
             message: { role: "user", content: "Continue", timestamp: 5000 },
           });
-          if (kind === "gap" || kind === "forward") {
+          if (withMiddle) {
             add("middle", {
               type: "message",
               message: { role: "user", content: "Keep", timestamp: 5000 },
@@ -799,10 +801,21 @@ it.each([
       toolResultOverflow: "omit",
     } as const;
     const prefixForward = kind === "prefix-forward";
-    const damaged = kind === "gap" || kind === "forward" || prefixForward;
+    const damaged = withMiddle || prefixForward;
     if (damaged) {
       runOpenClawAgentWriteTransaction(
         ({ db }) => {
+          if (kind === "swapped") {
+            const move = db.prepare(
+              "UPDATE session_transcript_active_events SET active_position=active_position+? WHERE session_id=? AND event_seq=?",
+            );
+            const question = through.rawSeq - 3;
+            const middle = through.rawSeq - 2;
+            move.run(MODEL_CONTEXT_PAGE_SIZE, scope.sessionId, question);
+            move.run(-1, scope.sessionId, middle);
+            move.run(1 - MODEL_CONTEXT_PAGE_SIZE, scope.sessionId, question);
+            return;
+          }
           db.prepare(
             "DELETE FROM session_transcript_active_events WHERE session_id=? AND event_seq=?",
           ).run(scope.sessionId, through.rawSeq - (prefixForward ? 3 : 2));
@@ -820,8 +833,7 @@ it.each([
     if (cyclic) {
       expect(canonical.events).toEqual([{ ...header, id: scope.sessionId }]);
     }
-    const total =
-      history + (kind === "before-compaction" ? 2 : kind === "gap" || kind === "forward" ? 5 : 4);
+    const total = history + (kind === "before-compaction" ? 2 : withMiddle ? 5 : 4);
     expect(navigation.mock.calls[0]![0].readCompacted).toBeUndefined();
     expect(navigation.mock.results[0]!.value.rows.size).toBe(total);
     const request = { through, limits };
