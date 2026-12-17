@@ -826,8 +826,8 @@ the binding and checkpoints. Use this for both reset and enrollment.
    Sign UTF-8 `openclaw/enrollment-challenge/v2`, a zero byte and UTF-8 JCS of the request
    with the bound Gateway key. The client reads both fields with `GET .../:requestId`
    (session), verifies the challenge and signs its digest with both device keys.
-3. **Approve another device:** compare the first eight case-sensitive characters of the
-   base64url request digest on both devices. Both can display it before either confirms.
+3. **Approve another device:** compare the two groups of four symbols on both devices
+   (for example, `ABCD-2345`). Both can display the code before either confirms.
    Confirm on the new device first to submit `{device}`
    as `proof` to `POST .../:requestId/proof` (session). Approve the matching request and
    scope in the local Control UI or over an enrolled owner’s tunnel. The code identifies
@@ -836,3 +836,11 @@ the binding and checkpoints. Use this for both reset and enrollment.
 4. Gateway: verify the proof and authorization, consume the pending request and commit
    the exact device, endpoint and scope together. `POST .../:requestId/result` (holder)
    `{ok, route?}`. The new device reads the result and connects over `openclaw/tunnel/2`.
+
+Use the raw 32-byte `requestDigest` for the comparison code, not its base64url text.
+Read complete five-bit groups most significant bit first. Skip 31 and map 0–30 to
+`23456789ABCDEFGHJKMNPQRSTUVWXYZ` in order. Display the first eight accepted symbols
+as `XXXX-XXXX` and compare ASCII letters case-insensitively. Never pad; if fewer than
+eight symbols are available, fail the request. This gives 31⁸ possible codes (about
+39.6 bits). The device still signs the full digest. For digest bytes `00` through `1f`
+in ascending order, the code is `222J-62T6`.

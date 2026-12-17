@@ -13,9 +13,22 @@ import {
   verifyEnrollmentChallenge,
   type ClientRecoveryRequest,
 } from "../index.js";
+import { formatDeviceEnrollmentCode } from "./device-code.js";
 
 const digest = () => bytesToBase64url(randomBytes(32));
 describe("device enrollment", () => {
+  it("takes complete five-bit groups in network order, skipping 31 rather than padding", () => {
+    expect(formatDeviceEnrollmentCode(Uint8Array.from({ length: 32 }, (_, i) => i))).toBe(
+      "222J-62T6",
+    );
+    const skipped = new Uint8Array(32);
+    skipped.set([0xff, 0xc0, 0x1a, 0x2b, 0x3c, 0x4d, 0x5e, 0x6f]);
+    expect(formatDeviceEnrollmentCode(skipped)).toBe("23PC-UXBQ");
+    expect(formatDeviceEnrollmentCode(new Uint8Array(32).fill(0xfa))).toBe("DYHQ-ZSVD");
+    expect(() => formatDeviceEnrollmentCode(new Uint8Array(32).fill(0xff))).toThrow(/Insufficient/);
+    expect(() => formatDeviceEnrollmentCode(new Uint8Array(5))).toThrow(/SHA-256/);
+  });
+
   it("binds both device signatures, the comparison code and the Gateway to the exact request", async () => {
     const { signer } = await createBrowserDevice(nativeMlDsa87);
     const gateway = await nativeRecoveryMlDsa87.derive(randomBytes(32));
@@ -45,7 +58,9 @@ describe("device enrollment", () => {
     const proof = await proveDeviceEnrollment(request, signer);
     expect(await verifyDeviceEnrollment(request, proof, nativeMlDsa87)).toBe(true);
     const code = await deviceEnrollmentCode(request);
-    expect(code).toMatch(/^[a-zA-Z0-9_-]{8}$/);
+    expect(code).toMatch(
+      /^[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKMNPQRSTUVWXYZ]{4}$/,
+    );
     for (const patch of [
       { peerKey: formatIrohEndpointKey(randomBytes(32)) },
       { scopeDigest: digest() },

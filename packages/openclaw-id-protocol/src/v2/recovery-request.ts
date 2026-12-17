@@ -3,6 +3,7 @@ import { sha256 } from "../crypto.js";
 import { canonicalize } from "../jcs.js";
 import { isIrohEndpointKey, type IrohEndpointKey } from "../keys.js";
 import type { BrowserDeviceKeys, MlDsa87Verifier } from "./browser-device.js";
+import { formatDeviceEnrollmentCode } from "./device-code.js";
 import type { ClientRecoveryEnrollment } from "./recovery-enrollment.js";
 import { recoveryContext, type ClientRecoveryContext } from "./recovery-kit.js";
 
@@ -113,5 +114,6 @@ export async function deviceEnrollmentCode(request: ClientRecoveryRequest) {
   if (request.method !== "approval") {
     throw new Error("Expected device approval");
   }
-  return (await clientRecoveryEnrollmentForRequest(request)).requestDigest.slice(0, 8);
+  const { requestDigest } = await clientRecoveryEnrollmentForRequest(request);
+  return formatDeviceEnrollmentCode(base64urlToBytes(requestDigest));
 }
