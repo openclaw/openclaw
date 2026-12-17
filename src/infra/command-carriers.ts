@@ -23,6 +23,11 @@ const ENV_OPTIONS_WITH_VALUE = new Set([
 ]);
 const ENV_SPLIT_STRING_OPTIONS = new Set(["-S", "-s", "--split-string"]);
 const ENV_SPLIT_BOUNDARY_ESCAPES = new Set(["_", "c", "f", "n", "r", "t", "v"]);
+const ENV_SPLIT_WHITESPACE = new Map([
+  ["_", " "],
+  ["n", "\n"],
+  ["t", "\t"],
+]);
 const ENV_STANDALONE_OPTIONS = new Set(["-0", "-i", "--ignore-environment", "--null"]);
 const SUDO_OPTIONS_WITH_VALUE = new Set([
   "-C",
@@ -168,51 +173,65 @@ function envSplitSource(payload: string): string {
   return source.join("");
 }
 
+type EnvSplitInspection = { sourcesByTrailingCount?: EnvSplitToken[] };
+
 function resolveEnvSplitPayload(
   payload: string,
   trailingArgv: string[],
   depth: number,
   offset: number,
-  sourcesByTrailingCount?: EnvSplitToken[],
+  inspection?: EnvSplitInspection,
 ): { argv: string[]; assignmentKeys: string[] } | null {
+  const sourcesByTrailingCount = inspection?.sourcesByTrailingCount;
   const parent = sourcesByTrailingCount?.[trailingArgv.length];
   const tokens: EnvSplitToken[] = [];
+  const source = inspection ? envSplitSource(payload) : payload;
+  const decoded: string[] | undefined = inspection && /\\[nt_]/u.test(source) ? [] : undefined;
   let previousEnd = 0;
   let singleQuoted = false;
-  const source = sourcesByTrailingCount ? envSplitSource(payload) : payload;
+  function inspectCharacter(index: number, start: number, characterEnd: number) {
+    if (start < previousEnd) {
+      return;
+    }
+    for (let cursor = previousEnd; cursor < start; cursor++) {
+      if (payload[cursor] === "'") {
+        singleQuoted = !singleQuoted;
+      }
+    }
+    const escape = !singleQuoted && source[start] === "\\" ? source[start + 1] : undefined;
+    const whitespace = escape && ENV_SPLIT_WHITESPACE.get(escape);
+    const end = whitespace ? start + 2 : characterEnd;
+    previousEnd = end;
+    if (decoded) {
+      decoded[index] = (decoded[index] ?? "") + (whitespace ?? source.charAt(end - 1));
+    }
+    if (!sourcesByTrailingCount) {
+      return;
+    }
+    const token: EnvSplitToken = (tokens[index] ??= {
+      trailing: parent?.trailing ?? trailingArgv.length,
+      start: [],
+      end: [],
+      separatorStart: parent?.separatorStart,
+    });
+    const sourceStart = parent?.start[offset + start] ?? offset + start;
+    if (source[end] !== payload[end] || (escape && ENV_SPLIT_BOUNDARY_ESCAPES.has(escape))) {
+      const limit = whitespace ? (token.start.at(-1) ?? sourceStart) : sourceStart;
+      token.separatorStart = Math.min(token.separatorStart ?? limit, limit);
+    }
+    token.start.push(sourceStart);
+    token.end[token.start.length] = parent?.end[offset + end] ?? offset + end;
+  }
   const innerArgv = splitShellArgs(source, {
     preserveEmptyQuotes: true,
-    onCharacter: sourcesByTrailingCount
-      ? (index, start, end) => {
-          for (let cursor = previousEnd; cursor < start; cursor++) {
-            if (payload[cursor] === "'") {
-              singleQuoted = !singleQuoted;
-            }
-          }
-          previousEnd = end;
-          const token: EnvSplitToken = (tokens[index] ??= {
-            trailing: parent?.trailing ?? trailingArgv.length,
-            start: [],
-            end: [],
-            separatorStart: parent?.separatorStart,
-          });
-          const sourceStart = parent?.start[offset + start] ?? offset + start;
-          if (
-            source[end] !== payload[end] ||
-            (!singleQuoted &&
-              payload[start] === "\\" &&
-              ENV_SPLIT_BOUNDARY_ESCAPES.has(payload[start + 1] ?? ""))
-          ) {
-            token.separatorStart = Math.min(token.separatorStart ?? sourceStart, sourceStart);
-          }
-          token.start.push(sourceStart);
-          token.end[token.start.length] = parent?.end[offset + end] ?? offset + end;
-        }
-      : undefined,
+    onCharacter: sourcesByTrailingCount || decoded ? inspectCharacter : undefined,
   });
   if (!innerArgv || (innerArgv.length === 0 && source === payload)) {
     return null;
   }
+  decoded?.forEach((value, index) => {
+    innerArgv[index] = value;
+  });
   const carriedArgv = [...innerArgv, ...trailingArgv];
   if (sourcesByTrailingCount) {
     sourcesByTrailingCount.length = trailingArgv.length;
@@ -221,7 +240,7 @@ function resolveEnvSplitPayload(
     });
   }
   const innerEnvArgv = ["env", ...carriedArgv];
-  const inner = parseEnvInvocationPrelude(innerEnvArgv, depth + 1, sourcesByTrailingCount);
+  const inner = parseEnvInvocationPrelude(innerEnvArgv, depth + 1, inspection);
   return inner
     ? {
         argv: inner.splitArgv ?? innerEnvArgv.slice(inner.commandIndex),
@@ -247,7 +266,7 @@ export type EnvSplitToken = {
 export function parseEnvInvocationPrelude(
   argv: string[],
   depth = 0,
-  sourcesByTrailingCount?: EnvSplitToken[],
+  inspection?: EnvSplitInspection,
 ): ParsedEnvInvocationPrelude | null {
   if (depth > MAX_ENV_SPLIT_PAYLOAD_DEPTH || normalizeExecutableToken(argv[0] ?? "") !== "env") {
     return null;
@@ -292,7 +311,7 @@ export function parseEnvInvocationPrelude(
           argv.slice(trailingIndex),
           depth,
           offset,
-          sourcesByTrailingCount,
+          inspection,
         );
         return split
           ? {
@@ -322,9 +341,13 @@ export function unwrapEnvInvocation(argv: string[]): string[] | null {
   return resolveEnvCarriedArgv(argv);
 }
 
-function resolveEnvCarriedArgv(argv: string[], depth = 0): string[] | null {
-  const parsed = parseEnvInvocationPrelude(argv, depth);
+function resolveEnvCarriedArgv(argv: string[], inspection?: EnvSplitInspection): string[] | null {
+  const parsed = parseEnvInvocationPrelude(argv, 0, inspection);
   return parsed ? (parsed.splitArgv ?? argv.slice(parsed.commandIndex)) : null;
+}
+
+export function inspectEnvInvocation(argv: string[], sourcesByTrailingCount?: EnvSplitToken[]) {
+  return resolveEnvCarriedArgv(argv, { sourcesByTrailingCount });
 }
 
 function resolveCommandBuiltinCarriedArgv(argv: string[]): string[] | null {
@@ -394,7 +417,7 @@ export function resolveCarrierCommandArgv(argv: string[]): string[] | null {
   const executable = normalizeExecutableToken(argv[0] ?? "");
   switch (executable) {
     case "env":
-      return resolveEnvCarriedArgv(argv);
+      return inspectEnvInvocation(argv);
     case "command":
     case "builtin":
       return resolveCommandBuiltinCarriedArgv(argv);

@@ -1,5 +1,5 @@
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
-import { parseEnvInvocationPrelude, type EnvSplitToken } from "./command-carriers.js";
+import { inspectEnvInvocation, type EnvSplitToken } from "./command-carriers.js";
 import {
   MAX_DISPATCH_WRAPPER_DEPTH,
   hasDispatchEnvManipulation,
@@ -91,7 +91,7 @@ const SHELL_WRAPPER_CANONICAL = new Set<string>([
 ]);
 
 type ShellWrapperKind = "posix" | "cmd" | "powershell";
-type ShellWrapperInspection = "environment" | "source";
+type ShellWrapperInspection = "environment" | "source" | "inline";
 
 type ShellWrapperCommand = {
   isWrapper: boolean;
@@ -115,6 +115,20 @@ function resolveShellWrapperCandidate(
     if (!token0) {
       return null;
     }
+    if (
+      (inspection === "source" || inspection === "inline") &&
+      normalizeExecutableToken(token0) === "env"
+    ) {
+      if (inspection === "source") {
+        sourcesByTrailingCount ??= [];
+      }
+      const carried = inspectEnvInvocation(argv, sourcesByTrailingCount);
+      if (!carried) {
+        return null;
+      }
+      argv = carried;
+      continue;
+    }
     const dispatch = unwrapKnownDispatchWrapperInvocation(argv);
     if (dispatch.kind === "unwrapped" && inspection === "environment") {
       hasEnvManipulation ||= hasDispatchEnvManipulation(argv);
@@ -125,13 +139,7 @@ function resolveShellWrapperCandidate(
       return null;
     }
     if (wrapper.kind === "unwrapped") {
-      if (inspection === "source" && wrapper.wrapper === "env") {
-        sourcesByTrailingCount ??= [];
-        argv =
-          parseEnvInvocationPrelude(argv, 0, sourcesByTrailingCount)?.splitArgv ?? wrapper.argv;
-      } else {
-        argv = wrapper.argv;
-      }
+      argv = wrapper.argv;
       continue;
     }
     return { argv, token0, hasEnvManipulation, sourcesByTrailingCount };
@@ -529,7 +537,7 @@ export function resolveShellWrapperTransportArgv(argv: string[]): string[] | nul
 }
 
 export function extractShellWrapperInlineCommand(argv: string[]): string | null {
-  return resolveShellWrapperPayload(argv)?.payload ?? null;
+  return resolveShellWrapperPayload(argv, "inline")?.payload ?? null;
 }
 
 export function extractBindableShellWrapperInlineCommand(

@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { Parser, Tree } from "web-tree-sitter";
-import { parseEnvInvocationPrelude } from "../command-carriers.js";
+import { resolveCommandAnalysisSummaryForDisplay } from "../command-analysis/explain.js";
+import { parseEnvInvocationPrelude, resolveCarrierCommandArgv } from "../command-carriers.js";
+import {
+  extractShellWrapperInlineCommand,
+  resolveShellWrapperSource,
+  resolveShellWrapperTransportArgv,
+} from "../shell-wrapper-resolution.js";
 import { CommandExplanationWorkLimitError, explainShellCommand } from "./extract.js";
 import { formatCommandSpans } from "./format.js";
 import { getBashParserForCommandExplanation } from "./tree-sitter-runtime.js";
@@ -310,6 +316,56 @@ describe("command explainer tree-sitter runtime", () => {
       endIndex: startIndex + argv[0].length,
     });
   });
+
+  it.each([
+    ["env -S 'TAG=ok\\c sh -c ignored' sh -c 'true'", ["sh", "-c", "true"]],
+    ["env -S 'TAG=ok\\c sh -c ignored' true", ["true"]],
+    ["env -S 'sh -c true\\_demo'", ["sh", "-c", "true", "demo"]],
+  ] as const)(
+    "keeps split carrier inspection and warnings aligned in %s",
+    async (source, expected) => {
+      const explanation = await explainShellCommand(source);
+      const argv = explanation.topLevelCommands[0]?.argv ?? [];
+      const script = expected[2] ?? null;
+      expect(resolveShellWrapperTransportArgv(argv)).toEqual(
+        parseEnvInvocationPrelude(argv)?.splitArgv,
+      );
+      expect(resolveCarrierCommandArgv(argv)).toEqual(expected);
+      expect(extractShellWrapperInlineCommand(argv)).toBe(script);
+      expect(resolveShellWrapperSource(argv)?.payload ?? null).toBe(script);
+      expect(explanation.risks.some((risk) => risk.kind === "shell-wrapper-through-carrier")).toBe(
+        script !== null,
+      );
+      expect(explanation.nestedCommands.map((step) => step.argv)).toEqual(script ? [[script]] : []);
+    },
+  );
+
+  it.each([
+    ["env -S 'sh -c true\\ntrue'", "true\ntrue", [["true"], ["true"]]],
+    ["env --split-string='sh -c \"true\\ntrue\"'", "true\ntrue", [["true"], ["true"]]],
+    ["env -S 'sh -c true\\tdemo'", "true\tdemo", [["true", "demo"]]],
+    ["env -S 'sh -c \"true\\_demo\"'", "true demo", [["true", "demo"]]],
+  ] as const)(
+    "counts commands after decoding split whitespace in %s",
+    async (source, script, commands) => {
+      const explanation = await explainShellCommand(source);
+      const argv = explanation.topLevelCommands[0]?.argv ?? [];
+      expect(explanation.nestedCommands.map((step) => step.argv)).toEqual(commands);
+      expect(extractShellWrapperInlineCommand(argv)).toBe(script);
+      expect(resolveCarrierCommandArgv(argv)).toEqual(["sh", "-c", script]);
+      const summary = await resolveCommandAnalysisSummaryForDisplay({
+        host: "gateway",
+        commandText: source,
+      });
+      expect(summary?.nestedCommandCount).toBe(commands.length);
+      expect(formatCommandSpans(explanation)).toEqual([{ startIndex: 0, endIndex: 3 }]);
+      for (const step of explanation.nestedCommands) {
+        expect(source.slice(step.executableSpan.startIndex, step.executableSpan.endIndex)).toBe(
+          "true",
+        );
+      }
+    },
+  );
 
   it.each([
     "env -S 'sh -c echo\\_demo'",
