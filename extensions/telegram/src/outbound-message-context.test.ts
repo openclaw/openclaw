@@ -13,6 +13,8 @@ import {
   resetTelegramMessageCacheForTest as resetTelegramMessageCacheBucketsForTest,
 } from "./runtime.test-support.js";
 
+import { readTelegramTopicSnapshot, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
+
 let cfg: OpenClawConfig;
 let testState: OpenClawTestState;
 const accountId = "default";
@@ -99,6 +101,28 @@ describe("recordOutboundMessageForPromptContext", () => {
       }
     },
   );
+
+  it.each(["invoices", "main"])("records confirmed topics in the selected store for %s", async (owner) => {
+    cfg.session = { store: testState.statePath("{agentId}", "sessions.json") };
+    cfg.agents = { ownership: "explicit", entries: { main: {}, invoices: {} } };
+    if (owner === "main") {
+      cfg.bindings = [{ agentId: owner, match: { channel: "telegram", accountId } }];
+    }
+    await recordOutboundMessageForPromptContext({
+      cfg,
+      account: { accountId, name: "Billing" },
+      ownerAgentId: "invoices",
+      chatId: -1001,
+      messageId: 700,
+      message: { chat: { id: -1001, type: "supergroup" }, message_thread_id: 7, text: "Sent" },
+      successfulSendThread: { scope: "forum", id: 7 },
+    });
+    for (const ownerAgentId of ["invoices", "main"]) {
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
+      const snapshot = await readTelegramTopicSnapshot("-1001", scope);
+      expect(Boolean(snapshot.get(7)?.observedAt)).toBe(ownerAgentId === owner);
+    }
+  });
 
   it("keeps an unthreaded group reply chain out of the thread scope", async () => {
     const cached = await recordAndRead(

@@ -73,15 +73,25 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       return null;
     }
     const { topicConfig } = resolveTelegramScopedGroupConfig(accountConfig, chatId, threadSpec.id);
-    const routeInspection = prepareTelegramConversationRouteInspection({
-      cfg: params.cfg,
-      accountId,
-      chatId,
-      isGroup: conversation.kind !== "direct",
-      threadSpec,
-      senderId: peer?.chatId,
-      topicAgentId: topicConfig?.agentId,
-    });
+    let routeInspection;
+    try {
+      routeInspection = prepareTelegramConversationRouteInspection({
+        cfg: params.cfg,
+        accountId,
+        chatId,
+        isGroup: conversation.kind !== "direct",
+        threadSpec,
+        senderId: peer?.chatId,
+        topicAgentId: topicConfig?.agentId,
+      });
+    } catch (error) {
+      // A multi-agent directory can mix owned and unassigned topics. Reject
+      // just the unassigned candidate before batching the binding inspections.
+      if (error instanceof Error && "code" in error && error.code === "AGENT_SELECTION_REQUIRED") {
+        return null;
+      }
+      throw error;
+    }
     return {
       conversation: routeInspection.conversation,
       resolve(inspection: ConversationBindingInspection) {

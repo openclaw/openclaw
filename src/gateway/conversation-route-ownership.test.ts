@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { ChannelMessagingAdapter } from "../channels/plugins/types.core.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   registerSessionBindingAdapter,
@@ -8,6 +9,7 @@ import {
   type SessionBindingRecord,
 } from "../infra/outbound/session-binding-service.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { resolveConversationRouteEligibilitiesForAgent } from "./conversation-route-ownership.js";
 
@@ -186,6 +188,35 @@ describe("prepared plugin route eligibility", () => {
     });
     return { scans, eligibility };
   }
+
+  it("keeps owned Telegram topics eligible beside an unassigned sibling", async () => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setActivePluginRegistry(
+      createTestRegistry([{ pluginId: "telegram", plugin: telegramPlugin, source: "test" }]),
+    );
+    const topics = { "7": { agentId: "invoices" }, "8": {}, "9": { agentId: "main" } };
+    const eligibility = await resolveConversationRouteEligibilitiesForAgent({
+      config: {
+        agents: { ownership: "explicit", entries: { main: {}, invoices: {} } },
+        channels: {
+          telegram: { botToken: "123456:topic-fixture", groups: { "-1001": { topics } } },
+        },
+      },
+      agentId: "invoices",
+      conversations: ["8", "7", "9"].map((threadId) => ({
+        accountId: "default",
+        channel: "telegram",
+        kind: "group" as const,
+        peerId: "-1001",
+        target: `-1001:topic:${threadId}`,
+        threadId,
+      })),
+    });
+    expect(eligibility).toEqual(["denied", "eligible", "denied"]);
+  });
 
   it("scans each prepared binding batch once per eligibility pass", async () => {
     const small = await resolveReef(

@@ -275,6 +275,7 @@ export async function readTelegramTopicSnapshot(chatId: string, scope: string) {
 
 export async function observeTelegramTopic(params: {
   cfg: OpenClawConfig;
+  defaultAgentId?: string;
   accountId: string;
   chatId: string | number;
   threadId: number;
@@ -282,6 +283,7 @@ export async function observeTelegramTopic(params: {
   const scope = resolveTelegramTopicNameCacheScope({
     cfg: params.cfg,
     accountId: params.accountId,
+    defaultAgentId: params.defaultAgentId,
   });
   await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
 }
