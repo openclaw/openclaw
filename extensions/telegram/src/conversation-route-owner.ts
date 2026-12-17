@@ -18,7 +18,10 @@ import {
   normalizeTelegramOutboundTarget,
   parseTelegramTarget,
 } from "./targets.js";
-import { configuredBindingPeersForAccount, listBindingsForAccount } from "./thread-bindings-state.js";
+import {
+  configuredBindingPeersForAccount,
+  listBindingsForAccount,
+} from "./thread-bindings-state.js";
 import {
   buildTelegramConversationId,
   resolveTelegramDeliveryThread,

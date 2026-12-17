@@ -9,7 +9,10 @@ import {
 } from "./directory-config.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
-import { configuredBindingPeersForAccount, listBindingsForAccount } from "./thread-bindings-state.js";
+import {
+  configuredBindingPeersForAccount,
+  listBindingsForAccount,
+} from "./thread-bindings-state.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 import { openTelegramTopicProgress } from "./topic-discovery-state.js";
 import {
