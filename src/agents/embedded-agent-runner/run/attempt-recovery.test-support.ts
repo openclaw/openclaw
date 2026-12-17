@@ -190,6 +190,18 @@ export const settledEffectsCoveringReply: [string, TransportDropScenario][] = [
     },
   ],
   [
+    "collected helpers and a tool-authored reply awaiting delivery",
+    {
+      priorEffects: {
+        acceptedSessionSpawns: [helper("a"), helper("b")],
+        sourceReplyDeliveryState: "missing",
+        messagingToolSourceReplyPayloads: [
+          { text: "Here is the comparison.", sourceReplyFinal: true, toolAuthored: true },
+        ],
+      },
+    },
+  ],
+  [
     "collected helpers and an answer the channel reports as delivered",
     {
       priorEffects: { acceptedSessionSpawns: [helper("a"), helper("b")] },

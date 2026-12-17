@@ -113,6 +113,9 @@ export function resolveAttemptReplyCustody(
     attempt.toolAudioAsVoice ||
     attempt.toolTrustedLocalMedia ||
     attempt.hasToolMediaBlockReply ||
+    attempt.messagingToolSourceReplyPayloads?.some(
+      (payload) => payload.sourceReplyFinal !== false,
+    ) ||
     resolveSourceReplyDelivery(attempt, observedDelivery) !== "missing"
   ) {
     return "delivered";

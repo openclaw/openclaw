@@ -73,6 +73,19 @@ it.each<[string, Partial<Attempt>]>([
     },
   ],
   [
+    "a tool-authored reply awaiting delivery",
+    {
+      sourceReplyDeliveryState: "missing",
+      messagingToolSourceReplyPayloads: [
+        { text: "Done.", sourceReplyFinal: true, toolAuthored: true },
+      ],
+    },
+  ],
+  [
+    "a source reply payload not marked as progress",
+    { sourceReplyDeliveryState: "missing", messagingToolSourceReplyPayloads: [{ text: "Done." }] },
+  ],
+  [
     "a delivered reply alongside a helper that will announce its result",
     { sourceReplyDelivered: true, acceptedSessionSpawns: [announcing] },
   ],
