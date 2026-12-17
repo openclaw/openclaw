@@ -270,25 +270,23 @@ tracing disabled for that invocation.
 Direct updates, including `--dry-run`, report this limitation when debug capture
 is enabled.
 
-Use `openclaw update status --json` to inspect retained evidence. Runtime rollback
-does not prove that an earlier original capture was restored. Status reports that
-capture as restored only when the restoration evidence identifies its manifest.
-Standalone Doctor copies appear as `manual`; their presence does not record a
-successful or failed repair. An unfinished capture appears as `incomplete`
-alongside valid captures, with its directory and no sealed manifest reference.
-A capture that records another state directory, configuration or update run
+Use `openclaw update status --json` to inspect retained evidence. Status reports
+a capture as restored only when restoration evidence identifies its manifest;
+runtime rollback alone does not prove it. Standalone Doctor copies appear as
+`manual` and record no repair outcome. An unfinished capture appears as
+`incomplete` alongside valid captures, with its directory but no sealed
+manifest. A capture for another state directory, configuration or update run
 stays `unreadable`, names what it recorded, and points to
 `openclaw update cleanup --dry-run`.
 Discovery recognizes capture directories by their `.openclaw-private-update-capture`
 marker; unrelated files and unmarked directories do not hide retained captures.
-Keep current data and inspect the originals before attempting restoration.
-Older installed updaters may not preserve or forward an original capture; a
-newer Doctor reports that limitation instead of treating current bytes as the
-pre-update state. If capture discovery cannot verify an older driver's history,
-Doctor warns and continues repairs under its existing maintenance and update
-ownership. Required migration backups still apply.
-Take a [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup)
-before an upgrade when you need a complete recovery copy.
+Keep current data and inspect originals before restoring.
+Older updaters may not preserve or forward an original capture; a newer Doctor
+reports that instead of treating current bytes as the pre-update state. If Doctor
+cannot verify an older driver's history, it warns and continues under its
+existing maintenance and update ownership. Required migration backups still apply.
+For a complete recovery copy, take a [verified backup](/install/updating/rollback-and-recovery#before-updating-create-a-verified-backup)
+before upgrading.
 
 #### Inspect migration preservation
 
