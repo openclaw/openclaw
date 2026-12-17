@@ -1,6 +1,7 @@
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
 import { parseProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { listAgentEntriesWithSource } from "../agents/agent-scope.js";
 import { normalizeChatChannelId } from "../channels/ids.js";
 import type { DeferredPluginMigration } from "../infra/deferred-plugin-migrations.js";
@@ -43,7 +44,6 @@ import {
 } from "./validation-core.js";
 import { mapJsonSchemaIssueToConfigIssue } from "./validation-issues.js";
 import {
-  formatChannelConfigIssueMessage,
   resolveDeferredChannelConfigWarning,
   validateExplicitPluginConfig,
 } from "./validation-plugin-config.js";
@@ -403,12 +403,12 @@ export function validatePreparedConfigWithPlugins(
     if (!findUninspectedPluginDiagnostic(registry.diagnostics)) {
       const modelParamsSchemaValidations = ensureSchemaValidations();
       const scopes = [
-        { path: "agents.defaults", models: config.agents?.defaults?.models },
+        { path: ["agents", "defaults"], models: config.agents?.defaults?.models },
         ...listAgentEntriesWithSource(config).map(({ entry, source }) => ({
           path:
             source.kind === "entries"
-              ? `agents.entries.${source.key}`
-              : `agents.list.${source.index}`,
+              ? ["agents", "entries", source.key]
+              : ["agents", "list", source.index],
           models: entry.models,
         })),
       ];
@@ -422,12 +422,12 @@ export function validatePreparedConfigWithPlugins(
             if (!entry.params || parseProviderModelRef(ref)?.provider !== provider) {
               continue;
             }
-            const base = `${scope.path}.models.${ref}.params`;
+            const base = [...scope.path, "models", ref, "params"];
             const result = validatePreparedPluginSchemaValue(
               {
                 origin: plugin.origin,
                 schema: policy.modelParamsSchema,
-                cacheKey: `model-params:${plugin.id}:${base}`,
+                cacheKey: `model-params:${plugin.id}:${base.join(".")}`,
                 value: entry.params,
                 applyDefaults: false,
               },
@@ -572,16 +572,19 @@ export function validatePreparedConfigWithPlugins(
         ensureSchemaValidations(),
       );
       if (!result.ok) {
+        const pluginId = channelSchema.pluginId && sanitizeForLog(channelSchema.pluginId).trim();
+        const prefix = pluginId ? `invalid config for plugin ${pluginId}` : "invalid config";
         for (const error of result.errors) {
           issues.push(
             mapJsonSchemaIssueToConfigIssue(
               error,
-              `channels.${trimmed}`,
+              ["channels", trimmed],
               appendChannelSchemaEnumHint(
-                formatChannelConfigIssueMessage(error.message, channelSchema.pluginId),
+                `${prefix}: ${error.message}`,
                 error,
                 channelSchema.uiHints,
               ),
+              pluginId,
             ),
           );
         }

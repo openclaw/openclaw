@@ -1,4 +1,3 @@
-import { sanitizeForLog } from "../../packages/terminal-core/src/ansi-strip.js";
 import { normalizePluginsConfigWithResolverCore } from "../plugins/config-normalization-shared.js";
 import {
   normalizePluginId,
@@ -34,13 +33,6 @@ import {
   validatePreparedPluginSchemaValue,
   type PreparedPluginSchemaValidations,
 } from "./validation-prepared.js";
-
-export function formatChannelConfigIssueMessage(message: string, pluginId?: string): string {
-  const safePluginId = pluginId ? sanitizeForLog(pluginId).trim() : "";
-  return safePluginId
-    ? `invalid config for plugin ${safePluginId}: ${message}`
-    : `invalid config: ${message}`;
-}
 
 export function resolveDeferredChannelConfigWarning(params: {
   channelId: string;
@@ -340,7 +332,7 @@ export function validateExplicitPluginConfig(params: {
             issues.push(
               mapJsonSchemaIssueToConfigIssue(
                 error,
-                `plugins.entries.${entryId}.config`,
+                ["plugins", "entries", entryId, "config"],
                 `invalid config: ${error.message}`,
               ),
             );

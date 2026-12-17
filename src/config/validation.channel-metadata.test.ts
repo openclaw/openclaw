@@ -173,6 +173,8 @@ describe("config validation metadata", () => {
     expect(result.issues).toContainEqual(
       expect.objectContaining({
         path: "channels.feishu",
+        pathSegments: ["channels", "feishu"],
+        unknownSettings: { keys: ["unsupportedField"], pluginId: "openclaw-lark" },
         message:
           'invalid config for plugin openclaw-lark: must not have additional properties: "unsupportedField"',
       }),

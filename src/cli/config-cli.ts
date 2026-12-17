@@ -557,7 +557,7 @@ export function registerConfigCli(program: Command) {
         if (!snapshot.valid) {
           if (json) {
             const issues = snapshot.issues.map((issue) => {
-              const keys = issue.unrecognizedKeys;
+              const keys = issue.unknownSettings?.keys;
               const line = resolveConfigIssueLineInRaw(snapshot.raw, issue.pathSegments);
               return {
                 ...normalizeConfigIssue(issue),
@@ -575,12 +575,13 @@ export function registerConfigCli(program: Command) {
           } else {
             runtime.error(`Config needs correction: ${formatConfigFilePath(outputPath)}`);
             const lines = renderConfigValidationIssueLines(snapshot, (issue) => {
-              const keys = issue.unrecognizedKeys;
-              if (!keys) {
+              if (!issue.unknownSettings) {
                 return formatConfigIssueLine(issue, "", { normalizeRoot: true });
               }
-              const message =
+              const { keys, pluginId } = issue.unknownSettings;
+              const count =
                 keys.length === 1 ? "1 unknown setting" : `${keys.length} unknown settings`;
+              const message = pluginId ? `${count} for plugin ${pluginId}` : count;
               const heading = formatConfigIssueLine(
                 { ...issue, path: issue.path || "Top level", message },
                 "",

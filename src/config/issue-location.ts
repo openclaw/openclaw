@@ -301,7 +301,7 @@ export function renderConfigValidationIssueLines(
       : issue.message;
     return render({
       ...issue,
-      unrecognizedKeys: issue.unrecognizedKeys,
+      unknownSettings: issue.unknownSettings,
       pathSegments: segments,
       message,
       ...(line === undefined ? {} : { line, sourceFile }),

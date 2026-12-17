@@ -13,41 +13,35 @@ function toConfigPathSegments(path: readonly PropertyKey[]): ConfigPathSegment[]
   return path.filter((segment): segment is ConfigPathSegment => typeof segment !== "symbol");
 }
 
-function withUnrecognizedKeys(
+export function withConfigIssuePath(
   issue: ConfigValidationIssue,
-  keys?: readonly string[],
+  pathSegments: readonly ConfigPathSegment[],
+  unknownSettings?: ConfigValidationIssue["unknownSettings"],
 ): ConfigValidationIssue {
-  if (keys?.length) {
-    Object.defineProperty(issue, "unrecognizedKeys", { value: keys });
+  Object.defineProperty(issue, "pathSegments", { value: [...pathSegments] });
+  if (unknownSettings) {
+    Object.defineProperty(issue, "unknownSettings", { value: unknownSettings });
   }
   return issue;
 }
 
 export function mapJsonSchemaIssueToConfigIssue(
   error: JsonSchemaValidationError,
-  base: string,
+  base: readonly ConfigPathSegment[],
   message: string,
+  pluginId?: string,
 ): ConfigValidationIssue {
-  return withUnrecognizedKeys(
-    {
-      path: !error.path || error.path === "<root>" ? base : `${base}.${error.path}`,
-      message,
-      allowedValues: error.allowedValues,
-      allowedValuesHiddenCount: error.allowedValuesHiddenCount,
-    },
-    error.additionalProperties,
-  );
-}
-
-export function withConfigIssuePath(
-  issue: ConfigValidationIssue,
-  pathSegments: readonly ConfigPathSegment[],
-): ConfigValidationIssue {
-  Object.defineProperty(issue, "pathSegments", {
-    value: [...pathSegments],
-    enumerable: false,
-  });
-  return issue;
+  const path = base.join(".");
+  const issue = {
+    path: !error.path || error.path === "<root>" ? path : `${path}.${error.path}`,
+    message,
+    allowedValues: error.allowedValues,
+    allowedValuesHiddenCount: error.allowedValuesHiddenCount,
+  };
+  const keys = error.additionalProperties;
+  return keys && error.valuePath
+    ? withConfigIssuePath(issue, [...base, ...error.valuePath], { keys, pluginId })
+    : issue;
 }
 
 function appendNumericBoundHint(message: string, record: z.core.$ZodIssue): string {
@@ -172,10 +166,9 @@ export function mapZodIssueToConfigIssue(issue: z.core.$ZodIssue): ConfigValidat
   const pathSegments = toConfigPathSegments(issue.path);
   const path = pathSegments.join(".");
   if (issue.code === "unrecognized_keys") {
-    return withConfigIssuePath(
-      withUnrecognizedKeys({ path, message: issue.message }, issue.keys),
-      pathSegments,
-    );
+    return withConfigIssuePath({ path, message: issue.message }, pathSegments, {
+      keys: issue.keys,
+    });
   }
   const enrichedMessage = appendNumericBoundHint(issue.message, issue);
   const allowedValuesSummary = summarizeAllowedValues(collectAllowedValuesFromIssue(issue) ?? []);
@@ -242,18 +235,18 @@ function filterUnsupportedMutableSecretRefSchemaIssue(params: {
     return issue;
   }
   const childKey = policyIssue.path.slice(issue.path.length + 1).split(".")[0];
-  if (!childKey || !issue.unrecognizedKeys?.includes(childKey)) {
+  if (!childKey || !issue.unknownSettings?.keys.includes(childKey)) {
     return issue;
   }
-  const remainingKeys = issue.unrecognizedKeys.filter((key) => key !== childKey);
+  const remainingKeys = issue.unknownSettings.keys.filter((key) => key !== childKey);
   if (!remainingKeys.length) {
     return null;
   }
-  const filtered = withUnrecognizedKeys(
+  return withConfigIssuePath(
     { ...issue, message: formatFilteredUnrecognizedKeyMessage(issue.message, remainingKeys) },
-    remainingKeys,
+    issue.pathSegments ?? [],
+    { ...issue.unknownSettings, keys: remainingKeys },
   );
-  return issue.pathSegments ? withConfigIssuePath(filtered, issue.pathSegments) : filtered;
 }
 
 export function mergeUnsupportedMutableSecretRefIssues(
