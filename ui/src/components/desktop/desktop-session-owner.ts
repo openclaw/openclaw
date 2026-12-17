@@ -350,7 +350,8 @@ export class DesktopSessionOwner {
             ? status.sandboxBrowser.environment
             : null;
         }
-        return "gateway";
+        // A starting or failed worker still owns this chat's Desktop; never fall back to the host.
+        return status.attachment !== null && !status.closed ? status.environment : "gateway";
       },
       isCurrent,
     };
