@@ -23,6 +23,8 @@ const baseTime = Date.parse("2026-06-01T18:00:00.000Z");
 suite.define(() => {
   it("returns to the same place in a linked card until the reader closes it", async () => {
     await suite.withPage({ viewport: { height: 874, width: 402 } }, async ({ page }) => {
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
       const cards = createMobileScrollCards(baseTime);
       const card = cards[0]!;
       card.notes = "Synthetic detail paragraph.\n\n".repeat(80);
@@ -106,7 +108,6 @@ suite.define(() => {
         "none",
       );
 
-      // A scroll must update the fade during the event, without waiting for another frame.
       expect(
         await viewport.evaluate((element) => {
           element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
@@ -137,7 +138,6 @@ suite.define(() => {
         title: `Boundary card ${index + 1}`,
         position: (index + 1) * 1000,
       }));
-      // Cross both directions between normal flow and the virtual spacer.
       for (const [revision, count] of [24, 25, 24].entries()) {
         const next = response(boundaryCards.slice(0, count));
         await gateway.setMethodResponse("workboard.boards.list", { boards: next.boards });

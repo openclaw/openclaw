@@ -14,7 +14,6 @@ import { findPrimaryButton } from "./chat-composer.test-support.ts";
 
 afterEach(resetMentionComposerFixture);
 
-// This suite covers how the composer inserts the person the invite dialog resolves.
 // mock-isolation: the real dialog signs with an owner key held in IndexedDB.
 vi.mock("../../components/openclaw-id/mention-invite-dialog.tsx", () => ({
   showMentionInviteDialog: vi.fn(
@@ -35,38 +34,38 @@ function expectSearch(view: ReturnType<typeof composerFixture>, query: string) {
 }
 
 it.each([
-  { input: "keyboard", history: "loading", action: "ordinary" },
-  { input: "keyboard", history: "ready", action: "command" },
-  { input: "keyboard", history: "loading", action: "held" },
-  { input: "button", history: "loading", action: "message" },
-])("handles appended commands via $input with history $history", ({ input, history, action }) => {
-  const recipient = mention("profile-alex-online", 7, 12);
-  const draft = action === "ordinary" ? "Review @Alex" : "Review @Alex /dashboard release health";
-  const view = composerFixture(
-    "chat",
-    "Review @Alex",
-    [recipient],
-    history === "loading" ? "Loading conversation…" : undefined,
-  );
+  { input: "keyboard", history: "loading", suffix: "" },
+  { input: "keyboard", history: "ready", suffix: " /dashboard release health" },
+  { input: "keyboard", history: "loading", suffix: " /dashboard release health" },
+  { input: "button", history: "ready", suffix: " /dashboard release health" },
+  { input: "button", history: "loading", suffix: " /dashboard release health" },
+])(
+  "sends mention prose $suffix intact via $input with history $history",
+  ({ input, history, suffix }) => {
+    const recipient = mention("profile-alex-online", 7, 12);
+    const draft = `Review @Alex${suffix}`;
+    const view = composerFixture(
+      "chat",
+      "Review @Alex",
+      [recipient],
+      history === "loading" ? "Loading conversation…" : undefined,
+    );
 
-  view.edit(draft);
-  if (action === "ordinary") {
-    view.key("Escape");
-  }
-  if (input === "keyboard") {
-    view.key("Enter");
-  } else {
-    findPrimaryButton(view.container).click();
-  }
+    view.edit(draft);
+    if (!suffix) {
+      view.key("Escape");
+    }
+    if (input === "keyboard") {
+      view.key("Enter");
+    } else {
+      findPrimaryButton(view.container).click();
+    }
 
-  expect(view.slashCommand.mock.calls).toEqual(
-    action === "command" ? [["/dashboard release health"]] : [],
-  );
-  expect(view.send.mock.calls).toEqual(
-    action === "message" || action === "ordinary" ? [[{ draft, mentions: [recipient] }]] : [],
-  );
-  view.expectValue(action === "command" ? "Review @Alex " : draft, [recipient]);
-});
+    expect(view.slashCommand).not.toHaveBeenCalled();
+    expect(view.send).toHaveBeenCalledExactlyOnceWith({ draft, mentions: [recipient] });
+    view.expectValue(draft, [recipient]);
+  },
+);
 
 describe.each(["chat", "new-session"] as const)("%s human mentions", (kind) => {
   it("navigates and selects an offline same-name profile with Tab before sending", async () => {
@@ -398,14 +397,24 @@ it("blocks unsupported sends until editing removes the selected mention binding"
   expect(view.send).toHaveBeenCalledWith({ draft: "Alex", mentions: [] });
 });
 
+function chooseInviteOption(container: HTMLElement, index: number) {
+  const options = Array.from(
+    container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+  );
+  expect(options.map((option) => option.textContent?.trim())).toEqual(["Can read", "Can suggest"]);
+  options[index]!.click();
+}
+
+const invitable: UsersMentionableResult["users"][number] = {
+  ...peter,
+  inviteAccessOptions: ["read", "suggest"],
+};
+
 it.each(["chat", "new-session"] as const)(
   "%s defaults ceiling invitations to read and preserves a selected level",
   async (kind) => {
     const view = composerFixture(kind, "", [], undefined, true);
-    view.request.mockResolvedValue({
-      users: [{ ...peter, inviteAccessOptions: ["read", "suggest"] }],
-      truncated: false,
-    });
+    view.request.mockResolvedValue({ users: [invitable], truncated: false });
     await view.search("@Peter");
     view.key("Enter");
     await vi.dynamicImportSettled();
@@ -416,14 +425,7 @@ it.each(["chat", "new-session"] as const)(
     expect(view.container.textContent).toContain("Invite Peter Steinberger");
     view.query<HTMLButtonElement>(".chat-invite-access button")!.click();
     await vi.dynamicImportSettled();
-    const options = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
-    );
-    expect(options.map((option) => option.textContent?.trim())).toEqual([
-      "Can read",
-      "Can suggest",
-    ]);
-    options[1]!.click();
+    chooseInviteOption(view.container, 1);
     await vi.advanceTimersByTimeAsync(0);
     expect(view.value().mentions[0]?.access).toBe("suggest");
     await view.search("@Peter Steinberger @Peter");
@@ -454,62 +456,37 @@ it.each(["new-session"] as const)(
     view.query<HTMLButtonElement>(".chat-invite-access button")!.click();
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
-    const options = Array.from(
-      view.container.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
-    );
-    expect(options.map((option) => option.textContent?.trim())).toEqual([
-      "Can read",
-      "Can suggest",
-    ]);
-    options[0]!.click();
+    chooseInviteOption(view.container, 0);
     await vi.advanceTimersByTimeAsync(0);
     expect(view.value().mentions[0]?.access).toBe("read");
   },
 );
 
 it.each([
-  { advertised: true, user: peter },
-  { advertised: false, user: { ...peter, inviteAccessOptions: ["read", "suggest"] } },
+  { advertised: true, user: peter, members: undefined, invite: false },
+  { advertised: false, user: invitable, members: undefined, invite: false },
+  { advertised: true, user: invitable, members: [{ identityId: peter.profileId }], invite: false },
+  { advertised: true, user: invitable, members: [], invite: true },
 ])(
-  "keeps ordinary mentions unextended with advertisement=$advertised",
-  async ({ advertised, user }) => {
+  "shows invitation=$invite with advertisement=$advertised and members=$members",
+  async ({ advertised, user, members, invite }) => {
     const view = composerFixture("chat", "", [], undefined, advertised);
+    if (members) {
+      view.setMembers(members);
+    }
     view.request.mockResolvedValue({ users: [user], truncated: false });
     await view.search("@Peter");
     view.key("Enter");
     await vi.dynamicImportSettled();
     await vi.advanceTimersByTimeAsync(0);
-    expect(view.query(".chat-invite-access")).toBeNull();
-    expect(view.value().mentions).toEqual([{ profileId: peter.profileId, start: 0, end: 18 }]);
-    view.key("Enter");
-    expect(view.send).toHaveBeenCalledWith(view.value());
-  },
-);
-
-it.each([true, false, undefined])(
-  "offers an invitation only for a non-member (member evidence: %s)",
-  async (member) => {
-    const view = composerFixture("chat", "", [], undefined, true);
-    view.setMembers(
-      member === undefined ? undefined : member ? [{ identityId: peter.profileId }] : [],
-    );
-    view.request.mockResolvedValue({
-      users: [{ ...peter, inviteAccessOptions: ["read", "suggest"] }],
-      truncated: false,
-    });
-    await view.search("@Peter");
-    view.key("Enter");
-    await vi.dynamicImportSettled();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(Boolean(view.query(".chat-invite-access"))).toBe(member !== true);
+    expect(Boolean(view.query(".chat-invite-access"))).toBe(invite);
     expect(view.value().mentions).toEqual([
-      {
-        profileId: peter.profileId,
-        start: 0,
-        end: 18,
-        ...(member === true ? {} : { access: "read" }),
-      },
+      { ...mention(peter.profileId, 0, 18), ...(invite ? { access: "read" } : {}) },
     ]);
+    if (!members) {
+      view.key("Enter");
+      expect(view.send).toHaveBeenCalledWith(view.value());
+    }
   },
 );
 
@@ -539,12 +516,12 @@ it("invites a typed email from the picker and mentions their placeholder with se
     inviteAccessOptions: ["read", "suggest", "send"] as const,
   };
   view.request.mockImplementation(async (_method: string, params?: unknown) =>
-    (params as { query?: string } | undefined)?.query === "dana@example.test"
+    (params as { profileId?: string } | undefined)?.profileId === "placeholder-dana"
       ? {
           users: [{ ...dana, inviteAccessOptions: [...dana.inviteAccessOptions] }],
           truncated: false,
         }
-      : people,
+      : { users: people.users.slice(0, 1), truncated: false },
   );
   await view.search("Ask @dana@example.test");
   const options = Array.from(view.options(), (option) => option.textContent?.trim());

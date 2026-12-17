@@ -1,4 +1,3 @@
-// Vitest utils config wires the utils test shard.
 import { createScopedVitestConfig } from "./vitest.scoped-config.ts";
 
 export function createUtilsVitestConfig(env?: Record<string, string | undefined>) {

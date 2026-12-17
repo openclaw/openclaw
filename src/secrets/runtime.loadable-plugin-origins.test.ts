@@ -1,4 +1,3 @@
-/** Tests secrets runtime loadable plugin origin detection. */
 import fs from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";

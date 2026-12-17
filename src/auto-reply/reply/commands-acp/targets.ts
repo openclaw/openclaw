@@ -81,10 +81,6 @@ export async function resolveAcpTargetSessionKey(params: {
     } catch (error) {
       return { ok: false, error: formatErrorMessage(error) };
     }
-    // Token was supplied but could not be resolved as a session key/id/label.
-    // Fall through to thread-bound resolution so that callers that auto-fill
-    // the current thread ID as the token (e.g. Discord slash commands) still
-    // reach the correct session via the binding context.
   }
 
   const threadBound = await resolveBoundAcpThreadSessionKey(params.commandParams);

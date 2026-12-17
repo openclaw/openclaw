@@ -142,7 +142,6 @@ it(
         );
         agent.close();
         db.close();
-        // The CLI has exited and all local readers are closed before restoring its real backups.
         for (const [pathname, version] of [
           [sharedPath, 21],
           [agentPath, 24],

@@ -72,9 +72,7 @@ export function linked(overrides: Partial<StatusResult["link"]> = {}): StatusRes
 export const button = (container: HTMLElement, label: string) =>
   [...container.querySelectorAll("button")].find((node) => node.textContent?.trim() === label);
 
-// Builds the page's host over a request spy; each status read takes the next listed status.
 export function hostFor(statuses: StatusResult[], submitResult: unknown = {}) {
-  // openclawId.people answers with the link of the status last read (owner only).
   let last: StatusResult | undefined;
   const request = vi.fn(async (method: string) => {
     if (method === "openclawId.status") {
@@ -112,6 +110,7 @@ export function hostFor(statuses: StatusResult[], submitResult: unknown = {}) {
       rows: [{ key: "agent:main:trip", derivedTitle: "Trip ideas" }],
       normalizeKey: (key: string) => key,
     },
+    agents: { defaultId: "main", selectedId: "main", loadIdentities: () => {} },
   } as unknown as AccessHost;
   return {
     host,

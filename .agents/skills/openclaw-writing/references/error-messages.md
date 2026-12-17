@@ -34,13 +34,15 @@ Render settings destinations using the three forms in [product text](product-tex
 
 ## Two tiers of detail
 
-The page or message shows the plain sentence. Put diagnostic evidence in nested **Show details** content only when there is more useful information to show. A technical code belongs there only when it changes what the reader does. Keep raw provider bodies, exceptions, tool names, and exit codes out of the headline sentence.
+The page or message shows the plain sentence. For [ordinary chat notices](product-text.md#system-messages-and-notifications), keep diagnostics out of the row. On surfaces that support disclosure, put diagnostic evidence in nested **Show details** content only when there is more useful information to show. A technical code belongs there only when it changes what the reader does. Keep raw provider bodies, exceptions, tool names, and exit codes out of the headline sentence.
 
 A plain-text channel gets the useful sentence and available action. It need not reproduce an expandable UI. Do not send people to logs as the default next step. Diagnostic details must follow the repository's redaction and disclosure rules.
 
 ## Calm, direct words
 
-Make the failed thing or OpenClaw the subject. State known facts directly. Keep apologies, “oops”, jokes, blame, alarm words, and hedging out of the sentence. Replace labels such as “invalid”, “illegal”, “forbidden”, “fatal”, “aborted”, and “you forgot” with the concrete problem or required access. Keep punctuation level and follow [sentence rules](sentences.md).
+Name what failed or say what OpenClaw couldn’t do. Never use “I” or its contractions in errors OpenClaw writes. Write “This chat changed before your request could start.” instead of “I couldn’t start your request because the conversation changed.” Keep quoted text intact.
+
+State known facts directly. Keep apologies, “oops”, jokes, blame, alarm words, and hedging out of the sentence. Replace labels such as “invalid”, “illegal”, “forbidden”, “fatal”, “aborted”, and “you forgot” with the concrete problem or required access. Keep punctuation level and follow [sentence rules](sentences.md).
 
 ## Verify
 

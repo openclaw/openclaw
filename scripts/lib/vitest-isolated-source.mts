@@ -28,18 +28,15 @@ function admittedRealPath(root: string, file: string): string {
   return real;
 }
 
-/** The source snapshot excludes private state; reserve scratch before running any source. */
 export function prepareIsolatedVitestScratch(snapshot: string): void {
   if (fs.realpathSync(snapshot) !== snapshot) {
     throw new Error("Isolated scratch requires the admitted physical snapshot root.");
   }
-  // No recursive mkdir: preexisting private state or a symlink is not ours to adopt.
   const state = path.join(snapshot, ".openclaw");
   fs.mkdirSync(state, { mode: 0o700 });
   fs.mkdirSync(path.join(state, "tmp"), { mode: 0o700 });
 }
 
-/** Copy current working-tree bytes, not HEAD or the index's older blob contents. */
 export function copyIsolatedVitestSource(root: string, snapshot: string, tracked: string[]) {
   const admitted = new Set(tracked.filter(isIsolatedSourcePath));
   const digest = createHash("sha256");
@@ -47,7 +44,6 @@ export function copyIsolatedVitestSource(root: string, snapshot: string, tracked
   const links: string[] = [];
   for (const file of [...admitted].toSorted()) {
     const source = path.join(root, file);
-    // A tracked deletion remains a deletion in this invocation.
     const stat = fs.lstatSync(source, { throwIfNoEntry: false });
     digest.update(file + "\0");
     if (!stat) {
@@ -57,8 +53,6 @@ export function copyIsolatedVitestSource(root: string, snapshot: string, tracked
     if (!stat.isFile() && !stat.isSymbolicLink()) {
       throw new Error(`Unsupported tracked source entry: ${file}`);
     }
-    // Reject directory symlinks in ancestors too; copying through one can expose
-    // an untracked tree even when the final component is an ordinary file.
     const parent = path.dirname(source);
     if (fs.realpathSync(parent) !== parent) {
       throw new Error(`Source has a symlinked parent: ${file}`);
@@ -86,8 +80,6 @@ export function copyIsolatedVitestSource(root: string, snapshot: string, tracked
     copied.add(file);
   }
   for (const file of links) {
-    // An in-root symlink is insufficient: its target must actually be present
-    // in the tracked snapshot, rather than silently resolving to an old build.
     if (!fs.existsSync(path.join(snapshot, file))) {
       throw new Error(`Source symlink targets excluded/untracked content: ${file}`);
     }
@@ -95,7 +87,6 @@ export function copyIsolatedVitestSource(root: string, snapshot: string, tracked
   return { digest: digest.digest("hex"), copied };
 }
 
-/** A writable module-directory shell with immutable installed packages underneath. */
 export function prepareIsolatedVitestDependencies(
   root: string,
   snapshot: string,
@@ -159,8 +150,6 @@ export function prepareIsolatedVitestDependencies(
         fs.symlinkSync(fs.readlinkSync(file), target);
       } else if (entry.isDirectory()) {
         if (entry.name === ".bin") {
-          // pnpm's generated shims embed the install root in NODE_PATH. Rewrite
-          // only that literal root in the private copy, never the installed shim.
           fs.mkdirSync(target);
           for (const bin of fs.readdirSync(file)) {
             const shim = path.join(file, bin);
@@ -179,8 +168,6 @@ export function prepareIsolatedVitestDependencies(
         } else if (!entry.name.startsWith(".")) {
           project(file, target, targetRelative);
         }
-        // Caches/installation state are deliberately not projected. Vite and
-        // ordinary build prerequisites can create their private outputs here.
       }
     }
   };
@@ -200,8 +187,6 @@ export function prepareIsolatedVitestDependencies(
     throw new Error("Isolation requires a prepared, checkout-local pnpm node_modules/.pnpm tree.");
   }
   if (dotenvFiles.length) {
-    // Some published packages include dotenv fixtures. Mask, never read/copy,
-    // their contents; the underlying installation remains readonly and intact.
     const empty = path.join(snapshot, ".vitest-isolated-empty-env");
     fs.writeFileSync(empty, "", { mode: 0o444 });
     mounts.push(...dotenvFiles.map((file) => ({ source: empty, target: `/workspace/${file}` })));

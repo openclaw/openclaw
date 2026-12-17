@@ -90,7 +90,6 @@ describe("disabled control admission", () => {
   });
   it("binds executable native bytes and rejects script wrappers and other architectures", () => {
     const file = path.join(realpathSync(tempDirs.make("native-pnpm-")), "pnpm");
-    // Header-only data tests the input guard; it is never executed.
     const bytes = Buffer.alloc(64);
     Buffer.from("7f454c46020101", "hex").copy(bytes);
     bytes.writeUInt16LE(62, 18);
@@ -284,7 +283,6 @@ async function runFixture(mode: FixtureMode, full = false, timeoutMs = 30_000) {
   return { f, output, scratch, result, record };
 }
 
-// Synthetic reports qualify the real CLI/ownership boundary, not full-W behavior.
 it
   .runIf(
     process.platform === "linux" &&
@@ -361,8 +359,6 @@ it
   50_000,
 );
 
-// These run real native ESM cache reads/writes while retaining the fixed synthetic
-// twenty-case oracle. They do not qualify the full prepared workload.
 it
   .runIf(
     process.platform === "linux" &&
@@ -389,8 +385,6 @@ it
       JSON.parse(readFileSync(path.join(output, `${name}.json`), "utf8"));
     const deadline = mode === "controls-deadline";
     if (deadline) {
-      // The owner conservatively retains scratch on abort. This single-process
-      // fixture can independently prove its known group dead before test cleanup.
       const pid = Number(
         /control pid=(\d+)/u.exec(readFileSync(path.join(output, "empty.log"), "utf8"))?.[1],
       );
@@ -464,7 +458,6 @@ it
         }
       }
     } finally {
-      // Retained sealed proof is intentional; make only this fixture writable for cleanup.
       const seed = path.join(output, "seed");
       const writable = (dir: string) => {
         chmodSync(dir, 0o700);

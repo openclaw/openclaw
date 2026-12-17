@@ -143,6 +143,10 @@ Button semantics:
 
 - `action.type: "command"` runs a native slash command through core's command
   path. Use this for built-in command buttons and menus.
+- A tap sends a control's command or value as the tapper's own input, so the
+  `message` action refuses a control (presentation, legacy `interactive`, or
+  Discord `components`) whose text carries an `/exec` directive that sets
+  `security=full` or `ask=off`. Directives that tighten exec settings still send.
 - `action.type: "callback"` carries opaque data through the channel's
   interaction path. Channel plugins must not reinterpret callback data as slash
   commands. When the agent or an operator authors the control through a

@@ -75,11 +75,17 @@ vi.mock("../pw-session-connection.js", async (importOriginal) => ({
 // mock-isolation: Select synthetic action modules without loading a live browser connection.
 vi.mock("../pw-ai-module.js", () => ({
   getPwAiModule: async () => {
+    const currentDocument = {
+      getCurrentHistoryUrlViaPlaywright: async (
+        opts: Parameters<typeof import("../pw-session-connection.js").getPageForTargetId>[0],
+      ) => (await (await import("../pw-session-connection.js")).getPageForTargetId(opts)).url(),
+    };
     if (suite.mode === "transfers") {
       await transferPreparation.module();
       return {
         ...(await import("../pw-tools-core.interactions.content.js")),
         ...(await import("../pw-tools-core.downloads.js")),
+        ...currentDocument,
       };
     }
     if (suite.mode === "state") {
@@ -88,11 +94,13 @@ vi.mock("../pw-ai-module.js", () => ({
         ...(await import("../pw-tools-core.storage.js")),
         ...(await import("../pw-session-actions.js")),
         getPageForTargetId: sessionMocks().getPageForTargetId,
+        ...currentDocument,
       };
     }
     return {
       ...(await import("../pw-tools-core.interactions.execution.js")),
       ...(await import("../pw-tools-core.snapshot.js")),
+      ...currentDocument,
     };
   },
 }));
@@ -288,6 +296,7 @@ describe("dashboard action ownership", () => {
         closeListeners.delete(listener);
       },
       context: () => ({
+        browser: () => null,
         newCDPSession: async () => {
           const session = Object.assign(new EventEmitter(), {
             send: vi.fn(async (method: string) => {
@@ -297,8 +306,6 @@ describe("dashboard action ownership", () => {
               if (method === "Target.getTargetInfo") {
                 return { targetInfo: { targetId, title: tab.title } };
               }
-              // Hold the actual document-fence preparation, including on a retried navigation.
-              // Interception stays on for the tab, so each attempt's claim starts tracking.
               if (method === "Network.enable") {
                 preparations += 1;
                 if (preparations === (retry ? 2 : 1)) {
@@ -337,8 +344,6 @@ describe("dashboard action ownership", () => {
         expect(page.url()).toBe(dashboard.url);
       }
       expect(preparations).toBe(retry ? 2 : 1);
-      // The tab's document fence keeps one session for every attempt until the tab closes.
-      // Successful navigation also reads the selected target through a temporary CDP session.
       const [fenceSession, ...temporary] = sessions;
       expect(temporary).toHaveLength(revoke === "none" ? 1 : 0);
       for (const session of temporary) {

@@ -22,18 +22,13 @@ import { setReplyPayloadMetadata } from "../reply-payload.js";
 import { pendingFinalSessionEntry } from "./dispatch-from-config.session-fixtures.test-support.js";
 import { attachReplyDispatchUndeliveredFallback } from "./reply-dispatcher.js";
 
-const mocks = vi.hoisted(() => ({
-  deliverOutboundPayloads: vi.fn(),
-}));
+const deliver = vi.hoisted(() =>
+  vi.fn<typeof import("../../infra/outbound/deliver.js").deliverOutboundPayloadsInternal>(),
+);
 
-vi.mock("../../infra/outbound/deliver-runtime.js", () => ({
-  deliverOutboundPayloads: mocks.deliverOutboundPayloads,
-  deliverOutboundPayloadsInternal: mocks.deliverOutboundPayloads,
-}));
-
-vi.mock("../../infra/outbound/deliver.js", () => ({
-  deliverOutboundPayloads: mocks.deliverOutboundPayloads,
-  deliverOutboundPayloadsInternal: mocks.deliverOutboundPayloads,
+vi.mock("../../infra/outbound/deliver.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../infra/outbound/deliver.js")>()),
+  deliverOutboundPayloadsInternal: deliver,
 }));
 
 const { routeReply: routeReplyRuntime } = await import("./route-reply.js");
@@ -58,14 +53,13 @@ describe("routeReply delivery result", () => {
           plugin: createChannelTestPluginBase({
             id: "telegram",
             label: "Telegram",
-            config: { listAccountIds: () => [], resolveAccount: () => ({}) },
+            config: { listAccountIds: () => [] },
           }),
           source: "test",
         },
       ]),
     );
-    mocks.deliverOutboundPayloads.mockReset();
-    mocks.deliverOutboundPayloads.mockResolvedValue([]);
+    deliver.mockReset().mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -81,7 +75,7 @@ describe("routeReply delivery result", () => {
       deliveryId: "partial-delivery",
     };
     await replaceSessionEntry(custody, pendingFinalSessionEntry(custody, "voice caption"));
-    mocks.deliverOutboundPayloads.mockRejectedValueOnce(
+    deliver.mockRejectedValueOnce(
       new OutboundDeliveryError("later payload failed", {
         cause: new PlatformMessageNotDispatchedError("before platform dispatch", {
           cause: new Error("offline"),
@@ -142,7 +136,7 @@ describe("routeReply delivery result", () => {
         counts: { final: { delivered: 1 } },
         anyVisibleDelivered: true,
       });
-      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledOnce();
+      expect(deliver).toHaveBeenCalledOnce();
       expect(deliveryError).toContain("later payload failed");
       await closeOpenClawAgentDatabasesAsync(path.dirname(custody.storePath));
       closeOpenClawAgentDatabasesForTest(path.dirname(custody.storePath));
@@ -163,16 +157,10 @@ describe("routeReply delivery result", () => {
   ] as const)(
     "projects suppression or ambiguity for %s without claiming delivery",
     async (reason, outcome) => {
-      mocks.deliverOutboundPayloads.mockImplementationOnce(
-        async ({
-          onPayloadDeliveryOutcome,
-        }: {
-          onPayloadDeliveryOutcome?: (outcome: unknown) => void;
-        }) => {
-          onPayloadDeliveryOutcome?.({ index: 0, status: "suppressed", reason });
-          return [];
-        },
-      );
+      deliver.mockImplementationOnce(async ({ onPayloadDeliveryOutcome }) => {
+        onPayloadDeliveryOutcome?.({ index: 0, status: "suppressed", reason });
+        return [];
+      });
       expect(await routeReply()).toEqual({ ok: true, delivered: false, ...outcome });
     },
   );
@@ -185,7 +173,7 @@ describe("routeReply delivery result", () => {
         results: ["msg-1", messageId].map((id) => ({ channel: "telegram", messageId: id })),
         stage: "platform_send",
       });
-      mocks.deliverOutboundPayloads.mockRejectedValueOnce(failure);
+      deliver.mockRejectedValueOnce(failure);
 
       const res = await routeReply();
 
@@ -206,7 +194,7 @@ describe("routeReply delivery result", () => {
     ["unknown", true],
     ["ok", true],
   ] as const)("reports message id %s visibility as %s", async (messageId, delivered) => {
-    mocks.deliverOutboundPayloads.mockResolvedValueOnce([{ channel: "telegram", messageId }]);
+    deliver.mockResolvedValueOnce([{ channel: "telegram", messageId }]);
 
     expect(await routeReply()).toEqual({ ok: true, delivered });
   });

@@ -169,7 +169,6 @@ export function setupWorkerEnvironmentServiceSuite(
       },
     };
     configureConfig?.(testState.config, testState.root);
-    // The Gateway publishes its runtime config at startup.
     setRuntimeConfigSnapshot(testState.config);
     testState.prepareInstallation = vi.fn(async (install) =>
       install === "bundle" ? BUNDLE_ARTIFACT : NPM_ARTIFACT,
@@ -182,7 +181,6 @@ export function setupWorkerEnvironmentServiceSuite(
   });
 
   afterEach(async () => {
-    // Shutdown may schedule cleanup after a test leaves fake timers installed.
     vi.useRealTimers();
     try {
       await testState.service?.stop();
@@ -213,7 +211,6 @@ export function getDevelopmentProfile() {
 export async function reopenWorkerEnvironmentStore() {
   await testState.service?.stop();
   testState.service = undefined;
-  // Close native handles and admission for this case; retain only the reader worker code.
   await closeOpenClawStateDatabaseByPathAsync(testState.stateDb.path);
   closeOpenClawStateDatabaseForTest();
   await openWorkerEnvironmentStore();
@@ -505,6 +502,7 @@ export async function placementHarness(
   sessionId: string,
   serviceOptions: Parameters<typeof createService>[1] = {},
   sessionTarget?: BoundAgentRunSessionTarget,
+  token?: Parameters<typeof bindWorkerTurnOwner>[2],
 ) {
   const identity = await seedAttachedIdentity(environmentId, sessionId);
   const claim = identity.turnClaim!;
@@ -521,13 +519,14 @@ export async function placementHarness(
     expiresAtMs: identity.credentialExpiresAtMs,
   });
   identity.credentialHash = credentialHash;
-  return bindPlacementHarness(identity, serviceOptions, sessionTarget);
+  return bindPlacementHarness(identity, serviceOptions, sessionTarget, token);
 }
 
 export async function bindPlacementHarness(
   identity: WorkerConnectionIdentity,
   serviceOptions: Parameters<typeof createService>[1] = {},
   target?: BoundAgentRunSessionTarget,
+  token?: Parameters<typeof bindWorkerTurnOwner>[2],
 ) {
   const sessionId = expectDefined(identity.sessionId, "worker fixture session identity");
   const claim = structuredClone(expectDefined(identity.turnClaim, "worker fixture turn claim"));
@@ -633,7 +632,7 @@ export async function bindPlacementHarness(
   const { capability: source } = await bindWorkerTurnOwner(
     executionStore,
     claim,
-    undefined,
+    token,
     instance,
     sessionTarget,
     () => {
@@ -653,6 +652,8 @@ export async function bindPlacementHarness(
       bindWorkerTurnGitHubGrant(executionStore, claim, grant),
     bindToolSurface: (surface: Parameters<typeof bindWorkerTurnCapabilities>[2]["toolSurface"]) =>
       bindWorkerTurnCapabilities(executionStore, claim, { toolSurface: surface }),
+    executionStore,
+    turnClaim: claim,
     bindCapabilities: (capabilities: Parameters<typeof bindWorkerTurnCapabilities>[2]) =>
       bindWorkerTurnCapabilities(executionStore, claim, capabilities),
   };

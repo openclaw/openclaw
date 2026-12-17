@@ -241,7 +241,7 @@ describe("sessions_send dispatch admission", () => {
 
   it("flattens a 280-character description without reformatting the original peer message", async () => {
     const description = "Verification\r\nis\nready.\u2028🦞\u2029" + "x".repeat(254);
-    const message = "  Full original receipt, not a replacement.\n\nSecond paragraph.  ";
+    const message = "  Full original receipt.\n\n" + "🦞".repeat(280) + "  ";
     expect(Value.Check(SessionsSendToolSchema, { message, description })).toBe(true);
     const callGateway = mockAgentGateway(async (request) => {
       expect(
@@ -269,6 +269,53 @@ describe("sessions_send dispatch admission", () => {
       description,
     });
     expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+  });
+
+  it("delivers the started turn's answer to a supplied conversation", async () => {
+    const callGateway = mockAgentGateway(async (request) => {
+      expect(
+        validateAgentParams(request.params),
+        formatValidationErrors(validateAgentParams.errors),
+      ).toBe(true);
+      return { runId };
+    });
+    const replyDestination = { channel: "telegram", to: "group:42", accountId: "ops" };
+    const result = await execute(createTool({ callGateway, replyDestination }), "destination");
+    expect(result.details).toMatchObject({ status: "accepted" });
+    expect(requestParams(callGateway, "agent")).toEqual([
+      expect.objectContaining({
+        ...replyDestination,
+        sessionKey: targetSessionKey,
+        deliver: true,
+        sourceReplyDeliveryMode: "automatic",
+        inputProvenance: expect.objectContaining({
+          kind: "inter_session",
+          sourceSessionKey: requesterSessionKey,
+        }),
+      }),
+    ]);
+  });
+
+  it("delivers a long message without a description in full", async () => {
+    const message = "🦞".repeat(300) + "\nend of brief";
+    const callGateway = mockAgentGateway(async (request) => {
+      if (!isRecord(request.params)) {
+        throw new Error("Expected Gateway agent parameters");
+      }
+      expect(request.params.inputProvenance).toMatchObject({ kind: "inter_session" });
+      expect(request.params.inputProvenance).not.toHaveProperty("sourceSummary");
+      const dispatched = request.params.message;
+      expect(typeof dispatched).toBe("string");
+      if (typeof dispatched === "string") {
+        expect(stripInterSessionPromptPrefixForDisplay(dispatched)).toBe(message);
+      }
+      return { runId };
+    });
+    const result = await execute(createTool({ callGateway }), "long-without-preview", {
+      message,
+    });
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({ status: "accepted" });
+    expect(callGateway).toHaveBeenCalled();
   });
 
   it.each(["x".repeat(281), "x".repeat(279) + "\r\n", " \r\n\u2028", 42])(
@@ -359,6 +406,47 @@ describe("sessions_send dispatch admission", () => {
     expect(consumed).toHaveLength(1);
     expect(consumed[0]).toContain("accepted notice");
     expect(runSessionsSendA2AFlow).not.toHaveBeenCalled();
+  });
+
+  it("delivers a read-only session's notice passively with its origin note", async () => {
+    const callGateway = vi.fn().mockResolvedValue({ key: targetSessionKey, agentId: "main" });
+    const tool = createTool({
+      callGateway,
+      sessionPermissionPolicy: { root: "/workspace", mode: "read-only" },
+    });
+    const { details } = await tool.execute("notify-narrow", {
+      sessionKey: targetSessionKey,
+      message: "build finished",
+      mode: "notify",
+    });
+    expect(details).toMatchObject({ status: "queued", runStarted: false });
+    expect(callGateway.mock.calls.some(([request]) => request.method === "agent")).toBe(false);
+    const [event] = drainSystemEvents(targetSessionKey);
+    expect(event).toContain(
+      `This notice came from session ${requesterSessionKey}, which runs in Read only.`,
+    );
+    expect(event).not.toContain("tools are limited");
+    expect(event).toContain("build finished");
+  });
+
+  it("labels a placed-worker sender by its stored mode when no policy is prepared", async () => {
+    await putSession(requesterSessionKey, {
+      sessionId: "requester-session",
+      updatedAt: Date.now(),
+      permissionMode: "read-only",
+    });
+    const tool = createTool({
+      callGateway: vi.fn().mockResolvedValue({ key: targetSessionKey, agentId: "main" }),
+    });
+    await tool.execute("notify-worker", {
+      sessionKey: targetSessionKey,
+      message: "worker update",
+      mode: "notify",
+    });
+    const [event] = drainSystemEvents(targetSessionKey);
+    expect(event).toContain(
+      `This notice came from session ${requesterSessionKey}, which runs in Read only.`,
+    );
   });
 
   it("tells the notifying caller when the passive queue is full", async () => {
@@ -687,7 +775,6 @@ describe("sessions_send dispatch admission", () => {
         .soft(requestParams(callGateway, "send"))
         .toEqual([expect.objectContaining({ ...originalRoute, message: "Task complete" })]);
       const [sendParams] = requestParams(callGateway, "send");
-      // The send follows the chat by key; it carries no transcript id to compare later.
       expect(readInProcessSessionDeliveryGeneration(sendParams)).toEqual({
         agentId: "main",
         storePath: expect.any(String),

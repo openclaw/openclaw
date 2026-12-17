@@ -9,7 +9,6 @@ import {
   type HookInstallWriteReceipt,
 } from "./installs.js";
 
-/** Retain hook record and payload compensation until their config owner commits. */
 export async function stageHookInstall(params: {
   update: HookInstallUpdate;
   payloadTransaction?: PackageDirInstallTransaction;
@@ -45,7 +44,6 @@ export async function stageHookInstall(params: {
       if (settled) {
         return;
       }
-      // Config is durable. Cleanup or output failures must never undo the committed install.
       settled = true;
       try {
         lease.assertOwned();
@@ -62,7 +60,6 @@ export async function stageHookInstall(params: {
       }
       settled = true;
       const restored = runOpenClawStateWriteTransaction((database) => {
-        // Compensation uses retained lifecycle ownership, not the now-revoked install authority.
         lease.assertOwnedInTransaction(database.db);
         return restoreHookInstallIfCurrent(receipt, { database });
       }, storeOptions);

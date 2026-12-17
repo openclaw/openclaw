@@ -131,6 +131,7 @@ suite.define(() => {
           (await gateway.waitForRequest("skills.status", { after: retryReads })).params,
         ).toEqual({
           agentId,
+          refresh: true,
         });
         expect(await retry.getAttribute("aria-busy")).toBe("true");
         expect(await retry.boundingBox()).toEqual(retryBox);
@@ -142,7 +143,6 @@ suite.define(() => {
         expect(await retry.isVisible()).toBe(false);
         expect(await actions.getByRole("switch").count()).toBe(0);
 
-        // The same recommendation in another agent's chat uses that agent's inventory.
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
         await card.getByRole("button", { name: "Install", exact: true }).waitFor();
         await gateway.deferNext("skills.library.list");

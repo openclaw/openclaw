@@ -125,7 +125,7 @@ Skips creation of selected optional workspace files while still writing required
 Controls workspace bootstrap-file injection in the embedded runtime. Default: `"always"`. These modes do not control CLI-backed prompt preparation or prevent an agent from reading files with tools.
 
 - `"always"`: use normal workspace bootstrap injection, subject to the run's context mode and file filters.
-- `"continuation-skip"`: eligible continuation turns after a successful turn that delivered workspace context skip bootstrap re-injection, including workspaces whose setup is already complete. Failed, aborted, lightweight, cron, and heartbeat turns do not record completion; unreadable files are retried on the next turn. Pending full-bootstrap setup and post-compaction retries still use normal context resolution.
+- `"continuation-skip"`: after a successful turn delivers workspace context, eligible continuation turns trust that completion record. They skip re-checking workspace setup against the files' contents and do not record completion again. Failed, aborted, lightweight, cron, and heartbeat turns do not record completion; unreadable files are retried on the next turn. Pending full-bootstrap setup and post-compaction retries still use normal context resolution. Unchanged files keep the same bytes and the cached prefix. An edited, added, or deleted file takes effect on the next turn as a prompt update in history, while the pinned system prompt stays unchanged (see [prompt caching](/reference/prompt-caching)).
 - `"never"`: disable workspace bootstrap and context-file injection on every turn, including heartbeat and compaction-recovery turns. Use this for embedded agents with specialized bootstrap-free workflows.
 
 ```json5
@@ -171,7 +171,7 @@ Directory holding a `USER.md` that several agents share. When set, the agent
 loads that file in place of its workspace `USER.md`. Agents without it keep
 their workspace file. The workspace path guard is unchanged: the directory is
 read only for bootstrap and is not exposed to workspace file tools. See
-[One USER.md for several agents](/concepts/user-model#one-usermd-for-several-agents).
+[One USER.md for several agents](/concepts/user-model#one-user-md-for-several-agents).
 
 ```json5
 {

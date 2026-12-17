@@ -2,6 +2,11 @@
 
 Managed multi-provider model routing and quota reporting for OpenClaw.
 
+An explicit router `403 model_not_allowed` leaves the shared credential usable:
+choose another granted model or use a configured fallback. The denied model is
+not cached in cooldown. Empty or unclassified 403 responses and key-wide failures
+(such as `proxy_key_revoked`) retain shared authentication-failure handling.
+
 Chat discovery uses the selected endpoint's versioned native capability facts
 for text/image input, context size, prompt threshold, and output ceiling. Facts
 from another endpoint do not transfer to the selected transport. Audio, video,

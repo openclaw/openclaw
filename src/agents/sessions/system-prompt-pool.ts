@@ -4,7 +4,6 @@ import { LruCache } from "../../infra/lru-cache.js";
 import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
 import type { FileEntry } from "./session-manager-types.js";
 
-// Content is the immutable revision. Eviction only ends sharing, never changes a live prompt.
 const prefixes = resolveGlobalSingleton(
   Symbol.for("openclaw.systemPromptPrefixes"),
   () => new LruCache<string>(128, { maxBytes: 32 * 1024 ** 2, sizeOf: (text) => text.length * 2 }),
@@ -17,17 +16,14 @@ export function shareSystemPromptPrefix(text: string): string {
   }
   const existing = prefixes.peek(text);
   if (existing !== undefined) {
-    // Promote the owned key, not a caller slice that could retain a larger source.
     prefixes.get(existing);
     return existing;
   }
-  // Detach slices once, rather than retaining their potentially much larger source string.
   const owned = Buffer.from(text, "utf16le").toString("utf16le");
   prefixes.set(owned, owned);
   return owned;
 }
 
-/** JSON/worker cloning and append normalization otherwise duplicate these immutable strings. */
 export function shareSessionSystemPrompt<T extends FileEntry>(entry: T): T {
   if (entry.type !== "custom" || entry.customType !== "openclaw.system-prompt") {
     return entry;

@@ -172,12 +172,13 @@ export class GatewayChatClient implements TuiBackend {
       clientVersion: VERSION,
       mode: GATEWAY_CLIENT_MODES.UI,
       scopes: connection.scopes ?? resolveTuiOperatorScopes(),
-      // A newly approved guest has no stored grant yet; the refusal reports it.
       ...(connection.token || connection.password
         ? {}
         : { fitScopesToApprovedGrant: narrowTuiScopesToGrant }),
       caps: [
         GATEWAY_CLIENT_CAPS.AGENT_KIND,
+        GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE,
+        GATEWAY_CLIENT_CAPS.CHAT_ONLY_ASSISTANT_TEXT,
         GATEWAY_CLIENT_CAPS.PLUGIN_APPROVALS,
         GATEWAY_CLIENT_CAPS.QUESTION_FORM_MESSAGE,
         GATEWAY_CLIENT_CAPS.TASK_SUGGESTIONS,
@@ -206,13 +207,8 @@ export class GatewayChatClient implements TuiBackend {
       onClose: (_code, reason) => {
         this.chatStream.clear();
         this.modelCatalogs.clear();
-        // Reset so waitForReady() blocks again until the next successful reconnect.
         this.ready = createDeferredCore();
         if (this.pendingConnectError && this.onConnectError) {
-          // Dedupe is per close-cycle: clearing here lets the next reconnect
-          // attempt report its own failure cause. Holding the guard until a
-          // successful hello froze the TUI on the first error forever (e.g. a
-          // later pairing-required failure and its approval hint never showed).
           this.pendingConnectError = undefined;
           return;
         }
@@ -230,7 +226,6 @@ export class GatewayChatClient implements TuiBackend {
     return new GatewayChatClient(await resolveGatewayConnection(opts));
   }
 
-  /** Connect to a target already selected and authenticated by a preceding Gateway probe. */
   static async connectBound(
     opts: TuiBoundGateway & { config: OpenClawConfig },
   ): Promise<GatewayChatClient> {
@@ -280,8 +275,6 @@ export class GatewayChatClient implements TuiBackend {
     this.requests.stop();
     this.chatStream.clear();
     this.modelCatalogs.clear();
-    // Keep TUI teardown ordered after the transport closes. Otherwise the
-    // late close callback can re-arm UI timers after shutdown cleared them.
     return this.client.stopAndWait();
   }
 
@@ -328,6 +321,12 @@ export class GatewayChatClient implements TuiBackend {
 
   async loadHistory(opts: TuiHistoryRequest) {
     return await this.requests.loadHistory(opts);
+  }
+
+  async startFirstRunWelcome(sessionKey: string) {
+    return this.requests.write({ sessionKey }, (request) =>
+      request<{ started: boolean }>("openclaw.setup.welcome.start", { sessionKey }),
+    );
   }
 
   async loadImage(opts: TuiImageRequest): Promise<TuiImageData> {
@@ -443,8 +442,6 @@ export class GatewayChatClient implements TuiBackend {
         }
         const { succeedsParent: _succeedsParent, ...legacyParams } = params;
         if (!opts.succeedsParent) {
-          // Older Gateways cannot express a linked parallel child. Preserve the
-          // parent's lifecycle by retrying as an unlinked child, never a rollover.
           const {
             parentSessionKey: _parentSessionKey,
             emitCommandHooks: _emitCommandHooks,
@@ -452,7 +449,6 @@ export class GatewayChatClient implements TuiBackend {
           } = legacyParams;
           return await request<TuiSessionMutationResult>("sessions.create", parallelParams);
         }
-        // Legacy rollover is equivalent to an explicit successor request.
         return await request<TuiSessionMutationResult>("sessions.create", legacyParams);
       }
     });
@@ -507,7 +503,6 @@ export class GatewayChatClient implements TuiBackend {
           return this.modelCatalogs.get(key)?.models ?? [];
         }
         const models: TuiModelChoice[] = Array.isArray(res?.models) ? res.models : [];
-        // Released Gateways reject includeDetails and collapse unknown availability to false.
         owner.models = published
           ? models
           : models.map(({ available: _available, unavailableReason: _reason, ...model }) => model);
@@ -549,7 +544,6 @@ export class GatewayChatClient implements TuiBackend {
       ) {
         continue;
       }
-      // An invalidation must not wait behind, or be overwritten by, an older held request.
       entry.pending = undefined;
       if (clear) {
         entry.models = undefined;
@@ -647,11 +641,6 @@ function resolveTuiEdgeAuthHeaders(
   });
 }
 
-/**
- * Preserve a pre-probed Gateway route across an in-process handoff. This path
- * deliberately ignores global config and Gateway env overrides, including
- * credentials, while still applying the normal remote URL safety policy.
- */
 async function resolveBoundGatewayConnection(
   opts: TuiBoundGateway & { config: OpenClawConfig },
 ): Promise<ResolvedGatewayConnection> {
@@ -740,7 +729,6 @@ async function resolveGatewayConnection(
     bootstrap.authFailureReason === "Missing gateway auth token." ||
     bootstrap.authFailureReason === "Missing gateway auth password.";
   if (bootstrap.authFailureReason && (!missingSharedAuth || !canConnectWithoutSharedAuth)) {
-    // A local Gateway pairs this CLI at startup; without one, a token hint misdirects.
     if (missingSharedAuth && !hasExplicitGatewayTarget && activeLocalGatewayPort === undefined) {
       throw new Error(
         [
@@ -760,7 +748,6 @@ async function resolveGatewayConnection(
     password: bootstrap.auth.password,
     ...(edgeAuthHeaders ? { edgeAuthHeaders } : {}),
     ...(bootstrap.tlsFingerprint ? { tlsFingerprint: bootstrap.tlsFingerprint } : {}),
-    // A shared token or password keeps the default request.
     scopes: resolveTuiOperatorScopes(
       bootstrap.auth.token || bootstrap.auth.password ? undefined : storedOriginAuth?.scopes,
     ),

@@ -22,6 +22,7 @@ import {
   fetchLmstudioModels,
 } from "./models.fetch.js";
 import {
+  mapLmstudioWireModelsToConfig,
   normalizeLmstudioProviderConfig,
   resolveLmstudioReasoningCompat,
   type LmstudioModelWire,
@@ -52,7 +53,6 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// Direct helpers retain undefined-vs-empty compat semantics hidden by discovery.
 describe("lmstudio-models", () => {
   const asFetch = (mock: unknown) => mock as typeof fetch;
   const baseUrl = "http://localhost:1234/v1";
@@ -123,6 +123,37 @@ describe("lmstudio-models", () => {
         capabilities: { reasoning: { allowed_options: ["off"], default: "off" } },
       }),
     ).toBeUndefined();
+  });
+
+  it("uses the v1 total only at runtime and never infers size from model names", async () => {
+    const listed: LmstudioModelWire[] = [
+      { type: "llm", key: "qwen3-0.6b", params_string: "0.6B", format: "gguf" },
+      { type: "llm", key: "moe", params_string: "26B-A4B", format: "mlx" },
+      { type: "llm", key: "model", params_string: "671B" },
+      { type: "llm", key: "7B", display_name: "7B", params_string: null },
+      { type: "embedding", key: "embedding", params_string: "100M" },
+    ];
+    const models = await discover(catalog(listed));
+    expect(models.map(({ id, parameterCount }) => [id, parameterCount])).toEqual([
+      ["qwen3-0.6b", 600_000_000],
+      ["moe", 26_000_000_000],
+      ["model", 671_000_000_000],
+      ["7B", undefined],
+    ]);
+    for (const model of mapLmstudioWireModelsToConfig(listed)) {
+      expect(model).not.toHaveProperty("parameterCount");
+    }
+  });
+
+  it("keeps models with unusable counts available without size metadata", async () => {
+    const rows = [undefined, 1, "A4B", "8B-Q4", "0B", "2B-A4B", "7B-A0B", "99999T"].map(
+      (params_string, i) => ({ type: "llm", key: `model-8B-${i}`, params_string }),
+    );
+    const models = await discover(catalog(rows));
+    expect(models.map((model) => model.id)).toEqual(rows.map((row) => row.key));
+    for (const model of models) {
+      expect(model).not.toHaveProperty("parameterCount");
+    }
   });
 
   it("discovers llm models and maps metadata", async () => {
@@ -199,7 +230,6 @@ describe("lmstudio-models", () => {
       input: ["text"],
       contextWindow: SELF_HOSTED_DEFAULT_CONTEXT_WINDOW,
       contextTokens: LMSTUDIO_DEFAULT_LOAD_CONTEXT_LENGTH,
-      // Half of the 64,000-token JIT load window stays available for the prompt.
       maxTokens: 32_000,
     });
     for (const index of [1, 3]) {

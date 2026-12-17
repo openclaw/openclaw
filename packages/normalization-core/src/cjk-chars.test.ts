@@ -99,7 +99,6 @@ describe("normalization-core/cjk-chars", () => {
   });
 });
 
-// Captured from the pre-scan estimator; preserve its rounding and regex precedence.
 it("preserves token-pressure estimates across a deterministic lexical corpus", () => {
   const corpus = [
     "",

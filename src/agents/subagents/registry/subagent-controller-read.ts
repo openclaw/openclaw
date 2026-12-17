@@ -127,7 +127,6 @@ async function prepareControllerFacts(
             },
           );
           try {
-            // Both leases overlap the original reader; closing/reopening cannot adopt a source.
             read.assertCurrent();
             generation.assertCurrent();
             releasePrepared = () => {
@@ -175,14 +174,12 @@ class ControllerReadRequired extends Error {
   }
 }
 
-/** Prepare only the lookups requested by the existing capability/depth policy. */
 export function createSubagentControllerRead(params: {
   config: () => OpenClawConfig;
   agentSessionKey?: string;
   agentId?: string;
   assertCurrent: () => void;
 }) {
-  // Keep prepared routing for this cancellation; control policy remains current.
   const cfg = params.config();
   const initial = resolveSubagentControllerIdentity({ ...params, cfg });
   const keys = new Map<string, Facts>();
@@ -237,7 +234,6 @@ export function createSubagentControllerRead(params: {
     });
   };
   const prepareRequest = async (request: ReadRequest) => {
-    // Session IDs are opaque; only keys can select another agent's store.
     const agentId =
       (request.kind === "key" ? parseAgentSessionKey(request.key)?.agentId : undefined) ??
       initial.controllerAgentId ??
@@ -279,8 +275,6 @@ export function createSubagentControllerRead(params: {
       [...paths].map((pathname) => readDatabasePathIdentitySync(pathname).key),
     );
     const sessionId = request.key.trim();
-    // A by-ID selection also depends on competing keys, including absent→present.
-    // Existing entry publications invalidate that lookup; they never choose a successor.
     releases.push(
       onSessionIdentityMutation((change) => {
         if (
@@ -319,8 +313,6 @@ export function createSubagentControllerRead(params: {
         ) {
           return;
         }
-        // Confirmed worker publications update the retained facts before this event;
-        // their identity owner reports key/ID changes separately. Unknown writes cannot.
         if (
           change.factsInvalidated &&
           !(change.scope === "session-entry" && isPreparedSessionSharingChange(change))
@@ -373,7 +365,6 @@ export function createSubagentControllerRead(params: {
     return pending;
   };
   return {
-    // Cancellation checks the current controller policy immediately before its effect.
     assertCurrent: assertCallerCurrent,
     read,
     prepare,

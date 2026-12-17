@@ -38,14 +38,18 @@ changes that would release it without trying fallback models. Wait for that work
 to finish or stop it before retrying. The original thread and its configuration
 remain available.
 
-To diagnose a blocked reply after context refresh, set the existing
-[log file level](/gateway/logging) to `debug`. The
-`codex app-server context-engine binding changed; starting a new thread` record
+When a changed runtime identity, tool catalog, MCP, web search, network proxy,
+plugin app or context-engine configuration requires a new native thread, the
+Gateway logs an info record such as
+`codex app-server context-engine binding changed; starting a new thread` before
+the replacement. The new thread starts without the previous prompt cache. To
+diagnose a blocked reply after context refresh, read the context-engine record. It
 includes `backgroundRetentionReason`: `retained`, `client-mismatch`,
 `engine-policy-mismatch`, `tool-mismatch`, `not-background-only`,
 `plugin-policy-mismatch`, or `immutable-config-mismatch`. It reports the first
 failed check; later checks have not run. `retained` means preparation qualified,
-not that a successor has committed. A subsequent
+not that a successor has committed. With the
+[log file level](/gateway/logging) set to `debug`, a subsequent
 `codex app-server retained thread release blocked` record reports whether the
 physical owner still has a claim, protection, or background-only custody, and
 whether it differs from the requesting client. These diagnostic fields contain
@@ -65,6 +69,10 @@ that cause before any native request; reset the chat or start a new one.
 
 ## Shared output projection
 
+When Codex uses fallback metadata because it has no metadata for the selected
+model, OpenClaw logs that diagnostic instead of posting it to chat. This does
+not change model routing.
+
 Codex uses the shared native harness projection owners for bounded tool output,
 attributed assistant and tool messages, and presentation callback settlement.
 The shared settlement owner preserves callback order and joins pending
@@ -74,6 +82,11 @@ attempt cancellation and settlement deadline.
 Growing final-answer text uses the assistant stream. Answer-candidate telemetry
 publishes snapshots when a candidate starts, completes with authoritative text,
 is superseded, or is selected; it does not repeat the full answer for every delta.
+
+When Codex automatically switches its Responses connection from WebSockets to
+HTTPS, OpenClaw logs the switch without the provider's error details. Chat still
+shows **Retrying** when Codex reports a retry, and a terminal failure is still
+shown if recovery fails.
 
 After a transient provider retry, final-answer recovery uses the original
 persisted user prompt and the completed tool results. It can produce a summary
@@ -596,6 +609,11 @@ to the Gateway host and follows OpenClaw exec policy. `gateway_process` uses the
 existing per-session OpenClaw process scope for background follow-up. Prefer
 Codex native shell for ordinary local work.
 
+For an automation's finite `payload.toolsAllow`, author these capabilities as
+`exec` and `process`: the host-created `gateway_exec` and `gateway_process`
+aliases are captured under those canonical names. The saved Gateway target and
+approval restrictions remain in force. See [Automation tool policy](/automation/cron-jobs/payloads#agent-turn-options).
+
 A native shell command can yield a session handle before it exits. When a
 successful turn ends with that exact command still owned by the native thread,
 its tool row records **Outcome unknown** and explains that the process is still
@@ -831,7 +849,7 @@ delegation, regardless of these tool denies.
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
 - Managed Codex app-server `0.160.0` or newer. The plugin ships
-  `@openai/codex` `0.174.0` and uses a newer stable `codex` from `PATH` only
+  `@openai/codex` `0.178.0` and uses a newer stable `codex` from `PATH` only
   after it passes a version check and an app-server handshake; see
   [Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
   Explicit custom, remote, and macOS desktop-owned
@@ -1051,6 +1069,6 @@ nine child pages below. The anchors from the single-page version still resolve h
 - [Plugin hooks](/plugins/hooks)
 - [Diagnostics export](/gateway/diagnostics)
 - [Status](/cli/status)
-- [Testing](/help/testing-live#live-codex-app-server-harness-smoke)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md#live-codex-app-server-harness-smoke)
 - [ACP agents](/tools/acp-agents) — how ACP agents are configured and bound
 - [ACP agents — setup](/tools/acp-agents-setup) — configuring this harness as an ACP agent

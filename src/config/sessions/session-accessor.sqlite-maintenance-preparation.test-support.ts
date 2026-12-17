@@ -389,7 +389,6 @@ export function registerSessionMaintenancePreparationTests() {
           preparation.resume();
           await outcome;
           try {
-            // Join the real handle even on the unfixed path before restoring its original file.
             await closeNative?.();
           } finally {
             sql.restore();

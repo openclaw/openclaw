@@ -8,7 +8,6 @@ export function buildGatewaySessionSnapshot(params: {
   sessionRow: GatewaySessionRow | null | undefined;
   agentId?: string;
   lifecycle?: boolean;
-  /** Only for single-recipient history replies to a legacy client. */
   includeLegacyPins?: boolean;
   event?: AgentEventRuntimePayload;
   withholdEventFailure?: boolean;
@@ -45,7 +44,6 @@ export function buildGatewaySessionSnapshot(params: {
     patch.lastRunError = undefined;
   }
   const sessionRow = { ...storedRow, ...patch };
-  // Session events are shared; a metadata update must not overwrite a recipient’s personal pins.
   if (!params.includeLegacyPins) {
     delete sessionRow.pinned;
     delete sessionRow.pinnedAt;
@@ -59,20 +57,14 @@ export function buildGatewaySessionSnapshot(params: {
     delete sessionRow.contextTokens;
     delete sessionRow.estimatedCostUsd;
   }
-  // Accepted terminal events outrank retained cleanup liveness; otherwise the
-  // active owner, not a stale persisted row, supplies current run status.
   const activeStatus = params.activeRunState?.active
     ? (params.activeRunState.status ?? "running")
     : undefined;
   const status = params.status ?? patch.status ?? activeStatus;
-  // Picker metadata belongs to catalog-backed list/patch responses; emitting a
-  // reconstructed subset here would replace richer client state. Null tombstones
-  // and false flags clear subscribed metadata during reconciliation.
   const omitUnscopedGlobalGoal = sessionRow.key === "global" && !params.agentId;
   const omitUnscopedSwarm =
     (sessionRow.key === "global" || sessionRow.key === "unknown") && !params.agentId;
   const eventFields: Record<string, unknown> = {
-    // Reserve wire order; attach the row after copying defined event fields into it.
     session: undefined,
     updatedAt: sessionRow.updatedAt ?? undefined,
     sessionId: sessionRow.sessionId,
@@ -92,7 +84,6 @@ export function buildGatewaySessionSnapshot(params: {
     archivedAt: sessionRow.archivedAt ?? null,
     archivedBy: sessionRow.archivedBy ?? null,
     archiveReason: sessionRow.archiveReason ?? null,
-    // Reserve the original wire slots; the shared producer never supplies a personal value.
     pinned: params.includeLegacyPins ? (sessionRow.pinned ?? false) : undefined,
     sidebarRoot: sessionRow.sidebarRoot ?? false,
     pinnedAt: params.includeLegacyPins ? (sessionRow.pinnedAt ?? null) : undefined,
@@ -177,6 +168,7 @@ export function buildGatewaySessionSnapshot(params: {
     contextTokens: sessionRow.contextTokens,
     contextBudgetStatus: sessionRow.contextBudgetStatus ?? null,
     estimatedCostUsd: sessionRow.estimatedCostUsd,
+    promptCacheExpiresAt: sessionRow.promptCacheExpiresAt ?? null,
     responseUsage: sessionRow.responseUsage,
     effectiveResponseUsage: sessionRow.effectiveResponseUsage,
     modelProvider: sessionRow.modelProvider,
@@ -195,11 +187,11 @@ export function buildGatewaySessionSnapshot(params: {
     hasAutomation: sessionRow.hasAutomation ?? false,
     backgroundProcessCount: sessionRow.backgroundProcessCount ?? null,
     waitingForBackgroundProcess: sessionRow.waitingForBackgroundProcess ?? null,
+    yieldWaitReasons: sessionRow.yieldWaitReasons ?? null,
     ...(params.activeRunState == null
       ? {}
       : {
           hasActiveRun: params.activeRunState.active,
-          // Presence means an exact set; null clears IDs when only liveness is known.
           activeRunIds: params.activeRunState.runIds ?? null,
         }),
     startedAt: sessionRow.startedAt,
@@ -208,7 +200,6 @@ export function buildGatewaySessionSnapshot(params: {
     pluginExtensions: sessionRow.pluginExtensions,
   };
   if (params.lifecycle) {
-    // Lifecycle snapshots cannot replace selection metadata or clear an active fallback.
     for (const field of [
       "modelProvider",
       "model",

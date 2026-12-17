@@ -135,7 +135,7 @@ export type ChatPageHost = ChatHost &
     loadAssistantIdentity: () => Promise<void>;
     handleChatScroll: (event: Event) => void;
     handleChatDraftChange: (next: string, mentions?: readonly HumanMention[]) => void;
-    handleChatInputHistoryKey: (input: ChatInputHistoryKeyInput) => boolean;
+    handleChatInputHistoryKey: (input: ChatInputHistoryKeyInput) => boolean | Promise<boolean>;
     handleSendChat: (
       messageOverride?: string,
       options?: ChatSendSubmitOptions,

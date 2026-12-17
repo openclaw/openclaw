@@ -321,7 +321,6 @@ suite.define(() => {
           : {}),
       },
       async ({ page, context }) => {
-        // Embedded browsers can refuse automatic windows; the explicit link must still work.
         await page.addInitScript(() => {
           window.open = () => null;
         });
@@ -348,7 +347,6 @@ suite.define(() => {
           featureMethods: [...defaultControlUiFeatureMethods, "models.authLogin", "wizard.next"],
           heldMethods: ["wizard.next"],
           methodResponses: {
-            // An agent with a model: this sign-in only adds the account.
             "config.get": {
               config: { agents: { defaults: { model: "example/existing" } } },
               sourceConfig: { agents: { defaults: { model: "example/existing" } } },
@@ -594,7 +592,6 @@ suite.define(() => {
             "wizard.cancel",
           ],
           methodResponses: {
-            // The agent already has a model, so adding an account only saves it.
             "config.get": {
               config: { agents: { defaults: { model: "openai/gpt-5.5" } } },
               sourceConfig: { agents: { defaults: { model: "openai/gpt-5.5" } } },
@@ -698,11 +695,8 @@ suite.define(() => {
         expect(await profiles.first().textContent()).toContain("alex@example.invalid");
         expect(await profiles.first().textContent()).toContain("Codex CLI");
         expect(await profiles.last().textContent()).toContain("alex@example.invalid");
-        expect(await profiles.last().textContent()).toContain("Access token expires in 1h");
-        expect(await profiles.last().textContent()).toContain("Account added");
-        expect(await profiles.last().textContent()).toContain(
-          "Access-token expiry alone does not mean you need to sign in again.",
-        );
+        expect(await profiles.last().textContent()).toContain("Account access expires in 1h");
+        expect(await profiles.last().textContent()).toContain("Expiring");
         const connectionMethod = (label: string) =>
           dialog.getByRole("button").filter({
             has: page.locator("strong").filter({ hasText: label }),
@@ -717,7 +711,6 @@ suite.define(() => {
           .waitFor();
         expect(await gateway.getRequests("models.authLogin")).toHaveLength(0);
         expect(await gateway.getRequests("models.authSetApiKey")).toHaveLength(0);
-        // Opened from the page's catalog, the method step has no footer; the last method stays in view.
         const footerFits = () =>
           dialog.evaluate((element) => {
             const methods = element.querySelector(".model-provider-login__methods")!;

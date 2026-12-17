@@ -241,8 +241,6 @@ export function createPriorCiCandidateFactory(
     state.pr.mergeStateStatus = "BEHIND";
     f.save(state);
     writePendingGates(f);
-    // The fixture git helper trims output; this raw form terminates with NUL, so
-    // no bytes belonging to the delta are removed.
     const evidence = {
       version: 1,
       changeKind: "conflict-resolution",
@@ -296,7 +294,6 @@ export function createPriorCiCandidateFactory(
       steps: [],
     }));
     state.priorCi.jobs[1]!.check_run_url = "https://api.github.com/repos/fixture/repo/check-runs/1";
-    // Retained receipts still use the retired workflow's cancellation step.
     state.priorCi.jobs[2]!.steps = [
       {
         number: 2,

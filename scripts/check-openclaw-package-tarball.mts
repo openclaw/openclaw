@@ -1,7 +1,4 @@
 #!/usr/bin/env node
-// Validates the npm tarball Docker E2E lanes install.
-// This is intentionally tarball-only: the check proves Docker lanes consume the
-// prebuilt package artifact with dist inventory, not a source checkout.
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -224,8 +221,6 @@ function collectMissingDeclaredPackageFileErrors(
 const phaseTimingsEnabled = process.env.OPENCLAW_PACKAGE_TARBALL_CHECK_TIMINGS !== "0";
 const NPM_PACK_INVENTORY_TIMEOUT_MS = 5 * 60 * 1_000;
 const NPM_PACK_DIAGNOSTIC_PATH_LIMIT = 20;
-// npm 11 and 12 disagree on shrinkwrap packlist inclusion. Its dedicated
-// validation below owns that contract independently of the host npm version.
 const NPM_PACK_VERSION_VARIANT_PATHS = ["npm-shrinkwrap.json"] as const;
 function runPhase<Result>(label: string, action: () => Result): Result {
   const startedAt = performance.now();
@@ -328,10 +323,6 @@ async function scanTarball(archivePath: string): Promise<{
   const inspectEntry = (entry: ReadEntry) => {
     const rawPath = entry.header.path ?? entry.path;
     const isFile = isRegularTarEntry(entry);
-    // ReadEntry drops linkpath for non-link types, and tar 8 decodes the ustar
-    // linkname field of a regular file as an empty string, so chain on truthiness:
-    // a ustar linkname survives only on the raw header, PAX linkpath only on the
-    // extended headers.
     const linkpath =
       entry.linkpath ||
       entry.header.linkpath ||
@@ -359,7 +350,6 @@ async function scanTarball(archivePath: string): Promise<{
   };
 
   await runPhaseAsync("tar preflight", async () => {
-    // Parser reports ignored entry types too, so unsupported members fail preflight.
     const parser = new Parser<ReadEntry>(
       { strict: true },
       (header, extended, globalExtended) => new ReadEntry(header, extended, globalExtended),
@@ -371,8 +361,6 @@ async function scanTarball(archivePath: string): Promise<{
         }
       }
     };
-    // Stream the snapshot through a bounded window: readFileSync + gunzipSync
-    // would materialize the whole archive (and its decompressed copy).
     let compressedBytes = 0;
     let decompressedBytes = 0;
     const sink = new Writable({
@@ -473,7 +461,6 @@ async function scanTarball(archivePath: string): Promise<{
   };
 }
 
-// Extract-only workspaces belong to the supervising caller, including failure cleanup.
 const archiveRoot =
   cliArgs.extraction?.workspace ??
   fs.mkdtempSync(path.join(os.tmpdir(), "openclaw-package-tarball-"));
@@ -482,8 +469,6 @@ const extractDir = path.join(archiveRoot, "extract");
 let normalized: string[];
 let tarFileEntries: string[];
 try {
-  // Both passes consume one private byte snapshot, so path replacement cannot
-  // make preflight approve different bytes than extraction materializes.
   if (cliArgs.extraction) {
     await (
       await openRoot(archiveRoot)
@@ -546,7 +531,6 @@ const LEGACY_CODE_MODE_WORKER_PATH = "dist/agents/code-mode.worker.js";
 const CODE_MODE_WORKER_PATH = "dist/agents/code-mode-node.worker.js";
 const REQUIRED_TARBALL_ENTRIES = ["dist/control-ui/index.html", ...WORKSPACE_TEMPLATE_PACK_PATHS];
 const REQUIRED_TARBALL_ENTRY_PREFIXES = ["dist/control-ui/assets/"];
-// 2026.8.1 shipped the old dist guard. Historical inspection must still accept it.
 const LEGACY_LIFECYCLE_MARKER_COMPAT_MAX = { year: 2026, month: 8, day: 1 };
 
 function parseCalver(version: string): Calver | null {
@@ -630,7 +614,6 @@ if (packageJson) {
   }
 }
 errors.push(...collectForbiddenPackedPathErrors(normalized));
-// Published packages before executor plugins retain the original QuickJS worker.
 const codeModeWorkerPath =
   isRecord(packageJson?.exports) &&
   Object.hasOwn(packageJson.exports, "./plugin-sdk/code-mode-executor-runtime")
@@ -785,7 +768,6 @@ if (entrySet.has(PACKAGE_DIST_INVENTORY_RELATIVE_PATH)) {
   }
 }
 
-// Updaters repair a staged release from this list, so every entry must be packed as listed.
 if (entrySet.has(PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH)) {
   try {
     const bundled: { path: string; sha256: string }[] = JSON.parse(

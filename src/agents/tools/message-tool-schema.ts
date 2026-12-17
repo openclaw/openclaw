@@ -60,8 +60,6 @@ const presentationCommandOrCallbackActionSchema = Type.Union([
   presentationCallbackActionSchema,
 ]);
 
-// Approval and question actions carry server-issued IDs and are runtime-authored
-// only. The message tool exposes the remaining actions models may safely author.
 const presentationButtonActionSchema = Type.Union([
   presentationCommandActionSchema,
   presentationCallbackActionSchema,
@@ -109,8 +107,6 @@ const presentationChartSeriesSchema = Type.Object({
   values: Type.Array(Type.Number(), { minItems: 1 }),
 });
 
-// Keep this flat: some provider tool-schema validators reject an anyOf nested
-// under presentation.blocks.items. Runtime normalization enforces block shapes.
 const presentationBlockSchema = Type.Object({
   type: stringEnum(["text", "context", "divider", "buttons", "select", "chart", "table"]),
   text: optionalStringSchema(),
@@ -177,6 +173,9 @@ function buildSendSchema(options: MessageToolSchemaOptions) {
     silent: optionalBooleanSchema(),
     forceDocument: optionalBooleanSchema("Send media as document; no compression."),
     asDocument: optionalBooleanSchema("Alias for forceDocument."),
+    run: optionalBooleanSchema(
+      "Text send to another existing conversation only: also start its session with this text; the answer posts there. Needs sessions_send.",
+    ),
   };
   if (options.includeClawHub) {
     props.clawhub = Type.Optional(
@@ -321,8 +320,6 @@ const CONVERSATION_ID_ACTIONS: readonly ChannelMessageActionName[] = [
   "download-file",
 ];
 
-// Core groups hold channel-neutral fields. A field only one channel reads belongs
-// in that plugin's describeMessageTool schema, so other channels' turns omit it.
 const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
   build: () => Record<string, TSchema>;
   actions: readonly ChannelMessageActionName[];
@@ -332,7 +329,6 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       messageId: optionalStringSchema(
         "Target read/react/edit/delete/pin/unpin id; reactions default current inbound.",
       ),
-      // Intentional duplicate alias for tool-schema discoverability in LLMs.
       message_id: optionalStringSchema("snake_case alias of messageId; same defaults."),
       emoji: optionalStringSchema("Unicode emoji; channels may also support custom emoji."),
       remove: optionalBooleanSchema(),
@@ -354,6 +350,17 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       "reply",
       "thread-create",
     ],
+  },
+  {
+    build: () => ({
+      output: Type.Optional(
+        Type.Literal("file", {
+          description:
+            "For read/channel-list: save the complete JSON result to a private file; return path and bytes instead of inline content.",
+        }),
+      ),
+    }),
+    actions: ["read", "channel-list"],
   },
   {
     build: () => ({
@@ -380,8 +387,6 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
     ],
   },
   {
-    // Include only actions whose handlers read query. Discord event-list historically
-    // advertised query through the event schema but ignores it at dispatch.
     build: () => ({ query: optionalStringSchema() }),
     actions: ["search", "sticker-search", "channel-list"],
   },
@@ -395,7 +400,6 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
     actions: CONVERSATION_ID_ACTIONS,
   },
   {
-    // Forum-topic and emoji-list handlers read chat ids, not member or author fields.
     build: () => ({
       memberId: optionalStringSchema(),
       userId: optionalStringSchema(
@@ -453,7 +457,6 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
     actions: ["timeout", "kick", "ban", "delete", "unsend"],
   },
   {
-    // Keep every action that reads channel-management fields here; omission hides valid params.
     build: () => ({
       name: optionalStringSchema(),
       parentId: optionalStringSchema(),
@@ -501,7 +504,6 @@ const messageToolSchemas = createCachedToolSchema({
       options.includePresentation,
       options.includeDeliveryPin,
       options.includeBestEffort,
-      // Type.Object carries optional-property metadata into the JSON required list.
       options.extraProperties ? Type.Object(options.extraProperties) : null,
     ]),
   build: ({ actions, options }) => buildMessageToolSchema(actions, options),
@@ -518,8 +520,6 @@ function buildMessageToolSchema(actions: readonly string[], options: MessageTool
         action === "conversation-open",
     ),
   };
-  // Keep one flat object: provider adapters reject per-action anyOf/oneOf schemas.
-  // Groups prune unavailable fields; runtime still validates each action payload.
   const properties: Record<string, TSchema> = {
     ...buildRoutingSchema(schemaOptions),
     ...buildSendSchema(schemaOptions),

@@ -8,6 +8,7 @@ export type UsageAccumulator = {
   output: number;
   cacheRead: number;
   cacheWrite: number;
+  cacheTelemetry?: NormalizedUsage["cacheTelemetry"] | null;
   cacheReadReported?: true;
   cacheWriteReported?: true;
   cacheWrite1h?: number;
@@ -15,14 +16,10 @@ export type UsageAccumulator = {
   reasoningTokens: number;
   total: number;
   usageReport?: NormalizedUsage["usageReport"];
-  /** Undefined means unobserved; any missing call price makes the complete sum unavailable. */
   cost: NormalizedUsage["cost"] | "unavailable";
   costStatus?: NormalizedUsage["costStatus"];
-  /** Counts every attempt, including retries. */
   assistantTurns: number;
-  /** Omitted until an attempt reports a tool-search/code-mode catalog. */
   bridgeCalls?: EmbeddedAgentMeta["bridgeCalls"];
-  /** Tool terminals observed across retries within the selected model attempt. */
   toolSummary?: { calls: number; tools: string[]; failures: number };
 };
 
@@ -56,6 +53,13 @@ export const mergeUsageIntoAccumulator = (
     return;
   }
   target.usageReport ??= usage.usageReport;
+  // An omitted read count can be normalized to zero. Keep an explicit gap across
+  // retries, and only confirm availability when every call did (null means unspecified).
+  if (usage.cacheTelemetry?.state === "unavailable" || target.cacheTelemetry === undefined) {
+    target.cacheTelemetry = usage.cacheTelemetry ?? null;
+  } else if (!usage.cacheTelemetry && target.cacheTelemetry?.state === "available") {
+    target.cacheTelemetry = null;
+  }
   const callTotal =
     usage.total ??
     (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
@@ -102,7 +106,6 @@ export const mergeUsageIntoAccumulator = (
   target.cost = cost;
 };
 
-/** Retains bridge counts before attempt cleanup clears its tool-search catalog. */
 export const mergeAttemptRunStatsIntoAccumulator = (
   target: UsageAccumulator,
   attempt: Pick<EmbeddedAgentMeta, "assistantTurns" | "bridgeCalls">,
@@ -133,7 +136,6 @@ export const mergeAttemptToolSummaryIntoAccumulator = (
   };
 };
 
-/** Run totals retain only the terminal attempt's unresolved error. */
 export const buildRunToolSummary = (
   target: UsageAccumulator,
   terminal: ToolSummaryTrace | undefined,
@@ -167,6 +169,7 @@ export const toNormalizedUsage = (usage: UsageAccumulator): NormalizedUsage | un
     ...(usage.usageReport ? { usageReport: usage.usageReport } : {}),
     input: usage.usageReport ? usage.input : usage.input || undefined,
     output: usage.usageReport ? usage.output : usage.output || undefined,
+    ...(usage.cacheTelemetry ? { cacheTelemetry: usage.cacheTelemetry } : {}),
     cacheRead: usage.cacheReadReported ? usage.cacheRead : usage.cacheRead || undefined,
     cacheWrite: usage.cacheWriteReported ? usage.cacheWrite : usage.cacheWrite || undefined,
     ...(usage.cacheWrite1h !== undefined ? { cacheWrite1h: usage.cacheWrite1h } : {}),

@@ -21,7 +21,6 @@ import { withOpenClawStateReadOnlyLocation } from "./openclaw-state-db-read-conn
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import { resolveOpenClawStateSqlitePath } from "./openclaw-state-db.paths.js";
 
-/** Read-only diagnostic observation; an empty result never grants maintenance authority. */
 export async function readActiveOpenClawAgentDatabaseLeasesReadOnly(
   options: OpenClawStateDatabaseOptions = {},
   admitSchema?: OpenClawStateSchemaReadAdmission,
@@ -37,7 +36,6 @@ export async function readActiveOpenClawAgentDatabaseLeasesReadOnly(
     }
     throw error;
   }
-  // Doctor must inspect a restored database before clearing its quarantine receipt.
   const cached = openClawStateDatabaseCache.isOpenClawStateDatabaseOpen(pathname)
     ? openClawStateDatabaseCache.getOpenClawStateDatabaseIfOpenAtPath(pathname)
     : undefined;
@@ -80,8 +78,7 @@ export async function readActiveOpenClawAgentDatabaseLeasesReadOnly(
   });
 }
 
-/** A held shared-state transaction can inspect its own leases without another reader. */
-export function readActiveOpenClawAgentDatabaseLeasesInDatabase(database: EngineConnection) {
+function readActiveOpenClawAgentDatabaseLeasesInDatabase(database: EngineConnection) {
   const read = () => {
     if (!tableExists(database, "agent_database_leases")) {
       return [];
@@ -92,7 +89,6 @@ export function readActiveOpenClawAgentDatabaseLeasesInDatabase(database: Engine
   return isPostgresSqlConnection(database) ? read() : runWithSqliteBusyTimeout(database, 250, read);
 }
 
-/** Doctor holds both lifecycle coordinators before checking writers, without schema repair. */
 export async function assertNoOpenClawAgentDatabaseLeasesReadOnly(
   options: OpenClawStateDatabaseOptions = {},
   admitSchema?: OpenClawStateSchemaReadAdmission,

@@ -1,14 +1,17 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { GATEWAY_SERVICE_STOP_TIMEOUT_MS } from "../infra/gateway-shutdown-budget.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
-import { writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
+import { isManagedReleaseLauncher, writeLauncher, TRIAL_BUDGET_MS } from "./launcher.js";
 import type { Trial } from "./store.js";
 
-// The frozen launcher consumes only this on-disk protocol, not the Gateway's module graph.
 async function switchLink(target: string, prefix: string) {
   const slot = path.join(prefix, "openclaw");
   await fs.rm(slot, { force: true });
@@ -125,15 +128,12 @@ function start(
   args = ["gateway", "run"],
   clock?: string,
   env?: NodeJS.ProcessEnv,
+  executable = process.execPath,
 ) {
-  const child = spawn(
-    process.execPath,
-    [...(clock ? ["--import", clock] : []), launcher, ...args],
-    {
-      stdio: "pipe",
-      env: { ...process.env, ...env, NODE_OPTIONS: "" },
-    },
-  );
+  const child = spawn(executable, [...(clock ? ["--import", clock] : []), launcher, ...args], {
+    stdio: "pipe",
+    env: { ...process.env, ...env, NODE_OPTIONS: "" },
+  });
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => {
@@ -199,6 +199,30 @@ async function writeManifest(
 }
 
 describe("resident update launcher", () => {
+  it("runs a selected CLI entry that is already awaiting the launcher", async () => {
+    const { prefix, launcher } = await fixture("ready();");
+    const entry = path.join(prefix, "releases", "old", "openclaw", "dist", "entry.js");
+    await fs.writeFile(
+      entry,
+      `
+        if (process.env.OPENCLAW_RELEASE_LAUNCHER_FORWARDED !== '1') {
+          await import(${JSON.stringify(pathToFileURL(launcher).href)});
+        } else {
+          console.log(JSON.stringify(process.argv.slice(2)));
+        }
+      `,
+    );
+    const run = start(
+      entry,
+      ["update", "status"],
+      undefined,
+      { OPENCLAW_RELEASE_LAUNCHER_FORWARDED: "" },
+      resolveTestNodeExecPath(),
+    );
+    expect(await once(run.child, "close"), run.stderr()).toEqual([0, null]);
+    expect(run.stdout()).toBe('["update","status"]\n');
+  });
+
   it("commits a pending trial only after the new child announces ready", async () => {
     const { prefix, launcher } = await fixture("ready();");
     await pending(prefix);
@@ -224,16 +248,12 @@ describe("resident update launcher", () => {
   });
 
   it("measures Gateway downtime from the old child's exit to the new child's ready", async () => {
-    // The candidate's real 200 ms boot is the interval under measurement.
-    // The old child serves without a ready reply, so no launcher trial read races the test's
-    // non-atomic trial write below.
     const { prefix, launcher } = await fixture(
       "setTimeout(ready, 200);",
       "console.log('OLD'); process.stdin.once('data', () => process.exit(0));",
     );
     const run = start(launcher);
     await output(run.child, "OLD", run.stdout);
-    // The update publishes its trial while the old Gateway still serves, then restarts it.
     await pending(prefix);
     run.child.stdin.write("restart\n");
     await output(run.child, '"phase":"committed"', run.stdout);
@@ -470,6 +490,56 @@ describe("resident update launcher", () => {
     expect(run.stdout()).toContain("STOP");
   });
 
+  it.skipIf(process.platform === "win32")(
+    "reloads a rewritten launcher in the same process and keeps the trial's downtime",
+    async () => {
+      const { prefix, launcher } = await fixture(
+        "console.log('ARGV ' + JSON.stringify(process.argv.slice(2))); setTimeout(ready, 200);",
+        `
+        import fs from 'node:fs';
+        console.log('OLD');
+        process.stdin.once('data', () => {
+          const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
+          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('RELOADED ' + process.pid); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);\\n"));
+          process.exit(1); // 1 s crash backoff before the reload: counted only if the exit age survives execve.
+        });
+      `,
+      );
+      const run = start(launcher);
+      await output(run.child, "OLD", run.stdout);
+      await pending(prefix);
+      run.child.stdin.write("restart\n");
+      await output(run.child, '"phase":"committed"', run.stdout);
+      expect(run.stdout()).toContain(`RELOADED ${run.child.pid}`);
+      expect(run.stdout()).toContain('ARGV ["gateway","run"]');
+      const { outcome } = await readTrial(prefix);
+      expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(1450);
+      expect(outcome?.downtimeMs).toBeLessThan(60_000);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "lets a stopping Gateway finish cleanup within the service stop deadline",
+    async () => {
+      const { launcher, clock } = await fixture(
+        "",
+        undefined,
+        "process.once('message', () => { console.log('CLEANUP COMPLETE'); process.exit(0); })",
+      );
+      const run = start(launcher, undefined, clock);
+      await output(run.child, "READY", run.stdout);
+      run.child.kill("SIGTERM");
+      await output(run.child, "STOP", run.stdout);
+      run.child.stdin.write(
+        JSON.stringify({ advance: 20_000, send: { type: "fixture.cleanup" }, label: "cleanup" }) +
+          "\n",
+      );
+      expect(await run.exited).toEqual([0, null]);
+      expect(run.stdout()).toContain("CLEANUP COMPLETE");
+      expect(run.stdout()).toContain(`TIMER ${GATEWAY_SERVICE_STOP_TIMEOUT_MS}`);
+    },
+  );
+
   it.skipIf(process.platform === "win32").each(["SIGTERM", "SIGUSR2", "SIGKILL"])(
     "preserves the child's %s during a requested stop",
     async (signal) => {
@@ -503,6 +573,32 @@ describe("resident update launcher", () => {
     });
   });
 
+  it("names the stopped candidate's open phase and readiness in the deadline rollback", async () => {
+    const { prefix, launcher, clock } = await fixture(
+      `
+      process.send({ type: 'openclaw.trial', phase: 'trial' });
+      console.log('MIGRATED');
+    `,
+      undefined,
+      "console.error('[gateway] startup phase: sessions.materialize starting total=73747.7ms; stopped before ready; failing: startup-sidecars; open phases: gateway.request-runtime > sessions.materialize'); process.exit(0)",
+    );
+    await pending(prefix);
+    const run = start(launcher, undefined, clock);
+    await output(run.child, "MIGRATION SETTLED", run.stdout);
+    run.child.stdin.write(JSON.stringify({ advance: 600_001, label: "deadline" }) + "\n");
+    await output(run.child, "OLD", run.stdout);
+    const trial = await readTrial(prefix);
+    expect(trial?.outcome?.reason).toMatch(
+      /^The new version did not finish starting within 10 minutes; attempt 1, last startup phase: sessions\.materialize \(failing: startup-sidecars\) \(PID \d+, \d+ ms, exit 0\)$/,
+    );
+    expect(trial?.outcome?.stderrTail).toContain(
+      "open phases: gateway.request-runtime > sessions.materialize",
+    );
+    expect(run.stderr()).toContain(
+      "last startup phase: sessions.materialize (failing: startup-sidecars)",
+    );
+  });
+
   it("restores the old release ten minutes after migration settles, not twenty", async () => {
     const { prefix, launcher, clock } = await fixture(`
       process.send({ type: 'openclaw.trial', phase: 'trial' });
@@ -511,7 +607,6 @@ describe("resident update launcher", () => {
     await pending(prefix);
     const run = start(launcher, undefined, clock);
     await output(run.child, "MIGRATION SETTLED", run.stdout);
-    // The timer must restore service without another child message waking the launcher.
     run.child.stdin.write(JSON.stringify({ advance: 600_001, label: "deadline" }) + "\n");
     await output(run.child, "OLD", run.stdout);
     expect(await readTrial(prefix)).toMatchObject({
@@ -657,6 +752,24 @@ describe("resident update launcher", () => {
       path.join(prefix, "releases/old/openclaw"),
     );
   });
+});
+
+it("recognizes any release's unedited launcher and keeps an edited one custom", async () => {
+  const { prefix, launcher } = await fixture("ready();");
+  const env = { ...process.env, OPENCLAW_STATE_DIR: path.dirname(prefix) };
+  const digestLine = /^\/\/ OpenClaw launcher digest: .*\n/m;
+  const unsigned = (await fs.readFile(launcher, "utf8")).replace(digestLine, "");
+  const sign = (body: string) =>
+    body.replace(
+      "\n",
+      `\n// OpenClaw launcher digest: ${createHash("sha256").update(body).digest("hex")}\n`,
+    );
+  // Another release's launcher, unknown to this build.
+  await fs.writeFile(launcher, sign(`${unsigned}// another release\n`));
+  expect(await isManagedReleaseLauncher(launcher, env)).toBe(true);
+  // A hand edit keeps the header and the digest line but no longer matches it.
+  await fs.writeFile(launcher, `${sign(unsigned)}// local edit\n`);
+  expect(await isManagedReleaseLauncher(launcher, env)).toBe(false);
 });
 
 it("refreshes old format-4 content once without downgrading a newer launcher", async () => {

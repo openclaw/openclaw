@@ -8,8 +8,6 @@ import { sqliteWorkerStoreCompileCacheParentEntrypoint } from "./sqlite-worker-s
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Each case owns a fresh native cache lifetime. Mocking the parent getter hides
-// the base-versus-leaf contract that this actual SQLite worker boundary must keep.
 describe("SQLite store worker compile cache", () => {
   it.each([
     { label: "owned programmatic cache", owner: "openclaw" },

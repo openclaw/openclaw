@@ -140,7 +140,6 @@ async function expectSearchRetrievalBudget(
     expect(requests, "the real status worker must be observable").toBeGreaterThan(0);
     requests = 0;
     await search();
-    // Keep index admission and retrieval; full status counts are diagnostics.
     expect
       .soft(requests, "warm keyword search retrieval requests")
       .toBeLessThanOrEqual(maxRequests);
@@ -841,7 +840,6 @@ describe("memory.search gateway method", () => {
         );
         if (!repaired) {
           const payload = respond.mock.calls[0]?.[1];
-          // Resident watchers can still have pending work after the format repair.
           if (
             payload?.warning ===
             "Memory index has pending updates. Results use the last published index."
@@ -859,7 +857,6 @@ describe("memory.search gateway method", () => {
       markOldProvenance();
       const beforeControl = readRevision();
       expectRecall(await invokeMemorySearch({ query: "Juniper", agentId: "main" }, cfg));
-      // A rebuild writes several rows. Measure one real repair instead of assuming a fixed count.
       const singleRepairWrites = readRevision() - beforeControl;
       expect(singleRepairWrites).toBeGreaterThan(0);
 

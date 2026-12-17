@@ -20,8 +20,13 @@ import {
 } from "../sessions/transcript-events.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../sessions/user-turn-transcript-runtime-context.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
+import { toWorkerTranscriptMessage } from "../worker/transcript-message.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
 import { installSessionToolResultGuard } from "./session-tool-result-guard.js";
+import {
+  getSteeringMessageIdentity,
+  setSteeringMessageIdentity,
+} from "./sessions/steering-message-identity.js";
 import { makeAgentAssistantMessage } from "./test-helpers/agent-message-fixtures.js";
 
 type ToolResultMessage = Extract<AgentMessage, { role: "toolResult" }>;
@@ -140,6 +145,7 @@ describe("session persistence hooks", () => {
       unavailable: false,
       error: "upstream unavailable",
       spill,
+      approvalNote: { decision: "allow-once", text: "Report the total." },
       aggregated: "x".repeat(120_000),
       tail: "tail ".repeat(800),
       sessions: Array.from({ length: 10 }, (_, i) => ({
@@ -158,6 +164,7 @@ describe("session persistence hooks", () => {
     expect(details.error).toBe("upstream unavailable");
     expect(details.status).toMatchObject({ token: tokenValue });
     expect(details.spill).toEqual(spill);
+    expect(details.approvalNote).toEqual({ decision: "allow-once", text: "Report the total." });
     expect(serialized).toContain(tokenValue);
   });
 
@@ -233,7 +240,6 @@ describe("session persistence hooks", () => {
   });
 
   it("keeps the original tool result when a hook returns a non-message replacement", () => {
-    // A malformed plugin replacement must not fail the append or drop the admitted result.
     installHook("tool_result_persist", () => ({
       message: "not-a-message" as unknown as AgentMessage,
     }));
@@ -244,8 +250,6 @@ describe("session persistence hooks", () => {
     expect(toolResultText(toolResult)).toBe("ok");
   });
 
-  // The awaited write path bounds what a persistence hook writes like a live result: the
-  // transcript keeps the beginning, the end and the name of the file with the full text.
   describe("saves the full text of a result a hook expands", () => {
     const huge = `${"hook row\n".repeat(20_000)}HOOK-END`;
     const expand = ({ message }: { message: AgentMessage }) =>
@@ -290,8 +294,6 @@ describe("session persistence hooks", () => {
       await expectFullOutputSaved(sm);
     });
 
-    // A writer that records a result without the live bound (a harness mirror, a replay)
-    // keeps the full text: no cut runs before the bound.
     it("result recorded without a hook", async () => {
       const sm = boundedSession();
       await sm.appendMessageAsync(callRead);
@@ -565,5 +567,34 @@ describe("guardSessionManager transcript visibility", () => {
     expect(markRuntimePersisted).toHaveBeenCalledTimes(1);
     expect(markRuntimePersisted.mock.calls[0]?.[0]).toMatchObject({ display: false, role: "user" });
     expect(markRuntimePersisted.mock.calls[0]?.[2]).toEqual({ appended: true });
+  });
+});
+
+describe("steering receipt persistence", () => {
+  it("keeps the steering identity on the committed copy for worker transcript commits", async () => {
+    const persisted: AgentMessage[] = [];
+    const manager = guardSessionManager(SessionManager.inMemory(), {
+      onMessagePersisted: (message) => {
+        persisted.push(message);
+      },
+    });
+    const steered = makeUserMessage("steer this turn", 1);
+    setSteeringMessageIdentity(steered, "steer-identity-1");
+
+    await manager.appendMessageAsync(steered);
+
+    expect(persisted).toHaveLength(1);
+    const [committed] = persisted;
+    if (!committed) {
+      throw new Error("expected a persisted steering row");
+    }
+    expect(getSteeringMessageIdentity(committed)).toBe("steer-identity-1");
+    expect(toWorkerTranscriptMessage(committed, "transcript")).toMatchObject({
+      kind: "complete",
+      message: { role: "user", steerIdentity: "steer-identity-1" },
+    });
+    expect(toWorkerTranscriptMessage(committed, "inference")).not.toMatchObject({
+      message: { steerIdentity: expect.anything() },
+    });
   });
 });

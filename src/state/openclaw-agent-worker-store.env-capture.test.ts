@@ -197,7 +197,6 @@ it.each([
         throw original;
       }
       const command = scope.execute({ type: "append", input: { value: "committed" } });
-      // A handled command failure must still fail its enclosing publication.
       if (failure === "command") {
         await command.catch(allow);
       } else {

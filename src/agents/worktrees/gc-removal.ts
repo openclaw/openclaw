@@ -3,7 +3,6 @@ import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
-import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { withWorktreeMutationLease } from "./allocation.js";
 import {
@@ -13,6 +12,7 @@ import {
 import { hasWorktreeUnknownOutcome } from "./errors.js";
 import type { WorktreeGcProgress } from "./gc-progress.js";
 import { worktreePathExists } from "./git.js";
+import { createManagedWorktreeOwnerPolicy, type WorktreeOwnerCleanup } from "./owner-protection.js";
 import { prepareWorktreeRegistryGuard, readRegistryWorktreeForMutation } from "./registry-read.js";
 import {
   deferFailedWorktreeRemoval,
@@ -37,57 +37,53 @@ import { abortWorktreeRemoval, claimWorktreeRemoval } from "./run-lease.js";
 import type {
   CreateManagedWorktreeParams,
   ManagedWorktreeGcResult,
-  ManagedWorktreeOwnerKind,
   ManagedWorktreeRecord,
   ManagedWorktreeRunEndCleanup,
   ManagedWorktreeRunEndCleanupOutcome,
   RemoveManagedWorktreeResult,
+  WorktreeCleanupMutation,
+  WorktreeCleanupOwnerPolicy,
   WorktreeMutationGuard,
   WorktreeWorkerAuthority,
 } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
 
-export type WorktreeCleanupMutation = <T>(
-  run: () => Promise<T>,
-  options?: { settle?: true },
-) => Promise<T>;
-
-export type WorktreeCleanupOwnerPolicy = {
-  retryDeferred?: boolean;
-  beforeRemoval?: (record: ManagedWorktreeRecord) => Promise<void>;
-  prepareOwners?: (
-    records: readonly ManagedWorktreeRecord[],
-  ) => Promise<Pick<WorktreeCleanupOwnerPolicy, "readOwnerState" | "readOwnerActivityAt">>;
-  readOwnerState?: (
-    ownerKind: ManagedWorktreeOwnerKind,
-    ownerId: string,
-  ) => "active" | "retired" | "idle" | "other";
-  readOwnerActivityAt?: (ownerId: string) => number | undefined;
-  withOwnerCleanup?: <T>(
-    record: ManagedWorktreeRecord,
-    run: (withOwnerMutation: WorktreeCleanupMutation) => Promise<T>,
-    signal?: AbortSignal,
-  ) => Promise<T>;
-};
-
 export type ManagedWorktreeGcParams = WorktreeCleanupOwnerPolicy &
   WorktreeMutationGuard & {
     beforeTemplateRemoval?: () => Promise<void>;
+    beforeArtifactRemoval?: () => void;
+    beforeOrphanRemoval?: (alreadyRetired?: boolean) => Promise<void>;
+    admitOrphanRemoval?: (alreadyRetired: boolean) => boolean | Promise<boolean>;
     checkpoint?: (progress: ManagedWorktreeGcResult) => Promise<void>;
+    automatic?: boolean;
+    deferArtifacts?: boolean;
   };
 
+export type WorktreeLosslessRemovalOptions = WorktreeMutationGuard & {
+  ownerCleanup?: WorktreeOwnerCleanup;
+  onCleanup?: (cleanup: ManagedWorktreeRunEndCleanup) => void;
+};
+
 export async function removeWorktreeIfLossless(
-  params: Pick<CreateManagedWorktreeParams, "signal" | "commitGuard"> & {
+  params: WorktreeLosslessRemovalOptions & {
     record: ManagedWorktreeRecord;
     env: NodeJS.ProcessEnv;
     getConfig: () => OpenClawConfig;
-    workerAuthority?: WorktreeWorkerAuthority;
-    prepareRecord: (record: ManagedWorktreeRecord) => Promise<ManagedWorktreeRecord>;
+    prepareRecord: (
+      record: ManagedWorktreeRecord,
+      assertCurrent: () => void,
+    ) => Promise<ManagedWorktreeRecord>;
     remove: (params: {
       id: string;
       claimToken: string;
       inspectedHead: string;
+      commitGuard: () => void;
+      workerAuthority?: WorktreeWorkerAuthority;
+      withOwnerMutation?: WorktreeCleanupMutation;
+      requireIgnoredCustody?: boolean;
+      requireLossless: true;
+      runEndCleanup: ManagedWorktreeRunEndCleanup;
     }) => Promise<RemoveManagedWorktreeResult>;
   },
 ): Promise<boolean> {
@@ -95,106 +91,181 @@ export async function removeWorktreeIfLossless(
     params.signal?.throwIfAborted();
     params.commitGuard?.();
   };
-  const { env, getConfig } = params;
+  const { env, getConfig, ownerCleanup } = params;
+  if (
+    ownerCleanup &&
+    (!Number.isSafeInteger(ownerCleanup.terminalBefore) ||
+      ownerCleanup.terminalBefore < 0 ||
+      ownerCleanup.terminalBefore > Date.now() - 24 * 60 * 60 * 1000)
+  ) {
+    throw new Error("ownerCleanup.terminalBefore must be epoch milliseconds at least 24 hours ago");
+  }
+  const policy = ownerCleanup
+    ? createManagedWorktreeOwnerPolicy(getConfig(), ownerCleanup, env)
+    : undefined;
   let record = params.record;
   const { id } = record;
   const claimToken = randomUUID();
-  const recordOutcome = async (outcome: ManagedWorktreeRunEndCleanupOutcome, error?: unknown) => {
-    // Retained/failed writes happen after this remover released or aborted its
-    // claim, so racing removers may have finalized the row, or removed AND
-    // restored it into a new lifecycle. The live condition blocks the first;
-    // conditioning on the activity stamp this remover observed blocks the
-    // second (restore bumps lastActiveAt). The winning removal persists its
-    // outcome atomically inside remove()'s finalization update, never here.
-    await updateRegistryWorktree(
-      env,
-      id,
-      {
-        runEndCleanup: {
-          outcome,
-          at: Date.now(),
-          ...(outcome === "failed"
-            ? { reason: truncateUtf16Safe(formatErrorMessage(error), 500) }
-            : {}),
+  const recordOutcome = async (
+    outcome: ManagedWorktreeRunEndCleanupOutcome,
+    error?: unknown,
+    persist = true,
+  ) => {
+    const receipt = { outcome, at: Date.now() };
+    const cleanup =
+      error === undefined
+        ? receipt
+        : { ...receipt, reason: truncateUtf16Safe(formatErrorMessage(error), 500) };
+    if (persist) {
+      await updateRegistryWorktree(
+        env,
+        id,
+        { runEndCleanup: outcome === "failed" ? cleanup : receipt },
+        {
+          onlyIfLive: true,
+          onlyIfActiveAt: record.lastActiveAt,
+          assertCurrent,
+          workerAuthority: params.workerAuthority ?? { assertCurrent },
         },
-      },
-      {
-        onlyIfLive: true,
-        onlyIfActiveAt: record.lastActiveAt,
-        assertCurrent,
-        workerAuthority: params.workerAuthority ?? { assertCurrent },
-      },
-    );
+      );
+    }
+    params.onCleanup?.(cleanup);
   };
   let claimed = false;
-  // Run-end cleanup must leave a durable outcome even when safety retains the checkout.
-  // QA and operators observe this product-boundary fact through worktrees.list.
+  let preparedOwner = false;
   try {
-    await claimWorktreeRemoval(env, {
-      worktreeId: id,
-      token: claimToken,
-      assertCurrent,
-      workerAuthority: {
+    if (policy) {
+      const protection = record.gcProtection;
+      if (protection) {
+        await recordOutcome("retained-busy", protection);
+        return false;
+      }
+    }
+    const remove = async (withOwnerMutation?: WorktreeCleanupMutation) => {
+      preparedOwner = true;
+      const captureRegistryCurrent = () =>
+        prepareWorktreeRegistryGuard(captureWorktreeRunEndContext(env), {
+          predicates: [{ kind: "binding", record }],
+          assertCurrent,
+        });
+      let registryCurrent = policy ? await captureRegistryCurrent() : assertCurrent;
+      const assertOwnerCurrent = () => {
+        assertCurrent();
+        if (
+          policy &&
+          (!record.ownerId || policy.readOwnerState(record.ownerKind, record.ownerId) === "active")
+        ) {
+          throw new WorktreeRemovalLockError(
+            "busy",
+            "owner is unavailable, active, changed, or not terminal and idle before the cutoff",
+          );
+        }
+      };
+      const assertRemovalCurrent = () => {
+        registryCurrent();
+        assertOwnerCurrent();
+      };
+      const authorityForBinding = (): WorktreeWorkerAuthority => ({
         ...params.workerAuthority,
-        assertCurrent: params.workerAuthority
-          ? params.workerAuthority.assertCurrent
-          : assertCurrent,
+        assertCurrent: policy
+          ? assertRemovalCurrent
+          : (params.workerAuthority?.assertCurrent ?? assertRemovalCurrent),
         predicates: [...(params.workerAuthority?.predicates ?? []), { kind: "binding", record }],
-      },
-    });
-    claimed = true;
-    record = await params.prepareRecord(record);
-    const inspectedHead = await requireManagedWorktreeHead(record, {
-      signal: params.signal,
-      beforeRun: assertCurrent,
-    });
-    const inspection = await inspectManagedWorktreeCheckout(record, "lossless", {
-      env,
-      getConfig,
-      signal: params.signal,
-      beforeRun: assertCurrent,
-    });
-    assertCurrent();
-    const retainedOutcome =
-      inspection.retainedReason === "nested-repository"
-        ? "retained-dirty"
-        : inspection.retainedReason === undefined
-          ? undefined
-          : (`retained-${inspection.retainedReason}` as const);
-    if (retainedOutcome) {
-      await abortWorktreeRemoval(env, id, claimToken);
-      await recordOutcome(retainedOutcome);
-      return false;
-    }
-    const result = await params.remove({
-      id,
-      claimToken,
-      inspectedHead,
-    });
-    if (!result.removed) {
-      await abortWorktreeRemoval(env, id, claimToken);
-    }
-    return result.removed;
+      });
+      assertRemovalCurrent();
+      const claim = () =>
+        claimWorktreeRemoval(env, {
+          worktreeId: id,
+          token: claimToken,
+          assertCurrent: assertRemovalCurrent,
+          workerAuthority: authorityForBinding(),
+        });
+      await (withOwnerMutation ? withOwnerMutation(claim) : claim());
+      claimed = true;
+      const prepared = await params.prepareRecord(record, assertOwnerCurrent);
+      if (prepared !== record) {
+        record = prepared;
+        if (policy) {
+          registryCurrent = await captureRegistryCurrent();
+        }
+      }
+      const inspectedHead = await requireManagedWorktreeHead(record, {
+        signal: params.signal,
+        beforeRun: assertRemovalCurrent,
+      });
+      const inspection = await inspectManagedWorktreeCheckout(record, "lossless", {
+        env,
+        getConfig,
+        signal: params.signal,
+        beforeRun: assertRemovalCurrent,
+      });
+      assertRemovalCurrent();
+      const retainedOutcome =
+        inspection.retainedReason === "nested-repository" ||
+        inspection.retainedReason === "ignored-files"
+          ? "retained-dirty"
+          : inspection.retainedReason === undefined
+            ? undefined
+            : (`retained-${inspection.retainedReason}` as const);
+      if (retainedOutcome) {
+        await abortWorktreeRemoval(env, id, claimToken);
+        claimed = false;
+        await recordOutcome(retainedOutcome);
+        return false;
+      }
+      const cleanup: ManagedWorktreeRunEndCleanup = { outcome: "removed-lossless", at: Date.now() };
+      const result = await params.remove({
+        id,
+        claimToken,
+        inspectedHead,
+        commitGuard: assertRemovalCurrent,
+        workerAuthority: policy ? authorityForBinding() : params.workerAuthority,
+        withOwnerMutation,
+        requireIgnoredCustody: Boolean(policy),
+        requireLossless: true,
+        runEndCleanup: cleanup,
+      });
+      if (result.removed) {
+        params.onCleanup?.(cleanup);
+      } else {
+        await abortWorktreeRemoval(env, id, claimToken);
+        claimed = false;
+        if (result.cleanup) {
+          params.onCleanup?.(result.cleanup);
+        } else if (policy) {
+          await recordOutcome("retained-busy", result.preserved?.reason ?? "cleanup not admitted");
+        }
+      }
+      return result.removed;
+    };
+    return await (policy ? policy.withOwnerCleanup(record, remove, params.signal) : remove());
   } catch (error) {
-    if (hasSqliteWorkerOutcomeUnknown(error)) {
+    if (hasWorktreeUnknownOutcome(error)) {
       throw error;
     }
     if (claimed) {
       await abortWorktreeRemoval(env, id, claimToken);
-    } else if (error instanceof WorktreeRemovalContentionError) {
-      // A finalized competitor owns the terminal fact; active contenders record retention.
-      if (error.kind !== "finalized") {
-        await recordOutcome("retained-busy");
-      }
+    }
+    const contention = error instanceof WorktreeRemovalContentionError;
+    const ownerRetained =
+      policy &&
+      (!preparedOwner ||
+        collectNestedErrorCandidates(error).some(
+          (cause) =>
+            cause instanceof WorktreeRemovalLockError ||
+            cause instanceof WorktreeRemovalContentionError,
+        ));
+    if ((!claimed && contention) || ownerRetained) {
+      assertCurrent();
+      await recordOutcome("retained-busy", error, !contention || error.kind !== "finalized");
       return false;
     }
     try {
       await recordOutcome("failed", error);
     } catch (outcomeError) {
-      if (hasSqliteWorkerOutcomeUnknown(outcomeError)) {
+      if (hasWorktreeUnknownOutcome(outcomeError)) {
         throw outcomeError;
       }
-      // Preserve the original failure when outcome writes lose admission or infrastructure.
     }
     throw error;
   }
@@ -252,7 +323,6 @@ export function createWorktreeGcRemoval(context: {
 }) {
   const { env, now, progress, policy, assertCurrent, signal } = context;
   const registryContext = captureWorktreeRunEndContext(env);
-  // Siblings share timed backoff and fresh failures in this pass, not terminal checkout receipts.
   const repositoryFailures = new Map<string, string>();
   for (const record of context.records) {
     if (
@@ -313,7 +383,6 @@ export function createWorktreeGcRemoval(context: {
         `files preserved at ${rejected.projectionPath}. Reduce the change and checkpoint it, or recover manually, then run openclaw worktrees gc --retry-deferred. ${rejected.message}`;
       await withOwnerMutation(async () => {
         const commitGuard = await prepareOwnerCurrent(record, retiredOwner);
-        // Archive preparation may have saved a new snapshot before rejecting its overlay.
         const current = await readRegistryWorktreeForMutation({ env, id: record.id, commitGuard });
         if (current) {
           await deferWorktreeGcRecord(env, current, reason, commitGuard);
@@ -459,7 +528,6 @@ export function createWorktreeGcRemoval(context: {
         if (await retainUnreadable(retirementError)) {
           return;
         }
-        // An unavailable repository or uncertain repair cannot authorize retirement.
         if (
           retirementError instanceof WorktreeRemovalLockError ||
           retirementError instanceof WorktreeRemovalContentionError
@@ -488,7 +556,6 @@ export function createWorktreeGcRemoval(context: {
       protect: (record: ManagedWorktreeRecord) => Promise<string | undefined>,
       checkpoint?: () => Promise<void> | undefined,
     ) => {
-      // Keep cold classification serial: each candidate can request several Git processes.
       const evictedIds = new Set(progress.result.removed);
       for (const record of context.records) {
         assertCurrent?.();
@@ -516,7 +583,6 @@ export function createWorktreeGcRemoval(context: {
             }
             continue;
           }
-          // Manual worktrees remain until explicit removal; only run-owned worktrees expire.
           const expiresWhenIdle =
             record.ownerKind === "workboard" || record.ownerKind === "session";
           if (record.removedAt !== undefined || !expiresWhenIdle) {
@@ -531,22 +597,18 @@ export function createWorktreeGcRemoval(context: {
             progress.protect("idle", record.id, "owner is active");
             continue;
           }
-          // Stable per-checkout jitter spreads a busy day's seven-day expiry
-          // across an extra hour without ever shortening retention.
           const idleJitterMs =
             createHash("sha256").update(record.id).digest().readUInt32BE(0) % 3_600_000;
           const ownerActivityAt =
             record.ownerKind === "session" && record.ownerId !== undefined
               ? context.ownerCensus?.readOwnerActivityAt?.(record.ownerId)
               : undefined;
-          // A terminal run status still belongs to a resumable conversation.
           const lastActiveAt = Math.max(
             record.lastActiveAt,
             Number.isFinite(ownerActivityAt) ? (ownerActivityAt ?? 0) : 0,
           );
           const idle = lastActiveAt + idleJitterMs < context.expiresBefore;
           if (retiredOwner || idle) {
-            // Capacity eviction and idle cleanup share one decision per record per pass.
             if (!progress.start(record.id)) {
               continue;
             }
@@ -561,8 +623,6 @@ export function createWorktreeGcRemoval(context: {
               continue;
             }
             progress.result.eligibleCount += 1;
-            // Wait outside owner/checkout custody; removal still acquires and
-            // validates live authority after admission.
             await policy.beforeRemoval?.(record);
             const result = await withOwnerCleanup(record, async (withOwnerMutation) => {
               const assertOwnerCurrent = await prepareOwnerCurrent(record, retiredOwner);
