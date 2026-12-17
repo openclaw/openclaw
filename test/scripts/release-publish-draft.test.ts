@@ -244,6 +244,56 @@ canonical_release_body_matches "$NOTES_FILE"
   },
 );
 
+it.each(["draft edit", "finalization"])(
+  "preserves a concurrent %s before updating release notes",
+  (change) => {
+    const root = createTempDir("release-publish-drift-");
+    const { write } = files(root);
+    const snapshot = write(
+      "release.json",
+      JSON.stringify({ isDraft: true, body: "Initial notes" }),
+    );
+    const changed = write(
+      "changed.json",
+      JSON.stringify(
+        change === "draft edit"
+          ? { isDraft: true, body: "Editorial notes" }
+          : { isDraft: false, body: "Initial notes" },
+      ),
+    );
+    const result = runBash(
+      root,
+      `
+source "$OWNER_SCRIPT"
+verify_release_tag_target() { :; }
+gh() {
+  if [[ "$1 $2" == "release view" ]]; then
+    cat "$SNAPSHOT"
+    cp "$CHANGED" "$SNAPSHOT"
+    return
+  fi
+  touch "$RUNNER_TEMP/mutated"
+}
+create_or_update_github_release
+`,
+      {
+        PATH: process.env.PATH,
+        OWNER_SCRIPT: resolve("scripts/lib/release-publish-children.sh"),
+        RELEASE_TAG: "v2026.9.2",
+        GITHUB_REPOSITORY: "fixture/repository",
+        RELEASE_NPM_DIST_TAG: "latest",
+        GITHUB_STEP_SUMMARY: join(root, "summary"),
+        prepared_release_notes_file: write("notes.md", "Canonical notes"),
+        SNAPSHOT: snapshot,
+        CHANGED: changed,
+      },
+    );
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("changed");
+    expect(fs.existsSync(join(root, "mutated"))).toBe(false);
+  },
+);
+
 it.each<[string, string, string?, string?]>([
   ["draft", "latest", "edit"],
   ["draft", "beta", "edit"],
