@@ -83,9 +83,8 @@ export function createClaudeNativeReplies(
       ) {
         return;
       }
-      let matches = candidates.at(-1)?.reply.text.trim() === accepted;
-      const concatenated = matches ? "" : candidates.map(({ sourceText }) => sourceText).join("");
-      matches ||= concatenated.trim() === accepted;
+      const concatenated = candidates.map(({ sourceText }) => sourceText).join("");
+      let matches = concatenated.trim() === accepted;
       if (!matches) {
         const fragments = candidates.map(({ sourceText }) => {
           const first = sourceText.trimStart();

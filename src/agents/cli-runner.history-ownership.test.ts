@@ -157,9 +157,15 @@ it.each([
   { label: "streamed whole row", stopReason: null, mixed: false },
   { label: "terminal whole row", stopReason: "tool_use", mixed: false },
   { label: "terminal pre-tool group", stopReason: "tool_use", mixed: true },
+  {
+    label: "terminal whole row with unknown prior message ID",
+    stopReason: "tool_use",
+    mixed: false,
+    unkeyedNote: true,
+  },
 ])(
   "keeps stale notes hidden when a native-only tool snapshot is accepted ($label)",
-  async ({ stopReason, mixed }) => {
+  async ({ stopReason, mixed, unkeyedNote = false }) => {
     const { target, context } = await prepareHistoryRun("current-native", "current-native-run");
     const replies: CliNativeReply[] = [];
     const tools: string[] = [];
@@ -174,10 +180,15 @@ it.each([
     const currentNote = { type: "text", text: "Looking." };
     const noteText = note.text + (mixed ? answer.text : "");
     const currentText = (mixed ? currentNote.text : "") + answer.text;
-    const snapshot = (uuid: string, id: string, content: unknown[]) => ({
+    const snapshot = (
+      uuid: string,
+      id: string | undefined,
+      content: unknown[],
+      reason = stopReason,
+    ) => ({
       type: "assistant",
       uuid,
-      message: { id, role: "assistant", stop_reason: stopReason, content },
+      message: { id, role: "assistant", stop_reason: reason, content },
     });
     const toolResult = (id: string) => ({
       type: "user",
@@ -200,10 +211,18 @@ it.each([
               ]),
             ]
           : [
-              snapshot("note-A", "message-A", [note]),
-              snapshot("tool-A", "message-A", [
-                { type: "tool_use", id: "read-first", name: "Read", input: {} },
-              ]),
+              snapshot(
+                "note-A",
+                unkeyedNote ? undefined : "message-A",
+                [note],
+                unkeyedNote ? null : stopReason,
+              ),
+              snapshot(
+                "tool-A",
+                unkeyedNote ? undefined : "message-A",
+                [{ type: "tool_use", id: "read-first", name: "Read", input: {} }],
+                unkeyedNote ? null : stopReason,
+              ),
             ]),
         toolResult("read-first"),
         ...(mixed ? [toolResult("after-first")] : []),
@@ -275,6 +294,13 @@ it.each([
     answer: "Hello world",
   },
   {
+    label: "native-only split with unknown first message ID",
+    texts: ["Hello ", "world"],
+    streamed: false,
+    answer: "Hello world",
+    unkeyedFirst: true,
+  },
+  {
     label: "cumulative and native-only fragments",
     texts: ["Hello ", "Hello world", "!"],
     streamed: false,
@@ -286,7 +312,8 @@ it.each([
     streamed: false,
     answer: "Hello world",
   },
-])("keeps held native text blocks visible ($label)", async ({ texts, streamed, answer }) => {
+])("keeps held native text blocks visible ($label)", async (params) => {
+  const { texts, streamed, answer, unkeyedFirst = false } = params;
   const { target, context } = await prepareHistoryRun("same-blocks", "same-blocks-run");
   const replies = new Map<string, CliNativeReply>();
   const parser = createClaudeParser({
@@ -309,7 +336,7 @@ it.each([
           type: "assistant",
           uuid: `part-${String.fromCharCode(65 + index)}`,
           message: {
-            id: "held-message",
+            id: unkeyedFirst && index === 0 ? undefined : "held-message",
             role: "assistant",
             stop_reason: null,
             content: [{ type: "text", text }],
