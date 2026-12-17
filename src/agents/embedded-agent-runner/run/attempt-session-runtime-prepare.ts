@@ -370,7 +370,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           const prepared = prepareSessionSystemPrompt({
             ...series,
             systemPrompt: freshSystemPrompt,
-            permissionNotice,
+            permissionNotice: permissionNotice ?? systemPrompt.permissionNotice,
           });
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;
@@ -713,6 +713,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
 
   return {
     systemPrompt,
+    ...(prepareSystemPromptUpdate && forkPin ? { pinnedSystemPrompt: forkPin.prefix } : {}),
     agentSession: preparedAgentSession,
     anthropicPayloadLogger,
     boundary,

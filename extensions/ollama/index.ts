@@ -74,7 +74,7 @@ import {
   capLocalOllamaProviderContext,
   fetchOllamaModels,
   fetchLoadedOllamaModelNames,
-  hasOllamaModelShowInfo,
+  hasOllamaChatModelShowInfo,
   isOllamaCloudModel,
   queryOllamaModelShowInfo,
   resolveOllamaApiBase,
@@ -378,7 +378,7 @@ async function buildOllamaCloudProvider(apiKey?: string): Promise<ModelProviderC
     OLLAMA_GLM52_CLOUD_MODEL_ID,
     { apiKey },
   );
-  if (!hasOllamaModelShowInfo(showInfo)) {
+  if (!hasOllamaChatModelShowInfo(showInfo)) {
     return discovered;
   }
   const defaultModel = OLLAMA_CLOUD_DEFAULT_MODELS.find(
@@ -420,7 +420,7 @@ async function resolveRequestedDynamicOllamaModel(params: {
         }
       : {}),
   });
-  if (!hasOllamaModelShowInfo(showInfo)) {
+  if (!hasOllamaChatModelShowInfo(showInfo)) {
     return undefined;
   }
   const definition = buildOllamaModelDefinition(

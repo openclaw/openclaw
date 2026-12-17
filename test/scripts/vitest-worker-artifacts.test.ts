@@ -1664,7 +1664,9 @@ export default class {
             );
           }
         };
-        const inputs = Object.keys(manifest.inputs);
+        const inputs = Object.keys(manifest.inputs).filter(
+          (file) => manifest.inputs[file] !== null,
+        );
         for (let offset = 0; offset < inputs.length; offset += 32) {
           const completed = await Promise.allSettled(
             inputs.slice(offset, offset + 32).map(copyInput),

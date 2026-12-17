@@ -436,7 +436,7 @@ it.each(["blacksmith", "boat", "runson"])(
 );
 
 it("adds volumes to all-tooling selections without changing execution bytes", () => {
-  const targets = ["test/scripts/ci-workflow-planning.test.ts"];
+  const targets = ["test/scripts/ci-workflow-planning.selection.test.ts"];
   const options = { runnerBackend: "hybrid" };
   const baseline = createSelectedNodeTestShardBundles(targets, options);
   const context = volumeContextFor([]);

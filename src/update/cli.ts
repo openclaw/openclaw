@@ -287,11 +287,8 @@ export async function tryRunSystemServicePackageUpdate(
     return false;
   }
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
-  if (!root) {
-    return false;
-  }
-  const unit = await findSystemServicePackageUnit(process.env, root);
-  if (!unit) {
+  const unit = root && (await findSystemServicePackageUnit(process.env, root));
+  if (!root || !unit) {
     return false;
   }
   await updateSystemServicePackage(opts, root, unit);
@@ -455,9 +452,7 @@ export async function runReleaseUpdateCli(opts: ReleaseUpdateOptions): Promise<v
     throw error;
   }
   if (opts.json) {
-    defaultRuntime.writeJson(
-      record ?? { status: "unknown", ...(request?.runId ? { runId: request.runId } : {}) },
-    );
+    defaultRuntime.writeJson(record ?? { status: "unknown", runId: request?.runId });
   } else if (
     !record ||
     (record.status === "running" && !isPendingActivation(record)) ||

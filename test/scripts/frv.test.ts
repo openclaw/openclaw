@@ -896,6 +896,19 @@ describe("FRV continuation preflight", () => {
     },
   );
 
+  it("explains the failed CI workload and required gate without admitting a narrow retry", () => {
+    const jobs = [job("checks-ui (3/3)", "failure"), job("openclaw/ci-gate", "failure")];
+    expect(() => planReleaseChildRerun({ childKey: "normalCi", jobs })).toThrow(
+      /1 primary failure: checks-ui \(3\/3\) -> openclaw\/ci-gate must be recomputed.*refusing a multi-job rerun.*fresh all-group FRV/,
+    );
+    expect(() =>
+      planReleaseChildRerun({
+        childKey: "normalCi",
+        jobs: [jobs[0]!, job("checks-ui (1/3)", "failure")],
+      }),
+    ).toThrow("2 blocking failed jobs; refusing a multi-job rerun");
+  });
+
   it("still refuses multiple independent npm failures plus their seal", () => {
     expect(() =>
       planReleaseChildRerun({
