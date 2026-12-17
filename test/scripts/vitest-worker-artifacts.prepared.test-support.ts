@@ -30,8 +30,8 @@ export function createPreparedWorkerCompiler() {
 
   return {
     env,
-    use<T>(run: (directory: string) => Promise<T>) {
-      return lifetime.run(() => run(template));
+    use<T>(run: (directory: string, track: typeof lifetime.track) => Promise<T>) {
+      return lifetime.run(() => run(template, lifetime.track));
     },
     async prepare() {
       const parent = path.join(root, ".artifacts/vitest-workers");

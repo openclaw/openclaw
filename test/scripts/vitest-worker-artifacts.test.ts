@@ -93,7 +93,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
     workerArtifacts.fixtureLifetime.run(() => {
       const { node } = workerArtifacts.createFixtureCommands();
       const fixture = workerArtifacts.fixtureDirectory();
-      return preparedCompiler.use(async (directory) => {
+      return preparedCompiler.use(async (directory, track) => {
         const probe = writeFixture(
           fixture,
           "native-sdk-worker.mjs",
@@ -114,7 +114,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
           parentPort.close();
           `,
         );
-        const result = await node(
+        const completion = node(
           [
             "--input-type=module",
             "--eval",
@@ -167,6 +167,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
           ],
           root,
         );
+        const result = await track(completion);
         expect(result.code, result.stderr + result.stdout).toBe(0);
       });
     }));
@@ -178,13 +179,13 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
         workerArtifacts.fixtureLifetime.createTempDir("worker-package-proof-"),
       );
       const native = path.join(relocated, "node_modules/@openclaw/fs-safe/node_modules");
-      return preparedCompiler.use(async (directory) => {
+      return preparedCompiler.use(async (directory, track) => {
         const { nativePackages } = await copyCompiledFsSafeRuntimeFixture(directory, relocated);
         expect(nativePackages.length).toBeGreaterThan(0);
         const probe = async (name: string, mode: string | undefined, outcome: string) => {
           const rootDir = path.join(relocated, name);
           fs.mkdirSync(rootDir);
-          const result = await node(
+          const completion = node(
             [
               "--input-type=module",
               "--eval",
@@ -242,6 +243,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
               OPENCLAW_FS_SAFE_NATIVE_MODE: mode,
             },
           );
+          const result = await track(completion);
           expect(result.code, result.stderr + result.stdout).toBe(0);
           console.log(name, result.stdout.trim());
         };
