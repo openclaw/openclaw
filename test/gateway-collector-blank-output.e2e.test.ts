@@ -27,8 +27,8 @@ import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js"
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
 
-const TASK = "COMPARE_CODING_AGENTS_TASK";
-const ANSWER = "COMPARISON_FROM_THREE_HELPERS_AND_ONE_GAP";
+const TASK = "COLLECT_HELPER_RESULTS_TASK";
+const ANSWER = "ANSWER_FROM_THREE_HELPERS_AND_ONE_GAP";
 const HELPERS = 4;
 
 function writeBlankToolCall(response: ServerResponse, name: string, ordinal: number) {
@@ -56,13 +56,14 @@ function writeBlankToolCall(response: ServerResponse, name: string, ordinal: num
 }
 
 it.skipIf(process.platform === "win32").for([
-  { blanks: 1, name: "answers without another user message" },
-  { blanks: 2, name: "stops after a second consecutive blank call" },
-])(
-  "after four collected helpers and a blank tool call, the parent $name",
+  { stop: "blank", blanks: 1, name: "answers after one blank tool call" },
+  { stop: "blank", blanks: 2, name: "stops after a second consecutive blank tool call" },
+  { stop: "empty", blanks: 1, name: "answers after an empty reply" },
+] as const)(
+  "after four collected helpers, the parent $name",
   { timeout: 180_000 },
-  async ({ blanks }, { signal, onTestFailed }) => {
-    const rootKey = `agent:main:dashboard:collector-blank-${blanks}`;
+  async ({ stop, blanks }, { signal, onTestFailed }) => {
+    const rootKey = `agent:main:dashboard:collector-${stop}-${blanks}`;
     const failed = createDeferred<never>();
     void failed.promise.catch(() => {});
     let sequence = 0;
@@ -99,11 +100,15 @@ it.skipIf(process.platform === "win32").for([
                 ordinal,
               );
             };
-            if (!tools.length) {
+            const parentStep =
+              text.includes(TASK) &&
+              (tools.length > 0 ||
+                input.some((item) => isRecord(item) && item.type === "function_call_output"));
+            if (!tools.length && !parentStep) {
               reply("Synthetic collector blank output");
               return;
             }
-            if (text.includes(TASK)) {
+            if (parentStep) {
               parentInputs.push(input);
               const ids = input.flatMap((item) => {
                 const receipt =
@@ -122,7 +127,11 @@ it.skipIf(process.platform === "win32").for([
               );
               if (collected && blanksSent < blanks) {
                 blanksSent += 1;
-                writeBlankToolCall(response, wireName("sessions_spawn"), ordinal);
+                if (stop === "blank") {
+                  writeBlankToolCall(response, wireName("sessions_spawn"), ordinal);
+                } else {
+                  reply("");
+                }
               } else if (collected) {
                 reply(ANSWER);
               } else if (ids.length < HELPERS) {
@@ -152,7 +161,7 @@ it.skipIf(process.platform === "win32").for([
       buildMockOpenAiResponsesProvider(`http://127.0.0.1:${reservation.claim.port}/v1`),
     );
     const instance = await createOpenClawTestInstance({
-      name: `collector-blank-${blanks}`,
+      name: `collector-${stop}-${blanks}`,
       signal,
       config: {
         ...base,
