@@ -21,6 +21,7 @@ it("protects the physical Git directory from a nested workspace through parent a
   const cwd = path.join(root, "project");
   const storage = path.join(cwd, "storage");
   await fs.mkdir(path.join(storage, "objects"), { recursive: true });
+  await fs.mkdir(path.join(storage, "refs"));
   await fs.symlink(path.join(storage, "objects"), path.join(cwd, "alias"), "dir");
   const pointer = process.platform === "win32" ? "project/storage" : "project/alias/..";
   await fs.writeFile(path.join(root, ".git"), `gitdir: ${pointer}\n`);
@@ -34,10 +35,11 @@ it("protects the physical Git directory from a nested workspace through parent a
 it("keeps separate and symlinked markers out of sibling worktree admission", async () => {
   const root = tempDirs.make("openclaw-workspace-registration-");
   const common = path.join(root, "storage");
-  const linked = path.join(root, "linked");
+  const linked = path.join(root, process.platform === "win32" ? "linked" : "linked\ncheckout");
   const admin = path.join(common, "worktrees", "linked");
   const marker = path.join(linked, ".git");
   await fs.mkdir(admin, { recursive: true });
+  await fs.writeFile(path.join(common, "HEAD"), "ref: refs/heads/main\n");
   await fs.mkdir(linked);
   await fs.writeFile(marker, `gitdir: ${admin}\n`);
   await fs.writeFile(path.join(admin, "commondir"), "../..\n");
@@ -66,6 +68,9 @@ it("keeps separate and symlinked markers out of sibling worktree admission", asy
   await fs.writeFile(path.join(peer, "gitdir"), `${gitFile}\n`);
   await expectRoot(workspace, target, linked);
   await expectRoot(workspace, target, workspace, true);
+  await fs.writeFile(path.join(admin, "commondir"), "missing\n");
+  await expectProtected(linked, path.join(admin, "HEAD"));
+  await expectRoot(workspace, target, workspace);
 });
 
 it("ignores oversized symlinked gitfiles and preserves spaces in directory names", async () => {

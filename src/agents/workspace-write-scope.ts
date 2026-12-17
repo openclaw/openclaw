@@ -9,6 +9,7 @@ import {
 } from "@openclaw/fs-safe/advanced";
 import { hasErrnoCode } from "../infra/errno.js";
 import { readGitMetadataFile } from "../infra/git-root.js";
+import { statIfExists } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
 
 type WorkspaceReads<T> = Generator<() => Promise<void>, T>;
@@ -45,11 +46,11 @@ function* realpath(filePath: string, synchronous: boolean): WorkspaceReads<strin
   );
 }
 
-function* statPath(filePath: string, synchronous: boolean): WorkspaceReads<fs.Stats> {
+function* statPath(filePath: string, synchronous: boolean): WorkspaceReads<fs.Stats | undefined> {
   return yield* read(
     synchronous,
-    () => fs.statSync(filePath),
-    () => asyncFs.stat(filePath),
+    () => fs.statSync(filePath, { throwIfNoEntry: false }),
+    () => statIfExists(filePath),
   );
 }
 
@@ -71,35 +72,40 @@ async function readGitMetadataFileAsync(filePath: string): Promise<Buffer> {
   return bytes;
 }
 
-function* readGitPath(
-  filePath: string,
-  synchronous: boolean,
-  kind: "gitfile" | "commondir" | "backlink",
-): WorkspaceReads<string | undefined> {
+function* readGitText(filePath: string, synchronous: boolean): WorkspaceReads<string | undefined> {
   try {
     const bytes = yield* read(
       synchronous,
       () => readGitMetadataFile(filePath, MAX_GIT_METADATA_BYTES),
       () => readGitMetadataFileAsync(filePath),
     );
-    const contents = bytes.toString("utf8");
-    const prefix = kind === "gitfile" ? "gitdir: " : "";
-    const suffix = kind === "backlink" ? /[\t-\r ]+$/u : /[\r\n]+$/u;
-    const target = contents.slice(prefix.length).replace(suffix, "");
-    if (
-      !isUtf8(bytes) ||
-      !contents.startsWith(prefix) ||
-      !target ||
-      target.includes("\0") ||
-      /[\r\n]/u.test(target)
-    ) {
-      return undefined;
-    }
+    return isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function* readGitPath(
+  filePath: string,
+  synchronous: boolean,
+  kind: "gitfile" | "commondir" | "backlink",
+): WorkspaceReads<string | undefined> {
+  const contents = yield* readGitText(filePath, synchronous);
+  const prefix = kind === "gitfile" ? "gitdir: " : "";
+  if (!contents?.startsWith(prefix)) {
+    return undefined;
+  }
+  const suffix = kind === "backlink" ? /[\t-\r ]+$/u : /[\r\n]+$/u;
+  const target = contents.slice(prefix.length).replace(suffix, "");
+  if (!target) {
+    return undefined;
+  }
+  try {
     const absolute = path.isAbsolute(target)
       ? target
       : `${path.dirname(filePath)}${path.sep}${target}`;
     const resolved = yield* realpath(absolute, synchronous);
-    return kind === "backlink" || (yield* statPath(resolved, synchronous)).isDirectory()
+    return kind === "backlink" || (yield* statPath(resolved, synchronous))?.isDirectory()
       ? resolved
       : undefined;
   } catch {
@@ -108,20 +114,22 @@ function* readGitPath(
 }
 
 function* hasGitStorage(directory: string, synchronous: boolean): WorkspaceReads<boolean> {
-  for (const name of ["HEAD", "objects", "refs", "worktrees", "commondir", "gitdir"]) {
-    try {
-      const entry = yield* statPath(path.join(directory, name), synchronous);
-      const file = name === "HEAD" || name === "commondir" || name === "gitdir";
-      if (file ? entry.isFile() : entry.isDirectory()) {
-        return true;
-      }
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
-        return true;
-      }
+  const stat = (name: string) => statPath(path.join(directory, name), synchronous);
+  try {
+    if (
+      ((yield* stat("objects"))?.isDirectory() && (yield* stat("refs"))?.isDirectory()) ||
+      ((yield* stat("commondir"))?.isFile() && (yield* stat("gitdir"))?.isFile())
+    ) {
+      return true;
     }
+  } catch {
+    return true;
   }
-  return false;
+  const head = yield* readGitText(path.join(directory, "HEAD"), synchronous);
+  return (
+    head !== undefined &&
+    /^(?:ref:[ \t]*refs\/\S+|[0-9a-f]{40}(?:[0-9a-f]{24})?)$/iu.test(head.trimEnd())
+  );
 }
 
 type Repository = {
@@ -164,9 +172,9 @@ function* findRepository(
       const symlink = stat.isSymbolicLink();
       const marker = symlink ? yield* realpath(gitFile, synchronous) : gitFile;
       const entry = symlink ? yield* statPath(marker, synchronous) : stat;
-      const gitDir = entry.isFile()
+      const gitDir = entry?.isFile()
         ? yield* readGitPath(gitFile, synchronous, "gitfile")
-        : entry.isDirectory()
+        : entry?.isDirectory()
           ? marker
           : undefined;
       if (!gitDir) {

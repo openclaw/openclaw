@@ -307,7 +307,8 @@ async function expectMutationsDenied(
 it("keeps ordinary project files editable when a stale Git pointer names their directory", async () => {
   const root = tempDirs.make("openclaw-workspace-stale-marker-");
   const project = path.join(root, "project");
-  await fs.mkdir(project);
+  await fs.mkdir(path.join(project, "objects"), { recursive: true });
+  await fs.writeFile(path.join(project, "HEAD"), "project data\n");
   await fs.writeFile(path.join(root, ".git"), "gitdir: project\n");
   const target = path.join(project, "README.md");
   await fs.writeFile(target, "draft\n");
