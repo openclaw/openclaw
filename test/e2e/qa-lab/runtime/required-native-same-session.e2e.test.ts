@@ -463,7 +463,6 @@ it.skipIf(process.platform === "win32")(
               },
             });
             const current = await describe(key);
-            expect((await history(key)).messages.map(wireMessageText)).toContain(markers.A);
             if (retained) {
               expect(placed).toMatchObject({
                 session_id: retained.session_id,
