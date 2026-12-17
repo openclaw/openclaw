@@ -124,6 +124,7 @@ export async function resolveTemplateBase(
     "baseRef" | "checkoutCommit" | "signal" | "commitGuard"
   >,
   commit: string,
+  { allowStale }: { allowStale: boolean },
 ): Promise<(ResolvedWorktreeBase & { upstream?: string }) | undefined> {
   if (params.checkoutCommit !== undefined) {
     return params.checkoutCommit === commit
@@ -155,11 +156,12 @@ export async function resolveTemplateBase(
     return undefined;
   }
   const tip = tips.stdout.trim();
-  // Only a repository with origin may start behind: background refresh advances that
-  // template. A local-only HEAD must match exactly.
+  // Only a repository with origin and a refresh owner may start behind: background refresh
+  // advances that template. A local-only HEAD must match exactly.
   if (
     tip !== commit &&
     (!remoteRef ||
+      !allowStale ||
       (await runGit(repoRoot, ["merge-base", "--is-ancestor", commit, tip], options)).code !== 0)
   ) {
     return undefined;

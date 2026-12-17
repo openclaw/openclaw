@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   createDeferred,
   awaitGateBeforeSettlement,
@@ -50,6 +50,9 @@ async function fixture() {
   const backend = createCopyWorktreeBackend();
   vi.mocked(detectWorktreeFilesystemBackend).mockResolvedValue(backend);
   const service = new ManagedWorktreeService({ getConfig: () => config });
+  // Stands in for Gateway maintenance, the background refresh owner.
+  let stopRefresh: (() => void) | undefined = service.onTemplateUsed(() => undefined);
+  onTestFinished(() => stopRefresh?.());
   let now = Date.now();
   vi.spyOn(Date, "now").mockImplementation(() => now);
   const advance = async (contents: string) => {
@@ -77,6 +80,10 @@ async function fixture() {
     create,
     tick: (ms: number) => {
       now += ms;
+    },
+    stopRefresh: () => {
+      stopRefresh?.();
+      stopRefresh = undefined;
     },
   };
 }
@@ -220,6 +227,17 @@ it("creates from a ready template without fetching, advancing, checking out or r
   expect(commands.mock.calls.filter(([, args]) => args.some((arg) => slowPath.has(arg)))).toEqual(
     [],
   );
+});
+
+it("resolves the current default tip when no background refresh owns the template", async () => {
+  const f = await fixture();
+  await f.create("first");
+  const tip = await f.advance("ahead\n");
+  f.stopRefresh();
+
+  const next = await f.create("without-gateway");
+
+  expect(await git(next.path, "rev-parse", "HEAD")).toBe(tip);
 });
 
 it("does not start a default create at a template built from another branch", async () => {
