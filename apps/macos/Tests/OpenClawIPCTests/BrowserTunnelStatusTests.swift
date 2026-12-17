@@ -1,0 +1,94 @@
+import ConcurrencyExtras
+import Foundation
+import Testing
+@testable import OpenClaw
+@testable import OpenClawKit
+
+@MainActor
+struct BrowserTunnelStatusTests {
+    @Test func `Connection follows the admitted browser tunnel without a native operator hello`() async throws {
+        let url = try #require(URL(string: "wss://claw.example.test/"))
+        let endpoint = StatusEndpoint()
+        let tunnel = OpenClawIDNodeTunnel(
+            endpoint: endpoint,
+            verifiedServerKey: { "server" },
+            relayURL: try #require(URL(string: "https://relay.example.test/")),
+            clock: .init(),
+            admission: { _ in })
+        try await tunnel.authenticate()
+        let revision = LockIsolated<UInt64>(1)
+        let gateway = GatewayConnection(
+            testEndpointProvider: {
+                .init(config: (url, nil, nil), routeAuthority: 1, revision: 1, openClawIDTransport: .browser(tunnel))
+            },
+            currentEndpointRevision: { revision.value })
+        let control = ControlChannel(gateway: gateway, endpointRevision: { revision.value })
+        await control.configure()
+        let health = HealthStore(control: control)
+        await health.refresh()
+        #expect(health.lastError == nil)
+        #expect(health.snapshot == nil)
+        #expect(control.gatewayStatus == .connected)
+        #expect(control.state == .disconnected)
+        #expect(await gateway.captureServerLease() == nil)
+        #expect(await gateway.configuredGatewayURL() == nil)
+        await #expect(throws: GatewayConnection.BrowserOnly.self) {
+            try await control.request(method: "health")
+        }
+        #expect(control.gatewayStatus == .connected)
+        #expect(await endpoint.dials == 1)
+        let success = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
+        #expect(success == .ready(.init(authSource: nil)))
+        #expect(await endpoint.dials == 2)
+        await endpoint.rejectNextDial()
+        let failure = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
+        #expect(failure == .failed(OpenClawIDNodeTransportError.wrongRoute.localizedDescription))
+        #expect(control.gatewayStatus == .disconnected)
+        let restored = await RemoteGatewayProbe.probeGateway(connection: gateway, timeoutMs: 5000)
+        #expect(restored == success)
+        #expect(control.gatewayStatus == .connected)
+        revision.setValue(2)
+        #expect(control.gatewayStatus == .disconnected)
+        await control.disconnect()
+        await tunnel.shutdown()
+    }
+}
+
+private actor StatusEndpoint: OpenClawIDNodeEndpoint {
+    private var reject = false
+    private(set) var dials = 0
+
+    func rejectNextDial() {
+        self.reject = true
+    }
+
+    func connect(serverKey _: String, relayURL _: URL, alpn: Data) throws -> any OpenClawIDNodeConnection {
+        #expect(alpn == Data("openclaw/tunnel/2".utf8))
+        self.dials += 1
+        if self.reject {
+            self.reject = false
+            throw OpenClawIDNodeTransportError.wrongRoute
+        }
+        return StatusConnection()
+    }
+
+    func relayStatus() -> [OpenClawIDNodeRelayStatus] {
+        []
+    }
+
+    func shutdown() {}
+}
+
+private struct StatusConnection: OpenClawIDNodeConnection {
+    func openBi() throws -> any OpenClawIDNodeStream {
+        Issue.record("Status must not open a native application stream")
+        throw OpenClawIDNodeTransportError.closed
+    }
+
+    func closed() async throws -> OpenClawIDNodeClose {
+        try await Task.sleep(for: .seconds(3600))
+        throw CancellationError()
+    }
+
+    func close(code _: Int64) {}
+}

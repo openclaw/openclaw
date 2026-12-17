@@ -234,7 +234,7 @@ extension DashboardManager {
         // cookie together, so every path loading the proxy uses its isolated store.
         let operatorDashboard = operatorDashboardProvider(config.url)
         // A route retired since the endpoint resolved reopens once its replacement is ready.
-        if endpoint.openClawIDSession != nil, operatorDashboard == nil { throw CancellationError() }
+        if endpoint.openClawIDTransport != nil, operatorDashboard == nil { throw CancellationError() }
         let advertisedIdentityURL = operatorDashboard == nil && (mode == .remote || endpoint.tls != nil)
             ? try await browserIdentityURLProvider(target, config)
             : nil
@@ -260,7 +260,8 @@ extension DashboardManager {
                 routeAuthority: endpoint.routeAuthority,
                 deviceAuthGatewayID: endpoint.deviceAuthGatewayID,
                 revision: endpoint.revision,
-                browserSession: browserSession)
+                browserSession: browserSession,
+                openClawIDTransport: endpoint.openClawIDTransport)
         }
         // Device grants remain challenge-only. Shared startup credentials retain
         // the released UI contract, but come only from the native accepted binding.

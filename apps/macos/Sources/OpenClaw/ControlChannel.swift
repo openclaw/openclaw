@@ -162,6 +162,13 @@ final class ControlChannel {
         }
     }
 
+    private var browserRoute: GatewayConnection.BrowserOnly?
+
+    var gatewayStatus: ConnectionState {
+        guard let browserRoute, browserRoute.revision == self.gateway.selectedEndpointRevision else { return self.state }
+        return browserRoute.isConnected ? .connected : .disconnected
+    }
+
     private(set) var lastPingMs: Double?
     private(set) var authSourceLabel: String?
 
@@ -186,6 +193,7 @@ final class ControlChannel {
     private func synchronizeRouteGeneration() -> UInt64 {
         // Endpoint stream delivery can lag source adoption; fence UI publication directly.
         if self.compatibilityAlerts.observeEndpoint(revision: self.endpointRevision()) {
+            self.browserRoute = nil
             self.cancelPendingStateTask()
             self.cancelRecovery()
             self.retireEventState()
@@ -298,6 +306,10 @@ final class ControlChannel {
                   self.gateway.serverLeaseMatchesCurrentState(lease) else { return }
             self.authSourceLabel = Self.formatAuthSource(authSource, isRemote: CommandResolver.connectionModeIsRemote())
             PresenceReporter.shared.sendImmediate(reason: "connect")
+        } catch let route as GatewayConnection.BrowserOnly {
+            guard !Task.isCancelled, generation == self.synchronizeRouteGeneration() else { return }
+            self.browserRoute = route
+            self.setStateThrottled(.disconnected, generation: generation)
         } catch {
             guard !Task.isCancelled else { return }
             self.reportFailure(error, generation: generation)
@@ -306,6 +318,7 @@ final class ControlChannel {
 
     func disconnect() async {
         self.compatibilityAlerts.routeChanged()
+        self.browserRoute = nil
         self.cancelRecovery()
         self.eventTask?.cancel()
         self.eventTask = nil
@@ -388,6 +401,8 @@ final class ControlChannel {
             guard lease.map(self.gateway.serverLeaseMatchesCurrentState) != false else { throw CancellationError() }
             self.reconcileCurrentConnection(generation: generation)
             return data
+        } catch let route as GatewayConnection.BrowserOnly {
+            throw route
         } catch {
             // Closing a view cancels its requests, not the shared connection.
             // Only failures belonging to a live caller may trigger recovery.

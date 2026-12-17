@@ -234,7 +234,10 @@ The v2 enrollment relay currently accepts only the owner.
 5. Confirm the remote dashboard loads through the isolated loopback proxy. The
    v2 Control UI signs its own browser connection; it must not wait for a native
    operator hello to discover the dashboard path. Send a chat, quit and reopen the app
-   and verify the same device reconnects. Repeat with the old kit, a changed
+   and verify the same device reconnects. In **Connection**, confirm **Remote Gateway
+   direct** shows **Connected** and **Test** succeeds. Both check the authenticated
+   tunnel, not a native operator session. Disconnect the Gateway and confirm the
+   status clears. Repeat with the old kit, a changed
    route, and a missing device key. None may open a dashboard or try tunnel/1.
 
 The `OpenClawIDV2` tests exercise the cryptographic vectors, an in-memory

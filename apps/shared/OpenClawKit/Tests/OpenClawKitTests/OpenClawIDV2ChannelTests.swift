@@ -15,7 +15,9 @@ struct OpenClawIDV2ChannelTests {
         let next = ChannelPeer(fixture, .accept)
         let endpoint = ChannelEndpoint([first, probe, next])
         let tunnel = OpenClawIDNodeTunnel(endpoint: endpoint, channel: fixture.channel, relayURL: fixture.relay)
+        #expect(!tunnel.isConnected)
         try await tunnel.authenticate()
+        #expect(tunnel.isConnected)
         #expect(await first.opens == 1)
         #expect(await first.finished)
         let http = try await OpenClawIDNodeHTTPStream.open(tunnel: tunnel, method: "GET", path: "/")
@@ -24,16 +26,19 @@ struct OpenClawIDV2ChannelTests {
         #expect(await first.httpHead == head)
         await http.cancel()
         await #expect(throws: OpenClawIDNodeTransportError.wrongRoute) { try await tunnel.checkLiveness() }
+        #expect(!tunnel.isConnected)
         #expect(await probe.finished)
         #expect(await probe.didClose)
         #expect(await first.didClose)
         _ = try await tunnel.openStream()
+        #expect(tunnel.isConnected)
         #expect(await next.opens == 2)
         #expect(await next.finished)
         let previous = await first.hello
         #expect(await next.hello != previous)
         #expect(await endpoint.dials == 3)
         await tunnel.shutdown()
+        #expect(!tunnel.isConnected)
     }
 
     @available(macOS 26, iOS 26, watchOS 26, tvOS 26, visionOS 26, *)
@@ -49,6 +54,7 @@ struct OpenClawIDV2ChannelTests {
             await #expect(throws: (any Error).self) {
                 try await OpenClawIDNodeHTTPStream.open(tunnel: tunnel, method: "GET", path: "/")
             }
+            #expect(!tunnel.isConnected)
             #expect(await endpoint.dials == 1)
             #expect(await peer.didClose)
             #expect(await peer.httpHead == nil)

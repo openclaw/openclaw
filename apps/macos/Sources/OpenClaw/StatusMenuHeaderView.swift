@@ -224,7 +224,7 @@ struct StatusMenuHeaderView: View {
             lines.append((failure, nil, .red))
         }
         if self.state.connectionMode == .remote {
-            let presentation = GatewayConnectionPresentation(state: self.controlChannel.state)
+            let presentation = GatewayConnectionPresentation(state: self.controlChannel.gatewayStatus)
             if presentation.tone != .healthy {
                 lines.append((presentation.generalSubtitle, nil, presentation.tone == .transient ? .orange : .red))
             }

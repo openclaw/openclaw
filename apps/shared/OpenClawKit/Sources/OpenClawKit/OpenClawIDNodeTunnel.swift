@@ -1,4 +1,6 @@
 import Foundation
+import Observation
+import Synchronization
 
 struct OpenClawIDNodeClock: Sendable {
     var now: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -22,7 +24,7 @@ func openClawIDNodeDeadline<T: Sendable>(
     }
 }
 
-public actor OpenClawIDNodeTunnel {
+public actor OpenClawIDNodeTunnel: Observable {
     private let endpoint: any OpenClawIDNodeEndpoint
     private let serverKey: @Sendable () async throws -> String
     private let relayURL: URL
@@ -30,7 +32,22 @@ public actor OpenClawIDNodeTunnel {
     private let admission: (@Sendable (any OpenClawIDNodeConnection) async throws -> Void)?
     private var dialWaiters: Set<UUID> = []
     private var pending: Task<Void, Error>?
-    private var active: (id: UUID, connection: any OpenClawIDNodeConnection, key: String)?
+    private nonisolated let observation = ObservationRegistrar()
+    private nonisolated let connected = Mutex(false)
+    private var active: (id: UUID, connection: any OpenClawIDNodeConnection, key: String)? {
+        didSet {
+            let connected = self.active != nil
+            self.observation.withMutation(of: self, keyPath: \.isConnected) {
+                self.connected.withLock { $0 = connected }
+            }
+        }
+    }
+
+    public nonisolated var isConnected: Bool {
+        self.observation.access(self, keyPath: \.isConnected)
+        return self.connected.withLock { $0 }
+    }
+
     private var keyLane: Task<String, Error>?
     private var latestKey: String?
     private var closeWatcher: Task<Void, Never>?

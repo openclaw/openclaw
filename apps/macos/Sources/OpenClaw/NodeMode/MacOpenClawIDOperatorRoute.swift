@@ -27,10 +27,14 @@ struct MacOpenClawIDOperatorCredential: Sendable {
 struct MacOpenClawIDOperatorLive: Sendable {
     let generation: UInt64
     let logicalOrigin: URL
-    let sessionBox: WebSocketSessionBox
+    let transport: GatewayConnection.OpenClawIDTransport
     let dashboardURL: URL
     let dashboardCookie: HTTPCookie
-    let usesBrowserChannel: Bool
+    var usesBrowserChannel: Bool {
+        if case .browser = self.transport { return true }
+        return false
+    }
+
     /// For this device's own signed membership writes (Settings); never handed to the node worker.
     let tunnel: OpenClawIDNodeTunnel
 }
@@ -194,11 +198,10 @@ final class MacOpenClawIDOperatorRoute {
                 let live = MacOpenClawIDOperatorLive(
                     generation: generation,
                     logicalOrigin: origin,
-                    sessionBox: WebSocketSessionBox(session: OpenClawIDNodeWebSocketSession(
-                        tunnel: tunnel, logicalOrigin: origin, role: .operator)),
+                    transport: credential.channel != nil ? .browser(tunnel) : .native(WebSocketSessionBox(
+                        session: OpenClawIDNodeWebSocketSession(tunnel: tunnel, logicalOrigin: origin, role: .operator))),
                     dashboardURL: proxy.baseURL,
                     dashboardCookie: proxy.cookie,
-                    usesBrowserChannel: credential.channel != nil,
                     tunnel: tunnel)
                 return (live, Resources(tunnel: tunnel, proxy: proxy, credential: credential))
             } catch {
