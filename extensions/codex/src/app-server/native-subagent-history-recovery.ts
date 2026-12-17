@@ -259,6 +259,7 @@ export class CodexNativeSubagentHistoryRecovery {
       observedPendingTurns,
       followsTurnId,
       initialTurnId,
+      forkedFromId,
       interruptedTurnIds,
       completion: recovery.completion,
       fallbackCompletion,

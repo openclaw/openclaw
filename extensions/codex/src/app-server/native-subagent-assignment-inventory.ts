@@ -124,21 +124,57 @@ function sameWorker(entry: Pending, assignment: Pending): boolean {
   );
 }
 
-function hasCompetingInitialClaim(
+function recoveryConflict(
   pending: readonly Pending[],
   row: Pending,
-  first?: string,
-): boolean {
-  if (!first || (row.nativeTurnId && row.nativeTurnId !== first)) {
-    return false;
+  recovery: ThreadRecovery,
+  order: readonly Pending[] | undefined,
+): "assignment" | "worker" | undefined {
+  const first = recovery.initialTurnId;
+  const peers = pending.filter((other) => other !== row && sameWorker(other, row));
+  const unbound = (entry: Pending) => !entry.nativeTurnId && !entry.recordedCompletion;
+  // A metadata-only read cannot clear a competing initial claim. A fork
+  // has no such claim on its inherited history.
+  if (!first && !recovery.forkedFromId && !row.recordedCompletion && peers.some(unbound)) {
+    return "assignment";
   }
-  return pending.some(
-    (other) =>
-      sameWorker(other, row) &&
-      (row.nativeTurnId
-        ? !other.nativeTurnId && !other.recordedCompletion
-        : !row.recordedCompletion && other.nativeTurnId === first),
-  );
+  if (
+    first &&
+    (row.nativeTurnId === first
+      ? peers.some(unbound)
+      : unbound(row) && peers.some((other) => other.nativeTurnId === first))
+  ) {
+    // After a completed or failed first turn, only the claimants are ambiguous.
+    // An interruption can still continue under the next turn ID.
+    const state = recovery.observedPendingTurns.find((turn) => turn.turnId === first)?.state;
+    return state === "completed" || state === "failed" ? "assignment" : "worker";
+  }
+
+  // An early wait carries no turn ID. A latest-only read cannot order
+  // version 1 rows, even when it contains a matching final answer.
+  const needsOrder = (entry: Pending) =>
+    entry.nativeTurnId && !entry.submission && !entry.recordedCompletion;
+  if (
+    !needsOrder(row) ||
+    (row.nativeTurnId === first && row.runId === codexNativeSubagentRunId(row.childThreadId))
+  ) {
+    return undefined;
+  }
+  // A resumed turn can have a new ID under the same saved run. Match
+  // positions exactly as the ordered queue does.
+  const confirmed = (entry: Pending) => order && findPendingAssignment(order, entry);
+  const known = confirmed(row);
+  if (
+    peers.some(
+      (other) =>
+        needsOrder(other) &&
+        other.nativeTurnId !== row.nativeTurnId &&
+        (!known || !confirmed(other)),
+    )
+  ) {
+    return "worker";
+  }
+  return undefined;
 }
 
 function findPendingAssignment(
@@ -545,8 +581,11 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           const surviving = findPendingAssignment(pending, assignment, recovery);
-          if (surviving && hasCompetingInitialClaim(pending, surviving, recovery.initialTurnId)) {
-            defer(assignment);
+          const conflict =
+            surviving &&
+            recoveryConflict(pending, surviving, recovery, batch.turnOrder.get(childThreadId));
+          if (conflict) {
+            defer(assignment, conflict === "worker");
             continue;
           }
           if (

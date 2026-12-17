@@ -1246,6 +1246,109 @@ describe("native pending assignment inventory through registered monitor admissi
     }
   });
 
+  it.each(["latest only", "partial", "duplicate", "duplicate reversed", "shorter", "interrupted"])(
+    "keeps an early wait on the first assignment during %s recovery",
+    async (scenario) => {
+      const f = await fixture();
+      const initial = {
+        runId: "codex-thread:child-thread",
+        childThreadId: "child-thread",
+        nativeParentThreadId: "parent-thread",
+        owner: f.historyOwner(),
+      };
+      const named = (nativeTurnId: string) => ({
+        ...initial,
+        runId: initial.runId + ":turn:" + nativeTurnId,
+        nativeTurnId,
+      });
+      const first = named("first");
+      const next = named("next");
+      const incomplete = scenario === "partial" || scenario === "latest only";
+      const rows = incomplete ? [next, first] : [initial, first, next];
+      if (scenario === "duplicate reversed") {
+        rows.reverse();
+      }
+      for (const row of rows) {
+        await f.record(row);
+      }
+      expect(await f.assignments()).toEqual(rows);
+      const client = createClient();
+      client.setThreadRead(initial.childThreadId, new Error("history unavailable"));
+      const parent = await f.register(client);
+      try {
+        await parent.ready;
+        parent.bindTurn("parent-turn");
+        await client.item(
+          collabItem("wait", ["child-thread"], {
+            id: "early",
+            agentsStates: { "child-thread": { status: "completed", message: "Same" } },
+          }),
+        );
+        const latest = finalHistory("next", "Same");
+        if (incomplete) {
+          if (scenario === "partial") {
+            client.setThreadRead(initial.childThreadId, latest);
+          } else {
+            client.setThreadReadFactory(initial.childThreadId, ({ includeTurns }) => {
+              if (includeTurns) {
+                throw new Error("full history unavailable");
+              }
+              return { thread: { ...latest.thread, status: { type: "systemError" }, turns: [] } };
+            });
+            client.setThreadTurns(initial.childThreadId, {
+              data: [
+                {
+                  id: "next",
+                  status: "completed",
+                  items: [agentMessage("same", "Same", "final_answer")],
+                },
+              ],
+            });
+          }
+          await vi.advanceTimersByTimeAsync(2_000);
+          expect(await f.assignments()).toEqual(rows);
+        }
+        const interrupted = scenario === "interrupted";
+        const full = prependHistory(
+          latest,
+          interrupted
+            ? threadRead({ turnId: "first", status: "interrupted" })
+            : finalHistory("first", "Same"),
+        );
+        if (scenario === "shorter") {
+          let reads = 0;
+          client.setThreadReadFactory(initial.childThreadId, ({ includeTurns }) => {
+            if (!includeTurns) {
+              return { thread: { ...full.thread, turns: [] } };
+            }
+            if (++reads === 2) {
+              throw new Error("second history unavailable");
+            }
+            return full;
+          });
+        } else {
+          client.setThreadRead(initial.childThreadId, full);
+        }
+        await vi.advanceTimersByTimeAsync(
+          incomplete ? 5_000 : scenario === "shorter" ? 4_000 : 2_000,
+        );
+        await parent.unregister();
+        const expected = interrupted ? [] : [next.runId];
+        expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual(expected);
+        expect(await f.assignments()).toEqual(
+          incomplete ? [] : rows.filter((row) => interrupted || row !== next),
+        );
+        const restart = createClient();
+        restart.setThreadRead(initial.childThreadId, full);
+        await f.settle(restart);
+        expect(f.deliver).toHaveBeenCalledTimes(expected.length);
+        restart.close();
+      } finally {
+        await closeAssignment(parent, client);
+      }
+    },
+  );
+
   it("allows a verified result past an opaque submission after rotation", async () => {
     const { f, client, parent } = await startAssignment(true);
     await completeInForeground(client);
