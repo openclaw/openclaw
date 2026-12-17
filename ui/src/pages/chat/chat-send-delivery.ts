@@ -116,7 +116,14 @@ export async function deliverChatQueueItem(
   const sendOptions = { ...options, routingSessionKey, storageMode };
   let result: QueuedChatSendResult;
   if (storageMode === "memory") {
-    result = await sendQueuedChatMessage(host, item.id, sendOptions, sessionKey);
+    result =
+      (await scheduleOutboxDrain(
+        host,
+        { sessionKey, agentId: item.agentId },
+        chatOutboxDrainDependencies,
+        item.id,
+        sendOptions,
+      )) ?? "pending";
   } else {
     const outbox = listStoredChatOutboxes(host).find((candidate) =>
       candidate.queue.some((entry) => entry.id === item.id),

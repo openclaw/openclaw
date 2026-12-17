@@ -66,5 +66,7 @@ export function createOpenClawCodingToolsAsync(
     ...options,
     unverifiedExecutionPolicy: true,
     readDelegationConfig: undefined,
+    sessionEventSteerEligible: undefined,
+    sessionEventSteerNarrowed: undefined,
   });
 }

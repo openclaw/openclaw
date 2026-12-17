@@ -24,6 +24,7 @@ describe("runGuidedOnboarding quick start", () => {
     runGuidedOnboardingImpl,
     setupApplyResult,
     setupDeps,
+    welcomeRpc,
   } = setupGuidedCustodianTestSuite();
 
   it("reports unreadable config before guided setup consent or discovery", async () => {
@@ -115,14 +116,18 @@ describe("runGuidedOnboarding quick start", () => {
     );
     expect(deps.persistAccessMode).toHaveBeenCalledWith("full");
     expect(deps.applySetup).toHaveBeenCalledWith(
-      expect.objectContaining({ installDaemon: false, firstAgent: { name: "main" } }),
+      expect.objectContaining({ installDaemon: false }),
       { beforePersistentApply: expect.any(Function) },
     );
+    expect(vi.mocked(deps.applySetup).mock.calls[0]?.[0].firstAgent).toBeUndefined();
     expect(deps.runSetupMemoryImportStep).not.toHaveBeenCalled();
     expect(deps.runAppRecommendations).not.toHaveBeenCalled();
     expect(deps.runBrowserHandoff).not.toHaveBeenCalled();
     expect(deps.launchHatchTui).not.toHaveBeenCalled();
-    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({ runtime });
+    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({
+      runtime,
+      firstRunChat: true,
+    });
     expect(promptAuthChoiceGrouped).toHaveBeenCalledOnce();
     expect(restoreTerminalState.mock.invocationCallOrder[0]).toBeLessThan(
       deps.runForegroundGateway.mock.invocationCallOrder[0]!,
@@ -285,10 +290,7 @@ describe("runGuidedOnboarding quick start", () => {
       "full",
     ]);
     const selects = vi.mocked(prompter.select).mock.invocationCallOrder;
-    const firstAgentPrompt = vi.mocked(prompter.text).mock.invocationCallOrder[0]!;
-    expect(selects[1]).toBeLessThan(firstAgentPrompt);
-    expect(selects[2]).toBeLessThan(firstAgentPrompt);
-    expect(firstAgentPrompt).toBeLessThan(selects[3]!);
+    expect(prompter.text).not.toHaveBeenCalled();
     expect(selects[3]).toBeLessThan(promptAuthChoiceGrouped.mock.invocationCallOrder[0]!);
     expect(promptAuthChoiceGrouped.mock.invocationCallOrder[0]).toBeLessThan(
       vi.mocked(deps.activate).mock.invocationCallOrder[0]!,
@@ -306,10 +308,10 @@ describe("runGuidedOnboarding quick start", () => {
       enabled: false,
       consentedAt: expect.any(String),
     });
-    expect(deps.applySetup).toHaveBeenCalledWith(
-      expect.objectContaining({ firstAgent: { name: "helper" }, installDaemon: true }),
-      { beforePersistentApply: expect.any(Function) },
-    );
+    expect(vi.mocked(deps.applySetup).mock.calls[0]?.[0].firstAgent).toBeUndefined();
+    expect(deps.applySetup).toHaveBeenCalledWith(expect.objectContaining({ installDaemon: true }), {
+      beforePersistentApply: expect.any(Function),
+    });
     expect(deps.runSetupMemoryImportStep).toHaveBeenCalledOnce();
     expect(deps.runAppRecommendations).toHaveBeenCalledOnce();
     expect(deps.runForegroundGateway).not.toHaveBeenCalled();
@@ -343,7 +345,10 @@ describe("runGuidedOnboarding quick start", () => {
       { beforePersistentApply: expect.any(Function) },
     );
     expect(deps.launchHatchTui).not.toHaveBeenCalled();
-    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({ runtime });
+    expect(deps.runForegroundGateway).toHaveBeenCalledExactlyOnceWith({
+      runtime,
+      firstRunChat: true,
+    });
   });
 
   it("preserves external Gateway ownership and uses the existing browser handoff", async () => {
@@ -463,8 +468,9 @@ describe("runGuidedOnboarding quick start", () => {
       expect.objectContaining({ teamCoordinatorId: "coordinator" }),
     );
     expect(deps.runForegroundGateway).toHaveBeenCalledWith(
-      expect.objectContaining({ agentId: "coordinator" }),
+      expect.objectContaining({ agentId: "coordinator", firstRunChat: false }),
     );
+    expect(welcomeRpc).not.toHaveBeenCalled();
   });
 
   it.each([

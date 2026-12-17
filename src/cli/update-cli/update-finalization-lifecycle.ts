@@ -73,6 +73,7 @@ type Phase =
   | "gatewayRestoration";
 type DoctorPhase = "doctor" | "targetConfigConvergence";
 type Outcome = "completed" | "failed" | "warning" | "skipped" | "deferred";
+type PhaseDetail = string | { recorded: string; terminal: string };
 
 const PARENT_INSTALL_RECORD_DEFERRAL =
   /^Plugin "[^"]+" data\/settings upgrade is unfinished: Package convergence must wait until the updating parent releases its install records\./u;
@@ -208,18 +209,20 @@ export class UpdateFinalizationLifecycle {
     name: string,
     status: "in_progress" | "completed" | "failed" | "skipped",
     at: number,
-    detail?: string,
+    detail?: PhaseDetail,
     failureFacts?: UpdateFailureFact[],
     exitCode?: number | null,
     startedAtMs?: number,
   ): void {
+    const recordedDetail = typeof detail === "string" ? detail : detail?.recorded;
+    const terminalDetail = typeof detail === "string" ? detail : detail?.terminal;
     const failureReason = failureFacts?.find(
       (fact) => fact.code.trim() && fact.code !== "finalization-failed",
     )?.code;
     const step = {
       step: name,
       status,
-      ...(detail ? { detail } : {}),
+      ...(recordedDetail ? { detail: recordedDetail } : {}),
       ...(failureFacts?.length ? { failureFacts } : {}),
       ...(exitCode !== undefined ? { exitCode } : {}),
       ...(status === "failed" ? { reason: failureReason ?? name } : {}),
@@ -232,10 +235,10 @@ export class UpdateFinalizationLifecycle {
     const parentDeferral =
       status === "completed" &&
       name.startsWith("warning:finalize:doctor:") &&
-      PARENT_INSTALL_RECORD_DEFERRAL.test(detail ?? "");
+      PARENT_INSTALL_RECORD_DEFERRAL.test(recordedDetail ?? "");
     if (!parentDeferral) {
       const level = status === "failed" ? "error" : name.startsWith("warning:") ? "warn" : "info";
-      const message = `[update finalize] ${name}: ${status}${detail ? `: ${detail}` : ""}`;
+      const message = `[update finalize] ${name}: ${status}${terminalDetail ? `: ${terminalDetail}` : ""}`;
       getLogger()[level](step, message);
       process.stderr.write(
         `${formatConsoleDiagnosticLine({ level, message: redactSensitiveText(message) })}\n`,
@@ -254,7 +257,7 @@ export class UpdateFinalizationLifecycle {
             step: {
               step: name,
               status,
-              detail,
+              detail: recordedDetail,
               failureFacts,
               exitCode,
               startedAtMs: this.active.startedAtMs,
@@ -381,7 +384,7 @@ export class UpdateFinalizationLifecycle {
     heartbeat?.unref();
     const end = (
       result: Outcome,
-      detail?: string,
+      detail?: PhaseDetail,
       failureFacts?: UpdateFailureFact[],
       exitCode?: number | null,
     ) => {
@@ -416,9 +419,6 @@ export class UpdateFinalizationLifecycle {
         stopPhaseChildren();
         this.reportTimeout = () => {
           writeSync(2, `${failure.message}\n`);
-          if (doctorOutput) {
-            writeSync(2, `[update finalize] Doctor output: ${JSON.stringify(doctorOutput)}\n`);
-          }
           writeSync(
             2,
             `[update finalize] Stalled phase children: ${JSON.stringify(diagnostics)}\n`,
@@ -526,7 +526,10 @@ export class UpdateFinalizationLifecycle {
       end(
         deferred ? "deferred" : "failed",
         doctorOutput
-          ? formatDoctorOutputDetail(doctorOutput)
+          ? {
+              recorded: formatDoctorOutputDetail(doctorOutput),
+              terminal: formatDoctorOutputDetail(doctorOutput, output),
+            }
           : redactSupportDiagnosticLine(formatErrorMessage(error), {
               env: process.env,
               stateDir: resolveStateDir(process.env),
@@ -665,12 +668,17 @@ export class UpdateFinalizationLifecycle {
 
 function formatDoctorOutputDetail(
   output: NonNullable<ReturnType<UpdateFinalizationOutput["snapshot"]>>,
+  relayed?: UpdateFinalizationOutput,
 ) {
   return [
     `Doctor ${output.phase} received output:`,
     ...(["stdout", "stderr"] as const).map((name) => {
       const stream = output[name];
-      return `${name} ${stream.receivedBytes} bytes, last ${stream.lastOutputAgeMs ?? "none"}ms: ${"omitted" in stream ? `[omitted: ${stream.omitted}]` : stream.excerpt}`;
+      const summary = `${name} ${stream.receivedBytes} bytes, last ${stream.lastOutputAgeMs ?? "none"}ms`;
+      if ("omitted" in stream) {
+        return `${summary}: [omitted: ${stream.omitted}]`;
+      }
+      return relayed?.wasDoctorOutputRelayed(name) ? summary : `${summary}: ${stream.excerpt}`;
     }),
   ].join("\n");
 }

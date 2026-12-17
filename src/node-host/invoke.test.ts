@@ -381,6 +381,7 @@ describe("node host invoke", () => {
         ask: "off",
         askFallback: "deny",
         autoAllowSkills: false,
+        allowAlways: true,
       },
     },
   ])("returns a redacted exec approvals snapshot $label", async ({ params, resolvedDefaults }) => {

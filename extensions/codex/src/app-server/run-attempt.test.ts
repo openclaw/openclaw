@@ -1408,14 +1408,12 @@ describe("runCodexAppServerAttempt", () => {
       }
       const { markdown, plan } = input;
       const planSteps = Array.isArray(plan) ? plan.filter(isJsonObject) : [];
-      const activeSteps = planSteps.filter((entry) => entry.status === "in_progress");
       const hasOversizedStep = planSteps.some((entry) => {
         const { step } = entry;
         return typeof step === "string" && Buffer.byteLength(step, "utf8") > 512;
       });
       if (
         planSteps.length > 50 ||
-        activeSteps.length > 1 ||
         hasOversizedStep ||
         (typeof markdown === "string" && Buffer.byteLength(markdown, "utf8") > 8 * 1024)
       ) {
@@ -1561,7 +1559,8 @@ describe("runCodexAppServerAttempt", () => {
     expect(canonicalPlan).toHaveLength(50);
     expect(canonicalPlan.at(-1)?.step).toBe("Native step 49");
     expect(canonicalPlan[0]?.status).toBe("in_progress");
-    expect(canonicalPlan[1]?.status).toBe("pending");
+    expect(canonicalPlan[1]?.status).toBe("in_progress");
+    expect(canonicalPlan[2]?.status).toBe("pending");
     const firstStep = canonicalPlan[0]?.step;
     expect(
       Buffer.byteLength(typeof firstStep === "string" ? firstStep : "", "utf8"),
@@ -2186,9 +2185,14 @@ describe("runCodexAppServerAttempt", () => {
     const { sessionFile, params } = createRunFixture();
     const sessionManager = openRunSession(sessionFile);
     for (let index = 0; index < 12; index += 1) {
-      sessionManager.appendMessage(
-        assistantMessage(`density block ${index}: ${"x".repeat(128_000)}`, Date.now() + 1 + index),
-      );
+      sessionManager.appendMessage({
+        ...assistantMessage(
+          `density block ${index}: ${"x".repeat(128_000)}`,
+          Date.now() + 1 + index,
+        ),
+        provider: params.provider,
+        model: params.modelId,
+      });
     }
     sessionManager.appendMessage(
       userMessage("density anchor: keep going with the migration", Date.now() + 20),
@@ -2211,6 +2215,9 @@ describe("runCodexAppServerAttempt", () => {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     expect((await run).attemptUsage?.total).toBe(294_000);
     const inputText = turnInput(harness.requests);
+    expect(inputText).not.toContain("[OpenClaw context handoff]");
+    expect(inputText).toContain("density anchor: keep going with the migration");
+    expect(inputText).not.toContain("density block 0:");
     const binding = await readCodexAppServerBinding(sessionFile);
     expect(binding?.continuityCalibration).toEqual({
       promptChars: inputText.length,
@@ -2281,6 +2288,47 @@ describe("runCodexAppServerAttempt", () => {
     expect(secondInputText).not.toContain("OpenClaw assembled context for this turn:");
     expect(secondInputText).not.toContain("we were discussing the Sonnet leak screenshots");
     expect(secondInputText).not.toContain("is the previous message trustworthy?");
+  });
+
+  it("keeps elided tool results out of an ordinary resume's switch view", async () => {
+    const { sessionFile, workspaceDir } = createRunPaths();
+    await writeExistingBinding(sessionFile, workspaceDir, {
+      dynamicToolsFingerprint: "[]",
+      historyCoveredThrough: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const session = openRunSession(sessionFile);
+    const start = Date.now() - 30_000;
+    const other = { provider: "mock", model: "previous" };
+    session.appendMessage(userMessage("Audit the fixtures.", start));
+    session.appendMessage({ ...assistantMessage("Starting.", start + 1), ...other });
+    session.appendMessage(userMessage("MIDDLE_FACT: skip f7.txt", start + 2));
+    session.appendMessage({ ...assistantMessage("Noted.", start + 3), ...other });
+    session.appendMessage(userMessage("Read them all now.", start + 4));
+    for (let index = 0; index < 20; index += 1) {
+      const id = `read-${index}`;
+      session.appendMessage({
+        ...assistantMessage("", start + 5 + index * 2),
+        ...other,
+        content: [{ type: "toolCall", id, name: "read", arguments: { path: `f${index}.txt` } }],
+        stopReason: "toolUse",
+      });
+      session.appendMessage({
+        role: "toolResult",
+        toolCallId: id,
+        toolName: "read",
+        content: [{ type: "text", text: "r".repeat(3_500) }],
+        isError: false,
+        timestamp: start + 6 + index * 2,
+      });
+    }
+    session.appendMessage({ ...assistantMessage("Audit done.", start + 100), ...other });
+    const harness = createResumeHarness();
+    await finishRun(
+      runCodexAppServerAttempt(createParams(sessionFile, workspaceDir)),
+      harness,
+      "thread-existing",
+    );
+    expect(turnInput(harness.requests)).toContain("MIDDLE_FACT: skip f7.txt");
   });
 
   registerCodexMemoryInstructionTests();

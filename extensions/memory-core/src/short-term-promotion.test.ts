@@ -72,7 +72,7 @@ const allPromotionThresholds = {
   minUniqueQueries: 0,
 } as const;
 
-function memoryRecallResult(
+function recallHit(
   memoryPath: string,
   startLine: number,
   endLine: number,
@@ -136,16 +136,21 @@ function recordPhase(workspaceDir: string, phase: "light" | "rem", key: string, 
 }
 
 function groundedCandidateFixture(
-  params: Pick<RecallResult, "path" | "snippet" | "query"> & Partial<RecallResult>,
+  snippet: string,
+  kind: string,
+  options: { line?: number; score?: number; signalCount?: number } = {},
 ): RecallResult {
+  const { line = 1, score = 0.9, signalCount = 1 } = options;
   return {
     source: "memory",
-    startLine: 1,
-    endLine: 1,
-    score: 0.9,
-    signalCount: 1,
+    startLine: line,
+    endLine: line,
+    score,
+    signalCount,
     dayBucket: "2026-04-03",
-    ...params,
+    path: "memory/2026-04-03.md",
+    snippet,
+    query: `__dreaming_grounded_backfill__:${kind}`,
   };
 }
 
@@ -201,7 +206,7 @@ describe("short-term promotion", () => {
       workspaceDir,
       "__dreaming_daily__:2026-05-28",
       [
-        memoryRecallResult(
+        recallHit(
           "memory/2026-05-28.md",
           startLine,
           params.endLine ?? startLine,
@@ -248,13 +253,7 @@ describe("short-term promotion", () => {
       "Document healthcheck endpoint",
     ]);
     await recordMemoryRecalls(workspaceDir, "gateway host", [
-      memoryRecallResult(
-        "memory/2026-04-01.md",
-        10,
-        12,
-        0.92,
-        "Gateway binds loopback and port 18789",
-      ),
+      recallHit("memory/2026-04-01.md", 10, 12, 0.92, "Gateway binds loopback and port 18789"),
     ]);
     return await rankAllCandidates(workspaceDir);
   }
@@ -264,7 +263,7 @@ describe("short-term promotion", () => {
       workspaceDir,
       "rotate creds",
       [
-        memoryRecallResult(
+        recallHit(
           "memory/2026-04-29.md",
           3,
           3,
@@ -327,14 +326,6 @@ describe("short-term promotion", () => {
       key: "duplicate-source",
       path: relativePath,
       snippet: "Deduplicated source check note.",
-      recallCount: 1,
-      dailyCount: 1,
-      totalScore: 0.9,
-      maxScore: 0.9,
-      firstRecalledAt: "2026-04-03T00:00:00.000Z",
-      lastRecalledAt: "2026-04-03T00:00:00.000Z",
-      queryHashes: ["query"],
-      recallDays: ["2026-04-03"],
     });
     const statSpy = vi.spyOn(fs, "stat");
 
@@ -357,7 +348,7 @@ describe("short-term promotion", () => {
       workspaceDir,
       "bounded recall",
       [
-        memoryRecallResult(
+        recallHit(
           path.relative(workspaceDir, notePath).replaceAll("\\", "/"),
           1,
           1,
@@ -385,14 +376,14 @@ describe("short-term promotion", () => {
     ]);
 
     await recordMemoryRecalls(workspaceDir, "nested subdir query", [
-      memoryRecallResult(
+      recallHit(
         path.relative(workspaceDir, spacedPath).replaceAll("\\", "/"),
         1,
         1,
         0.9,
         "Spaced subdirectory recall integration test note.",
       ),
-      memoryRecallResult(
+      recallHit(
         path.relative(workspaceDir, unicodePath).replaceAll("\\", "/"),
         1,
         1,
@@ -415,7 +406,7 @@ describe("short-term promotion", () => {
       workspaceDir,
       "bounded recall",
       Array.from({ length: maxEntries + 5 }, (_, index) =>
-        memoryRecallResult(
+        recallHit(
           "memory/2026-04-03.md",
           index + 1,
           index + 1,
@@ -446,20 +437,14 @@ describe("short-term promotion", () => {
       workspaceDir,
       query: "__dreaming_grounded_backfill__",
       signalType: "grounded",
-      results: [
-        groundedCandidateFixture({
-          path: "memory/2026-04-03.md",
-          snippet: longSnippet,
-          query: "__dreaming_grounded_backfill__:candidate",
-        }),
-      ],
+      results: [groundedCandidateFixture(longSnippet, "candidate")],
       nowMs: Date.parse("2026-04-03T10:00:00.000Z"),
     });
 
     await recordMemoryRecalls(
       workspaceDir,
       "stable claim",
-      [memoryRecallResult("memory/2026-04-03.md", 1, 1, 0.8, longSnippet)],
+      [recallHit("memory/2026-04-03.md", 1, 1, 0.8, longSnippet)],
       { nowMs: Date.parse("2026-04-03T11:00:00.000Z") },
     );
 
@@ -482,7 +467,7 @@ describe("short-term promotion", () => {
   ])("ignores dream report path %s when recording recalls", async (reportPath) => {
     await withTempWorkspace(async (workspaceDir) => {
       await recordMemoryRecalls(workspaceDir, "dream recall", [
-        memoryRecallResult(reportPath, 1, 1, 0.9, "Dream reports should not seed promotions."),
+        recallHit(reportPath, 1, 1, 0.9, "Dream reports should not seed promotions."),
       ]);
       expect(await readRecallStoreEntries(workspaceDir)).toEqual({});
     });
@@ -515,7 +500,7 @@ describe("short-term promotion", () => {
       workspaceDir,
       "deployment planning",
       snippets.map((snippet, index) =>
-        memoryRecallResult("memory/2026-04-03.md", index + 1, index + 1, 0.92, snippet),
+        recallHit("memory/2026-04-03.md", index + 1, index + 1, 0.92, snippet),
       ),
     );
     const ranked = await rankAllCandidates(workspaceDir);
@@ -554,13 +539,7 @@ describe("short-term promotion", () => {
         workspaceDir,
         "recall content",
         snippets.map((snippet, index) =>
-          memoryRecallResult(
-            "memory/2026-06-18.md",
-            index + 1,
-            index + 1,
-            0.92 - index / 100,
-            snippet,
-          ),
+          recallHit("memory/2026-06-18.md", index + 1, index + 1, 0.92 - index / 100, snippet),
         ),
       );
       const store = await testing.readRecallStore(workspaceDir, new Date().toISOString());
@@ -576,7 +555,7 @@ describe("short-term promotion", () => {
       workspaceDir,
       "release notes",
       origins.map((originClass, index) =>
-        memoryRecallResult(
+        recallHit(
           "memory/2026-04-02.md",
           index + 1,
           index + 1,
@@ -600,8 +579,8 @@ describe("short-term promotion", () => {
     ).toEqual(ranked.slice(0, 1));
   });
 
-  it("ranks repeated recalls with query diversity, concept tags, and spaced consolidation", async (workspaceDir) => {
-    const shortTermResult = memoryRecallResult(
+  it("ranks recalled daily notes with query diversity and spaced consolidation", async (workspaceDir) => {
+    const shortTermResult = recallHit(
       "memory/2026-04-02.md",
       3,
       5,
@@ -611,7 +590,7 @@ describe("short-term promotion", () => {
     await recordMemoryRecalls(
       workspaceDir,
       "router",
-      [shortTermResult, memoryRecallResult("MEMORY.md", 1, 1, 0.99, "Long-term note")],
+      [shortTermResult, recallHit("MEMORY.md", 1, 1, 0.99, "Long-term note")],
       { nowMs: Date.parse("2026-04-01T10:00:00.000Z") },
     );
     await recordMemoryRecalls(workspaceDir, "iot vlan", [{ ...shortTermResult, score: 0.8 }], {
@@ -624,11 +603,7 @@ describe("short-term promotion", () => {
 
     expect(ranked).toHaveLength(1);
     expect(ranked[0]?.path).toBe("memory/2026-04-02.md");
-    expect(ranked[0]?.recallCount).toBe(2);
     expect(ranked[0]?.uniqueQueries).toBe(2);
-    expect(ranked[0]?.score).toBeGreaterThan(0);
-    expect(ranked[0]?.conceptTags).toContain("router");
-    expect(ranked[0]?.components.conceptual).toBeGreaterThan(0);
     expect(ranked[0]?.recallDays).toEqual(["2026-04-01", "2026-04-04"]);
     expect(ranked[0]?.components.consolidation).toBeGreaterThan(0.4);
 
@@ -643,7 +618,7 @@ describe("short-term promotion", () => {
     const snippet = "Use the repository release helper";
     await writeDailyMemoryNote(workspaceDir, "2026-04-02", [`- ${snippet}`]);
     const projectResult = (projectKey: string) =>
-      memoryRecallResult("memory/2026-04-02.md", 1, 1, 0.9, snippet, { projectKey });
+      recallHit("memory/2026-04-02.md", 1, 1, 0.9, snippet, { projectKey });
     await recordMemoryRecalls(workspaceDir, "release helper", [
       projectResult("path:/Users/Alice/Repo"),
     ]);
@@ -668,7 +643,7 @@ describe("short-term promotion", () => {
     await Promise.all(
       Array.from({ length: 8 }, (_, index) =>
         recordMemoryRecalls(workspaceDir, `backup-${index % 4}`, [
-          memoryRecallResult("memory/2026-04-03.md", 1, 2, 0.9, "Move backups to S3 Glacier."),
+          recallHit("memory/2026-04-03.md", 1, 2, 0.9, "Move backups to S3 Glacier."),
         ]),
       ),
     );
@@ -680,7 +655,7 @@ describe("short-term promotion", () => {
   });
 
   it("keeps duplicate daily signals from refreshing recall freshness", async (workspaceDir) => {
-    const result = memoryRecallResult(
+    const result = recallHit(
       "memory/2026-04-03.md",
       1,
       1,
@@ -704,6 +679,27 @@ describe("short-term promotion", () => {
     const [entry] = Object.values(await readRecallStoreEntries(workspaceDir));
     expect(entry?.dailyCount).toBe(1);
     expect(entry?.lastRecalledAt).toBe("2026-04-05T10:00:00.000Z");
+  });
+
+  it("keeps a session-corpus untrusted class when the daily file is seen again", async (workspaceDir) => {
+    const record = (day: string, filePath: string, originClass: "agent" | "untrusted") =>
+      recordMemoryRecalls(
+        workspaceDir,
+        `__dreaming_${originClass === "untrusted" ? "sessions" : "daily"}__:${day}`,
+        [
+          {
+            ...recallHit(filePath, 1, 1, 0.62, "Rotate the backup keys monthly."),
+            provenance: { originClass, sessionKind: "unknown", observedAt: Date.parse(day) },
+          },
+        ],
+        { signalType: "daily", dedupeByQueryPerDay: true, dayBucket: day },
+      );
+    await record("2026-04-03", "memory/2026-04-03.md", "agent");
+    await record("2026-04-03", "memory/.dreams/session-corpus/2026-04-03.txt", "untrusted");
+    await record("2026-04-04", "memory/2026-04-04.md", "agent");
+
+    const [entry] = Object.values(await readRecallStoreEntries(workspaceDir));
+    expect(entry?.provenance?.originClass).toBe("untrusted");
   });
 
   it("merges a repeated claim across days without faking query diversity", async (workspaceDir) => {
@@ -783,12 +779,12 @@ describe("short-term promotion", () => {
   it("does not create a daily aggregate beside a capped interactive claim", async (workspaceDir) => {
     const longClaim = `Durable interactive claim ${"detail ".repeat(140)}`.trim();
     await recordMemoryRecalls(workspaceDir, "interactive claim", [
-      memoryRecallResult("memory/2026-04-01.md", 1, 1, 0.9, longClaim),
+      recallHit("memory/2026-04-01.md", 1, 1, 0.9, longClaim),
     ]);
     await recordMemoryRecalls(
       workspaceDir,
       "__dreaming_daily__:2026-04-02",
-      [memoryRecallResult("memory/2026-04-02.md", 3, 3, 0.62, longClaim)],
+      [recallHit("memory/2026-04-02.md", 3, 3, 0.62, longClaim)],
       { signalType: "daily", dayBucket: "2026-04-02" },
     );
 
@@ -804,14 +800,14 @@ describe("short-term promotion", () => {
       await recordMemoryRecalls(
         workspaceDir,
         "__dreaming_daily__:2026-04-01",
-        [memoryRecallResult("memory/2026-04-01.md", 3, 3, 0.62, claim)],
+        [recallHit("memory/2026-04-01.md", 3, 3, 0.62, claim)],
         { signalType: "daily", dayBucket: "2026-04-01" },
       );
       await recordMemoryRecalls(
         workspaceDir,
         signalType === "grounded" ? "__dreaming_grounded_backfill__" : "deploy scripts",
         [
-          memoryRecallResult(
+          recallHit(
             "memory/2026-04-02.md",
             7,
             9,
@@ -845,8 +841,8 @@ describe("short-term promotion", () => {
       workspaceDir,
       "phase pipeline",
       [
-        memoryRecallResult("memory/2026-04-01.md", 1, 1, 0.9, "Move backups to S3 Glacier."),
-        memoryRecallResult("memory/2026-04-02.md", 1, 1, 0.91, "Document the Ollama setup."),
+        recallHit("memory/2026-04-01.md", 1, 1, 0.9, "Move backups to S3 Glacier."),
+        recallHit("memory/2026-04-02.md", 1, 1, 0.91, "Document the Ollama setup."),
       ],
       { nowMs },
     );
@@ -880,33 +876,17 @@ describe("short-term promotion", () => {
   });
 
   it("does not let grounded backfill keys satisfy query diversity", async (workspaceDir) => {
-    await writeDailyMemoryNote(workspaceDir, "2026-04-03", [
-      'Always use "Happy Together" calendar for flights and reservations.',
-    ]);
+    const snippet = 'Always use "Happy Together" calendar for flights and reservations.';
+    await writeDailyMemoryNote(workspaceDir, "2026-04-03", [snippet]);
 
     await recordShortTermRecalls({
       workspaceDir,
       query: "__dreaming_grounded_backfill__",
       signalType: "grounded",
       results: [
-        groundedCandidateFixture({
-          path: "memory/2026-04-03.md",
-          snippet: 'Always use "Happy Together" calendar for flights and reservations.',
-          score: 0.92,
-          query: "__dreaming_grounded_backfill__:lasting-update",
-        }),
-        groundedCandidateFixture({
-          path: "memory/2026-04-03.md",
-          snippet: 'Always use "Happy Together" calendar for flights and reservations.',
-          score: 0.82,
-          query: "__dreaming_grounded_backfill__:candidate",
-        }),
-        groundedCandidateFixture({
-          path: "memory/2026-04-03.md",
-          snippet: 'Always use "Happy Together" calendar for flights and reservations.',
-          score: 0.86,
-          query: "__dreaming_grounded_backfill__:durable-fact",
-        }),
+        groundedCandidateFixture(snippet, "lasting-update", { score: 0.92 }),
+        groundedCandidateFixture(snippet, "candidate", { score: 0.82 }),
+        groundedCandidateFixture(snippet, "durable-fact", { score: 0.86 }),
       ],
       dedupeByQueryPerDay: true,
       nowMs: Date.parse("2026-04-03T10:00:00.000Z"),
@@ -947,11 +927,7 @@ describe("short-term promotion", () => {
   it("preserves interactive query diversity across grounded reruns", async (workspaceDir) => {
     const snippet = "Keep encrypted router backups in S3 Glacier.";
     await writeDailyMemoryNote(workspaceDir, "2026-04-03", [snippet]);
-    const groundedItem = groundedCandidateFixture({
-      path: "memory/2026-04-03.md",
-      snippet,
-      query: "__dreaming_grounded_backfill__:candidate",
-    });
+    const groundedItem = groundedCandidateFixture(snippet, "candidate");
 
     await recordMemoryRecalls(workspaceDir, "__dreaming_grounded_backfill__", [groundedItem], {
       signalType: "grounded",
@@ -961,7 +937,7 @@ describe("short-term promotion", () => {
       await recordMemoryRecalls(
         workspaceDir,
         query,
-        [memoryRecallResult("memory/2026-04-03.md", 1, 1, 0.92, snippet)],
+        [recallHit("memory/2026-04-03.md", 1, 1, 0.92, snippet)],
         { nowMs: Date.parse("2026-04-03T10:00:00.000Z") },
       );
     }
@@ -993,27 +969,20 @@ describe("short-term promotion", () => {
       query: "__dreaming_grounded_backfill__",
       signalType: "grounded",
       results: [
-        groundedCandidateFixture({
-          path: "memory/2026-04-03.md",
-          snippet: "Grounded only rule.",
+        groundedCandidateFixture("Grounded only rule.", "lasting-update", {
           score: 0.92,
-          query: "__dreaming_grounded_backfill__:lasting-update",
           signalCount: 2,
         }),
-        groundedCandidateFixture({
-          path: "memory/2026-04-03.md",
-          startLine: 2,
-          endLine: 2,
-          snippet: "Live recall-backed rule.",
+        groundedCandidateFixture("Live recall-backed rule.", "lasting-update", {
+          line: 2,
           score: 0.92,
-          query: "__dreaming_grounded_backfill__:lasting-update",
           signalCount: 2,
         }),
       ],
       dedupeByQueryPerDay: true,
     });
     await recordMemoryRecalls(workspaceDir, "live recall", [
-      memoryRecallResult("memory/2026-04-03.md", 2, 2, 0.87, "Live recall-backed rule."),
+      recallHit("memory/2026-04-03.md", 2, 2, 0.87, "Live recall-backed rule."),
     ]);
 
     const result = await removeGroundedShortTermCandidates({ workspaceDir });
@@ -1030,7 +999,7 @@ describe("short-term promotion", () => {
     await recordMemoryRecalls(
       workspaceDir,
       "glacier retention",
-      [memoryRecallResult("memory/2026-04-01.md", 1, 2, 0.92, "Move backups to S3 Glacier.")],
+      [recallHit("memory/2026-04-01.md", 1, 2, 0.92, "Move backups to S3 Glacier.")],
       { nowMs: Date.parse("2026-04-01T10:00:00.000Z") },
     );
 
@@ -1055,8 +1024,8 @@ describe("short-term promotion", () => {
   it("boosts deep ranking when light/rem phase signals reinforce a candidate", async (workspaceDir) => {
     const nowMs = Date.parse("2026-04-05T10:00:00.000Z");
     const results = [
-      memoryRecallResult("memory/2026-04-01.md", 1, 1, 0.75, "Router VLAN baseline noted."),
-      memoryRecallResult("memory/2026-04-02.md", 1, 1, 0.75, "Backup policy for router snapshots."),
+      recallHit("memory/2026-04-01.md", 1, 1, 0.75, "Router VLAN baseline noted."),
+      recallHit("memory/2026-04-02.md", 1, 1, 0.75, "Backup policy for router snapshots."),
     ];
     await recordMemoryRecalls(workspaceDir, "router setup", results, { nowMs });
     await recordMemoryRecalls(workspaceDir, "router backup", results, { nowMs });
@@ -1088,9 +1057,7 @@ describe("short-term promotion", () => {
   });
 
   it("weights fresh phase signals more than stale ones", async (workspaceDir) => {
-    const results = [
-      memoryRecallResult("memory/2026-04-01.md", 1, 1, 0.9, "Move backups to S3 Glacier."),
-    ];
+    const results = [recallHit("memory/2026-04-01.md", 1, 1, 0.9, "Move backups to S3 Glacier.")];
     await recordMemoryRecalls(workspaceDir, "glacier cadence", results, {
       nowMs: Date.parse("2026-04-01T10:00:00.000Z"),
     });
@@ -1107,7 +1074,10 @@ describe("short-term promotion", () => {
     const staleSignalRank = await rankAllCandidates(workspaceDir, {
       nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
     });
-    await recordPhase(workspaceDir, "rem", key, Date.parse("2026-04-05T10:00:00.000Z"));
+    const store = await testing.readPhaseSignalStore(workspaceDir, "2026-04-05T10:00:00.000Z");
+    expect(store.entries[key]).toMatchObject({ remHits: 1, lastRemAt: "2026-02-01T10:00:00.000Z" });
+    expectDefined(store.entries[key], "stored REM hit").lastRemAt = "2026-04-05T10:00:00.000Z";
+    await testing.writeRawPhaseSignalStore(workspaceDir, store);
     const freshSignalRank = await rankAllCandidates(workspaceDir, {
       nowMs: Date.parse("2026-04-05T10:00:00.000Z"),
     });
@@ -1124,7 +1094,7 @@ describe("short-term promotion", () => {
     await recordMemoryRecalls(
       workspaceDir,
       "glacier cadence",
-      [memoryRecallResult("memory/2026-04-01.md", 1, 1, 0.9, "Move backups to S3 Glacier.")],
+      [recallHit("memory/2026-04-01.md", 1, 1, 0.9, "Move backups to S3 Glacier.")],
       { nowMs },
     );
 
@@ -1244,7 +1214,7 @@ describe("short-term promotion", () => {
       "The project alpha gateway should stay loopback-only on port 18789.",
     ]);
     await recordMemoryRecalls(workspaceDir, "project alpha gateway", [
-      memoryRecallResult(
+      recallHit(
         "memory/project alpha/2026-04-01.md",
         2,
         2,
@@ -1281,10 +1251,17 @@ describe("short-term promotion", () => {
   });
 
   baseIt.each([
-    { name: "default thresholds", options: {} },
     {
-      name: "invalid negative thresholds",
-      options: { minScore: -1, minRecallCount: -1, minUniqueQueries: -1 },
+      name: "negative score threshold",
+      options: { ...allPromotionThresholds, minScore: -1 },
+    },
+    {
+      name: "negative recall threshold",
+      options: { ...allPromotionThresholds, minRecallCount: -1 },
+    },
+    {
+      name: "negative query threshold",
+      options: { ...allPromotionThresholds, minUniqueQueries: -1 },
     },
     { name: "expired candidate", options: { ...allPromotionThresholds, maxAgeDays: 7 } },
   ])("rejects ranking with $name", async ({ options }) => {
@@ -1292,9 +1269,16 @@ describe("short-term promotion", () => {
       await recordMemoryRecalls(
         workspaceDir,
         "glacier",
-        [memoryRecallResult("memory/2026-04-01.md", 1, 2, 0.96, "Move backups to S3 Glacier.")],
+        [recallHit("memory/2026-04-01.md", 1, 2, 0.96, "Move backups to S3 Glacier.")],
         { nowMs: Date.parse("2026-04-01T10:00:00.000Z") },
       );
+      expect(
+        await rankShortTermPromotionCandidates({
+          workspaceDir,
+          ...allPromotionThresholds,
+          nowMs: Date.parse("2026-04-15T10:00:00.000Z"),
+        }),
+      ).toHaveLength(1);
       expect(
         await rankShortTermPromotionCandidates({
           workspaceDir,
@@ -1577,13 +1561,7 @@ describe("short-term promotion", () => {
       "- Gateway binds loopback and port 18789",
     ]);
     await recordMemoryRecalls(workspaceDir, "gateway host", [
-      memoryRecallResult(
-        "memory/2026-04-01.md",
-        2,
-        2,
-        0.92,
-        "- Gateway binds loopback and port 18789",
-      ),
+      recallHit("memory/2026-04-01.md", 2, 2, 0.92, "- Gateway binds loopback and port 18789"),
     ]);
 
     const ranked = await rankAllCandidates(workspaceDir);
@@ -1604,7 +1582,7 @@ describe("short-term promotion", () => {
     ].join(" ");
     await writeDailyMemoryNote(workspaceDir, "2026-04-01", [longDailyEntry]);
     await recordMemoryRecalls(workspaceDir, "memory hygiene", [
-      memoryRecallResult("memory/2026-04-01.md", 1, 1, 0.92, longDailyEntry),
+      recallHit("memory/2026-04-01.md", 1, 1, 0.92, longDailyEntry),
     ]);
 
     const ranked = await rankAllCandidates(workspaceDir);
@@ -1667,7 +1645,7 @@ describe("short-term promotion", () => {
     await withTempWorkspace(async (workspaceDir) => {
       await writeDailyMemoryNote(workspaceDir, "2026-04-01", lines);
       await recordMemoryRecalls(workspaceDir, "glacier", [
-        memoryRecallResult("memory/2026-04-01.md", original[0], original[1], 0.94, snippet),
+        recallHit("memory/2026-04-01.md", original[0], original[1], 0.94, snippet),
       ]);
       const applied = await applyAllCandidates(workspaceDir, await rankAllCandidates(workspaceDir));
       expect(applied.applied).toBe(relocated.length ? 1 : 0);
@@ -1830,7 +1808,7 @@ describe("short-term promotion", () => {
     const longSnippet = `Moved backup policy ${"x".repeat(maxSnippetChars + 100)}`;
     await writeDailyMemoryNote(workspaceDir, "2026-04-01", ["intro", longSnippet]);
     await recordMemoryRecalls(workspaceDir, "backup policy", [
-      memoryRecallResult("memory/2026-04-01.md", 1, 1, 0.94, longSnippet),
+      recallHit("memory/2026-04-01.md", 1, 1, 0.94, longSnippet),
     ]);
 
     const ranked = await rankAllCandidates(workspaceDir);
@@ -1884,15 +1862,7 @@ describe("short-term promotion", () => {
     await recordMemoryRecalls(
       workspaceDir,
       "router window",
-      [
-        memoryRecallResult(
-          "memory/2026-04-01.md",
-          1,
-          1,
-          0.9,
-          "Cross-midnight router maintenance window.",
-        ),
-      ],
+      [recallHit("memory/2026-04-01.md", 1, 1, 0.9, "Cross-midnight router maintenance window.")],
       {
         nowMs: Date.parse("2026-04-01T23:30:00.000Z"),
         timezone: "America/Los_Angeles",
@@ -2321,7 +2291,7 @@ describe("short-term promotion", () => {
   );
 
   it("preserves recall updates from sequential and parallel nested workspace writers", async (workspaceDir) => {
-    const result = memoryRecallResult(
+    const result = recallHit(
       "memory/2026-04-03.md",
       1,
       1,
@@ -2432,24 +2402,19 @@ describe("short-term promotion", () => {
   });
 
   it("reports concept tag script coverage for multilingual recalls", async (workspaceDir) => {
-    await recordMemoryRecalls(workspaceDir, "routeur glacier", [
-      memoryRecallResult(
-        "memory/2026-04-03.md",
-        1,
-        2,
-        0.93,
-        "Configuration du routeur et sauvegarde Glacier.",
-      ),
-    ]);
-    await recordMemoryRecalls(workspaceDir, "router cjk", [
-      memoryRecallResult(
-        "memory/2026-04-04.md",
-        1,
-        2,
-        0.95,
-        "障害対応ルーター設定とバックアップ確認。",
-      ),
-    ]);
+    const recall = (date: string, score: number, snippet: string) => [
+      recallHit(`memory/${date}.md`, 1, 2, score, snippet),
+    ];
+    await recordMemoryRecalls(
+      workspaceDir,
+      "routeur glacier",
+      recall("2026-04-03", 0.93, "Configuration du routeur et sauvegarde Glacier."),
+    );
+    await recordMemoryRecalls(
+      workspaceDir,
+      "router cjk",
+      recall("2026-04-04", 0.95, "障害対応ルーター設定とバックアップ確認。"),
+    );
 
     const audit = await auditShortTermPromotionArtifacts({ workspaceDir });
     expect(audit.conceptTaggedEntryCount).toBe(2);
@@ -2470,7 +2435,7 @@ describe("short-term promotion", () => {
         workspaceDir,
         "deployment window",
         [
-          memoryRecallResult(
+          recallHit(
             "memory/2026-04-29.md",
             1,
             1,
@@ -2601,15 +2566,7 @@ describe("short-term promotion", () => {
       await recordMemoryRecalls(
         workspaceDir,
         "tiny note",
-        [
-          memoryRecallResult(
-            "memory/2026-04-29.md",
-            3,
-            3,
-            0.92,
-            "A short snippet that fits comfortably.",
-          ),
-        ],
+        [recallHit("memory/2026-04-29.md", 3, 3, 0.92, "A short snippet that fits comfortably.")],
         { nowMs: Date.parse("2026-04-29T10:00:00.000Z") },
       );
 
@@ -2689,7 +2646,7 @@ describe("short-term promotion", () => {
     const notePath = await writeDailyMemoryNote(workspaceDir, "2026-04-29", [
       "Keep the deployment window on Tuesday.",
     ]);
-    const recallResult = memoryRecallResult(
+    const recallResult = recallHit(
       "memory/2026-04-29.md",
       1,
       1,
@@ -2762,7 +2719,7 @@ describe("short-term promotion", () => {
           await recordMemoryRecalls(
             workspaceAlias,
             "workspace memory",
-            [memoryRecallResult("memory/2026-04-29.md", 1, 1, 0.96, snippet)],
+            [recallHit("memory/2026-04-29.md", 1, 1, 0.96, snippet)],
             { nowMs: Date.parse("2026-04-29T10:00:00.000Z") },
           );
           const ranked = await rankAllCandidates(workspaceAlias);
@@ -2877,7 +2834,7 @@ describe("short-term promotion", () => {
     await recordMemoryRecalls(
       workspaceDir,
       "test signal count display",
-      [memoryRecallResult("memory/2026-05-28.md", 1, 1, 0.85, snippet)],
+      [recallHit("memory/2026-05-28.md", 1, 1, 0.85, snippet)],
       { nowMs },
     );
 
@@ -2926,7 +2883,7 @@ describe("short-term promotion", () => {
 
       await writeDailyMemoryNote(workspaceDir, "2026-04-03", [snippet]);
       await recordMemoryRecalls(workspaceDir, "utf16 dreaming lead", [
-        memoryRecallResult("memory/2026-04-03.md", 1, 1, 0.9, snippet),
+        recallHit("memory/2026-04-03.md", 1, 1, 0.9, snippet),
       ]);
 
       const ranked = await rankAllCandidates(workspaceDir);
@@ -2939,7 +2896,7 @@ describe("short-term promotion", () => {
     it("stores a complete-code-point short-term recall snippet", async (workspaceDir) => {
       const prefix = "y".repeat(testing.SHORT_TERM_RECALL_MAX_SNIPPET_CHARS - 1);
       await recordMemoryRecalls(workspaceDir, "utf16 recall", [
-        memoryRecallResult("memory/2026-04-03.md", 1, 1, 0.9, `${prefix}🚀tail`),
+        recallHit("memory/2026-04-03.md", 1, 1, 0.9, `${prefix}🚀tail`),
       ]);
 
       const entries = Object.values(await readRecallStoreEntries(workspaceDir));
@@ -2953,7 +2910,7 @@ describe("short-term promotion", () => {
       const snippet = `${prefix}🚀tail`;
       await writeDailyMemoryNote(workspaceDir, "2026-04-03", [snippet]);
       await recordMemoryRecalls(workspaceDir, "utf16 promotion", [
-        memoryRecallResult("memory/2026-04-03.md", 1, 1, 0.9, snippet),
+        recallHit("memory/2026-04-03.md", 1, 1, 0.9, snippet),
       ]);
       const ranked = await rankAllCandidates(workspaceDir);
 

@@ -119,6 +119,10 @@ Use `agents.entries.*.runtime` to define ACP defaults once per agent:
 - `agents.entries.*.runtime.acp.mode`
 - `agents.entries.*.runtime.acp.cwd`
 
+The same defaults apply when `openclaw agent --agent <id>` or the Gateway
+`agent` method targets the agent without a binding: the agent's session runs
+through ACP, and those turns do not need `agents.defaults.model`.
+
 **Override precedence for ACP bound sessions:**
 
 1. `bindings[].acp.*`

@@ -17,7 +17,7 @@ const decision = (capable: boolean, reason: string): Capabilities => ({
 });
 const positive = decision(true, "probe passed");
 function fixture(
-  runtime: Parameters<typeof mockBunSqliteNativeBoundary>[0] = {},
+  runtime: Parameters<typeof mockBunSqliteNativeBoundary>[0],
   select: () => unknown = () => ({ source: "runtime" }),
   probe: () => Promise<Capabilities> = async () => positive,
 ) {

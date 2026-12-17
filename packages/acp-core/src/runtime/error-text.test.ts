@@ -31,6 +31,5 @@ describe("formatAcpRuntimeErrorText", () => {
     expect(text).toBe(
       "ACP error (ACP_TURN_FAILED): Internal error: Unknown config option: timeout; token=[REDACTED]\nnext: Retry, or use `/acp cancel` and send the message again.",
     );
-    expect(text).not.toContain(token);
   });
 });

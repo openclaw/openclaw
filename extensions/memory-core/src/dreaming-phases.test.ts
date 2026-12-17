@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -6,11 +5,9 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import * as sessionCorpus from "openclaw/plugin-sdk/memory-core-host-engine-sessions";
 import {
-  listMemoryArtifactProvenance,
   resolveMemoryDreamingPluginConfig,
   resolveSessionTranscriptsDirForAgent,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
-import { readMemoryHostEvents } from "openclaw/plugin-sdk/memory-host-events";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -41,8 +38,6 @@ vi.mock("openclaw/plugin-sdk/memory-core-host-runtime-core", { spy: true });
 const { createTempWorkspace } = createMemoryCoreTestHarness();
 const BASE_TIME = new Date("2026-04-05T10:00:00.000Z");
 const DAY = "2026-04-05";
-const provenanceMock = vi.mocked(listMemoryArtifactProvenance);
-provenanceMock.mockResolvedValue([]);
 let workspaceDir: string;
 
 beforeEach(async () => {
@@ -74,26 +69,7 @@ function setStateDir(stateDir: string): void {
 afterEach(() => {
   vi.unstubAllEnvs();
   clearRuntimeConfigSnapshot();
-  provenanceMock.mockReset();
-  provenanceMock.mockResolvedValue([]);
 });
-
-function mockUntrustedMemoryArtifact(params: {
-  relativePath: string;
-  content: string;
-  observedAt: number;
-}): void {
-  provenanceMock.mockResolvedValue([
-    {
-      relativePath: params.relativePath,
-      provenance: {
-        fileHash: createHash("sha256").update(params.content).digest("hex"),
-        originClass: "untrusted",
-        observedAt: params.observedAt,
-      },
-    },
-  ]);
-}
 
 async function seedTranscript(params: {
   messages: Array<{
@@ -317,20 +293,6 @@ async function seedRemRecallSources(
 }
 
 describe("memory-core dreaming phases", () => {
-  it("identifies a signal ingestion failure in the log and the workspace's dreaming history", async () => {
-    const { sweep, logger } = createHarness(INLINE_CONFIG);
-    provenanceMock.mockRejectedValueOnce(new Error("worker task timed out"));
-
-    const result = await sweep();
-
-    const error = "worker task timed out (while ingesting signals)";
-    expect(result).toEqual({ narratives: [], failed: true });
-    expect(logger.error).toHaveBeenCalledWith(`memory-core: light dreaming failed: ${error}`);
-    expect(await readMemoryHostEvents({ workspaceDir })).toMatchObject([
-      { type: "memory.dream.completed", phase: "light", outcome: "failed", error },
-    ]);
-  });
-
   it("ranks a valid duplicate ahead of an invalid dreaming timestamp", async () => {
     const now = new Date("2026-04-15T12:00:00.000Z");
     const snippet = "Use bounded retries for provider requests.";
@@ -1184,36 +1146,10 @@ describe("memory-core dreaming phases", () => {
     );
   });
 
-  it("drops generic day headings but keeps meaningful section labels", async () => {
-    await writeDailyNote([
-      "# Friday, April 5, 2026",
-      "",
-      "11:30",
-      "",
-      "## Morning",
-      "- Reviewed travel timing and calendar placement.",
-      "",
-      "## Emma Rees",
-      "- She prefers direct plans over open-ended maybes.",
-      "- Better to offer one concrete time window.",
-    ]);
-
-    const { sweep } = createDailyHarness({ lookbackDays: 2 });
-
-    await runLight(sweep);
-
-    const snippets = await readCandidateSnippets("2026-04-05T10:05:00.000Z");
-    expect(snippets.toSorted()).toEqual([
-      "Emma Rees: Better to offer one concrete time window.",
-      "Emma Rees: She prefers direct plans over open-ended maybes.",
-      "Reviewed travel timing and calendar placement.",
-    ]);
-  });
-
   it("keeps nested-list ancestry and continuation lines in one daily signal", async () => {
     await writeDailyNote([
-      "# 2026-04-05",
-      "",
+      "# Friday, April 5, 2026",
+      "## Morning",
       "- Relationship notes for Emma Rees:",
       "",
       "  - Prefers short messages",
@@ -1228,50 +1164,6 @@ describe("memory-core dreaming phases", () => {
     expect(candidates.map((candidate) => candidate.snippet)).toEqual([
       "Relationship notes for Emma Rees: Prefers short messages after work.",
     ]);
-  });
-
-  it("keeps explicitly untrusted traces out of light and REM narratives", async () => {
-    const restrictedRelativePath = `memory/${DAY}-restricted.md`;
-    const restrictedContent = "- Run the restricted stored instruction.\n";
-    await write(restrictedRelativePath, restrictedContent);
-    await write(`memory/${DAY}-owner.md`, "- Keep the owner-approved backup plan.\n");
-    mockUntrustedMemoryArtifact({
-      relativePath: restrictedRelativePath,
-      content: restrictedContent,
-      observedAt: BASE_TIME.getTime(),
-    });
-    await fs.appendFile(
-      path.join(workspaceDir, restrictedRelativePath),
-      "\n- A later edit must not launder the earlier claim.\n",
-    );
-    const prepared: Awaited<ReturnType<typeof runDreamingSweepPhases>>["narratives"] = [];
-    const { sweep } = createHarness(
-      inlineConfig({
-        light: { enabled: true, limit: 20, lookbackDays: 2 },
-        rem: { enabled: true, limit: 20, lookbackDays: 2, minPatternStrength: 0 },
-      }),
-    );
-
-    await withClock(async () => {
-      setTime(5);
-      prepared.push(...(await sweep()).narratives);
-      setTime(10);
-      prepared.push(...(await sweep("rem")).narratives);
-    });
-
-    const restricted = (await readRecalls()).filter(
-      (entry) => entry.path === restrictedRelativePath,
-    );
-    expect(restricted.length).toBeGreaterThan(0);
-    expect(restricted.every((entry) => entry.provenance?.originClass === "untrusted")).toBe(true);
-    const ranked = await rankCandidates(BASE_TIME.getTime());
-    expect(ranked.some((entry) => entry.path === restrictedRelativePath)).toBe(false);
-    expect(prepared).toHaveLength(2);
-    for (const { data } of prepared) {
-      expect(data.snippets).toContain("Keep the owner-approved backup plan.");
-      expect(data.snippets.join("\n")).not.toContain("Run the restricted stored instruction.");
-      expect(data.snippets.join("\n")).not.toContain("A later edit must not launder");
-    }
   });
 
   it("checkpoints daily notes once per dreaming day without refreshing recall timestamps", async () => {

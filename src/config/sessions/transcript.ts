@@ -115,7 +115,7 @@ type InternalSessionTranscriptDeliveryMirror =
       kind: typeof CRON_DIRECT_DELIVERY_CONTEXT_KIND;
     }
   | PluginNotice
-  | (Pick<ModelFallbackNotice, "kind" | "runId"> & { phase: "retry" })
+  | (Pick<ModelFallbackNotice, "kind" | "runId"> & { phase: "retry" | "speed" })
   | ModelFallbackNotice;
 
 export type SessionTranscriptAssistantMessage = Parameters<SessionManager["appendMessage"]>[0] & {
