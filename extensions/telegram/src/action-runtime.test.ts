@@ -838,7 +838,9 @@ describe("Telegram registered action authority and input contracts", () => {
             expect(details).toMatchObject({
               warning: expect.stringMatching(/without a bot ID.*before detaching/i),
             });
-            expect(details).not.toMatchObject({ warning: expect.stringContaining("retry local cleanup") });
+            expect(details).not.toMatchObject({
+              warning: expect.stringContaining("retry local cleanup"),
+            });
           }
         }
         const key = telegramTopicDeletionKey(accountId, "456", 77, botUserId);

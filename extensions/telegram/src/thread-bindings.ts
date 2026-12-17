@@ -588,7 +588,8 @@ export async function unbindDeletedTelegramTopic(
         await removeDeletedTopicBinding(runtime, row);
       }
     }
-    const retainedBinding = captured !== undefined && [...live, ...stored].some((row) => !row.botUserId);
+    const retainedBinding =
+      captured !== undefined && [...live, ...stored].some((row) => !row.botUserId);
     return { manager, live: selected, retainedBinding };
   });
   for (const expected of active.live) {

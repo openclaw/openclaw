@@ -9,7 +9,11 @@ export type TelegramTopicCleanup = {
   bindings?: string[];
 };
 
-type TopicProgress = true | { displayUntil: number } | { cleanup: TelegramTopicCleanup } | { retainedBinding: true };
+type TopicProgress =
+  | true
+  | { displayUntil: number }
+  | { cleanup: TelegramTopicCleanup }
+  | { retainedBinding: true };
 
 export function openTelegramTopicProgress(assertCurrent?: () => void) {
   return getTelegramRuntime().state.openKeyedStoreV2<TopicProgress>(
@@ -55,7 +59,10 @@ export async function readTelegramTopicDeletions(
       if (!row.ok) {
         throw row.error;
       }
-      if (row.value === true || (row.value && ("cleanup" in row.value || "retainedBinding" in row.value))) {
+      if (
+        row.value === true ||
+        (row.value && ("cleanup" in row.value || "retainedBinding" in row.value))
+      ) {
         deleted.add(batch[index]!);
       }
     }

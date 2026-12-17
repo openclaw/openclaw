@@ -365,7 +365,11 @@ export async function deleteForumTopicTelegram(
     let retainedBinding = false;
     try {
       const { unbindDeletedTelegramTopic } = await import("./thread-bindings.js");
-      retainedBinding = await unbindDeletedTelegramTopic(account.accountId, conversationId, cleanup.bindings);
+      retainedBinding = await unbindDeletedTelegramTopic(
+        account.accountId,
+        conversationId,
+        cleanup.bindings,
+      );
     } catch {
       warnings.push("The topic binding could not be removed. Check the account’s bindings.");
     }
