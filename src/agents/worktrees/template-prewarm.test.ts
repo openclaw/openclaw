@@ -607,11 +607,11 @@ it("skips the in-place advance while a reader holds the template", async () => {
       expect.objectContaining({ id: template!.id, sourceCommit: template!.sourceCommit }),
     ]);
     expect(await git(template!.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
-    // The create starts at the template's commit; the next background pass advances it.
+    // Without origin the create needs local HEAD exactly, so it advances its own clone.
     const created = await f.create("during-reader");
     expect(target).not.toBe(template!.sourceCommit);
-    expect(await git(created.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
-    expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
+    expect(await git(created.path, "rev-parse", "HEAD")).toBe(target);
+    expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("B\n");
     expect(await git(created.path, "status", "--porcelain")).toBe("");
     expect(vi.mocked(f.backend.cloneTemplate).mock.lastCall?.[0]).toBe(template!.path);
   } finally {
