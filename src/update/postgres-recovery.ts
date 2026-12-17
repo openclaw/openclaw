@@ -253,24 +253,24 @@ export async function reusePreparedPostgresRecovery(params: {
   if (current.refreshMetadata) {
     let refreshed = false;
     try {
-      refreshed = await refreshPostgresUpdateRecovery(params.sourcePath, anchor, params.config);
+      if (await refreshPostgresUpdateRecovery(params.sourcePath, anchor, params.config)) {
+        assertCurrent();
+        const image = await fingerprintPostgresBackup(anchor, params.config);
+        assertCurrent();
+        using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
+        db.exec("PRAGMA synchronous = FULL");
+        const updated = db
+          .prepare(
+            `UPDATE prepared_postgres_recovery SET image_generation = ?
+             WHERE run_id = ? AND source_path = ? AND image_generation = ?`,
+          )
+          .run(image, params.runId, params.sourcePath, capture.image_generation);
+        refreshed = updated.changes === 1;
+      }
     } catch {}
     assertCurrent();
     if (!refreshed) {
       return false;
-    }
-    const image = await fingerprintPostgresBackup(anchor, params.config);
-    assertCurrent();
-    using db = openNodeSqliteDatabase(receiptFile(params.releaseRoot));
-    db.exec("PRAGMA synchronous = FULL");
-    const updated = db
-      .prepare(
-        `UPDATE prepared_postgres_recovery SET image_generation = ?
-         WHERE run_id = ? AND source_path = ? AND image_generation = ?`,
-      )
-      .run(image, params.runId, params.sourcePath, capture.image_generation);
-    if (updated.changes !== 1) {
-      throw new Error("Prepared PostgreSQL recovery receipt changed during metadata refresh");
     }
   }
   await publishFileNoClobber(anchor, params.targetPath, {
@@ -297,8 +297,12 @@ export async function discardPreparedPostgresRecovery(params: {
   }
   const captures = readCaptures(params.releaseRoot, params.runId);
   const expected = new Set(["receipts.sqlite", ...captures.map((capture) => capture.anchor_name)]);
-  if (fs.readdirSync(root).some((name) => !expected.has(name))) {
+  const entries = new Set(fs.readdirSync(root));
+  if ([...entries].some((name) => !expected.has(name))) {
     throw new Error("Incomplete prepared PostgreSQL recovery is retained for inspection");
+  }
+  if (captures.some((capture) => !entries.has(capture.anchor_name))) {
+    throw new Error("Prepared PostgreSQL recovery anchor is missing; preserve it for inspection");
   }
   const manifest = readStateUpgradeRestoreManifest(
     path.join(path.dirname(params.releaseRoot), ".restore"),
@@ -324,9 +328,6 @@ export async function discardPreparedPostgresRecovery(params: {
   const active = [...sources, ...preservedAnchors];
   for (const capture of captures) {
     const anchor = path.join(directory(params.releaseRoot), capture.anchor_name);
-    if (!fs.existsSync(anchor)) {
-      continue;
-    }
     if (sha256FileSync(anchor) !== capture.anchor_sha256) {
       throw new Error("Prepared PostgreSQL recovery anchor changed; preserve it for inspection");
     }
@@ -339,7 +340,6 @@ export async function discardPreparedPostgresRecovery(params: {
     if (!preserved) {
       await retirePostgresUpgrade(anchor, params.config, active);
     }
-    fs.unlinkSync(anchor);
   }
   fs.rmSync(root, { recursive: true });
 }

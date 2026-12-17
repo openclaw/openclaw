@@ -18,9 +18,11 @@ import {
   trialFile,
 } from "./observe.mjs";
 
-export async function inputs() {
-  const bound = json("/inputs/fixture.json");
-  const admission = json("/inputs/admission.json");
+export async function inputs(directory, requestedVersion) {
+  const bound = json(path.join(directory, "fixture.json"));
+  const admission = json(path.join(directory, "admission.json"));
+  assert.equal(requestedVersion, bound.previous.version);
+  assert.equal(bound.previous.version, admission.version);
   const { CUTOVER_T_COMMIT, CUTOVER_T_SHA256, CUTOVER_NEXT_SHA256 } = process.env;
   assert.match(CUTOVER_T_COMMIT, /^[a-f0-9]{40}$/u);
   assert.equal(admission.source, CUTOVER_T_COMMIT);
@@ -39,7 +41,7 @@ export async function inputs() {
     ["next", CUTOVER_NEXT_SHA256, bound.next],
   ]) {
     assert.match(digest, /^[a-f0-9]{64}$/u);
-    const tgz = `/inputs/${file}.tgz`;
+    const tgz = path.join(directory, `${file}.tgz`);
     const hash = createHash("sha256");
     for await (const data of fs.createReadStream(tgz)) {
       hash.update(data);

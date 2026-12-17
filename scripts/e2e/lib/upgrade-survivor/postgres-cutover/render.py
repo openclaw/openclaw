@@ -84,12 +84,12 @@ return {schema, agentSchema};
 
 def driver(repo):
     source = stock(repo, "published-driver.mjs", "4a1e64a87e8e4d345b9c3af80948eef73f4564c330db500b20356a24cd1d8eee")
+    source = section(source, "const requestedDriver = parseReleaseVersion(driverTag);", "const candidate = fs.realpathSync(candidateArg);")
     source = replace(source, "const env = {", """const env = {
   OPENCLAW_DATABASE_DSN: process.env.OPENCLAW_UPGRADE_TEST_POSTGRES_DSN,""")
     source = section(source, "    let driverVersion = driverTag;", "    const updateTo = async", """
     const { qualify, inputs, assertFresh } = await import("/proof/qualify.mjs");
-    const bound = await inputs();
-    assert.equal(driverTag, bound.previous.version);
+    const bound = await inputs("/inputs", driverTag);
     assert.equal(candidate, "/inputs/next.tgz");
     assert.equal(observation, undefined);
     assert(!legacySqlite && !scopedRestore && !linkedRoot && !ownedPrefix && !followUp && !crashGateway);

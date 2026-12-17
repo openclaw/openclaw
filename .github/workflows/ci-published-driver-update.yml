@@ -299,6 +299,8 @@ jobs:
       - name: Validate cutover inputs
         env:
           INSTALLER: ${{ inputs.shell_installer_ref }}
+          CUTOVER_ARTIFACT_ID: ${{ inputs.candidate_artifact_id }}
+          CUTOVER_ARTIFACT_RUN_ID: ${{ inputs.candidate_run_id || github.run_id }}
           PAYLOAD_DIGEST: ${{ inputs.cutover_manifest_sha256 }}
           T_SOURCE: ${{ inputs.cutover_source_sha }}
           T_SHA256: ${{ inputs.candidate_sha256 }}
@@ -306,6 +308,7 @@ jobs:
         run: |
           set -euo pipefail
           [[ -z "$INSTALLER" ]]
+          [[ "$CUTOVER_ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "$CUTOVER_ARTIFACT_RUN_ID" =~ ^[1-9][0-9]*$ ]]
           [[ -z "${PAYLOAD_DIGEST:-}" || ( "$PAYLOAD_DIGEST" =~ ^[0-9a-f]{64}$ && "$T_FILENAME" == candidate.tgz ) ]]
           [[ "$T_SOURCE" =~ ^[0-9a-f]{40}$ && "$T_SHA256" =~ ^[0-9a-f]{64}$ ]]
           [[ "$T_FILENAME" =~ ^[a-zA-Z0-9._-]+\.tgz$ ]]
@@ -327,6 +330,7 @@ jobs:
           node-version: "24.22.1"
           package-manager-cache: false
       - name: Qualify installed reuse and recapture
+        id: cutover
         timeout-minutes: 110
         env:
           CUTOVER_HARNESS_SHA: ${{ github.sha }}
@@ -341,6 +345,19 @@ jobs:
           timeout --signal=TERM --kill-after=90s 105m bash scripts/e2e/published-driver-postgres-cutover.sh \
             "$GITHUB_WORKSPACE/cutover-source" "$RUNNER_TEMP/cutover-package/$T_FILENAME" \
             "$T_SHA256" "$T_SOURCE" "$RUNNER_TEMP/postgres-cutover"
+      - name: Record missing cutover failure phase
+        if: failure() || cancelled()
+        env:
+          PROOF_OUTCOME: ${{ steps.cutover.outcome }}
+        run: |
+          set -euo pipefail
+          public="$RUNNER_TEMP/postgres-cutover/public"
+          if [[ ! -s "$public/failure.json" ]]; then
+            mkdir -p "$public"
+            stage=workflow-setup
+            if [[ "$PROOF_OUTCOME" == failure || "$PROOF_OUTCOME" == cancelled ]]; then stage=wrapper; fi
+            printf '{"stage":"%s","mode":"setup","phase":"unknown","exitCode":null}\n' "$stage" >"$public/failure.json"
+          fi
       - name: Preserve cutover receipts
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -335,15 +335,21 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       const f = await fixture(41);
       await f.prepare();
       const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
-      const unlink = fs.unlinkSync;
-      const failingUnlink = vi.spyOn(fs, "unlinkSync").mockImplementation((file) => {
-        if (String(file).startsWith(privateRoot + path.sep)) {
+      const remove = fs.rmSync;
+      const interrupted = vi.fn();
+      const failingRemove = vi.spyOn(fs, "rmSync").mockImplementation((file, options) => {
+        if (String(file) === privateRoot) {
+          interrupted();
           throw new Error("private cleanup interrupted");
         }
-        return unlink(file);
+        return remove(file, options);
       });
-      await f.publish();
-      failingUnlink.mockRestore();
+      try {
+        await f.publish();
+      } finally {
+        failingRemove.mockRestore();
+      }
+      expect(interrupted).toHaveBeenCalledOnce();
       expect(fs.existsSync(privateRoot)).toBe(true);
       const expected = await f.value(f.preimage);
       if (phase === "rolled-back") {
@@ -375,15 +381,21 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     const f = await fixture(41);
     await f.prepare();
     const privateRoot = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
-    const unlink = fs.unlinkSync;
-    const failingUnlink = vi.spyOn(fs, "unlinkSync").mockImplementation((file) => {
-      if (String(file).startsWith(privateRoot + path.sep)) {
+    const remove = fs.rmSync;
+    const interrupted = vi.fn();
+    const failingRemove = vi.spyOn(fs, "rmSync").mockImplementation((file, options) => {
+      if (String(file) === privateRoot) {
+        interrupted();
         throw new Error("private cleanup interrupted");
       }
-      return unlink(file);
+      return remove(file, options);
     });
-    await f.publish();
-    failingUnlink.mockRestore();
+    try {
+      await f.publish();
+    } finally {
+      failingRemove.mockRestore();
+    }
+    expect(interrupted).toHaveBeenCalledOnce();
     expect(fs.existsSync(privateRoot)).toBe(true);
     const expected = await f.value(f.preimage);
     await f.write("migrated-trial-write");
@@ -445,9 +457,14 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
     90_000,
   );
 
-  it.each([false, true])(
-    "preserves an adopted namespace on retry with history changes: %s",
-    async (changeHistory) => {
+  it.each([
+    { changeHistory: false, independentDamagedAnchor: false },
+    { changeHistory: true, independentDamagedAnchor: false },
+    { changeHistory: false, independentDamagedAnchor: true },
+    { changeHistory: true, independentDamagedAnchor: true },
+  ])(
+    "preserves a verified anchor on retry: $changeHistory/$independentDamagedAnchor",
+    async ({ changeHistory, independentDamagedAnchor }) => {
       const f = await fixture(changeHistory ? 42 : 41);
       await f.writeHistory("validating");
       const second = path.join(f.root, "state", "second.sqlite");
@@ -466,6 +483,16 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       );
       const expected = await f.value(f.preimage);
       const originalAnchor = readBackupEngine(f.preimage);
+      const originalBytes = fs.readFileSync(f.preimage);
+      if (independentDamagedAnchor) {
+        const detached = `${f.preimage}.detached`;
+        fs.copyFileSync(f.preimage, detached);
+        fs.renameSync(detached, f.preimage);
+        using db = openNodeSqliteDatabase(f.preimage);
+        db.exec("PRAGMA application_id = 196154");
+      }
+      expect(readBackupEngine(f.preimage)).toEqual(originalAnchor);
+      expect(fs.readFileSync(f.preimage).equals(originalBytes)).toBe(!independentDamagedAnchor);
       expect(await f.history(f.preimage)).toEqual(await f.history(f.sourcePath));
       if (changeHistory) {
         await f.writeHistory("verifying");
@@ -474,6 +501,8 @@ describe.skipIf(!connection)("prepared PostgreSQL update cutover", () => {
       await f.publish([{ path: second, engine: "postgres" }]);
       expect(copying).toHaveBeenCalledTimes(2);
       expect(readBackupEngine(f.preimage)).toEqual(originalAnchor);
+      expect(fs.readFileSync(f.preimage)).toEqual(originalBytes);
+      expect(fs.existsSync(`${f.preimage}.tmp-${process.pid}`)).toBe(false);
       expect(await f.history(f.preimage)).toEqual(await f.history(f.sourcePath));
       expect(retire).not.toHaveBeenCalledWith(f.preimage, expect.anything(), expect.anything());
       expect(await f.value(f.preimage)).toBe(expected);

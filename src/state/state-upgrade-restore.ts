@@ -225,7 +225,6 @@ export async function publishStateUpgradeRestore(
     const temporary = `${preimage}.tmp-${process.pid}`;
     const startedAt = performance.now();
     let reused = false;
-    let preserved = false;
     if (target.engine === "postgres") {
       reused =
         plan.allowPreparedPostgres === true &&
@@ -242,14 +241,12 @@ export async function publishStateUpgradeRestore(
       if (fs.existsSync(preimage)) {
         const existing = readBackupEngineImage(preimage, live);
         const next = readBackupEngineImage(temporary, live);
-        preserved =
+        const sameNamespace =
           existing.engine === "postgres" &&
           next.engine === "postgres" &&
           existing.storeId === next.storeId &&
           existing.namespace === next.namespace;
-        if (preserved) {
-          fs.rmSync(temporary);
-        } else {
+        if (!sameNamespace) {
           await retirePostgresUpgrade(preimage, plan.config, [...databasePaths]);
         }
       }
@@ -265,10 +262,9 @@ export async function publishStateUpgradeRestore(
         throw error;
       }
     }
-    if (!preserved) {
-      fsyncPath(temporary);
-      fs.renameSync(temporary, preimage);
-    }
+    fsyncPath(temporary);
+    fs.renameSync(temporary, preimage);
+    fs.rmSync(temporary, { force: true });
     fsyncPath(path.dirname(preimage), true);
     files.push({ live, preimage });
     const size = fs.statSync(preimage).size;

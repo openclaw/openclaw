@@ -1,5 +1,12 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { sealInstallSmokeCandidatePayload } from "../../scripts/install-smoke-candidate-payload.mts";
@@ -186,6 +193,8 @@ it.each([
       "Validate cutover inputs",
     );
     const result = f.run(step.run, {
+      CUTOVER_ARTIFACT_ID: "42",
+      CUTOVER_ARTIFACT_RUN_ID: "73",
       T_SOURCE: source,
       T_SHA256: digest,
       T_FILENAME: filename,
@@ -194,6 +203,239 @@ it.each([
     expect(result.status === 0).toBe(accepted);
   },
 );
+
+it.each([
+  ["42", "73", true],
+  ["42,43", "73", false],
+  ["42", "73,74", false],
+  ["0", "73", false],
+  ["42", "", false],
+  ["42\n43", "73", false],
+])(
+  "validates a single cutover artifact and producer run before download: %j / %j",
+  (artifact, run, accepted) => {
+    const steps = updateWorkflow.jobs["postgres-cutover"].steps;
+    const check = requiredWorkflowStep(steps, "Validate cutover inputs");
+    const download = steps.find((s: WorkflowStep) =>
+      s.uses?.startsWith("actions/download-artifact@"),
+    );
+    const f = fixture("cutover-ids");
+    expect(
+      f.run(check.run, {
+        INSTALLER: "",
+        T_SOURCE: "a".repeat(40),
+        T_SHA256: "b".repeat(64),
+        T_FILENAME: "openclaw-candidate.tgz",
+        CUTOVER_ARTIFACT_ID: artifact,
+        CUTOVER_ARTIFACT_RUN_ID: run,
+      }).status === 0,
+    ).toBe(accepted);
+    expect(steps.indexOf(check)).toBeLessThan(steps.indexOf(download));
+    expect(check.env.CUTOVER_ARTIFACT_ID).toBe(download?.with?.["artifact-ids"]);
+    expect(check.env.CUTOVER_ARTIFACT_RUN_ID).toBe(download?.with?.["run-id"]);
+  },
+);
+
+it("allows an exact beta version through the generated driver preamble, not the public driver", () => {
+  const f = fixture("cutover-beta");
+  const env = {
+    REPO: path.resolve("."),
+    RENDER: path.resolve("scripts/e2e/lib/upgrade-survivor/postgres-cutover/render.py"),
+  };
+  expect(f.run('python3 -B "$RENDER" "$REPO" projected', env).status).toBe(0);
+  const stock = readFileSync("scripts/e2e/lib/upgrade-survivor/published-driver.mjs", "utf8");
+  for (const [driver, allowed] of [
+    [stock, false],
+    [f.read("projected/published-driver.mjs"), true],
+  ] as const) {
+    const start =
+      'assert(candidateArg && artifactsArg, "Expected candidate tarball and artifact directory");';
+    const end = "const candidate = fs.realpathSync(candidateArg);";
+    expect(driver.split(start)).toHaveLength(2);
+    expect(driver.split(end)).toHaveLength(2);
+    const admission = driver.split(start)[1]?.split(end)[0];
+    f.file(
+      "admit.mjs",
+      [
+        'import assert from "node:assert/strict";',
+        "const {parseReleaseVersion,classifyReleaseTrain}=await import(process.env.VERSION_MODULE);",
+        'const driverTag="2026.12.14-beta.2";',
+        admission,
+      ].join("\n"),
+    );
+    expect(
+      f.run("node admit.mjs", { VERSION_MODULE: path.resolve("scripts/lib/release-version.mjs") })
+        .status === 0,
+    ).toBe(allowed);
+  }
+});
+
+it("checks the exact sealed beta tuple before using the driver", () => {
+  const f = fixture("cutover-sealed-beta");
+  const source = "a".repeat(40),
+    version = "2026.12.14-beta.2";
+  const previous = { version, buildId: "sealed-beta", commit: source, schema: 42, agentSchema: 48 };
+  const next = { ...previous, version: "2026.12.15-beta.1", buildId: "next-build", schema: 43 };
+  for (const [file, b] of [
+    ["t", previous],
+    ["next", next],
+  ] as const) {
+    f.file(
+      "package/package.json",
+      JSON.stringify({
+        name: "openclaw",
+        version: b.version,
+        openclaw: { schemaVersions: { state: b.schema, agent: b.agentSchema } },
+      }),
+    );
+    f.file(
+      "package/dist/build-info.json",
+      JSON.stringify({ version: b.version, buildId: b.buildId, commit: b.commit }),
+    );
+    expect(f.run('tar -czf "$FILE.tgz" package', { FILE: file }).status).toBe(0);
+  }
+  const hash = (file: string) =>
+    createHash("sha256")
+      .update(readFileSync(f.file(file)))
+      .digest("hex");
+  const t = hash("t.tgz"),
+    n = hash("next.tgz");
+  f.file("fixture.json", JSON.stringify({ sourceCommit: source, previous, next }));
+  f.file(
+    "admission.json",
+    JSON.stringify({
+      source,
+      version,
+      tSha256: t,
+      buildId: previous.buildId,
+      packageCommit: source,
+    }),
+  );
+  f.file(
+    "check.mjs",
+    "const {inputs}=await import(process.env.QUALIFIER); await inputs(process.cwd(),process.env.SELECTED);",
+  );
+  const run = (selected: string, sha = t, commit = source) =>
+    f.run("node check.mjs", {
+      QUALIFIER: path.resolve("scripts/e2e/lib/upgrade-survivor/postgres-cutover/qualify.mjs"),
+      SELECTED: selected,
+      CUTOVER_T_SHA256: sha,
+      CUTOVER_NEXT_SHA256: n,
+      CUTOVER_T_COMMIT: commit,
+    });
+  const ok = run(version);
+  expect(ok.status, ok.stderr).toBe(0);
+  expect(run("2026.12.14").status).not.toBe(0);
+  expect(run(version, "b".repeat(64)).status).not.toBe(0);
+  expect(run(version, t, "b".repeat(40)).status).not.toBe(0);
+  f.file(
+    "fixture.json",
+    JSON.stringify({
+      sourceCommit: source,
+      previous: { ...previous, buildId: "other-build" },
+      next,
+    }),
+  );
+  expect(run(version).status).not.toBe(0);
+});
+
+it("publishes a fixed fallback phase without overwriting detailed driver failure evidence", () => {
+  const f = fixture("cutover-fallback");
+  const step = requiredWorkflowStep(
+    updateWorkflow.jobs["postgres-cutover"].steps,
+    "Record missing cutover failure phase",
+  );
+  const env = { RUNNER_TEMP: f.file("tmp"), PROOF_OUTCOME: "skipped" };
+  expect(f.run(step.run, env).status).toBe(0);
+  const file = "tmp/postgres-cutover/public/failure.json";
+  expect(JSON.parse(f.read(file))).toEqual({
+    stage: "workflow-setup",
+    mode: "setup",
+    phase: "unknown",
+    exitCode: null,
+  });
+  const prior = '{"stage":"installed-driver","mode":"recapture","phase":"ledger","exitCode":1}';
+  f.file(file, prior);
+  expect(f.run(step.run, { ...env, PROOF_OUTCOME: "failure" }).status).toBe(0);
+  expect(f.read(file)).toBe(prior);
+});
+
+it.each([
+  ["prepare\n", "prepare"],
+  ["", "unknown"],
+  ["prepare\nsecret-canary\n", "unknown"],
+  ["postgresql://user:secret-canary@fixture/db\n", "unknown"],
+  ["x".repeat(256), "unknown"],
+])("exports only a bounded phase receipt on installed-driver failure (%#)", (marker, phase) => {
+  const f = fixture("cutover-failure");
+  const source = "a".repeat(40),
+    version = "2026.12.14-beta.2",
+    id = "fixture-build";
+  const pkg = JSON.stringify({ name: "openclaw", version });
+  f.file("src/package.json", pkg);
+  f.file("package/package.json", pkg);
+  f.file("package/dist/build-info.json", JSON.stringify({ version, commit: source, buildId: id }));
+  expect(f.run("tar -czf candidate.tgz package", {}).status).toBe(0);
+  const sdir = "scripts/e2e/lib/upgrade-survivor/";
+  for (const name of ["published-driver.mjs", "release-fixture.mjs"]) {
+    f.file("src/" + sdir + name, readFileSync(sdir + name, "utf8"));
+  }
+  f.file(
+    sdir + "postgres-cutover/render.py",
+    readFileSync(sdir + "postgres-cutover/render.py", "utf8"),
+  );
+  const wrapper = "scripts/e2e/published-driver-postgres-cutover.sh";
+  f.file(wrapper, readFileSync(wrapper, "utf8"));
+  f.executable("git", [
+    "#!/bin/sh",
+    'case "$3" in rev-parse) echo "$CUTOVER_HARNESS_SHA";; status) :;; *) exit 2;; esac',
+  ]);
+  f.executable("docker", ["#!/bin/sh", "exit 99"]);
+  f.file(
+    "scripts/lib/docker-e2e-image.sh",
+    [
+      'docker_e2e_docker_cmd() { case "$1 $2" in "image inspect") echo fixture;; "network create") echo network;; esac',
+      'if [[ $1 == create ]]; then echo pg; elif [[ $1 == inspect ]]; then echo \'[{"HostConfig":{"PortBindings":{},"Tmpfs":{"/var/lib/postgresql/data":""}},"Mounts":[]}]\'; fi; }',
+      "docker_e2e_build_or_reuse() { :; }",
+      'docker_e2e_docker_run_cmd() { echo marker >"$work/inputs/next.tgz"; echo \'{"previous":{"version":"2026.12.14-beta.2"}}\' >"$work/inputs/fixture.json"; }',
+      'docker_e2e_run_with_harness() { printf "%s" "$MARKER" >"$raw/phase.txt"; echo "Authorization: Bearer secret-canary" >&2; echo "postgresql://user:secret-canary@fixture/db"; return 37; }',
+    ].join("\n"),
+  );
+  const result = f.run(
+    'bash "$WRAPPER" "$PWD/src" "$PWD/candidate.tgz" "$HASH" "$CUTOVER_HARNESS_SHA" "$PWD/evidence"',
+    {
+      WRAPPER: f.file(wrapper),
+      MARKER: marker,
+      HASH: createHash("sha256")
+        .update(readFileSync(f.file("candidate.tgz")))
+        .digest("hex"),
+      CUTOVER_HARNESS_SHA: source,
+      CUTOVER_ARTIFACT_ID: "42",
+      CUTOVER_ARTIFACT_RUN_ID: "73",
+    },
+  );
+  expect(result.status, result.stderr).toBe(37);
+  expect(f.read("evidence/private/reuse.log")).toContain("secret-canary");
+  expect(JSON.parse(f.read("evidence/public/failure.json"))).toEqual({
+    stage: "installed-driver",
+    mode: "reuse",
+    phase,
+    exitCode: 37,
+  });
+  const publicFiles = ["admission.json", "cleanup.json", "failure.json", "provenance.json"];
+  expect(readdirSync(f.file("evidence/public")).toSorted()).toEqual([...publicFiles, "reuse"]);
+  expect(readdirSync(f.file("evidence/public/reuse"))).toEqual([]);
+  for (const name of publicFiles) {
+    expect(f.read("evidence/public/" + name)).not.toMatch(
+      /secret-canary|postgresql:\/\/|Authorization:/u,
+    );
+  }
+  expect(result.stdout + result.stderr).not.toContain("secret-canary");
+  expect(JSON.parse(f.read("evidence/public/cleanup.json"))).toEqual({
+    exitCode: 37,
+    resourcesAbsent: true,
+  });
+});
 
 it.each(["checksum", "source"] as const)(
   "refuses an installed cutover %s mismatch before setup",
@@ -216,6 +458,8 @@ it.each(["checksum", "source"] as const)(
         WRAPPER: path.resolve("scripts/e2e/published-driver-postgres-cutover.sh"),
         HASH: bad === "checksum" ? "0".repeat(64) : digest,
         SOURCE: expected,
+        CUTOVER_ARTIFACT_ID: "42",
+        CUTOVER_ARTIFACT_RUN_ID: "73",
       },
     );
     expect(outcome.status).not.toBe(0);

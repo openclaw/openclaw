@@ -9,6 +9,7 @@ source_dir=$(realpath "$1")
 archive=$(realpath "$2")
 export CUTOVER_T_SHA256="$3" CUTOVER_T_COMMIT="$4"
 [[ "$3" =~ ^[0-9a-f]{64}$ && "$4" =~ ^[0-9a-f]{40}$ ]] || die 'invalid cutover seal'
+[[ "${CUTOVER_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ && "${CUTOVER_ARTIFACT_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || die 'invalid producer artifact or run ID'
 digest=$(sha256sum "$archive"); [[ ${digest%% *} == "$3" ]] || die 'cutover archive checksum mismatch'
 build=$(tar -xOf "$archive" package/dist/build-info.json)
 manifest="$(dirname "$archive")/install-smoke-candidate-payload.json"
@@ -21,7 +22,6 @@ if [[ -n "$manifest_sha" || -e "$manifest" || -L "$manifest" ]]; then
   [[ -f "$manifest" && ! -L "$manifest" && "${archive##*/}" == candidate.tgz ]] || die 'invalid install-smoke payload'
   digest=$(sha256sum "$manifest")
   [[ "${digest%% *}" == "$manifest_sha" ]] || die 'cutover manifest digest mismatch'
-  [[ "${CUTOVER_ARTIFACT_ID:-}" =~ ^[1-9][0-9]*$ && "${CUTOVER_ARTIFACT_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || die 'invalid producer artifact or run ID'
   producer_harness=$(jq -er '.harnessSha' "$manifest")
   producer_attempt=$(jq -er '.runAttempt' "$manifest")
   source_archive_sha=$(jq -er '.sourceArchiveSha256' "$manifest")
@@ -80,8 +80,23 @@ clean_resources() {
   [[ -z "$left" ]]
 }
 
+stage='prepare-runner'
+active_mode=setup
+
+driver_phase() {
+  local file="$work/$active_mode/phase.txt" name bytes
+  if [[ -f "$file" && ! -L "$file" && -r "$file" ]] && bytes=$(stat -c %s -- "$file") &&
+    (( bytes > 0 && bytes <= 64 )) && IFS= read -r -n 64 name <"$file"; then
+    case "$name" in
+      install-driver|fixture|seed-state|install-service|before-ready|gateway-before|before-build|seed-ack|seed-read|prepare-target|prepare|after-capture-build|after-capture-pid|after-capture-read|after-capture-ack|after-capture-reread|ack-pid|activate|rollback-ready|rollback-build|rollback-pid|rollback-read|rollback-workspace-read|ledger|recorded-run|restored-write|restored-reread|stop-service|assertions)
+        if cmp -s -- "$file" <(printf '%s\n' "$name"); then printf '%s' "$name"; return; fi ;;
+    esac
+  fi
+  printf 'unknown'
+}
+
 finish() {
-  local rc=$? cleanup=true images
+  local rc=$? cleanup=true images phase=unknown
   trap - EXIT INT TERM HUP
   clean_resources || cleanup=false
   if [[ "$owned_image" == true ]]; then
@@ -92,7 +107,12 @@ finish() {
   fi
   jq -n --argjson rc "$rc" --argjson cleaned "$cleanup" \
     '{exitCode:$rc, resourcesAbsent:$cleaned}' >"$public/cleanup.json" || exit 1
-  [[ "$cleanup" == true ]] || exit 1
+  if [[ "$rc" == 0 && "$cleanup" != true ]]; then rc=1; stage=cleanup; fi
+  if [[ "$rc" != 0 ]]; then
+    if [[ "$cleanup" == true && "$stage" == installed-driver ]]; then phase=$(driver_phase); fi
+    jq -n --arg stage "$stage" --arg mode "$active_mode" --arg phase "$phase" --argjson rc "$rc" \
+      '{stage:$stage,mode:$mode,phase:$phase,exitCode:$rc}' >"$public/failure.json" || exit 1
+  fi
   exit "$rc"
 }
 trap finish EXIT
@@ -107,10 +127,13 @@ chmod 644 "$work/projected/"*.mjs
 image_list=$(docker_e2e_docker_cmd image ls -q --filter "reference=$tag")
 [[ -z "$image_list" ]] || die 'cutover image tag collision'
 owned_image=true
+stage='bare-image'
 OPENCLAW_SKIP_DOCKER_BUILD=0 docker_e2e_build_or_reuse "$tag" postgres-cutover "$ROOT_DIR/scripts/e2e/Dockerfile" "$source_dir" bare >"$work/bare-build.log" 2>&1
 bare=$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$tag")
+stage='postgres-image'
 docker_e2e_docker_cmd pull "$pg" >"$work/postgres-pull.log" 2>&1
 pg_id=$(docker_e2e_docker_cmd image inspect --format '{{.Id}}' "$pg")
+stage='successor-build'
 docker_e2e_docker_run_cmd run --rm --init --label "$label" --cap-drop ALL --security-opt=no-new-privileges \
   --env CI=true --env GIT_CONFIG_COUNT=1 --env GIT_CONFIG_KEY_0=safe.directory --env GIT_CONFIG_VALUE_0=/source \
   -v "$source_dir:/source:ro" -v "$archive:/inputs/t.tgz:ro" -v "$public/admission.json:/inputs/admission.json:ro" -v "$work/projected:/projected:ro" \
@@ -124,6 +147,8 @@ jq -n --arg harness "$harness" --arg source "$CUTOVER_T_COMMIT" --arg t "$CUTOVE
   '{harness:$harness,source:$source,tSha256:$t,successorSha256:$n,bareImage:$bare,pgImage:$pg,pgDigest:$pgRef,artifactId:$artifact,producerRun:$run,builds:$builds[0]}' >"$public/provenance.json"
 
 for CUTOVER_MODE in reuse recapture; do
+  active_mode=$CUTOVER_MODE
+  stage='postgres-setup'
   export CUTOVER_MODE
   raw="$work/$CUTOVER_MODE"; mkdir -m 1777 "$raw"
   record="$public/$CUTOVER_MODE"; mkdir -m 700 "$record"
@@ -155,6 +180,7 @@ for CUTOVER_MODE in reuse recapture; do
   export OPENCLAW_UPGRADE_TEST_POSTGRES_DSN="postgresql://$db@cutover-pg:5432/$db"
   export CELL_DEADLINE_EPOCH_SECONDS=$(( $(date +%s) + 1500 ))
   DOCKER_E2E_CONTAINER_CIDFILE="$work/$CUTOVER_MODE.cid"
+  stage='installed-driver'
   # shellcheck disable=SC2016
   OPENCLAW_DOCKER_E2E_RUN_TIMEOUT=1560s docker_e2e_run_with_harness --init --label "$label" --network "$net" \
     --cap-drop ALL --security-opt=no-new-privileges \
@@ -171,6 +197,7 @@ for CUTOVER_MODE in reuse recapture; do
         [[ -f "$f" && ! -L "$f" ]] && chmod 644 "$f" || exit 1
       done
     ' cutover "$tv" >"$work/$CUTOVER_MODE.log" 2>&1
+  stage='verify-receipts'
   jq -e '.exitCode == 0 and .processTreeState == "terminated"' "$raw/stop-service-exit.json" >/dev/null
   [[ ! -e "$raw/failure.json" && ! -e "$raw/retained-runtime.json" ]] || die 'service cleanup incomplete'
   jq -e --arg mode "$CUTOVER_MODE" 'select(.mode==$mode and .ledger.verification.coreReady==true and (.postCaptureAck.method | type=="string")) |
@@ -178,6 +205,7 @@ for CUTOVER_MODE in reuse recapture; do
     "$raw/product-evidence.json" >"$record/product.json"
   jq -se 'map({pid,attempt,runId:.trial.runId,launcherSha,buildId:.build.buildId,version:.active.version,minReader:.active.minReader,preimage:.pre.anchor,preVersion:.pre.version,imageSha}) | select(length > 0)' \
     "$raw"/migration-*.json >"$record/migrations.json"
+  stage=cleanup
   app=$(cat "$DOCKER_E2E_CONTAINER_CIDFILE")
   [[ "$cid" =~ ^[0-9a-f]{64}$ && "$app" =~ ^[0-9a-f]{64}$ && "$net" =~ ^[0-9a-f]{64}$ ]] || die 'missing container or network identity'
   clean_resources

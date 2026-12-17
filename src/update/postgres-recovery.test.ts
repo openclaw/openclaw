@@ -332,6 +332,37 @@ it("retires unused prepared images while protecting their live sources", async (
   expect(fs.existsSync(f.sourcePath)).toBe(true);
 });
 
+it("retains the receipt when a recorded private anchor is missing", async () => {
+  const f = fixture();
+  await f.prepare();
+  const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+  const receipt = path.join(root, "receipts.sqlite");
+  const before = fingerprint(receipt);
+  const anchor = fs.readdirSync(root).find((name) => /^[a-f0-9]{64}\.sqlite$/u.test(name))!;
+  fs.unlinkSync(path.join(root, anchor));
+  await expect(discardPreparedPostgresRecovery(f)).rejects.toThrow(/missing|unknown/u);
+  expect(fingerprint(receipt)).toBe(before);
+  expect(backup.retirePostgresUpgrade).not.toHaveBeenCalled();
+});
+
+it("retains all anchors until a failed multi-image retirement can be retried", async () => {
+  const f = fixture();
+  const second = path.join(f.root, "second.sqlite");
+  writeValue(second, "second-store");
+  await preparePostgresRecovery({ ...f, sourcePaths: [f.sourcePath, second] });
+  const root = path.join(path.dirname(f.releaseRoot), ".postgres-recovery");
+  const entries = fs.readdirSync(root).toSorted();
+  const before = entries.map((entry) => fingerprint(path.join(root, entry)));
+  vi.mocked(backup.retirePostgresUpgrade)
+    .mockResolvedValueOnce()
+    .mockRejectedValueOnce(new Error("second retirement failed"));
+  await expect(discardPreparedPostgresRecovery(f)).rejects.toThrow("second retirement failed");
+  expect(fs.readdirSync(root).toSorted()).toEqual(entries);
+  expect(entries.map((entry) => fingerprint(path.join(root, entry)))).toEqual(before);
+  await discardPreparedPostgresRecovery(f);
+  expect(fs.existsSync(root)).toBe(false);
+});
+
 it("removes redundant prepared anchors without retiring the adopted recovery image", async () => {
   const f = fixture();
   await f.prepare();
@@ -448,7 +479,41 @@ it.each(["refused", "failed"] as const)(
   },
 );
 
-it("does not publish a refreshed image if its receipt cannot be persisted", async () => {
+it.each(["fingerprint", "receipt"] as const)(
+  "recaptures without publishing a refreshed image after %s failure",
+  async (failure) => {
+    const f = fixture();
+    vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
+      generation: fingerprint(file),
+      contents: fingerprint(file),
+      refreshMetadata: true,
+    }));
+    await f.prepare();
+    const file = path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite");
+    if (failure === "receipt") {
+      using db = new DatabaseSync(file);
+      db.exec(`CREATE TRIGGER reject_refresh BEFORE UPDATE ON prepared_postgres_recovery
+               BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`);
+    } else {
+      vi.mocked(backup.refreshPostgresUpdateRecovery).mockImplementation(async () => {
+        vi.mocked(backup.fingerprintPostgresBackup).mockRejectedValueOnce(
+          new Error("refreshed image unavailable"),
+        );
+        return true;
+      });
+    }
+    const before = fingerprint(file);
+    expect(await f.scope.run(f.reuse)).toBe(false);
+    expect(backup.refreshPostgresUpdateRecovery).toHaveBeenCalledTimes(1);
+    expect(fingerprint(file)).toBe(before);
+    expect(fs.existsSync(f.targetPath)).toBe(false);
+    await f.publish();
+    expect(backup.clonePostgresUpgrade).toHaveBeenCalledTimes(2);
+    expect(fingerprint(f.targetPath)).toBe(fingerprint(f.sourcePath));
+  },
+);
+
+it("does not hide ownership loss during failed refreshed-image verification", async () => {
   const f = fixture();
   vi.mocked(backup.fingerprintPostgresUpdate).mockImplementation(async (file) => ({
     generation: fingerprint(file),
@@ -456,16 +521,28 @@ it("does not publish a refreshed image if its receipt cannot be persisted", asyn
     refreshMetadata: true,
   }));
   await f.prepare();
-  const file = path.join(path.dirname(f.releaseRoot), ".postgres-recovery", "receipts.sqlite");
-  {
-    using db = new DatabaseSync(file);
-    db.exec(`CREATE TRIGGER reject_refresh BEFORE UPDATE ON prepared_postgres_recovery
-             BEGIN SELECT RAISE(ABORT, 'receipt unavailable'); END`);
-  }
-  const before = fingerprint(file);
-  await expect(f.scope.run(f.reuse)).rejects.toThrow("receipt unavailable");
-  expect(backup.refreshPostgresUpdateRecovery).toHaveBeenCalledTimes(1);
-  expect(fingerprint(file)).toBe(before);
+  let revoked = false;
+  const scope = createOpenClawDatabaseMaintenanceScope({
+    schemaMaintenance: true,
+    assertDatabaseAccess(databasePath) {
+      if (databasePath !== f.sourcePath) {
+        throw new Error("Fixture does not own this database");
+      }
+    },
+    assertOwnerCurrent() {
+      if (revoked) {
+        throw new Error("ownership lost");
+      }
+    },
+  });
+  vi.mocked(backup.refreshPostgresUpdateRecovery).mockImplementation(async () => {
+    vi.mocked(backup.fingerprintPostgresBackup).mockImplementationOnce(async () => {
+      revoked = true;
+      throw new Error("refreshed image unavailable");
+    });
+    return true;
+  });
+  await expect(scope.run(f.reuse)).rejects.toThrow("ownership lost");
   expect(fs.existsSync(f.targetPath)).toBe(false);
 });
 
