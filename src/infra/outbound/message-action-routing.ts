@@ -387,6 +387,12 @@ export async function resolveMessageTarget(params: {
         "message-account:scheduled-telegram",
       );
     }
+  }
+  if (
+    resolvedTarget &&
+    (restrictions?.length ||
+      resolveActionThreadTarget(params.action, params.plugin?.threading) === "explicit")
+  ) {
     params.args.target = resolvedTarget.to;
   }
 

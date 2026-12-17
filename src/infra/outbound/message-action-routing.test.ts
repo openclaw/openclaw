@@ -164,6 +164,32 @@ describe("runMessageAction plugin dispatch", () => {
     },
   );
 
+  it("forwards a single resolved topic identity for Gateway controls", async ({ onTestFinished }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    setTestPlugin(telegramPlugin, "telegram", "bundled");
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+    mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+    const close = (params: Record<string, string>) =>
+      runPluginAction("telegram", {
+        action: "thread-close",
+        cfg: { channels: { telegram: { botToken: "123456:topic-fixture" } } },
+        agentId: "main",
+        conversationReadOrigin: "direct-operator",
+        params: { target: "-1001:topic:77", ...params },
+        gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
+      });
+    await expect(close({ to: "-1001:topic:78" })).rejects.toThrow("conflicting values");
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    await close({});
+    expect(readLastPluginCall(mocks.callGatewayLeastPrivilege).params).toMatchObject({
+      action: "thread-close",
+      params: { target: "telegram:-1001:topic:77", to: "telegram:-1001:topic:77" },
+    });
+  });
+
   it.for(["-1001:topic:77", "-1001:77", "telegram:group:-1001:77"])(
     "uses the effective topic to select the bound Telegram account before dispatch (%s)",
     async (buildsPeer, { onTestFinished }) => {
