@@ -5650,6 +5650,7 @@
     {"path":"apps/ios/Sources/Design/SettingsProTabActions.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.05577a9a1b359c23","source":"Approval and event alerts"},
     {"path":"apps/ios/Sources/Design/SettingsProTabActions.swift","kind":"ui-named-argument","surface":"apple","id":"native.apple.3f25bf9dc178ec42","source":"Screen recording while the app is open"},
     {"path":"apps/ios/Sources/Design/CommandCenterTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.7268647819d8cb50","source":"Filter sessions"},
+    {"path":"apps/ios/Sources/Design/CommandCenterTab.swift","kind":"ui-call","surface":"apple","id":"native.apple.70ff158803464d25","source":"Group by Project"},
     {"path":"apps/ios/Sources/Design/CommandCenterTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.3032c9a934a24421","source":"Active"},
     {"path":"apps/ios/Sources/Design/CommandCenterTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.ba6d42821bf02f25","source":"Archived"},
     {"path":"apps/ios/Sources/Design/CommandCenterTab.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.4bf05e4bdc096680","source":"Archived sessions"},

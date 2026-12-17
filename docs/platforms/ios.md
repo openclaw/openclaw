@@ -332,6 +332,11 @@ to find their transcripts; sidebar search also includes matching automation sess
 Archived and snoozed chats stay out of the sidebar even when pinned or selected;
 their open conversations stay open. Saved pins are preserved.
 
+To browse active chats by project, open the **Active** filter menu and turn on
+**Group by Project**. The app remembers your choice on this device. Turn it off
+to return to your manual groups. **Needs you**, **Working**, and **Pinned**
+appear above project groups.
+
 Long-press an eligible session and choose **Snooze**:
 **In 1 hour**, **In 3 hours**, **This evening** (18:00 local, only when more than
 one hour away), **Tomorrow** (09:00 on the next calendar day), or **Next week**
