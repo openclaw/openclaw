@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
+import { gzip } from "node:zlib";
 import {
   ensureControlUiAssetsBuilt,
   inspectControlUiRootAssets,
@@ -51,12 +53,14 @@ type RootFiles = {
   pending: Map<string, Promise<ControlUiRootAsset | null>>;
   reading: Map<string, Promise<PreparedRepresentation | null>>;
   cached: LruCache<PreparedRepresentation>;
+  gzipAssets?: Promise<Set<string>>;
   assetNames?: Promise<Map<string, fs.Dirent> | null>;
 };
 type FileRuntime = {
   pool?: WorkerTaskPool<ControlUiFileRead, ControlUiFileSnapshot | null>;
   roots: WeakMap<ControlUiRootState, RootFiles>;
 };
+const compressGzip = promisify(gzip);
 const MAX_PREPARED_BYTES = 96 * 1024 * 1024;
 const MAX_PREPARED_ENTRIES = 2_048;
 const FINGERPRINTED_ASSET_NAME = /^[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css)$/;
@@ -94,6 +98,14 @@ function rootFiles(runtime: FileRuntime, root: ControlUiRootState): RootFiles {
 
 function sameFile(a: ControlUiPreparedFile, b: ControlUiPreparedFile): boolean {
   return a.path === b.path && a.size === b.size && a.mtimeMs === b.mtimeMs;
+}
+
+async function gzipAssetNames(owner: RootFiles, root: ReadyControlUiRoot) {
+  const files = await (owner.gzipAssets ??= readControlUiRootAsset(root, "assets/gzip.list", true)
+    .then((index) => new Set(index?.file.body?.toString().split("\n")))
+    .catch(() => new Set<string>()));
+  owner.controller.signal.throwIfAborted();
+  return files;
 }
 
 export function readControlUiRootAsset(
@@ -307,6 +319,39 @@ export function readControlUiRootAsset(
           return { file, [encoding]: error instanceof Error ? error : new Error(String(error)) };
         }
       }
+      if (
+        encoding === "gzip" &&
+        owner.cacheEnabled &&
+        (fileRel === "sw.js" ||
+          (assetNames?.has("gzip.list") !== false &&
+            (await gzipAssetNames(owner, root)).has(fileRel)))
+      ) {
+        owner.controller.signal.throwIfAborted();
+        const generated = await getOrCreatePromise(
+          owner.reading,
+          `gzip:${fileRel}`,
+          async () => {
+            const prepared = owner.cached.get(representationKey("gzip"));
+            if (prepared?.selected.body && sameFile(prepared.asset.file, file)) {
+              return prepared;
+            }
+            const original = file.body
+              ? file
+              : (await read(location, "identity", true, file))?.selected;
+            if (!original?.body) {
+              return null;
+            }
+            const body = await compressGzip(original.body).catch(() => null);
+            owner.controller.signal.throwIfAborted();
+            return body && publish("gzip", { ...original, size: body.length, body }, original);
+          },
+          { evictOnSettled: true },
+        );
+        if (generated) {
+          return generated.asset;
+        }
+        continue;
+      }
       publish("identity", file, file).asset[encoding] = null;
     }
     return publish("identity", file, file).asset;
@@ -483,6 +528,7 @@ export function createGatewayControlUiRootLifecycle(
       files.cacheEnabled = enabled;
       files.cached.clear();
       files.assetNames = undefined;
+      files.gzipAssets = undefined;
       if (enabled) {
         if (state.kind === "failed") {
           Object.assign(state, { kind: "preparing" });
@@ -499,6 +545,7 @@ export function createGatewayControlUiRootLifecycle(
       const files = rootFiles(fileRuntime(), state);
       files.controller.abort();
       files.assetNames = undefined;
+      files.gzipAssets = undefined;
       await Promise.allSettled(files.pending.values());
       files.cached.clear();
     },

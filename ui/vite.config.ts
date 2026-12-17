@@ -583,6 +583,7 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
       const logger = this.environment.logger;
       let completed = 0;
       let sidecars = 0;
+      const gzipAssets: string[] = [];
       let lastProgressAt = performance.now();
       logger.info("Control UI precompression: starting");
       const compressAsset = async (output: (typeof bundle)[string]) => {
@@ -597,6 +598,9 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
         }
         for (const variant of variants) {
           fs.writeFileSync(path.join(buildOutDir, variant.fileName), variant.source);
+          if (variant.fileName.endsWith(".gz")) {
+            gzipAssets.push(output.fileName);
+          }
         }
         completed++;
         sidecars += variants.length;
@@ -625,6 +629,10 @@ function controlUiPrecompressedAssetsPlugin(): Plugin {
           throw result.reason;
         }
       }
+      fs.writeFileSync(
+        path.join(buildOutDir, "assets/gzip.list"),
+        gzipAssets.toSorted().join("\n"),
+      );
       logger.info(`Control UI precompression complete: ${completed} assets (${sidecars} sidecars)`);
     },
   };

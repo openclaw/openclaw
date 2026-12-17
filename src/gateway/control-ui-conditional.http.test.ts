@@ -15,10 +15,12 @@ import * as httpFixtures from "../../test/helpers/gateway-integration-fixtures.j
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import type { ControlUiFileRead } from "./control-ui-file.js";
+import { startControlUiFixture } from "./control-ui-fixture.test-support.js";
 import { handleControlUiHttpRequest } from "./control-ui.js";
 import type { ControlUiRootState } from "./server-control-ui-root.js";
 
 const assetBody = Buffer.from('console.log("conditional fixture");\n');
+const lazyBody = Buffer.from(assetBody.toString().repeat(512));
 const modifiedAt = new Date("2024-01-01T00:00:00.000Z");
 const lastModified = modifiedAt.toUTCString();
 const laterModifiedSince = new Date("2024-01-02T00:00:00.000Z").toUTCString();
@@ -93,7 +95,6 @@ describe.each([
     for (const publicAsset of ["themes/absolutely.css", "sw.js"]) {
       await write(publicAsset, assetBody, modifiedAt);
     }
-    await write("sw.js.gz", gzipSync(assetBody));
     await write("sw.js.br", brotliCompressSync(assetBody));
     await write(
       "index.html",
@@ -181,6 +182,54 @@ describe.each([
         ).toBe(404);
         expect(read).toHaveBeenCalledOnce();
       }
+    });
+
+    it("shares lazy gzip across requests without writing sidecars or changing identity", async () => {
+      const root = tempDirs.make("control-ui-lazy-");
+      const file = "assets/lazy-AbCd1234.js";
+      await fs.mkdir(path.join(root, "assets"));
+      await fs.writeFile(path.join(root, file), lazyBody);
+      await fs.utimes(path.join(root, file), modifiedAt, modifiedAt);
+      await fs.writeFile(path.join(root, "assets/gzip.list"), file);
+      await using fixture = await startControlUiFixture({
+        root: { kind, path: root, realPath: root },
+      });
+      const url = `${fixture.origin}/${file}`;
+      const headers = { "Accept-Encoding": "gzip, identity;q=0" };
+      const sent = vi.spyOn(ServerResponse.prototype, "end");
+      const [first, second] = await Promise.all([
+        requestAsset(url, "GET", headers),
+        requestAsset(url, "GET", { "Accept-Encoding": "br, gzip" }),
+      ]);
+      for (const { response, body } of [first, second]) {
+        expect(response.statusCode).toBe(200);
+        expect(response.headers).toMatchObject({
+          "content-encoding": "gzip",
+          "cache-control": cacheControl,
+          "last-modified": lastModified,
+          vary: "Accept-Encoding",
+        });
+        expect(gunzipSync(body)).toEqual(lazyBody);
+      }
+      const read = vi.spyOn(WorkerTaskPool.prototype, "run");
+      const head = await requestAsset(url, "HEAD", headers);
+      expect(head.response.headers["content-length"]).toBe(String(first.body.length));
+      expect(head.body.length).toBe(0);
+      expect(
+        (await requestAsset(url, "GET", { ...headers, ...since(lastModified) })).response
+          .statusCode,
+      ).toBe(304);
+      await requestAsset(url, "GET", headers);
+      const buffers = sent.mock.calls.map(([body]) => body).filter((body) => Buffer.isBuffer(body));
+      expect(buffers).toHaveLength(3);
+      expect(new Set(buffers).size).toBe(1);
+      expect(read).not.toHaveBeenCalled();
+      expect((await requestAsset(url, "GET", { "Accept-Encoding": "gzip;q=0" })).body).toEqual(
+        lazyBody,
+      );
+      await expect(fs.access(path.join(root, `${file}.gz`))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
     });
 
     it("keeps public content immutable across builds and revalidates changed versions", async () => {
