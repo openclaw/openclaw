@@ -64,7 +64,7 @@ function createHostHarness(
     return readiness.promise;
   });
   mocks.runBrowserHandoff.mockResolvedValue(true);
-  return { config, gateway, readiness, probing, summary, runtime, close };
+  return { gateway, readiness, probing, summary, runtime, close };
 }
 
 async function captureSummary(params: {

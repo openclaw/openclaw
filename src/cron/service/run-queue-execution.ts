@@ -213,7 +213,8 @@ export async function launchCronRun(
     executionJob.state.nextRunAtMs = options.scheduleOwnershipAtMs;
   } else if (
     executionJob.schedule.kind === "at" &&
-    executionJob.state.startupCatchupAtMs !== undefined
+    executionJob.state.startupCatchupAtMs !== undefined &&
+    !executionJob.state.restartRetryConsumed
   ) {
     const scheduledAtMs = parseAbsoluteTimeMs(executionJob.schedule.at) ?? undefined;
     const { lastRunAtMs, scheduleActivatedAtMs } = executionJob.state;

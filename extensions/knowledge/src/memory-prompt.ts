@@ -11,9 +11,6 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
     record = tools.has("knowledge_record"),
     recall = tools.has("knowledge_recall");
   const reads = lookup || grep || record;
-  if (!reads && !recall) {
-    return [];
-  }
   const searchStep = grep
     ? "run knowledge_grep({ query }) once on each entity it names, not only the first"
     : "look each one up with knowledge_lookup({ query })";
@@ -24,7 +21,7 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
     tools.has("knowledge_status") &&
     tools.has("knowledge_ontology") &&
     (lookup || grep);
-  const lines = ["## Knowledge Memory"];
+  const lines: string[] = [];
   if (reads) {
     lines.push(
       "Knowledge is your durable memory of the user's world: entities (people, companies, projects, repositories, concepts and any other thing the active ontology can represent) and the facts, decisions, preferences and lessons about them.",
@@ -49,7 +46,10 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
       "Use knowledge_recall only when the owner asks for something to be recalled automatically, such as a standing preference or recurring context; approve a short summary, never ingested source text.",
     );
   }
-  if ([...tools].some((t) => /^(lcm_|sessions_search$|sessions_history$)/.test(t))) {
+  if (
+    (reads || recall) &&
+    [...tools].some((t) => /^(lcm_|sessions_search$|sessions_history$)/.test(t))
+  ) {
     lines.push("Use the configured conversation-history workflow for transcript recall.");
   }
   if (tools.has("knowledge_remember") || pages) {
@@ -65,6 +65,15 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
   if (tools.has("knowledge_supersede")) {
     lines.push(
       "If the lift or other replacement is already saved, retire only the exact hold it ends with knowledge_supersede, using both claims' current revisions and hashes. A shared subject page is required but does not by itself identify the target.",
+    );
+  }
+  // A prior verified read can supply revision and vault details even if this turn cannot fetch them.
+  if (
+    (tools.has("knowledge_correct") || tools.has("knowledge_supersede")) &&
+    !(record && tools.has("knowledge_status") && tools.has("knowledge_ontology"))
+  ) {
+    lines.push(
+      "Use a correction or supersession only with verified target IDs, current revisions and hashes, and the vault and ontology details the operation requires. If you cannot read them and they are missing from context, leave the claim unchanged and explain what you need to verify.",
     );
   }
   if (tools.has("knowledge_remember")) {
@@ -125,5 +134,5 @@ export const buildKnowledgeMemoryPrompt: Prompt = (params) => {
       "In Control UI chat, cite saved Knowledge and verified saves with readable inline Markdown links to the dedicated plugin page. At the origin root use [Title](/plugin?plugin=knowledge&id=overview&p.agent=AGENT&p.vault=VAULT&p.record=RECORD): URL-encode the observed stable record ID and the agent/vault from current scoped knowledge_status (not writtenByAgentId). Preserve a known Control UI base path; never guess one or invent an origin, scope or ID. If deployment/scope is unknown, use a readable title and observed ID/path instead. Outside Control UI, use only a known reachable absolute UI URL. These links open the full page, not a sidebar or source line; keep original provenance/locators beside them. Do not open automatically unless asked. Saved page bodies still use portable wikilinks.",
     );
   }
-  return [...lines, ""];
+  return lines.length ? ["## Knowledge Memory", ...lines, ""] : [];
 };

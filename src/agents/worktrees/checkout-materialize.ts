@@ -2,7 +2,11 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { root as fsRoot } from "../../infra/fs-safe.js";
-import { requireGitCommandOutput, type GitCommandOptions } from "../../infra/git-exec.js";
+import {
+  GIT_TIMEOUT_MS,
+  requireGitCommandOutput,
+  type GitCommandOptions,
+} from "../../infra/git-exec.js";
 import { withWorktreeGitConfig, type WorktreeGitPolicy } from "./checkout-git-config.js";
 import type {
   WorktreeFilesystemBackend,
@@ -202,9 +206,27 @@ export async function materializeManagedWorktree(
         options,
       );
     }
+    const { startRun: _startRun, ...lookupOptions } = options;
+    const workers = await git.run(params.destination, ["config", "--get", "checkout.workers"], {
+      ...lookupOptions,
+      input: undefined,
+      timeoutMs: GIT_TIMEOUT_MS,
+      noOutputTimeoutMs: undefined,
+    });
+    if (workers.code !== 0 && (workers.code !== 1 || workers.termination !== "exit")) {
+      throw commandError("git config checkout.workers", workers);
+    }
     const result = await git.run(
       params.destination,
-      ["read-tree", "--verbose", "--reset", "--no-recurse-submodules", "-u", params.commit],
+      [
+        ...(workers.code === 1 ? ["-c", "checkout.workers=0"] : []),
+        "read-tree",
+        "--verbose",
+        "--reset",
+        "--no-recurse-submodules",
+        "-u",
+        params.commit,
+      ],
       {
         ...options,
         env: { ...options.env, GIT_NO_LAZY_FETCH: "1" },

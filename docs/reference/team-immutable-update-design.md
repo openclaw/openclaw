@@ -319,7 +319,7 @@ families. Generalizing the independent activation owner must explicitly cover
 that interruption boundary before claiming immutable migration recovery. Existing
 package journal readers remain versioned: do not silently reinterpret an old
 pending operation with a new descriptor. The new type/schema and recovery/retention
-semantics need the [storage design checkpoint](/reference/database-schemas/storage-changes#review-checkpoint-for-material-changes)
+semantics need the [storage design checkpoint](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#review-checkpoint-for-material-changes)
 before implementation; this draft records the proposed decision, not acceptance.
 
 On restart of the updater, reconcile the durable intent against the actual

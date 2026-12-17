@@ -4136,7 +4136,7 @@ try {
         repoRoot,
         syncRoot,
         reuseMirror: canonicalProvider === "blacksmith-testbox" || canonicalProvider === "aws",
-        seedFromBase: canonicalProvider === "ascii-box",
+        seedFromBase: canonicalProvider === "ascii-box" || canonicalProvider === "aws",
         syncMainFromSource:
           canonicalProvider === "blacksmith-testbox" &&
           !checkGate.hasCheckGate &&

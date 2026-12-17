@@ -432,7 +432,8 @@ export async function submitSessionControllerSteer(
   },
 ): Promise<SessionControllerSteerResult> {
   const active = params.input.mailbox.owner.active;
-  const target = params.target ?? captureReplyMessageInjectionTarget(active);
+  const target =
+    params.target ?? captureReplyMessageInjectionTarget(active, params.options.childReport);
   if (!target) {
     return { status: "rejected", reason: active ? "injection_unavailable" : "no_active_run" };
   }
@@ -466,7 +467,7 @@ export async function steerSessionControllerOperation(params: {
   abortOnUnconfirmedTranscript?: false;
 }): Promise<SessionControllerSteerResult> {
   const { operation, ...steer } = params;
-  const target = captureReplyMessageInjectionTarget(operation);
+  const target = captureReplyMessageInjectionTarget(operation, steer.options.childReport);
   if (!operation || !target) {
     const live = operation && isCurrentSessionControllerOperation(operation) && !operation.result;
     return { status: "rejected", reason: live ? "injection_unavailable" : "no_active_run" };
