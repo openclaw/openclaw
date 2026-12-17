@@ -190,7 +190,9 @@ it("delivers an idle requester's child completion to that requester while a peer
     const researchRequests = requests.filter((body) => body.includes(parentPrompt));
     expect(researchRequests.some((body) => body.includes(childResult))).toBe(true);
     releaseOps.resolve();
+    mark("peerReleased");
     await wait(opsAccepted.runId);
+    mark("peerWaitFinished");
     const completedOpsRequests = requests.filter((body) => body.includes(opsPrompt));
     expect(completedOpsRequests.some((body) => body.includes(childResult))).toBe(false);
     type HistoryMessage = { subagentCompletions?: unknown[] };
@@ -204,6 +206,7 @@ it("delivers an idle requester's child completion to that requester while a peer
       expect.objectContaining({ runId: child.runId, sessionKey: child.childSessionKey }),
     );
     expect(JSON.stringify(messages)).not.toContain(childResult);
+    mark("requesterHistoryVerified");
   } finally {
     releaseChild.resolve();
     releaseOps.resolve();
@@ -211,5 +214,6 @@ it("delivers an idle requester's child completion to that requester while a peer
     await gateway.server.close({ reason: "subagent announce owner proof complete" });
     await server.close();
     await state.cleanup();
+    mark("cleanupFinished");
   }
 });
