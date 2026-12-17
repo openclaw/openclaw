@@ -1329,7 +1329,7 @@ describe("prepared status", () => {
         thinkingCatalog: [...catalog, modelLimits(provider, model, 128_000)],
       },
     });
-    await expectText(parts.text, [`Model: ${label}`, `Fallback: ${fallback}`], ["45k/1.0m"]);
+    await expectText(parts.text, [`Model: ${label}`, `Last reply: ${fallback}`], ["45k/1.0m"]);
     expect(parts.text).toContain("Context: 45k/128k");
   });
 
@@ -1345,7 +1345,7 @@ describe("prepared status", () => {
     ["unmatched active notice", { entry: notice({ activeModel: "fallback/other-model" }) }],
     ["stale selected notice", { entry: notice({ selectedModel: "deepseek/older-model" }) }],
   ])("does not project terminal fallback for %s", async (_name, patch) => {
-    await expectText(terminal(patch), ["Context: 45k/1.0m"], [`Fallback: ${fallback}`]);
+    await expectText(terminal(patch), ["Context: 45k/1.0m"], [`Last reply: ${fallback}`]);
   });
 
   it.each([false, true])("caps the terminal window (choice=%s)", async (choice) => {
@@ -1360,7 +1360,7 @@ describe("prepared status", () => {
         entry: { providerOverride: selected.provider, modelOverride: selected.model },
         status: { ...active, thinkingCatalog: [catalog[0]!, activeLimits] },
       }),
-      [`Fallback: ${fallback}`, `Context: 45k/${choice ? "50k" : "96k"}`],
+      [`Last reply: ${fallback}`, `Context: 45k/${choice ? "50k" : "96k"}`],
     );
   });
 
@@ -1381,7 +1381,7 @@ describe("prepared status", () => {
           },
           status: { includeTranscriptUsage: true },
         }),
-        [`Fallback: ${activeModel}`],
+        [`Last reply: ${activeModel}`],
       );
     },
   );
@@ -1394,7 +1394,7 @@ describe("prepared status", () => {
       sessionId: "terminal-fallback",
     });
     const parts = await terminal({ entry: { totalTokens: undefined, contextBudgetStatus } });
-    await expectText(parts.text, [`Fallback: ${fallback}`, "128k"]);
+    await expectText(parts.text, [`Last reply: ${fallback}`, "128k"]);
     expect(parts.text.includes("64k")).toBe(matching);
   });
 
@@ -1416,7 +1416,7 @@ describe("prepared status", () => {
       }),
     });
     if (unavailable) {
-      expect((await result).text).not.toContain("Fallback:");
+      expect((await result).text).not.toContain("Last reply:");
     } else {
       await expect(result).rejects.toBe(error);
     }
