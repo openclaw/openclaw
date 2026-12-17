@@ -663,6 +663,29 @@ describe("normalizeCompatibilityConfigValues", () => {
     },
   );
 
+  it("reports the Firecrawl setting after moving search and removing the fetch opt-out", async () => {
+    const result = await normalizeCompatibilityConfigValues({
+      tools: {
+        web: {
+          search: { firecrawl: { apiKey: "search-key" } },
+          fetch: { firecrawl: { enabled: false } },
+        },
+      },
+    });
+    expect(result.config.plugins?.entries?.firecrawl).toEqual({
+      enabled: true,
+      config: { webSearch: { apiKey: "search-key" } },
+    });
+    expect(result.config.tools?.web?.fetch).toEqual({});
+    const notice = result.changes.find((change) =>
+      change.includes("tools.web.fetch.firecrawl.enabled=false"),
+    );
+    expect(notice).toContain("plugins.entries.firecrawl.enabled=true");
+    expect(notice).toContain("tools.web.fetch.provider");
+    expect(result.changes.join(" ")).not.toContain("search-key");
+    expect((await normalizeCompatibilityConfigValues(result.config)).changes).toEqual([]);
+  });
+
   it("migrates legacy web search provider config to plugin-owned config paths", async () => {
     const res = await normalizeCompatibilityConfigValues({
       tools: {

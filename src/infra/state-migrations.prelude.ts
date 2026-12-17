@@ -29,7 +29,7 @@ export function buildUnresolvedBlockedPreludeSteps(
   invocationPurpose: LegacyStateMigrationInvocationPurpose,
 ): LegacyStateMigrationStep[] {
   const ids = [
-    ...(mode === "doctor"
+    ...(mode === "doctor" && invocationPurpose === "doctor"
       ? [
           "session-entry-state-preparation",
           "media-persistence",
@@ -190,7 +190,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
   agentDatabaseTargets: readonly { agentId: string; path: string }[];
   agentDatabaseMigrationDiscovery?: PreparedAgentDatabaseMigrationDiscovery;
   integrityCheck?: "quick" | "full";
-  reuseCleanCloseIntegrity?: boolean;
   inspectedSessionEntryPaths?: readonly string[];
   orphanSessionStores?: ReturnType<typeof inspectOrphanSessionStoreEndpoints>;
   pluginSessionStoreAgentIds: readonly string[];
@@ -259,7 +258,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
     params.inspectedSessionEntryPaths?.filter((pathname) => !versionMigrationPaths.has(pathname)),
   );
   const steps: LegacyStateMigrationStep[] = [];
-  if (params.mode === "doctor") {
+  if (params.mode === "doctor" && params.invocationPurpose === "doctor") {
     steps.push(
       sharedStep(
         "session-entry-state-preparation",
@@ -295,7 +294,6 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
       sharedStep("media-persistence", agentPersistence, agentPersistence, () =>
         migrateLegacyMediaPersistence({
           ...agentMigrationOptions,
-          reuseCleanCloseIntegrity: params.reuseCleanCloseIntegrity,
           isSessionEntryStatePrepared: (target) =>
             inspectedEntryStatePaths.has(normalizeDatabasePath(target.realPath)),
           prepareSessionEntryState: async (target) => {

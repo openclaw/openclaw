@@ -22,6 +22,7 @@ const ROTATED_TOKENS = {
   refresh_token: "secret-token",
   token_type: "Bearer",
   expires_in: 3600,
+  issuer: "https://auth.example.test",
 };
 const IDENTITY = operatorMcpOAuthIdentity("Remote Docs", "https://mcp.example.com/mcp");
 

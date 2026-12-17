@@ -843,7 +843,6 @@
   gap: 10px;
 }
 
-
 .usage-summary-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: stretch;
@@ -1661,7 +1660,6 @@
   font-size: 13px;
 }
 
-
 .usage-badges {
   margin-bottom: 2px;
 }
@@ -1874,10 +1872,7 @@
     width: 100%;
   }
 
-  .usage-toolbar--phone .usage-presets > .settings-segmented__btn,
-  .usage-filter-sheet .oc-sheet__body > .settings-segmented > .settings-segmented__btn {
-    flex: 1 1 auto;
-    justify-content: center;
+  .usage-toolbar--phone .usage-presets > .settings-segmented__btn {
     min-width: 0;
     padding-inline: var(--space-1);
   }
@@ -2068,7 +2063,6 @@
   .session-detail-header > .session-detail-stats {
     grid-column: 1 / -1;
   }
-
 }
 
 .daily-chart-legend {

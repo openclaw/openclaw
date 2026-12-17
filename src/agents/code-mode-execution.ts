@@ -10,6 +10,7 @@ import {
   requiresCodeModeCompletion,
 } from "./code-mode-bridge.js";
 import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
 import {
   usableResumeBudgetMs,
   waitForCodeModePending,
@@ -36,7 +37,6 @@ import {
   codeModeFailureMessage,
   createCodeModeApiFilesForRun,
   toToolSearchConfig,
-  type CodeModeConfig,
   type CodeModeWorkerResult,
   type PendingBridgeRequest,
 } from "./code-mode-runtime.js";

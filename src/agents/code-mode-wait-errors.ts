@@ -1,7 +1,6 @@
-import { createCodeModeCatalogBindings } from "./code-mode-catalog.js";
+import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
 import { activeRuns, resumingRunIds } from "./code-mode-state.js";
 import { isToolExecutionAllowed } from "./tool-policy-shared.js";
-import { compactToolSearchCatalogEntry } from "./tool-search-catalog.js";
 import type { ToolSearchToolContext } from "./tool-search-types.js";
 import { ToolInputError } from "./tools/common.js";
 
@@ -10,11 +9,9 @@ export function nativeProcessToolCallableName(ctx: ToolSearchToolContext): strin
     return undefined;
   }
   const entries = ctx.catalogRef?.current?.entries ?? [];
-  return createCodeModeCatalogBindings(
-    entries
-      .filter((entry) => entry.source !== "mcp")
-      .map((entry) => compactToolSearchCatalogEntry(entry)),
-  ).find((entry) => entry.id === "openclaw:core:process")?.callableName;
+  return getPreparedCodeModeCatalogBindings(entries).find(
+    ({ entry }) => entry.id === "openclaw:core:process",
+  )?.callableName;
 }
 
 function codeModeWaitRunUnavailableMessage(ctx: ToolSearchToolContext): string {

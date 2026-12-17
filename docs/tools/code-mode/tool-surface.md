@@ -145,10 +145,19 @@ When the native `process` tool is callable in the cell, it also says to collect
 the sessions with `process` `poll`/`log`, and, when more than three are running,
 that `process list` shows the rest.
 
-New `exec` and `wait` result text uses compact JSON to leave more of the context
-budget for tool data. Status, continuation, replay safety, telemetry, and
-structured `details` fields are preserved. Text inside JSON strings keeps its
-original whitespace. The TUI displays these results as literal text so Markdown
+If a completed cell called a tool but showed no result, check for effects before
+retrying. The warning does not mean the tool failed. Return or emit the receipt
+with `json()` to make the outcome visible.
+
+Completed `exec` and `wait` results reach the model as plain output text. A
+failed result is plain text too:
+`exec failed (<code>, <phase> phase, no tools ran|tools may have run): <error>`,
+followed by any output produced before the failure. Syntax errors name the line
+and column, show a short excerpt with a caret, and say when the program ends
+mid-statement. Only `waiting` results use compact JSON, so the model can read
+the `runId`. The full structured result, including `failurePhase`,
+`bridgeDispatchStarted`, and telemetry, stays in the tool result `details`.
+Text inside JSON strings keeps its original whitespace. The TUI displays these results as literal text so Markdown
 syntax and long-token formatting cannot change their values. URLs remain visible
 as text rather than becoming Markdown links.
 
@@ -171,8 +180,10 @@ and active-cell limits are unchanged. `yield_control` cannot abandon an
 unfinished required program; finish the program or cancel the owning run.
 Ordinary cells retain their existing explicit-yield behavior.
 
-Required cells collect ordinary shell commands to completion. Explicit
-`background: true` remains the opt-out for intentionally detached servers.
+Required cells wait for ordinary shell results. If a command that supports background
+continuation is still running after two minutes, the shell call returns a running
+process handle to the cell instead. Follow the guidance in that result; do not rerun
+the command. Explicit `background: true` remains the opt-out for intentionally detached servers.
 A shell `exec({awaitResults: true, ...})` or `agents_wait({awaitResults: true, ...})`
 inside an ordinary cell also makes that cell required, as does any native
 `ask_user` or `secrets({action: "request", ...})` call, so a pending question

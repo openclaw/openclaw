@@ -98,6 +98,7 @@ type PluginUninstallPlanResult =
       ok: true;
       config: OpenClawConfig;
       pluginId: string;
+      runtimePluginIds: string[];
       actions: UninstallActions;
       directoryRemoval: PluginUninstallDirectoryRemoval | null;
     }
@@ -149,7 +150,10 @@ function resolveUninstallDirectoryRemoval(params: {
   }
 
   if (params.extensionsDir && isUninstallPathInsideOrEqual(params.extensionsDir, configuredPath)) {
-    return { target: configuredPath };
+    const isExtensionsRoot =
+      resolveComparableUninstallPath(params.extensionsDir) ===
+      resolveComparableUninstallPath(configuredPath);
+    return { target: isExtensionsRoot ? defaultPath : configuredPath };
   }
 
   const recordedManagedPath = resolveRecordedManagedInstallPath({
@@ -391,6 +395,7 @@ export function planPluginUninstall(params: UninstallPluginParams): PluginUninst
     ok: true,
     config: newConfig,
     pluginId,
+    runtimePluginIds,
     actions,
     directoryRemoval: deleteFiles
       ? resolveUninstallDirectoryRemoval({

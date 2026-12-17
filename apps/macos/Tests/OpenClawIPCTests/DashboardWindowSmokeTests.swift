@@ -73,7 +73,7 @@ private final class DashboardWindowGestureSpy: NSWindow {
 struct DashboardWindowSmokeTests {
     @Test func `dashboard pane preserves the frame assigned by a docked inspector`() {
         let webView = NSView()
-        let pane = BrowserProfileImportBannerView.makeDashboardPane(webView: webView)
+        let pane = DashboardWindowController.makeDashboardPane(webView: webView)
         pane.setFrameSize(NSSize(width: 1000, height: 700))
         pane.layoutSubtreeIfNeeded()
         #expect(webView.frame == pane.bounds)
@@ -915,6 +915,12 @@ extension DashboardWindowSmokeTests {
             url: server.websocketURL(""),
             token: "device-token",
             password: nil))
+
+        let webView = try #require(manager._testController()?.webView)
+        let pane = try #require(webView.superview)
+        webView.removeFromSuperview()
+        #expect(pane.constraints.isEmpty, "WebKit restores the pane’s remaining constraints on fullscreen exit")
+
         await manager.handleEndpointState(.connecting(mode: .remote, detail: "Connecting…"))
         await manager.handleEndpointState(.unavailable(mode: .remote, reason: "tunnel down"))
 

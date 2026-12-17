@@ -37,6 +37,13 @@ import {
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
 import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { collectForRetentionCheck } from "../../../test-utils/retention.js";
+import {
+  addSession,
+  deleteSession,
+  markExited,
+  markProcessAwaitedByYield,
+} from "../../bash-process-registry.js";
+import { createProcessSessionFixture } from "../../bash-process-registry.test-helpers.js";
 import { isSubagentRegistryWriteCommand } from "../../subagent-test-fixtures.test-helpers.js";
 import { mutateRequesterCompletionBatch } from "../completion/subagent-completion-admission.store.js";
 import { resolveSubagentSessionAttachmentRootDir } from "../subagent-attachment-paths.js";
@@ -529,6 +536,45 @@ it("serializes opposite multi-row orders without a lock-order deadlock", async (
     "first/second",
     "first/second",
   ]);
+});
+
+it("finishes committed Stop cleanup before reporting a failed durable wake write", async () => {
+  const child = entry("wake-write-failure", {
+    childAgentId: "main",
+    execution: { status: "running", startedAt: 1, suppressSessionEffects: true },
+  });
+  await register(child);
+  const service = createProcessSessionFixture({ id: "wake-write-failure", backgrounded: true });
+  service.agentId = child.childAgentId;
+  service.sessionKey = child.childSessionKey;
+  service.independentService = true;
+  const failure = new Error("wake write failed");
+  service.durable = {
+    observe: async () => {},
+    cancel: vi.fn(),
+    remove: vi.fn(),
+    finalize: async () => {},
+    drain: async () => {},
+    setWakeRetired: async () => {
+      throw failure;
+    },
+  };
+  addSession(service);
+  try {
+    await markProcessAwaitedByYield(service, child.runId);
+    const options = createSubagentManagerTestOptions(subagentRuns, async () => {
+      throw new Error("unexpected Gateway call");
+    });
+    const cleanup = vi.spyOn(options, "completeCleanupBookkeeping");
+    const manager = createSubagentRunManager(options);
+    await expect(manager.markSubagentRunTerminated({ runId: child.runId })).rejects.toBe(failure);
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(stored(child.runId)?.suppressAnnounceReason).toBe("killed");
+    expect(service.durable.cancel).not.toHaveBeenCalled();
+  } finally {
+    markExited(service, 0, null, "completed");
+    deleteSession(service.id);
+  }
 });
 
 it("settles a plugin-origin requester cohort and killed-child cleanup during shutdown drain", async () => {

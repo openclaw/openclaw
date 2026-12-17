@@ -13,7 +13,7 @@ import { createExtensionRuntime } from "../../src/agents/sessions/extensions/loa
 import type { Extension } from "../../src/agents/sessions/extensions/types.js";
 import type { ModelRegistry } from "../../src/agents/sessions/model-registry.js";
 import type { SessionManager } from "../../src/agents/sessions/session-manager.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -97,8 +97,7 @@ const wallMs = performance.now() - started;
 const cpu = process.threadCpuUsage(cpuStart);
 let allocatedBytes: number | undefined;
 if (values.allocations) {
-  const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  allocatedBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+  allocatedBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
   inspector.disconnect();
 }
 await setImmediate();

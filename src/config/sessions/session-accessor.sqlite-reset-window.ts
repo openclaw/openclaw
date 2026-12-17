@@ -469,7 +469,7 @@ export function resolveVisibleMessagePositions(
   };
 }
 
-function selectVisibleMessageRanges(
+export function selectVisibleMessageRanges(
   projection: CurrentTranscriptProjection,
   start: number,
   endExclusive: number,

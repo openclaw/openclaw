@@ -118,6 +118,18 @@ describe("tunnel child supervisor", () => {
     );
   });
 
+  it("preserves a relay connection diagnostic across child IPC", async () => {
+    const { supervisor } = setup("relay-error");
+    supervisor.start();
+    await vi.waitFor(() =>
+      expect(supervisor.status()).toMatchObject({
+        state: "running",
+        relayOnline: false,
+        relayError: expect.stringContaining("relay_urls"),
+      }),
+    );
+  });
+
   it("runs the child at a lower CPU priority than the Gateway", async () => {
     const { supervisor } = setup("ok");
     supervisor.start();

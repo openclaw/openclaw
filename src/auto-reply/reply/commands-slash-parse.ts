@@ -19,11 +19,13 @@ export function resolveSlashCommandName(commandBody: string): string | null {
   return match?.[1]?.toLowerCase() ?? null;
 }
 
+export const SEND_POLICY_COMMAND_PATTERN = /^\/send(?:\s+([a-zA-Z]+))?\s*$/i;
+
 export function parseSendPolicyCommandBody(normalized: string): {
   hasCommand: boolean;
   mode?: "allow" | "deny" | "inherit";
 } {
-  const match = normalized.match(/^\/send(?:\s+([a-zA-Z]+))?\s*$/i);
+  const match = normalized.match(SEND_POLICY_COMMAND_PATTERN);
   if (!match) {
     return { hasCommand: false };
   }

@@ -313,7 +313,6 @@ describe("context advancement through embedded attempt guards", () => {
           toolResultMaxChars: promptContext.promptToolResultMaxChars,
           toolResultPromptProjectionState: sessionPromptState.toolResults,
           trajectoryRecorder: null,
-          transcriptLeafId: null,
           transcriptPrompt: promptContext.promptForSession,
         });
         expect(modelRequests).toHaveLength(3);
