@@ -11,6 +11,7 @@ import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import type { TelegramThreadControl } from "./action-names.js";
 import { getTelegramRuntime } from "./runtime.js";
 import type { TelegramThreadSpec } from "./thread-spec.js";
+import { pendingTelegramTopicRetirements, type TelegramTopicCacheObservation } from "./topic-discovery-state.js";
 import { resolveTelegramAccountBotId } from "./token.js";
 
 const TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES = 2_048;
@@ -46,17 +47,13 @@ type CachedTopic = TopicEntry & { retired?: true };
 type TopicNameStore = Map<string, CachedTopic>;
 
 type AccountTopicScope = {
+  accountId: string;
   accountScope: string;
   cacheId: string;
   owner: string;
   botUserId?: number;
 };
 export type TelegramTopicCacheScope = string | AccountTopicScope;
-
-export type TelegramTopicCacheObservation = {
-  cacheId: string;
-  privateTopic?: { stored: string | null; memory: string | null };
-};
 
 function contentRevision(entry?: TopicEntry) {
   return entry ? (entry.contentRevision ?? String(entry.updatedAt)) : null;
@@ -119,6 +116,7 @@ export function resolveTelegramTopicNameCacheScope(params: {
   });
   const accountScope = resolveTelegramAccountTopicCacheScope(scope, accountId);
   return {
+    accountId,
     accountScope,
     cacheId: topicCacheId(accountScope),
     owner: scope,
@@ -239,6 +237,44 @@ function nextUpdatedAt(state: TopicNameStoreState): number {
   return state.lastUpdatedAt;
 }
 
+function unattributed(entry: CachedTopic | undefined) {
+  return entry !== undefined && !entry.retired && entry.botUserId === undefined;
+}
+
+function hasUnattributedTopic(state: TopicNameStoreState, chatId: string) {
+  const prefix = cacheKey(chatId, "");
+  for (const [key, entry] of state.store) {
+    if (key.startsWith(prefix) && unattributed(entry)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function retirePendingTopics(
+  state: TopicNameStoreState,
+  scope: TelegramTopicCacheScope | undefined,
+  chatId: string,
+  key?: string,
+) {
+  if (typeof scope !== "object" || chatId.startsWith("-")) {
+    return;
+  }
+  if (key ? !unattributed(state.store.get(key)) : !hasUnattributedTopic(state, chatId)) {
+    return;
+  }
+  // The deletion receipt commits before cache cleanup. On restart a replacement
+  // bot must not inherit the old name if the cache write never completed.
+  for await (const saved of pendingTelegramTopicRetirements(scope.accountId, chatId, state.cacheId)) {
+    const id = cacheKey(chatId, saved.threadId);
+    const entry = state.store.get(id);
+    const revision = contentRevision(entry);
+    if (entry && unattributed(entry) && (revision === saved.stored || revision === saved.memory)) {
+      state.store.set(id, { ...entry, retired: true });
+    }
+  }
+}
+
 function topicForBot(entry: CachedTopic | undefined, scope?: TelegramTopicCacheScope) {
   if (entry?.retired) {
     return undefined;
@@ -259,6 +295,7 @@ export async function updateTopicMetadata(
     const key = cacheKey(chatId, threadId, observation === "direct-messages");
     const direct = !String(chatId).startsWith("-");
     const botUserId = direct && typeof scope === "object" ? scope.botUserId : undefined;
+    await retirePendingTopics(state, scope, String(chatId), key);
     const previous = state.store.get(key);
     const existing = topicForBot(previous, scope);
     const writesDetails = Object.keys(patch).length > 0;
@@ -347,6 +384,7 @@ export async function readTelegramTopicSnapshot(
 ) {
   const state = getTopicStoreState(scope);
   await hydrateTopicStoreState(state);
+  await retirePendingTopics(state, scope, chatId);
   const prefix = cacheKey(chatId, "", kind === "direct-messages");
   const entries = new Map<number, Readonly<TopicEntry>>();
   for (const [key, entry] of state.store) {
@@ -514,7 +552,11 @@ export async function getTopicMetadata(
       return await updateTopicMetadata(chatId, threadId, {}, keyScope, "edit", observed);
     } catch (error) {
       logVerbose(`telegram: could not refresh topic metadata: ${String(error)}`);
-      return topicForBot(state.store.get(key), keyScope);
+      const entry = state.store.get(key);
+      if (typeof keyScope === "object" && !String(chatId).startsWith("-") && unattributed(entry)) {
+        return undefined;
+      }
+      return topicForBot(entry, keyScope);
     }
   };
   const creator = owner ? await read(owner, "creator") : undefined;

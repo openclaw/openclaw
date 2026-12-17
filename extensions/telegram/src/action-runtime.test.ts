@@ -998,6 +998,75 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it("hides a pending deletion across restart and keeps a replacement bot observation", async () => {
+    const telegram = cfg.channels!.telegram!;
+    telegram.actions = { deleteForumTopic: true };
+    telegram.botToken = "123456:original";
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: 456, type: "private" } : true;
+    const accountId = "default";
+    const source = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+    const stateApi = getTelegramRuntime().state;
+    const namespace = `telegram.topic-name-cache.${source.cacheId}`;
+    const cache = stateApi.openKeyedStoreV2({ namespace, maxEntries: 2048 });
+    const old = { name: "Earlier", updatedAt: 17, observedAt: 16 };
+    await cache.register("456:77", old);
+    await cache.register("456:78", old);
+    const remove = () =>
+      invoke(
+        "thread-delete",
+        { to: "456:topic:77", confirmDelete: "default:bot:123456:456:topic:77" },
+        admin,
+      );
+    const open = stateApi.openKeyedStoreV2.bind(stateApi);
+    const fail = vi.spyOn(stateApi, "openKeyedStoreV2").mockImplementation((options, authority) => {
+      const store = open(options, authority);
+      if (options.namespace === namespace) {
+        vi.spyOn(store, "compareAndApply").mockRejectedValueOnce(new Error("cleanup interrupted"));
+      }
+      return store;
+    });
+    try {
+      expect((await remove()).details).toMatchObject({
+        deleted: true,
+        warning: expect.stringMatching(/cached.*retry local cleanup/),
+      });
+    } finally {
+      fail.mockRestore();
+    }
+    expect(await cache.lookup("456:77")).toEqual(old);
+    telegram.botToken = "654321:replacement";
+    const current = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+    const list = async () =>
+      (await prepareTelegramThreadListing({
+        cfg,
+        accountId,
+        agentId: "main",
+        parent: "456",
+        ...directoryContext,
+      })).entries;
+    const sibling = { kind: "user", id: "456:topic:78", name: old.name };
+    expect.soft(await list()).toEqual([sibling]);
+    resetTelegramTopicNameCacheForTest();
+    expect.soft(await list()).toEqual([sibling]);
+    resetTelegramTopicNameCacheForTest();
+    expect.soft(await getTopicMetadata("456", 77, current)).toBeUndefined();
+    resetTelegramTopicNameCacheForTest();
+    const fresh = await getTopicMetadata("456", 77, current, "observe");
+    expect(fresh).toMatchObject({ botUserId: 654321, observedAt: expect.any(Number) });
+    expect(fresh?.name).toBeUndefined();
+    telegram.botToken = "123456:rotated";
+    expect((await remove()).details).toMatchObject({ alreadyDeleted: true });
+    resetTelegramTopicNameCacheForTest();
+    telegram.botToken = "654321:replacement";
+    expect((await readTelegramTopicSnapshot("456", current)).get(77)).toEqual(fresh);
+    const afterReplay = await list();
+    expect(afterReplay).toHaveLength(2);
+    expect(afterReplay).toContainEqual(sibling);
+    expect(afterReplay).toContainEqual({ kind: "user", id: "456:topic:77", name: undefined });
+    expect(requests.map((r) => r.method)).toEqual(["getChat", "deleteForumTopic"]);
+  });
+
   it("discovers a confirmed private send after bot replacement without copying old details", async () => {
     const telegram = cfg.channels!.telegram!;
     const accountId = "default";
