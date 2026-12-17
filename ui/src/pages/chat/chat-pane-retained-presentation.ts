@@ -56,6 +56,7 @@ import {
   isThreadPresentationFocused,
   resetTranscriptSession,
 } from "./components/chat-thread-interactions.ts";
+import { chatDraftForPersistence } from "./input-history.ts";
 import { activeQueuedMessageEdit } from "./queued-message-edit.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
 
@@ -644,9 +645,10 @@ export abstract class ChatPaneRetainedPresentation extends ChatPaneBoard {
     if (persistResult.status === "storage-failed") {
       const scope = this.chatState.composerPersistence.scopeForRouteSwitch();
       if (scope) {
+        const draft = chatDraftForPersistence(state);
         storeChatComposerMemoryFallback(state, scope, {
-          message: state.chatMessage,
-          mentions: state.chatMentions,
+          message: draft.chatMessage,
+          mentions: draft.chatMentions,
           goalMode: state.chatGoalDraftMode,
           replyTarget: state.chatReplyTarget,
           attachments: state.chatAttachments,

@@ -17,6 +17,7 @@ import {
   normalizeOptionalString as trimToUndefined,
   readStringField,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { MINIMAX_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const DEFAULT_MINIMAX_TTS_BASE_URL = "https://api.minimax.io";
 const MINIMAX_TTS_MODELS = [
@@ -91,7 +92,7 @@ function normalizeMinimaxProviderConfig(rawConfig: Record<string, unknown>, cfg?
     voiceId:
       trimToUndefined(raw?.voiceId) ??
       trimToUndefined(process.env.MINIMAX_TTS_VOICE_ID) ??
-      "English_expressive_narrator",
+      MINIMAX_SPEECH_DEFAULTS.voice,
     speed: normalizeMinimaxSpeed(raw?.speed),
     vol: normalizeMinimaxVolume(raw?.vol),
     pitch: normalizeMinimaxPitch(raw?.pitch),
@@ -246,6 +247,8 @@ export function buildMinimaxSpeechProvider({
         await import("openclaw/plugin-sdk/ssrf-runtime");
       const { assertMinimaxBaseResp, normalizeMinimaxHexAudio } =
         await import("./media-provider-runtime.js");
+      // Keep file metadata and the voice-note decoder aligned with the requested audio bytes.
+      const { outputFormat } = MINIMAX_SPEECH_DEFAULTS;
       let audioBuffer: Buffer;
       const { response, release } = await fetchWithSsrFGuard({
         url: `${config.baseUrl}/v1/t2a_v2`,
@@ -262,11 +265,11 @@ export function buildMinimaxSpeechProvider({
             output_format: "hex",
             voice_setting: {
               voice_id: overrides.voiceId ?? config.voiceId,
-              speed: overrides.speed ?? config.speed ?? 1,
+              speed: overrides.speed ?? config.speed ?? MINIMAX_SPEECH_DEFAULTS.speed,
               vol: overrides.vol ?? config.vol ?? 1,
               pitch: overrides.pitch ?? config.pitch ?? 0,
             },
-            audio_setting: { format: "mp3", sample_rate: 32000 },
+            audio_setting: { format: outputFormat, sample_rate: 32000 },
           }),
         },
         timeoutMs: safeTimeoutMs,
@@ -289,7 +292,7 @@ export function buildMinimaxSpeechProvider({
         const { transcodeAudioBufferToOpus } = await import("openclaw/plugin-sdk/media-runtime");
         const opusBuffer = await transcodeAudioBufferToOpus({
           audioBuffer,
-          inputExtension: "mp3",
+          inputExtension: outputFormat,
           tempPrefix: "tts-minimax-",
           timeoutMs: req.timeoutMs,
         });
@@ -302,8 +305,8 @@ export function buildMinimaxSpeechProvider({
       }
       return {
         audioBuffer,
-        outputFormat: "mp3",
-        fileExtension: ".mp3",
+        outputFormat,
+        fileExtension: `.${outputFormat}`,
         voiceCompatible: false,
       };
     },

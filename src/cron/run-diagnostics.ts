@@ -5,7 +5,7 @@ import {
   isEmbeddedRunTerminalToolFailure,
 } from "../agents/embedded-agent-runner/terminal-tool-failure.js";
 import { isExecLikeToolName } from "../agents/tool-error-summary.js";
-import { isToolAllowedByPolicyName } from "../agents/tool-policy-match.js";
+import { isRuntimeToolAllowed, isToolAllowedByPolicyName } from "../agents/tool-policy-match.js";
 import { normalizeToolPolicyName as normalizePolicyToolName } from "../agents/tool-policy.js";
 import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import { redactSensitiveText } from "../logging/redact.js";
@@ -32,7 +32,7 @@ const MISSING_WEB_SEARCH_PROVIDER_DIAGNOSTIC_MESSAGE =
 
 export function toolsAllowRequestsWebSearch(toolsAllow?: ToolGrant): boolean {
   if (isExactToolGrant(toolsAllow)) {
-    return toolsAllow.allow.includes(WEB_SEARCH_TOOL_NAME);
+    return isRuntimeToolAllowed(WEB_SEARCH_TOOL_NAME, toolsAllow);
   }
   const explicitAllow = (toolsAllow ?? []).filter(
     (entry) => normalizePolicyToolName(entry) !== "*",

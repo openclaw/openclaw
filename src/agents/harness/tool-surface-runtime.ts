@@ -1,6 +1,5 @@
 import type { AgentToolSurfacePresentation } from "../../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
-import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { finalizeAgentToolAvailability } from "../agent-tool-availability.js";
 import type { HookContext } from "../agent-tools.before-tool-call.js";
@@ -50,7 +49,7 @@ export type AgentHarnessToolSurfaceRuntimeParams = Omit<
   supportsDeferredToolCalls?: boolean;
   prompt?: string;
   runId?: string;
-  runtimeToolAllowlist?: ToolGrant<readonly string[]>;
+  runtimeToolAllowlist?: readonly string[];
   preparedToolOverrideAllowlist?: readonly string[];
   sessionId?: string;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
@@ -90,10 +89,8 @@ export function prepareAgentHarnessToolSurface(
   };
   const plan: PreparedPlan = {
     codeModeConfig: Object.freeze(resolveCodeModeConfig(params.config)),
-    codeModeControlsEnabled:
-      presentation.codeMode.enabled && !isExactToolGrant(input.runtimeToolAllowlist),
-    toolSearchControlsEnabled:
-      presentation.toolSearch.enabled && !isExactToolGrant(input.runtimeToolAllowlist),
+    codeModeControlsEnabled: presentation.codeMode.enabled,
+    toolSearchControlsEnabled: presentation.toolSearch.enabled,
     toolSearchConfig: boundPreparedToolSearchConfig(presentation.toolSearch),
     toolSearchProfileDefaults: undefined,
     toolSearchRuntimeConfig: {
@@ -150,8 +147,7 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     toolSearchControlsEnabled || codeModeControlsEnabled ? params.executeTool : undefined;
   let runtimePreserveToolNames: string[] | undefined;
   const preserveRuntimeTools = () =>
-    (runtimePreserveToolNames ??=
-      resolvePreserveToolNames?.(toolGrantNames(runtimeToolAllowlist)) ?? []);
+    (runtimePreserveToolNames ??= resolvePreserveToolNames?.(runtimeToolAllowlist) ?? []);
   const compactTools = (
     tools: AnyAgentTool[],
     options: {
@@ -200,9 +196,10 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
           codeModeSkills,
         })
       : [];
-    const controls = gateParticipation
-      ? createdControls.map((tool) => gateParticipation(tool) ?? tool)
-      : createdControls;
+    const controls =
+      gateParticipation && !codeModeControlsEnabled
+        ? createdControls.map((tool) => gateParticipation(tool) ?? tool)
+        : createdControls;
     const compacted = applyAgentToolSurfaceCatalog({
       ...params,
       tools: [...controls, ...effectiveTools],

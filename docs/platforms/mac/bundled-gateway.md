@@ -54,6 +54,8 @@ from claiming the default. No configuration or Gateway state is moved or merged.
 For a different installation, use its full command path, for example
 `~/.openclaw-<profile>/bin/openclaw qr`. Explicit `--profile` flags and inherited
 `OPENCLAW_PROFILE` override the launcher default.
+Terminal commands start with the bundled CLI. If the updater has configured that copy
+to forward commands, they also follow the selected release.
 
 Apps running from Downloads, Desktop, a disk image, or a temporary directory
 such as `/tmp` do not change shell profiles. The app preserves operator-created
@@ -164,6 +166,34 @@ Enabling an existing service from the app preserves its saved runtime pin.
 If the pin is invalid, enabling fails with the CLI error; reinstall explicitly with
 `--runtime` or `--runtime-path` to replace the saved pin.
 Disabling it uninstalls the LaunchAgent, which removes the pin.
+
+New app-managed background services append the profile’s CLI directory to
+`PATH` so other tools keep their priority. When a plugin runs `openclaw` by
+name through the verified app launcher, it uses the build serving the Gateway,
+even during an update or after rollback. The launcher takes priority over a
+competing `openclaw` beside the pinned runtime. If the service selects your
+own CLI instead, plugins use that command. Relative CLI directories are
+resolved from the service’s working directory.
+
+To restore CLI lookup on an older service, **update OpenClaw.app first**.
+Reopen the affected profile so the app can refresh its launcher. Reinstalling
+the service alone can leave the old launcher in place. If the app can’t verify
+the saved startup command, follow [Manual recovery](#manual-recovery) instead.
+
+For the default profile, check the launcher before reinstalling. For a named
+profile such as `work`, use `~/.openclaw-work/bin/openclaw` and `--profile work`.
+
+```bash
+cli=~/.openclaw/bin/openclaw
+if grep -Fq 'OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1' "$cli"; then
+  "$cli" --profile default gateway install --force
+else
+  echo "Launcher not refreshed. Check the profile and retry setup in OpenClaw.app."
+fi
+```
+
+If the check fails, use **Retry setup** in the updated app. Keep any custom
+launcher you installed yourself. The app leaves those files alone.
 
 In service mode:
 

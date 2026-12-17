@@ -15,6 +15,7 @@ import * as profileWrites from "../../state/user-profile-writes.js";
 import { readStoredClaw, writeStoredClaw } from "../openclaw-id/claw-store.js";
 import { linkedClaw, serviceFor, TEST_K_SRV } from "../openclaw-id/openclaw-id.test-support.js";
 import { setOpenClawIdTunnelPrincipalLookup } from "../openclaw-id/tunnel-principal.js";
+import { startExactAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import {
   createContext,
@@ -187,20 +188,13 @@ it("uses member administrator authority without changing named-role callers", as
       if (membership) {
         client.internal = { openclawIdPrincipal: principal };
       }
-      const respond = vi.fn();
-      await handleGatewayRequest({
-        req: {
-          type: "req",
-          id: "member-admin",
-          method: "users.setRole",
-          params: { profileId: other.id, role: "reader" },
-        },
-        context,
-        respond,
-        client,
-        isWebchatConnect: () => false,
-        extraHandlers: usersHandlers,
-      });
+      const { request, respond } = startExactAuthorizationRequest(
+        "users.setRole",
+        { profileId: other.id, role: "reader" },
+        { context, client, extraHandlers: usersHandlers },
+        "member-admin",
+      );
+      await request;
       expect(respond.mock.calls[0]?.[0], `${profileId}:${membership}`).toBe(allowed);
     }
   } finally {

@@ -8,7 +8,7 @@ import { monotonicNow } from "../shared/monotonic-time.js";
 import { truncateUtf16Safe } from "../utils.js";
 import { ABSOLUTE_DEADLINE_EXPIRED, awaitWithinDeadline } from "../utils/absolute-deadline.js";
 import { createTranscriptAutoStartRetry } from "./auto-start-retry.js";
-import { createTranscriptsStore, stopTranscriptCapture } from "./capture-operations.js";
+import { stopTranscriptCapture } from "./capture-operations.js";
 import { activeSessions, TranscriptStartError } from "./capture-startup.js";
 import {
   createTranscriptSessionId,
@@ -23,7 +23,7 @@ import { resolveTranscriptsConfig, type ResolvedTranscriptsAutoStartConfig } fro
 import { beginConfiguredTranscriptStarts } from "./configured-start-status.js";
 import type { TranscriptOccupancyWatchHandle } from "./provider-types.js";
 import { sanitizeTranscriptSourceLocator, sourceFromParams } from "./source-locator.js";
-import { transcriptSessionSelector } from "./store.js";
+import { createTranscriptsStore, transcriptSessionSelector } from "./store.js";
 import type { TranscriptSourceLocator } from "./types.js";
 
 const AUTO_START_RETRY_ATTEMPTS = 12;
@@ -204,7 +204,7 @@ function startTranscriptsAutoStartEntry(
   getConfig: () => OpenClawConfig | undefined,
 ) {
   let stopped = false;
-  const store = createTranscriptsStore(ctx);
+  const store = createTranscriptsStore(ctx.stateDir);
   const timers = new Set<Timer>();
   let watcher: TranscriptOccupancyWatchHandle | undefined;
   let watchRegistration: Promise<void> | undefined;

@@ -1,3 +1,4 @@
+import type { SessionPermissionMode } from "../../../packages/gateway-protocol/src/schema/sessions-row.js";
 import {
   assertAdmittedRunOperatorAuthority,
   type AdmittedRunOperatorAuthority,
@@ -75,6 +76,7 @@ const targetScopes = resolveGlobalSingleton(
         env?: NodeJS.ProcessEnv;
         operatorAuthority?: AdmittedRunOperatorAuthority;
         operatorSource?: RestartRecoveryOperatorSource;
+        permissionCeiling?: SessionPermissionMode;
         hasOriginatingCaller?: true;
         scheduledOrigin?: true;
         producingRunModel?: ModelRef;
@@ -130,6 +132,8 @@ export async function captureSessionEventTargetForHost(
     producerPolicy?: Readonly<Pick<SessionEventTarget, "toolsAllow" | "settings">>;
     operatorAuthority?: AdmittedRunOperatorAuthority;
     operatorSource?: RestartRecoveryOperatorSource;
+    /** Mode of the narrower session whose request this event resumes. */
+    permissionCeiling?: SessionPermissionMode;
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
@@ -308,6 +312,7 @@ export async function captureSessionEventTargetForHost(
       env,
       operatorAuthority,
       operatorSource: options.operatorSource,
+      permissionCeiling: options.permissionCeiling,
       scheduledOrigin,
       producingRunModel,
       requesterOrigin,
@@ -549,6 +554,12 @@ export function readSessionEventTargetOperatorAuthority(
   return targetScopes.get(target)?.operatorAuthority;
 }
 
+export function readSessionEventTargetPermissionCeiling(
+  target: SessionEventTarget,
+): SessionPermissionMode | undefined {
+  return targetScopes.get(target)?.permissionCeiling;
+}
+
 export function readSessionEventTargetScheduledRequesterRef(
   target: SessionEventTarget,
 ): Exclude<ScheduledRequesterRef, { kind: "unknown" }> | undefined {
@@ -649,6 +660,7 @@ export function combineSessionEventTargetsForHost(
       target.lifecycleRevision !== first.lifecycleRevision ||
       target.chatType !== first.chatType ||
       targetScopes.get(target)?.operatorSource !== targetScopes.get(first)?.operatorSource ||
+      targetScopes.get(target)?.permissionCeiling !== targetScopes.get(first)?.permissionCeiling ||
       readSessionEventTargetOperatorAuthority(target) !==
         readSessionEventTargetOperatorAuthority(first) ||
       hasSessionEventOriginatingCaller(target) !== hasSessionEventOriginatingCaller(first) ||

@@ -17,12 +17,10 @@ const sharedInteractionEntries = new Set([
 ]);
 const chatInteractionEntries = new Set([
   "ui/src/pages/chat/chat-composer-capability-host.tsx",
-  "ui/src/pages/chat/components/chat-context-breakdown.tsx",
   "ui/src/components/markdown-live.ts",
   "ui/src/pages/chat/chat-send-delivery.runtime.ts",
   "ui/src/pages/chat/chat-live-events.runtime.ts",
   "ui/src/pages/chat/tool-stream.ts",
-  "ui/src/pages/chat/chat-command-dispatch.runtime.ts",
 ]);
 const offlineEntries = new Set([
   "ui/src/components/login-gate-solid.tsx",

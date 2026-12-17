@@ -220,18 +220,35 @@ describe("ollama compaction policy", () => {
     expected: undefined,
   } as const;
   it.each([
-    { ...localRoute, providerBaseUrl: cloudBaseUrl },
-    { ...localRoute, baseUrl: cloudBaseUrl, providerBaseUrl: localBaseUrl, expected: "off" },
+    { ...localRoute, providerBaseUrl: cloudBaseUrl, output: undefined, reservation: 8_192 },
+    {
+      ...localRoute,
+      providerBaseUrl: cloudBaseUrl,
+      output: -1,
+      reservation: { maxTokens: null, contextWindow: 7_000 },
+    },
+    {
+      ...localRoute,
+      baseUrl: cloudBaseUrl,
+      providerBaseUrl: localBaseUrl,
+      expected: "off",
+      output: 3_000,
+      reservation: 3_000,
+    },
   ] as const)(
-    "prepares compaction thinking for $provider/$id at $baseUrl ($api)",
-    ({ expected, ...route }) => {
+    "prepares compaction thinking and output for $provider/$id at $baseUrl ($api)",
+    async ({ expected, ...route }) => {
       const provider = registerProviders({}).find((entry) => entry.id === route.provider);
       const model: ProviderRuntimeModel = {
         provider: route.provider,
         api: route.api,
         baseUrl: route.baseUrl,
         ...createModel(route.id, route.id, { reasoning: true, contextWindow: 32_768 }),
-        params: { think: true },
+        params: {
+          think: true,
+          num_predict: route.output,
+          num_ctx: route.output === -1 ? 7_000 : undefined,
+        },
       };
       const config =
         "providerBaseUrl" in route
@@ -247,6 +264,23 @@ describe("ollama compaction policy", () => {
           config,
         }) ?? model;
       expect(resolved.compactionThinkingDefault).toBe(expected);
+      expect(await provider.resolveRequestOutputTokens?.(model, {})).toEqual(route.reservation);
+      if (route.output === -1) {
+        const structured = { ...model, params: { ...model.params, format: { type: "object" } } };
+        expect(
+          await provider.resolveRequestOutputTokens?.(structured, { maxTokens: 1_200 }),
+        ).toEqual(route.reservation);
+        expect(
+          await provider.resolveRequestOutputTokens?.(structured, {
+            maxTokens: 1_200,
+            hasTools: true,
+          }),
+        ).toEqual({
+          maxTokens: 1_200,
+          contextWindow: 7_000,
+          omitsResponseFormat: true,
+        });
+      }
       expect(resolved).toMatchObject(model);
       expect(model).not.toHaveProperty("compactionThinkingDefault");
     },
@@ -867,6 +901,77 @@ describe("ollama plugin", () => {
     expect(discoveryMock).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps exact show metadata on the matching server before probing configured refs", async () => {
+    const alternate = "http://localhost:12434";
+    const compatible = `${localBaseUrl}/v1`;
+    const config = {
+      ...configuredRefs("ollama/unrelated"),
+      ...ollamaConfig({
+        baseUrl: localBaseUrl,
+        models: [
+          { ...createModel("other", "Other"), baseUrl: alternate },
+          { ...createModel("same", "Same"), baseUrl: compatible, api: "openai-completions" },
+        ],
+      }),
+    };
+    showMock.mockResolvedValue({ parameterCount: 500_000_000 });
+    const rows = await augmentCatalog(registerProvider(), {
+      config,
+      entries: [
+        { provider: "ollama", id: "other", name: "Other", baseUrl: alternate },
+        { provider: "ollama", id: "unrelated", name: "Different host", baseUrl: alternate },
+        { provider: "ollama", id: "same", name: "Other variant", baseUrl: alternate },
+        { provider: "ollama", id: "same", name: "Same", baseUrl: compatible },
+      ],
+    });
+    expect(showMock.mock.calls).toEqual([[localBaseUrl, "same", {}]]);
+    expect(rows).toMatchObject([
+      { id: "same", baseUrl: compatible, api: "openai-completions", parameterCount: 500_000_000 },
+    ]);
+  });
+
+  it("probes the first incomplete variant per ID in reference then discovery order", async () => {
+    const complete = {
+      provider: "ollama",
+      name: "Native",
+      api: "ollama",
+      baseUrl: localBaseUrl,
+      parameterCount: 70_000_000_000,
+      contextWindow: 128_000,
+      reasoning: false,
+      input: ["text"],
+      compat: { supportsTools: false },
+    };
+    const compatible = {
+      provider: "ollama",
+      name: "Compatible",
+      api: "openai-completions",
+      baseUrl: `${localBaseUrl}/v1`,
+    };
+    showMock.mockResolvedValue({ parameterCount: 500_000_000 });
+    const rows = await augmentCatalog(registerProvider(), {
+      config: configuredRefs("ollama/explicit"),
+      entries: [
+        { ...complete, id: "first-complete" },
+        { ...compatible, id: "first-incomplete" },
+        { ...complete, id: "first-incomplete" },
+        { ...compatible, id: "first-complete" },
+        { ...compatible, id: "two-incomplete" },
+        { ...complete, id: "two-incomplete", parameterCount: undefined },
+        { ...complete, id: "explicit" },
+        { ...complete, id: "skipped" },
+      ],
+    });
+    const expected = ["explicit", "first-incomplete", "first-complete", "two-incomplete"];
+    expect(showMock.mock.calls).toEqual(expected.map((id) => [localBaseUrl, id, {}]));
+    expect(rows).toMatchObject(
+      expected.map((id) => {
+        const { name, api, baseUrl } = id === "explicit" ? complete : compatible;
+        return { id, name, api, baseUrl, parameterCount: 500_000_000 };
+      }),
+    );
+  });
+
   it("reconciles configured refs and incomplete catalog rows without probing complete rows", async () => {
     showMock.mockResolvedValue({
       contextWindow: 1_048_576,
@@ -1207,7 +1312,30 @@ describe("ollama plugin", () => {
     if (!wrapped) {
       throw new Error("expected Ollama OpenAI-compatible stream wrapper");
     }
-    await wrapped({} as never, { messages: [] }, { onPayload });
+    const selected = {
+      ...createModel("qwen3:32b", "Qwen"),
+      api: "openai-completions",
+      provider: "ollama",
+      baseUrl: "http://127.0.0.1:11434/v1",
+    };
+    await wrapped(selected, { messages: [] }, { onPayload });
+    expect(await wrapped.resolveRequestOutputTokens?.(selected, { maxTokens: 1200 }, 1200)).toEqual(
+      { maxTokens: 1200, contextWindow: 32_768 },
+    );
+    expect(
+      await wrapped.resolveRequestOutputTokens?.(
+        selected,
+        { extraBody: { options: { num_ctx: 28_000 } } },
+        1200,
+      ),
+    ).toEqual({ maxTokens: 1200, contextWindow: 28_000 });
+    expect(
+      await wrapped.resolveRequestOutputTokens?.(
+        selected,
+        { extraBody: { options: { temperature: 0.1 } } },
+        1200,
+      ),
+    ).toBeNull();
     expect(baseStreamFn).toHaveBeenCalledTimes(1);
     expect(onPayload).toHaveBeenCalledOnce();
   });

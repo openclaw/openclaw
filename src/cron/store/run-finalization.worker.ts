@@ -4,22 +4,15 @@ import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.
 import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronDeliveryMode } from "../delivery-defaults.js";
-import {
-  cronRunRecordToRunLogEntry,
-  cronRunRecordToScriptEvidence,
-} from "../run-history-detail.js";
-import { selectCronRunHistoryPage } from "../run-history.js";
-import { compareCronJobWithScript, MAX_COMPARED_RUNS } from "../script-offer.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
   isDeferredCronAdmission,
 } from "../service/admission-deferred.js";
 import { recomputeSingleJobForMaintenance } from "../service/jobs-scheduling.js";
-import { acceptsCronScriptPayload } from "../service/jobs.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
 import type { CronJobPolicyContext } from "../service/state.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
-import { readNewestCronRunRecordsInDatabase } from "./run-history-read.worker.js";
 import { recordCronRunInDatabase } from "./run-history.kernel.js";
 import {
   hasCronRunDeliveryStartedInDatabase,
@@ -150,7 +143,8 @@ export function finalizeCronRunsInWorker(
                       completed.summary ??
                       completed.admissionDeferredReason ??
                       "Admission unavailable",
-                    sinceMs: previous?.sinceMs ?? completed.endedAt,
+                    sinceMs:
+                      previous && previous.attempts > 0 ? previous.sinceMs : completed.endedAt,
                     attempts,
                     retryAtMs: windowOpening ?? backoffDeadline,
                     activeHoursEligibleAtMs: previous?.activeHoursEligibleAtMs,
@@ -190,6 +184,14 @@ export function finalizeCronRunsInWorker(
                 )
               : undefined;
             const eventPlan = { outcomeIndex, job };
+            const checkAt = job.state.nextRunAtMs;
+            const expiredSlot =
+              completed.activeJobMarker?.scheduleMutated === true &&
+              completed.job.trigger?.once === true &&
+              checkAt !== undefined &&
+              checkAt <= policy.nowMs &&
+              checkAt === completed.job.state.nextRunAtMs &&
+              cronSchedulingInputsEqual(completed.job, job);
             const shouldDelete = applyOutcomeToAuthoritativeJob(
               state,
               job,
@@ -210,12 +212,15 @@ export function finalizeCronRunsInWorker(
                 outcome.removedJobs.push(job);
               } else {
                 if (!(completed.request?.preserveCadence && !job.enabled)) {
+                  if (expiredSlot) {
+                    delete job.state.runningScheduleChangeId;
+                  }
                   recomputeSingleJobForMaintenance(
                     state,
                     job,
                     {
                       nowMs: policy.nowMs,
-                      recomputeExpired: Boolean(completed.request),
+                      recomputeExpired: Boolean(completed.request) || expiredSlot,
                       deferredNotifications: outcome.notifications,
                     },
                     { reservations: new Map(), isJobActive: () => false },
@@ -238,30 +243,6 @@ export function finalizeCronRunsInWorker(
                 db,
                 cronRunResultHistory(input.storeKey, job, completed, policy.defaultAgentId),
               );
-            }
-            if (currentJob && ownsRunningMarker && job.payload.kind === "agentTurn") {
-              const recent = selectCronRunHistoryPage(
-                readNewestCronRunRecordsInDatabase(db, input.storeKey, job.id, MAX_COMPARED_RUNS),
-                { storeKey: input.storeKey, jobId: job.id, limit: MAX_COMPARED_RUNS },
-              ).records;
-              const offer = compareCronJobWithScript(
-                {
-                  sessionTarget: job.sessionTarget,
-                  message: job.payload.message,
-                  toolsAllow: job.payload.toolsAllow,
-                  configRevision: resolveCronJobConfigRevision(job),
-                },
-                recent.flatMap((record) => {
-                  const entry = cronRunRecordToRunLogEntry(record);
-                  return entry ? [{ entry, evidence: cronRunRecordToScriptEvidence(record) }] : [];
-                }),
-              );
-              job.state.scriptOffer =
-                offer && acceptsCronScriptPayload(job, offer.script, policy)
-                  ? offer.tokensPerRun
-                    ? { tokensPerRun: offer.tokensPerRun }
-                    : {}
-                  : undefined;
             }
             outcome.eventPlans.push(eventPlan);
           }

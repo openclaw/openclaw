@@ -55,6 +55,13 @@ environment, stored-profile, and SecretRef credentials. Unsupported adapters fai
 before credential fallback. Responses, Azure OpenAI, and Anthropic-compatible
 endpoints without auth still need a placeholder key.
 
+With the Gateway running, use `openclaw models list --provider my-studio --refresh`
+to refresh the example above. For a custom provider without a plugin, OpenClaw
+can read the total parameter count from a positive integer `parameterCount` on
+the matching `/v1/models` chat row. The Gateway uses it for model profile selection
+and leaves your configured context window unchanged. Refresh again after
+switching weights under the same model ID.
+
 `agents.defaults.models["provider/model"]` controls aliases and per-model metadata for agents. It neither restricts overrides nor registers a new runtime model by itself. For custom provider models, also add a `models.providers.<provider>.models[]` row with at least the matching `id` and a `name`; use `agents.defaults.modelPolicy.allow` separately when you want an override restriction.
 
 ### Moonshot AI (Kimi)

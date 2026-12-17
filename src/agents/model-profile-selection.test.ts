@@ -41,6 +41,56 @@ describe("candidate model profile preparation", () => {
     expect(prepared.modelProfile.resolved.selection.source).toBe(source);
   });
 
+  it.each([
+    [1, "tiny"],
+    [1_000_000_000, "tiny"],
+    [1_000_000_001, "small"],
+    [20_000_000_000, "small"],
+    [20_000_000_001, "medium"],
+    [50_000_000_000, "medium"],
+    [50_000_000_001, "large"],
+  ] as const)("classifies %d total parameters as %s", (parameterCount, modelSizeClass) => {
+    const { modelProfile } = prepareCandidateModelProfile({
+      ...selected,
+      selectedModel: { parameterCount },
+    });
+    expect(modelProfile.resolved.context.modelSizeClass).toBe(modelSizeClass);
+    expect(modelProfile.resolved.selection.source).toBe("class");
+    expect(modelProfile.resolved.profileId).toBe("openclaw/gpt-5");
+  });
+
+  it.each([
+    undefined,
+    0,
+    -1,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+  ])("leaves size absent for an unknown or invalid total (%s)", (parameterCount) => {
+    const { modelProfile } = prepareCandidateModelProfile({
+      provider: "fixture",
+      modelId: "fixture-70b",
+      runtime: "embedded",
+      selectedModel: { parameterCount },
+      modelParams: { parameterCount: 70_000_000_000, activeParameters: 2_000_000_000 },
+    });
+    expect(modelProfile.resolved.context).not.toHaveProperty("modelSizeClass");
+    expect(modelProfile.resolved.selection.source).toBe("baseline");
+  });
+
+  it.each([
+    { runtime: "openclaw", nativeRuntime: "fixture-native" },
+    { runtime: "fixture-native", nativeRuntime: undefined },
+  ])("does not classify native routes for embedded profiles: %j", ({ runtime, nativeRuntime }) => {
+    const { modelProfile } = prepareCandidateModelProfile({
+      ...selected,
+      runtime,
+      selectedModel: { nativeRuntime, parameterCount: 20_000_000_000 },
+    });
+    expect(modelProfile.resolved.context).not.toHaveProperty("modelSizeClass");
+  });
+
   it("invalidates captured selection values and preserves the prior profile", () => {
     const agent: { modelProfile?: string } = {};
     const config: OpenClawConfig = {

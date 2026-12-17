@@ -4,6 +4,7 @@ import {
   type ChannelCommandSource,
   type CommandSourceRange,
 } from "openclaw/plugin-sdk/channel-inbound";
+import { longestBacktickRun, markdownCodeFence } from "../markdown-fence.js";
 
 type TelegramMarkdownBoundary = {
   open: string;
@@ -50,14 +51,6 @@ function hasValidTelegramEntityRange(text: string, entity: MessageEntity): boole
   );
 }
 
-function longestBacktickRun(text: string): number {
-  let longest = 0;
-  for (const match of text.matchAll(/`+/g)) {
-    longest = Math.max(longest, match[0].length);
-  }
-  return longest;
-}
-
 function markdownInlineCodeDelimiters(content: string): [string, string] {
   const delimiter = "`".repeat(longestBacktickRun(content) + 1);
   const padding = /^[ \r\n`]|[ \r\n`]$/u.test(content) && /[^ \r\n]/u.test(content) ? " " : "";
@@ -69,7 +62,7 @@ function markdownPreAffixes(
   content: string,
 ): [string, string] {
   const language = entity.language?.replace(/[\s`]+/g, "");
-  const fence = "`".repeat(Math.max(3, longestBacktickRun(content) + 1));
+  const fence = markdownCodeFence(content);
   const opener = language ? `${fence}${language}\n` : `${fence}\n`;
   const closer = content.endsWith("\n") ? fence : `\n${fence}`;
   return [opener, closer];
