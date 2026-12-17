@@ -248,6 +248,10 @@ export async function runReplyAgent(
       );
 
     const queuedRunFollowupTurn = createFollowupRunner({
+      expectedActiveOperations:
+        followupRun.run.scheduledAutomation && activeReplyOperation
+          ? [activeReplyOperation]
+          : undefined,
       resolveGatewayContext,
       opts,
       typingMode,

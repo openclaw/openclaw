@@ -277,7 +277,7 @@ export function enqueueSessionEventForHost(
     acceptanceAssertion = undefined;
     acceptance.resolve({ ok: true });
   };
-  const prepareCurrent = async () => {
+  const prepareCurrent = async (mode?: "rotation-only") => {
     assertOwnerCurrent();
     if (operation && preparedBinding && operation.sessionId !== preparedBinding.sessionId) {
       const replacement = await captureSessionEventTargetForHost(agentId, sessionKey, {
@@ -297,6 +297,8 @@ export function enqueueSessionEventForHost(
       generationLease?.release();
       generationLease = replacementLease;
       preparedBinding = replacement;
+    } else if (mode === "rotation-only") {
+      return;
     }
     await options.scheduledAutomation?.prepare?.();
     for (let read = generationLease?.prepareRead(); read; read = generationLease?.prepareRead()) {
@@ -704,6 +706,9 @@ export function enqueueSessionEventForHost(
         queueModeOverride: "followup",
         suppressTyping: true,
         typingPolicy: "system_event",
+        onQueuedFollowupAdmitted: options.scheduledAutomation
+          ? () => prepareCurrent("rotation-only")
+          : undefined,
         onReplyOperationAdmitted: (owned) => {
           operation = owned;
         },

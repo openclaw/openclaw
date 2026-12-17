@@ -131,6 +131,7 @@ export async function prepareReplyAgentTurn<TConfigured>(
           operatorAuthority,
           mailboxClaim,
           rotationEvidence: params.rotationEvidence,
+          expectedActiveOperations: params.defaults.expectedActiveOperations,
           runId: params.queued.controllerInput?.protocolRunId,
           onDatabaseRegistration: params.defaults.opts?.onDatabaseRegistration,
           providerReviewAcknowledgment: params.defaults.opts?.providerReviewAcknowledgment,

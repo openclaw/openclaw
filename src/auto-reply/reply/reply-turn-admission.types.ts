@@ -63,6 +63,7 @@ export type ReplyTurnAdmissionParams = {
 };
 
 export type FollowupRunnerParams = {
+  expectedActiveOperations?: readonly ReplyOperation[];
   resolveGatewayContext?: GatewayContextResolver;
   opts?: InternalGetReplyOptions;
   typing: TypingController;
