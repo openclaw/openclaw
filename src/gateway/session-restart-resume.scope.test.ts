@@ -1,3 +1,4 @@
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { expect, it, vi } from "vitest";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
@@ -125,7 +126,7 @@ it("keeps committed decisions when restart recovery stops between settlement pag
         .waitForAgentPreparation("main", { sessionKey, forInput: true })
         ?.then(ready);
       expect(input).toBeDefined();
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await yieldToEventLoop();
       expect(ready).not.toHaveBeenCalled();
     } finally {
       abort.abort(new Error("Gateway stopped between restart settlement pages"));
