@@ -14,6 +14,7 @@ import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { formatErrorMessage } from "openclaw/plugin-sdk/ssrf-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { getOrCreateAccountThrottler, runAuthorizedTelegramRequest } from "./account-throttler.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { type ResolvedTelegramAccount, resolveTelegramAccount } from "./accounts.js";
 import { formatTelegramTransportDiagnostics, withTelegramApiErrorLogging } from "./api-logging.js";
 import { normalizeTelegramApiRoot } from "./api-root.js";
@@ -256,6 +257,7 @@ export function isTelegramMessageAlreadyDeletedError(err: unknown): boolean {
 }
 
 export type TelegramApiContext = {
+  botUserId?: number;
   cfg: OpenClawConfig;
   account: ResolvedTelegramAccount;
   ownerAgentId: string;
@@ -321,6 +323,7 @@ export async function withTelegramApiContext<T>(
   }
   const context = {
     cfg,
+    botUserId: resolveTelegramBotUserIdFromToken(token),
     account,
     ownerAgentId,
     api,
