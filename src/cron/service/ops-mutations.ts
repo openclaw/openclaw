@@ -10,7 +10,6 @@ import {
   noteActiveCronJobRemoval,
   onCronJobInactive,
   requestActiveCronJobCancellation,
-  stopCronJobForIdentityReset,
 } from "../active-jobs.js";
 import { resolveCronJobEffectiveAgentId, tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import {
@@ -75,6 +74,7 @@ export async function suspendOpenClawIdJobs(
 ) {
   const lineage = scheduleLineageSchema.parse(input);
   assertCurrent();
+  const { stopWorkStartedBy } = await import("../../gateway/chat-abort-stop-work.js");
   const preparation = prepareCronServiceStore(state);
   if (preparation) {
     await preparation;
@@ -109,10 +109,13 @@ export async function suspendOpenClawIdJobs(
           }
           affected.push(job);
           result[suspended.wasEnabled ? "enabled" : "disabled"]++;
-          if (stopCronJobForIdentityReset(job.id, source.context.admission.identity.key)) {
-            result.stopRequested++;
-          }
         }
+        result.stopRequested = stopWorkStartedBy({
+          stateIdentityKey: source.context.admission.identity.key,
+          storeKey: source.storeKey,
+          scheduledJobs: affected,
+          reason: "OpenClaw ID reset.",
+        }).stopRequested;
       },
       afterPublish() {
         for (const job of affected) {
