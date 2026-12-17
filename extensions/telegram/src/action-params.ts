@@ -9,6 +9,7 @@ import {
   normalizeUniqueTrimmedStringList,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramThreadControl } from "./action-names.js";
+import { parseTelegramThreadId } from "./outbound-params.js";
 import { parseTelegramTarget, resolveTelegramTargetChatType } from "./targets.js";
 import { TELEGRAM_GENERAL_TOPIC_ID } from "./thread-spec.js";
 
@@ -45,11 +46,46 @@ export function readTelegramChatId(params: Record<string, unknown>) {
   );
 }
 
+// Topic actions act on readTelegramChatId's chat. Without a core destination it becomes the
+// target; next to one, core keeps the target and checks this chat on its own as well.
+export function resolveTelegramChatIdDeliveryTarget({ args }: { args: Record<string, unknown> }) {
+  if (readStringParam(args, "target") ?? readStringParam(args, "to")) {
+    return undefined;
+  }
+  return readStringParam(args, "channelId")
+    ? undefined
+    : (readStringOrNumberParam(args, "chatId") ?? readStringOrNumberParam(args, "channelId"));
+}
+
 export function readTelegramThreadId(params: Record<string, unknown>) {
   return (
     readTelegramPositiveIntegerParam(params, "messageThreadId") ??
     readTelegramPositiveIntegerParam(params, "threadId")
   );
+}
+
+export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
+  const target = readTelegramChatId(params);
+  if (
+    (target && parseTelegramTarget(target).directMessagesTopicId !== undefined) ||
+    params.directMessagesTopicId !== undefined || params.direct_messages_topic_id !== undefined
+  ) {
+    throw new Error("Telegram topic edits require a forum or private topic, not a channel inbox.");
+  }
+  return readTelegramThreadId(params);
+}
+
+export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
+  const raw = params.threadId;
+  if (typeof raw !== "string" || !raw.includes(":")) {
+    return readTelegramThreadId(params);
+  }
+  const id = parseTelegramThreadId(raw);
+  const target = readStringParam(params, "target", { required: true });
+  if (!id || id < 0 || parseTelegramTarget(raw).chatId !== parseTelegramTarget(target).chatId) {
+    throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
+  }
+  return readTelegramThreadId({ ...params, threadId: id });
 }
 
 export function readTelegramThreadControlTarget(
@@ -107,8 +143,14 @@ export function assertTelegramTopicDeleteConfirmation(
   params: Record<string, unknown>,
   accountId: string,
   target: { chatId: string; threadId: number },
+  botUserId?: number,
 ) {
-  const confirmation = `${accountId}:${target.chatId}:topic:${target.threadId}`;
+  const direct = !target.chatId.startsWith("-");
+  if (direct && !botUserId) {
+    throw new Error("Check the configured bot account before deleting a private topic.");
+  }
+  const actor = direct ? `${accountId}:bot:${botUserId}` : accountId;
+  const confirmation = `${actor}:${target.chatId}:topic:${target.threadId}`;
   if (readStringParam(params, "confirmDelete") !== confirmation) {
     throw new Error(
       `Deleting this topic permanently removes every message in it. Verify the account and destination, then pass --confirm-delete ${confirmation}.`,

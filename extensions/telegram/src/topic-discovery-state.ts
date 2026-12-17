@@ -1,11 +1,18 @@
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { getTelegramRuntime } from "./runtime.js";
-import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
-import { resolveTelegramToken } from "./token.js";
+import { resolveTelegramAccountBotId } from "./token.js";
+import type { TelegramTopicCacheObservation } from "./topic-name-cache.js";
+
+export type TelegramTopicCleanup = {
+  cache: TelegramTopicCacheObservation[];
+  bindings?: string[];
+};
+
+type TopicProgress = true | { displayUntil: number } | { cleanup: TelegramTopicCleanup };
 
 export function openTelegramTopicProgress(assertCurrent?: () => void) {
-  return getTelegramRuntime().state.openKeyedStoreV2<true | { displayUntil: number }>(
+  return getTelegramRuntime().state.openKeyedStoreV2<TopicProgress>(
     {
       namespace: "telegram.topic-discovery",
       retention: "retained",
@@ -31,6 +38,28 @@ export function telegramTopicDeletionKey(
   return deletionPrefix(accountId, chatId, botUserId) + String(threadId);
 }
 
+export async function readTelegramTopicDeletions(keys: readonly string[]) {
+  const deleted = new Set<string>();
+  if (keys.length === 0) {
+    return deleted;
+  }
+  const store = openTelegramTopicProgress();
+  const maxLookupKeys = 10_000;
+  for (let offset = 0; offset < keys.length; offset += maxLookupKeys) {
+    const batch = keys.slice(offset, offset + maxLookupKeys);
+    const rows = await store.lookupMany(batch);
+    for (const [index, row] of rows.entries()) {
+      if (!row.ok) {
+        throw row.error;
+      }
+      if (row.value === true || (row.value && "cleanup" in row.value)) {
+        deleted.add(batch[index]!);
+      }
+    }
+  }
+  return deleted;
+}
+
 export async function readDeletedTelegramTopics(
   accountId: string,
   chatId: string,
@@ -38,9 +67,7 @@ export async function readDeletedTelegramTopics(
 ) {
   const ids = new Set<number>();
   const direct = !chatId.startsWith("-");
-  const botUserId = direct
-    ? resolveTelegramBotUserIdFromToken(resolveTelegramToken(cfg, { accountId }).token)
-    : undefined;
+  const botUserId = direct ? resolveTelegramAccountBotId(cfg, accountId) : undefined;
   if (direct && !botUserId) {
     return ids;
   }

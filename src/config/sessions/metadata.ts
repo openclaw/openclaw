@@ -20,7 +20,7 @@ import {
   projectSessionMetaPatch,
   type PreparedSessionMetaPatch,
 } from "./metadata-projection.js";
-import { directThreadTitleRef } from "./thread-title.js";
+import { directThreadTitleRef, supportsPrivateThreadTitles } from "./thread-title.js";
 import type { GroupKeyResolution, SessionEntry, SessionOrigin } from "./types.js";
 
 export function deriveSessionOrigin(
@@ -135,19 +135,16 @@ export function prepareSessionMetaPatch(params: {
   const privateTitle =
     params.ctx.ChatType === "direct" &&
     params.ctx.MessageThreadId != null &&
-    sourceChannel === "telegram"
+    supportsPrivateThreadTitles(sourceChannel)
       ? {
           name: normalizeOptionalString(params.ctx.ThreadLabel),
           source: params.ctx.ThreadLabelSource,
-          route: directThreadTitleRef(
-            {
-              channel: sourceChannel,
-              accountId: params.ctx.AccountId,
-              to: params.ctx.OriginatingTo ?? params.ctx.To,
-              threadId: params.ctx.MessageThreadId,
-            },
-            params.ctx.NativeDirectUserId,
-          ),
+          route: directThreadTitleRef({
+            channel: sourceChannel,
+            accountId: params.ctx.AccountId,
+            peerId: params.ctx.NativeDirectUserId ?? params.ctx.OriginatingTo ?? params.ctx.To,
+            threadId: params.ctx.MessageThreadId,
+          }),
           matchExisting: params.matchExistingThread || params.keepDeliveryRoute,
         }
       : undefined;
@@ -173,9 +170,10 @@ export function prepareSessionMetaPatch(params: {
     clearAvatar: params.ctx.ConversationAvatar === "",
     origin: params.keepDeliveryRoute
       ? undefined
-      : deriveSessionOrigin(params.ctx, {
-          skipSystemEventOrigin: params.skipSystemEventOrigin,
-        }),
+      : deriveSessionOrigin(
+          privateTitle?.name ? { ...params.ctx, ThreadLabel: undefined } : params.ctx,
+          { skipSystemEventOrigin: params.skipSystemEventOrigin },
+        ),
     internalTurn:
       params.ctx.InternalTurnSource !== undefined ||
       sourceChannel === INTERNAL_MESSAGE_CHANNEL ||

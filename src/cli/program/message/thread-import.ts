@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { z } from "zod";
 import { readFileDescriptorBoundedSync } from "../../../infra/boundary-file-read.js";
+import { throwExpectedCliError } from "../../expected-cli-error.js";
 
 const entrySchema = z
   .object({
@@ -26,7 +27,7 @@ function readSnapshot(file: string) {
   );
   try {
     if (!fs.fstatSync(fd).isFile()) {
-      throw new Error("Choose a regular JSON file for --snapshot.");
+      throwExpectedCliError("Choose a regular JSON file for --snapshot.");
     }
     const bytes = readFileDescriptorBoundedSync(fd, 256 * 1024);
     const data: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
@@ -46,18 +47,18 @@ export function resolveThreadImport(options: Record<string, unknown>): Record<st
     typeof target !== "string" ||
     !target.trim()
   ) {
-    throw new Error("Specify --channel, --account and the parent --target for a thread import.");
+    throwExpectedCliError("Specify --channel, --account and the parent --target for a thread import.");
   }
-  if (apply && rest.dryRun) {
-    throw new Error("Omit --apply to preview a thread import.");
+  if (rest.dryRun) {
+    throwExpectedCliError("Omit both --apply and --dry-run to preview a thread import.");
   }
   const topics = Array.isArray(topic) ? topic : [];
   if (Boolean(file) === Boolean(topics.length)) {
-    throw new Error("Choose either --topic (repeatable) or --snapshot.");
+    throwExpectedCliError("Choose either --topic (repeatable) or --snapshot.");
   }
   const data = typeof file === "string" ? readSnapshot(file) : undefined;
   if (data && (data.channel !== channel || data.accountId !== account || data.parent !== target)) {
-    throw new Error(
+    throwExpectedCliError(
       "The snapshot channel, account and parent must match the selected conversation.",
     );
   }

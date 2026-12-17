@@ -23,8 +23,12 @@ openclaw gateway uninstall
 On Linux, the user service is written to `$XDG_CONFIG_HOME/systemd/user` when
 `XDG_CONFIG_HOME` is an absolute path; otherwise it uses `~/.config/systemd/user`.
 Run installation with the same `XDG_CONFIG_HOME` as your systemd user manager.
+Use the same value for `openclaw update` so it can reuse the compatible Node
+recorded by that service when the shell’s Node is unsupported.
 Uninstall uses the unit file reported by that manager, even when the current shell
-does not export the same configuration directory.
+does not export the same configuration directory. For a named profile, the current
+`openclaw-gateway-<profile>.service` takes precedence over an old
+`openclaw-<profile>.service` file in the shell’s directory.
 
 On Windows, if you use `gateway install --force --port` to move a Scheduled Task Gateway
 to a port already in use, the install returns an error and leaves the existing Gateway running.

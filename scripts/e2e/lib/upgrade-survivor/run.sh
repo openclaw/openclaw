@@ -716,7 +716,7 @@ configure_clawhub_fixture() {
   unset OPENCLAW_CLAWHUB_URL CLAWHUB_URL
   [ -z "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ] && return 0
   local stage="${1:-candidate}" manifest="$OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR/prepublish-plugin-registry.json"
-  local fixture_root="$ARTIFACT_ROOT/clawhub-fixture" port_file log_file port=0
+  local fixture_root="$ARTIFACT_ROOT/clawhub-fixture" port_file log_file port=0 published_manifest=""
   port_file="$fixture_root/port"
   log_file="$fixture_root/$stage-server.log"
   if [ -n "$clawhub_fixture_pid" ]; then
@@ -743,11 +743,13 @@ fs.writeFileSync(manifest, `${JSON.stringify({ packages: [{
   sha256: createHash("sha256").update(fs.readFileSync(archive)).digest("hex"),
 }] }, null, 2)}\n`);
 NODE
+  elif [ -n "$baseline_plugin_tarball" ]; then
+    published_manifest="$(dirname "$baseline_plugin_tarball")/clawhub-baseline.json"
   fi
   mkdir -p "$fixture_root" && rm -f "$port_file"
   node "${OPENCLAW_UPGRADE_SURVIVOR_CLAWHUB_FIXTURE_SERVER:-scripts/e2e/lib/clawhub-fixture-server.cjs}" \
     prepublish-artifacts "$port_file" \
-    "$manifest" "$port" >"$log_file" 2>&1 &
+    "$manifest" "$port" "$published_manifest" >"$log_file" 2>&1 &
   clawhub_fixture_pid="$!"
   wait_for_fixture_port "$clawhub_fixture_pid" "$port_file" "$log_file" "ClawHub fixture"
   export OPENCLAW_CLAWHUB_URL="http://127.0.0.1:$(cat "$port_file")"

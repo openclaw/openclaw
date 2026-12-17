@@ -109,7 +109,7 @@ export function HeaderSearchToggle(props: {
   );
 }
 
-export type HeaderSearchProps = {
+type HeaderSearchProps = {
   leading?: JSX.Element;
   label: string;
   placeholder?: string;

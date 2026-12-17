@@ -2,6 +2,7 @@ import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import type { ChannelDirectoryAdapter } from "../channels/plugins/types.adapters.js";
 import {
   listConversations,
   prepareConversationRegistryScope,
@@ -40,6 +41,7 @@ async function createDirectory(params: {
   agentId?: string;
   physicalAgentId?: string;
   peerIds?: string[];
+  prepareThreadListing?: ChannelDirectoryAdapter["prepareThreadListing"];
 }) {
   const agentId = params.agentId ?? "main";
   const stateDir = tempDirs.make("conversation-directory-admission-");
@@ -55,6 +57,7 @@ async function createDirectory(params: {
   vi.spyOn(channelResolution, "resolveOutboundChannelPlugin").mockImplementation(() => ({
     ...createChannelTestPluginBase({ id: "reef" }),
     directory: {
+      prepareThreadListing: params.prepareThreadListing,
       listPeers: async () =>
         (params.peerIds ?? ["peer"]).map((id) => ({ kind: "user" as const, id })),
     },
@@ -83,6 +86,34 @@ async function createDirectory(params: {
 }
 
 describe("conversation directory write admission", () => {
+  it("keeps the thread address without reviving an evicted directory title", async () => {
+    let name: string | undefined = "Builds";
+    const fixture = await createDirectory({
+      prepareThreadListing: async ({ parent }) => ({
+        parent,
+        entries: name ? [{ kind: "user", id: "chat/11", name }] : [],
+        resolve: ({ target }) =>
+          target === "chat/11" || target === "reef:chat/11"
+            ? { target: "chat/11", threadId: "11", name }
+            : undefined,
+      }),
+    });
+    const read = async () => {
+      const result = await fixture.list({ threads: { accountId: "default", parent: "chat" } });
+      expect(result.conversations).toHaveLength(1);
+      return result.conversations[0]!;
+    };
+    const created = await read();
+    expect(created.label).toBe("Builds");
+    name = "Deploys";
+    expect((await read()).label).toBe("Deploys");
+    name = undefined;
+    const evicted = await read();
+    expect(evicted.conversationRef).toBe(created.conversationRef);
+    expect(evicted.label).toBeUndefined();
+    await fixture.expectStored(1);
+  });
+
   it.each(["eligible", "denied", "unavailable"] as const)(
     "rechecks route ownership after waiting for the writer: %s",
     async (eligibility) => {

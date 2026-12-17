@@ -56,6 +56,7 @@ import {
   resolveToolSearchConfig,
 } from "../src/agents/tool-search.js";
 import { prepareAgentToolSurfacePresentation } from "../src/agents/tool-surface-model-plan.js";
+import { selectAlwaysLoadedPluginToolNames } from "../src/agents/tool-surface-plan.js";
 import * as inProcessGateway from "../src/agents/tools/in-process-gateway.js";
 import type { OpenClawConfig } from "../src/config/config.js";
 import {
@@ -74,6 +75,7 @@ import { loadOpenClawPlugins } from "../src/plugins/loader.js";
 import { resolveMemoryAudienceFromEntry } from "../src/plugins/memory-audience.js";
 import { resetPluginRuntimeStateForTest } from "../src/plugins/runtime.js";
 import { shareVitestModuleGraphWithBundledPlugin } from "../src/plugins/test-helpers/vitest-plugin-host-graph.js";
+import { acquireStandalonePluginToolRegistry } from "../src/plugins/tools.js";
 
 vi.mock("../src/agents/participation-access-request.js", async (importOriginal) => {
   const actual =
@@ -86,6 +88,35 @@ vi.mock("../src/agents/participation-access-request.js", async (importOriginal) 
 
 const register = createToolResultsFixture();
 const progress = "knowledge_memory_import_progress";
+
+it("prioritizes correction alongside new saves and their supporting reads", async () => {
+  const { f } = await register();
+  vi.stubEnv("OPENCLAW_STATE_DIR", f.stateDir);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const restore = await shareVitestModuleGraphWithBundledPlugin("knowledge");
+  onTestFinished(restore);
+  const registry = await acquireStandalonePluginToolRegistry({
+    context: {
+      agentId: "main",
+      workspaceDir: f.root,
+      config: { plugins: { allow: ["knowledge"], slots: { memory: "knowledge" } } },
+    },
+  });
+  onTestFinished(registry.release);
+  const direct = selectAlwaysLoadedPluginToolNames(registry.resolveTools());
+  expect(direct).toEqual(
+    expect.arrayContaining([
+      "knowledge_grep",
+      "knowledge_record",
+      "knowledge_lookup",
+      "knowledge_status",
+      "knowledge_remember",
+      "knowledge_correct",
+    ]),
+  );
+});
 
 async function openImport(text: string, name: "MEMORY.md" | "DREAMS.md" = "MEMORY.md") {
   const f = await register();

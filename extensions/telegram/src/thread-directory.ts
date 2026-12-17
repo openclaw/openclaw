@@ -1,15 +1,23 @@
 import type { ChannelDirectoryAdapter } from "openclaw/plugin-sdk/channel-contract";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { parseStrictPositiveInteger } from "openclaw/plugin-sdk/number-runtime";
+import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import {
   configuredTopicIds,
   resolveTelegramDirectoryConfig,
   resolveTelegramThreadParent,
 } from "./directory-config.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
-import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
-import { listBindingsForAccount } from "./thread-bindings-state.js";
-import { buildTelegramConversationId } from "./topic-conversation.js";
+import { telegramThreadParent } from "./targets.js";
+import {
+  configuredBindingPeersForAccount,
+  listBindingsForAccount,
+} from "./thread-bindings-state.js";
+import {
+  buildTelegramConversationId,
+  resolveTelegramConversationRef,
+  telegramTargetForAccount,
+} from "./topic-conversation.js";
 import { openTelegramTopicProgress, readDeletedTelegramTopics } from "./topic-discovery-state.js";
 import { parseTelegramTopicImport } from "./topic-links.js";
 import {
@@ -31,8 +39,7 @@ export const acknowledgeTelegramThreadNotice: NonNullable<
   const key = noticeKey(accountId, telegramThreadParent(parent), operatorId);
   const progress = openTelegramTopicProgress(assertCurrent);
   const pending = await progress.lookup(key);
-  // Acknowledgement only advances a prior display claim. A premature call must not suppress the FYI.
-  if (pending && pending !== true) {
+  if (pending && pending !== true && "displayUntil" in pending) {
     await progress.register(key, true);
   }
 };
@@ -68,20 +75,18 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   function match(target: string, threadId?: string) {
-    const parsed = parseTelegramTarget(target);
-    if (
-      parsed.chatId !== chatId ||
-      (inbox ? parsed.messageThreadId : parsed.directMessagesTopicId) !== undefined
-    ) {
+    const conversationId = telegramTargetForAccount(target, accountId);
+    // Route ownership treats a separate ID on a group as a forum topic.
+    // Only an explicit inbox address can select the channel's direct messages.
+    const parsed = conversationId ? resolveTelegramConversationRef({ conversationId, threadId }) : null;
+    if (parsed?.chatId !== chatId || parsed.thread.scope !== kind) {
       return undefined;
     }
-    const embedded = inbox ? parsed.directMessagesTopicId : parsed.messageThreadId;
-    const separate = threadId ? parseStrictPositiveInteger(threadId) : undefined;
-    if (threadId && (!separate || (embedded != null && embedded !== separate))) {
+    const id = parsed.thread.id;
+    if (!id || (threadId && id !== parseStrictPositiveInteger(threadId))) {
       return undefined;
     }
-    const id = embedded ?? separate;
-    return id && allowed(id) ? id : undefined;
+    return allowed(id) ? id : undefined;
   }
   const sources = new Map<number, "binding" | "observed" | "configured">();
   for (const id of configuredTopicIds(config, chatId)) {
@@ -89,11 +94,19 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       sources.set(id, "configured");
     }
   }
-  for (const binding of listBindingsForAccount(accountId)) {
-    const id = match(binding.conversationId);
+  const includeBoundTopic = (target: string) => {
+    const id = match(target);
     if (id) {
       sources.set(id, "binding");
     }
+  };
+  for (const { peer, allAccounts } of configuredBindingPeersForAccount(cfg, accountId)) {
+    if (!allAccounts && (peer.kind === "direct") === direct) {
+      includeBoundTopic(peer.id);
+    }
+  }
+  for (const binding of listBindingsForAccount(accountId)) {
+    includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
   for (const [id, topic] of snapshot ?? []) {
@@ -105,7 +118,8 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   }
   let onRegistered: (() => Promise<void>) | undefined;
   if (legacy.length) {
-    const key = sha256Hex(`backfill.v1\0${accountId}\0${chatId}\0${kind}\0${agentId}`);
+    const store = resolveStorePath(cfg.session?.store, { agentId });
+    const key = sha256Hex(`backfill.v1\0${scope}\0${chatId}\0${agentId}\0${store}`);
     if (!(await progress.lookup(key))) {
       const enabled = legacy.filter(allowed);
       for (const id of enabled) {
@@ -134,7 +148,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         const id = parseTelegramTopicImport(value, chatId, group?.username);
         if (!id || !allowed(id)) {
           throw new Error(
-            "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",
+            direct
+              ? "Choose an enabled numeric topic ID from this private chat. Check for deleted topics."
+              : "Choose an enabled topic ID or a Telegram topic link from the selected chat. Check for deleted topics.",
           );
         }
         return { kind: direct ? "user" : "group", id: address(id), name };
@@ -161,7 +177,7 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
       const key = noticeKey(accountId, chatId, operatorId);
       const { value, comparison } = await progress.observe(key);
       const now = Date.now();
-      if (value === true || (value && value.displayUntil > now)) {
+      if (value === true || (value && "displayUntil" in value && value.displayUntil > now)) {
         return undefined;
       }
       const claim = await progress.compareAndApply(key, comparison, {
@@ -169,9 +185,13 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
         action: "set",
         value: { displayUntil: now + NOTICE_DISPLAY_WINDOW_MS },
       });
-      return claim.status === "applied"
-        ? "OpenClaw can only list known Telegram topics. Send a command in a missing topic or use message thread import with its ID or link."
-        : undefined;
+      if (claim.status !== "applied") {
+        return undefined;
+      }
+      const guidance = inbox
+        ? "For a missing inbox conversation, check that this bot received a message there."
+        : `Send a command in a missing topic or use message thread import with its ${direct ? "numeric ID" : "ID or link"}.`;
+      return `OpenClaw can only list known Telegram topics. ${guidance}`;
     },
   };
 };

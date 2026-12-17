@@ -152,6 +152,17 @@ describe("plugin session extension SessionEntry projection", () => {
     });
   });
 
+  it("keeps a plugin projection named conversationScope", async () => {
+    setActivePluginRegistry(registerProjectionSlots("room-plugin", { room: "conversationScope" }));
+
+    await withProjectionSessionStore(async ({ storePath, patch, readEntry }) => {
+      await seedPluginSessionEntry(storePath);
+      const value = { channel: "telegram", kind: "group", id: "dev" };
+      await expectOkResult(patch({ pluginId: "room-plugin", namespace: "room", value }), "patch");
+      expect(readEntry().conversationScope).toEqual(value);
+    });
+  });
+
   it("clears promoted SessionEntry slots when projectors fail", async () => {
     const { registry, register } = registrationFixture();
     register({ id: "failing-promoted-plugin", name: "Failing" }, (api) => {
@@ -220,6 +231,7 @@ describe("plugin session extension SessionEntry projection", () => {
       "custom-icon": "icon",
       "topic-title-origin": "topicNameSource",
       "topic-title-route": "topicNameRoute",
+      "inactive-topic-titles": "otherThreadTitles",
       "context-window-source": "contextTokensSource",
       "sandbox-policy": "sandbox",
       "pending-final-text": "pendingFinalDeliveryText",

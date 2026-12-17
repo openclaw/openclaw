@@ -54,6 +54,11 @@ Find hot functions with `--cpu-profile`. Compare several untraced `scripts/bench
 - Source PRs: update English, adapters and wiring (`scripts/control-ui-i18n.ts`, `scripts/lib/control-ui-i18n-sync-plan.ts`, `ui/config/control-ui-locales.ts`, `ui/src/i18n/lib/{types,registry}.ts`). Run keyless `pnpm ui:i18n:baseline` and commit raw-copy changes. `pnpm ui:i18n:verify` checks shape, wiring and drift without keys.
 - Leave foreign parity to daily `control-ui-locale-refresh`, strict generated checks, or release prep. Never translate manually or merge generated output. Only requested generated fixes may edit memory or locale/fallback metadata. Keep generated files out of source PRs, even for complete translation memory migrations.
 
+## Tests and Exports
+
+- Export a symbol only when another module imports it. `pnpm deadcode:exports` counts a type that an exported signature references as used, so it does not flag file-local types.
+- `pnpm check:control-ui-test-selectors` fails absence assertions on classes and `data-*` attributes that no production source renders. When UI is removed, delete its absence checks or point them at the replacement. E2E rules: [e2e guide](src/e2e/AGENTS.md).
+
 ## CSS / Template Linting
 
 `pnpm lint` enforces [Solid idioms](../.agents/skills/solid/references/idioms.md) on TSX and Solid helpers, not plain domain code. Keep tooling isolated in `tools/solid-lint`. `pnpm lint:ui:styles` checks `ui/src` via `config/stylelint.config.mjs`. Stylelint owns errors, oxfmt formatting.

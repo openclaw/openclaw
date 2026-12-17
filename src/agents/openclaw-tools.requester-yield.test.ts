@@ -28,6 +28,7 @@ import {
   deleteSession,
   hasExecYieldWake,
   markExited,
+  markExitNoticeAdopted,
   recordNotifyOnExitRemoval,
   settleNotifyOnExit,
   type ProcessSession,
@@ -667,6 +668,61 @@ describe("requester yield ownership", () => {
       expect(onYield).toHaveBeenCalledOnce();
     },
   );
+
+  it("returns a finished probe before waiting on a running service in the same child", async () => {
+    const sessionKey = "agent:main:subagent:watcher";
+    await seedNativeChild({ runId: "run-watcher", childSessionKey: sessionKey });
+    const start = (id: string): ProcessSession => {
+      const job = Object.assign(createProcessSessionFixture({ id, backgrounded: true }), {
+        agentId: "main",
+        sessionKey,
+        scopeKey: sessionKey,
+        exitWakeAfterYield: true as const,
+        processActivity: {
+          deadlineAtMs: Date.now() + 60_000,
+          resultSettled: false,
+          lastOutputAtMs: Date.now(),
+        },
+      });
+      addSession(job);
+      return job;
+    };
+    start("server");
+    const delivered = start("previous");
+    markExited(delivered, 0, null, "completed");
+    markExitNoticeAdopted(delivered);
+    const queued = start("queued");
+    queued.yieldWaiterRunId = "previous-turn";
+    beginNotifyOnExit(queued);
+    markExited(queued, 0, null, "completed");
+    onTestFinished(() => settleNotifyOnExit(queued));
+    const probe = start("probe");
+    markExited(probe, 0, null, "completed");
+    delete probe.sessionKey;
+    const onYield = vi.fn();
+    const tool = watcherTool({ onYield });
+    const result = await tool.execute("ready", {});
+    expect(result.details).toMatchObject({
+      status: "exec_exited",
+      results: [{ sessionId: probe.id, exitCode: 0 }],
+    });
+    expect(onYield).not.toHaveBeenCalled();
+    acknowledgeInternalToolResult(result);
+    await expectYield(tool, "yielded");
+    expect(onYield).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the yield after handing current children to the completion batch", async () => {
+    const sessionKey = "agent:main:subagent:watcher";
+    await seedNativeChild({ runId: "run-watcher", childSessionKey: sessionKey });
+    await seedRequiredChild(sessionKey, { requesterTurnRunId: "run-watcher" });
+    const probe = backgroundProcess(sessionKey);
+    probe.agentId = "main";
+    markExited(probe, 0, null, "completed");
+    const onYield = vi.fn();
+    await expectYield(watcherTool({ onYield }), "yielded");
+    expect(onYield).toHaveBeenCalledOnce();
+  });
 
   it.each(["running", "finished"])(
     "ignores another session's %s background exec for subagent self-yield",

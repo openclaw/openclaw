@@ -142,9 +142,10 @@ host are tagged **On this Mac**, or **On your Gateway**
 when the Gateway runs elsewhere. Nothing is tested,
 installed, or saved until you pick an entry. Picking an entry, or a sign-in
 under **More providers**, replaces the list with that provider's card: its
-sign-in steps, key form, and live AI test. The local model card
-links to available downloads. After you install an app and load a model,
-choose **Check again**. **Choose another AI** returns to the list. **More
+sign-in steps, key form, and live AI test. On the local model card, **Setup**
+connects to an app or server. **Download apps** opens provider websites for
+apps the Gateway hasn't detected. After installing an app and loading a model,
+choose **Refresh apps**. **Choose another AI** returns to the list. **More
 providers** lists the other supported sign-in options. OpenClaw runs a live AI
 test and finishes setup automatically once the connection is verified.
 
@@ -205,7 +206,7 @@ If no model is configured, automatic setup checks these sources in order:
 2. Codex credentials in `CODEX_HOME` or `~/.codex` on the Gateway host.
 3. A Claude CLI login.
 4. `OPENAI_API_KEY`, then `ANTHROPIC_API_KEY`.
-5. Eligible loaded models in Ollama, LM Studio, or llama.cpp.
+5. Eligible local models in Llama, Ollama, LM Studio, or llama.cpp.
 
 It tries at most four detected connections and saves the first model that
 passes a live completion test. Apple Foundation Models is a utility option,
@@ -248,7 +249,9 @@ run `claude auth login` on the Gateway host. After signing in, choose
 
 <AccordionGroup>
 <Accordion title="Local models">
-Discovery checks loaded models; it never downloads one. For an eligible Ollama
+Discovery never downloads a model. For the [Llama app](/providers/llama),
+download a chat model in Llama and keep the app open. A model reference looks
+like `llama-app/ggml-org/gemma-4-E4B-it-GGUF:Q8_0`. For an eligible Ollama
 model installed on disk but not loaded, use **Choose connection → Local only**.
 See [Ollama](/providers/ollama).
 </Accordion>
