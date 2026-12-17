@@ -95,9 +95,13 @@ describe("uninstallCommand", () => {
 
   it("preserves a loaded macOS job when uninstall refuses its ownership", async () => {
     using _ = vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
-    gatewayService.uninstall.mockRejectedValue(new Error("LaunchAgent was left unchanged"));
+    gatewayService.uninstall.mockRejectedValue(new Error("LaunchAgent was left unchanged."));
 
     await expectFailure({ service: true, state: true });
+
+    expect(cleanupCommandErrorMessages(runtime)[0]).toMatch(
+      /^Gateway uninstall failed: LaunchAgent was left unchanged\.\nRun .*gateway status --deep for the service state\.$/u,
+    );
 
     expect(gatewayService.stop).not.toHaveBeenCalled();
     expect(gatewayService.uninstall).toHaveBeenCalledOnce();

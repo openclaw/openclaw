@@ -20,7 +20,7 @@ export async function stopGatewayForCleanup(
   const reportFailure = (label: string, error: unknown, nextStep: string) => {
     runtime.error(
       uninstall
-        ? `${label}: ${formatErrorMessage(error)}. Run ${formatCliCommand("openclaw gateway status --deep")} ${nextStep}.`
+        ? `${label}: ${formatErrorMessage(error)}\nRun ${formatCliCommand("openclaw gateway status --deep")} ${nextStep}.`
         : `${label}: ${String(error)}`,
     );
   };
