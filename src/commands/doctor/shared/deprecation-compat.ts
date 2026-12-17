@@ -426,6 +426,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/legacy-web-tools-migrate.ts",
     replacement: "plugins.entries.firecrawl.config.webFetch",
     docsPath: "/tools/web-fetch",
+    notes:
+      "The retired fetch opt-out cannot be mapped to plugin enablement without also affecting search and scrape. Verify the fallback selection and explicit plugin settings before retiring this migration.",
   }),
   compatRecord("doctor-x-search-plugin-config", "removal-pending", {
     owner: "provider",

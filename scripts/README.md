@@ -1235,6 +1235,18 @@ There is no lint-staged formatter configuration; staged-file formatting belongs
 to the hooks above. References in configuration, test fixtures, and scope
 classifiers do not invoke a formatter.
 
+## Find deprecated SDK imports
+
+Run `pnpm check:deprecated-api-usage --report-sdk-imports` to inventory imports
+under `src`, `packages` and `extensions` with the guard's usual test exclusions.
+Each row shows the registry status, the public import policy and separate value
+and type-only counts. The lines below the table point to the callers.
+
+A restricted path can also appear in the registry. Count each literal reference
+once. Mixed imports count as values. The report includes re-exports, dynamic
+imports and CommonJS calls. It does not resolve computed names or infer runtime
+use. Only the selected guard rules affect the exit status.
+
 ## Script Families
 
 The database-worker ratchet always analyzes current sources, including personal
