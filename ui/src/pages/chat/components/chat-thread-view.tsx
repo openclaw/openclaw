@@ -317,9 +317,6 @@ function ChatThreadContent(
     }
     return { session, projection };
   });
-  if (splitColdRows) {
-    current();
-  }
   const [renderReady, setRenderReady] = createSignal(
     !splitColdRows || performance.now() - started <= 15,
   );

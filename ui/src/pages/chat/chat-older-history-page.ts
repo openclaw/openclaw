@@ -2,6 +2,8 @@ import {
   readSessionMessageIdentity,
   reduceSessionProjection,
 } from "@openclaw/gateway-client/browser";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { t } from "../../i18n/index.ts";
 import {
   nativeHistoryMessageSourceIdentity,
@@ -43,6 +45,25 @@ import {
 } from "./history-merge.ts";
 import { scheduleChatScroll } from "./scroll.ts";
 import { cacheChatSessionSnapshot, readChatSessionSnapshot } from "./session-message-cache.ts";
+import { loadNoticeContent } from "./system-notice-kinds.ts";
+
+function prepareOlderHistory(messages: unknown[]) {
+  const automation = messages.some(hasAutomationActivity) ? loadAutomationProjection() : undefined;
+  if (
+    !loadNoticeContent.peek() &&
+    messages.some((message) => {
+      const row = asOptionalRecord(message);
+      return (
+        row?.role === "custom" ||
+        row?.provider === OPENCLAW_TRANSCRIPT_ARTIFACT_PROVIDER ||
+        asOptionalRecord(row?.provenance)?.kind === "internal_system"
+      );
+    })
+  ) {
+    return Promise.all([automation, loadNoticeContent.preload()]).then(([projector]) => projector);
+  }
+  return automation;
+}
 
 export type StagedOlderHistory = {
   controller: AbortController;
@@ -149,7 +170,7 @@ export async function prependNativeHistoryPage({
   return applied;
 }
 
-export async function applyOlderHistoryPage({
+async function applyOlderHistoryPage({
   state,
   paneId,
   result,
@@ -186,10 +207,8 @@ export async function applyOlderHistoryPage({
     throw new Error("History returned the same older boundary. Reload the session to retry.");
   }
   const messages = Array.isArray(result.messages) ? result.messages : [];
-  const projector =
-    readerIntent && messages.some(hasAutomationActivity)
-      ? await loadAutomationProjection()
-      : undefined;
+  const preparation = readerIntent && prepareOlderHistory(messages);
+  const projector = preparation ? await preparation : undefined;
   if (!isCurrent()) {
     return undefined;
   }
@@ -297,9 +316,7 @@ export async function catalogPageVisibility(
   messages: unknown[],
   isCurrent: () => boolean,
 ): Promise<boolean | undefined> {
-  const projector = messages.some(hasAutomationActivity)
-    ? await loadAutomationProjection()
-    : undefined;
+  const projector = await prepareOlderHistory(messages);
   return isCurrent() ? hasVisibleOlderHistoryPage(state, paneId, messages, projector) : undefined;
 }
 

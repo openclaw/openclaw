@@ -190,6 +190,7 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
       "scripts/lib/list-test-files.mts",
       "scripts/lib/test-selector-source-facts.mts",
       "scripts/lib/test-source-term-matcher.mts",
+      "scripts/lib/tooling-test-inventory.mts",
       "scripts/test-projects.test-support.mts",
       "test/scripts/ci-changed-node-test-plan*.test.ts",
       "test/vitest/**",
@@ -1495,7 +1496,10 @@ const policyTestWatches: readonly PolicyTestWatch[] = [
     "test/scripts/pr-merge-qualified-refusal.test.ts",
     "test/scripts/pr-publication.test.ts",
     "test/scripts/pr-workflow-successor.test.ts",
-    "test/scripts/pr-wrappers.test.ts",
+    "test/scripts/pr-workflow-successor.proof-publication.test.ts",
+    "test/scripts/pr-wrapper-anchor.test.ts",
+    "test/scripts/pr-wrapper-dependencies.test.ts",
+    "test/scripts/pr-wrapper-workflow.test.ts",
   ].map((testFile): PolicyTestWatch => ({
     testFile,
     watchGlobs: [

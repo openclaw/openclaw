@@ -102,10 +102,8 @@ declared as an environment variable reference and never as a value.
 The agent can prepare the Template itself. The review opens in the Control UI
 and needs an administrator connection.
 
-1. In the agent's chat, ask it to "create a new template from this agent." The
-   agent drafts a private proposal and opens a review card in the same
-   conversation. It writes the proposal for a new owner instead of copying your
-   workspace.
+1. Choose **Create template** in the agent's menu, or ask it to create a
+   template from itself. Review the private copy in the same conversation.
 2. If the card asks you to **Sign in**, approve ClawHub access in your browser.
    When the draft is ready, its card appears in the same chat. Select **Preview**
    to inspect the exact files, skills, plugins, MCP servers, and automations. The preview is

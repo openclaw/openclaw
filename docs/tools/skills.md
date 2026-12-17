@@ -149,8 +149,11 @@ available to other operators without edit access. An administrator can
 **transfer to team**, which changes management ownership but keeps the original
 author. Sharing and transfer do not move files or change the skill's stable ID.
 
-Invoke a managed skill through the skill picker or its returned command
-identity. Different owners can use the same friendly name without conflict.
+Invoke a managed skill through the skill picker, its generated command name,
+or `/skill <slug>`. An exact command or skill name wins over an import slug; if
+several visible skills share a slug, use the generated command name. Renaming a
+library entry changes its alias and removing it drops the alias. Existing
+sessions keep their selected revision and command name.
 
 <Warning>
 A shared Gateway remains [one trust domain](/start/multiplayer#one-trust-boundary).
@@ -258,6 +261,10 @@ user-invocable skills and tells the model to read each referenced `SKILL.md`.
 One message can reference up to eight distinct skills. Extra or
 allowlist-hidden references return a visible error. Turning off a skill for one
 chat removes it from that chat's picker and from `$skill-name` there.
+
+A Skill Library import slug also works as `$<slug>` when it contains a
+lowercase letter and uniquely matches an eligible skill; exact command and
+skill names take precedence.
 
 On channel messages, `/release_notes ...` is the standalone command form. It
 can dispatch directly to a tool when the skill declares
@@ -480,8 +487,9 @@ metadata:
 
 Enable, disable, and configure skills under `skills.entries` in
 `~/.openclaw/openclaw.json`. `skills.entries.<key>.env` and `apiKey` are
-applied to `process.env` for the host agent run only, then restored; they have
-no effect inside a sandbox. The `coding-agent` bundled skill is opt-in: set
+added to the environment of commands and CLI backends the host agent run
+starts; the Gateway's own `process.env` is not changed, and they have no
+effect inside a sandbox. The `coding-agent` bundled skill is opt-in: set
 `skills.entries.coding-agent.enabled: true`. See
 [Skills config](/tools/skills-config#per-skill-entries-skills-entries) for every
 key and [sandboxed env vars](/tools/skills-config#sandboxed-skills-and-env-vars)
@@ -593,8 +601,9 @@ for owner scoping and maintenance commands (`clawhub sync`,
   before ClawHub, uploaded, Git, local, update, and dependency installs. The
   install is blocked when the command cannot return a valid decision. See
   [Operator install policy](/tools/skills-config#operator-install-policy-security-installpolicy).
-- **Secrets:** `skills.entries.*.env` and `skills.entries.*.apiKey` reach the
-  **host** process for that agent turn only, not the sandbox. Keep secrets out
+- **Secrets:** `skills.entries.*.env` and `skills.entries.*.apiKey` reach
+  commands and CLI backends that agent turn starts on the **host** only, not
+  the sandbox or the Gateway process itself. Keep secrets out
   of prompts and logs.
 
 ## Snapshots and refresh

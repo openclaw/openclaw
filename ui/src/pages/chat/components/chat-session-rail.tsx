@@ -445,7 +445,7 @@ function ChatSessionRailContent(props: ChatSessionRailProps, host: ChatSessionRa
   );
 }
 
-export const ChatSessionRail = defineSolidBridge<ChatSessionRailProps>(
+const ChatSessionRail = defineSolidBridge<ChatSessionRailProps>(
   "openclaw-chat-session-rail",
   ChatSessionRailContent,
   {

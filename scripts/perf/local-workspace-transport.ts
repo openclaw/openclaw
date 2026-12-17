@@ -13,7 +13,7 @@ import v8 from "node:v8";
 import zlib from "node:zlib";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { LocalWorkspacePreparation } from "../../src/gateway/worker-environments/local-workspace-cas.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumHeapSamples } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -200,8 +200,7 @@ try {
     }
     let allocationBytes: number | undefined;
     if (values.allocation) {
-      const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      allocationBytes = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
+      allocationBytes = sumHeapSamples(await inspector.post("HeapProfiler.stopSampling"));
       inspector.disconnect();
     }
     await immediate();

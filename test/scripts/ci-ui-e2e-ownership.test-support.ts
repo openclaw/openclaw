@@ -113,6 +113,7 @@ export function assertControlUiE2eOwnership(
     true,
   );
   expect(uiE2eSerialTestFiles).toContain(uiE2eRuntimeBudgetTestFile);
+  expect(uiE2eSerialTestFiles).toContain("ui/src/e2e/new-session-page.early-submit.e2e.test.ts");
 
   const config = createUiE2eVitestConfig({}, []);
   type Project = {
