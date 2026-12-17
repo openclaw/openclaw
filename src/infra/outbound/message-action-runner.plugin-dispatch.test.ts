@@ -127,7 +127,11 @@ describe("runMessageAction plugin dispatch", () => {
       resolve: () => undefined,
     }));
     setTestPlugin({ ...plugin, directory: { prepareThreadListing } }, channel);
-    const run = (interactive: boolean, dryRun = false) =>
+    const run = (
+      interactive: boolean,
+      dryRun = false,
+      scope: Record<string, unknown> = { target: "chat", limit: "2", pageToken: "cursor" },
+    ) =>
       runMessageAction({
         cfg: createEnabledMessageActionConfig(channel),
         action: "thread-list",
@@ -137,7 +141,7 @@ describe("runMessageAction plugin dispatch", () => {
         interactiveThreadListing: interactive,
         dryRun,
         gateway: { clientName: "cli", mode: "cli" },
-        params: { channel, target: "chat", limit: "2", pageToken: "cursor" },
+        params: { channel, ...scope },
       });
     const page = { conversations: [], threads: { parent: "chat", partial: true, hasMore: false } };
     mocks.callGatewayLeastPrivilege.mockResolvedValue(page);
@@ -187,6 +191,22 @@ describe("runMessageAction plugin dispatch", () => {
     );
     mocks.callGatewayLeastPrivilege.mockResolvedValueOnce({ conversations: [] });
     await expect(run(true)).rejects.toThrow(/scoped thread page/);
+
+    const guild = { guildId: "guild", includeArchived: true, before: "cursor" };
+    const native = { threads: [{ id: "archived" }] };
+    mocks.callGatewayLeastPrivilege.mockResolvedValueOnce(native);
+    const listed = await run(true, false, guild);
+    expect(listed).toMatchObject({ kind: "action", payload: native });
+    expect(listed).not.toHaveProperty("acknowledgeThreadNotice");
+    expect(mocks.callGatewayLeastPrivilege).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        method: "message.action",
+        params: expect.objectContaining({
+          action: "thread-list",
+          params: expect.objectContaining(guild),
+        }),
+      }),
+    );
     expect(prepareThreadListing).not.toHaveBeenCalled();
   });
 
