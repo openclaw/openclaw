@@ -1286,6 +1286,8 @@ and reserves native-memory headroom. If the default budget cannot fit the build,
 it stops before build steps or cache restoration; `OPENCLAW_TSDOWN_MAX_OLD_SPACE_MB`
 remains the explicit operator override for attempting a different budget.
 
+<a id="control-ui-size-budgets" />
+
 ## Control UI assets
 
 The `control-ui-performance` job builds the selected revision once. Run

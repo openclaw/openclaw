@@ -22,6 +22,8 @@ Use `Package Acceptance` when the question is "does this installable OpenClaw pa
 5. `package_telegram` optionally calls `NPM Telegram Beta E2E`. It runs when `telegram_mode` is not `none` and installs the same `package-under-test` artifact when Package Acceptance resolved one; standalone Telegram dispatch can still install a published npm spec.
 6. `summary` fails the workflow if package resolution, integrity, npm 12 installer acceptance, Docker acceptance, or the optional Telegram lane failed. Selected lanes keep their first failure; callers cannot downgrade a failing test to a warning.
 
+<a id="installed-package-tree-budget" />
+
 ### Installed package tree
 
 `scripts/measure-installed-package.mts` measures the npm-installed

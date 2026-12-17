@@ -796,7 +796,7 @@ Every section heading from the previous single-page version keeps its anchor her
 
 - <a id="pipeline-overview" />[Pipeline overview](/ci/pipeline#pipeline-overview)
 - <a id="fail-fast-order" />[Job ordering and failure reporting](/ci/pipeline#fail-fast-order)
-- <a id="control-ui-size-budgets" />[Control UI size budgets](/ci/pipeline#control-ui-size-budgets)
+- <a id="control-ui-size-budgets" />[Control UI assets](/ci/pipeline#control-ui-assets)
 - <a id="watching-pull-request-ci" />[Watching pull request CI](/ci/watching-runs#watching-pull-request-ci)
 - <a id="recover-an-existing-pr-run-first" />[Recover an existing PR run first](/ci/watching-runs#recover-an-existing-pr-run-first)
 - <a id="pr-context-and-evidence" />[PR context and evidence](/ci/watching-runs#pr-context-and-evidence)

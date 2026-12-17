@@ -1244,7 +1244,7 @@
     },
     {
       "source": "/ci/control-ui-size-budgets",
-      "destination": "/ci/pipeline#control-ui-size-budgets"
+      "destination": "/ci/pipeline#control-ui-assets"
     },
     {
       "source": "/ci/watching-pull-request-ci",

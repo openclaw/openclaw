@@ -1216,28 +1216,23 @@ async function main() {
       : await packRootPackage(temporaryDir);
     const packedDir = join(temporaryDir, "unpacked");
     mkdirSync(packedDir);
-    const files: { path: string }[] = [];
-    let unpackedSize = 0;
+    const paths = new Set<string>();
     await extract({
       cwd: packedDir,
       file: tarballPath,
       strict: true,
       preservePaths: false,
-      // npm derives this receipt from tar entries too. Reuse extraction so
-      // prepared-artifact inspection cannot stall in an extra npm process.
       onReadEntry(entry) {
-        files.push({ path: entry.path.replace(/^package\//u, "") });
-        unpackedSize += entry.size;
+        paths.add(entry.path.replace(/^package\//u, ""));
       },
     });
-    const results: NpmPackResult[] = [{ filename: basename(tarballPath), files, unpackedSize }];
     const packedRoot = join(packedDir, "package");
     const rootPackage = JSON.parse(readFileSync(resolve("package.json"), "utf8"));
     const packedPackage = JSON.parse(readFileSync(join(packedRoot, "package.json"), "utf8"));
     if (packedPackage.name !== "openclaw" || packedPackage.version !== rootPackage.version) {
       throw new Error("release-check: prepared tarball does not match the target package version.");
     }
-    await verifyPackedContents(results, packedRoot, tarballPath);
+    await verifyPackedContents(paths, packedRoot, tarballPath);
     runPackedBundledChannelEntrySmoke(tarballPath, packedRoot);
     console.log("release-check: final npm tarball contents and installed runtime look OK.");
   } finally {
@@ -1383,7 +1378,7 @@ export async function checkPackedTargetBootstrap(
 }
 
 async function verifyPackedContents(
-  results: NpmPackResult[],
+  paths: Set<string>,
   packedRoot: string,
   tarballPath: string,
 ): Promise<void> {
@@ -1404,8 +1399,6 @@ async function verifyPackedContents(
     },
     { stdio: "inherit" },
   );
-  const files = results.flatMap((entry) => entry.files ?? []);
-  const paths = new Set(files.map((file) => file.path));
 
   const forbidden = collectForbiddenPackPaths(paths);
   const forbiddenContent = collectForbiddenPackContentPaths(paths, packedRoot);
