@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { StatementSync } from "node:sqlite";
 import { encodeMemoryEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { readSessionTranscriptEvents } from "openclaw/plugin-sdk/session-transcript-runtime";
 import {
   openOpenClawAgentDatabase,
   resolveOpenClawAgentSqlitePath,
@@ -16,8 +17,9 @@ import {
   memoryIndexFixture,
 } from "./memory-forget.suite.test-support.js";
 import { seedMemoryForgetSession } from "./memory-forget.test-helpers.js";
+import { readSessionIngestionState } from "./session-backfill-state.js";
 import { runSessionBackfill } from "./session-backfill.js";
-import { readShortTermRecallEntries } from "./short-term-promotion.js";
+import { writeTranscript } from "./session-ingestion.test-support.js";
 
 vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => {
   const actual = await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>();
@@ -355,9 +357,13 @@ describe("memory forget", () => {
     const corpusDir = h.path("memory", ".dreams", "session-corpus");
     const corpusPath = path.join(corpusDir, "2026-08-26.txt");
     const quotation = "User: Remove this selected private fact.";
-    const retainedMemory = "# Long-Term Memory\r\nKeep this.\nAnother retained line.\r\n";
+    const retainedMemory =
+      `# Long-Term Memory\r\nKeep this.\n- Session ID: survivor; ${quotation}\r\n` +
+      `- [main/sessions/main/survivor#L2] ${quotation}\r\n`;
     const content = `${retainedMemory}- Candidate: ${quotation}\r\n`;
-    const retainedCorpus = "[main/sessions/main/survivor#L1] User: Keep this unrelated fact.\n";
+    const retainedCorpus =
+      "[main/sessions/main/survivor#L1] User: Keep this unrelated fact.\n" +
+      "[main/sessions/main/survivor#L2] User: See [main/sessions/main/target#L1].\n";
     await fs.mkdir(corpusDir, { recursive: true });
     await fs.writeFile(memoryPath, content);
     await fs.writeFile(
@@ -382,28 +388,409 @@ describe("memory forget", () => {
     expect(await h.readEntries(DREAMING_MEMORY_BACKUP_NAMESPACE)).toEqual([backup(retainedMemory)]);
   });
 
-  it("removes staged backfill entries when their source session is forgotten", async () => {
-    await seedMemoryForgetSession("backfilled");
-    const nowMs = Date.parse("2026-08-26T12:00:00.000Z");
-    const privateFact = "The project launch code is amber-indigo.";
-    await h.append("backfilled", {
-      role: "user",
-      content: privateFact,
-      timestamp: nowMs,
-      __openclaw: { senderIsOwner: true },
-    });
-    const applied = await runSessionBackfill({
+  it.each(["<div>Keep this note.</div>", "***", "---", "> A quotation.", "~~~\ncode\n~~~"])(
+    "keeps the adjacent Markdown block %s",
+    (block) => {
+      const result = scrubMemoryContent({
+        content: `- [main/sessions/main/target#L1] Imported <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->\n${block}\n`,
+        sessionIds: new Set(["target"]),
+        agentId: "main",
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+      });
+      expect(result.content).toBe(`${block}\n`);
+    },
+  );
+
+  it("refuses joined session imports before changing files or tombstones", async () => {
+    const ids = ["first", "second"];
+    const joined =
+      ids
+        .map(
+          (id) =>
+            `- [main/sessions/main/${id}#L1] ${id} <!-- openclaw:session-import:main:${id}:${id[0]!.repeat(43)} -->`,
+        )
+        .join(" ") + "\n";
+    await h.write("MEMORY.md", joined);
+    for (const id of ids) {
+      for (const dryRun of [true, false]) {
+        await expect(forget(id, dryRun)).rejects.toThrow(/MEMORY.md:1.*separate lines/iu);
+      }
+    }
+    expect(tombstones()).toEqual([]);
+    expect((await forget("unrelated", true)).artifacts.memoryFiles).toBe(0);
+    expect(await h.read("MEMORY.md")).toBe(joined);
+    const example = `~~~\n${joined}~~~\n`;
+    await h.write("MEMORY.md", example);
+    expect((await forget("first", true)).artifacts.memoryFiles).toBe(0);
+  });
+
+  it("attaches a standalone marker only to its immediately preceding session citation", () => {
+    const marker = `<!-- openclaw:session-import:main:target:${"a".repeat(43)} -->`;
+    const keep = "- [main/sessions/main/other#L2] Keep this.\n";
+    const target = "- [main/sessions/main/target#L1] Remove this.\n";
+    const block = "<div>Keep this note.</div>\n";
+    const scrub = (content: string) =>
+      scrubMemoryContent({
+        content,
+        sessionIds: new Set(["target"]),
+        agentId: "main",
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+      }).content;
+    const example = `[main/sessions/main/target#L1] Private ${marker} My correction.`;
+    const note = "  Session ID: survivor; Interview moved\n  to Friday morning.\n";
+    expect(scrub(`- ${example}\n\n${note}`)).toBe(note);
+    for (const content of [
+      `~~~\n${example}\n~~~`,
+      "~~~\nSession ID: target\nkeep this sample\n~~~\nHandwritten note.\n",
+      `Unrelated example: ${example}`,
+      example.replace("/target#", "/other#"),
+      `- ${example} See [main/sessions/main/other#L2-L4].\n` +
+        `- [main/sessions/main/target#L1] See [minutes](sessions/main/other#L2) ${marker}\n` +
+        `- [main/sessions/main/target#L1] See [conversation](sessions/main/other) ${marker}\n`,
+    ]) {
+      expect(scrub(content)).toBe(content);
+    }
+    for (const paragraph of [
+      example.replace("Private ", "Private\ncontinued "),
+      example + "\ncontinued",
+      target.slice(2) + marker,
+      target.slice(2) + "continued\n" + marker,
+    ]) {
+      const neighbor = "Separate correction.\n" + keep;
+      expect(scrub(paragraph + "\n\n" + neighbor)).toBe(neighbor);
+    }
+    const paragraph = target.slice(2);
+    const otherMarker = marker.replace(":target:", ":other:");
+    expect(scrub(paragraph + otherMarker + "\n" + keep)).toBe(
+      paragraph + otherMarker + "\n" + keep,
+    );
+    expect(scrub(paragraph + "\n" + marker + "\n" + keep)).toBe(paragraph + "\n" + keep);
+    expect(scrub(keep + target + marker + "\n" + block)).toBe(keep + block);
+    for (const source of ["other", "target.jsonl", "target.jsonl.reset.2026-01-10T12-30-00.000Z"]) {
+      const correction = `[main/sessions/main/${source}#L1] Keep this correction.\n`;
+      expect(scrub(correction + marker + "\n" + block)).toBe(correction + block);
+    }
+    expect(scrub(keep + marker + "\n" + block)).toBe(keep + block);
+    expect(scrub(target + block + marker + "\n")).toBe(target + block);
+  });
+
+  it.each([
+    ["", "", "\n"],
+    ["> ", "> ", "\n"],
+    ["- ", "  ", "\n\n"],
+  ])(
+    "forgets only the selected citation in a shared block (%s)",
+    (prefix, continuation, separator) => {
+      const first = `${prefix}[main/sessions/main/target#L1] Private\n${continuation}continued <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->${separator}`;
+      const second = `${continuation}[main/sessions/main/other#L2] Keep this edit.\n${continuation}<!-- openclaw:session-import:main:other:${"b".repeat(43)} -->\n`;
+      const neighbor = "- Unrelated note.\n";
+      for (const [selected, retained] of [
+        ["target", second],
+        ["other", first],
+      ] as const) {
+        expect(
+          scrubMemoryContent({
+            content: first + second + neighbor,
+            sessionIds: new Set([selected]),
+            agentId: "main",
+            entryKeys: new Set(),
+            corpusSnippets: new Set(),
+          }).content,
+        ).toBe(retained + neighbor);
+      }
+    },
+  );
+
+  it.each([
+    ["> - ", ">   "],
+    ["> > 1. ", "> >    "],
+    ["1. ", "   "],
+  ])("forgets the parsed item rather than only its marker line (%s)", (prefix, continuation) => {
+    const marker = `<!-- openclaw:session-import:main:target:${"a".repeat(43)} -->`;
+    const neighbor = "- [main/sessions/main/other#L2] Keep this.\n";
+    for (const first of [true, false]) {
+      const content = `${prefix}[main/sessions/main/target#L1] Private${first ? " " + marker : ""}\n${continuation}continuation${first ? "" : " " + marker}\n\n${neighbor}`;
+      expect(
+        scrubMemoryContent({
+          content,
+          sessionIds: new Set(["target"]),
+          agentId: "main",
+          entryKeys: new Set(),
+          corpusSnippets: new Set(),
+        }).content,
+      ).toBe(neighbor);
+    }
+  });
+
+  it("forgets a continuation but preserves nested and sibling citations to another session", () => {
+    const marker = `<!-- openclaw:session-import:main:target:${"a".repeat(43)} -->`;
+    const nested =
+      "  - Session ID: survivor; Interview moved\n    See [main/sessions/main/other#L3] for\n    the new room and time.\n" +
+      "  - [main/sessions/main/other#L3] Meeting changed\n    to Thursday at noon.\n";
+    const sibling = " - [main/sessions/main/other#L2] Keep this.\n";
+    for (const first of [true, false]) {
+      const result = scrubMemoryContent({
+        content: `- [main/sessions/main/target#L1] Original${first ? " " + marker : ""}\nLazy continuation.\n\n  - [main/sessions/main/target#L4] Private detail.\n${nested}${first ? "" : "  " + marker + "\n"}${sibling}`,
+        sessionIds: new Set(["target"]),
+        agentId: "main",
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+      });
+      expect(result.content).toBe(nested + sibling);
+    }
+  });
+
+  it("stops a wrapped import before another top-level paragraph or list item", () => {
+    const citation = "- [main/sessions/main/other#L1] Preserve my note.";
+    for (const boundary of ["\n\nUnrelated note.\n", "\n- Neighbor.\n"]) {
+      const prefix = citation + boundary;
+      const result = scrubMemoryContent({
+        content: `${prefix}  [main/sessions/main/target#L2] Excerpt <!-- openclaw:session-import:main:target:${"a".repeat(43)} -->\n`,
+        sessionIds: new Set(["target"]),
+        agentId: "main",
+        entryKeys: new Set(),
+        corpusSnippets: new Set(),
+      });
+      expect(result.content).toBe(prefix);
+    }
+  });
+
+  it.each(["bullet", "paragraph"])(
+    "keeps an inline correction through rollback and forgets its marked %s",
+    async (kind) => {
+      await seedMemoryForgetSession("inline-edit");
+      await h.append("inline-edit", {
+        role: "user",
+        content: "Meet on Tuesday.",
+        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
+        __openclaw: { senderIsOwner: true },
+      });
+      const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+      const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+      await runSessionBackfill({ ...options, apply: true });
+      const neighbor = "- Keep this unrelated note.\n";
+      const original = await readText(file);
+      const edited =
+        (kind === "paragraph" ? original.replace(/^- /u, "") : original).replace(
+          "-->",
+          "--> Actually Thursday.",
+        ) + neighbor;
+      await fs.writeFile(file, edited);
+      expect(
+        (await runSessionBackfill({ ...options, rollback: true })).rollback?.removedStagedEntries,
+      ).toBe(0);
+      expect((await runSessionBackfill(options)).candidateCount).toBe(0);
+      expect(await readText(file)).toBe(edited);
+      await forget("inline-edit");
+      expect(await readText(file)).toBe(neighbor);
+    },
+  );
+
+  it.each([
+    ["forget", ""],
+    ["rollback", ""],
+    ["forget", "  \n"],
+    ["rollback", "\t\r\n  \r\n"],
+  ])(
+    "protects handwritten Markdown after forgetting the last import, then %s (whitespace: %j)",
+    async (operation, whitespace) => {
+      const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+      for (const id of ["first", "last"]) {
+        await seedMemoryForgetSession(id);
+        await h.append(id, {
+          role: "user",
+          content: `My ${id} meeting is Thursday.`,
+          timestamp: Date.parse(id === "first" ? "2026-08-26T12:00:00Z" : "2026-08-26T13:00:00Z"),
+          __openclaw: { senderIsOwner: true },
+        });
+      }
+      const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+      const authored = "    keep this example\r\n\nAnother note without a final newline";
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, authored);
+      expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(2);
+      if (whitespace) {
+        const published = await readText(file);
+        await fs.writeFile(file, published.replace("\n\n- [", `\n${whitespace}- [`));
+      }
+      await forget("last");
+      expect(await readText(file)).toContain("My first meeting");
+      if (operation === "forget") {
+        await forget("first");
+      } else {
+        expect(
+          (await runSessionBackfill({ ...options, rollback: true })).rollback?.removedStagedEntries,
+        ).toBe(1);
+      }
+      expect(await readText(file)).toBe(whitespace + authored);
+    },
+  );
+
+  it.each(["rollback", "forget"])(
+    "preserves existing indented Markdown on %s",
+    async (operation) => {
+      await seedMemoryForgetSession("indented");
+      await h.append("indented", {
+        role: "user",
+        content: "My next meeting is Thursday.",
+        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
+        __openclaw: { senderIsOwner: true },
+      });
+      const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+      const authored = "    keep this example\r\n\nAnother note without a final newline";
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, authored);
+      const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+      expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(1);
+      if (operation === "forget") {
+        await forget("indented");
+      } else {
+        await runSessionBackfill({ ...options, rollback: true });
+      }
+      expect(await readText(file)).toBe(authored);
+    },
+  );
+
+  it("prefers the published archive citation over a superseded reservation", async () => {
+    await h.seedSession("project");
+    const archive = path.join(
+      h.stateDir,
+      "agents/main/sessions/project.jsonl.reset.2026-08-27T12-00-00.000Z",
+    );
+    await writeTranscript(archive, [
+      {
+        role: "user",
+        owner: true,
+        content: "Private launch note.",
+        timestamp: "2026-08-26T12:00:00.000Z",
+      },
+    ]);
+    const apply = () =>
+      runSessionBackfill({
+        agentId: "main",
+        workspaceDir: h.workspaceDir,
+        timezone: "UTC",
+        apply: true,
+      });
+    const writes = await import("./short-term-promotion-memory-write.js");
+    using failure = vi
+      .spyOn(writes, "commitMemoryContent")
+      .mockRejectedValueOnce(new Error("Interrupted before publication"));
+    await expect(apply()).rejects.toThrow("Interrupted before publication");
+    failure.mockRestore();
+    const earlier = archive.replace(".reset.", ".deleted.");
+    await fs.copyFile(archive, earlier);
+    expect((await apply()).stagedEntries).toBe(1);
+    const file = h.path("memory/session-backfill/main/2026-08-26.md");
+    const published = await readText(file);
+    expect(published).toContain(path.basename(earlier));
+    await fs.writeFile(file, published.slice(2).replace(" <!--", "\n<!--"));
+    await forget("project");
+    expect((await readText(file)).trim()).toBe("");
+  });
+
+  it("forgets the published excerpt but preserves copied markers and other citations", async () => {
+    const sessionId = "project";
+    await h.seedSession(sessionId);
+    for (const content of ["First private launch detail.", "Second private launch detail."]) {
+      await h.append(sessionId, {
+        role: "user",
+        content,
+        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
+        __openclaw: { senderIsOwner: true },
+      });
+    }
+    const events = await readSessionTranscriptEvents({
       agentId: "main",
-      workspaceDir: h.workspaceDir,
-      apply: true,
-      nowMs,
-      timezone: "UTC",
+      sessionId,
+      sessionKey: "agent:main:project",
     });
-    expect(applied.stagedEntries).toBe(1);
-    const report = await forget("backfilled");
-    const remaining = await readShortTermRecallEntries({ workspaceDir: h.workspaceDir, nowMs });
-    expect(report.artifacts.shortTermEntries).toBe(1);
-    expect(remaining.map((entry) => entry.snippet)).not.toContain(privateFact);
+    const archive = "project.jsonl.reset.2026-08-27T12-00-00.000Z";
+    const dir = path.join(h.stateDir, "agents", "main", "sessions");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(
+      path.join(dir, archive),
+      events.map((event) => JSON.stringify(event)).join("\n") + "\n",
+    );
+    const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+    expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(2);
+    const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+    const [first, second] = (await readText(file)).trim().split("\n\n");
+    expect(first).toContain("[main/sessions/main/project#");
+    const correction = `[main/sessions/main/${archive}#L2] Keep this correction.\n`;
+    const markerStart = first!.indexOf("<!--");
+    const marker = first!.slice(markerStart);
+    const corpus = h.path("memory", ".dreams", "session-corpus");
+    await fs.mkdir(corpus, { recursive: true });
+    await fs.writeFile(path.join(corpus, "2026-08-26.txt"), first!.slice(2, markerStart));
+    const examples =
+      `~~~md\n${first}\n~~~\n\n    ${first}\n\n` +
+      `- [main/sessions/main/other#L1] Keep this note. ${marker}\n\n` +
+      `Unrelated note. ${marker}\n\n`;
+    await fs.writeFile(
+      file,
+      examples + correction + marker + "\n\n" + second!.slice(2).replace(" <!--", "\n<!--") + "\n",
+    );
+    await forget(sessionId);
+    expect(await readText(file)).toBe(examples + correction);
+  });
+
+  it("forgets imported excerpts by exact session id, not a filename prefix", async () => {
+    for (const sessionId of ["project", "project.jsonl"]) {
+      await seedMemoryForgetSession(sessionId);
+      await h.append(sessionId, {
+        role: "user",
+        content: `Private launch note for ${sessionId}.`,
+        timestamp: Date.parse("2026-08-26T12:00:00.000Z"),
+        __openclaw: { senderIsOwner: true },
+      });
+    }
+    const options = { agentId: "main", workspaceDir: h.workspaceDir, timezone: "UTC" };
+    expect((await runSessionBackfill({ ...options, apply: true })).stagedEntries).toBe(2);
+    const file = h.path("memory", "session-backfill", "main", "2026-08-26.md");
+    const note = "An unrelated note.\n";
+    await fs.appendFile(file, note);
+    const corpusDir = h.path("memory", ".dreams", "session-corpus");
+    await fs.mkdir(corpusDir, { recursive: true });
+    await fs.writeFile(
+      path.join(corpusDir, "2026-08-26.txt"),
+      "[main/sessions/main/project#L1] User: Private launch note for project.jsonl.\n",
+    );
+    const archive = h.path("sessions", "main", "project.jsonl");
+    await fs.mkdir(path.dirname(archive), { recursive: true });
+    await fs.writeFile(archive, "");
+    await runSessionBackfill({ ...options, apply: true, archiveFiles: [archive] });
+    const archiveKey = `session-backfill:${archive.replaceAll("\\", "/")}`;
+    await forget("project");
+    const state = await readSessionIngestionState(h.workspaceDir);
+    expect(Object.keys(state.seenMessages)).toEqual(["main:project.jsonl"]);
+    expect(Object.keys(state.files).toSorted()).toEqual([
+      "main:sessions/main/project.jsonl",
+      archiveKey,
+    ]);
+    const remaining = await readText(file);
+    expect(remaining).toContain("Private launch note for project.jsonl.");
+    expect(remaining).not.toContain("Private launch note for project. ");
+    const adjacent = "- [main/sessions/main/other#L1] Keep the adjacent item.\n\n";
+    const nested = "   - [main/sessions/main/other#L3] nested citation\n";
+    await fs.writeFile(
+      file,
+      adjacent +
+        " " +
+        remaining
+          .replace("launch note for", `launch\n   note\n\n   1. for\n${nested}   continuation`)
+          .replace("-->\n", "-->  \n"),
+    );
+    await forget("project.jsonl");
+    expect(await readSessionIngestionState(h.workspaceDir)).toEqual({
+      version: 3,
+      files: { [archiveKey]: state.files[archiveKey] },
+      seenMessages: {},
+    });
+    expect(await readText(file)).toBe(adjacent + nested + note);
+    expect((await runSessionBackfill(options)).candidateCount).toBe(0);
   });
 
   it("does not purge a dotted-suffix session when an unresolved selector is its prefix", async () => {
