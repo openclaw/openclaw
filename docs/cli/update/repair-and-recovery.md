@@ -277,9 +277,8 @@ Standalone Doctor copies appear as `manual`; their presence does not record a
 successful or failed repair. An unfinished capture appears as `incomplete`
 alongside valid captures, with its directory and no sealed manifest reference.
 A capture that records another state directory, configuration or update run
-appears as `foreign`, with what it recorded, and points to
-`openclaw update cleanup --dry-run`. Any other capture that cannot be read or
-checked still appears as `unreadable`.
+stays `unreadable`, names what it recorded, and points to
+`openclaw update cleanup --dry-run`.
 Discovery recognizes capture directories by their `.openclaw-private-update-capture`
 marker; unrelated files and unmarked directories do not hide retained captures.
 Keep current data and inspect the originals before attempting restoration.

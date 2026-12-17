@@ -175,14 +175,7 @@ export function captureScopes(env: NodeJS.ProcessEnv): Map<string, Set<string>> 
   return scopes;
 }
 
-class UpdateRecoveryForeignCaptureError extends Error {
-  constructor(
-    message: string,
-    readonly detail: string,
-  ) {
-    super(message);
-  }
-}
+export class UpdateRecoveryForeignCaptureError extends Error {}
 
 function assertManifestSelectedScope(
   manifest: UpdateRecoveryBackupManifest,
@@ -192,8 +185,7 @@ function assertManifestSelectedScope(
   const configPath = canonicalEntryPath(manifest.configPath);
   if (!scopes.get(stateDir)?.has(configPath)) {
     throw new UpdateRecoveryForeignCaptureError(
-      "Update recovery backup belongs to another selected state or configuration",
-      `it records state directory ${manifest.stateDir} with configuration ${manifest.configPath}, which are not the selected ones`,
+      `Update recovery backup belongs to another selected state or configuration: it records state directory ${manifest.stateDir} with configuration ${manifest.configPath}`,
     );
   }
 }
@@ -215,8 +207,7 @@ function assertManifestLocation(
       : captureDirectory(manifest.runId, manifest.stateDir))
   ) {
     throw new UpdateRecoveryForeignCaptureError(
-      "Update recovery backup belongs to another state directory or update run",
-      `it records run ${manifest.runId} for state directory ${manifest.stateDir}, which does not match where it is stored`,
+      `Update recovery backup belongs to another state directory or update run: it records run ${manifest.runId} for state directory ${manifest.stateDir}`,
     );
   }
 }
@@ -561,7 +552,7 @@ export async function readUpdateRecoveryBaselineIdentity(params: {
   return result;
 }
 
-export type UpdateRecoveryBackupRead =
+type UpdateRecoveryBackupRead =
   | {
       kind: "sealed";
       ref: UpdateRecoveryBackupRef;
@@ -570,12 +561,7 @@ export type UpdateRecoveryBackupRead =
       run: UpdateRunRecord | undefined;
     }
   | { kind: "incomplete"; directory: string }
-  | {
-      kind: "unreadable";
-      directory: string;
-      error: unknown;
-      foreign?: string;
-    };
+  | { kind: "unreadable"; directory: string; error: unknown };
 
 export async function readUpdateRecoveryBackups(
   readRun: typeof getUpdateRunAsync,
@@ -632,12 +618,7 @@ export async function readUpdateRecoveryBackups(
       }
       result.push({ kind: "sealed", ref, manifest, outcome, run });
     } catch (error) {
-      result.push({
-        kind: "unreadable",
-        directory,
-        error,
-        ...(error instanceof UpdateRecoveryForeignCaptureError ? { foreign: error.detail } : {}),
-      });
+      result.push({ kind: "unreadable", directory, error });
     }
   }
   return result.toSorted((a, b) => {

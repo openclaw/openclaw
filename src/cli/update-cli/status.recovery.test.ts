@@ -408,11 +408,12 @@ it.each([
       expect.objectContaining({ manifestPath: healthy.manifestPath, status: "stale" }),
     );
     const unreadable = result().recoverySets.find(
-      (set: { status: string }) =>
-        set.status ===
-        (fault === "foreign-state" || fault === "wrong-run-directory" ? "foreign" : "unreadable"),
+      (set: { status: string }) => set.status === "unreadable",
     );
     expect(unreadable).toMatchObject({ directory, message: expect.stringMatching(/[\s\S]/) });
+    if (fault === "foreign-state" || fault === "wrong-run-directory") {
+      expect(unreadable.nextAction).toBe("openclaw update cleanup --dry-run");
+    }
     for (const field of ["ref", "manifestPath", "manifestSha256", "runId"]) {
       expect(unreadable).not.toHaveProperty(field);
     }
@@ -426,15 +427,14 @@ it.each([
     expect(await text(c.manifestPath)).toBe("{");
   }
 });
-it("names a foreign capture's recorded state instead of calling it unreadable", async () => {
+it("names a foreign capture's recorded state and points to cleanup", async () => {
   const c = await capture();
   const foreignState = path.join(root, "foreign");
   await writeJson(c.manifestPath, { ...c.manifest, stateDir: foreignState });
   const [set] = (await inspect()).recoverySets;
-  expect(set).toMatchObject({ directory: c.directory, status: "foreign" });
+  expect(set).toMatchObject({ directory: c.directory, status: "unreadable" });
   expect(set.message).toContain(foreignState);
   expect(set.message).toContain("records run");
-  expect(set.message).not.toContain("unreadable");
   expect(set.message).not.toContain("..");
   expect(set.nextAction).toBe("openclaw update cleanup --dry-run");
   expect(await text(c.manifestPath)).toBe(
@@ -454,9 +454,10 @@ it("names the mismatched configuration when only the config path differs", async
     ),
   });
   const [set] = (await inspect()).recoverySets;
-  expect(set).toMatchObject({ directory: c.directory, status: "foreign" });
+  expect(set).toMatchObject({ directory: c.directory, status: "unreadable" });
   expect(set.message).toContain(otherConfig);
   expect(set.message).toContain("configuration");
+  expect(set.nextAction).toBe("openclaw update cleanup --dry-run");
 });
 it.each(["unreadable", "orphan"] as const)(
   "keeps failed recovery ambiguous beside %s marked evidence",
