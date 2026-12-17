@@ -668,6 +668,16 @@ try {
           candidate,
           live: record.live,
         });
+        record.reinstall = JSON.parse(
+          asUser("reinstall", cli, ["gateway", "install", "--force", "--json"]).stdout,
+        );
+        assert.equal(record.reinstall.ok, true);
+        record.reinstallRpc = probe("after-reinstall");
+        assert.equal(record.reinstallRpc.rpc.server.buildId, candidate.buildId);
+        record.reinstalled = unit("after-reinstall-unit");
+        assertUnit(record.reinstalled);
+        assert.equal(record.reinstalled.FragmentPath, record.after.FragmentPath);
+        assert.notEqual(record.reinstalled.MainPID, record.after.MainPID);
         const restored = gateway("chat-after", "chat.history", { sessionKey });
         assert.equal(restored.sessionId, original.sessionId);
         assert(JSON.stringify(restored.messages).includes(message));
