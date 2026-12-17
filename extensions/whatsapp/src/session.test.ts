@@ -288,25 +288,31 @@ describe("web session", () => {
       node: { content: "secret-binding" },
     });
     childLogger?.info?.("suppressed-child-info");
+    let mexParseError: unknown;
+    try {
+      JSON.parse("secret-note");
+    } catch (err) {
+      mexParseError = err;
+    }
     childLogger?.error?.(
       {
         payloadNode: { tag: "plaintext", content: "secret-child-node" },
-        err: new Error("child stream failure"),
+        err: mexParseError,
       },
       "baileys child error summary",
     );
 
     await vi.waitFor(() => {
       const content = fsSync.readFileSync(logPath, "utf8");
-      expect(content).toContain("decrypt failed");
-      expect(content).toContain("child stream failure");
+      expect(content).toContain("baileys warning summary");
+      expect(content).toContain("baileys child error summary");
     });
 
     const logContent = fsSync.readFileSync(logPath, "utf8");
-    expect(logContent).toContain("baileys warning summary");
     expect(logContent).toContain("ERR_DECRYPT");
     expect(logContent).toContain("422");
-    expect(logContent).toContain("baileys child error summary");
+    expect(logContent).toContain("SyntaxError");
+    expect(logContent).not.toContain("decrypt failed");
     expect(logContent).not.toContain("suppressed-debug");
     expect(logContent).not.toContain("suppressed-info");
     expect(logContent).not.toContain("suppressed-child-info");

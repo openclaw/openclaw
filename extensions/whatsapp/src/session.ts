@@ -159,15 +159,25 @@ type BaileysPinoLogger = ReturnType<typeof toPinoLikeLogger>;
 function sanitizeBaileysErrorValue(value: Error): Record<string, unknown> {
   const errRecord = value as Error & {
     code?: unknown;
+    errno?: unknown;
+    syscall?: unknown;
     statusCode?: unknown;
     output?: { statusCode?: unknown };
   };
+  // Omit Error.message in non-verbose mode: parsers (e.g. JSON.parse SyntaxError on
+  // malformed protocol frames) can echo raw payload excerpts into exception text, while
+  // Baileys' own fixed log string and structured error metadata preserve diagnostics.
   const out: Record<string, unknown> = {
     name: value.name,
-    message: value.message,
   };
   if (typeof errRecord.code === "string" || typeof errRecord.code === "number") {
     out.code = errRecord.code;
+  }
+  if (typeof errRecord.errno === "string" || typeof errRecord.errno === "number") {
+    out.errno = errRecord.errno;
+  }
+  if (typeof errRecord.syscall === "string") {
+    out.syscall = errRecord.syscall;
   }
   const statusCode =
     typeof errRecord.statusCode === "number"
