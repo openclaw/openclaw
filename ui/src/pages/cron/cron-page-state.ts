@@ -99,11 +99,12 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     captureConnection: () => gateway.capture(),
     isCurrentConnection: (scope) => gateway.isCurrent(scope),
   });
+  const attached = () => active && host().isConnected;
   const eventSource = createCronEventEditor({
     currentCronState: () => cron,
     context,
     canManage: canManageCron,
-    isConnected: () => active && host().isConnected,
+    isConnected: attached,
     captureConnection: () => gateway.capture(),
     isCurrentConnection: (scope) => gateway.isCurrent(scope),
     notify: publish,
@@ -281,8 +282,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
 
   function canRefreshCron(current: CronState = cron) {
     return (
-      active &&
-      host().isConnected &&
+      attached() &&
       cron === current &&
       isGatewayAvailable(context().gateway.snapshot) &&
       hasOperatorReadAccess(context().gateway.snapshot.hello?.auth ?? null) &&
@@ -769,6 +769,7 @@ export function createCronPage(context: () => ApplicationContext, host: () => HT
     actions,
     deliveryDirectory,
     eventSource,
+    attached,
     revision: projection.revision,
     publish,
     setRouteSearch,
