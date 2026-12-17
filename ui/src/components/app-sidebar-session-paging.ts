@@ -150,6 +150,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
   let showSystem = inputs.sessionsShowSystem;
   let lineageRevision = 0;
   let queue = Promise.resolve();
+  let backgroundBatch: Promise<void> | undefined;
   let resumeScan: (() => void) | undefined;
   let parentLimit = SIDEBAR_SESSION_PAGE_SIZE;
   const admittedParents = new Set<string>();
@@ -247,9 +248,25 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
             return base;
           }
           const rows = projectWorkers(base.sessions, continuation?.sessions ?? []);
+          const hasMore = page.hasMore || [...deferred].some((key) => !placed.has(key));
+          const batch = !hasMore && deferred.size ? queue : undefined;
+          if (batch && batch !== backgroundBatch) {
+            const connection = sessions.captureConnectionScope();
+            void batch.then(() => {
+              if (
+                backgroundBatch === batch &&
+                owner.sidebarContinuation === entry &&
+                connection &&
+                sessions.isConnectionScopeCurrent(connection)
+              ) {
+                advanceParents();
+              }
+            });
+          }
+          backgroundBatch = batch;
           return {
             ...appendSessionResults(base, { ...base, sessions: rows }),
-            hasMore: deferred.size > 0 || page.hasMore,
+            hasMore,
             nextOffset: page.nextOffset,
           };
         },
@@ -266,13 +283,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
         return undefined;
       }
       const active = observation;
-      if (disclose) {
-        parentLimit = admittedParents.size + SIDEBAR_SESSION_PAGE_SIZE;
-      }
-      if (disclose && deferred.size) {
-        lineageRevision += 1;
-        entry.publish();
-      } else {
+      if (!disclose || !advanceParents()) {
         await sessions.refreshList({ ...scope, append: true });
       }
       return sessions.isConnectionScopeCurrent(connection) ? hasNextPage(active) : undefined;
@@ -301,6 +312,15 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       observation = undefined;
     },
   };
+  function advanceParents() {
+    parentLimit = admittedParents.size + SIDEBAR_SESSION_PAGE_SIZE;
+    if (!deferred.size) {
+      return false;
+    }
+    lineageRevision += 1;
+    entry.publish();
+    return true;
+  }
   function hasNextPage(active: typeof observation) {
     if (
       owner.sidebarContinuation !== entry ||

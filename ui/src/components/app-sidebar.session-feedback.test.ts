@@ -586,7 +586,7 @@ describe("sidebar session feedback", () => {
     },
   );
 
-  it("bounds worker reads per click and restores a paged child on Undo", async () => {
+  it("finishes visible parents in the background after the last page and preserves Undo", async () => {
     const { sidebar, first, list, harness, children, describeWorker } = await mountPagedSidebar();
     const rows = Array.from({ length: 199 }, (_, i) => ({
       ...child,
@@ -603,28 +603,26 @@ describe("sidebar session feedback", () => {
       .mockResolvedValueOnce(page([direct, paged], 202))
       .mockResolvedValue(page([older]));
     vi.useFakeTimers();
-    const step = SIDEBAR_SESSION_PAGE_SIZE;
-    for (let i = 0; i < rows.length; i += step) {
-      describeWorker.mockClear();
-      await sidebar.loadMoreSidebarSessions();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(describeWorker).toHaveBeenCalledTimes(Math.min(step, rows.length - i));
-      expect(sidebar.findSidebarMenuSessionByKey(direct.key)).toBeDefined();
-      if (i === step) {
-        expect(sidebar.findSidebarMenuSessionByKey(older.key)).toBeDefined();
-      }
-      expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(i + step < rows.length);
-      if (i === 2 * step) {
-        const key = paged.key;
-        expect(children()).toContain(key);
-        const undo = harness.sessions.beginArchive(key, undefined);
-        await vi.advanceTimersByTimeAsync(0);
-        expect(children()).not.toContain(key);
-        undo!();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(children()).toContain(key);
-      }
-    }
+    await sidebar.loadMoreSidebarSessions();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(describeWorker).toHaveBeenCalledTimes(SIDEBAR_SESSION_PAGE_SIZE);
+    expect(sidebar.findSidebarMenuSessionByKey(direct.key)).toBeDefined();
+    const pending = createDeferred<{ session: GatewaySessionRow }>();
+    describeWorker.mockReturnValueOnce(pending.promise);
+    await sidebar.loadMoreSidebarSessions();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sidebar.findSidebarMenuSessionByKey(older.key)).toBeDefined();
+    expect(sidebar.sessionData.sessionsResult?.hasMore).toBe(false);
+    expect(describeWorker).toHaveBeenCalledTimes(SIDEBAR_SESSION_PAGE_SIZE + 1);
+    expect(children()).toContain(paged.key);
+    const undo = harness.sessions.beginArchive(paged.key, undefined);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(children()).not.toContain(paged.key);
+    undo!();
+    pending.resolve({ session: { ...worker, key: rows[SIDEBAR_SESSION_PAGE_SIZE]!.spawnedBy } });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(children()).toContain(paged.key);
+    expect(describeWorker).toHaveBeenCalledTimes(rows.length);
     expect(children()).toContain(rows.at(-1)!.key);
     expect(list).toHaveBeenCalledTimes(3);
   });
