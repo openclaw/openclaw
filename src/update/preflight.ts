@@ -17,6 +17,7 @@ import { readSystemdServiceCommandLocation } from "../daemon/systemd-service-fil
 import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveNpmCommand } from "../infra/npm-command.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { gitCleanCheckArgs } from "../infra/update-runner-git-commands.js";
 import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
@@ -205,6 +206,9 @@ export async function preflight(params: {
     }
     return { ok: true };
   } catch (error) {
+    if (error instanceof UpdatePreMutationError) {
+      return refuse(error.reason, error.message);
+    }
     if (
       (reason === "prefix-not-writable" || reason === "disk-space-unavailable") &&
       ["EACCES", "EPERM", "EROFS"].some((code) => hasErrnoCode(error, code))
