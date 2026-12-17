@@ -221,7 +221,7 @@ export type AgentHarnessIsolatedCompletionParamsV2 = Omit<
   authorization: AgentHarnessIsolatedCompletionAuthorization;
   outputSchema?: import("../../shared/json-schema.types.js").JsonSchemaObject;
   purpose?: import("../isolated-completion-purpose.js").IsolatedCompletionPurpose;
-  processAuthority?: string;
+  allowProcessReuse?: boolean;
 };
 export type AgentHarnessIsolatedCompletionResult = {
   assistant: import("../../llm/types.js").AssistantMessage;

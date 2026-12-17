@@ -254,12 +254,12 @@ failures, and connector refresh failures block the request.
 
 ### Short isolated completions
 
-Short isolated text completions can reuse a private stdio app-server for the
-same admitted authority, agent state directory, credentials, and launch
-settings. Each request gets a new ephemeral thread and temporary working
-directory. Cancellation targets that thread's turn. The app-server retires
-after five idle minutes under the same lifecycle as other shared clients.
-Completions that run managed hooks use a dedicated process.
+System-owned short isolated text completions can reuse a private stdio app-server
+for the same agent state directory, credentials, and launch settings. Each request
+gets a new ephemeral thread and temporary working directory. Cancellation targets
+that thread's turn. The app-server retires after five idle minutes under the same
+lifecycle as other shared clients. Completions admitted under an operator grant
+or requiring managed hooks use a dedicated process.
 
 ## Scheduled app authority
 

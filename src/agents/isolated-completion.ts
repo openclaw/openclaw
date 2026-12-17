@@ -67,23 +67,6 @@ import type { PreparedAgentRuntimeAuthAttempt } from "./runtime-plan/types.js";
 import { prepareSimpleCompletionModel } from "./simple-completion-runtime.js";
 export type { IsolatedCompletionResult } from "./isolated-completion-output.js";
 
-const processAuthorities = new WeakMap<
-  NonNullable<RunIsolatedCompletionParams["operatorAuthority"]>,
-  string
->();
-
-function resolveProcessAuthority(authority: RunIsolatedCompletionParams["operatorAuthority"]) {
-  if (!authority) {
-    return "system";
-  }
-  let id = processAuthorities.get(authority);
-  if (!id) {
-    id = randomUUID();
-    processAuthorities.set(authority, id);
-  }
-  return id;
-}
-
 export async function runIsolatedCompletion(
   params: RunIsolatedCompletionParams,
 ): Promise<IsolatedCompletionResult> {
@@ -614,7 +597,7 @@ async function runIsolatedCompletionOwned(
                     ...commonParams,
                     ...execution,
                     purpose: request.purpose,
-                    processAuthority: resolveProcessAuthority(request.operatorAuthority),
+                    allowProcessReuse: request.operatorAuthority === undefined,
                     onResult,
                     assertCurrent: execution.assertCurrent,
                     timeoutMs: remainingTimeoutMs(),

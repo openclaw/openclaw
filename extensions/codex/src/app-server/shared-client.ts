@@ -483,12 +483,12 @@ async function acquireSharedCodexAppServerClient(
   assertPrivateAcquire?.();
   const keyForContext = privateWorkspaceScope
     ? (start: CodexAppServerStartOptions) => {
-        const env = Object.create(null) as Record<string, string>;
-        for (const [name, value] of Object.entries(resolveCodexAppServerSpawnEnv(start))) {
-          if (name.toUpperCase() !== "CODEX_HOME" && value !== undefined) {
-            env[name] = value;
-          }
-        }
+        const env = Object.fromEntries(
+          Object.entries(resolveCodexAppServerSpawnEnv(start)).filter(
+            (entry): entry is [string, string] =>
+              entry[0].toUpperCase() !== "CODEX_HOME" && entry[1] !== undefined,
+          ),
+        );
         const invocation = resolveCodexAppServerSpawnInvocation(start, env);
         const executablePath = path.isAbsolute(invocation.command)
           ? invocation.command

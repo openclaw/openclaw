@@ -117,16 +117,14 @@ export async function runCodexIsolatedCompletion(
     options,
     taskLabel: "isolated completion",
     launchReason: params.purpose,
-    privateClientScope:
-      params.processAuthority === undefined
-        ? undefined
-        : [
-            params.agentId,
-            params.processAuthority,
-            authorization.owner,
-            authorization.owner === "host" ? authorization.auth.profileId : undefined,
-            baseUrl,
-          ],
+    privateClientScope: params.allowProcessReuse
+      ? [
+          params.agentId,
+          authorization.owner,
+          authorization.owner === "host" ? authorization.auth.profileId : undefined,
+          baseUrl,
+        ]
+      : undefined,
     developerInstructions: params.systemPrompt,
     input: [{ type: "text", text: params.prompt, text_elements: [] }],
     ...(outputSchema ? { outputSchema } : {}),

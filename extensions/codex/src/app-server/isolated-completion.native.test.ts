@@ -201,10 +201,10 @@ it.skipIf(process.platform === "win32")(
       },
     };
     const spawn = stdio.spawnCodexStdio;
-    let starts = 0;
+    const children: ReturnType<typeof spawn>[] = [];
     vi.spyOn(stdio, "spawnCodexStdio").mockImplementation((...args) => {
       const child = spawn(...args);
-      starts++;
+      children.push(child);
       return child;
     });
     const options = {
@@ -216,7 +216,7 @@ it.skipIf(process.platform === "win32")(
         },
       },
     };
-    const request = { ...params, processAuthority: "fixture-authority" };
+    const request = { ...params, allowProcessReuse: true };
     for (let index = 0; index < 5; index++) {
       let finished = false;
       const result = await runCodexIsolatedCompletion(
@@ -239,7 +239,7 @@ it.skipIf(process.platform === "win32")(
         content: [{ type: "text", text: "NATIVE_BOUNDARY_OK" }],
       });
     }
-    expect(starts).toBe(1);
+    expect(children).toHaveLength(1);
     expect(transport.models).toHaveLength(5);
     for (const [index, input] of transport.prompts.entries()) {
       expect(input.match(/BOUNDED_INPUT_\d/gu)).toEqual([`BOUNDED_INPUT_${index}`]);
@@ -259,7 +259,7 @@ it.skipIf(process.platform === "win32")(
       },
       { timeout: 15_000 },
     );
-    const starting = starts;
+    const starting = children.length;
     const peer = runCodexIsolatedCompletion(request, options);
     cancellation.abort(new Error("cancel only this request"));
     expect(await cancelled).toMatchObject({
@@ -269,9 +269,16 @@ it.skipIf(process.platform === "win32")(
     await expect(runCodexIsolatedCompletion(request, options)).resolves.toMatchObject({
       assistant: { stopReason: "stop" },
     });
-    expect(starts).toBe(starting);
+    expect(children).toHaveLength(starting);
+    for (let index = 0; index < 2; index++) {
+      await expect(
+        runCodexIsolatedCompletion({ ...request, allowProcessReuse: false }, options),
+      ).resolves.toMatchObject({ assistant: { stopReason: "stop" } });
+      expect(children).toHaveLength(starting + index + 1);
+      const child = children[starting + index];
+      expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+    }
     for (const variant of [
-      { ...request, processAuthority: "different-authority" },
       { ...request, agentDir: path.join(root, "different-agent") },
       {
         ...request,
@@ -286,10 +293,10 @@ it.skipIf(process.platform === "win32")(
         assistant: { stopReason: "stop" },
       });
     }
-    expect(starts).toBe(starting + 3);
+    expect(children).toHaveLength(starting + 4);
     await fs.appendFile(catalogPath, "\n");
     await runCodexIsolatedCompletion(request, options);
-    expect(starts).toBe(starting + 4);
+    expect(children).toHaveLength(starting + 5);
     expect(transport.paths.length).toBeGreaterThan(0);
     for (const target of transport.paths) {
       expect(target).toMatch(/^(?:wss|https):\/\/api\.openai\.com\/v1\/responses$/);
