@@ -148,6 +148,38 @@ const PROCESS_ENV: Record<string, true> = {
 
 const NATIVE_LAUNCHER_COMPILE_TIMEOUT_MS = 120_000;
 
+export async function writeClaudeCliFixturePackage(params: {
+  prefix: string;
+  source: string;
+  kind: ClaudeCliSpawnProofKind;
+  moduleType?: "module";
+}): Promise<string> {
+  const packageDir = path.join(params.prefix, "node_modules", "@anthropic-ai", "claude-code");
+  const entrypoint = path.join(packageDir, "cli.js");
+  await fs.mkdir(packageDir, { recursive: true });
+  await fs.writeFile(entrypoint, params.source);
+  await fs.writeFile(
+    path.join(packageDir, "package.json"),
+    JSON.stringify({
+      name: "@anthropic-ai/claude-code",
+      version: CLAUDE_CLI_FIXTURE_VERSION,
+      bin: { claude: "cli.js" },
+      ...(params.moduleType ? { type: params.moduleType } : {}),
+    }),
+  );
+  if (params.kind !== "native") {
+    await fs.writeFile(path.join(params.prefix, "claude.cmd"), NPM_CMD.replaceAll("\n", "\r\n"));
+  }
+  if (params.kind === "npm-shim") {
+    await fs.writeFile(
+      path.join(params.prefix, "claude"),
+      '#!/bin/sh\nexec node "$(dirname "$0")/node_modules/@anthropic-ai/claude-code/cli.js" "$@"\n',
+      { mode: 0o755 },
+    );
+  }
+  return entrypoint;
+}
+
 export async function compileClaudeCliNativeLauncher(outputDir: string): Promise<string> {
   const windowsRoot = process.env.SystemRoot ?? process.env.SYSTEMROOT;
   if (!windowsRoot) {
@@ -199,29 +231,8 @@ export async function runClaudeCliNativeSpawnProof(
       throw new Error("CLI proof environment lost its isolated state owner");
     }
     const prefix = instance.state.path("npm-prefix");
-    const packageDir = path.join(prefix, "node_modules", "@anthropic-ai", "claude-code");
-    const entrypoint = path.join(packageDir, "cli.js");
+    const entrypoint = await writeClaudeCliFixturePackage({ prefix, source: CLAUDE_CLI, kind });
     const logPath = instance.state.path("child-launches.jsonl");
-    await fs.mkdir(packageDir, { recursive: true });
-    await fs.writeFile(entrypoint, CLAUDE_CLI);
-    await fs.writeFile(
-      path.join(packageDir, "package.json"),
-      JSON.stringify({
-        name: "@anthropic-ai/claude-code",
-        version: CLAUDE_CLI_FIXTURE_VERSION,
-        bin: { claude: "cli.js" },
-      }),
-    );
-    if (kind !== "native") {
-      await fs.writeFile(path.join(prefix, "claude.cmd"), NPM_CMD.replaceAll("\n", "\r\n"));
-    }
-    if (kind === "npm-shim") {
-      await fs.writeFile(
-        path.join(prefix, "claude"),
-        '#!/bin/sh\nexec node "$(dirname "$0")/node_modules/@anthropic-ai/claude-code/cli.js" "$@"\n',
-        { mode: 0o755 },
-      );
-    }
     const pathKey = Object.keys(instance.env).find((key) => key.toUpperCase() === "PATH") ?? "PATH";
     instance.env[pathKey] = `${prefix}${path.delimiter}${instance.env[pathKey] ?? ""}`;
     instance.env.CLAUDE_SPAWN_PROOF_LOG = logPath;
