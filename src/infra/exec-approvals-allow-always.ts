@@ -5,7 +5,7 @@ import {
 } from "./exec-approval-policy-snapshot.js";
 import type { ExecApprovalPolicySnapshot } from "./exec-approval-policy-snapshot.js";
 import {
-  hasUncertainShellCwd,
+  trustedCwdSegmentCount,
   resolveAllowAlwaysPatternEntries,
 } from "./exec-approvals-allowlist.js";
 import { LEGACY_DEFAULT_EXEC_APPROVALS_AGENT_ERROR } from "./exec-approvals-config.js";
@@ -166,7 +166,7 @@ export function isExecApprovalPolicySnapshotCurrent(
 export async function resolveAllowAlwaysPatternCoverage(
   params: Parameters<typeof resolveAllowAlwaysPatternEntries>[0],
 ) {
-  if (hasUncertainShellCwd(params.segments)) {
+  if (trustedCwdSegmentCount(params.segments) < params.segments.length) {
     return { complete: false, patterns: [] };
   }
   const byKey = new Map<
@@ -262,7 +262,7 @@ export async function resolveAllowAlwaysPersistenceDecision(
   if (params.agentId === "default") {
     return { kind: "one-shot", reasons: ["prompt-only"] };
   }
-  if (params.uncertainCwd || hasUncertainShellCwd(params.segments)) {
+  if (params.uncertainCwd || trustedCwdSegmentCount(params.segments) < params.segments.length) {
     return { kind: "one-shot", reasons: ["no-reusable-pattern"] };
   }
   const planPersistence = resolvePlanPersistenceState(params.authorizationPlan);

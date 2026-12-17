@@ -131,6 +131,21 @@ describe.skipIf(process.platform === "win32")(
       ).toMatchObject({ kind: "one-shot" });
     });
 
+    it.each([
+      ["/bin/sh /opt/tools/report.sh", true],
+      ["/bin/sh -e /opt/tools/report.sh", true],
+      ["/bin/sh ./report.sh", false],
+    ] as const)("checks manual script path independence after cd: %s", async (script, expected) => {
+      const result = await evaluateShellAllowlistWithAuthorization({
+        command: "cd /tmp && " + script,
+        cwd: "/opt/tools",
+        allowlist: [{ pattern: "/opt/tools/report.sh" }],
+        safeBins: new Set(),
+      });
+      expect(result.analysisOk).toBe(true);
+      expect(result.allowlistSatisfied).toBe(expected);
+    });
+
     it("requires independent executable lookup after cd", async () => {
       const cwd = makeExecApprovalsTempDir();
       const pattern = makeExecutable(cwd, "check");

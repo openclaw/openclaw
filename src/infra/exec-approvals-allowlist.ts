@@ -706,8 +706,12 @@ function hasIndependentLookup(segment: ExecCommandSegment, context: ExecAllowlis
     independent(segment.argv[0]) &&
     independent(argv[0]) &&
     (!target || independent(target.rawExecutable, target)) &&
-    !isShellWrapperSegment(segment) &&
-    !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? ""))
+    !POWERSHELL_WRAPPERS.has(normalizeExecutableToken(argv[0] ?? "")) &&
+    (!isShellWrapperSegment(segment) ||
+      resolveShellWrapperScriptCandidatePath({
+        segment: { ...segment, argv },
+        absoluteOnly: true,
+      }) !== undefined)
   );
 }
 
@@ -718,8 +722,10 @@ function changesShellDirectory(segment: ExecCommandSegment): boolean {
   return command === "cd" || command === "pushd" || command === "popd";
 }
 
-export function hasUncertainShellCwd(segments: readonly ExecCommandSegment[]): boolean {
-  return segments.some((segment, i) => i + 1 < segments.length && changesShellDirectory(segment));
+// The directory-changing step itself still starts in the request directory.
+export function trustedCwdSegmentCount(segments: readonly ExecCommandSegment[]): number {
+  const firstChange = segments.findIndex(changesShellDirectory);
+  return firstChange === -1 ? segments.length : firstChange + 1;
 }
 
 async function evaluateAuthorizationPlan(params: {
@@ -738,54 +744,53 @@ async function evaluateAuthorizationPlan(params: {
   const skillBinTrust = buildSkillBinTrustIndex(skillBins);
   // Never infer shell control flow or consult the local filesystem for a
   // remote destination. Once cwd may change, the request cwd is no proof.
-  let directoryChanged = false;
-  for (const group of params.plan.groups) {
-    for (const candidate of group.candidates) {
-      let match: ExecAllowlistEntry | null = null;
-      let satisfiedBy: ExecSegmentSatisfiedBy = null;
-      const segment = candidate.sourceSegment;
-      const context = directoryChanged ? { ...params.context, cwd: undefined } : params.context;
-      if (directoryChanged) {
-        result.uncertainCwd = true;
+  const candidates = params.plan.groups.flatMap((group) => group.candidates);
+  result.segments = candidates.map((candidate) => candidate.sourceSegment);
+  const trustedCount = trustedCwdSegmentCount(result.segments);
+  if (trustedCount < candidates.length) {
+    result.uncertainCwd = true;
+  }
+  const unbound = { ...params.context, cwd: undefined };
+  for (const [index, candidate] of candidates.entries()) {
+    let match: ExecAllowlistEntry | null = null;
+    let satisfiedBy: ExecSegmentSatisfiedBy = null;
+    const segment = candidate.sourceSegment;
+    const context = index < trustedCount ? params.context : unbound;
+    if (
+      candidate.trustMode !== "prompt-only" &&
+      (index < trustedCount || hasIndependentLookup(segment, context))
+    ) {
+      const evaluation = await resolveSegmentAllowlistMatch({
+        segment: candidate.sourceSegment,
+        context,
+      });
+      match = evaluation.match;
+      satisfiedBy = await resolveSegmentSatisfaction({
+        match,
+        segment: candidate.sourceSegment,
+        effectiveArgv: evaluation.effectiveArgv,
+        context,
+        allowSkills,
+        skillBinTrust,
+      });
+    } else if (
+      candidate.trustMode !== "prompt-only" &&
+      context.allowShellBuiltins &&
+      isSafeBuiltinSegment({ segment, platform: context.platform })
+    ) {
+      // Do not silently substitute a builtin for an explicit executable.
+      const explicit = await resolveSegmentAllowlistMatch({ segment, context });
+      if (!explicit.match) {
+        satisfiedBy = "safeBuiltins";
       }
-      if (
-        candidate.trustMode !== "prompt-only" &&
-        (!directoryChanged || hasIndependentLookup(segment, context))
-      ) {
-        const evaluation = await resolveSegmentAllowlistMatch({
-          segment: candidate.sourceSegment,
-          context,
-        });
-        match = evaluation.match;
-        satisfiedBy = await resolveSegmentSatisfaction({
-          match,
-          segment: candidate.sourceSegment,
-          effectiveArgv: evaluation.effectiveArgv,
-          context,
-          allowSkills,
-          skillBinTrust,
-        });
-      } else if (
-        candidate.trustMode !== "prompt-only" &&
-        context.allowShellBuiltins &&
-        isSafeBuiltinSegment({ segment, platform: context.platform })
-      ) {
-        // Do not silently substitute a builtin for an explicit executable.
-        const explicit = await resolveSegmentAllowlistMatch({ segment, context });
-        if (!explicit.match) {
-          satisfiedBy = "safeBuiltins";
-        }
-      }
-      directoryChanged ||= changesShellDirectory(segment);
-      if (match) {
-        result.allowlistMatches.push(match);
-      }
-      result.segments.push(candidate.sourceSegment);
-      result.segmentAllowlistEntries.push(match);
-      result.segmentSatisfiedBy.push(satisfiedBy);
-      if (!satisfiedBy) {
-        result.allowlistSatisfied = false;
-      }
+    }
+    if (match) {
+      result.allowlistMatches.push(match);
+    }
+    result.segmentAllowlistEntries.push(match);
+    result.segmentSatisfiedBy.push(satisfiedBy);
+    if (!satisfiedBy) {
+      result.allowlistSatisfied = false;
     }
   }
   return result;
@@ -865,6 +870,7 @@ const POWERSHELL_OPTIONS_WITH_VALUE_RE =
 
 function resolveShellWrapperScriptCandidatePath(params: {
   segment: ExecCommandSegment;
+  absoluteOnly?: boolean;
   cwd?: string;
 }): string | undefined {
   if (!isShellWrapperSegment(params.segment) || isOpaquePosixShellWrapperSegment(params.segment)) {
@@ -929,13 +935,16 @@ function resolveShellWrapperScriptCandidatePath(params: {
   }
 
   const scriptToken = argv[idx]?.trim();
-  if (!scriptToken) {
+  if (!scriptToken || (params.absoluteOnly && scriptToken !== argv[idx])) {
     return undefined;
   }
   if (path.isAbsolute(scriptToken)) {
     return scriptToken;
   }
 
+  if (params.absoluteOnly) {
+    return undefined;
+  }
   const expanded = scriptToken.startsWith("~") ? expandHomePrefix(scriptToken) : scriptToken;
   const base = params.cwd && params.cwd.trim().length > 0 ? params.cwd : process.cwd();
   return path.resolve(base, expanded);
