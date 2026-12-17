@@ -425,6 +425,14 @@ it("retains local history after physical mappings are replaced and retired", () 
         row(workspaceKey, "MEMORY.md", name),
       );
     }
+    expect(
+      (await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null }))
+        .map((entry) => [entry.relativePath, entry.provenance.sessionId])
+        .toSorted((left, right) => String(left[0]).localeCompare(String(right[0]))),
+    ).toEqual([
+      ["memory/original/MEMORY.md", "original"],
+      ["memory/replacement/MEMORY.md", "replacement"],
+    ]);
     declareAgentWorkspaceAccess(logical, { version: 1, id: resourceId, hostRoot: null });
     const retained = await listHistoricalMemoryArtifactWrites({ workspaceDir: logical });
     expect(

@@ -79,7 +79,7 @@ const memoryResources = new Map<
   {
     resource: AgentWorkspaceMemoryResourceV1;
     legacyWorkspaceKeys: Set<string>;
-    hostRoots: Set<string>;
+    hostRoots: Map<string, string>;
   }
 >();
 
@@ -138,11 +138,12 @@ function memoryResourceIdentity(key: string, resource?: AgentWorkspaceMemoryReso
   const retained = memoryResources.get(id);
   const current = normalized.hostRoot === undefined && retained ? retained.resource : normalized;
   const legacyWorkspaceKeys = retained?.legacyWorkspaceKeys ?? new Set<string>();
-  const hostRoots = retained?.hostRoots ?? new Set<string>();
+  const hostRoots = retained?.hostRoots ?? new Map<string, string>();
   legacyWorkspaceKeys.add(resourceWorkspaceKey(key, null));
   if (typeof normalized.hostRoot === "string") {
-    legacyWorkspaceKeys.add(resourceWorkspaceKey(normalized.hostRoot, null));
-    hostRoots.add(normalized.hostRoot);
+    const workspaceKey = resourceWorkspaceKey(normalized.hostRoot, null);
+    legacyWorkspaceKeys.add(workspaceKey);
+    hostRoots.set(workspaceKey, normalized.hostRoot);
   }
   memoryResources.set(id, { resource: current, legacyWorkspaceKeys, hostRoots });
   return current;
@@ -178,7 +179,7 @@ export function getAgentWorkspaceMemoryResource(
 export function getAgentWorkspaceMemoryResources(): ReadonlyArray<
   AgentWorkspaceMemoryResourceV1 & {
     legacyWorkspaceKeys: readonly string[];
-    hostRoots: readonly string[];
+    hostRoots: readonly (readonly [workspaceKey: string, root: string])[];
   }
 > {
   return [...memoryResources.values()].map(({ resource, legacyWorkspaceKeys, hostRoots }) => ({

@@ -83,6 +83,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
     const declared = getAgentWorkspaceMemoryResource(params.workspaceDir);
     const currentResources = getAgentWorkspaceMemoryResources();
     const resourcesById = new Map(currentResources.map((resource) => [resource.id, resource]));
+    const physicalRootsByKey = new Map(currentResources.flatMap((resource) => resource.hostRoots));
     const resourceId = params.resourceId === undefined ? declared?.id : params.resourceId;
     const resourceKey = resourceId ? resourceWorkspaceKey("", resourceId) : undefined;
     const current = resourceId ? resourcesById.get(resourceId) : undefined;
@@ -163,7 +164,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
         );
       };
       for (const resource of currentResources) {
-        for (const root of resource.hostRoots) {
+        for (const [, root] of resource.hostRoots) {
           if (contains(targetRoot, root) || contains(root, targetRoot)) {
             addLocalRoots(root);
           }
@@ -206,7 +207,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
           }
         }
         for (const sourceKey of legacyWorkspaceKeys) {
-          await addLegacySource(sourceKey, key, physicalRoot);
+          await addLegacySource(sourceKey, key, physicalRootsByKey.get(sourceKey) ?? physicalRoot);
         }
       }
       for (const physicalRoot of localRoots) {
