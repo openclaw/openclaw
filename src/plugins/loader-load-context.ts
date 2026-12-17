@@ -138,7 +138,7 @@ function mergeTrustPluginConfigFromActivationSource(params: {
   return { ...params.normalized, allow, deny, loadPaths };
 }
 
-export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
+export function resolvePluginLoadContext(options: PluginLoadOptions) {
   const cacheState = getPluginLoaderCacheState();
   const shouldResolveRawConfigEnvVars = options.resolveRawConfigEnvVars === true;
   const baseEnv = options.env ?? process.env;
@@ -231,9 +231,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     !shouldActivate && registrationConfigOrigin && getRuntimeConfigCapture(registrationConfigOrigin)
       ? resolveRuntimeBindingCacheId(registrationConfigOrigin)
       : undefined;
-  const manifestRegistry =
-    options.manifestRegistry ??
-    (options.discovery === undefined ? currentMetadataSnapshot?.manifestRegistry : undefined);
   const { roots, loadPaths, devSourceRoot } = discoveryContext;
   const installs = Object.fromEntries(
     Object.entries(installRecords).map(([pluginId, install]) => [
@@ -347,7 +344,6 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
         ) ?? "",
       )
       .digest("hex");
-  const cacheKey = resolveManifestCacheKey(manifestRegistry);
   let captured:
     | {
         cfg: OpenClawConfig;
@@ -448,9 +444,16 @@ export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
     borrowedGatewayRuntime,
     installRecords,
     devSourceRoot: discoveryContext.devSourceRoot,
-    cacheKey,
     resolveManifestCacheKey,
   };
+}
+
+export function resolvePluginLoadCacheContext(options: PluginLoadOptions = {}) {
+  const context = resolvePluginLoadContext(options);
+  const manifestRegistry =
+    options.manifestRegistry ??
+    (options.discovery === undefined ? context.metadataSnapshot?.manifestRegistry : undefined);
+  return Object.assign(context, { cacheKey: context.resolveManifestCacheKey(manifestRegistry) });
 }
 
 export type PluginLoadCacheContext = ReturnType<typeof resolvePluginLoadCacheContext>;

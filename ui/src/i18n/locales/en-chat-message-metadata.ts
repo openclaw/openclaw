@@ -112,16 +112,6 @@ const enChatMessageMetadata = {
         unknownRisk: "unknown",
         noRationale: "No rationale was provided.",
       },
-      automationRecovery: {
-        label: "System · automation recovery",
-        summary: "Automation failed.",
-      },
-      gatewayRestarted: {
-        label: "System · Gateway restarted",
-      },
-      claudeCliTaskNotification: {
-        label: "System · background task",
-      },
     },
   },
 } satisfies TranslationMap;
@@ -129,13 +119,9 @@ const enChatMessageMetadata = {
 export const registerChatMessageMetadataEnglish = Object.assign(
   () => {
     Object.assign(en.chat.messages, enChatMessageMetadata.chat.messages);
-    const { guardian, automationRecovery, gatewayRestarted, claudeCliTaskNotification, ...labels } =
-      enChatMessageMetadata.chat.systemNotice;
+    const { guardian, ...labels } = enChatMessageMetadata.chat.systemNotice;
     Object.assign(en.chat.systemNotice, labels);
     Object.assign(en.chat.systemNotice.guardian, guardian);
-    Object.assign(en.chat.systemNotice.automationRecovery, automationRecovery);
-    Object.assign(en.chat.systemNotice.gatewayRestarted, gatewayRestarted);
-    Object.assign(en.chat.systemNotice.claudeCliTaskNotification, claudeCliTaskNotification);
   },
   { catalog: enChatMessageMetadata },
 );

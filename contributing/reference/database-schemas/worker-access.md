@@ -7683,11 +7683,15 @@ Hook-blocked worker turns carry their existing prepared transcript-source author
 through persistence, so the append worker checks the source in its committing
 transaction. Run, cancellation, and hook checks retain their existing boundaries;
 the redacted user message is unchanged.
-Unbound harness deletion callbacks are deprecated in favor of the native binding
-lifecycle or commit-finalizer helpers; their native transaction behavior remains
-until the next Plugin SDK major. Initialization rollback and offline maintenance
-also retain their existing native transaction. These mixed kernels are not
-classified as worker-only. The native incognito owner is removed.
+Durable Gateway deletion and context resets run an unbound `commit`
+callback only after the worker confirms the change. They never invoke
+the unbound `rollback` callback. For reversible state or post-commit
+cleanup, use a [binding lifecycle or commit finalizer](https://docs.openclaw.ai/plugins/sdk-migration/compatibility-policy#harness-deletion-companions).
+The unbound signatures remain available through December 31, 2026.
+Offline maintenance, incognito deletion and incognito resets can still roll
+back. Initialization rollback keeps its transaction behavior.
+These kernels use both local and worker execution. The native incognito
+owner is removed.
 
 Session-event capture and admission prepare agent-deletion status through the
 shared-state reader. Their final host guards consume the journal owner's published
