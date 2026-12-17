@@ -696,6 +696,12 @@ export function keywordSearch(
             at > COMPACT_SNIPPET_LEAD_IN
           ) {
             result.compactMatchOffset = at;
+            if (
+              result.snippet.text.includes("<!--") &&
+              record.body.includes("-->", result.snippet.end - 2)
+            ) {
+              result.compactCommentContinues = true;
+            }
           }
           return result;
         });

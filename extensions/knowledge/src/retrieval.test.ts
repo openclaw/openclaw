@@ -422,13 +422,28 @@ it("omits a trailing comment opener when the full excerpt ends before its closin
   const words = (".".repeat(80) + "orchid").padEnd(170, ".") + "deployment";
   const long = words.padEnd(210, ".") + "<!--" + "x".repeat(293) + "--> tail";
   await f.put("long_orchid", "Archive", long);
+  const split = (words.padEnd(210, ".") + "<!--").padEnd(478, "x") + "--> tail";
+  await f.put("split_orchid", "Archive", split);
   await f.put("short_orchid", "Archive", words + "<!--literal");
   const { hits } = await f.agent.grep({ query: "orchid deployment" }, f.owner);
   const excerpts = Object.fromEntries(
     hits.map((h: { id: string; snippet: string }) => [h.id, h.snippet]),
   );
   expect(excerpts.long_orchid).toBe(long.slice(40, 210));
+  expect(excerpts.split_orchid).toBe(split.slice(40, 210));
   expect(excerpts.short_orchid).toContain("<!--literal");
+});
+
+it.each([10, 50])("preserves an unmatched literal opener at %i on long pages", async (at) => {
+  const f = await fixture();
+  const prefix = (".".repeat(at) + "<!--literal").padEnd(80, ".");
+  const body = ((prefix + "orchid").padEnd(170, ".") + "deployment").padEnd(600, ".");
+  await f.put("orchid_notes", "Archive", body);
+  const [full] = (await f.service.grep({ query: "orchid deployment" }, f.owner)).hits;
+  const [compact] = (await f.agent.grep({ query: "orchid deployment" }, f.owner)).hits;
+  expect(full).not.toHaveProperty("compactCommentContinues");
+  expect(compact).not.toHaveProperty("compactCommentContinues");
+  expect(compact.snippet).toBe(body.slice(40, 240));
 });
 
 it("retains the original compact opening for short pages, single words and phrases", async () => {

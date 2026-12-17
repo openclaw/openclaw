@@ -62,8 +62,13 @@ export const RelationshipRow = Type.Object(
 export const Row = Type.Union([ClaimRow, RelationshipRow, PageRow]);
 export type Row = Static<typeof Row>;
 
-export function stripComments(value: string, start = 0, end = value.length, truncatedEnd = false) {
-  const comments = truncatedEnd ? /\s*<!--[\s\S]*?(?:-->|$)/gu : /\s*<!--[\s\S]*?-->/gu;
+export function stripComments(
+  value: string,
+  start = 0,
+  end = value.length,
+  commentContinues = false,
+) {
+  const comments = commentContinues ? /\s*<!--[\s\S]*?(?:-->|$)/gu : /\s*<!--[\s\S]*?-->/gu;
   if (start === 0 && end === value.length) {
     return value.replace(comments, "").trim();
   }
