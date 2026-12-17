@@ -24,8 +24,11 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { recordAgentRunTerminalOutcome } from "../channels/turn/agent-run-terminal-outcome.js";
 import { confirmGatewayReachable } from "../cli/daemon-cli/restart-health-probe.js";
 import { loadConfig, writeConfigFile } from "../config/config.js";
+import { readSessionSubmittedInput } from "../config/sessions/session-accessor.js";
+import type { TranscriptTurnAdmission } from "../config/sessions/transcript-entry-anchor.js";
 import type { GatewayAuthConfig, GatewayConfig } from "../config/types.gateway.js";
 import { loadDeviceAuthTokenReadOnly, storeDeviceAuthToken } from "../infra/device-auth-store.js";
 import {
@@ -79,6 +82,7 @@ import { resolveSharedGatewaySessionGeneration } from "./server/ws-shared-genera
 import {
   connectReq,
   createGatewaySuiteHarness,
+  dispatchInboundMessageMock,
   installGatewayTestHooks,
   onceMessage,
   readConnectChallengeNonce,
@@ -1250,16 +1254,36 @@ test("lets a signed-in native device enroll only its own personal node without p
       const attachments = await import("./server-methods/chat-send-attachments.js");
       const reserve = nodeEvents.reservePersonalVoiceTranscript;
       const prepareAttachments = attachments.prepareChatSendAttachments;
-      const reserved = createDeferred();
+      const reserved = createDeferred<string>();
+      const dispatchReceipt = createDeferred<TranscriptTurnAdmission>();
+      const releaseDispatch = createDeferred();
+      const sendVoice = () =>
+        rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript });
+      const previousDispatch = dispatchInboundMessageMock.getMockImplementation();
+      const previousCalls = dispatchInboundMessageMock.mock.calls.length;
+      const expectSingleVoice = async () => {
+        const voiceHistory = await rpcReq<{ messages: unknown[] }>(operator, "chat.history", {
+          sessionKey: created.payload!.key,
+        });
+        expect(historyUserContents(voiceHistory.payload).toSorted()).toEqual([
+          "hello from a link",
+          "spoken once",
+        ]);
+        expect(dispatchInboundMessageMock.mock.calls).toHaveLength(previousCalls + 1);
+      };
       const releaseFirst = createDeferred();
       const admitted = createDeferred();
       const releaseSecond = createDeferred();
       const reservation = vi
         .spyOn(nodeEvents, "reservePersonalVoiceTranscript")
-        .mockImplementationOnce(async (params) => {
+        .mockImplementation(async (params) => {
           const value = await reserve(params);
-          reserved.resolve();
-          await releaseFirst.promise;
+          if (reservation.mock.calls.length === 1) {
+            reserved.resolve(value.idempotencyKey);
+            await releaseFirst.promise;
+          } else {
+            expect(value.idempotencyKey).toBe(await reserved.promise);
+          }
           return value;
         });
       const preparation = vi
@@ -1269,10 +1293,10 @@ test("lets a signed-in native device enroll only its own personal node without p
           await releaseSecond.promise;
           return prepareAttachments(params);
         });
-      const first = rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript });
+      const first = sendVoice();
       let second: ReturnType<typeof rpcReq> | undefined;
       try {
-        await withinTest(
+        const runId = await withinTest(
           awaitGateBeforeSettlement(
             reserved.promise,
             first,
@@ -1280,7 +1304,7 @@ test("lets a signed-in native device enroll only its own personal node without p
           ),
           signal,
         );
-        second = rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript });
+        second = sendVoice();
         await withinTest(
           awaitGateBeforeSettlement(
             admitted.promise,
@@ -1298,25 +1322,64 @@ test("lets a signed-in native device enroll only its own personal node without p
             retryable: true,
           },
         });
+        dispatchInboundMessageMock.mockImplementation(async ({ replyOptions }) => {
+          try {
+            expect(replyOptions?.runId).toBe(runId);
+            const recorder = replyOptions?.userTurnTranscriptRecorder;
+            assert(recorder);
+            await recorder.persistApproved();
+            await replyOptions?.onAgentRunStart?.(runId);
+            const receipt = recorder.getAdmissionReceipt();
+            assert(receipt);
+            dispatchReceipt.resolve(receipt);
+          } catch (error) {
+            dispatchReceipt.reject(error);
+            throw error;
+          }
+          await releaseDispatch.promise;
+          return recordAgentRunTerminalOutcome(
+            { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } },
+            "failed",
+          );
+        });
+        void dispatchReceipt.promise.catch(() => {});
         releaseSecond.resolve();
         expect(await withinTest(second, signal)).toMatchObject({ ok: true });
-        expect(
-          await rpcReq(node, "node.event", { event: "voice.transcript", payload: transcript }),
-        ).toMatchObject({ ok: true });
+        const receipt = await withinTest(dispatchReceipt.promise, signal);
+        expect(await sendVoice()).toMatchObject({ ok: true });
+        await expectSingleVoice();
+
+        releaseDispatch.resolve();
+        await expect
+          .poll(
+            async () =>
+              (
+                await readSessionSubmittedInput(receipt, `${runId}:user`, {
+                  includeSource: true,
+                  includeCompletion: true,
+                })
+              )?.completion,
+          )
+          .toMatchObject({ status: "error", reason: "failed" });
+        const failedReplay = await sendVoice();
+        expect(failedReplay).toMatchObject({
+          ok: false,
+          error: { code: "UNAVAILABLE", details: { reason: "chat-input-failed" } },
+        });
+        expect(failedReplay.error).not.toHaveProperty("retryable", true);
+        await expectSingleVoice();
       } finally {
         releaseFirst.resolve();
         releaseSecond.resolve();
+        releaseDispatch.resolve();
+        dispatchInboundMessageMock.mockReset();
+        if (previousDispatch) {
+          dispatchInboundMessageMock.mockImplementation(previousDispatch);
+        }
         await Promise.allSettled([first, ...(second ? [second] : [])]);
         reservation.mockRestore();
         preparation.mockRestore();
       }
-      const voiceHistory = await rpcReq<{ messages: unknown[] }>(operator, "chat.history", {
-        sessionKey: created.payload!.key,
-      });
-      expect(historyUserContents(voiceHistory.payload).toSorted()).toEqual([
-        "hello from a link",
-        "spoken once",
-      ]);
       expect(
         await rpcReq(node, "node.event", {
           event: "agent.request",
