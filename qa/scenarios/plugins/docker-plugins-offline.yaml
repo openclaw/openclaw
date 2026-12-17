@@ -3,7 +3,7 @@ title: Docker plugin install sources without ClawHub
 scenario:
   id: docker-plugins-offline
   surface: plugin
-  category: plugins.installing-and-running-plugins
+  category: plugins.testing-plugins
   coverage:
     primary:
       - plugins.docker-lifecycle-suites
