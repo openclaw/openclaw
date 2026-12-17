@@ -9,7 +9,7 @@ import {
 } from "./directory-config.js";
 import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { parseTelegramTarget, telegramThreadParent } from "./targets.js";
-import { listBindingsForAccount } from "./thread-bindings-state.js";
+import { configuredBindingPeersForAccount, listBindingsForAccount } from "./thread-bindings-state.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
 import { openTelegramTopicProgress } from "./topic-discovery-state.js";
 import {
@@ -81,11 +81,19 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   for (const id of configuredTopicIds(config, chatId)) {
     sources.set(id, "configured");
   }
-  for (const binding of listBindingsForAccount(accountId)) {
-    const id = match(binding.conversationId);
+  const includeBoundTopic = (target: string) => {
+    const id = match(target);
     if (id) {
       sources.set(id, "binding");
     }
+  };
+  for (const { peer, allAccounts } of configuredBindingPeersForAccount(cfg, accountId)) {
+    if (!allAccounts && (peer.kind === "direct") === direct) {
+      includeBoundTopic(peer.id);
+    }
+  }
+  for (const binding of listBindingsForAccount(accountId)) {
+    includeBoundTopic(binding.conversationId);
   }
   const legacy: number[] = [];
   for (const [id, topic] of snapshot ?? []) {

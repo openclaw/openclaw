@@ -18,7 +18,7 @@ import {
   normalizeTelegramOutboundTarget,
   parseTelegramTarget,
 } from "./targets.js";
-import { listBindingsForAccount } from "./thread-bindings-state.js";
+import { configuredBindingPeersForAccount, listBindingsForAccount } from "./thread-bindings-state.js";
 import {
   buildTelegramConversationId,
   resolveTelegramDeliveryThread,
@@ -140,17 +140,11 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
     chats.set(parsed.chatId, chat);
   };
 
-  for (const { match, type } of cfg.bindings ?? []) {
-    if (
-      match.channel.trim().toLowerCase() === "telegram" &&
-      (match.accountId?.trim() === "*" || normalizeAccountId(match.accountId) === accountId) &&
-      match.peer?.id
-    ) {
-      if (type !== "acp" && match.peer.id.trim() === "*") {
-        wildcardKinds.add(match.peer.kind === "channel" ? "group" : match.peer.kind);
-      } else {
-        include(match.peer.id);
-      }
+  for (const { peer, type } of configuredBindingPeersForAccount(cfg, accountId)) {
+    if (type !== "acp" && peer.id.trim() === "*") {
+      wildcardKinds.add(peer.kind === "channel" ? "group" : peer.kind);
+    } else {
+      include(peer.id);
     }
   }
   for (const [kind, section] of [
