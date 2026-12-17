@@ -155,7 +155,7 @@ export function createSessionDescribeReads(host: {
         reads.clear();
         return;
       }
-      const targets = sessionChangedSnapshots(payload).flatMap((snapshot) => {
+      const targets = sessionChangedSnapshots(payload, "skip-refs").flatMap((snapshot) => {
         const target = snapshot === payload ? primary : parseSessionChangedEvent(snapshot);
         return target && !target[0].isAncestorReference ? [target] : [];
       });

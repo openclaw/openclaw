@@ -318,12 +318,16 @@ export function parseSessionChangedEvent(payload: unknown): ParsedSessionChanged
   ];
 }
 
-export function sessionChangedSnapshots(payload: unknown): unknown[] {
+export function sessionChangedSnapshots(
+  payload: unknown,
+  mode: "all" | "skip-refs" = "all",
+): unknown[] {
   const event = recordOrNull(payload);
   if (!event || !Array.isArray(event.ancestorSessions)) {
     return [payload];
   }
-  const refs = Array.isArray(event.ancestorSessionRefs) ? event.ancestorSessionRefs : [];
+  const refs =
+    mode === "all" && Array.isArray(event.ancestorSessionRefs) ? event.ancestorSessionRefs : [];
   if (!event.ancestorSessions.length && !refs.length) {
     return [payload];
   }
