@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { writeCiTestLaunchInputs } from "../../scripts/lib/ci-test-launch-inputs.mts";
 import { createCiTestObservationCapture } from "../../scripts/lib/ci-test-observation-capture.mts";
 import {
@@ -461,8 +461,13 @@ describe("CI observation export", () => {
     },
   );
 
-  it("drops optional reasons before losing terminal outcomes at the byte limit", () => {
+  it.each([
+    { native: false, extraBytes: 1 },
+    { native: false, extraBytes: 1000 },
+    { native: true, extraBytes: 1 },
+  ])("drops optional reasons before evidence at the byte limit (%j)", ({ native, extraBytes }) => {
     const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
+    const clock = vi.spyOn(performance, "now").mockReturnValue(0);
     try {
       const files = Array.from({ length: 100 }, (_, index) => ({
         ...file,
@@ -472,6 +477,22 @@ describe("CI observation export", () => {
         const match = /\[vitest:(\w+)\] (.*)/u.exec(line)!;
         return { kind: match[1]!, value: JSON.parse(match[2]!) };
       });
+      if (native) {
+        writeFileSync(
+          path.join(directory, "dependencies.json"),
+          JSON.stringify({
+            version: 1,
+            projects: {
+              unit: {
+                modules: files.map((_, index) => `src/dependency-${index}.ts`),
+                files: Object.fromEntries(
+                  files.slice(0, -1).map((row, index) => [row.file, [index]]),
+                ),
+              },
+            },
+          }),
+        );
+      }
       const record = (job?: string) => {
         const capture = createCiTestObservationCapture({
           repositoryRoot: process.cwd(),
@@ -491,17 +512,21 @@ describe("CI observation export", () => {
         return { initial, text, result: JSON.parse(text) };
       };
       const baseline = record();
-      const padding = 8 * 1024 * 1024 - Buffer.byteLength(baseline.text) + 1000;
+      const padding = 8 * 1024 * 1024 - Buffer.byteLength(baseline.text) + 2 + extraBytes;
       const { initial, text, result } = record("x".repeat(padding));
       expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8 * 1024 * 1024);
       expect(result.preExecution).toEqual(initial.preExecution);
       const decoded = decodeTestObservations(result.observations);
       expect(decoded.invocations[0]!.files).toHaveLength(files.length);
-      for (const row of decoded.invocations[0]!.files) {
-        expect(row).toMatchObject({ complete: true, outcome: "passed", dependencies: null });
+      for (const [index, row] of decoded.invocations[0]!.files.entries()) {
+        expect(row).toMatchObject({ complete: true, outcome: "passed" });
+        expect(row.dependencies).toEqual(
+          baseline.result.observations.invocations[0].files[index].dependencies,
+        );
         expect(row.dependencyReason).toBeUndefined();
       }
     } finally {
+      clock.mockRestore();
       rmSync(directory, { recursive: true, force: true });
     }
   });
