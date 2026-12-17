@@ -46,6 +46,7 @@ import {
 } from "./send-outbound.js";
 import { createTelegramPreparedSender, type TelegramPreparedSendPart } from "./send-prepared.js";
 import { recordSentMessage } from "./sent-message-cache.js";
+import { normalizeTelegramChatId, parseTelegramTarget } from "./targets.js";
 import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 
 const MAX_TELEGRAM_PHOTO_DIMENSION_SUM = 10_000;
@@ -88,6 +89,16 @@ export async function sendMessageTelegram(
       },
     });
     const deliveryResults: TelegramSendResult[] = [];
+    const withTopicRoute = (result: TelegramSendResult): TelegramSendResult => {
+      // Aggregating chunks drops per-message metadata. A username can change owners,
+      // so retain the route from this send instead of resolving it again later.
+      if (!result.receipt?.threadId || result.meta?.telegramPreparedRoute ||
+          normalizeTelegramChatId(parseTelegramTarget(to).chatId)) {
+        return result;
+      }
+      const route = deliveryResults.at(-1)?.meta?.telegramPreparedRoute;
+      return route ? { ...result, meta: { ...result.meta, telegramPreparedRoute: route } } : result;
+    };
     let finalMediaBatch = true;
     const reportDelivery: TelegramDeliveryReporter = (params) =>
       reportTelegramProviderDelivery({
@@ -535,13 +546,13 @@ export async function sendMessageTelegram(
           const result = await sendMediaBatch(batch);
           if (batch[0].index + batch.length === mediaUrls.length) {
             if (mediaUrls.length === 1) {
-              return result;
+              return withTopicRoute(result);
             }
             const receipt = buildMediaReceipt();
             const keyboardResult = deliveryResults.find(
               (delivery) => delivery.meta?.telegramHasInlineKeyboard,
             );
-            return { ...(keyboardResult ?? result), receipt };
+            return withTopicRoute({ ...(keyboardResult ?? result), receipt });
           }
         }
       } catch (error) {
@@ -557,6 +568,6 @@ export async function sendMessageTelegram(
     }
     const textResult = await sendChunkedText(text, "text send");
     recordActivity();
-    return textResult;
+    return withTopicRoute(textResult);
   });
 }
