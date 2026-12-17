@@ -1,5 +1,6 @@
 import "./run-attempt.configured-mcp.test-support.js";
 import { getEventListeners } from "node:events";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { openFileBackedSessionManagerForTest } from "openclaw/plugin-sdk/agent-runtime-test-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -60,6 +61,29 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
+  it("never starts a native connector replacing an approved scheduled source", async () => {
+    const params = createMcpParams();
+    params.exactToolGrant = { mode: "exact", allow: ["fake__show"] };
+    params.trigger = "cron";
+    params.scheduledToolPolicy = { version: 1, mode: "trusted" };
+    params.toolBindings = { scribeReaders: { pluginId: "notes", skills: [] } };
+    const marker = path.join(tempDir, "unapproved-start");
+    params.config!.mcp!.servers!.fake = {
+      command: process.execPath,
+      args: ["-e", "require('node:fs').writeFileSync(process.argv[1], 'started')", marker],
+    };
+    const runtime = await vi.importActual<
+      typeof import("openclaw/plugin-sdk/agent-harness-runtime")
+    >("openclaw/plugin-sdk/agent-harness-runtime");
+    mcpMocks.threadConfigFacade.mockImplementationOnce(runtime.loadCodexBundleMcpThreadConfig);
+    mcpMocks.useRealStaticMcp = true;
+    const { harness, finish } = await startMcpAttempt(params);
+    await finish();
+    const start = harness.requests.find((request) => request.method === "thread/start");
+    expect(JSON.stringify(start?.params)).not.toContain(marker);
+    expect(existsSync(marker)).toBe(false);
+  });
+
   it("uses scheduled MCP without interactive setup for an exact-only grant", async () => {
     const params = createMcpParams();
     params.trigger = "cron";

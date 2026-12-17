@@ -18,6 +18,7 @@ import { resolveSandboxRuntimeStatusAsync } from "../sandbox/runtime-status.js";
 import type { SandboxContext } from "../sandbox/types.js";
 import { isCoreCodingSurfaceToolName, listCoreToolFactoryDescriptors } from "../tool-catalog.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
+import { isRuntimeToolAllowed } from "../tool-policy-match.js";
 import { hasRestrictiveAllowPolicy, normalizeToolPolicyName } from "../tool-policy.js";
 import { finalizeCliMcpGrant } from "./mcp-grant-context.js";
 import { projectNativeMcpRunContext } from "./native-mcp-context.js";
@@ -88,6 +89,7 @@ export async function prepareCliMcpToolProjection(
       | "bundledTools"
       | "authProfileStore"
       | "authProfileStoreAgentDir"
+      | "skillsSnapshot"
     >;
     forGrant: (sessionKey: string) => Promise<Pick<McpScope, "memoryAudience">>;
     resolvePolicyTools: ResolveMcpTools;
@@ -110,7 +112,7 @@ export async function prepareCliMcpToolProjection(
   );
   const needsSandbox =
     options.defaultMediatedToolNames?.some(isCoreCodingSurfaceToolName) ||
-    grant === undefined ||
+    isRuntimeToolAllowed("skills_read", grant) ||
     applyEmbeddedToolGrant(filesystemTools, grant).length > 0;
   const sandboxStatus = needsSandbox
     ? await resolveSandboxRuntimeStatusAsync({

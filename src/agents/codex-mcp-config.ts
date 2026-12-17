@@ -24,6 +24,7 @@ import type {
   LoadCodexBundleMcpThreadConfigParams,
 } from "./codex-mcp-config.types.js";
 import { shouldCreateBundleMcpRuntimeForAttempt } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { scribeMcpSourceAllowed } from "./knowledge-scribe-scope.js";
 import { requiresMcpBearerProjection, resolveMcpBearerBundleConfig } from "./mcp-auth-profile.js";
 import { resolveProjectedMcpCodexToolApprovalMode } from "./mcp-codex-tool-approval.js";
 import { partitionMcpServersByConnectionScope } from "./mcp-connection-resolver.js";
@@ -261,14 +262,28 @@ export async function loadCodexBundleMcpThreadConfigCore(
     manifestRegistry: params.manifestRegistry,
   });
   const configuredMcp = params.cfg?.mcp?.servers ?? {};
+  const readers = params.toolBindings?.scribeReaders;
   const serverOverrides = params.toolOverrides?.mcpServers;
   const effectiveConfig = selectCodexBundleMcpConfig(
-    bundleMcp.config,
+    readers === undefined
+      ? bundleMcp.config
+      : {
+          mcpServers: Object.fromEntries(
+            Object.entries(bundleMcp.config.mcpServers).filter(
+              ([name]) =>
+                !Object.hasOwn(configuredMcp, name) &&
+                scribeMcpSourceAllowed(readers, bundleMcp.pluginIdsByServer[name]),
+            ),
+          ),
+        },
     configuredMcp,
     params.toolOverrides,
   );
   const enabledConfiguredMcp = Object.fromEntries(
     Object.entries(configuredMcp).filter(([name, server]) => {
+      if (readers !== undefined) {
+        return false;
+      }
       const override =
         serverOverrides && Object.hasOwn(serverOverrides, name) ? serverOverrides[name] : undefined;
       return override !== false && (override === true || server.enabled !== false);

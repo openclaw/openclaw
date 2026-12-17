@@ -21,7 +21,9 @@ import {
 import { applyDelegationCapability } from "../agents/delegation-capability.js";
 import { prepareExecDefaults, resolvePreparedExecDefaultsAsync } from "../agents/exec-defaults.js";
 import { applyGatewayToolPolicy } from "../agents/gateway-tool-policy.js";
+import { bindHostSkillCatalog } from "../agents/harness/host-skills.js";
 import { bindMemoryImportWorkspace } from "../agents/knowledge-memory-scribe.js";
+import { scribeMcpToolAllowed } from "../agents/knowledge-scribe-scope.js";
 import { createLazyExecTool, resolveExecToolConfig } from "../agents/lazy-exec-tool.js";
 import {
   filterLocalModelLeanTools,
@@ -47,6 +49,7 @@ import {
   applyToolPolicyPipeline,
   buildDefaultToolPolicyPipelineSteps,
 } from "../agents/tool-policy-pipeline.js";
+import { isToolExecutionAllowed } from "../agents/tool-policy-shared.js";
 import {
   collectExplicitAllowlist,
   collectExplicitDenylist,
@@ -373,6 +376,19 @@ export async function resolveGatewayScopedTools(
       },
       sessionAgentId,
     ),
+    ...(params.toolsAllow &&
+    (!sandboxed || sandbox) &&
+    isToolExecutionAllowed(params.toolsAllow, "skills_read")
+      ? {
+          installedSkills: bindHostSkillCatalog({
+            snapshot: params.skillsSnapshot,
+            workspaceDir,
+            sandbox,
+            readable: true,
+            assertCurrent: assertInvocationCurrent,
+          })(),
+        }
+      : {}),
     retainUnavailableMessageTool: true,
     onMessageToolAvailability: (available) => {
       messageToolAvailable = available;
@@ -673,7 +689,9 @@ export async function resolveGatewayScopedTools(
     coreToolNames.add("read");
   }
   const bundledTools = (params.bundledTools ?? []).filter(
-    (tool) => !coreToolNames.has(normalizeToolPolicyName(tool.name)),
+    (tool) =>
+      !coreToolNames.has(normalizeToolPolicyName(tool.name)) &&
+      scribeMcpToolAllowed(params.toolBindings?.scribeReaders, getPluginToolMeta(tool)?.mcp),
   );
   const toolsForMessageProvider = filterToolsByMessageProvider(
     bundledTools.length > 0 ? [...allTools, ...bundledTools] : allTools,

@@ -68,7 +68,7 @@ export function formatSkillInstructionsForModel(
 
 export function createInstalledSkillTools(
   skills: readonly InstalledSkill[],
-  options?: { modelContextWindowTokens?: number },
+  options?: { modelContextWindowTokens?: number; scribeReaders?: unknown },
 ): AnyAgentTool[] {
   if (skills.length === 0) {
     return [];
@@ -129,7 +129,13 @@ export function createInstalledSkillTools(
             required: params.relativePath !== undefined || params.relative_path !== undefined,
             trim: false,
           });
-          const instructions = await readInstalledSkill(skills, name, signal, relativePath);
+          const instructions = await readInstalledSkill(
+            skills,
+            name,
+            signal,
+            relativePath,
+            options?.scribeReaders,
+          );
           const { text, whole } = formatSkillInstructionsForModel(
             instructions,
             budget,

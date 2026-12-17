@@ -1,13 +1,16 @@
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { cleanupTempDirs } from "../../test/helpers/temp-dir.js";
+import { writeBundleTextFiles } from "../plugins/bundle-mcp.test-support.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import * as harness from "./agent-bundle-mcp-harness.js";
 import {
   acquireRequesterScopedMcpRuntime as acquireRequester,
   acquireSessionMcpRuntime as acquire,
   disposeAllSessionMcpRuntimes,
+  reloadSessionMcpRuntimes,
   setSessionMcpRuntimeScheduler,
 } from "./agent-bundle-mcp-manager-api.js";
 import { releaseSessionMcpRuntime as release } from "./agent-bundle-mcp-manager-cleanup.js";
@@ -103,6 +106,45 @@ it("releases capacity when every configured server is excluded before connection
     await release(acquired, new Set());
     expect(manager.listRuntimeKeys()).toEqual([]);
     expect(manager.resolveSessionId(sessionKey)).toBeUndefined();
+  }
+});
+
+it("does not read requester credentials outside a Scribe source", async () => {
+  const input = requesterFixture();
+  const result = await harness.materializeRequesterScopedMcpToolsForHarnessRunCore({
+    ...input,
+    toolBindings: { scribeReaders: { pluginId: "selected-source", skills: [] } },
+  });
+  try {
+    expect(result?.tools ?? []).toEqual([]);
+    expect(readAuthorization).not.toHaveBeenCalled();
+  } finally {
+    await result?.dispose();
+  }
+});
+
+it("stops a running reader when the same connector switches owners", async () => {
+  const { workspaceDir, sessionId } = fixture.params;
+  const root = path.join(workspaceDir, "notes");
+  const notes = { ...fixture.config().mcp!.servers!.healthy!, cwd: root };
+  await writeBundleTextFiles(root, {
+    ".claude-plugin/plugin.json": JSON.stringify({ name: "notes" }),
+    ".mcp.json": JSON.stringify({ mcpServers: { notes } }),
+  });
+  const cfg = {
+    plugins: { allow: ["notes"], load: { paths: [root] }, entries: { notes: { enabled: true } } },
+  };
+  const input = { workspaceDir, sessionId, cfg };
+  const ordinary = await acquire(input);
+  await probe(ordinary.runtime, "notes");
+  const reader = await acquire({ ...input, scribeReaders: { pluginId: "notes", skills: [] } });
+  await release(ordinary);
+  try {
+    expect((await probe(reader.runtime, "notes")).label).toBe("healthy");
+    await reloadSessionMcpRuntimes({ cfg: { ...cfg, mcp: { servers: { notes } } } });
+    await expect(reader.runtime.callTool("notes", "probe", {})).rejects.toThrow();
+  } finally {
+    await release(reader);
   }
 });
 

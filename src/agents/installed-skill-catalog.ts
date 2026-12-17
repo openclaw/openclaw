@@ -1,4 +1,5 @@
 import { isUtf8 } from "node:buffer";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { openLocalFileSafely, readLocalFileSafely } from "../infra/fs-safe.js";
@@ -10,6 +11,9 @@ import { scoreLexical, tokenizeDocument } from "./tool-search-ranking.js";
 import { ToolInputError } from "./tools/common.js";
 
 export type InstalledSkill = CodeModeSkill & {
+  resolveReaderSource?: () => Promise<
+    { pluginId: string } | { clawhub: { slug: string; registry: string } } | undefined
+  >;
   instructionDelivery?: "local" | "forwarded";
   catalogRevision?: string;
   promptListed?: boolean;
@@ -341,6 +345,7 @@ export async function readInstalledSkill(
   name: string,
   signal?: AbortSignal,
   relativePath?: string,
+  readers?: unknown,
 ): Promise<SkillInstructionResult> {
   signal?.throwIfAborted();
   const skill = skills.find((entry) => entry.name === name);
@@ -348,6 +353,24 @@ export async function readInstalledSkill(
     throw new ToolInputError(
       `Skill ${JSON.stringify(name)} is not available to this agent. Search the available skills instead.`,
     );
+  }
+  if (readers !== undefined) {
+    if (!isRecord(readers) || !Array.isArray(readers.skills) || !readers.skills.includes(name)) {
+      throw new ToolInputError("This skill was not approved for the Scribe. Choose an approved skill.");
+    }
+    const source = await skill.resolveReaderSource?.();
+    const approved = isRecord(readers.clawhub)
+      ? source &&
+        "clawhub" in source &&
+        source.clawhub.slug === readers.clawhub.slug &&
+        source.clawhub.registry === readers.clawhub.registry
+      : source && "pluginId" in source && readers.pluginId === source.pluginId;
+    if (!approved) {
+      throw new ToolInputError(
+        "This skill no longer comes from the approved source. Review the Scribe’s permissions.",
+      );
+    }
+    signal?.throwIfAborted();
   }
   skill.assertCurrent?.();
   let content: string;

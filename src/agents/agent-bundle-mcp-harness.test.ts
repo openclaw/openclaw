@@ -343,6 +343,23 @@ describe("materializeStaticMcpToolsForHarnessRunCore", () => {
     },
   );
 
+  it("offers only read-only tools from the approved plugin", async () => {
+    const runtime = makeStaticRuntime("approved-reader");
+    const catalog = runtime.peekCatalog()!;
+    catalog.servers["user-mail"]!.pluginId = "mail";
+    catalog.tools = [
+      catalogTool("user-mail", "inbox", { codexAnnotations: { readOnlyHint: true } }),
+      catalogTool("user-mail", "send"),
+    ];
+    const result = await staticTools("approved-reader", {
+      toolBindings: { scribeReaders: { pluginId: "mail", skills: [] } },
+      toolsAllow: ["user-mail__inbox", "user-mail__send"],
+      autoApproveCodexAppServerApprovals: true,
+    });
+    onTestFinished(() => result.dispose());
+    expect(result.tools.map((tool) => tool.name)).toEqual(["user-mail__inbox"]);
+  });
+
   it("never widens a finite scheduled cap", async () => {
     makeStaticRuntime("scheduled-denied");
 
