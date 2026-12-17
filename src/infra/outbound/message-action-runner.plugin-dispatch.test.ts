@@ -260,12 +260,12 @@ describe("runMessageAction plugin dispatch", () => {
       messaging: { targetResolver: { looksLikeId: () => true } },
       handleAction,
     });
-    const describe = vi.fn<NonNullable<typeof plugin.actions.describeMessageToolAsync>>(
+    const describeActions = vi.fn<NonNullable<typeof plugin.actions.describeMessageToolAsync>>(
       async ({ accountId }) => ({
         actions: accountId === "default" ? ["thread-create"] : [],
       }),
     );
-    plugin.actions.describeMessageToolAsync = describe;
+    plugin.actions.describeMessageToolAsync = describeActions;
     plugin.actions.describeOperatorThreadActions = () => ["thread-delete"];
     setTestPlugin(plugin, channel);
     const run = (
@@ -281,7 +281,7 @@ describe("runMessageAction plugin dispatch", () => {
         conversationReadOrigin: origin,
       });
     await expect(run("thread-create")).resolves.toMatchObject({ dryRun: true });
-    expect(describe).toHaveBeenCalledWith(expect.objectContaining({ accountId: "default" }));
+    expect(describeActions).toHaveBeenCalledWith(expect.objectContaining({ accountId: "default" }));
     await expect(run("thread-close")).rejects.toThrow(/unavailable/);
     await expect(run("reply")).rejects.toThrow(/unavailable/);
     await expect(run("thread-delete", "delegated")).rejects.toThrow(/unavailable/);

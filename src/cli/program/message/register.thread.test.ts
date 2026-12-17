@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { getChannelPlugin } from "../../../channels/plugins/index.js";
+import type { ChannelThreadOperations } from "../../../channels/plugins/types.core.js";
 import { setActivePluginRegistry } from "../../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
@@ -58,7 +59,7 @@ describe("registerMessageThreadCommands", () => {
                   action: "send",
                   resolveTarget: ({ target, threadId }) => ({ target, threadId }),
                 },
-              },
+              } satisfies ChannelThreadOperations,
             },
           },
         },

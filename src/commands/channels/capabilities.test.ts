@@ -157,7 +157,7 @@ describe("channelsCapabilitiesCommand", () => {
     { actions: [], routes: { reply: "send" }, expected: {} },
   ] as const)("reports enabled thread operations for $actions", async (example) => {
     const plugin = selectPlugin();
-    if ("routes" in example) {
+    if ("routes" in example && example.routes) {
       plugin.threading = {
         operations: {
           ...example.routes,
