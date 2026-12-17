@@ -684,13 +684,16 @@ describe("command queue", () => {
         abortSignal: abortController.signal,
       });
 
+      expect(vi.getTimerCount()).toBe(2);
       await vi.advanceTimersByTimeAsync(500);
       abortController.abort(new Error("cancelled while queued"));
       await expect(cancelled).rejects.toThrow("cancelled while queued");
+      expect(vi.getTimerCount()).toBe(1);
 
       first.release();
       await expect(first.task).resolves.toBe("first");
       await expect(admittedEarly).resolves.toBe("second");
+      expect(vi.getTimerCount()).toBe(0);
 
       await vi.advanceTimersByTimeAsync(5_000);
       expect(diagnosticMocks.diag.warn).not.toHaveBeenCalled();

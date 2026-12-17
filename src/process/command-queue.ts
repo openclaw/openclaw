@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
 import { isAgentHarnessPreflightError } from "../agents/harness/errors.js";
 import {
   isAgentRunDirectAbortReason,
@@ -111,8 +112,6 @@ function isQuietProbeLane(lane: string): boolean {
   );
 }
 
-const MAX_PENDING_WAIT_TIMER_MS = 2_147_483_647;
-
 function isIncognitoWaitDiagnostic(
   lane: string,
   taskIdentity?: QueueEntry["taskIdentity"],
@@ -127,7 +126,7 @@ function isIncognitoWaitDiagnostic(
 function schedulePendingWaitWarning(state: LaneState, entry: QueueEntry): void {
   if (
     !Number.isFinite(entry.warnAfterMs) ||
-    entry.warnAfterMs > MAX_PENDING_WAIT_TIMER_MS ||
+    entry.warnAfterMs > MAX_TIMER_TIMEOUT_MS ||
     isIncognitoWaitDiagnostic(state.lane, entry.taskIdentity)
   ) {
     return;
