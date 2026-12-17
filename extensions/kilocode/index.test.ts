@@ -5,6 +5,7 @@ import { asRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
+import { KILOCODE_BASE_URL } from "./provider-models.js";
 
 async function createPayloadRunner(
   hook: "wrapStreamFn" | "wrapSimpleCompletionStreamFn" = "wrapStreamFn",
@@ -33,6 +34,8 @@ async function createPayloadRunner(
         api: "openai-completions",
         provider: "kilocode",
         id: modelId,
+        // Omitting the endpoint selects native OpenAI off semantics instead of Kilo’s.
+        baseUrl: KILOCODE_BASE_URL,
         reasoning: true,
       } as Model<"openai-completions">,
       { messages: [] } as Context,
@@ -105,13 +108,30 @@ describe("kilocode provider plugin", () => {
   const wireCases: {
     title: string;
     model?: Partial<Model<"openai-completions">>;
-    reasoning?: "high" | "off";
+    reasoning?: "low" | "high" | "off";
     thinkingLevel?: "low" | "high" | "adaptive";
     effort?: string;
     asynchronous?: boolean;
     direct?: boolean;
   }[] = [
     { title: "synchronous replacement" },
+    {
+      title: "gateway off without an explicit mapping",
+      model: { id: "openai/gpt-5.4" },
+      reasoning: "off",
+    },
+    {
+      title: "inferred model restriction",
+      reasoning: "low",
+      model: { id: "openai/gpt-5-pro" },
+      effort: "high",
+    },
+    {
+      title: "inherited model restriction",
+      thinkingLevel: "low",
+      model: { id: "openai/gpt-5-pro" },
+      effort: "high",
+    },
     {
       title: "direct model effort",
       direct: true,

@@ -7,10 +7,7 @@ import {
   buildProviderReplayFamilyHooks,
   isProxyReasoningUnsupportedModelHint,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import {
-  normalizeOpenAICompatibleReasoningPayload,
-  wrapProviderPayloadHook,
-} from "openclaw/plugin-sdk/provider-stream-shared";
+import { wrapProviderPayloadHook } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   asOptionalRecord,
   normalizeOptionalLowercaseString,
@@ -71,8 +68,6 @@ function wrapKilocodeStream(
     const compat = asOptionalRecord(model.compat);
     const level = options?.reasoning ?? ctx.thinkingLevel;
     const direct = typeof asOptionalRecord(options)?.reasoningEffort === "string";
-    const hasEffortPolicy =
-      model.thinkingLevelMap || compat?.reasoningEffortMap || compat?.supportedReasoningEfforts;
     let injected: InjectedEffort | undefined;
     return underlying(model, context, {
       ...options,
@@ -98,24 +93,23 @@ function wrapKilocodeStream(
           ) {
             return;
           }
-          // Keep the transport's mapped value or its deliberate omission. Only
-          // a level inherited from the wrapper still needs model resolution.
-          if (direct || (level && hasEffortPolicy)) {
-            let effort = scalar;
-            if (!direct && level && options?.reasoning === undefined) {
-              // Adaptive uses the compatible payload's medium baseline before model exclusions.
-              const inherited = clampThinkingLevel(model, level === "adaptive" ? "medium" : level);
-              effort = resolveOpenAIRequestReasoning(model, inherited).effort;
+          // The transport also infers restrictions from the model ID. For simple
+          // calls reconcile a stale scalar with the caller's request using the
+          // transport resolver, never a generic effort or a second mapping of the scalar.
+          let effort = scalar;
+          if (!direct) {
+            if (!level || (options?.reasoning !== undefined && scalar === undefined)) {
+              return;
             }
-            if (typeof effort === "string") {
-              body.reasoning = { ...nested, effort };
+            if (options?.reasoning === undefined || scalar !== level) {
+              const requested = clampThinkingLevel(model, level === "adaptive" ? "medium" : level);
+              effort = resolveOpenAIRequestReasoning(model, requested).effort;
             }
-          } else {
-            normalizeOpenAICompatibleReasoningPayload(body, level);
           }
-          const target = asOptionalRecord(body.reasoning);
-          if (target?.effort !== undefined) {
-            injected = { target, effort: target.effort };
+          if (typeof effort === "string") {
+            const target = { ...nested, effort };
+            body.reasoning = target;
+            injected = { target, effort };
           }
         },
       ),
