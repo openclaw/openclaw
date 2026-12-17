@@ -43,6 +43,9 @@ export function createTranscriptActions(
     onOpenImage: props.onOpenImage
       ? (item, requestVersion) => context.actions?.onOpenImage?.(item, requestVersion)
       : undefined,
+    onForkMessage: props.onForkMessage
+      ? (entryId) => context.actions?.onForkMessage?.(entryId)
+      : undefined,
     onRewindMessage: props.onRewindMessage
       ? (entryId) => context.actions?.onRewindMessage?.(entryId) ?? false
       : undefined,
@@ -100,6 +103,7 @@ export function createTranscriptActions(
       Boolean(props.onOpenSubagent),
       Boolean(props.onOpenSubagents),
       Boolean(props.onRewindMessage),
+      Boolean(props.onForkMessage),
       Boolean(props.onFocusComposer),
     ],
   };

@@ -36,7 +36,7 @@ export type RenderMessageGroupOptions = Omit<
     avatarPlacement?: "gutter" | "footer" | "none";
     showAssistantAvatar?: boolean;
     contextWindow?: number | null;
-    onForkMessage?: (entryId: string) => void;
+    onForkMessage?: (entryId: string) => Promise<void> | void;
     onReply?: (target: MessageReplyTarget) => void;
     resolveReplyPreview?: ReplyPreviewLookup;
     onRewind?: () => void;

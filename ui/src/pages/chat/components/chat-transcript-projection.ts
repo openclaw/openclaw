@@ -6,7 +6,10 @@ import { channelSenderAvatarMemoKey } from "../../../lib/chat/channel-sender-ava
 import type { MessageGroup, ToolCard } from "../../../lib/chat/chat-types.ts";
 import { localParticipantIdentityKey } from "../../../lib/chat/sender-label.ts";
 import { extractToolCardsCached } from "../../../lib/chat/tool-cards.ts";
-import { parseAgentSessionKey } from "../../../lib/sessions/session-key.ts";
+import {
+  isNativeCatalogAdoptionSessionKey,
+  parseAgentSessionKey,
+} from "../../../lib/sessions/session-key.ts";
 import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
@@ -369,6 +372,9 @@ export function projectChatTranscript(
     ...messageDisclosures,
   } satisfies StreamGroupOptions;
   const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
+  const userForksOnly =
+    isNativeCatalogAdoptionSessionKey(props.sessionKey) ||
+    (activeSession?.modelSelectionLocked === true && activeSession.agentRuntime?.id === "codex");
   const renderGroupOptions = (item: MessageGroup) => {
     const continuation = continuations.get(item.key);
     return {
@@ -377,7 +383,10 @@ export function projectChatTranscript(
       onSteerNow: actions.onSteerNow,
       messageReactions: props.messageReactions,
       onReact: props.onReact,
-      onForkMessage: props.runActive || props.runWorking ? undefined : props.onForkMessage,
+      onForkMessage:
+        props.runActive || props.runWorking || (userForksOnly && item.role !== "user")
+          ? undefined
+          : actions.onForkMessage,
       showReasoning,
       showToolCalls: props.showToolCalls,
       inlineCommands: props.inlineCommands,
@@ -511,7 +520,7 @@ export function projectChatTranscript(
     Boolean(props.onSetReply),
     props.messageReactions,
     props.onReact,
-    props.onForkMessage,
+    userForksOnly,
     Boolean(props.asyncQuestions?.submit),
     Boolean(props.onRetryQueuedMessage),
     Boolean(props.onSteerNow),

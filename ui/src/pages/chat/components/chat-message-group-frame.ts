@@ -59,7 +59,8 @@ export function prepareGroupMessage(
     opts.onForkMessage &&
     !isInterSessionMessage(item.message)
   ) {
-    details.forkEntryId = details.reactionMessageId;
+    const entryId = details.reactionMessageId;
+    details.onFork = () => void opts.onForkMessage?.(entryId);
   }
   const fullMessage = details?.fullMessage;
   if (fullMessage) {

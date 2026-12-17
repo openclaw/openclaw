@@ -127,7 +127,6 @@ export function resolveMessageActionDetails(
 }
 
 type MessageActionOptions = MessageReactionOptions & {
-  onForkMessage?: (entryId: string) => void;
   agentId?: string;
   sessionKey?: string;
   onReply?: (target: MessageReplyTarget) => void;
@@ -139,7 +138,7 @@ export function hasMessageActionButtons(
 ): details is MessageActionDetails {
   return Boolean(
     details &&
-    (details.forkEntryId ||
+    (details.onFork ||
       details.markdown ||
       (details.replyTarget && opts.onReply) ||
       hasActionRowReactionPicker(details.reactionMessageId, opts)),
@@ -196,13 +195,13 @@ export function MessageActions(props: {
           }
         />
       </Show>
-      <Show when={props.details?.forkEntryId && props.options.onForkMessage}>
+      <Show when={props.details?.onFork}>
         <openclaw-tooltip prop:content={t("chat.messages.forkFromHere")} prop:describe={false}>
           <button
             class="chat-footer-btn"
             type="button"
             aria-label={t("chat.messages.forkFromHere")}
-            onClick={() => props.options.onForkMessage?.(props.details!.forkEntryId!)}
+            onClick={() => props.details?.onFork?.()}
           >
             <Icon name="gitBranch" />
           </button>

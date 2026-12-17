@@ -649,6 +649,39 @@ describe("chat transcript invalidation", () => {
     }
   });
 
+  it("keeps settled fork actions current and limits linked sessions to user forks", async () => {
+    const props = threadProps("fork-actions", "agent:main:dashboard:fork", [
+      msg("user", "Question", 1000, { __openclaw: { id: "prompt" } }),
+      msg("assistant", "Answer", 2000, {
+        __openclaw: { id: "reply", mirrorOrigin: "codex-app-server", runTerminal: true },
+      }),
+    ]);
+    props.selectedSession = selectedSession(props, {
+      agentRuntime: { id: "codex", source: "model" },
+    });
+    props.onForkMessage = vi.fn();
+    const { container, rerender } = threadFixture(props);
+    const prepare = vi.spyOn(chatMessage, "prepareMessageGroupFrame");
+    rerender();
+    await flushDeferredRowPrune();
+    const selector = 'button[aria-label="Fork from here"]';
+    const reply = required(container, `.chat-group.assistant ${selector}`);
+    prepare.mockClear();
+    const latest = vi.fn();
+    props.onForkMessage = latest;
+    rerender();
+    expect(prepare).not.toHaveBeenCalled();
+    reply.click();
+    expect(latest).toHaveBeenCalledWith("reply");
+    props.selectedSession = { ...props.selectedSession, modelSelectionLocked: true };
+    rerender();
+    await waitForSolid(() =>
+      expect(find(container, `.chat-group.assistant ${selector}`)).toBeNull(),
+    );
+    click(container, `.chat-group.user ${selector}`);
+    expect(latest).toHaveBeenLastCalledWith("prompt");
+  });
+
   it("keeps settled rows idle across session metadata updates but refreshes their identity gutter", async () => {
     vi.spyOn(Date, "now").mockReturnValue(60_000);
     const props = threadProps("pane-session-metadata", "agent:main:main", [

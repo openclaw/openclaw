@@ -92,6 +92,7 @@ export type ChatThreadState = Parameters<typeof createAsyncQuestionPresentation>
       | "onDiscardQueuedMessage"
       | "onSteerNow"
       | "onRewindMessage"
+      | "onForkMessage"
       | "onFocusComposer"
       | "loadFullAssistantMessage"
       | "personActivity"
