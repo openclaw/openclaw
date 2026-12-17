@@ -400,11 +400,6 @@ does not reserve it against a subsequent native reload.
 
 ## Runtime boundaries
 
-Codex owns the native model loop, native thread resume, native tool
-continuation, and native compaction. OpenClaw owns channel routing, session
-files, visible message delivery, OpenClaw dynamic tools, approvals, media
-delivery, and a transcript mirror around that boundary.
-
 Native provider throttling and overload retain their structured status whether
 Codex rejects turn startup or reports a failed turn. Both paths use OpenClaw's
 shared retry and failure guidance in channel chats and the Control UI. Temporary
@@ -436,4 +431,4 @@ The Codex harness changes the low-level embedded agent executor only.
 
 For hooks, the V1 contract, native permissions, queue steering, feedback upload, and compaction, see the [runtime pages](/plugins/codex-harness#hook-boundaries).
 
-For instructions, context, and media delivery, see [Codex instructions, context, and media](/plugins/codex-harness/instructions-and-media).
+See also [Codex instructions, context, and media](/plugins/codex-harness/instructions-and-media).

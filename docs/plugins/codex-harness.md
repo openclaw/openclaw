@@ -1002,6 +1002,8 @@ the service tier or charge actually applied to a completed request.
 
 ### Runtime
 
+Codex owns the native model loop, thread resume, tool continuation, and compaction. OpenClaw owns channel routing, session files, visible delivery, dynamic tools, approvals, media delivery, and a transcript mirror around that boundary.
+
 - <a id="dynamic-tools-and-web-search"></a><a id="image-loader-ownership"></a><a id="turn-liveness-and-timeouts"></a><a id="parallel-chats-and-thread-ownership"></a><a id="runtime-boundaries"></a><a id="overview"></a>[Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
 - <a id="media-and-delivery"></a><a id="instructions-and-context"></a>[Codex instructions, context, and media](/plugins/codex-harness/instructions-and-media)
 - <a id="compaction-and-transcript-mirror"></a>[Codex compaction and transcript mirror](/plugins/codex-harness/compaction)
