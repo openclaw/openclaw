@@ -175,6 +175,7 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
       expect(native).toContain("functions.exec");
       expect(native).not.toContain("Use exec or SSH");
       expect(native).toContain("verify the target is not this Gateway");
+      expect(native).toContain("the `openclaw` control tool targets only this Gateway");
       const direct = resolveCodexOpenClawBaseInstructions(params, {
         nativeCodeModeEnabled: false,
         dynamicTools: [namespace([tool("exec")])],
