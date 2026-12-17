@@ -99,6 +99,7 @@ function errorChain(error: unknown): string {
 const { openOpenClawAgentDatabase, closeOpenClawAgentDatabasesAsync } =
   await import("../src/state/openclaw-agent-db.js");
 const { closeOpenClawStateDatabaseAsync } = await import("../src/state/openclaw-state-db.js");
+const { retireFileLogForStateRemoval } = await import("../src/logging/logger.js");
 const { prepareTranscriptPayload } = await import("../src/config/sessions/transcript-payload.js");
 const { createSessionEntryWithTranscript } =
   await import("../src/config/sessions/session-accessor.entry-mutation.js");
@@ -314,5 +315,6 @@ try {
   await closeSessionTranscriptReconcileWorkerPool();
   await closeOpenClawAgentDatabasesAsync(root);
   await closeOpenClawStateDatabaseAsync();
+  await retireFileLogForStateRemoval(root, root);
   fs.rmSync(root, { recursive: true, force: true });
 }
