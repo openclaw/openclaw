@@ -294,13 +294,21 @@ async function recoverRequesterCompletionCustody(params: {
         if (
           !member ||
           !isRequesterSettleMemberReady(member) ||
-          !matchesCorrectionRequester(member, entry, storePath) ||
           (member.delivery?.requesterDelivery?.runId ??
             member.requesterSettleWake?.privateInput?.runId) !== runId
         ) {
           return false;
         }
         batch.push(member);
+      }
+      const followsRequesterChat = batch.some(
+        (member) => member.completionTarget === "parent" && member.spawnMode !== "session",
+      );
+      if (
+        !followsRequesterChat &&
+        !batch.every((member) => matchesCorrectionRequester(member, entry, storePath))
+      ) {
+        return false;
       }
       const input = await readSessionSubmittedInput(
         { agentId, sessionKey, sessionId: entry.sessionId, storePath, env: params.env },

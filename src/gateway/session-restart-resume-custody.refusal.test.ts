@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
+import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
 import { clearSubagentRunsReadCacheForTest } from "../agents/subagents/registry/subagent-registry-state.js";
 import type { SubagentRunRecord } from "../agents/subagents/registry/subagent-registry.types.js";
@@ -169,14 +170,30 @@ it.each([
   { evidence: "consumed", delivered: true },
   { evidence: "linked correction", delivered: true },
   { evidence: "committed input", delivered: true },
+  { evidence: "private successor", delivered: true },
+  { evidence: "empty successor", delivered: false },
   { evidence: "different child", delivered: false },
   { evidence: "waiting", delivered: false },
 ])(
   "reports a missing requester source only for results still owed ($evidence)",
   ({ evidence, delivered }) =>
     withState(async () => {
-      const chat = openChat("settled-before-restart");
-      const child = owedChild(chat, "settled-child", Date.now());
+      const original = openChat("settled-before-restart");
+      const child = owedChild(original, "settled-child", Date.now());
+      child.spawnMode = "run";
+      const chat = evidence.endsWith("successor")
+        ? { ...original, sessionId: "successor", lifecycleRevision: "successor-rev" }
+        : original;
+      if (chat !== original) {
+        replaceSessionEntrySync(
+          { ...target(), sessionKey: chat.sessionKey },
+          {
+            sessionId: chat.sessionId,
+            lifecycleRevision: chat.lifecycleRevision,
+            updatedAt: Date.now(),
+          },
+        );
+      }
       const runId = `announce:requester-settle:main:${chat.sessionKey}:${child.runId}`;
       child.requesterSettleWake = {
         status: "dispatching",
@@ -193,7 +210,11 @@ it.each([
         child.execution.outcome = { status: "error", error: "run stalled" };
         child.lateExecCompletion = { runId: "late-command" };
       }
-      if (evidence === "committed input" || evidence === "different child") {
+      if (
+        evidence === "committed input" ||
+        evidence === "private successor" ||
+        evidence === "different child"
+      ) {
         await sessionAccessor.appendTranscriptMessage(
           { ...target(), ...chat },
           {
@@ -206,9 +227,9 @@ it.each([
                 kind: "inter_session",
                 sourceTool: "subagent_settle",
                 sourceSessionKey:
-                  evidence === "committed input"
-                    ? child.childSessionKey
-                    : "agent:main:subagent:other",
+                  evidence === "different child"
+                    ? "agent:main:subagent:other"
+                    : child.childSessionKey,
               },
             },
           },
@@ -265,6 +286,15 @@ it("retains a committed batch across an interruption between child recoveries", 
       .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError())
       .mockRejectedValue(unavailable);
     await restartRecovery();
+    for (const id of batchRunIds) {
+      subagentRuns.delete(id);
+    }
+    clearSubagentRunsReadCacheForTest();
+    await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+    expect(subagentRuns.get(second.runId)?.delivery).toMatchObject({
+      status: "pending",
+      requesterDelivery: { state: "consumed", runId },
+    });
     await restartRecovery();
     expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(0);
     for (const id of batchRunIds) {
