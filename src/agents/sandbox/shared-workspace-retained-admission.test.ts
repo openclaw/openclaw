@@ -3,7 +3,12 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
 import { resolveDockerSourceNamespace } from "./docker-mount-source.js";
-import { readRegistry, updateRegistry, writeSharedWorkspaceMigration } from "./registry.js";
+import {
+  readRegistry,
+  readSharedWorkspaceMigrations,
+  updateRegistry,
+  writeSharedWorkspaceMigration,
+} from "./registry.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
 import {
   assertLegacySharedWorkspaceRetired,
@@ -34,6 +39,7 @@ const runtimes = new Map<
     mountSources: string[];
     running?: boolean;
     unavailable?: boolean;
+    sessionKey?: string;
   }
 >();
 
@@ -78,7 +84,7 @@ beforeEach(() => {
           : {
               Id: id,
               State,
-              Labels: {},
+              Labels: runtime.sessionKey ? { "openclaw.sessionKey": runtime.sessionKey } : {},
               Mounts: runtime.mountSources.map((Source, index) => ({
                 Type: "bind",
                 Source,
@@ -163,6 +169,128 @@ function admit(
     inventory,
   );
 }
+
+it.each(["retained", "renamed", "replacement", "unrelated"])(
+  "reconciles a %s runtime published after the admission snapshot",
+  async (phase) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const requestedRoot = path.join(state.root, "sandboxes");
+    const rootDir = phase === "unrelated" ? path.join(state.root, "unrelated") : requestedRoot;
+    const id = "f".repeat(64);
+    const retainedName = `openclaw-recovery-${id.slice(0, 40)}`;
+    const runtime: SharedWorkspaceRuntime = {
+      kind: "container",
+      entry: {
+        containerName: "concurrent-legacy",
+        sessionKey: "shared",
+        backendId: "docker",
+        backendTarget: target,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        image: "sandbox",
+        workspaceDir: rootDir,
+      },
+    };
+    await updateRegistry(runtime.entry);
+    runtime.entry = (await readRegistry()).entries[0]!;
+    const receipt = createSharedWorkspaceMigration({
+      runtime,
+      engine: DOCKER_SANDBOX_ENGINE,
+      target,
+      id,
+      rootDir,
+    });
+    const replacement = {
+      ...runtime.entry,
+      createdAtMs: 2,
+      lastUsedAtMs: 2,
+      workspaceLayoutVersion: 1 as const,
+    };
+    const inspect = vi.mocked(execContainer).getMockImplementation()!;
+    let listings = 0;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (args[0] === "ps") {
+        listings++;
+        await writeSharedWorkspaceMigration(runtime, receipt);
+        runtimes.set(id, {
+          name: retainedName,
+          endpoint: target.globalArgs[1]!,
+          mountSources: [rootDir],
+          sessionKey: "shared",
+        });
+        if (phase !== "renamed" && phase !== "unrelated") {
+          await writeSharedWorkspaceMigration(runtime, {
+            ...receipt,
+            phase: "retained",
+            retainedName,
+            retainedAtMs: 1,
+            mountSources: [rootDir],
+          });
+        }
+        if (phase === "replacement") {
+          await updateRegistry(replacement);
+        }
+        return {
+          stdout:
+            `${id}\t${retainedName}` +
+            (phase === "replacement" ? `\n${"e".repeat(64)}\t${replacement.containerName}\t1` : ""),
+          stderr: "",
+          code: 0,
+        };
+      }
+      if (args[0] === "inspect" && args.at(-1) === runtime.entry.containerName) {
+        return { stdout: "", stderr: "No such container", code: 1 };
+      }
+      return inspect(engine, args, options);
+    });
+    await admit(requestedRoot, owner.assertCurrent);
+    expect(listings).toBe(1);
+    if (phase === "unrelated") {
+      expect((await readSharedWorkspaceMigrations())[0]).toEqual(receipt);
+      expect((await readRegistry()).entries).toEqual([runtime.entry]);
+      expect(
+        vi
+          .mocked(execContainer)
+          .mock.calls.some(([, args]) => ["rm", "rename", "stop", "update"].includes(args[0]!)),
+      ).toBe(false);
+      return;
+    }
+    expect((await readSharedWorkspaceMigrations(undefined, true))[0]).toMatchObject({
+      id,
+      phase: "retained",
+      retainedName,
+    });
+    expect((await readRegistry()).entries).toEqual(
+      phase === "replacement" ? [expect.objectContaining(replacement)] : [],
+    );
+    expect(runtimes.get(id)?.name).toBe(retainedName);
+    expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "rm")).toBe(false);
+  },
+);
+
+it("keeps a concurrently retained disjoint workspace outside admission", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "requested");
+  const otherRoot = path.join(state.root, "unrelated");
+  const inspect = vi.mocked(execContainer).getMockImplementation()!;
+  let retainedId: string | undefined;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "ps" && retainedId === undefined) {
+      retainedId = await retain({
+        index: 91,
+        rootDir: otherRoot,
+        mountSources: [otherRoot],
+        unavailable: true,
+      });
+    }
+    return inspect(engine, args, options);
+  });
+  await admit(rootDir, owner.assertCurrent);
+  expect(retainedId).toBeDefined();
+  expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args.at(-1) === retainedId)).toBe(
+    false,
+  );
+});
 
 function inspections(id?: string) {
   return vi
