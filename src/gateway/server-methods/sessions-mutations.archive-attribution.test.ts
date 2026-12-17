@@ -145,6 +145,42 @@ it("rejects a cycle and a stale drag out after another client moves the chat", a
   expect(readSession(parent)?.$sidebarParentKey).toBeUndefined();
 });
 
+it("rejects stale category-only filing per target until the moved chat is promoted", async () => {
+  const key = "agent:main:dashboard:moved";
+  const parent = "agent:main:dashboard:parent";
+  const root = "agent:main:dashboard:root";
+  await seedSession(key);
+  await seedSession(parent);
+  await seedSession(root);
+  const target = { key, expectedSessionId: key };
+  const patch = { category: "Projects" };
+  expect((await invokePatchSession({ ...target, sidebarParentKey: parent }))[0]?.[0]).toBe(true);
+  expect((await invokePatchSession({ ...target, ...patch }))[0]?.[0]).toBe(false);
+  const batch = await invokePatchSession(
+    { targets: [target, { key: root, expectedSessionId: root }], patch },
+    client(),
+    "sessions.patchMany",
+  );
+  expect(batch[0]?.[1]).toMatchObject({
+    outcomes: [
+      { key, ok: false },
+      { key: root, ok: true },
+    ],
+  });
+  expect(readSession(key)?.category).toBeUndefined();
+  expect(readSession(key)?.$sidebarParentKey).toBe(parent);
+  expect(readSession(root)?.category).toBe(patch.category);
+  const retry = await invokePatchSession({
+    ...target,
+    ...patch,
+    sidebarRoot: true,
+    expectedSidebarParentKey: parent,
+  });
+  expect(retry[0]?.[0]).toBe(true);
+  expect(readSession(key)?.category).toBe(patch.category);
+  expect(readSession(key)?.$sidebarParentKey).toBeUndefined();
+});
+
 it("drains an archive behind an unrelated writer, then commits after that writer settles", async ({
   signal,
 }) => {

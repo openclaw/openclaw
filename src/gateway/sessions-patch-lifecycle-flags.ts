@@ -113,6 +113,9 @@ export function applySessionPatchLifecycleFlags(params: {
       delete next.sidebarRoot;
     }
   }
+  if (typeof patch.category === "string" && next.$sidebarParentKey) {
+    return invalid("Chat placement changed. Refresh before moving it to a group.").error;
+  }
   if ("archived" in patch) {
     if (patch.archived === true) {
       if (next.archivedAt === undefined) {
