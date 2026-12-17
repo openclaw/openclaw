@@ -32,7 +32,6 @@ import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-
 import { listManifestSyntheticAuthProviderRefs } from "../plugins/synthetic-auth.runtime.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { getOrCreateWeakOwnerMap } from "../shared/weak-owner-map.js";
-import { getActiveSkillEnvKeysCore } from "../skills/runtime/env-overrides.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { beginAuthProfileCredentialBatch } from "../state/user-model-account-authority.js";
 import { captureTemplateInstallSchemaVersionFacts } from "../templates/provenance-runtime-read.js";
@@ -265,11 +264,6 @@ export function createPreparedModelCatalogWorkerInput(params: {
 }): PreparedModelCatalogWorkerInput {
   const source = params.agentFacts.input;
   const env = { ...params.agentFacts.env };
-  if (source.allowGatewaySubagentBinding === true && source.env === undefined) {
-    for (const key of getActiveSkillEnvKeysCore()) {
-      delete env[key];
-    }
-  }
   const input: PreparedModelCatalogWorkerInput["input"] = {
     ...(source.agentId ? { agentId: source.agentId } : {}),
     agentDir: source.agentDir,

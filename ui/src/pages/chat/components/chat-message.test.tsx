@@ -5,6 +5,7 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createPendingSteerLookup, type PendingSteer } from "../chat-pending-input-display.ts";
+import { loadNoticeContent } from "../system-notice-kinds.ts";
 import { agentEvent, createHost } from "../tool-stream.test-helpers.ts";
 import { handleAgentEvent } from "../tool-stream.ts";
 import { createChatMessageHarness, buildItems } from "./chat-message-render.test-support.tsx";
@@ -714,11 +715,12 @@ describe("grouped chat rendering", () => {
       "run-warning",
       "notice",
     );
+    await loadNoticeContent.preload();
     renderNotices(host, "run-warning", "configuration-warning-render-test");
-    await waitForSolid(() => expect(elementText(".chat-divider__title")).toBe("System"));
-
-    expect(elementText(".chat-divider__title")).toBe("System");
-    expect(harness.view.textContent).toContain("Custom execution rules were not applied.");
+    await waitForSolid(() =>
+      expect(harness.view.textContent).toContain("couldn’t apply your custom rules"),
+    );
+    expect(harness.view.querySelector(".chat-divider__title")).toBeNull();
     expect(harness.view.textContent).not.toContain("Guardian warning");
   });
 

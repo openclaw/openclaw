@@ -20,13 +20,14 @@ openclaw gateway restart
 openclaw gateway uninstall
 ```
 
-On Linux, the user service is written to `$XDG_CONFIG_HOME/systemd/user` when
-`XDG_CONFIG_HOME` is an absolute path; otherwise it uses `~/.config/systemd/user`.
-Run installation with the same `XDG_CONFIG_HOME` as your systemd user manager.
-Uninstall uses the unit file reported by that manager, even when the current shell
-does not export the same configuration directory. For a named profile, the current
-`openclaw-gateway-<profile>.service` takes precedence over an old
-`openclaw-<profile>.service` file in the shell’s directory.
+On Linux, user services use `$XDG_CONFIG_HOME/systemd/user` when
+`XDG_CONFIG_HOME` is absolute, otherwise `~/.config/systemd/user`.
+Use the systemd user manager’s `XDG_CONFIG_HOME` for installation and
+`openclaw update`; this lets update reuse the service’s compatible Node when the
+shell’s Node is unsupported. Uninstall follows the manager’s unit path, regardless
+of the shell’s configuration directory. For named profiles,
+`openclaw-gateway-<profile>.service` takes precedence over legacy
+`openclaw-<profile>.service` in the shell’s directory.
 
 On macOS, uninstall verifies the selected profile’s saved and loaded LaunchAgent
 before stopping or removal. Unrelated or unverifiable jobs remain unchanged. Bun
