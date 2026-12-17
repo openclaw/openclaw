@@ -20,25 +20,33 @@ suite.define(() => {
       name: "visible internal-result notice",
       suppressed: false,
       reloadActive: false,
-      nativeGuidance: false,
+      nativeGuidance: undefined,
     },
     {
       name: "suppressed internal-result notice",
       suppressed: true,
       reloadActive: false,
-      nativeGuidance: false,
+      nativeGuidance: undefined,
     },
     {
       name: "failure after active-run reload",
       suppressed: undefined,
       reloadActive: true,
-      nativeGuidance: false,
+      nativeGuidance: undefined,
     },
     {
       name: "native shutdown guidance after active-run reload",
       suppressed: undefined,
       reloadActive: true,
-      nativeGuidance: true,
+      nativeGuidance:
+        "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation.",
+    },
+    {
+      name: "a pre-write handoff timeout after active-run reload",
+      suppressed: undefined,
+      reloadActive: true,
+      nativeGuidance:
+        "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.",
     },
   ])("preserves $name", async ({ suppressed, reloadActive, nativeGuidance }) => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
@@ -94,9 +102,16 @@ suite.define(() => {
         await stop.waitFor();
         await draft.fill("Keep this unsent draft");
       }
-      const summary = nativeGuidance
-        ? "The previous conversation process did not confirm shutdown; the conversation was preserved. Wait a moment, then try again in this conversation."
-        : "No answer was returned. Ask again if you still need one.";
+      const summary = nativeGuidance ?? "No answer was returned. Ask again if you still need one.";
+      const attachment = page.locator(".chat-attachment-thumb").filter({ hasText: "outline.txt" });
+      if (nativeGuidance) {
+        await page.locator(".agent-chat__file-input").setInputFiles({
+          name: "outline.txt",
+          mimeType: "text/plain",
+          buffer: Buffer.from("A draft outline"),
+        });
+        await attachment.waitFor();
+      }
       const noticePolicy = suppressed === undefined ? {} : { suppressErrorNotice: suppressed };
       const failed = {
         ...active,
@@ -175,6 +190,9 @@ suite.define(() => {
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           await page.reload();
           await failure.getByText(summary, { exact: true }).waitFor();
+          await attachment.waitFor();
+          expect(await draft.inputValue()).toBe("Keep this unsent draft");
+          expect(await retry.count()).toBe(0);
           expect(await gateway.getRequests("chat.send")).toHaveLength(0);
           expect(await gateway.getRequests("sessions.reset")).toHaveLength(0);
           return;
