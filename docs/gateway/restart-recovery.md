@@ -43,6 +43,12 @@ a completed run, a superseded marker, and an interrupted run outside the legacy
 recovery rules. In each session store, the Gateway settles markers that can be
 resolved from saved session metadata before reviewing individual conversations.
 
+The Gateway checks up to four independent admissions at a time. Conversations
+with a waiting requester take priority, including when someone sends a new
+message while their conversation waits for recovery. Each group follows arrival
+order, and every fourth admission takes the oldest ready candidate across both
+groups. The resumed turn then waits for the usual execution capacity.
+
 If the session store read fails during startup recovery, the Gateway retries
 with a short backoff. If it still cannot read the store, it logs the failure
 and keeps the saved resume markers for the next restart.

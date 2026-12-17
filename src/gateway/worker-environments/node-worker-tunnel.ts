@@ -59,7 +59,10 @@ import {
   type NodeWorkerWorkspaceBindingResolver,
 } from "./node-worker-workspace-drain.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
-import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
+import {
+  WorkerEnvironmentInventoryClosedError,
+  WorkerEnvironmentMutationPendingError,
+} from "./store-errors.js";
 import {
   RETRYABLE_NODE_WORKER_TRANSPORT_CODES,
   joinWorkerTunnelStops,
@@ -708,7 +711,7 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
     beginClose,
     cleanupSignal: shutdown.signal,
     stop,
-    async stopAll(): Promise<void> {
+    async stopAll(retryPendingAfter?: Promise<void>): Promise<void> {
       const live = new Set(
         [...entries.values(), ...retiredEntries].map((entry) => entry.environmentId),
       );
@@ -720,7 +723,18 @@ export function createNodeWorkerTunnelManager(options: NodeWorkerTunnelManagerOp
               options
                 .listEnvironments()
                 .filter((record) => record.nodeDeviceId && !live.has(record.environmentId))
-                .map((record) => stop(record.environmentId)),
+                .map((record) =>
+                  stop(record.environmentId).catch(async (error: unknown) => {
+                    if (
+                      !retryPendingAfter ||
+                      !(error instanceof WorkerEnvironmentMutationPendingError)
+                    ) {
+                      throw error;
+                    }
+                    await retryPendingAfter;
+                    await stop(record.environmentId);
+                  }),
+                ),
             );
           } catch (error) {
             if (!(error instanceof WorkerEnvironmentInventoryClosedError)) {
