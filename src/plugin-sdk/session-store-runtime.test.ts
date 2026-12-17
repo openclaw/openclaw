@@ -682,7 +682,10 @@ describe("session-store-runtime", () => {
       });
       expect(other).toBeDefined();
       expect.soft(other?.topicName).toBeUndefined();
-      await topicWriter(scope, operation)({
+      await topicWriter(
+        scope,
+        operation,
+      )({
         ...entry,
         topicName: "Placeholder",
         topicNameSource: "automatic",
