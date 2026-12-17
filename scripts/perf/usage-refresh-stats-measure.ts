@@ -481,7 +481,7 @@ if (values.prepare) {
       readStore: async (_agentId, _storePath, read) => scope.run(database, read),
       yieldRead: async () => {},
       ...(values.revision && {
-        readCheckpoint: async ({ sessionId }: { sessionId: string }) => checkpoints.get(sessionId),
+        readCheckpoint: async (marker: { sessionId: string }) => checkpoints.get(marker.sessionId),
       }),
       readCheckpoints: async (batch) => batch.map((marker) => checkpoints.get(marker.sessionId)),
     });
