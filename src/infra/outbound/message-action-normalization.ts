@@ -238,8 +238,7 @@ export function normalizeMessageActionInput(params: {
     });
   }
 
-  // Binding can precede the directory read on scheduled and delegated calls.
-  // Select native IDs now and keep only recipient-dependent checks for later.
+  // A native ID can override an alias. Binding must see the same choice as delivery.
   const selected =
     explicitThread || threadTarget === "delivery"
       ? params.threading?.deliveryThreadIds?.[action]?.(normalizedArgs)

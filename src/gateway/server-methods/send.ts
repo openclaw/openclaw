@@ -282,7 +282,7 @@ export const sendHandlers: GatewayRequestHandlers = {
           normalized,
           assertCurrent: assertDirectAdapterHandoff,
           signal,
-          deferTarget: Boolean(downstreamMessageActionAuthorization?.scheduled),
+          deferTarget: Boolean(messageAuthority.assertScheduledWriteCurrent),
         });
         preparedThreadTarget = route.preparedThreadTarget;
         if (preparedThreadTarget) {

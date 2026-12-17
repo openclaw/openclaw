@@ -47,7 +47,6 @@ import {
 } from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
-  captureMessageDeliveryAuthority,
   beforeMessageDeliveryAttempt,
   executeMessagePlugin,
   executeMessagePoll,
@@ -64,6 +63,7 @@ import {
   resolveExtraActionMediaSourceParamKeysAsync,
 } from "./message-action-params.js";
 import {
+  captureMessageDeliveryAuthority,
   prepareMessageRoute,
   resolveMessageTarget,
   withMessageTargetPreparation,
