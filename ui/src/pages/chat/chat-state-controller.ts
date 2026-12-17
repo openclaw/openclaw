@@ -318,7 +318,6 @@ export function createChatState<TState extends ChatPageHost>(
       const commitDraftChange = state.handleChatDraftChange;
       state.handleChatDraftChange = (next, mentions) => {
         commitDraftChange(next, mentions);
-        abortStalePrivateDraftReview();
         composerPersistence.schedule();
         publishComposerDraft();
       };
@@ -395,6 +394,7 @@ export function createChatState<TState extends ChatPageHost>(
   }
 
   function publishComposerDraft() {
+    abortStalePrivateDraftReview();
     publishedDraft = composerDraft.read();
     publishedAttachmentReads = attachmentReadsValue;
     composerDraft.publish();
