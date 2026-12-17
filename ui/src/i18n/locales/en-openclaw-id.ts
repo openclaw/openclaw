@@ -132,6 +132,7 @@ const enOpenClawId = {
     roleOperator: "Operator",
     roleViewer: "Viewer",
     moveToNewKeys: "Move to new keys",
+    resetRemoteAccess: "Reset remote access",
     unlinkFromOpenClawId: "Unlink from OpenClaw ID",
     keyRecoverySignIn: "Sign in with OpenClaw ID from the account menu, then move to new keys.",
     keysMissing: "Remote access is off: a key file is missing",
