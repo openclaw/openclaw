@@ -372,6 +372,8 @@ export default definePluginEntry({
       VOICE_CALL_WRITE_METHOD_SCOPE,
     );
 
+    const VOICE_CALL_TOOL_ACTIONS =
+      "initiate_call, steer_call, continue_call, speak_to_user, send_dtmf, end_call, get_status";
     api.registerTool((toolContext) => {
       const activeCallBinding = asOptionalRecord(toolContext.toolBindings?.voice_call);
       const boundRuntimeRegistration =
@@ -524,7 +526,7 @@ export default definePluginEntry({
                 }
                 default:
                   throw new VoiceCallCommandInputError(
-                    `Unknown action: ${JSON.stringify(rawParams.action)}. Valid actions: initiate_call, steer_call, continue_call, speak_to_user, send_dtmf, end_call, get_status`,
+                    `Unknown action: ${JSON.stringify(rawParams.action)}. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
                   );
               }
             }
@@ -539,7 +541,9 @@ export default definePluginEntry({
             }
 
             if (rawParams.mode !== "call" && !initiateParams.to) {
-              throw new VoiceCallCommandInputError("action required");
+              throw new VoiceCallCommandInputError(
+                `action required. Valid actions: ${VOICE_CALL_TOOL_ACTIONS}`,
+              );
             }
 
             return json(await commands.initiate(await placeCall(), "to required for call"));

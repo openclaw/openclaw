@@ -543,12 +543,13 @@ it("rejects unknown tool actions without placing a call", async () => {
   expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
 });
 
-it.each([42, null, {}, ""])(
+it.each([42, null, {}, "", undefined, "toString"])(
   "rejects invalid tool action %j without placing a call",
   async (action) => {
     const tool = await activeTool();
     const result = await tool.execute("id", { action, message: "Hello" });
     expect(result.details.error).toContain("action");
+    expect(result.details.error).not.toContain("+15550001234");
     expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
   },
 );
@@ -556,7 +557,24 @@ it.each([42, null, {}, ""])(
 it("requires a tool action when neither mode nor to is supplied", async () => {
   const tool = await activeTool();
   const result = await tool.execute("id", { message: "Hello" });
-  expect(result.details.error).toContain("action required");
+  expect(result.details.error).toBe(
+    "action required. Valid actions: initiate_call, steer_call, continue_call, speak_to_user, send_dtmf, end_call, get_status",
+  );
+  expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
+});
+
+it.each([
+  [
+    "unknown action with legacy call opt-in",
+    { action: "hangup", mode: "call", to: "+15550001234" },
+  ],
+  ["unsupported mode without a recipient", { mode: "conversation" }],
+  ["whitespace recipient without a mode", { to: "   " }],
+])("rejects %s without placing a call", async (_name, params) => {
+  const tool = await activeTool();
+  const result = await tool.execute("id", { ...params, message: "Hello" });
+  expect(result.details.error).toContain("action");
+  expect(result.details.error).not.toContain("+15550001234");
   expect(runtimeStub.manager["initiateCall"]).not.toHaveBeenCalled();
 });
 
