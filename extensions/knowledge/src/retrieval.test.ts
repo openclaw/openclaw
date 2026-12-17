@@ -396,9 +396,9 @@ it.each([
 it("keeps the whole match when both compact boundaries fall inside surrogate pairs", async () => {
   const f = await fixture();
   const body =
-    (".".repeat(39) + "🧭").padEnd(80, ".") +
+    (".".repeat(39) + "😀").padEnd(80, ".") +
     "orchid".padEnd(150, ".") +
-    "deployment🧭" +
+    "deployment😀" +
     ".".repeat(700) +
     "orchid deployment";
   await f.put("orchid_notes", "Archive", body);
