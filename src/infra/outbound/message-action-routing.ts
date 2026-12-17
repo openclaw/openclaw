@@ -9,6 +9,7 @@ import {
   prepareExternalMessageActionTargetForResolution,
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
+import { isBoundThreadControl } from "../../channels/plugins/message-action-names.js";
 import { resolveActionThreadTarget } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
@@ -211,7 +212,16 @@ export async function prepareMessageRoute(params: {
   if (input.threadImport && !normalizeOptionalString(actionParams.to)) {
     throw new Error("Select a parent chat before importing threads.");
   }
-  if (!accountId && agentId) {
+  const delegatesActionToGateway =
+    Boolean(input.gateway) &&
+    channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
+  const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
+  const gatewaySelectsAccount =
+    delegatesActionToGateway &&
+    !dryRun &&
+    input.conversationReadOrigin === "direct-operator" &&
+    isBoundThreadControl(action);
+  if (!accountId && agentId && !gatewaySelectsAccount) {
     accountId = resolveMessageAgentBinding(
       cfg,
       agentId,
@@ -220,9 +230,6 @@ export async function prepareMessageRoute(params: {
       resolveActionContextTarget(action, actionParams, channelPlugin.threading),
     );
   }
-  const delegatesActionToGateway =
-    Boolean(input.gateway) &&
-    channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
   if (
     !accountId &&
     action === "send" &&
@@ -246,7 +253,6 @@ export async function prepareMessageRoute(params: {
   if (accountId) {
     actionParams.accountId = accountId;
   }
-  const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
   const currentProvider = input.toolContext?.currentChannelProvider;
   if (currentProvider && currentProvider !== channel) {
     enforceCrossContextPolicy({
