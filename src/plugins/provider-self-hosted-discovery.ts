@@ -614,7 +614,8 @@ export async function discoverOpenAICompatibleLocalModels(
     }
   }
 
-  return result.catalogRows.map(({ id: modelId, model, props, chat, servingTokens }) => {
+  const models: ModelDefinitionConfig[] = [];
+  for (const { id: modelId, model, props, chat, servingTokens } of result.catalogRows) {
     const meta = asOptionalRecord(model.meta);
     const parentId = normalizeOptionalString(model.parent);
     const parentContextWindow =
@@ -629,7 +630,7 @@ export async function discoverOpenAICompatibleLocalModels(
       readOpenAICompatibleContextWindow(model) ??
       parentContextWindow ??
       SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
-    const modelConfig: ModelDefinitionConfig = {
+    models.push({
       id: modelId,
       name:
         normalizeOptionalString(model.display_name) ??
@@ -652,9 +653,9 @@ export async function discoverOpenAICompatibleLocalModels(
           ),
         ),
       ...(runtimeContextTokens ? { contextTokens: runtimeContextTokens } : {}),
-    };
-    return modelConfig;
-  });
+    });
+  }
+  return models;
 }
 
 export type SelfHostedModelListingStatus = "ready" | "failed";
