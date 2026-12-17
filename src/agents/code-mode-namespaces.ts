@@ -444,12 +444,18 @@ export function describeCodeModeNamespacesForPrompt(
     a.identifier.localeCompare(b.identifier),
   );
   let visible = "";
+  let shortened = "";
   for (const [index, server] of servers.entries()) {
     const nodeLabel = server.node ? mcpNodeLabel(server.node) : undefined;
     const label = `${server.identifier}${nodeLabel ? ` (node: ${nodeLabel})` : ""}`;
     const separator = visible ? ", " : "";
+    // Keep a complete fallback, including its notice, without shortening lists that fit.
+    const notice = `${separator}${servers.length - index}${index ? " more" : ""} in mcp/index.d.ts`;
+    if (visible.length + notice.length <= MAX_INLINE_MCP_SERVER_CHARS) {
+      shortened = visible + notice;
+    }
     if (visible.length + separator.length + label.length > MAX_INLINE_MCP_SERVER_CHARS) {
-      visible += `${separator}${servers.length - index}${index ? " more" : ""} in mcp/index.d.ts`;
+      visible = shortened;
       break;
     }
     visible += separator + label;
