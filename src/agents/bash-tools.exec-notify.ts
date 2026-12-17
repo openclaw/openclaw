@@ -15,7 +15,6 @@ import type {
   GatewayContextResolver,
   GatewayRequestContext,
 } from "../gateway/server-methods/types.js";
-import { prepareSessionPrincipalRunAuthority } from "../gateway/session-sharing-authorization-async.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import { readExecRequestOwners, withExecRequestOwners } from "../infra/exec-request-context.js";
@@ -338,6 +337,9 @@ export async function captureOwedRequesterTarget(
   if (!context) {
     throw new GatewayOperatorAccessUnavailableError();
   }
+  // Load Gateway sharing policy only for owed wakes, before taking custody of the admission.
+  const { prepareSessionPrincipalRunAuthority } =
+    await import("../gateway/session-sharing-authorization-async.js");
   const admitted = await restoreGatewayQueuedOperatorRecovery({
     agentId: to.agentId,
     context,
