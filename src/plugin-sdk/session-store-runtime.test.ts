@@ -406,8 +406,18 @@ describe("session-store-runtime", () => {
         });
       await rename("work", "Other conversation");
       const current = await getSessionEntryAsync(latest);
-      expect(current?.topicName).toBe(attributed ? "Other conversation" : "Budget");
-      expect((await read("work"))?.topicName).toBe(attributed ? "Other conversation" : undefined);
+      const exactDelivery = source !== "mismatched" && source !== "inbox";
+      expect(current?.topicName).toBe(exactDelivery ? "Other conversation" : "Budget");
+      expect((await read("work"))?.topicName).toBe(
+        exactDelivery ? "Other conversation" : undefined,
+      );
+      expect(current?.delivery).toEqual(switched?.delivery);
+      expect(current?.updatedAt).toBe(switched?.updatedAt);
+      if (exactDelivery && !attributed) {
+        expect(loadInternalSessionEntry(scope)?.otherThreadTitles).toEqual({
+          unattributed: { topicName: "Budget" },
+        });
+      }
       expect((await read("alerts"))?.topicName).toBe(attributed ? "Budget" : undefined);
       await rename("alerts", "Updated budget");
       expect(await getSessionEntryAsync(latest)).toEqual(current);
@@ -1251,8 +1261,8 @@ describe("session-store-runtime", () => {
     },
   );
 
-  it.each(["apply", "prepare"])(
-    "binds a local replacement without transferring an unattributed title (%s)",
+  it.each(["apply", "prepare", "rename", "event"])(
+    "binds a replacement without transferring an unattributed title (%s)",
     async (write) => {
       const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
       const read = (accountId: string) =>
@@ -1283,14 +1293,48 @@ describe("session-store-runtime", () => {
         topicName: "Unassigned",
         topicNameRoute: null,
       });
-      const delivery = (await read("work"))?.delivery;
+      const before = await read("work");
+      const delivery = before?.delivery;
       if (write === "apply") {
         await applySessionEntryPatch({ ...scope, patch: { topicName: "Forecast" } });
-      } else {
+      } else if (write === "prepare") {
         await prepareSessionEntryPatch({
           ...scope,
           prepare: () => ({ topicName: "Forecast", delivery }),
         });
+      } else {
+        const record = (accountId: string, source: "created" | "quoted" | "explicit") =>
+          recordSessionMetaFromInbound({
+            ...scope,
+            createIfMissing: false,
+            keepDeliveryRoute: write === "rename",
+            ctx: {
+              Provider: "telegram",
+              ChatType: "direct",
+              AccountId: accountId,
+              To: "telegram:456",
+              MessageThreadId: 77,
+              ThreadLabel: source === "explicit" ? "Forecast" : "Original",
+              ThreadLabelSource: source,
+            },
+          });
+        await record("alerts", "explicit");
+        await record("work", "created");
+        await record("work", "quoted");
+        expect(await read("work")).toEqual(before);
+        expect((await read("alerts"))?.topicName).toBeUndefined();
+        await record("work", "explicit");
+        const renamed = await read("work");
+        expect(renamed).toMatchObject({
+          sessionId: "unassigned",
+          updatedAt: before?.updatedAt,
+          topicName: "Forecast",
+          topicNameSource: "explicit",
+        });
+        if (write === "rename") {
+          expect(renamed?.delivery).toEqual(delivery);
+        }
+        expect(resolveGatewaySessionDisplayName(scope.sessionKey, renamed)).toBe("Forecast");
       }
       expect.soft((await read("work"))?.topicName).toBe("Forecast");
       await select("alerts");
