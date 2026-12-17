@@ -402,7 +402,6 @@ describe("tools.effective handler", () => {
     const cfg: OpenClawConfig = {
       tools: { web: { search: { enabled: true, provider: "brave" } } },
     };
-    // Keep all other cache inputs and time fixed across both override transitions.
     for (const webSearch of [undefined, false, true, undefined]) {
       const { tools } = await previewInventory(cfg, { toolOverrides: { webSearch } });
       expect(tools.some((tool) => tool.id === "web_search")).toBe(webSearch !== false);
@@ -410,7 +409,6 @@ describe("tools.effective handler", () => {
   });
 
   it("previews managed GitHub tools through the real inventory without credential discovery", async () => {
-    // Keep the session and cache clock fixed while its selected runtime changes.
     freezeInventoryClock();
     for (const scenario of [
       { runtime: "openclaw", historical: "external", expected: true },
@@ -930,6 +928,28 @@ describe("tools.effective handler", () => {
         deniedBySession: true,
       },
     ]);
+  });
+
+  it("excludes both core and warm MCP tools for a model without tools", async () => {
+    runtimeMocks.acquireEffectiveToolInventoryRuntimeModelContext.mockImplementation(async () => ({
+      run: (project) =>
+        project({
+          modelApi: "openai-responses",
+          runtimeModel: makeProviderModelFixture({
+            id: "model",
+            provider: "fixture",
+            api: "openai-responses",
+            baseUrl: "https://catalog.example/v1",
+            compat: { supportsTools: false },
+          }),
+        }),
+      [Symbol.asyncDispose]: vi.fn(async () => {}),
+    }));
+    mockMcpTools([makeMcpTool()]);
+    const result = await readInventory({});
+    expect(runtimeMocks.buildBundleMcpToolsFromCatalog).toHaveBeenCalledOnce();
+    expect(result.tools).toEqual([]);
+    expect(result.notices?.filter((n) => n.id === "model-tools-unavailable")).toHaveLength(1);
   });
 
   it("quarantines warm MCP tools with schemas the runtime cannot project", async () => {

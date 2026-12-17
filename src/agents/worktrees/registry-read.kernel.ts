@@ -32,7 +32,7 @@ export const WORKTREE_RECORD_COLUMNS = [
   "gc_protection_json",
 ] as const satisfies readonly (keyof WorktreeRow)[];
 export type WorktreeRecordRow = Pick<WorktreeRow, (typeof WORKTREE_RECORD_COLUMNS)[number]>;
-export type WorktreeRegistryListOptions = { liveOnly?: boolean };
+export type WorktreeRegistryListOptions = { liveOnly?: boolean; unordered?: boolean };
 
 function parseRunEndCleanup(
   raw: string | null | undefined,
@@ -118,7 +118,6 @@ export function rowToRecord(row: WorktreeRecordRow): ManagedWorktreeRecord {
   return record;
 }
 
-/** Checkout/owner mutations invalidate deferrals; recording the failed outcome must not. */
 export function worktreeGcRevision(record: ManagedWorktreeRecord): string {
   return JSON.stringify([
     record.path,
@@ -187,11 +186,12 @@ export function listRegistryWorktreesInDatabase(
 ): ManagedWorktreeRecord[] {
   let query = getNodeSqliteKysely<Pick<OpenClawStateKyselyDatabase, "worktrees">>(db)
     .selectFrom("worktrees")
-    .select(WORKTREE_RECORD_COLUMNS)
-    .orderBy("created_at", "desc")
-    .orderBy("id", "asc");
+    .select(WORKTREE_RECORD_COLUMNS);
   if (options.liveOnly) {
     query = query.where("removed_at", "is", null);
+  }
+  if (!options.unordered) {
+    query = query.orderBy("created_at", "desc").orderBy("id", "asc");
   }
   return executeSqliteQuerySync(db, query).rows.map(rowToRecord);
 }
@@ -205,7 +205,6 @@ function listLiveRegistryWorktreeIdsInDatabase(db: EngineConnection): string[] {
 }
 
 function listExistingLiveWorktreePathsInDatabase(db: EngineConnection): string[] {
-  // Backups run before Doctor: older stores can lack worktrees or newer record columns.
   if (!tableExists(db, "worktrees")) {
     return [];
   }

@@ -174,8 +174,6 @@ describe("embedded attempt harness pinning", () => {
         context: { channel: "telegram", to: "111" },
         origin: { provider: "telegram", surface: "telegram", chatType: "direct" },
       });
-      // sessions_send turns run on the internal channel with no route of their own; the session's
-      // stored route decides whichever channel the turn names.
       await runHarnessAttempt({
         cfg,
         sessionEntry: makeSessionEntry("peer-owner-session", { delivery }),
@@ -302,8 +300,6 @@ describe("embedded attempt harness pinning", () => {
       agentHarnessId: "codex",
       agentHarnessRuntimeOverride: "codex",
       modelSelectionLocked: true,
-      permissionMode: "guarded",
-      sessionRoot: tmpDir,
       blindPrompt: true,
       toolsAllow: ["read", "web_search"],
       codeModeOverride: false,

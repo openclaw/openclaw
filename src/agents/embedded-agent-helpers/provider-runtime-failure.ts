@@ -105,10 +105,6 @@ export function classifyProviderRuntimeFailureKind(
     return "proxy" as const;
   }
   if (message && isHtmlErrorResponse(message, status)) {
-    // Cloudflare challenge pages block programmatic requests at the CDN layer.
-    // These are upstream gateway blocks, not authentication failures — surface
-    // the more accurate "upstream_html" message, which already mentions
-    // "CDN or gateway (e.g. Cloudflare) blocked the request".
     if (status === 403 && CLOUDFLARE_CHALLENGE_RE.test(message)) {
       return "upstream_html" as const;
     }
@@ -133,7 +129,12 @@ export function classifyProviderRuntimeFailureKind(
     default:
       break;
   }
-  if (message && DNS_ERROR_RE.test(message)) {
+  const code = normalizedSignal.code ?? "";
+  const explicitTimeout =
+    (status !== undefined && [408, 504, 522, 524].includes(status)) ||
+    /^(?:E(?:SOCKET)?TIMEDOUT|UND_ERR_(?:CONNECT|HEADERS|BODY)_TIMEOUT)$/i.test(code) ||
+    /\b(?:timeout|timed out|deadline (?:exceeded|expired))\b/i.test(message);
+  if (!explicitTimeout && (DNS_ERROR_RE.test(message) || DNS_ERROR_RE.test(code))) {
     return "dns" as const;
   }
   if (message && (formatExecDeniedUserMessage(message) || SANDBOX_BLOCKED_RE.test(message))) {
@@ -143,7 +144,6 @@ export function classifyProviderRuntimeFailureKind(
     return "replay_invalid" as const;
   }
   const schemaOptions = message ? { ...opts, provider: normalizedSignal.provider } : undefined;
-  // Schema copy requires message evidence, not a generic HTTP 400 classification.
   if (
     message &&
     !isContextOverflowErrorFromTables(message) &&
@@ -152,10 +152,6 @@ export function classifyProviderRuntimeFailureKind(
   ) {
     return "schema" as const;
   }
-  /** Plain provider HTTP 401 auth failure that should not leak raw text to chat users. */
-  // Plain HTTP 401 / invalid-token replies should be safe chat copy, but the
-  // same failover reason also covers plain 403 and status-less auth payloads.
-  // Require positive 401 evidence so we do not claim the wrong HTTP status.
   const messageMentions401 = /\b401\b/.test(message);
   const messageMentions403 = /\b403\b/.test(message);
   const has401Evidence =
@@ -169,6 +165,12 @@ export function classifyProviderRuntimeFailureKind(
     !hasPermissionScopeSignal
   ) {
     return "auth_invalid_token" as const;
+  }
+  if (
+    !explicitTimeout &&
+    (INTERRUPTED_NETWORK_ERROR_RE.test(message) || INTERRUPTED_NETWORK_ERROR_RE.test(code))
+  ) {
+    return "connection" as const;
   }
   if (failoverReason === "timeout" || failoverReason === "overloaded") {
     return "timeout" as const;

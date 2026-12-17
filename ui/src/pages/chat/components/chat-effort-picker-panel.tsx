@@ -9,7 +9,6 @@ import { createMediaQuerySource } from "../../../lib/reactive/platform.ts";
 import { ChatAccessProgramControl } from "./chat-access-program-control.tsx";
 import { formatEffortLabel, type ChatEffortPickerParams } from "./chat-effort-picker.tsx";
 
-/** Speed radio behavior; the session preference remains the caller's state. */
 function ChatPreferenceSegments<T extends string>(props: {
   label: string;
   options: readonly { value: T; label: string; disabled?: boolean }[];
@@ -110,17 +109,58 @@ type ChatEffortPickerPanelProps = Pick<
     showReasoning: boolean;
     hasThinkingOverride: boolean;
     selectedThinkingValue: string;
+    effectiveThinkingValue: string;
     sliderIndex: number;
     sliderUnanchored: boolean;
     reasoningValueText: string;
     reasoningValueLabel: string;
     onlyStop: ChatEffortPickerParams["thinking"]["options"][number] | undefined;
     onlyStopSelected: boolean;
+    modes: ChatEffortPickerParams["thinking"]["modes"];
+    defaultOnly: boolean;
   };
 };
 
+function ReasoningOption(props: {
+  value: string;
+  label: string;
+  selected: boolean;
+  disabled: boolean;
+  toggle?: boolean;
+  onSelect: (value: string) => void;
+}) {
+  return (
+    <button
+      class={[
+        "chat-controls__reasoning-option",
+        { "chat-controls__reasoning-option--selected": props.selected },
+      ]}
+      data-chat-thinking-option={props.value || "default"}
+      type="button"
+      aria-pressed={props.selected ? "true" : "false"}
+      disabled={props.disabled}
+      onClick={(event: MouseEvent) => {
+        event.stopPropagation();
+        if (props.disabled || (props.selected && !props.toggle)) {
+          event.preventDefault();
+          return;
+        }
+        props.onSelect(props.value);
+      }}
+    >
+      <span>{props.label}</span>
+      {props.selected && (
+        <span class="chat-controls__inline-select-check" aria-hidden="true">
+          <Icon name="check" />
+        </span>
+      )}
+    </button>
+  );
+}
+
 export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
   const view = () => props.view;
+  const select = (value: string) => void props.onThinkingSelect(value, props.sessionKey);
   const speed = createMemo(() => {
     const mode = props.fastMode;
     const ultrafast = mode.currentOverride === "ultrafast";
@@ -158,41 +198,16 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
   let committedLabel: HTMLSpanElement | undefined;
   let valueLabel: HTMLSpanElement | undefined;
   let slider: HTMLDivElement | undefined;
-  let sweep: HTMLSpanElement | undefined;
-  let glow: HTMLSpanElement | undefined;
   let previewIndex: number | undefined;
   let dragging = false;
   let pointerCommitted = false;
   let valueAnimation: Animation | undefined;
-  let sweepAnimation: Animation | undefined;
-  let glowAnimation: Animation | undefined;
   const reducedMotion = createMediaQuerySource("(prefers-reduced-motion: reduce)");
   const cancelMotion = () => {
     valueAnimation?.cancel();
-    sweepAnimation?.cancel();
-    glowAnimation?.cancel();
-    valueAnimation = sweepAnimation = glowAnimation = undefined;
+    valueAnimation = undefined;
   };
   onSettled(() => reducedMotion.subscribe((reduce) => reduce && cancelMotion()));
-  const fadeUltra = () => {
-    const fade = (element: HTMLElement | undefined, animation: Animation | undefined) => {
-      if (!element || !animation || animation.playState === "finished") {
-        return undefined;
-      }
-      // Freeze the current light and halo before fading; cancelling first would snap to zero.
-      const { opacity, transform, boxShadow } = getComputedStyle(element);
-      animation.cancel();
-      return element.animate(
-        [
-          { opacity, transform, boxShadow },
-          { opacity: 0, transform, boxShadow },
-        ],
-        { duration: 120, easing: "ease-out" },
-      );
-    };
-    sweepAnimation = fade(sweep, sweepAnimation);
-    glowAnimation = fade(glow, glowAnimation);
-  };
   const animateChange = (previous: number, next: number) => {
     if (reducedMotion.read()) {
       cancelMotion();
@@ -200,12 +215,6 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
     }
     if (previous === next) {
       return;
-    }
-    if (
-      view().sliderStops[previous]?.value === "ultra" &&
-      view().sliderStops[next]?.value !== "ultra"
-    ) {
-      fadeUltra();
     }
     if (!dragging && valueLabel) {
       valueAnimation?.cancel();
@@ -217,36 +226,7 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
         { duration: 160, easing: "ease-out" },
       );
     }
-    if (
-      view().sliderStops[next]?.value === "ultra" &&
-      view().sliderStops[previous]?.value !== "ultra"
-    ) {
-      sweepAnimation?.cancel();
-      glowAnimation?.cancel();
-      sweepAnimation = sweep?.animate(
-        [
-          { transform: "translateX(-100%)", easing: "cubic-bezier(.3, 0, .6, .6)" },
-          { transform: "translateX(-50%)", offset: 0.16 },
-          { transform: "translateX(20%)", offset: 1 / 3 },
-          { transform: "translateX(70%)", offset: 7 / 15 },
-          { transform: "translateX(120%)", offset: 2 / 3 },
-          { transform: "translateX(200%)", offset: 13 / 15, easing: "ease-out" },
-          { transform: "translateX(210%)" },
-        ],
-        { duration: 750 },
-      );
-      const halo = (blur: number) => `0 0 ${blur}px var(--reasoning-glow-color)`;
-      glowAnimation = glow?.animate(
-        [
-          { boxShadow: halo(0), opacity: 0, easing: "ease-out" },
-          { boxShadow: halo(18), opacity: 1, offset: 0.3, easing: "ease-out" },
-          { boxShadow: halo(0), opacity: 0 },
-        ],
-        { duration: 900 },
-      );
-    }
   };
-  // Catalog and status refreshes must not overwrite an uncommitted native drag.
   const committedSliderValue = createMemo(() => String(view().sliderIndex));
   const sliderFraction = (index: number, count: number) => (count > 1 ? index / (count - 1) : 0);
   const syncSliderPreview = (
@@ -282,14 +262,6 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
     }
   };
   const resetSliderPreview = (input: HTMLInputElement, restoreValue = false) => {
-    if (
-      restoreValue &&
-      previewIndex !== undefined &&
-      view().sliderStops[previewIndex]?.value === "ultra" &&
-      view().sliderStops[view().sliderIndex]?.value !== "ultra"
-    ) {
-      fadeUltra();
-    }
     previewIndex = undefined;
     if (restoreValue) {
       input.value = String(view().sliderIndex);
@@ -374,18 +346,8 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
                 "--reasoning-fill": sliderFraction(view().sliderIndex, view().sliderStops.length),
               }}
             >
-              <span
-                ref={(element) => (glow = element)}
-                class="chat-controls__reasoning-glow"
-                aria-hidden="true"
-              />
               <div class="chat-controls__reasoning-track" aria-hidden="true">
-                <div class="chat-controls__reasoning-fill">
-                  <span
-                    ref={(element) => (sweep = element)}
-                    class="chat-controls__reasoning-sweep"
-                  />
-                </div>
+                <div class="chat-controls__reasoning-fill" />
               </div>
               <div class="chat-controls__reasoning-dots" aria-hidden="true">
                 <For each={view().sliderStops} keyed={(stop) => stop.value}>
@@ -493,37 +455,40 @@ export function ChatEffortPickerPanel(props: ChatEffortPickerPanelProps) {
               />
             </div>
           ) : view().onlyStop ? (
-            <button
-              class={[
-                "chat-controls__reasoning-option",
-                {
-                  "chat-controls__reasoning-option--selected": view().onlyStopSelected,
-                },
-              ]}
-              data-chat-thinking-option={view().onlyStop?.value}
-              type="button"
-              aria-pressed={view().onlyStopSelected ? "true" : "false"}
+            <ReasoningOption
+              value={view().onlyStop?.value ?? ""}
+              label={view().onlyStop?.label ?? ""}
+              selected={view().onlyStopSelected}
               disabled={props.thinkingDisabled}
-              onClick={(event: MouseEvent) => {
-                event.stopPropagation();
-                if (props.thinkingDisabled || view().onlyStopSelected) {
-                  event.preventDefault();
-                  return;
-                }
-                const stop = view().onlyStop;
-                if (stop) {
-                  void props.onThinkingSelect(stop.value, props.sessionKey);
-                }
-              }}
-            >
-              <span>{view().onlyStop?.label}</span>
-              {view().onlyStopSelected && (
-                <span class="chat-controls__inline-select-check" aria-hidden="true">
-                  <Icon name="check" />
-                </span>
-              )}
-            </button>
+              onSelect={select}
+            />
+          ) : view().defaultOnly ? (
+            <ReasoningOption
+              value=""
+              label={t("chat.modelControls.default")}
+              selected={!view().hasThinkingOverride}
+              disabled={props.thinkingDisabled}
+              onSelect={select}
+            />
           ) : undefined}
+          <For each={view().modes} keyed={(mode) => mode.value}>
+            {(mode) => (
+              <ReasoningOption
+                value={mode().value}
+                label={mode().label}
+                selected={view().effectiveThinkingValue === mode().value}
+                disabled={props.thinkingDisabled}
+                onSelect={(value) => {
+                  if (view().selectedThinkingValue === value) {
+                    select("");
+                  } else if (view().effectiveThinkingValue !== value) {
+                    select(value);
+                  }
+                }}
+                toggle
+              />
+            )}
+          </For>
         </div>
       )}
       {props.fastMode.supported && (

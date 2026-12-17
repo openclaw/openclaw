@@ -1,4 +1,5 @@
-/** Physical debugger attachments and cleanup debt belong to exact native acquisitions. */
+import { isOwnExtensionUrl } from "./extension-origin-barrier.js";
+
 export function createRelayDebugger({ policy, requireAutomationAllowed }) {
   function throwCleanupErrors(errors) {
     if (errors.length) {
@@ -38,8 +39,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
       return record.cleaning;
     }
     const cleaning = Promise.resolve().then(async () => {
-      // Access closes immediately; dispatched acquisition/detach still drains
-      // before a successor can use this tab. No evaluation/body read is awaited.
       await Promise.allSettled([record.pending]);
       await record.previousCleanup;
       if (record.native && !record.closed) {
@@ -47,8 +46,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         try {
           await chrome.debugger.detach(target);
         } catch (error) {
-          // GetForId + FindClientHost prove absence of this exact host/client.
-          // NoTab fails before either lookup and never settles native debt.
           if (
             !record.closed &&
             !(
@@ -81,7 +78,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
 
   function nativeDetached(tabId) {
     let record = attachments.get(tabId);
-    // A new acquisition may be waiting on an older native client's cleanup.
     while (record?.previous && !record.previous.closed) {
       record = record.previous;
     }
@@ -91,6 +87,86 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
     invalidate(record);
     record.closed = true;
     void cleanup(record).catch((error) => console.warn("Debugger cleanup failed", error));
+  }
+
+  async function detachForExtensionNavigation() {
+    const tabs = await chrome.tabs.query({});
+    const tabIds = new Set(
+      tabs
+        .filter((tab) => isOwnExtensionUrl(tab.url) || isOwnExtensionUrl(tab.pendingUrl))
+        .map((tab) => tab.id),
+    );
+    const targets = await chrome.debugger.getTargets();
+    for (const target of targets) {
+      if (!target.attached || !tabIds.has(target.tabId) || attachments.has(target.tabId)) {
+        continue;
+      }
+      attachments.set(target.tabId, {
+        tabId: target.tabId,
+        targetId: target.id,
+        native: {},
+        retired: true,
+      });
+    }
+    const results = await Promise.allSettled([...tabIds].map(detach));
+    throwCleanupErrors(
+      results.flatMap((result) => (result.status === "rejected" ? [result.reason] : [])),
+    );
+  }
+
+  async function assertNoExtensionFrames(tabId) {
+    const root = { tabId };
+    const sessions = [undefined];
+    const seen = new Set();
+    const attached = (source, method, params) => {
+      if (
+        source.tabId === tabId &&
+        method === "Target.attachedToTarget" &&
+        params.targetInfo?.type === "iframe" &&
+        !seen.has(params.sessionId)
+      ) {
+        seen.add(params.sessionId);
+        sessions.push(params.sessionId);
+      }
+    };
+    chrome.debugger.onEvent.addListener(attached);
+    let discovering = false;
+    try {
+      for (const sessionId of sessions) {
+        const target = sessionId ? { tabId, sessionId } : root;
+        const tree = await chrome.debugger.sendCommand(target, "Page.getFrameTree", {});
+        if (!tree?.frameTree?.frame) {
+          throw new Error("Debugger frame tree unavailable");
+        }
+        const frames = [tree.frameTree];
+        while (frames.length) {
+          const entry = frames.pop();
+          if (isOwnExtensionUrl(entry.frame.url) || isOwnExtensionUrl(entry.frame.securityOrigin)) {
+            throw new Error("Cannot attach to this target.");
+          }
+          frames.push(...(entry.childFrames ?? []));
+        }
+        discovering = true;
+        await chrome.debugger.sendCommand(target, "Target.setAutoAttach", {
+          autoAttach: true,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+          filter: [{ type: "iframe" }, { exclude: true }],
+        });
+      }
+    } finally {
+      try {
+        if (discovering) {
+          await chrome.debugger.sendCommand(root, "Target.setAutoAttach", {
+            autoAttach: false,
+            waitForDebuggerOnStart: false,
+            flatten: true,
+          });
+        }
+      } finally {
+        chrome.debugger.onEvent.removeListener(attached);
+      }
+    }
   }
 
   function createOwner(connectionIsCurrent) {
@@ -169,8 +245,6 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
         await policy.requireTab(tabId, epoch);
         assertAcquisition();
         await chrome.debugger.attach({ tabId }, "1.3");
-        // Mint only on native success. Identity discovery is cleanup authority
-        // even when access/socket closure overtakes the native callback.
         record.native = {};
         if (!record.closed) {
           const result = await chrome.debugger.sendCommand({ tabId }, "Target.getTargetInfo", {});
@@ -179,6 +253,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
             throw new Error("Debugger target identity unavailable");
           }
           record.targetId = targetId;
+          await assertNoExtensionFrames(tabId);
         }
         await policy.requireTab(tabId, epoch);
         assertAcquisition();
@@ -237,6 +312,7 @@ export function createRelayDebugger({ policy, requireAutomationAllowed }) {
   }
   return {
     attachments,
+    detachForExtensionNavigation,
     nativeDetached,
     detach,
     createOwner,

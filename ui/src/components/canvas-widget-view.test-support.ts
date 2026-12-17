@@ -85,16 +85,13 @@ export function mount(
     snapshot: {
       client: widgetClient,
       phase: "connected",
-      ...(operatorScopes
-        ? { hello: gatewayHelloForMethods(["canvas.document.view"], operatorScopes) }
-        : {}),
+      hello: gatewayHelloForMethods(["canvas.document.view", "wake"], operatorScopes),
     } as WidgetGatewaySnapshot,
     connection: { gatewayUrl: "ws://gateway.example:8443" },
     connectionRevision: 0,
     notify: () => {},
     eventListeners: listeners,
     emit: ((event) => {
-      // The Gateway snapshots its event subscribers before delivery.
       const delivery = [...listeners];
       for (const listener of delivery) {
         listener(event);

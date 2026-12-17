@@ -58,7 +58,6 @@ export function noteDoctorRepairResult(result: {
   }
 }
 
-/** Times one contribution; under Gateway maintenance it first traces whether it has work. */
 export async function measureDoctorContribution(
   ctx: DoctorHealthFlowContext,
   contribution: DoctorHealthContribution,

@@ -16,7 +16,7 @@ scenario:
     - Agent keeps the dev C-3PO personality.
   docsRefs:
     - docs/channels/qa-channel.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - extensions/qa-channel/src/gateway.ts
     - extensions/qa-lab/src/lab-server.ts

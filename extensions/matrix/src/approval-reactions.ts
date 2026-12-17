@@ -9,8 +9,6 @@ import { createPluginStateErrorReporter } from "openclaw/plugin-sdk/plugin-state
 import { normalizeAccountId, normalizeOptionalAccountId } from "openclaw/plugin-sdk/routing";
 import { getOptionalMatrixRuntime } from "./runtime.js";
 
-// Matrix keeps its own reaction emoji set (checkmark/cross render reliably across
-// Matrix clients), so decision resolution stays local instead of using the SDK bindings.
 const MATRIX_APPROVAL_REACTION_BINDINGS: readonly ApprovalReactionDecisionBinding[] = [
   { decision: "allow-once", emoji: "✅", label: "Allow once" },
   { decision: "allow-always", emoji: "♾️", label: "Allow always" },
@@ -211,7 +209,6 @@ export async function unregisterMatrixApprovalReactionTarget(
   await matrixApprovalReactionTargets.delete(key);
 }
 
-/** Retires every Matrix reaction anchor bound to one canonical approval. */
 export async function unregisterMatrixApprovalReactionTargetsForApproval(params: {
   accountId: string;
   approvalId: string;

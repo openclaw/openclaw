@@ -1,8 +1,3 @@
-// Imessage plugin tests cover discarding a cached bridge verdict when the
-// injected helper stops answering.
-//
-// The stall matcher itself is module-private to client.ts; its behavior is
-// covered through request() in client.test.ts rather than by calling it here.
 import { describe, expect, it } from "vitest";
 import {
   getCachedIMessagePrivateApiStatus,

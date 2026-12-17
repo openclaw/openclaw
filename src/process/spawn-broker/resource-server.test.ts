@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import { createBrokerNativeResourceServer } from "./resource-server.js";
 import type { createBrokerResourceSocket } from "./resource-socket.js";
 
@@ -30,7 +30,6 @@ it("joins the same native close after transport loss instead of abandoning or du
   const responses: string[] = [];
   const connected = Object.getOwnPropertyDescriptor(process, "connected");
   Object.defineProperty(process, "connected", { configurable: true, value: true });
-  // Registered before startup so a rejected server cannot leak the override.
   onTestFinished(() => {
     if (connected) {
       Object.defineProperty(process, "connected", connected);
@@ -97,7 +96,7 @@ it("joins the same native close after transport loss instead of abandoning or du
     resource.disconnect();
     const settled = vi.fn();
     const closing = resource.close().then(settled);
-    await Promise.resolve();
+    await nextEventLoopTurn();
     expect(settled).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledOnce();
     released.resolve();

@@ -24,8 +24,6 @@ function createReceiver() {
       },
     },
   });
-  // EventEmitter.emit discards the receiver's promise. Join its registered
-  // listener to observe the complete Bolt dispatch, including errors.
   const ack = vi.fn(async () => {});
   const deliver = async (body: unknown) => {
     for (const receive of receiver.client.listeners("slack_event")) {
@@ -57,7 +55,6 @@ it.each(["button", "message shortcut"] as const)(
     });
     const held = createDeferred<void>();
     const reached = createDeferred<void>();
-    // A wrongly admitted second interaction must finish so the ACK assertion can fail.
     let firstInteraction = true;
     ctx.readRuntimeContext = async () => {
       if (firstInteraction) {
@@ -108,8 +105,6 @@ it.each(["button", "message shortcut"] as const)(
         activeCount: 1,
         blockers: [{ kind: "root-request", count: 1 }],
       });
-      // Drain readiness waits for writes, while accepted listeners remain active
-      // until handoff. Its prepared fence still refuses new direct deliveries.
       const result = prepare(true);
       if (result.status === "ready" || result.status === "draining") {
         suspensionId = result.suspensionId;

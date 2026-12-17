@@ -156,7 +156,6 @@ it.each([
   expect(isDeliveredCurrentSourceReply(params)).toBe(expected);
 });
 
-// Completion eligibility does not grant transcript ownership.
 it("keeps a non-send action outside transcript ownership", async () => {
   const params = source("testchat", "direct:user-1", {
     action: "thread-reply",

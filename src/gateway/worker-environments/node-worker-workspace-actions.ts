@@ -39,7 +39,6 @@ import { createWorkerWorkspaceQuiescence } from "./workspace-quiescence.js";
 import { captureRemoteWorkspaceManifest } from "./workspace-sync-helpers.js";
 
 const workspaceLog = createSubsystemLogger("gateway/worker-workspace");
-// Leave room for the manifest reference and bounded numeric metrics in the result envelope.
 const NODE_WORKSPACE_HASH_MEMO_BYTES = NODE_WORKER_WORKSPACE_STDOUT_MAX_BYTES - 4 * 1024;
 
 export function createNodeWorkerWorkspaceActions(params: {
@@ -64,7 +63,6 @@ export function createNodeWorkerWorkspaceActions(params: {
   ) => Promise<NodeWorkerWorkspaceExecResult>;
 }) {
   const { restoredWorkspace } = params;
-  // Transfers revalidate this tunnel binding and its durable environment/credential on use.
   const transferOwner = {
     environmentId: params.environmentId,
     ownerEpoch: params.ownerEpoch,
@@ -154,8 +152,6 @@ export function createNodeWorkerWorkspaceActions(params: {
       });
       return;
     }
-    // Restore transport custody only. The uploaded base is hash-bound to placement;
-    // three-way reconciliation owns legitimate changes on either workspace.
     const prepared = await params.workspaceTransfer.prepareSync({
       ...transferOwner,
       localPath: restoredWorkspace.source.path,
@@ -163,9 +159,6 @@ export function createNodeWorkerWorkspaceActions(params: {
     });
     await params.workspaceTransfer.revoke(params.environmentId, prepared.token);
   };
-  // Same placement-lifetime memo contract as the SSH tunnel owner: stat-identity
-  // keys self-invalidate on change, and without this owner every turn re-hashes
-  // the full managed worktree during prepare/apply/verify.
   const placementHashMemo: WorkspaceHashMemo = new Map();
   const reconcileWorkspace = async (
     request: WorkerWorkspaceReconcileRequest,
@@ -254,7 +247,6 @@ export function createNodeWorkerWorkspaceActions(params: {
     try {
       try {
         markPhase?.("repositoryCheckpointUploads");
-        // Publication snapshots are read-only and retain their own node drain owner.
         const publicationTask = capturePublication();
         const checkpointTask = (async () => {
           const started = performance.now();
@@ -281,7 +273,6 @@ export function createNodeWorkerWorkspaceActions(params: {
             );
           }
         })();
-        // Failure or cancellation cannot release either token or staging tree while its sibling runs.
         const [checkpoint, capturedPublication] = await Promise.allSettled([
           checkpointTask,
           publicationTask,
@@ -329,8 +320,6 @@ export function createNodeWorkerWorkspaceActions(params: {
         if (!uploaded.base.baseCommit) {
           throw new Error("Repository checkpoint has no pinned Git base");
         }
-        // The caller renews quiescence and verifies remote stability before
-        // acceptance. Earlier scans cannot replace that final check.
         authorize?.();
         markPhase?.("repositoryCheckpointStage");
         const prepared = await source.prepareCheckpoint({
@@ -376,7 +365,6 @@ export function createNodeWorkerWorkspaceActions(params: {
         }
       }
     } catch (error) {
-      // Finalizers can reject before the caller receives the checkpoint's disposer.
       try {
         await preparedCheckpoint?.discard();
       } catch (discardError) {
@@ -402,7 +390,6 @@ export function createNodeWorkerWorkspaceActions(params: {
     let uploaded: ReturnType<NodeWorkspaceTransferService["takeUpload"]>;
     let acceptLocal: Awaited<ReturnType<typeof prepareLocalWorkspaceReconciliation>>;
     try {
-      // Local recovery and remote upload must settle before releasing custody.
       const [local, upload] = await Promise.allSettled([
         prepareLocalWorkspaceReconciliation({ request, hashMemo: placementHashMemo }),
         transfer(

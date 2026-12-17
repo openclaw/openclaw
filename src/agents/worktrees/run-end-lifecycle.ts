@@ -14,7 +14,7 @@ import type { ForegroundSweep } from "./capacity-contract.js";
 import { createPreparedWorktreePathIndex } from "./gc-dependencies.js";
 import {
   worktreeTemplateMutationKey,
-  type WorktreeWarmPoolRequest,
+  type ManagedTemplateRequest,
   type RecentWorktreeTemplate,
 } from "./template-registry.js";
 
@@ -50,7 +50,7 @@ const mutationAuthority = new AsyncLocalStorage<MutationAuthority>();
 function createLifetime({ admission }: OpenClawStateWorkerContext) {
   const foregroundSweep: ForegroundSweep = { users: 0, repositories: new Map() };
   const recentTemplates = new Map<string, RecentWorktreeTemplate>();
-  let warmPoolListener: ((request: WorktreeWarmPoolRequest) => void) | undefined;
+  let templateUseListener: ((repoRoot: string) => void) | undefined;
   let retired = false;
   let uncertain = false;
   const cleanupFailures = new Map<object, unknown>();
@@ -93,15 +93,18 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       }
       return recentTemplates;
     },
-    onWarmPoolNeeded(listener: (request: WorktreeWarmPoolRequest) => void) {
-      warmPoolListener = listener;
+    hasTemplateRefreshOwner() {
+      return templateUseListener !== undefined;
+    },
+    onTemplateUsed(listener: (repoRoot: string) => void) {
+      templateUseListener = listener;
       return () => {
-        if (warmPoolListener === listener) {
-          warmPoolListener = undefined;
+        if (templateUseListener === listener) {
+          templateUseListener = undefined;
         }
       };
     },
-    requestWarmPool(request: WorktreeWarmPoolRequest) {
+    recordTemplateUse(request: ManagedTemplateRequest) {
       owner.assertRegistryAdmission();
       const recipes = owner.recentTemplates();
       const key = worktreeTemplateMutationKey(request.template.cacheKey);
@@ -122,7 +125,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       if (recipes.size > 32) {
         recipes.delete(recipes.keys().next().value!);
       }
-      warmPoolListener?.(request);
+      templateUseListener?.(request.template.repoRoot);
     },
     prepareSourcePaths: createPreparedWorktreePathIndex(),
     assertRegistryAdmission(settlement = false) {
@@ -228,7 +231,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       if (work.isClosing && !acceptedParent) {
         return Promise.reject(new Error("Managed worktree run-end admission is closed"));
       }
-      // Accepted persistence owns this scope, independently of scheduler cancellation.
       return work.scope.track(run);
     },
   };
@@ -241,7 +243,6 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   return owner;
 }
 
-/** These generations describe owner mutations, never cached database rows. */
 export function captureWorktreeRegistryAuthority(
   context: OpenClawStateWorkerContext,
   changes: readonly WorktreeRegistryChange[],
@@ -265,7 +266,6 @@ export function captureWorktreeRegistryMutation(
   return lifetime(context).registryMutation(changes, options.settlement);
 }
 
-/** Failed exact-token cleanup retains the existing owner until its retry is acknowledged. */
 export function setWorktreeRunEndCleanupFailure(
   context: OpenClawStateWorkerContext,
   key: object,
@@ -314,16 +314,21 @@ export function captureWorktreeRunEndContext(env: NodeJS.ProcessEnv): OpenClawSt
   };
 }
 
-/** Per-request service instances notify the maintenance owner of the same state database. */
-export function onWorktreeWarmPoolNeeded(
+export function onManagedTemplateUsed(
   env: NodeJS.ProcessEnv,
-  listener: (request: WorktreeWarmPoolRequest) => void,
+  listener: (repoRoot: string) => void,
 ): () => void {
-  return lifetime(captureWorktreeRunEndContext(env)).onWarmPoolNeeded(listener);
+  return lifetime(captureWorktreeRunEndContext(env)).onTemplateUsed(listener);
 }
 
-export function requestWorktreeWarmPool(env: NodeJS.ProcessEnv, request: WorktreeWarmPoolRequest) {
-  lifetime(captureWorktreeRunEndContext(env)).requestWarmPool(request);
+// Background refresh runs only inside a Gateway with worktree maintenance; without it a stale
+// template would never advance.
+export function hasManagedTemplateRefreshOwner(env: NodeJS.ProcessEnv) {
+  return lifetime(captureWorktreeRunEndContext(env)).hasTemplateRefreshOwner();
+}
+
+export function recordManagedTemplateUse(env: NodeJS.ProcessEnv, request: ManagedTemplateRequest) {
+  lifetime(captureWorktreeRunEndContext(env)).recordTemplateUse(request);
 }
 
 export function worktreeForegroundSweep(env: NodeJS.ProcessEnv) {

@@ -7,9 +7,6 @@ type ZcaJsRuntime = { Zalo: ZaloCtor };
 
 const require = createRequire(import.meta.url);
 
-// Keep zca-js behind a runtime boundary so bundled metadata/contracts can load
-// without resolving its optional WebSocket dependency tree. Its CommonJS export
-// supports tough-cookie 6; the ESM export still imports the removed default.
 const loadZcaJsRuntime = createLazyRuntimeModule(async () => {
   const runtime: unknown = require("zca-js");
   return runtime as ZcaJsRuntime;

@@ -2,9 +2,9 @@ import path from "node:path";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import JSON5 from "json5";
 import { VERSION } from "../version.js";
-import { formatConfigIssueLines } from "./issue-format.js";
+import { formatConfigIssueLine } from "./issue-format.js";
 import { isSensitiveConfigPath } from "./sensitive-paths.js";
-import type { ConfigFileSnapshot } from "./types.js";
+import type { ConfigFileSnapshot, ConfigValidationIssue } from "./types.js";
 import { isSecretRef } from "./types.secrets.js";
 import { shouldWarnOnTouchedVersion } from "./version.js";
 
@@ -249,6 +249,9 @@ function appendReceivedValueHint(
     isSecretRef(value) ||
     isSensitiveConfigPath(pathValue) ||
     pathSegments[0] === "channels" ||
+    (pathSegments[0] === "agents" &&
+      pathSegments.includes("models") &&
+      pathSegments.includes("params")) ||
     (pathSegments[0] === "plugins" &&
       pathSegments[1] === "entries" &&
       pathSegments[3] === "config") ||
@@ -262,50 +265,51 @@ function appendReceivedValueHint(
   return label ? `${message}, got: ${label}` : message;
 }
 
-function resolveConfigIssueLineInRaw(
-  raw: string,
-  segments: readonly ConfigIssuePathSegment[],
+export function resolveConfigIssueLineInRaw(
+  raw: string | null,
+  segments?: readonly ConfigIssuePathSegment[],
 ): number | undefined {
-  if (segments.length === 0 || raw.trim().length === 0) {
+  if (!segments?.length || !raw?.trim()) {
     return undefined;
   }
   const offset = locateValueOffset(raw, { pos: 0 }, segments, 0);
   return offset === undefined ? undefined : lineAtOffset(raw, offset);
 }
 
-/** Render invalid config issues with source locations, received values, and version-skew advice. */
 export function renderConfigValidationIssueLines(
   snapshot: Pick<ConfigFileSnapshot, "issues" | "raw" | "parsed" | "sourceConfig" | "path">,
-  marker = "-",
+  format: string | ((issue: ConfigValidationIssue) => string) = "-",
 ): string[] {
   const raw = typeof snapshot.raw === "string" ? snapshot.raw : null;
   const sourceFile =
     typeof snapshot.path === "string" && snapshot.path.trim()
       ? path.basename(snapshot.path)
       : "openclaw.json";
-  const issues = snapshot.issues.map((issue) => {
+  const render =
+    typeof format === "string"
+      ? (issue: ConfigValidationIssue) =>
+          formatConfigIssueLine(issue, format, { normalizeRoot: true })
+      : format;
+  const lines = snapshot.issues.map((issue) => {
     const segments = issue.pathSegments;
     if (!segments || segments.length === 0) {
-      return issue;
+      return render(issue);
     }
     const literalValue = resolveConfigValueAtPath(snapshot.parsed, segments);
     const effectiveValue = resolveConfigValueAtPath(snapshot.sourceConfig, segments);
-    const line = raw === null ? undefined : resolveConfigIssueLineInRaw(raw, segments);
-    // Validation follows includes, env substitution, and migrations. Only a
-    // matching root-file literal is both accurate and safe to echo here.
+    const line = resolveConfigIssueLineInRaw(raw, segments);
     const canShowReceivedValue = line !== undefined && Object.is(literalValue, effectiveValue);
     const message = canShowReceivedValue
       ? appendReceivedValueHint(issue.message, issue.path, effectiveValue, segments)
       : issue.message;
-    return {
+    return render({
       ...issue,
-      // Validation path metadata is non-enumerable; preserve it through this display copy.
+      unknownSettings: issue.unknownSettings,
       pathSegments: segments,
       message,
       ...(line === undefined ? {} : { line, sourceFile }),
-    };
+    });
   });
-  const lines = formatConfigIssueLines(issues, marker, { normalizeRoot: true });
   const touchedVersion = snapshot.sourceConfig.meta?.lastTouchedVersion;
   return shouldWarnOnTouchedVersion(VERSION, touchedVersion)
     ? [

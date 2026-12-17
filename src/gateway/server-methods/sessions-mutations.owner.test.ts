@@ -9,6 +9,7 @@ import {
   registerTestEmbeddedRun as setActiveEmbeddedRun,
   createEmbeddedRunHandle,
 } from "../../agents/embedded-agent-runner/runs.test-support.js";
+import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import { createDashboardTool } from "../../agents/tools/dashboard-tool.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import { callInProcessGatewayTool } from "../../agents/tools/in-process-gateway.js";
@@ -199,7 +200,6 @@ describe("sessions.patch", () => {
           presentation: "expanded",
         });
         expect(saved.details).toEqual({ ok: true, sessionKey, defaultPresentation: "expanded" });
-        // Finish the saved row's publication before the durability probe closes storage.
         await flushPendingSessionsChangedEvents(requestContext);
         const database = openOpenClawAgentDatabase({ agentId: "main", env: state.env });
         expect(await closeOpenClawAgentDatabaseByPathAsync(database.path)).toBe(true);
@@ -218,6 +218,64 @@ describe("sessions.patch", () => {
         expect(cleared.details).toMatchObject({ defaultPresentation: "split" });
         expect(loadSessionEntry(scope)).not.toHaveProperty("boardPresentation");
       });
+    }));
+
+  it("preserves independent clears when an earlier model validates late", () =>
+    withSessionMutationState(async (state) => {
+      const sessionKey = "agent:main:late-validation";
+      const scope = { agentId: "main", env: state.env, sessionKey };
+      const guard = () =>
+        createAgentPatchedSessionModelRunGuard({
+          cfg: {},
+          agentId: "main",
+          sessionKey,
+          storePath: resolveSessionStorePathCore(undefined, scope),
+        });
+      const marker = {
+        prevProvider: "openai",
+        prevModel: "original",
+        prevThinkingLevel: "high",
+        prevContextWindow: "extended",
+        source: "agent-patch",
+      } as const;
+      await seedEntry(state.env, sessionKey, {
+        sessionId: "late-validation",
+        providerOverride: "openai",
+        modelOverride: "working",
+        thinkingLevel: "high",
+        contextWindow: "extended",
+        fastMode: false,
+        modelFallback: { ...marker, ts: 10 },
+      });
+      const earlier = await guard();
+      await patchSessionEntryCore(scope, () => ({
+        modelOverride: "pending",
+        modelFallback: { ...marker, ts: 20 },
+      }));
+      const later = await guard();
+      expectSuccess(
+        await mutate("sessions.patch", {
+          key: sessionKey,
+          thinkingLevel: null,
+          contextWindow: null,
+          fastMode: true,
+        }),
+        expect.any(Object),
+      );
+      expect(loadSessionEntry(scope)?.fastMode).toBe(true);
+      await earlier.finish(true);
+      expect(loadSessionEntry(scope)?.modelFallback).toMatchObject({
+        prevModel: "working",
+        ts: 20,
+        lastValidatedPatchTs: 10,
+      });
+      await later.fail(new Error("missing"), "model_not_found");
+      const entry = loadSessionEntry(scope);
+      expect(entry?.modelOverride).toBe("working");
+      expect(entry?.thinkingLevel).toBeUndefined();
+      expect(entry?.contextWindow).toBeUndefined();
+      expect(entry?.fastMode).toBe(false);
+      expect(entry?.modelFallback).toBeUndefined();
     }));
 
   it("persists preference clears with an agent model rollback marker", () =>
@@ -526,8 +584,6 @@ describe("sessions.patch", () => {
         keys.forEach((key, index) => setActiveEmbeddedRun(key, handles[index]!, key));
         let revoked = false;
         const respond = vi.fn();
-        // This continuation belongs to an independent lifecycle writer, outside
-        // the handler's reentrant writer context.
         const lifecycleWrite = catalog.entered.then(async () => {
           await patchSessionEntryCore(scope(keys[1]!), () => ({
             startedAt: 2,
@@ -742,7 +798,6 @@ describe("sessions.assignOwner", () => {
       await invoke({ key: sessionKey, owner: researchAgent() });
       const assignedAt = readEntry(state.env, sessionKey)?.owner?.assignedAt;
       expect(assignedAt).toEqual(expect.any(Number));
-      // Hold the clock past the first assignment so a refreshed time would differ.
       vi.useFakeTimers({ toFake: ["Date"] });
       try {
         vi.setSystemTime(assignedAt! + 60_000);

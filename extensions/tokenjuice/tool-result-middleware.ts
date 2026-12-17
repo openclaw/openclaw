@@ -8,10 +8,72 @@ import type { PluginLogger } from "openclaw/plugin-sdk/plugin-entry";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { createTokenjuiceOpenClawEmbeddedExtension } from "./runtime-api.js";
 
-// Match the pinned adapter, including OpenClaw's named Codex dynamic shell tools.
 const shellToolNames = new Set(["exec", "bash", "gateway_exec", "node_exec"]);
-// Tokenjuice's process-wide rule cache has one entry per cwd and no eviction.
 const retainedRuleScopes = new Set<string>();
+const maxReducerInputLength = 256 * 1024;
+const maxWhitespaceWork = 3_000_000;
+const ansiEscape = new RegExp(
+  String.raw`\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\|$)|\[[0-?]*[ -/]*(?:[@-~]|$)|[@-Z\\^_]|(?![\x1b[\]]))`,
+  "y",
+);
+
+function exceedsReducerBudget(content: OpenClawAgentToolResult["content"], aggregated: unknown) {
+  let text: string;
+  if (typeof aggregated === "string") {
+    text = aggregated;
+  } else {
+    const blocks: string[] = [];
+    let length = 0;
+    for (const block of content) {
+      if (block.type === "text") {
+        length += block.text.length + 1;
+        if (length > maxReducerInputLength) {
+          return true;
+        }
+        blocks.push(block.text);
+      }
+    }
+    text = blocks.join("\n");
+  }
+  if (text.length > maxReducerInputLength) {
+    return true;
+  }
+
+  let ansiEnd = 0;
+  let ansiWhitespaceRun = 0;
+  let whitespaceRun = 0;
+  let whitespaceWork = 0;
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code === 27 && index >= ansiEnd) {
+      ansiEscape.lastIndex = index;
+      if (!ansiEscape.test(text)) {
+        return true;
+      }
+      ansiEnd = ansiEscape.lastIndex;
+    }
+
+    const insideAnsi = index < ansiEnd;
+    const whitespace =
+      code === 32 ||
+      (code >= 9 && code <= 13 && code !== 10) ||
+      (code >= 160 && /\s/u.test(text.charAt(index)));
+    if (!whitespace) {
+      if (insideAnsi) {
+        ansiWhitespaceRun = 0;
+      } else {
+        whitespaceRun = 0;
+      }
+      continue;
+    }
+    const run = insideAnsi ? ++ansiWhitespaceRun : ++whitespaceRun;
+    whitespaceWork += 2 * run - 1;
+    if (run >= 512 || whitespaceWork > maxWhitespaceWork) {
+      return true;
+    }
+  }
+  return false;
+}
 
 type TokenjuiceToolResultHandler = (
   event: {
@@ -32,11 +94,7 @@ function normalizeDetails(
     return details;
   }
   const metadata = { ...details };
-  // Tokenjuice reads text content when `aggregated` is absent, then merges details
-  // into its response. Drop the duplicate raw copy or compaction can exceed host limits.
   delete metadata.aggregated;
-  // A concrete status is already canonical. Other terminal hints are preserved below
-  // while supplying only the completed/failed status Tokenjuice requires.
   if (typeof metadata.status === "string" && metadata.status.trim()) {
     return metadata;
   }
@@ -80,7 +138,6 @@ export function createTokenjuiceAgentToolResultMiddleware(
       return undefined;
     }
     const originalDetails = isRecord(current.details) ? current.details : undefined;
-    // Keep the host's retry guidance and spill recovery separate from compacted output.
     if (
       originalDetails?.timedOut === true ||
       originalDetails?.noOutputTimedOut === true ||
@@ -89,12 +146,14 @@ export function createTokenjuiceAgentToolResultMiddleware(
       return undefined;
     }
     const details = normalizeDetails(event, originalDetails);
-    if (details?.status !== "completed" && details?.status !== "failed") {
+    if (
+      (details?.status !== "completed" && details?.status !== "failed") ||
+      exceedsReducerBudget(current.content, details.aggregated)
+    ) {
       return undefined;
     }
     const { workdir } = args;
     const detailsCwd = details.cwd;
-    // Match Tokenjuice's cwd precedence; ignored fallbacks must not evict rules.
     const cwd =
       typeof workdir === "string" && workdir.trim()
         ? workdir
@@ -111,7 +170,6 @@ export function createTokenjuiceAgentToolResultMiddleware(
           { cwd },
         );
       } finally {
-        // Count possible rule loads; a keep decision does not reveal whether rules were loaded.
         retainedRuleScopes.add(cwd);
         if (retainedRuleScopes.size >= 128) {
           const { clearRuleCache } = await import("tokenjuice");
@@ -126,8 +184,6 @@ export function createTokenjuiceAgentToolResultMiddleware(
       return {
         result: Object.assign({}, current, {
           content: next.content ?? current.content,
-          // Code Mode returns shell details rather than content. Mirror only the
-          // delivered compacted text, never the raw aggregate removed above.
           details:
             next.content && isRecord(nextDetails)
               ? {
@@ -141,7 +197,6 @@ export function createTokenjuiceAgentToolResultMiddleware(
         }),
       };
     } catch {
-      // The reducer is optional; other middleware still sees the admitted result.
       if (!warned) {
         warned = true;
         logger.warn("Tokenjuice could not compact shell output; keeping the original result.");

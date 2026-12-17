@@ -1,4 +1,3 @@
-// Full registration composes the same host operations supplied to a cold capability catalog.
 import { resolveAgentDir } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import type { PluginCapabilityCatalogHostContext } from "openclaw/plugin-sdk/plugin-entry";
@@ -25,7 +24,6 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 
 export const openAIRealtimeHost = {
   resolveAgentDir,
-  // Retained for public synchronous SDK calls through 2026-12-31.
   isProviderAuthProfileConfigured,
   isProviderAuthProfileConfiguredAsync,
   resolveProviderAuthProfileApiKey,

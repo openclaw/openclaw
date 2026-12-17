@@ -12,8 +12,6 @@ import type { GroupKeyResolution } from "./types.js";
 const getGroupSurfaces = () => new Set<string>([...listDeliverableMessageChannels(), "webchat"]);
 
 function resolveLegacyGroupSessionKey(ctx: MsgContext): GroupKeyResolution | null {
-  // Legacy plugin resolvers stay first-class because some channels still expose native group ids
-  // only through channel-owned context parsing.
   for (const plugin of listChannelPlugins()) {
     const resolved = plugin.messaging?.resolveLegacyGroupSessionKey?.(ctx);
     if (resolved) {
@@ -40,8 +38,6 @@ function resolveOriginatingGroupTargetId(params: {
     return null;
   }
 
-  // Some channels send the sender in `From` and the actual group/channel route in `To`.
-  // Prefer that route when it carries a recognized provider/kind prefix.
   const head = normalizeLowercaseStringOrEmpty(parts[0]);
   const second = normalizeOptionalLowercaseString(parts[1]);
   const secondIsKind = second === "group" || second === "channel";
@@ -54,12 +50,6 @@ function resolveOriginatingGroupTargetId(params: {
   return null;
 }
 
-/**
- * Resolves channel/group chat context into the persisted group session key.
- *
- * Provider-prefixed ids use channel-owned normalization, while legacy plugin resolvers remain a
- * fallback for older channel surfaces that cannot yet express the generic route shape.
- */
 export function resolveGroupSessionKey(ctx: MsgContext): GroupKeyResolution | null {
   const from = normalizeOptionalString(ctx.From) ?? "";
   const chatType = normalizeOptionalLowercaseString(ctx.ChatType);
@@ -84,8 +74,6 @@ export function resolveGroupSessionKey(ctx: MsgContext): GroupKeyResolution | nu
   const headIsSurface = head ? getGroupSurfaces().has(head) : false;
 
   if (!headIsSurface && !providerHint && legacyResolution) {
-    // Without a provider hint, trust the plugin-owned legacy resolver; guessing from `From`
-    // would merge unrelated channel/group keys.
     return legacyResolution;
   }
 
@@ -103,8 +91,6 @@ export function resolveGroupSessionKey(ctx: MsgContext): GroupKeyResolution | nu
       : "group";
   const originatingGroupTargetId =
     !secondIsKind && normalizedChatType ? resolveOriginatingGroupTargetId({ ctx, provider }) : null;
-  // Originating targets preserve provider-native group ids, including case-sensitive Signal ids
-  // that would be corrupted by normalizing the sender-shaped `From` fallback.
   const id = originatingGroupTargetId
     ? originatingGroupTargetId
     : headIsSurface

@@ -1,7 +1,3 @@
-/**
- * Brave web-search provider factory. It builds the agent tool definition and
- * lazy-loads HTTP execution only when a search is run.
- */
 import { isDiagnosticFlagEnabled } from "openclaw/plugin-sdk/diagnostic-flags";
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import type { WebSearchProviderPlugin } from "openclaw/plugin-sdk/provider-web-search";

@@ -94,7 +94,6 @@ function fixture(
   return { root, bin, digest, env, home, checkout };
 }
 
-// System Corepack: read-only package, env-node stubs, enable links into its own dist.
 function workerCorepack(root: string) {
   const corepack = path.join(root, "worker", "lib", "node_modules", "corepack");
   const file = (name: string, text: string, mode = 0o444) =>
@@ -341,7 +340,6 @@ it.each([
       ).toEqual({ node: runner, argv: ["pnpm", "--version"] });
       assertOutside();
     } finally {
-      // Read-only directory fixtures need owner write access for temporary-root cleanup.
       for (const { target } of targets) {
         fs.chmodSync(target, 0o700);
       }

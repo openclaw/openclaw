@@ -1,14 +1,3 @@
-/**
- * Measures the real cron history planner over 6,000 synthetic completed runs / 200 jobs.
- * This isolates planner cost; it does not measure worker plan reuse, prune reuse, or Gateway load.
- *
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/cron-history-plan-measure.ts \
- *   --mode timing --iterations 2000 --output .local/cron-history/timing.json
- * Repeat with --mode allocation in a separate process; sampling includes collected objects.
- * --kernel /absolute/path/run-history.kernel.ts selects baseline source whose relative imports
- * resolve in this checkout. Compare matching iterations, checksum, and fixture counts.
- * Use --iterations 250 for short runs on constrained hosts; counterbalance base/candidate order.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";

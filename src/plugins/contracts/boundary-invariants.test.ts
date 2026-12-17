@@ -1,4 +1,3 @@
-// Boundary invariant tests cover plugin boundary rules that must hold across the repo.
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -210,7 +209,7 @@ describe("plugin contract boundary invariants", () => {
     expectSnippetGuards({
       "extensions/ollama/index.ts": ["return config ? {} : startupPluginConfig;"],
       "extensions/openai/index.ts": [
-        "ctx.config ? undefined : (api.pluginConfig as Record<string, unknown>)",
+        "legacyPluginConfig: ctx.config ? undefined : api.pluginConfig,",
       ],
     });
   });

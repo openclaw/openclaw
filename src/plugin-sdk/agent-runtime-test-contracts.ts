@@ -1,5 +1,3 @@
-// Focused public test contracts for native agent-runtime adapters.
-
 export {
   gateAgentToolExecution,
   markAgentToolExecutionUnavailable,
