@@ -11,6 +11,7 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { readRunExecutionGrant } from "./admitted-run-context.js";
 import { modelConfig } from "./context-config.test-support.js";
 import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
 import * as embeddedAgent from "./embedded-agent.js";
@@ -199,21 +200,29 @@ it("forks on the caller's current model with the session's selected auth profile
   });
 });
 
-it("forwards the tool refusal note to the fork run", async () => {
+it("keeps compacted context and the tool refusal note in the fork run", async () => {
   await withSessionState("refusal-note-fork", async ({ scope }) => {
     const entry = { sessionId: scope.sessionId, updatedAt: 1 };
     await upsertSessionEntryCore(scope, entry);
-    await SessionManager.open(scope).appendMessageAsync({
+    const manager = SessionManager.open(scope);
+    await manager.appendMessageAsync({
       role: "user",
-      content: "hello",
+      content: "Discarded conversation",
+      timestamp: 1,
+    });
+    const keptId = await manager.appendMessageAsync({
+      role: "user",
+      content: "Kept question",
       timestamp: 100,
     });
+    await manager.appendCompactionAsync("Earlier conversation summarized", keptId!, 100);
+    const parent = manager.getEntries();
     const spy = vi.spyOn(embeddedAgent, "runEmbeddedAgent").mockResolvedValue({
       payloads: [{ text: "answer" }],
       meta: { durationMs: 1, agentMeta: { sessionId: "fork", ...model } },
     });
     onTestFinished(() => spy.mockRestore());
-    const forked = await forkSessionLatestTurn({
+    const input: Parameters<typeof forkSessionLatestTurn>[0] = {
       cfg: {},
       agentId: scope.agentId,
       owner: "btw",
@@ -234,13 +243,24 @@ it("forwards the tool refusal note to the fork run", async () => {
       assertCurrent: () => {},
       run: (work) => work(),
       onSettled: (outcome) => outcome,
-    });
+    };
+    const forked = await forkSessionLatestTurn(input);
     expect(forked.status).toBe("settled");
     expect(spy.mock.calls[0]?.[0]).toMatchObject({
       prompt: "what is it doing?",
       sessionForkRequest: { toolRefusalNote: "Do not continue the task." },
     });
     expect(spy.mock.calls[0]?.[0]?.silentExpected).toBe(true);
+    expect(spy.mock.calls[0]?.[0]?.sessionManager?.buildSessionContext().messages).toMatchObject([
+      { role: "compactionSummary", summary: "Earlier conversation summarized" },
+      { role: "user", content: "Kept question" },
+    ]);
+    await forkSessionLatestTurn({ ...input, entryId: keptId!, runId: "historical-note-fork-run" });
+    expect(spy.mock.calls[1]?.[0]?.sessionManager?.buildSessionContext().messages).toMatchObject([
+      { role: "user", content: "Discarded conversation" },
+      { role: "user", content: "Kept question" },
+    ]);
+    expect((await SessionManager.openAsync(scope)).getEntries()).toEqual(parent);
   });
 });
 
@@ -392,7 +412,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
       readOnly: false,
       permissionMode: "read-only",
     });
-    expect(capturedCall?.permissionMode).toBe("read-only");
+    expect(readRunExecutionGrant(capturedCall ?? {})?.permissionMode).toBe("read-only");
     expect(admittedReadOnly).toBe(true);
   });
 
@@ -403,7 +423,7 @@ describe("settled fork cache identity and fastMode propagation", () => {
       readOnly: true,
       permissionMode: "full",
     });
-    expect(capturedCall?.permissionMode).toBe("read-only");
+    expect(readRunExecutionGrant(capturedCall ?? {})?.permissionMode).toBe("read-only");
   });
 
   it("keeps unresolved MCP names out of an executing fork without blocking ordinary tools", async () => {

@@ -115,6 +115,7 @@ type SessionForkRunParams = SessionForkTurnInput & {
   /** Runs for this owner may proceed concurrently within the background budget. */
   concurrentOwner?: true;
   source: TranscriptEntryAnchor;
+  currentContext?: boolean;
   prompt: string;
   readOnly?: boolean;
   tools: readonly string[];
@@ -515,7 +516,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
     const open = (limits?: SessionModelContextLimits) =>
       SessionManager.openModelContextAsync(scoped, {
         cwd: workspaceDir,
-        through: source,
+        through: params.currentContext ? undefined : source,
         ...(limits ? { limits } : {}),
         signal: abortSignal,
       });
@@ -702,6 +703,7 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       ingress: { kind: "system", boundary: `${params.owner}.session-fork`, state: "present" },
     },
     assertSourceCurrent,
+    executionGrant: { permissionMode },
   });
   const entry = await readSessionEntryReadOnlyInWorker({
     agentId,
@@ -778,7 +780,6 @@ async function runSessionForkInner(params: SessionForkRunParams, abortSignal: Ab
       },
       sessionManager,
       workspaceDir: executionWorkspaceDir,
-      permissionMode,
       abortSignal,
       prompt: params.prompt,
       ...(params.images?.length ? { images: params.images } : {}),
@@ -997,6 +998,7 @@ export async function forkSessionLatestTurn<T>(
       {
         config: cfg,
         source,
+        currentContext: input.entryId === undefined,
         prompt: input.prompt,
         readOnly:
           input.readOnly === true ||

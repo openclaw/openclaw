@@ -418,6 +418,12 @@ export async function processGatewayAllowlist(
   }
   const mutableFileApprovalRequiresOneShot =
     mutableFileBinding?.operands.some((operand) => operand.kind === "mutable") ?? false;
+  // Saved rules and standing grants for a login-shell script were granted before its payload
+  // was pinned; they keep running. Only new prompts become one-shot for that script.
+  const savedGrantRequiresOneShot =
+    mutableFileBinding?.operands.some(
+      (operand) => operand.kind === "mutable" && (operand.executable || !operand.loginShellPayload),
+    ) ?? false;
   const cronExecutionSource =
     params.runId && params.agentId ? lookupCronRunExecSource(params.runId) : undefined;
   const cronStandingGrantEligible =
@@ -426,7 +432,7 @@ export async function processGatewayAllowlist(
     hostSecurity !== "deny" &&
     cronExecutionSource !== undefined &&
     cronExecutionSource.agentId === params.agentId &&
-    !mutableFileApprovalRequiresOneShot &&
+    !savedGrantRequiresOneShot &&
     !requiresInlineEvalApproval &&
     !requiresHeredocApproval;
   if (cronStandingGrantEligible) {
@@ -482,7 +488,7 @@ export async function processGatewayAllowlist(
     }
   }
   const requiresAsk =
-    policyRequiresAsk || (durableApprovalRequiresBinding && mutableFileApprovalRequiresOneShot);
+    policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot);
   const autoReviewEnforcedCommand =
     gatewayEnforcedCommand?.ok === true ? gatewayEnforcedCommand.command : undefined;
   const autoReviewBlockedByShellStartup = allowlistEval.segments.some((segment) =>

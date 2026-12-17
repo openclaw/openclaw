@@ -95,7 +95,11 @@ import { exactStateRetirementSchema } from "./snapshot-exact-state-contract.js";
 import { retireManagedWorktreeSnapshotById } from "./snapshot-host.js";
 import { restoreManagedWorktreeSnapshot, type WorktreeRestoreRequest } from "./snapshot-restore.js";
 import { resolveManagedWorktreeRoot } from "./storage-root.js";
-import { collectWorktreeTemplates } from "./template-cache.js";
+import {
+  collectRetiredWorktreeTemplates,
+  collectWorktreeTemplates,
+  type RetiredWorktreeTemplateCursor,
+} from "./template-cache.js";
 import { hasTemplatesAsync } from "./template-registry-async.js";
 import type { WorktreeWarmPoolRequest } from "./template-registry.js";
 import type {
@@ -141,6 +145,8 @@ export class ManagedWorktreeService {
   private readonly capacity: ReturnType<typeof createWorktreeCapacityOwner>;
   private readonly cleanupDeferrals: WorktreeCleanupDeferrals = new Map();
   private readonly orphanCleanup: WorktreeOrphanCleanup = { failures: new Map() };
+  private readonly retiredTemplateCursor: RetiredWorktreeTemplateCursor = {};
+  private artifactSweeps = 0;
   readonly maintainGit: ReturnType<typeof createWorktreeGitMaintenance>;
 
   constructor(options: ServiceOptions = {}) {
@@ -724,12 +730,16 @@ export class ManagedWorktreeService {
                   env: this.env,
                   getConfig: this.getConfig ?? getRuntimeConfig,
                   snapshotRetentionMs: SNAPSHOT_RETENTION_MS,
+                  callerSignal: params.signal,
                 },
                 timing,
                 (value) => {
                   deferral = value;
                 },
               );
+            } catch (error) {
+              timing?.markRemovalFailure(error, params.signal, guard.signal);
+              throw error;
             } finally {
               timing?.markRemovalStage();
               timing?.markPhase();
@@ -865,6 +875,34 @@ export class ManagedWorktreeService {
     progress: WorktreeGcProgress,
     now: number,
   ): Promise<void> {
+    const commitGuard = () => {
+      params.signal?.throwIfAborted();
+      params.commitGuard?.();
+    };
+    const phase = this.artifactSweeps++ % 3;
+    const collectTemplates = async () => {
+      try {
+        await collectRetiredWorktreeTemplates(
+          this.env,
+          {
+            signal: params.signal,
+            commitGuard,
+            admitRemoval: params.admitOrphanRemoval,
+            beforeRemoval: params.beforeOrphanRemoval,
+            cursor: this.retiredTemplateCursor,
+            presentFirst: phase === 2,
+          },
+          (error, id) => progress.error("templates", error, id),
+        );
+      } catch (error) {
+        commitGuard();
+        progress.error("templates", error);
+        log.warn(`retired worktree template cleanup deferred: ${String(error)}`);
+      }
+    };
+    if (phase !== 1) {
+      await collectTemplates();
+    }
     const result = await collectRetiredWorktreeArtifacts({
       env: this.env,
       getConfig: this.getConfig,
@@ -880,6 +918,9 @@ export class ManagedWorktreeService {
       automatic: params.automatic,
     });
     Object.assign(progress.result, result);
+    if (phase === 1) {
+      await collectTemplates();
+    }
   }
 
   async gc(params: ManagedWorktreeGcParams = {}): Promise<ManagedWorktreeGcResult> {
@@ -969,6 +1010,7 @@ export class ManagedWorktreeService {
               signal: params.signal,
               commitGuard: assertCurrent,
               beforeRemoval: params.beforeTemplateRemoval,
+              excludeRetired: true,
             },
             (error, id) => progress.error("templates", error, id),
           );

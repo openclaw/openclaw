@@ -1,6 +1,6 @@
 {
   "name": "openclaw",
-  "version": "2026.12.12",
+  "version": "2026.12.13",
   "openclaw": {
     "updateAdmissionProtocol": 1,
     "updatePreflightProtocol": 1,
@@ -474,6 +474,8 @@
     "scripts/lib/bun-cli-launcher.mjs",
     "scripts/lib/openclaw-bun.json",
     "scripts/lib/javascript-statements.mjs",
+    "scripts/lib/cron-stagger.mjs",
+    "scripts/lib/template-portability.mjs",
     "scripts/install-cli.sh",
     "scripts/install-policy.sh",
     "scripts/install.ps1",
@@ -1899,7 +1901,7 @@
     "check:deprecated-jsdoc": "node --import ./scripts/tsx.mjs scripts/check-deprecated-jsdoc.mts",
     "check:doctor-deprecation-registry": "node --import ./scripts/tsx.mjs scripts/check-doctor-deprecation-registry.ts",
     "check:docs": "bash scripts/ci-collect-checks.sh 'pnpm format:docs:check' 'pnpm check:docs:content'",
-    "check:docs:content": "bash scripts/ci-collect-checks.sh 'pnpm lint:docs' 'pnpm lint:templates' 'pnpm docs:check-mdx' 'pnpm docs:check-links' 'pnpm docs:check-config-examples' 'pnpm changelog:check'",
+    "check:docs:content": "bash scripts/ci-collect-checks.sh 'pnpm lint:docs' 'pnpm lint:templates' 'pnpm docs:check-mdx' 'pnpm docs:budget' 'pnpm docs:check-links' 'pnpm docs:check-config-examples' 'pnpm changelog:check'",
     "changelog:check": "node scripts/release-changelog.mjs check && node scripts/render-release-changelog.mjs --check",
     "changelog:split": "node scripts/release-changelog.mjs split",
     "changelog:from-docs": "node scripts/render-release-changelog.mjs",
@@ -1985,6 +1987,7 @@
     "dev": "node scripts/run-node.mjs",
     "dev:ui:mock": "node --import ./scripts/tsx.mjs scripts/control-ui-mock-dev.ts",
     "docs:check-config-examples": "node scripts/check-docs-config-examples.mjs",
+    "docs:budget": "node --import ./scripts/tsx.mjs scripts/check-docs-word-budget.mts",
     "docs:check-links": "node scripts/docs-link-audit.mjs",
     "docs:check-links:anchors": "node scripts/docs-link-audit.mjs --anchors",
     "docs:check-mdx": "node scripts/check-docs-mdx.mjs docs README.md",
