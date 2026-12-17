@@ -404,6 +404,7 @@ it("admits startup sends ahead of unrelated recovery and preserves session input
   }
   stage = "fresh model input";
   await withinTest(observed.fresh.promise, signal);
+  expect(calls).toContain("resume");
   expect(calls.indexOf("fresh")).toBeGreaterThan(calls.indexOf("resume"));
   stage = "run completion";
   for (const { runId } of [healthy, resumed]) {
