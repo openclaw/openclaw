@@ -897,7 +897,7 @@ class WearProxyControllerTest {
           requestGateway = { method, params, _ ->
             requestedMethod = method
             requestedParams = params
-            if (method == "sessions.resolve") {
+            if (method != "sessions.list") {
               throw WearProxyGatewayException("INVALID_REQUEST", "agent \"main\" does not match session key agent \"work\"")
             }
             json.parseToJsonElement(
@@ -969,13 +969,12 @@ class WearProxyControllerTest {
       val controller =
         WearProxyController(
           requestGateway = { method, params, route ->
-            if (method == "sessions.resolve") {
+            if (method == "sessions.describe") {
               assertEquals("gateway-a", route)
               assertEquals("work", params.getValue("agentId").jsonPrimitive.content)
               assertEquals(key, params.getValue("key").jsonPrimitive.content)
               buildJsonObject {
-                put("ok", true)
-                put("key", resolvedKey)
+                put("session", buildJsonObject { put("key", resolvedKey) })
               }
             } else {
               assertEquals("main", params.getValue("agentId").jsonPrimitive.content)
@@ -1035,13 +1034,22 @@ class WearProxyControllerTest {
     runTest {
       val requestedMethods = mutableListOf<String>()
       val requestedParams = mutableListOf<JsonObject>()
+      var archived = false
       val controller =
         WearProxyController(
           requestGateway = { method, params, _ ->
             requestedMethods += method
             requestedParams += params
-            if (method == "sessions.resolve") {
-              json.parseToJsonElement("""{"ok":true,"key":"agent:main:watch-selected"}""")
+            if (method == "sessions.describe") {
+              buildJsonObject {
+                put(
+                  "session",
+                  buildJsonObject {
+                    put("key", "agent:main:watch-selected")
+                    if (archived) put("archivedAt", 123)
+                  },
+                )
+              }
             } else {
               assertEquals("sessions.list", method)
               json.parseToJsonElement(
@@ -1055,17 +1063,16 @@ class WearProxyControllerTest {
           activeAgentId = { "main" },
         )
 
-      val response =
-        controller.handle(
-          request(
-            WearRpcMethod.SessionsList,
-            buildJsonObject {
-              put("limit", 5)
-              put("gatewayRoute", "gateway-a")
-              put("selectedSessionKey", "agent:main:watch-selected")
-            },
-          ),
+      val selectionRequest =
+        request(
+          WearRpcMethod.SessionsList,
+          buildJsonObject {
+            put("limit", 5)
+            put("gatewayRoute", "gateway-a")
+            put("selectedSessionKey", "agent:main:watch-selected")
+          },
         )
+      val response = controller.handle(selectionRequest)
 
       assertTrue(response.ok)
       assertEquals(
@@ -1080,11 +1087,21 @@ class WearProxyControllerTest {
               .jsonPrimitive.content
           },
       )
-      assertEquals(listOf("sessions.list", "sessions.resolve"), requestedMethods)
+      assertEquals(listOf("sessions.list", "sessions.describe"), requestedMethods)
       assertEquals("agent:main:watch-selected", requestedParams[1].getValue("key").jsonPrimitive.content)
       assertEquals("main", requestedParams[1].getValue("agentId").jsonPrimitive.content)
       assertTrue(
         checkNotNull(response.result)
+          .jsonObject
+          .getValue("selectedSessionValid")
+          .jsonPrimitive.content
+          .toBoolean(),
+      )
+      archived = true
+      val archivedResponse = controller.handle(selectionRequest)
+      assertTrue(archivedResponse.ok)
+      assertFalse(
+        checkNotNull(archivedResponse.result)
           .jsonObject
           .getValue("selectedSessionValid")
           .jsonPrimitive.content

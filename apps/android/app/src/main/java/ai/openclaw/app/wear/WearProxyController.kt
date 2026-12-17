@@ -367,14 +367,14 @@ internal class WearProxyController(
         ?.takeIf { selectedKey -> sessions.none { session -> session.stringOrNull("key") == selectedKey } }
         ?.let { selectedKey ->
           val lookupResult =
-            requestObject("sessions.resolve", sendRoute = expectedRoute) {
+            requestObject("sessions.describe", sendRoute = expectedRoute) {
               put("key", selectedKey)
-              put("allowMissing", true)
-              put("includeGlobal", false)
-              put("includeUnknown", false)
               put("agentId", checkNotNull(selectedAgentId).takeCodePoints(MAX_AGENT_ID_CHARS))
             }
-          lookupResult["ok"].booleanPrimitiveOrNull() == true && lookupResult.stringOrNull("key") == selectedKey
+          val selectedSession = lookupResult["session"] as? JsonObject
+          selectedSession != null &&
+            selectedSession.stringOrNull("key") == selectedKey &&
+            selectedSession["archivedAt"].longPrimitiveOrNull() == null
         } ?: false
     return buildJsonObject {
       put("sessions", JsonArray(sessions))
