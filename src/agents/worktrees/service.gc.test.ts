@@ -1967,6 +1967,42 @@ describe("ManagedWorktreeService garbage collection", () => {
     expect(getRegistryWorktree(env, live.id)?.removedAt).toBeUndefined();
   });
 
+  it.each(["default", "custom"])(
+    "keeps the recovery record for an interrupted %s checkout during a snapshot turn",
+    async (layout) => {
+      const getConfig = () => (layout === "custom" ? { worktreeRoot: path.join(root, "old") } : {});
+      const initial = new ManagedWorktreeService({ env, getConfig });
+      const record = await initial.create({ repoRoot: repo, name: "interrupted", baseRef: "HEAD" });
+      const marker = await fs.readFile(path.join(record.path, ".git"));
+      const removed = await removeForExpiry(initial, record);
+      await updateRegistryWorktree(env, record.id, {
+        removedAt: Date.now() - SNAPSHOT_RETENTION_MS - 1,
+      });
+      const retired = path.join(
+        path.dirname(record.path),
+        `.openclaw-removing-${record.id}.01234567-89ab-4def-8abc-0123456789ab`,
+      );
+      await fs.mkdir(retired, { recursive: true });
+      await fs.writeFile(path.join(retired, ".git"), marker);
+      for (let pass = 0; pass < 3; pass++) {
+        await service.collectArtifacts({ admitOrphanRemoval: () => false });
+      }
+
+      const result = await service.collectArtifacts({ admitOrphanRemoval: () => true });
+      expect(result).toMatchObject({ snapshotsPruned: 0, retiredCheckoutPaths: [retired] });
+      expect(await fs.readFile(path.join(retired, ".git"))).toEqual(marker);
+      expect(getRegistryWorktree(env, record.id)?.snapshotRef).toBe(removed.snapshotRef);
+
+      const restarted = new ManagedWorktreeService({ env });
+      expect(await restarted.collectArtifacts({ admitOrphanRemoval: () => true })).toMatchObject({
+        orphansDeleted: 1,
+        snapshotsPruned: 1,
+        retiredCheckoutPaths: [],
+      });
+      expect(getRegistryWorktree(env, record.id)).toBeUndefined();
+    },
+  );
+
   it("resumes snapshot expiry past a protected checkout on the next sweep", async () => {
     const held = await materializeRegisteredFixture("expiry-held");
     const ready = await materializeRegisteredFixture("expiry-ready");

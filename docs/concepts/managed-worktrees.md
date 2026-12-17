@@ -1094,9 +1094,9 @@ scan sets `bytesComplete` to false. Shared file extents can keep some of those b
 allocated after deletion.
 
 The Gateway sweeps for retired artifacts at startup and every five minutes,
-independently of paced logical cleanup. Templates, retired directories and expired
-snapshots take turns going first. After four minutes, cleanup stops starting new
-checks. Later sweeps resume where they stopped. Other orphan removals
+independently of paced logical cleanup. After four minutes, cleanup stops starting
+new checks. Later sweeps resume where they stopped. When snapshots are waiting,
+every fourth sweep gives them priority over checkout deletion. Other orphan removals
 still share the logical removal rate limit and host I/O backoff. The batch log
 reports deletions, the remaining count from the sweep's directory inventory,
 and reasons for skipped entries.

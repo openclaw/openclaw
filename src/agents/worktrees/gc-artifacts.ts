@@ -105,7 +105,7 @@ export async function collectRetiredWorktreeArtifacts({
   admitOrphanRemoval,
   progress,
   orphanCleanup,
-  snapshotsFirst,
+  reserveForSnapshots,
   guard: callerGuard,
   beforeRemoval = () => {},
   automatic,
@@ -119,7 +119,7 @@ export async function collectRetiredWorktreeArtifacts({
   admitOrphanRemoval?: (alreadyRetired: boolean) => boolean | Promise<boolean>;
   progress: WorktreeGcProgress;
   orphanCleanup: WorktreeOrphanCleanup;
-  snapshotsFirst: boolean;
+  reserveForSnapshots: boolean;
   guard: WorktreeMutationGuard;
   beforeRemoval?: () => void;
   automatic?: boolean;
@@ -230,10 +230,7 @@ export async function collectRetiredWorktreeArtifacts({
             record.id,
           );
         }
-        const collectCheckouts = async () => {
-          if (!hasOrphanCandidates) {
-            return;
-          }
+        if (hasOrphanCandidates && (!reserveForSnapshots || expired.length === 0)) {
           try {
             const pendingRecords = slots.map(({ record }) => record);
             const currentRecords = await readRegistryWorktrees(context.environment, {}, context);
@@ -259,9 +256,6 @@ export async function collectRetiredWorktreeArtifacts({
             progress.error("orphans", error);
             log.warn(`worktree orphan cleanup deferred: ${String(error)}`);
           }
-        };
-        if (!snapshotsFirst) {
-          await collectCheckouts();
         }
         for (const repoRoot of repositories) {
           try {
@@ -319,12 +313,15 @@ export async function collectRetiredWorktreeArtifacts({
           beforeRemoval();
           try {
             const parent = worktreePathKey(path.dirname(record.path));
-            if (
-              path.dirname(parent) === defaultRoot &&
-              !record.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-")
-            ) {
+            if (!record.snapshotRef?.startsWith("refs/openclaw/snapshots/exact-")) {
               let siblings = remaining.get(parent);
               if (!siblings) {
+                if (
+                  path.dirname(parent) !== defaultRoot &&
+                  (await lstatIfExists(parent))?.isSymbolicLink()
+                ) {
+                  throw new Error("Retired checkout parent is a symbolic link; recovery preserved");
+                }
                 siblings = new Map();
                 const children = await fs
                   .readdir(parent, { withFileTypes: true })
@@ -391,9 +388,6 @@ export async function collectRetiredWorktreeArtifacts({
             }
             log.warn(`snapshot retention failed for ${record.id}: ${String(error)}`);
           }
-        }
-        if (snapshotsFirst) {
-          await collectCheckouts();
         }
       });
     } catch (error) {

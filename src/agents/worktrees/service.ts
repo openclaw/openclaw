@@ -914,7 +914,7 @@ export class ManagedWorktreeService {
       admitOrphanRemoval: params.admitOrphanRemoval,
       progress,
       orphanCleanup: this.orphanCleanup,
-      snapshotsFirst: phase === 3,
+      reserveForSnapshots: phase === 3 && this.orphanCleanup.nextSnapshotId !== undefined,
       guard: params,
       beforeRemoval: params.beforeArtifactRemoval,
       automatic: params.automatic,
