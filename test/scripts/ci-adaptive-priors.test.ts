@@ -57,12 +57,14 @@ function fixture(
     treeResponse?: Record<string, unknown>;
     subtreeResponses?: Record<string, Record<string, unknown>>;
     truncatedRecursiveRoot?: boolean;
+    prior?: { id: number; revision: string; artifactId: number };
   } = {},
 ) {
+  const prior = options.prior ?? { id: 20, revision, artifactId: 100 };
   const run = {
-    id: 20,
+    id: prior.id,
     run_attempt: 1,
-    head_sha: revision,
+    head_sha: prior.revision,
     head_branch: "main",
     event: "schedule",
     path: ".github/workflows/ci.yml",
@@ -73,11 +75,15 @@ function fixture(
     created_at: earlier,
     updated_at: earlier,
   };
-  const context = { repository, revision, tree: options.contextTree ?? tree };
+  const context = { repository, revision: prior.revision, tree: options.contextTree ?? tree };
   const launch = JSON.stringify({ version: 1, runtime: "node" });
   const exported = {
     version: 1,
-    source: { runId: "20", runAttempt: String(options.sourceAttempt ?? 1), event: "schedule" },
+    source: {
+      runId: String(prior.id),
+      runAttempt: String(options.sourceAttempt ?? 1),
+      event: "schedule",
+    },
     preExecution: {
       observations: { version: 1, context, invocations: [] },
       launchInputs: { sha256: options.launchMismatch ? "0".repeat(64) : sha256(launch) },
@@ -96,13 +102,13 @@ function fixture(
   }
   const archive = makeStoredZip(files);
   const artifacts = Array.from({ length: options.artifacts ?? 1 }, (_, index) => ({
-    id: index + 100,
-    name: `ci-test-observations-20-1-${index}`,
+    id: index + prior.artifactId,
+    name: `ci-test-observations-${prior.id}-1-${index}`,
     expired: false,
     created_at: options.createdAt ?? earlier,
     size_in_bytes: archive.length,
     digest: `sha256:${options.digestMismatch ? "0".repeat(64) : sha256(archive)}`,
-    workflow_run: { id: run.id, head_sha: revision },
+    workflow_run: { id: run.id, head_sha: prior.revision },
   }));
   if (options.auditCli) {
     artifacts.push({
@@ -130,9 +136,9 @@ function fixture(
     } else if (endpoint === "actions/workflows/ci.yml/runs") {
       expect(url.searchParams.get("status")).toBe("completed");
       body = { workflow_runs: [run] };
-    } else if (endpoint === "actions/runs/20/artifacts") {
+    } else if (endpoint === `actions/runs/${prior.id}/artifacts`) {
       body = { artifacts, total_count: artifacts.length };
-    } else if (endpoint === "actions/runs/20/attempts/1") {
+    } else if (endpoint === `actions/runs/${prior.id}/attempts/1`) {
       body = {
         ...run,
         conclusion: options.freshConclusion ?? run.conclusion,
@@ -140,13 +146,13 @@ function fixture(
         head_repository: { full_name: options.freshFork ? "contributor/fork" : repository },
       };
     } else if (
-      endpoint === `compare/${revision}...${options.checkoutRevision ?? consumerRevision}`
+      endpoint === `compare/${prior.revision}...${options.checkoutRevision ?? consumerRevision}`
     ) {
       body = {
         status: "ahead",
         behind_by: 0,
-        base_commit: { sha: revision, commit: { tree: { sha: tree } } },
-        merge_base_commit: { sha: revision },
+        base_commit: { sha: prior.revision, commit: { tree: { sha: tree } } },
+        merge_base_commit: { sha: prior.revision },
         files: [
           { filename: "src/removed.ts", status: "removed" },
           { filename: "src/new.ts", previous_filename: "src/old.ts", status: "renamed" },
@@ -173,7 +179,7 @@ function fixture(
     }
     return Response.json(body);
   };
-  return { fetchImpl, requests, exported, archive, files, artifacts };
+  return { fetchImpl, requests, exported, archive, files, artifacts, run };
 }
 
 describe("adaptive CI prior restore", () => {
@@ -228,7 +234,12 @@ describe("adaptive CI prior restore", () => {
     expect(f.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(2);
   });
 
-  it.each([486, 599, 600])("compares %i paths without the prior commit locally", async (count) => {
+  it.each([
+    { count: 486, olderPrior: false },
+    { count: 599, olderPrior: false },
+    { count: 600, olderPrior: false },
+    { count: 600, olderPrior: true },
+  ])("$count paths; older=$olderPrior", async ({ count, olderPrior }) => {
     const { root, git } = bareRepository();
     const blob = git(["hash-object", "-w", "--stdin"], "content");
     const paths = Array.from({ length: count - 6 }, (_, index) => `file-${index}`);
@@ -263,6 +274,7 @@ describe("adaptive CI prior restore", () => {
       sha: blob,
     });
     const f = fixture({
+      artifacts: 2,
       checkoutRevision: head,
       truncatedRecursiveRoot: true,
       comparison: { files: Array.from({ length: 300 }, () => ({ filename: "partial" })) },
@@ -284,13 +296,49 @@ describe("adaptive CI prior restore", () => {
         [blob]: { sha: blob, truncated: false, tree: [leaf("child")] },
       },
     });
+    const older = olderPrior
+      ? fixture({
+          prior: { id: 19, revision: "d".repeat(40), artifactId: 200 },
+          checkoutRevision: head,
+        })
+      : undefined;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (older && url.pathname.endsWith("/actions/workflows/ci.yml/runs")) {
+        f.requests.push(url.pathname);
+        return Response.json({ workflow_runs: [f.run, older.run] });
+      }
+      if (
+        older &&
+        (url.pathname.includes("/actions/runs/19/") ||
+          url.pathname.includes("/actions/artifacts/200") ||
+          url.pathname.includes(`/compare/${older.run.head_sha}...`))
+      ) {
+        return older.fetchImpl(input, init);
+      }
+      return f.fetchImpl(input, init);
+    };
     const bundle = await restoreCiAdaptivePriors({
       env,
       repositoryRoot: root,
-      fetchImpl: f.fetchImpl,
+      fetchImpl,
     });
     expect(f.requests).not.toContain(`/repos/${repository}/git/trees/${unchangedTree}`);
-    if (count === 600) {
+    expect({
+      archives: f.requests.filter((request) => request.endsWith("/zip")).length,
+      comparisons: f.requests.filter((request) => request.includes("/compare/")).length,
+      trees: f.requests.filter((request) => request.includes("/git/trees/")).length,
+      total: f.requests.length,
+    }).toEqual({
+      archives: count === 600 ? 1 : 2,
+      comparisons: 1,
+      trees: 2,
+      total: count === 600 ? 9 : 12,
+    });
+    if (older) {
+      expect(older.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(1);
+      expect(bundle.candidates).toMatchObject([{ runId: 19 }, { runId: 19 }]);
+    } else if (count === 600) {
       expect(bundle.candidates).toEqual([]);
     } else {
       const comparison = {
@@ -305,7 +353,12 @@ describe("adaptive CI prior restore", () => {
         ].toSorted(),
         headTree,
       };
-      expect(bundle.candidates).toMatchObject([{ comparison }, { comparison }]);
+      expect(bundle.candidates).toMatchObject([
+        { comparison },
+        { comparison },
+        { comparison },
+        { comparison },
+      ]);
     }
   });
 
@@ -338,15 +391,22 @@ describe("adaptive CI prior restore", () => {
       "fixture\n",
     );
     git(["update-ref", "HEAD", head]);
-    const restore = (treeChange: Record<string, unknown> = {}) => {
+    const restore = async (treeChange: Record<string, unknown> = {}) => {
       const f = fixture({
+        artifacts: 2,
         checkoutRevision: head,
         comparison: { files: Array.from({ length: 300 }, () => ({ filename: "partial" })) },
         treeResponse: { sha: tree, truncated: false, tree: [], ...treeChange },
       });
-      return restoreCiAdaptivePriors({ env, repositoryRoot: root, fetchImpl: f.fetchImpl });
+      const bundle = await restoreCiAdaptivePriors({
+        env,
+        repositoryRoot: root,
+        fetchImpl: f.fetchImpl,
+      });
+      expect(f.requests.filter((request) => request.endsWith("/zip"))).toHaveLength(2);
+      return bundle;
     };
-    expect((await restore()).candidates).toHaveLength(2);
+    expect((await restore()).candidates).toHaveLength(4);
     expect((await restore(change)).candidates).toEqual([]);
   });
 

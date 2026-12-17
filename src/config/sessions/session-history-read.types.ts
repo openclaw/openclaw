@@ -1,4 +1,5 @@
 import type { AgentMessage } from "@openclaw/agent-core";
+import type { SessionForkTurn } from "../../agents/session-fork-requester.js";
 import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import type { ConversationRecord } from "./conversation-registry.types.js";
 import type {
@@ -49,6 +50,20 @@ export type SessionTranscriptContextSelection =
 export type SessionTranscriptModelContext = {
   events: TranscriptEvent[];
   version?: SessionTranscriptContextVersion;
+  forkFacts?: SessionModelContextForkFacts;
+};
+
+export type SessionModelContextForkRead = "latest-message" | "turn" | "token-pressure";
+
+export type SessionModelContextForkFacts = {
+  latestMessageId?: string;
+  turn?: SessionForkTurn;
+  tokenPressure?: SessionModelContextTokenPressure;
+};
+
+export type SessionModelContextTokenPressure = {
+  tokens: number;
+  nonToolMessages: number;
 };
 
 export type SessionTranscriptReadSnapshot = {

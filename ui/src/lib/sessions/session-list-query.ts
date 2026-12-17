@@ -30,7 +30,9 @@ import {
   hasUnconfirmedChildLinks,
   hasSessionChangedAncestorCoverage,
   createExistingSessionMatcher,
+  matchesExistingSession,
   parseSessionChangedEvent,
+  type ParsedSessionChangedEvent,
   reconcileParsedSessionChangedRow,
   sessionChangedSnapshots,
 } from "./session-row-reconcile.ts";
@@ -78,7 +80,7 @@ export function canApplySessionListSnapshot(
   observedRow?: SessionListRowLookup,
   viewerProfileId?: string,
 ): boolean {
-  const parsed = parseSessionChangedEvent(payload);
+  const parsed = result && parseSessionChangedEvent(payload);
   if (options.unreadAgentsOnly) {
     if (!result?.unreadAgentIds || !parsed) {
       return false;
@@ -136,9 +138,18 @@ export function canApplySessionListSnapshot(
   const snapshots = sessionChangedSnapshots(payload);
   const complete = Array.isArray(event.ancestorSessions);
   const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
+  // Coverage can inspect a later ancestor before its own turn. Keep those parses local to this check.
+  const parsedSnapshots: (ParsedSessionChangedEvent | null)[] = [parsed];
+  const snapshotAt = (index: number) =>
+    (parsedSnapshots[index] ??= parseSessionChangedEvent(snapshots[index]));
+  const coversParent = (parent: GatewaySessionRow) =>
+    snapshots.some((_, index) => {
+      const info = snapshotAt(index)?.[0];
+      return info && matchesExistingSession(parent, info.key, info.agentId);
+    });
   let covered = false;
-  for (const snapshot of snapshots) {
-    const parsedSnapshot = parseSessionChangedEvent(snapshot);
+  for (let index = 0; index < snapshots.length; index++) {
+    const parsedSnapshot = snapshotAt(index);
     if (!parsedSnapshot) {
       return false;
     }
@@ -156,7 +167,7 @@ export function canApplySessionListSnapshot(
     }
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
-      if (snapshot === payload) {
+      if (index === 0) {
         const children = source.childSessions;
         if (
           options.subagentView ||
@@ -204,7 +215,7 @@ export function canApplySessionListSnapshot(
         result.sessions,
         info.key,
         parentKeys,
-        complete ? snapshots : undefined,
+        complete ? coversParent : undefined,
       )
     ) {
       return false;
@@ -392,15 +403,27 @@ function crossesSharedSessionWindow(
   next: GatewaySessionRow,
   windowSize: number,
 ): boolean {
-  return (
-    next.updatedAt !== existing.updatedAt &&
-    result.hasMore !== false &&
-    result.sessions.length > windowSize &&
-    result.sessions.filter((row) => compareSessionRowsByUpdatedAt(row, existing) <= 0).length >
-      windowSize &&
-    result.sessions.filter((row) => compareSessionRowsByUpdatedAt(row, next) <= 0).length <
-      windowSize
-  );
+  if (
+    next.updatedAt === existing.updatedAt ||
+    result.hasMore === false ||
+    result.sessions.length <= windowSize
+  ) {
+    return false;
+  }
+  const rankUpperBound = (target: GatewaySessionRow) => {
+    let rank = result.sessions.length;
+    for (const row of result.sessions) {
+      if (compareSessionRowsByUpdatedAt(row, target) <= 0) {
+        continue;
+      }
+      rank -= 1;
+      if (rank < windowSize) {
+        break;
+      }
+    }
+    return rank;
+  };
+  return rankUpperBound(existing) > windowSize && rankUpperBound(next) < windowSize;
 }
 
 export function isForegroundReplacement(options: SessionRefreshOptions): boolean {

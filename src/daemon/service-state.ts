@@ -90,6 +90,7 @@ export async function readGatewayServiceState(
           selected ??
           (await findSystemdGatewayInstallation(baseEnv, {
             requireLoaded: args.requireLoadedCommand,
+            requireExclusiveState: args.requireExclusiveState,
             loadForInspection: args.loadForInspection,
             timeoutMs:
               inspectionDeadline === undefined ? undefined : inspectionDeadline - budget.now(),
@@ -265,7 +266,12 @@ async function readGatewayServiceStateWithBinding(
     process.platform === "win32" && args.requireLoadedCommand && command?.sourcePath
       ? { ...mergedEnv, OPENCLAW_TASK_SCRIPT: command.sourcePath }
       : mergedEnv;
-  runServiceInspectionGuard(() => args.validateEnvBeforeStatusRead?.(env));
+  runServiceInspectionGuard(() =>
+    args.validateEnvBeforeStatusRead?.(env, {
+      systemdInstallation: args.systemdInstallation,
+      command,
+    }),
+  );
   if (
     !absent &&
     service.isAbsent &&

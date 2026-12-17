@@ -37,6 +37,23 @@ async function existingAncestor(file: string): Promise<string> {
   }
 }
 
+export const runsOnBun = (node: string): boolean =>
+  isBunRuntime(node) || (node === process.execPath && Boolean(process.versions.bun));
+
+export async function checkNodeEngine(
+  node: string,
+  engine: string | undefined,
+  envOptions: { env: NodeJS.ProcessEnv } | { baseEnv: NodeJS.ProcessEnv },
+  timeoutMs: number,
+): Promise<string | undefined> {
+  const options = { ...envOptions, timeoutMs, killProcessTree: true };
+  const runtime = await runCommandWithTimeout([node, "--version"], options);
+  const version = runtime.stdout.trim();
+  return runtime.code === 0 && (!engine || satisfies(version, engine, { includePrerelease: true }))
+    ? undefined
+    : `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${version || node}. Upgrade the service's Node and retry.`;
+}
+
 export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
   const command = [npm, "--version"];
   let detail: string;
@@ -110,7 +127,7 @@ export async function preflight(params: {
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
     const node = params.node ?? process.execPath;
-    const bun = isBunRuntime(node) || (node === process.execPath && process.versions.bun);
+    const bun = runsOnBun(node);
     if (params.target.kind === "git" || bun) {
       reason = "missing-tool";
       const tool = params.target.kind === "git" ? "git" : "npm";
@@ -163,19 +180,9 @@ export async function preflight(params: {
         );
       }
     } else {
-      const runtime = await runCommandWithTimeout([node, "--version"], {
-        env,
-        timeoutMs: 10_000,
-        killProcessTree: true,
-      });
-      if (
-        runtime.code !== 0 ||
-        (engine && !satisfies(runtime.stdout.trim(), engine, { includePrerelease: true }))
-      ) {
-        return refuse(
-          reason,
-          `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${runtime.stdout.trim() || node}. Upgrade the service's Node and retry.`,
-        );
+      const mismatch = await checkNodeEngine(node, engine, { env }, 10_000);
+      if (mismatch) {
+        return refuse(reason, mismatch);
       }
     }
     if (params.target.schemaVersions) {

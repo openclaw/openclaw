@@ -155,7 +155,8 @@ async function compareTrees(readTree, baseTree, headTree, root, deadline) {
   for (const path of prior.keys()) {
     changed.add(path);
   }
-  requirePrior(Date.now() < deadline && changed.size < 600, "prior-tree-diff-unavailable");
+  requirePrior(Date.now() < deadline, "deadline-exceeded");
+  requirePrior(changed.size < 600, "prior-tree-diff-too-large");
   return changed;
 }
 
@@ -427,8 +428,11 @@ export async function restoreCiAdaptivePriors(options = {}) {
           }
           requirePrior(Date.now() < deadline, "deadline-exceeded");
           bundle.candidates.push(...candidates);
-        } catch {
+        } catch (error) {
           bundle.fallbackReasons.push("prior-artifact-unavailable");
+          if (error instanceof PriorRestoreError && error.message === "prior-tree-diff-too-large") {
+            break;
+          }
         }
       }
     }
