@@ -5,7 +5,7 @@ import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers
 import type { AgentHarnessV2 } from "../../agents/harness/types.js";
 import { createModelCatalogDecisions } from "../../agents/model-catalog-decisions.js";
 import type { ModelCatalogEntry, ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
-import { buildConfiguredModelCatalog } from "../../agents/model-selection-shared.js";
+import * as modelSelection from "../../agents/model-selection-shared.js";
 import { applyModelDefaults } from "../../config/defaults.js";
 import * as providerModelConfig from "../../config/model-provider-config.js";
 import {
@@ -305,9 +305,9 @@ it("bounds configured-row indexing through hydrated implicit OpenAI picker reads
       expect(runtimeRows[0]).toMatchObject({ reasoning: false, input: ["text"] });
       expect(cfg.models?.providers?.openai?.api).toBeUndefined();
       expect(runtimeRows.every((row) => row.api === undefined && !row.agentRuntime)).toBe(true);
-      const entries = buildConfiguredModelCatalog({ cfg, manifestPlugins: metadata }).filter(
-        (entry) => ids.includes(entry.id),
-      );
+      const entries = modelSelection
+        .buildConfiguredModelCatalog({ cfg, manifestPlugins: metadata })
+        .filter((entry) => ids.includes(entry.id));
       expect(entries).toHaveLength(5);
       const merge = providerModelConfig.resolveMergedModelProviderModels;
       let indexedRows = 0;
@@ -335,6 +335,7 @@ it("bounds configured-row indexing through hydrated implicit OpenAI picker reads
         params: { ...params.params, includeDefaultModels: false },
       });
       const afterPreparation = indexedRows;
+      using rebuild = vi.spyOn(modelSelection, "buildConfiguredModelCatalog");
       const first = prepared.read();
       const afterFirstRead = indexedRows;
       expect(first.models.map(({ id }) => id).toSorted()).toEqual(ids.toSorted());
@@ -361,6 +362,7 @@ it("bounds configured-row indexing through hydrated implicit OpenAI picker reads
       }
       expect(prepared.read()).toEqual(first);
       expect(indexedRows).toBe(afterFirstRead);
+      expect(rebuild).not.toHaveBeenCalled();
       expect(loadGatewayModelCatalogSnapshot).not.toHaveBeenCalled();
       expect(
         afterFirstRead - afterConstruction,

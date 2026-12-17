@@ -446,6 +446,7 @@ export async function prepareModelsListResult({
                   provider: entry.provider,
                   model: entry.id,
                   agentRuntime: selectedRuntime.id,
+                  modelCatalog,
                   // The selected variant carries its own route metadata and prepared policy.
                   // Looking up the policy provider by name can select a different model's row.
                   catalogResolver: () => entry,
