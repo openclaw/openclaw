@@ -276,8 +276,8 @@ A device ID, catalog row, or display identity does not supply that authority.
 **Send now** targets the reply that accepted the message. Its result is
 `{ status, tools }` (`ChatSteerNowResultSchema`). An `interrupted` result means
 OpenClaw requested tool interruption or interrupted the captured reply.
-The controller waits for cleanup before starting a new turn. A tool that
-can end its wait may leave a background command running. A `settled` result
+A worker can end the wait and use the pending input in the same turn.
+The command may continue in the background. A `settled` result
 means the controller no longer has an interruptible input. Once a backend
 accepts a message without a way to check whether it is still pending,
 OpenClaw leaves the reply running and waits for its delivery receipt.

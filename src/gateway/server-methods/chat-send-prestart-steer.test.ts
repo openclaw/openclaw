@@ -136,6 +136,7 @@ test.for([
   "withdrawn",
   "long-tool",
   "interrupt-tool",
+  "interrupt-worker",
 ] as const)(
   "preserves steering through preparation and active tools when injection is %s",
   async (injection, { signal }) => {
@@ -173,7 +174,8 @@ test.for([
     let steerSource: RpcSourceRef | undefined;
     let deadline: (() => void) | undefined;
     let backingRun: Promise<void> | undefined;
-    const interrupt = injection === "interrupt-tool";
+    const worker = injection === "interrupt-worker";
+    const interrupt = worker || injection === "interrupt-tool";
     const longTool = injection === "long-tool" || interrupt;
     let toolSignal: AbortSignal | undefined;
     const toolStarted = createDeferred();
@@ -330,9 +332,11 @@ test.for([
           cancel: () => {},
           messageInjectionV2: {
             version: 2,
-            steerNow: nativeSession
-              ? createPendingSteerToolControl(nativeSession, () => true)
-              : undefined,
+            queuedSteer: worker ? "in-turn" : undefined,
+            steerNow:
+              nativeSession && !worker
+                ? createPendingSteerToolControl(nativeSession, () => true)
+                : undefined,
             isAvailable: () => {
               if (injection === "unavailable") {
                 steerDeclined.resolve();
@@ -497,9 +501,9 @@ test.for([
           expect(toolSignal?.aborted).toBe(interrupt);
         }
         const pending = await pendingCustody(false, true);
-        expect.soft(steeringTiming).toBe("after-tool");
+        expect.soft(steeringTiming).toBe(worker ? undefined : "after-tool");
         if (longTool) {
-          expect.soft(pending.input.steerNow?.status).toBe("available");
+          expect.soft(pending.input.steerNow?.status).toBe(worker ? undefined : "available");
         } else {
           expect.soft(pending.input.steerNow).toBeUndefined();
           expect(await sendSessionControllerSteerNow(steerEntry.input)).toMatchObject({

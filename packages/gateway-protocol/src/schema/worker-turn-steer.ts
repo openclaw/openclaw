@@ -20,6 +20,7 @@ export const WORKER_TURN_STEER_EVENT = "worker.turn.steer";
  * removed unused when its run stops.
  */
 export const WORKER_TURN_STEER_RECEIPT_PROTOCOL_FEATURE = "worker-turn-steer-receipt-v1";
+export const WORKER_TURN_STEER_NOW_EVENT = "worker.turn.steer.now";
 export const WORKER_TURN_STEER_WITHDRAW_EVENT = "worker.turn.steer.withdraw";
 export const WORKER_TURN_STEER_RECEIPT_METHOD = "worker.turn.steer.receipt";
 
@@ -47,19 +48,18 @@ export function validateWorkerTurnSteerFrame(data: unknown): data is WorkerTurnS
   return !checkWorkerProtocolJson(data) && Value.Check(WorkerTurnSteerFrameSchema, data);
 }
 
-/** Remove one steer from the run's queue if the model has not taken it yet. */
-const WorkerTurnSteerWithdrawFrameSchema = closedObject({
+const WorkerTurnSteerControlFrameSchema = closedObject({
   type: Type.Literal("event"),
-  event: Type.Literal(WORKER_TURN_STEER_WITHDRAW_EVENT),
+  event: Type.Enum([WORKER_TURN_STEER_WITHDRAW_EVENT, WORKER_TURN_STEER_NOW_EVENT]),
   payload: closedObject(steerTarget),
 });
 
-export type WorkerTurnSteerWithdrawFrame = Static<typeof WorkerTurnSteerWithdrawFrameSchema>;
+export type WorkerTurnSteerControlFrame = Static<typeof WorkerTurnSteerControlFrameSchema>;
 
-export function validateWorkerTurnSteerWithdrawFrame(
+export function validateWorkerTurnSteerControlFrame(
   data: unknown,
-): data is WorkerTurnSteerWithdrawFrame {
-  return !checkWorkerProtocolJson(data) && Value.Check(WorkerTurnSteerWithdrawFrameSchema, data);
+): data is WorkerTurnSteerControlFrame {
+  return !checkWorkerProtocolJson(data) && Value.Check(WorkerTurnSteerControlFrameSchema, data);
 }
 
 /**

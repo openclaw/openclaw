@@ -341,6 +341,8 @@ export function createChatSendMessageInjectionStarter(params: {
               .filter(Boolean)
               .join("\n\n")
           : baseText);
+      const steerInTurn =
+        target.queuedSteer === "in-turn" && (followup !== undefined || p.queueMode === "interrupt");
       let admissionRefused = false;
       phase?.mark("detail.run_admission.steer_admit");
       const steering: Parameters<typeof beginSessionControllerQueuedSteer>[0] = {
@@ -383,10 +385,7 @@ export function createChatSendMessageInjectionStarter(params: {
           ),
           inboundAudio: hasInboundAudio(ctx),
           steeringMode: "all",
-          steeringTiming:
-            followup && target.queuedSteer === "in-turn"
-              ? undefined
-              : params.sourceRef.input.steer?.timing,
+          steeringTiming: steerInTurn ? undefined : params.sourceRef.input.steer?.timing,
           isInboundUserMessage: true,
           ...(ctx.ApprovalReviewerDeviceId
             ? { inputRequesterDeviceId: ctx.ApprovalReviewerDeviceId }
@@ -447,7 +446,12 @@ export function createChatSendMessageInjectionStarter(params: {
       }
       void attempt.outcome.then(release, release);
       handedOff = true;
-      if (p.queueMode === "interrupt" && !assertRetryCurrent && (await attempt.acceptance)) {
+      if (
+        p.queueMode === "interrupt" &&
+        !steerInTurn &&
+        !assertRetryCurrent &&
+        (await attempt.acceptance)
+      ) {
         await sendSessionControllerSteerNow(steering.input, assertCurrent);
       }
       if (admissionRefused && followup) {

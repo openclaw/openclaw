@@ -20,26 +20,28 @@ export class PendingMessageQueue {
 
   admit(message: AgentMessage): () => void {
     this.messages.push(message);
-    return () => {
-      const errors: unknown[] = [];
-      const listeners = this.onChange
-        ? [this.onChange, ...this.inputListeners]
-        : [...this.inputListeners];
-      for (const listener of listeners) {
-        try {
-          listener();
-        } catch (error) {
-          errors.push(error);
-        }
-      }
-      if (errors.length === 1) {
-        throw errors[0];
-      }
-      if (errors.length > 1) {
-        throw new AggregateError(errors, "Steering notifications failed");
-      }
-    };
+    return this.notify;
   }
+
+  readonly notify = (): void => {
+    const errors: unknown[] = [];
+    const listeners = this.onChange
+      ? [this.onChange, ...this.inputListeners]
+      : [...this.inputListeners];
+    for (const listener of listeners) {
+      try {
+        listener();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(errors, "Steering notifications failed");
+    }
+  };
 
   subscribe(listener: () => void): () => void {
     this.inputListeners.add(listener);
@@ -70,10 +72,10 @@ export class PendingMessageQueue {
     return this.messages.some((message) => !isOpenClawSystemUpdateMessage(message));
   }
 
-  hasPending(predicate: (message: AgentMessage) => boolean): boolean {
+  findPending(predicate: (message: AgentMessage) => boolean): AgentMessage | undefined {
     const matches = (message: AgentMessage) =>
       !this.submitted.has(message) && !this.cancelled.has(message) && predicate(message);
-    return this.messages.some(matches) || this.inFlight.some(matches);
+    return this.messages.find(matches) ?? this.inFlight.find(matches);
   }
 
   hasUndeliveredInput(): boolean {

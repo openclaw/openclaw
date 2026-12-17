@@ -509,9 +509,10 @@ writing its reply first. Session settings or a worker that can't wait for the
 current tool can keep messages in separate turns.
 
 Choose **Steer** to send a queued message first, even when the chat is idle.
-A worker that can accept it continues the current reply. Otherwise, **Steer**
-and **Send now** interrupt the current step. If the step cannot stop on its own,
-OpenClaw ends the reply and waits for cleanup before starting your message.
+During a reply, **Steer** and **Send now** interrupt supported tools.
+A worker takes the message in the current reply, ending its wait when possible.
+Otherwise it waits for the tool. If the reply refuses the message, OpenClaw
+can start a new turn after cleanup.
 A command already running in the background can continue. If the current reply
 uses different permissions, OpenClaw runs your message under your own permissions.
 

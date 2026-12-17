@@ -3,7 +3,7 @@ import { WORKER_PROTOCOL_MAX_INFERENCE_PAYLOAD_BYTES } from "../../../packages/g
 import type {
   WorkerTurnSteerFrame,
   WorkerTurnSteerReceiptState,
-  WorkerTurnSteerWithdrawFrame,
+  WorkerTurnSteerControlFrame,
 } from "../../../packages/gateway-protocol/src/schema/worker-turn-steer.js";
 import { createDeferred, nextEventLoopTurn } from "../../../test/helpers/promise.js";
 import {
@@ -32,7 +32,7 @@ const row: CommittedAgentMessage = {
 };
 
 function setup(waitForTranscriptCommit = true, receipts = false, deliveryTimeoutMs?: number) {
-  const frames: (WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame)[] = [];
+  const frames: (WorkerTurnSteerFrame | WorkerTurnSteerControlFrame)[] = [];
   const abort = new AbortController();
   const steering = createWorkerTurnSteering({ runId: "run-1", runEpoch: 3, isOpen: () => true });
   const recorder = createSteeringTestRecorder();
@@ -175,38 +175,31 @@ describe("worker turn steering", () => {
     expect(options.onQueueSettled).toHaveBeenCalledOnce();
   });
 
-  it.each(["withdrawn", "not_withdrawn"] as const)(
-    "interrupts for Send now only when the worker returned the queued input (%s)",
-    async (receipt) => {
-      const { steering, frames, options, receive } = setup();
-      steering.attach((frame) => frames.push(frame) > 0, true, true);
-      const result = steering.messageInjection.queueMessage(
-        "correction",
-        { ...options, steeringTiming: "after-tool" },
-        () => {},
-      );
-      await vi.waitFor(() => expect(frames).toHaveLength(1));
-      expect(frames[0]?.payload).toHaveProperty("steeringTiming", "after-tool");
-      receive("queued");
-      const control = steering.messageInjection.steerNow;
-      expect(control.read("input-1", false)?.status).toBe("available");
-      const sending = control.send("input-1");
-      expect(frames.map((frame) => frame.event)).toEqual([
-        "worker.turn.steer",
-        "worker.turn.steer.withdraw",
-      ]);
-      receive(receipt);
-      if (receipt === "withdrawn") {
-        await expect(result).rejects.toBeInstanceOf(MessageInjectionWithdrawnError);
-        await expect(sending).resolves.toMatchObject({ status: "blocked" });
-      } else {
-        await steering.settleCommitted("input-1", row, async () => anchor);
-        await result;
-        await expect(sending).resolves.toMatchObject({ status: "settled" });
-      }
-      expect(control.read("input-1", false)).toBeUndefined();
-    },
-  );
+  it("promotes the same queued input without withdrawing it or losing Stop", async () => {
+    const { steering, frames, options, receive, abort } = setup();
+    steering.attach((frame) => frames.push(frame) > 0, true, true);
+    const result = steering.messageInjection.queueMessage(
+      "correction",
+      { ...options, steeringTiming: "after-tool" },
+      () => {},
+    );
+    await vi.waitFor(() => expect(frames).toHaveLength(1));
+    expect(frames[0]?.payload).toHaveProperty("steeringTiming", "after-tool");
+    receive("queued");
+    const control = steering.messageInjection.steerNow;
+    expect(control.read("input-1", false)?.status).toBe("available");
+    expect(control.send("input-1").status).toBe("interrupted");
+    expect(control.read("input-1", false)).toBeUndefined();
+    expect(frames[1]).toEqual({
+      type: "event",
+      event: "worker.turn.steer.now",
+      payload: { runId: "run-1", runEpoch: 3, steerIdentity: "input-1" },
+    });
+    abort.abort();
+    expect(frames[2]?.event).toBe("worker.turn.steer.withdraw");
+    receive("withdrawn");
+    await expect(result).rejects.toMatchObject({ runtimeReason: "source_cancelled" });
+  });
 
   it("delivers a double click once and settles both from one receipt", async () => {
     const { steering, frames, options, send, sent } = setup();
@@ -492,7 +485,7 @@ describe("worker turn steering", () => {
       return { ...context, result };
     };
     const reattach = (steering: ReturnType<typeof setup>["steering"], receipts = true) => {
-      const frames: (WorkerTurnSteerFrame | WorkerTurnSteerWithdrawFrame)[] = [];
+      const frames: (WorkerTurnSteerFrame | WorkerTurnSteerControlFrame)[] = [];
       const detach = steering.attach((frame) => frames.push(frame) > 0, receipts);
       return { frames, detach };
     };

@@ -209,7 +209,7 @@ export type ReplyBackendMessageInjectionV2 = {
   isAvailable(): boolean;
   steerNow?: {
     read(queueIdentity: string, queuedFollowup?: boolean): ReplySteerNowState | undefined;
-    send(queueIdentity: string): ReplySteerNowResult | Promise<ReplySteerNowResult>;
+    send(queueIdentity: string): ReplySteerNowResult;
   };
   /** @deprecated Use queueMessageAsync with fresh policy preparation. Supported through 2026-12-31. Removal in the first January 2027 stable release. */
   queueMessage(
