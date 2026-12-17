@@ -670,44 +670,47 @@ describe("session-store-runtime", () => {
     { combined: true, write: "prepare" },
     { combined: false, write: "apply" },
     { combined: false, write: "prepare" },
-  ])("restores the saved topic after a local edit without delivery ($write, combined=$combined)", async ({ combined, write }) => {
-    const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
-    const latest = { ...scope, readConsistency: "latest" } as const;
-    const read = (accountId: string) =>
-      getSessionEntryAsync({
-        ...latest,
-        threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+  ])(
+    "restores the saved topic after a local edit without delivery ($write, combined=$combined)",
+    async ({ combined, write }) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const latest = { ...scope, readConsistency: "latest" } as const;
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...latest,
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      await seedMirroredTopic(scope.sessionKey);
+      const delivery = (await read("alerts"))?.delivery;
+      expect(delivery?.kind).toBe("external");
+      const clear = { delivery: { kind: "none" } } as const;
+      if (!combined) {
+        await applySessionEntryPatch({ ...scope, patch: clear });
+      }
+      const patch = { topicName: "Offline", ...(combined ? clear : {}) };
+      if (write === "apply") {
+        await applySessionEntryPatch({ ...scope, patch });
+      } else {
+        await prepareSessionEntryPatch({ ...scope, prepare: () => patch });
+      }
+      expect.soft(loadInternalSessionEntry(scope)).toMatchObject({
+        topicName: "Offline",
+        topicNameRoute: null,
+        topicNameSource: "explicit",
       });
-    await seedMirroredTopic(scope.sessionKey);
-    const delivery = (await read("alerts"))?.delivery;
-    expect(delivery?.kind).toBe("external");
-    const clear = { delivery: { kind: "none" } } as const;
-    if (!combined) {
-      await applySessionEntryPatch({ ...scope, patch: clear });
-    }
-    const patch = { topicName: "Offline", ...(combined ? clear : {}) };
-    if (write === "apply") {
-      await applySessionEntryPatch({ ...scope, patch });
-    } else {
-      await prepareSessionEntryPatch({ ...scope, prepare: () => patch });
-    }
-    expect.soft(loadInternalSessionEntry(scope)).toMatchObject({
-      topicName: "Offline",
-      topicNameRoute: null,
-      topicNameSource: "explicit",
-    });
-    expect.soft((await read("alerts"))?.topicName).toBe("Budget");
-    expect.soft((await read("work"))?.topicName).toBeUndefined();
-    await applySessionEntryPatch({ ...scope, patch: { delivery } });
-    const restored = await getSessionEntryAsync(latest);
-    expect.soft(restored?.topicName).toBe("Budget");
-    expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, restored)).toBe("Budget");
-    expect.soft((await read("alerts"))?.topicName).toBe("Budget");
-    expect.soft((await read("work"))?.topicName).toBeUndefined();
-    expect.soft(loadInternalSessionEntry(scope)?.otherThreadTitles).toEqual({
-      unattributed: { topicName: "Offline", topicNameSource: "explicit" },
-    });
-  });
+      expect.soft((await read("alerts"))?.topicName).toBe("Budget");
+      expect.soft((await read("work"))?.topicName).toBeUndefined();
+      await applySessionEntryPatch({ ...scope, patch: { delivery } });
+      const restored = await getSessionEntryAsync(latest);
+      expect.soft(restored?.topicName).toBe("Budget");
+      expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, restored)).toBe("Budget");
+      expect.soft((await read("alerts"))?.topicName).toBe("Budget");
+      expect.soft((await read("work"))?.topicName).toBeUndefined();
+      expect.soft(loadInternalSessionEntry(scope)?.otherThreadTitles).toEqual({
+        unattributed: { topicName: "Offline", topicNameSource: "explicit" },
+      });
+    },
+  );
 
   it.each(["apply", "prepare"])(
     "binds a local replacement without transferring an unattributed title (%s)",

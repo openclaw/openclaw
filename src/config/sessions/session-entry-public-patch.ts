@@ -91,9 +91,11 @@ export function preserveGenerationPrivateFields(
   const route = snapshot || includesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
   const scoped = Boolean(
     topicNameRoute !== undefined ||
-      otherThreadTitles ||
-      route ||
-      (writesDelivery && (snapshot || includesTitle) && sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
+    otherThreadTitles ||
+    route ||
+    (writesDelivery &&
+      (snapshot || includesTitle) &&
+      sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
   );
   const scopedSnapshot = Boolean(
     (snapshot && (scoped || publicPatch.topicNameRoute !== undefined)) ||
