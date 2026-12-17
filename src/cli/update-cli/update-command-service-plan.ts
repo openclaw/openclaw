@@ -155,10 +155,10 @@ export function inspectedUpdateUserUnit(
   inspection?: Pick<GatewayServiceState, "systemdInstallation" | "command">,
 ) {
   const installation = inspection?.systemdInstallation;
-  return installation?.kind === "user" && inspection?.command
+  return installation?.kind === "user"
     ? {
         unitName: installation.user.unitName,
-        savedUnit: inspection.command.environment?.OPENCLAW_SYSTEMD_UNIT,
+        savedUnit: inspection?.command?.environment?.OPENCLAW_SYSTEMD_UNIT,
       }
     : undefined;
 }
@@ -423,7 +423,11 @@ export async function readManagedGatewayServiceForUpdate(
     let service: ReturnType<typeof resolveGatewayService> | undefined;
     try {
       service = resolveGatewayService();
-      const state = await readGatewayServiceStateForUpdate(service, env);
+      const identity = resolveGatewayServiceInspectionIdentity(env);
+      const state = await readGatewayServiceStateForUpdate(service, identity);
+      if (identity !== env) {
+        assertGatewayServiceManagementAllowedForUpdate(env, state);
+      }
       if (!state.command) {
         return null;
       }
@@ -508,16 +512,12 @@ export async function resolveManagedServicePackageUpdatePlan(params: {
   if (!isGatewayServiceManagementAllowedForUpdate(process.env)) {
     return plan;
   }
-  const identity = resolveGatewayServiceInspectionIdentity(process.env);
-  const inspected = await readManagedGatewayServiceForUpdate(identity);
+  const inspected = await readManagedGatewayServiceForUpdate(process.env);
   if (inspected?.systemdInstallation?.kind === "user") {
-    if (identity !== process.env) {
-      assertGatewayServiceManagementAllowedForUpdate(process.env, inspected);
-    }
     if (
       inspected.verdict.refreshDefinition &&
       inspected.systemdInstallation.user.unitName ===
-        resolveLegacyGatewayProfileUnit(identity.OPENCLAW_PROFILE)
+        resolveLegacyGatewayProfileUnit(process.env.OPENCLAW_PROFILE)
     ) {
       assertLegacySystemdLauncher(inspected.command);
     }

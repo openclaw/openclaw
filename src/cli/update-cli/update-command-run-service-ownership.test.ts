@@ -364,6 +364,18 @@ it.each([
         ),
       ).toEqual(before);
     }
+    if (scenario === "unloaded-local") {
+      const unchanged = snapshot();
+      vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", "openclaw-caller.service");
+      vi.spyOn(shared, "resolveUpdateRoot").mockResolvedValue(root);
+      await expect(prepareUpdateCommand({ dryRun: true })).rejects.toThrow(
+        "Unset OPENCLAW_SYSTEMD_UNIT in your shell",
+      );
+      await expect(resolveUpdateCommandAdmissionEnv({ opts: {}, root })).rejects.toThrow(
+        "Unset OPENCLAW_SYSTEMD_UNIT in your shell",
+      );
+      expect(snapshot()).toEqual(unchanged);
+    }
     for (const method of ["stage", "install", "uninstall", "start", "stop", "restart"] as const) {
       expect(service[method]).not.toHaveBeenCalled();
     }
