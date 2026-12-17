@@ -358,6 +358,7 @@ export async function prepareSessionWorktree(params: {
     if (earlyPrompt && previewSource && params.onPreview) {
       const view = await prepareCheckoutPreview({
         repository: previewSource,
+        sessionId: target.entry?.sessionId,
         commit: params.checkoutCommit,
         cfg: params.cfg,
         env,

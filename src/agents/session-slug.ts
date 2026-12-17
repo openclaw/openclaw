@@ -173,6 +173,13 @@ export function createSessionSlug(isTaken?: (id: string) => boolean): string {
   return createUniqueSlug(SLUG_NOUNS, isTaken);
 }
 
+export function crustaceanSlugFromSeed(seed: number): string {
+  const adjective = SLUG_ADJECTIVES[seed % SLUG_ADJECTIVES.length];
+  const noun =
+    CRUSTACEAN_NOUNS[Math.floor(seed / SLUG_ADJECTIVES.length) % CRUSTACEAN_NOUNS.length];
+  return `${adjective}-${noun}`;
+}
+
 export function createCrustaceanSlug(isTaken?: (id: string) => boolean): string {
   return createUniqueSlug(CRUSTACEAN_NOUNS, isTaken);
 }

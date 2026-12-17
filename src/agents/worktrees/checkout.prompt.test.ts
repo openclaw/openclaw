@@ -3,8 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { prepareCheckoutPreview } from "./checkout-preview.js";
 import { addManagedWorktree } from "./checkout.js";
 import { requireGit } from "./git.js";
+import { resolveRepository } from "./repository-paths.js";
 import { useManagedWorktreeTestRepository } from "./service.test-support.js";
 
 const initialize = useManagedWorktreeTestRepository();
@@ -81,6 +83,26 @@ beforeEach(async () => {
 });
 
 afterEach(() => vi.unstubAllEnvs());
+
+it("keeps the session path when a read starts without cached files", async () => {
+  const repository = await resolveRepository(repo);
+  const readPath = async (sessionId: string) => {
+    await using view = await prepareCheckoutPreview({
+      repository,
+      sessionId,
+      commit,
+      cfg: { worktreeRoot: root },
+      env: process.env,
+    });
+    if (!view) {
+      throw new Error("Expected a committed read preview");
+    }
+    return view.directory;
+  };
+  const first = await readPath("session-one");
+  expect(await readPath("session-two")).not.toBe(first);
+  expect(await readPath("session-one")).toBe(first);
+});
 
 it.each(["lf", "crlf"])("preserves %s prompt bytes and stat data after checkout", async (eol) => {
   await write(".gitattributes", `* text=auto eol=${eol}\n`);

@@ -7,7 +7,7 @@ import { isPathInside } from "../../infra/path-guards.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { projectKeyFromOrigin } from "../project-memory-scope.js";
-import { createCrustaceanSlug } from "../session-slug.js";
+import { crustaceanSlugFromSeed } from "../session-slug.js";
 import { resolveWorktreeBase } from "./base-ref.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
 import { prepareWorktreePromptFiles } from "./checkout-inputs.js";
@@ -56,6 +56,7 @@ export async function prepareCheckoutPreview(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   suggestedName?: string;
+  sessionId?: string;
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }) {
@@ -77,7 +78,12 @@ export async function prepareCheckoutPreview(params: {
           params.signal,
           params.assertCurrent,
         ));
-  const id = cached?.id ?? randomUUID();
+  const id =
+    cached?.id ??
+    (params.sessionId
+      ? createHash("sha256").update(params.sessionId).digest("hex").slice(0, 8) +
+        randomUUID().slice(8)
+      : randomUUID());
   const { name, worktreePath: directory } =
     cached ??
     (await prepareWorktreeDestination({
@@ -85,7 +91,8 @@ export async function prepareCheckoutPreview(params: {
       configuredRoot: params.cfg.worktreeRoot,
       repository,
       gitInventory: await readWorktreeGitInventory(repository.repoRoot),
-      suggestedName: params.suggestedName ?? createCrustaceanSlug(),
+      suggestedName:
+        params.suggestedName ?? crustaceanSlugFromSeed(Number.parseInt(id.slice(0, 8), 16)),
       worktreeId: id,
     }));
   params.assertCurrent?.();
