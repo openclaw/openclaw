@@ -55,7 +55,7 @@ type Receipt = {
 type Outcome = {
   result?: string;
   received: boolean;
-  receiptResults: Set<string | undefined>;
+  confirmedResults: Set<string | undefined>;
 };
 type ReceiptPosition = {
   runId: string;
@@ -117,6 +117,15 @@ export class CodexNativeSubagentDeliveryReceipts {
 
   received(runId: string): boolean {
     return this.positions.get(runId)?.outcome?.received === true;
+  }
+
+  confirmDelivery(runId: string): string[] {
+    const outcome = this.positions.get(runId)?.outcome;
+    if (outcome?.result === undefined || outcome.confirmedResults.has(outcome.result)) {
+      return [];
+    }
+    outcome.confirmedResults.add(outcome.result);
+    return this.match();
   }
 
   pendingPeers(runId: string): ReadonlySet<string> {
@@ -300,7 +309,7 @@ export class CodexNativeSubagentDeliveryReceipts {
     }
     const outcome: Outcome = (position.outcome ??= {
       received: false,
-      receiptResults: new Set<string | undefined>(),
+      confirmedResults: new Set<string | undefined>(),
     });
     if (result !== undefined) {
       outcome.result = receiptResultKey(result);
@@ -359,11 +368,12 @@ export class CodexNativeSubagentDeliveryReceipts {
         continue;
       }
       receipt.requiresResult ||= matches.length > 1;
+      if (matches.some(({ outcome }) => outcome?.confirmedResults.has(receipt.result))) {
+        this.pending.splice(index, 1);
+        continue;
+      }
       const eligible = matches.filter(
-        ({ outcome }) =>
-          outcome?.result === undefined ||
-          outcome.result === receipt.result ||
-          outcome.receiptResults.has(receipt.result),
+        ({ outcome }) => outcome?.result === undefined || outcome.result === receipt.result,
       );
       const match = eligible[0];
       const id = match && live.get(match);
@@ -375,7 +385,6 @@ export class CodexNativeSubagentDeliveryReceipts {
       }
       if (
         match?.canonicalRunId &&
-        !match.outcome?.receiptResults.has(receipt.result) &&
         eligible.some((entry) => entry.canRestoreAlone) &&
         eligible.some(
           (entry) =>
@@ -403,17 +412,11 @@ export class CodexNativeSubagentDeliveryReceipts {
         continue;
       }
       const outcome = match?.outcome;
-      if (
-        !id ||
-        !outcome ||
-        (outcome.result === undefined &&
-          !outcome.receiptResults.has(receipt.result) &&
-          receipt.requiresResult)
-      ) {
+      if (!id || !outcome || (outcome.result === undefined && receipt.requiresResult)) {
         index += 1;
         continue;
       }
-      outcome.receiptResults.add(receipt.result);
+      outcome.confirmedResults.add(receipt.result);
       if (!outcome.received) {
         outcome.received = true;
         received.push(id);

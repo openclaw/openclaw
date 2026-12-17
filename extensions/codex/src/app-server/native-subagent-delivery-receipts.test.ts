@@ -330,6 +330,34 @@ describe("native subagent delivery receipts", () => {
     },
   );
 
+  it.each(["before", "after"])(
+    "resolves a duplicate when delivery is confirmed %s the wait",
+    (when) => {
+      const receipts = new CodexNativeSubagentDeliveryReceipts();
+      const childThreadId = "child-thread";
+      const first = { runId: "first", childThreadId, nativeTurnId: "one", canRestoreAlone: true };
+      const second = { runId: "second", childThreadId, nativeTurnId: "two" };
+      receipts.reserve([second, first]);
+      receipts.record(first.runId, [childThreadId], "same");
+      receipts.record(second.runId, [childThreadId], "same");
+      if (when === "before") {
+        expect(receipts.confirmDelivery(first.runId)).toEqual([]);
+      }
+      expect(receipts.observe(waitReceipt("same"))).toEqual([]);
+      expect(receipts.awaitingReceipt(second.runId, childThreadId, false)).toBe(when === "after");
+      if (when === "after") {
+        expect(receipts.confirmDelivery(first.runId)).toEqual([]);
+      }
+      expect(receipts.pendingPeers(second.runId).size).toBe(0);
+      expect(receipts.awaitingReceipt(second.runId, childThreadId, false)).toBe(false);
+      expect(receipts.received(first.runId)).toBe(false);
+      expect(receipts.received(second.runId)).toBe(false);
+      expect(receipts.reserve([second, first], [second.runId, first.runId])).toEqual([]);
+      expect(receipts.observe(waitReceipt("same", "again"))).toEqual([]);
+      expect(receipts.awaitingReceipt(second.runId, childThreadId, false)).toBe(false);
+    },
+  );
+
   it("remembers accepted native renderings", () => {
     const receipts = new CodexNativeSubagentDeliveryReceipts();
     receipts.track("first-run", ["child-thread"]);

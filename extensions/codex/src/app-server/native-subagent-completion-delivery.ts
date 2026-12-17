@@ -266,6 +266,7 @@ export class CodexNativeSubagentCompletionDelivery {
           await this.dependencies.abandon(state, child, assertCurrent);
         } else if (outcome === "consumed") {
           child.pendingCompletion = undefined;
+          this.applyReceipts(state, child.deliveryReceipts.confirmDelivery(child.runId));
         }
         this.dependencies.unregisterChild(child);
       },

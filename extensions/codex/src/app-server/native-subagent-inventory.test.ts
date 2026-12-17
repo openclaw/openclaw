@@ -1254,9 +1254,14 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
-  it.each(["Native result", "Different result"])(
-    "keeps a separately restored successor deliverable after a repeated wait (%s)",
-    async (message) => {
+  it.each([
+    { firstDelivery: "wait", message: "Native result" },
+    { firstDelivery: "wait", message: "Different result" },
+    { firstDelivery: "announcement", message: "Native result" },
+    { firstDelivery: "announcement", message: "Different result" },
+  ])(
+    "matches a wait for a separately restored successor after $firstDelivery ($message)",
+    async ({ firstDelivery, message }) => {
       const f = await detachedAssignment();
       const client = createClient();
       client.setThreadRead(
@@ -1267,10 +1272,17 @@ describe("native pending assignment inventory through registered monitor admissi
       onTestFinished(() => closeAssignment(first, client));
       await first.ready;
       first.bindTurn("parent-turn");
-      await completeInForeground(client);
+      const announced = firstDelivery === "announcement";
+      if (announced) {
+        await completeChild(client, "Native result");
+      } else {
+        await completeInForeground(client);
+      }
       await submitFollowup(client);
       await client.startTurn("followup-turn");
       await first.unregister();
+      const firstResults = announced ? ["Native result"] : [];
+      expect(f.deliver.mock.calls.map(([input]) => input.result)).toEqual(firstResults);
       expect(await f.assignments()).toMatchObject([{ nativeTurnId: "followup-turn" }]);
       client.setThreadRead(
         "child-thread",
@@ -1296,13 +1308,15 @@ describe("native pending assignment inventory through registered monitor admissi
         message === "Native result"
           ? [["codex-thread:child-thread:turn:followup-turn", message]]
           : [];
-      expect(f.deliver.mock.calls.map(([input]) => [input.childSessionKey, input.result])).toEqual(
-        expected,
-      );
+      expect(
+        f.deliver.mock.calls
+          .slice(firstResults.length)
+          .map(([input]) => [input.childSessionKey, input.result]),
+      ).toEqual(expected);
       expect(await f.assignments()).toEqual([]);
       expect(await f.submissions()).toEqual([]);
       await f.settle(createClient());
-      expect(f.deliver).toHaveBeenCalledTimes(expected.length);
+      expect(f.deliver).toHaveBeenCalledTimes(firstResults.length + expected.length);
     },
   );
 
@@ -2378,33 +2392,39 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  async function restoreActiveSuccessor(order: string) {
+    const f = await fixture();
+    const { recorded, second } = initialAndRecorded(f);
+    const earlier = {
+      ...recorded,
+      runId: "codex-thread:child-thread:turn:first-turn",
+      nativeTurnId: "first-turn",
+    };
+    for (const row of order === "ordered" ? [earlier, second] : [second, earlier]) {
+      await f.record(row);
+    }
+    const client = createClient();
+    client.setThreadRead("child-thread", emptyHistory());
+    const parent = await f.register(client);
+    onTestFinished(() => closeAssignment(parent, client));
+    await parent.ready;
+    parent.bindTurn("parent-turn");
+    assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
+    await parent.unregister();
+    expect(await f.assignments()).toEqual([second]);
+    client.setThreadRead(
+      "child-thread",
+      threadRead({ turnId: second.nativeTurnId, status: "inProgress", threadStatus: "active" }),
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([earlier.runId]);
+    return { f, client, earlier, second, recorded };
+  }
+
   it.each(["ordered", "reversed"])(
     "uses the active turn after delivering its saved predecessor (%s)",
     async (order) => {
-      const f = await fixture();
-      const { recorded, second } = initialAndRecorded(f);
-      const earlier = {
-        ...recorded,
-        runId: "codex-thread:child-thread:turn:first-turn",
-        nativeTurnId: "first-turn",
-      };
-      for (const row of order === "ordered" ? [earlier, second] : [second, earlier]) {
-        await f.record(row);
-      }
-      const client = createClient();
-      client.setThreadRead("child-thread", emptyHistory());
-      const parent = await f.register(client);
-      onTestFinished(() => closeAssignment(parent, client));
-      await parent.ready;
-      parent.bindTurn("parent-turn");
-      assert(await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}));
-      await parent.unregister();
-      expect(await f.assignments()).toEqual([second]);
-      client.setThreadRead(
-        "child-thread",
-        threadRead({ turnId: second.nativeTurnId, status: "inProgress", threadStatus: "active" }),
-      );
-      await vi.advanceTimersByTimeAsync(2_000);
+      const { f, client, earlier, second, recorded } = await restoreActiveSuccessor(order);
       const read = vi.fn(() => {
         throw new Error("History offline");
       });
@@ -2417,6 +2437,34 @@ describe("native pending assignment inventory through registered monitor admissi
         [second.runId, "Worker notification"],
       ]);
       expect(await f.assignments()).toEqual([]);
+    },
+  );
+
+  it.each(["ordered", "reversed"])(
+    "keeps a successor deliverable when a new wait matches an announced reply (%s)",
+    async (order) => {
+      const { f, client, earlier, second, recorded } = await restoreActiveSuccessor(order);
+      const next = await f.register(client);
+      onTestFinished(() => closeAssignment(next, client));
+      await next.ready;
+      next.bindTurn("next-parent-turn");
+      const message = recorded.recordedCompletion.result;
+      await completeChild(client, message, second.nativeTurnId);
+      await client.item(
+        collabItem("wait", ["child-thread"], {
+          id: "fresh",
+          agentsStates: { "child-thread": { status: "completed", message } },
+        }),
+        "next-parent-turn",
+      );
+      await next.unregister();
+      expect(f.deliver.mock.calls.map(([input]) => [input.childSessionKey, input.result])).toEqual([
+        [earlier.runId, message],
+        [second.runId, message],
+      ]);
+      expect(await f.assignments()).toEqual([]);
+      await f.settle(createClient());
+      expect(f.deliver).toHaveBeenCalledTimes(2);
     },
   );
 
