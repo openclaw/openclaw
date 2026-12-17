@@ -84,9 +84,10 @@ openclaw dashboard
 
 Startup does not trigger a report job. The first scheduled run collects
 yesterday's closed report and today's partial report, plus the day before
-startup when that run falls after the next UTC midnight. Healthy closed daily
-reports are reused rather than recollected. Week and month reports use stored daily activity. Status shows the
-run, stored periods, next scheduled times, and source warnings. To request a
+startup when that run falls after the next UTC midnight. The scheduler reuses a closed daily
+report when all its sources succeeded and its GitHub organizations still match
+`github.orgs`. Week and month reports use stored daily activity. Status shows
+the run, stored periods, next scheduled times, and source warnings. To request a
 report immediately, use:
 
 ```bash
@@ -177,9 +178,10 @@ restarting the Gateway with the updated environment.
 | `github.apiBaseUrl`                 | `"https://api.github.com"` | HTTPS API base URL; set this for GitHub Enterprise Server.                                                                                |
 | `github.ignoreCommentPatterns`      | `[]`                       | Regular expression source strings. Matching issue comments and PR review comments are excluded. Invalid patterns are rejected.            |
 
-The configured HTTPS API origin (scheme, host, and port) is trusted for
-private-network access, including GitHub Enterprise Server. Redirects and
-pagination outside it remain blocked.
+For GitHub Enterprise Server, set `github.apiBaseUrl` to the direct HTTPS API
+URL. Its scheme, host, and port can reach the private network. The client
+rejects redirects and limits pagination to the configured origin and base
+path. Cloud metadata endpoints remain blocked.
 
 ### Discord
 
@@ -405,8 +407,9 @@ or rate limits recover, then refresh aggregates. After rotating a file, exec, or
 store secret, run `openclaw plugins reload team-reports`; environment changes
 require a Gateway restart with the updated environment.
 
-Repository advisories that return HTTP 403 or 404 count toward
-`advisoriesSkipped` in GitHub source stats without a warning.
+Rate-limited advisory requests wait and retry. An HTTP 403 or 404 returned to
+the advisory collector counts toward `advisoriesSkipped` in GitHub source stats
+without a warning. Other advisory errors produce warnings.
 
 Discord collection includes active and archived threads, including forum and
 media posts. Private archives require `MANAGE_THREADS` and
