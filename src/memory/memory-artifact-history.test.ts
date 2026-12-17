@@ -500,9 +500,7 @@ it.each(["replace", "retire"] as const)(
         id,
         hostRoot: mode === "replace" ? workspaceDir : null,
       });
-      expect(
-        await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null }),
-      ).toEqual([
+      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null })).toEqual([
         { relativePath: "memory/old/MEMORY.md", provenance: observation("persisted") },
       ]);
       expect(await store("workspace-resource-identities").lookup(resourceKey)).toEqual({
