@@ -11,8 +11,10 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { collectControlUiPerformanceMetrics } from "../../scripts/check-control-ui-performance.mts";
 import * as httpFixtures from "../../test/helpers/gateway-integration-fixtures.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { gzipControlUiAsset } from "../../ui/config/control-ui-gzip.ts";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
 import type { ControlUiFileRead } from "./control-ui-file.js";
 import { startControlUiFixture } from "./control-ui-fixture.test-support.js";
@@ -191,6 +193,12 @@ describe.each([
       await fs.writeFile(path.join(root, file), lazyBody);
       await fs.utimes(path.join(root, file), modifiedAt, modifiedAt);
       await fs.writeFile(path.join(root, "assets/gzip.list"), file);
+      await fs.writeFile(
+        path.join(root, "index.html"),
+        `<script type="module" src="./${file}"></script>`,
+      );
+      await fs.writeFile(path.join(root, "assets/style.css"), "body{}");
+      const { startup } = collectControlUiPerformanceMetrics(root);
       await using fixture = await startControlUiFixture({
         root: { kind, path: root, realPath: root },
       });
@@ -210,6 +218,8 @@ describe.each([
           vary: "Accept-Encoding",
         });
         expect(gunzipSync(body)).toEqual(lazyBody);
+        expect(startup.js.servedGzipBytes).toBe(body.length);
+        expect(startup.js.gzipBytes).toBe(body.length);
       }
       const read = vi.spyOn(WorkerTaskPool.prototype, "run");
       const head = await requestAsset(url, "HEAD", headers);
@@ -402,7 +412,9 @@ describe.each([
         });
         expect(response.headers["content-encoding"]).toBe(encoded ? encoding : undefined);
         const expected = encoded
-          ? (encoding === "br" ? brotliCompressSync : gzipSync)(assetBody)
+          ? encoding === "br"
+            ? brotliCompressSync(assetBody)
+            : Buffer.from(gzipControlUiAsset(assetBody))
           : assetBody;
         expect(response.headers["content-length"]).toBe(String(expected.byteLength));
         expect(body).toEqual(method === "HEAD" ? Buffer.alloc(0) : expected);

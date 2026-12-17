@@ -1,7 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { promisify } from "node:util";
-import { gzip } from "node:zlib";
 import {
   ensureControlUiAssetsBuilt,
   inspectControlUiRootAssets,
@@ -60,7 +58,6 @@ type FileRuntime = {
   pool?: WorkerTaskPool<ControlUiFileRead, ControlUiFileSnapshot | null>;
   roots: WeakMap<ControlUiRootState, RootFiles>;
 };
-const compressGzip = promisify(gzip);
 const MAX_PREPARED_BYTES = 96 * 1024 * 1024;
 const MAX_PREPARED_ENTRIES = 2_048;
 const FINGERPRINTED_ASSET_NAME = /^[A-Za-z0-9_.-]+-[A-Za-z0-9_-]{8}\.(?:js|css)$/;
@@ -277,7 +274,12 @@ export function readControlUiRootAsset(
             !requestedNames?.has(
               `${requestedName}.${encoding === "br" ? "br" : "gz"}`.toLowerCase(),
             ),
-        );
+        ) &&
+      !(
+        requestedNames?.has("gzip.list") &&
+        preferences.slice(0, identityIndex).includes("gzip") &&
+        (await gzipAssetNames(owner, root)).has(fileRel)
+      );
     const source = await read(
       location,
       "identity",
@@ -327,26 +329,10 @@ export function readControlUiRootAsset(
             (await gzipAssetNames(owner, root)).has(fileRel)))
       ) {
         owner.controller.signal.throwIfAborted();
-        const generated = await getOrCreatePromise(
-          owner.reading,
-          `gzip:${fileRel}`,
-          async () => {
-            const prepared = owner.cached.get(representationKey("gzip"));
-            if (prepared?.selected.body && sameFile(prepared.asset.file, file)) {
-              return prepared;
-            }
-            const original = file.body
-              ? file
-              : (await read(location, "identity", true, file))?.selected;
-            if (!original?.body) {
-              return null;
-            }
-            const body = await compressGzip(original.body).catch(() => null);
-            owner.controller.signal.throwIfAborted();
-            return body && publish("gzip", { ...original, size: body.length, body }, original);
-          },
-          { evictOnSettled: true },
+        const generated = await read({ ...location, gzip: true }, "gzip", true, file).catch(
+          () => null,
         );
+        owner.controller.signal.throwIfAborted();
         if (generated) {
           return generated.asset;
         }
