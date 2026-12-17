@@ -203,8 +203,9 @@ export function createWorkerGatewayToolRuntime(params: {
         .prepare(identity)
         .then(({ tools, policy, presentation, additionalInheritedToolNames: names = [] }) => {
           assertCurrent();
-          const limit = WorkerToolSurfaceSchema.properties.tools.maxItems;
-          if (limit !== undefined && tools.length > limit) {
+          const schema = WorkerToolSurfaceSchema.properties.tools;
+          const limit = "maxItems" in schema ? schema.maxItems : undefined;
+          if (typeof limit === "number" && tools.length > limit) {
             throw new Error(
               `Worker tool surface is invalid (${tools.length} tools exceed the limit of ${limit})`,
             );
