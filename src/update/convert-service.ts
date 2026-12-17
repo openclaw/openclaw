@@ -8,6 +8,7 @@ import { probeScheduledTaskExists } from "../daemon/schtasks-state-probe.js";
 import { findSystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import {
   gatewayServiceCommandMatchesRoot,
+  gatewayServiceCommandUsesTree,
   resolveServiceEntrypointIndex,
   resolveSystemdScopeFromServicePath,
 } from "../daemon/service-layout.js";
