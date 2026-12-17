@@ -106,6 +106,9 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
   const utility = readUtilityModelSetting(cfg, agentId);
   const fallbacks = resolvePreparedModelFallbackRefs(cfg, agentId);
   const utilityRefs = utility.kind === "disabled" ? [] : utility.fallbacks;
+  if (!primary && utilityRefs.length > 0) {
+    return undefined;
+  }
   fallbacks.push(...utilityRefs);
   const completion = (raw: string) =>
     resolveSimpleCompletionRef({
@@ -218,16 +221,21 @@ function aliasSelectionChanged(
     ) {
       return false;
     }
-    return (
+    if (
       unverified.has(undefined) ||
       unverified.has(agentId) ||
       !isDeepStrictEqual(
         declaredUtilityTargets(before, agentId),
         declaredUtilityTargets(after, agentId),
-      ) ||
-      ((scopes.has(undefined) || scopes.has(agentId)) &&
-        !isDeepStrictEqual(modelTargets(before, agentId), modelTargets(after, agentId)))
-    );
+      )
+    ) {
+      return true;
+    }
+    if (!scopes.has(undefined) && !scopes.has(agentId)) {
+      return false;
+    }
+    const previous = modelTargets(before, agentId);
+    return !previous || !isDeepStrictEqual(previous, modelTargets(after, agentId));
   };
   return changed() || Object.keys(after.agents?.entries ?? {}).some(changed);
 }

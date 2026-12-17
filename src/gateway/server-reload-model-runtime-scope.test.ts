@@ -201,6 +201,21 @@ it.each(["utility", "subagent"] as const)(
   },
 );
 
+it("refreshes a utility fallback whose provider is known only to the session", () => {
+  const config = (alias: string, fallbacks = ["fixture/quick"]): OpenClawConfig => ({
+    agents: { entries: { worker: { utilityModel: { fallbacks }, models: { backup: { alias } } } } },
+  });
+  const before = config("quick");
+  const after = config("renamed");
+  for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
+    expect(reload.refreshContextWindows).toBe(true);
+    expect(reload.scope.preservePluginGenerations).not.toBe(true);
+  }
+  expect(prepareReload(config("quick", []), config("renamed", [])).refreshContextWindows).toBe(
+    false,
+  );
+});
+
 it.each(["native", "explicit", "automatic"] as const)(
   "refreshes the %s route when a profile-qualified retry still selects the same model",
   (mode) => {
