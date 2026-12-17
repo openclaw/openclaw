@@ -344,7 +344,7 @@ export async function resolveMatrixIngressContent(config: {
         roomHistoryTracker.recordPending(roomId, pendingEntry, historyThreadId);
       }
     }
-    logger.info("skipping room message", { roomId, reason: "no-mention" });
+    logger.info("skipping room message", { roomId, eventId: messageId, reason: "no-mention" });
     return undefined;
   }
   if (preflightAudioTranscript) {
