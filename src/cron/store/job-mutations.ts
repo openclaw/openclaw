@@ -104,7 +104,7 @@ export function planCronJobMutation(
         result.skipped.push({ id, reason: "changed" });
       } else if (job.state.runningAtMs !== undefined) {
         result.skipped.push({ id, reason: "running" });
-      } else if (job.streamSandbox) {
+      } else if (job.streamSandbox || job.pluginCommand !== undefined) {
         result.skipped.push({ id, reason: "approval-required" });
       } else {
         try {

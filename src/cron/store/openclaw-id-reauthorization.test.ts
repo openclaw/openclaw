@@ -1,5 +1,7 @@
 import { expect, it } from "vitest";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { pluginCommandSchedule } from "../plugin-command-schedule.test-support.js";
+import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../plugin-command-schedule.types.js";
 import { resolveCronOperatorExecutionRevision } from "../service/jobs-tool-policy.js";
 import {
   makeCronStreamOperatorSnapshot,
@@ -45,6 +47,17 @@ it("checks each reviewed definition again inside the recovery transaction", () =
   };
   const jobs: CronStoredJob[] = [
     original,
+    {
+      ...original,
+      id: "command",
+      pluginCommand: pluginCommandSchedule(1),
+      payload: {
+        kind: "agentTurn",
+        message: PLUGIN_COMMAND_SCHEDULE_MESSAGE,
+        toolsAllow: ["sessions_spawn", "agents_wait"],
+      },
+      state: { pluginCommandRuns: 0 },
+    },
     { ...original, id: "changed" },
     { ...original, id: "event", schedule: { kind: "event", source: "mcp-events", options: {} } },
     { ...original, id: "running", state: { runningAtMs: 3 } },
@@ -91,6 +104,7 @@ it("checks each reviewed definition again inside the recovery transaction", () =
       { id: "disabled", enabled: false },
     ],
     skipped: [
+      { id: "command", reason: "approval-required" },
       { id: "changed", reason: "changed" },
       { id: "event", reason: "approval-required" },
       { id: "running", reason: "running" },
