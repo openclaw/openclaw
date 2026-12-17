@@ -72,6 +72,16 @@ export function prepareGatewaySessionBackgroundProcessScope(params: {
   };
 }
 
+export function sidebarChildPlacement(
+  entry: Pick<SessionEntry, "sidebarRoot" | "sidebarParentKey">,
+  parent: string,
+): boolean | undefined {
+  if (entry.sidebarRoot) {
+    return false;
+  }
+  return entry.sidebarParentKey ? entry.sidebarParentKey === parent : undefined;
+}
+
 export function matchesSessionArchiveFilter(
   entry: Pick<SessionEntry, "archivedAt">,
   archived: SessionsListParams["archived"],

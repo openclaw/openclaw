@@ -423,9 +423,9 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   const project = vi.spyOn(owner.getSessionNavigationState(), "toSidebarSession");
   owner.shouldPublishSessionData();
   const next = read();
-  expect(
-    project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
-  ).toHaveLength(0);
+  expect(project.mock.calls.filter(([row]) => roots.some((r) => r.key === row.key))).toHaveLength(
+    0,
+  );
   for (const root of roots) {
     expect(next.get(root.key)).toBe(warm.get(root.key));
   }
@@ -438,9 +438,9 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
   try {
     read();
     expect(status).not.toHaveBeenCalled();
-    expect(
-      project.mock.calls.filter(([row]) => row.sidebarRoot && roots.some((r) => r.key === row.key)),
-    ).toHaveLength(0);
+    expect(project.mock.calls.filter(([row]) => roots.some((r) => r.key === row.key))).toHaveLength(
+      0,
+    );
   } finally {
     readNavigation.mockRestore();
   }
@@ -452,9 +452,7 @@ it("reuses unchanged off-page pin trees but refreshes their descendants when the
     const projectPin = vi.spyOn(selected, "toSidebarSession");
     read();
     expect(
-      projectPin.mock.calls.filter(
-        ([row]) => row.sidebarRoot && roots.some((root) => root.key === row.key),
-      ),
+      projectPin.mock.calls.filter(([row]) => roots.some((root) => root.key === row.key)),
     ).toHaveLength(0);
   } finally {
     route.mockRestore();
@@ -516,9 +514,7 @@ it("reuses unchanged Involving me pin trees across sidebar publishes", async () 
   const project = vi.spyOn(owner.getSessionNavigationState(), "toSidebarSession");
   owner.shouldPublishSessionData();
   const next = read();
-  expect(
-    project.mock.calls.filter(([row]) => row.sidebarRoot && pins.some((p) => p.key === row.key)),
-  ).toHaveLength(0);
+  expect(project.mock.calls.filter(([row]) => pins.some((p) => p.key === row.key))).toHaveLength(0);
   for (const pin of pins) {
     expect(next.get(pin.key)).toBe(warm.get(pin.key));
   }

@@ -58,6 +58,7 @@ import {
   isFinitePositiveTimestamp,
   matchesSessionArchiveFilter,
   resolveSessionChildOwners,
+  sidebarChildPlacement,
 } from "./session-utils-core.js";
 import {
   resolveGatewaySessionDisplayName,
@@ -619,14 +620,13 @@ export function filterSessionEntries(
         continue;
       }
       const keepSpawned =
-        (opts.sidebarChildren && !entry.sidebarRoot && entry.sidebarParentKey === spawnedBy) ||
-        (!(opts.sidebarChildren && (entry.sidebarParentKey || entry.sidebarRoot)) &&
-          resolveSessionChildOwners({
-            key,
-            entry,
-            now,
-            subagentRuns: getRowContext().subagentRuns,
-          }).includes(spawnedBy));
+        (opts.sidebarChildren ? sidebarChildPlacement(entry, spawnedBy) : undefined) ??
+        resolveSessionChildOwners({
+          key,
+          entry,
+          now,
+          subagentRuns: getRowContext().subagentRuns,
+        }).includes(spawnedBy);
       if (!keepSpawned) {
         continue;
       }

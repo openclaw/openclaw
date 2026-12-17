@@ -69,6 +69,7 @@ import {
   matchesSessionArchiveFilter,
   prepareGatewaySessionBackgroundProcessScope,
   resolveSessionChildOwners,
+  sidebarChildPlacement,
 } from "./session-utils-core.js";
 import {
   applyGatewaySessionRowMode,
@@ -704,8 +705,7 @@ export function prepareProjectedSessionPresentation(
           ?.filter(
             (child) =>
               child.agentId === record.agentId &&
-              child.entry.sidebarParentKey === record.key &&
-              !child.entry.sidebarRoot &&
+              sidebarChildPlacement(child.entry, record.key) === true &&
               !excludedChildKeys?.has(child.key) &&
               (options.childArchiveFilter === undefined ||
                 matchesSessionArchiveFilter(child.entry, options.childArchiveFilter)) &&
@@ -723,8 +723,7 @@ export function prepareProjectedSessionPresentation(
       : record.materialized.source.childLinks
           ?.filter(
             (child) =>
-              child.entry.sidebarParentKey &&
-              child.entry.sidebarParentKey !== record.key &&
+              sidebarChildPlacement(child.entry, record.key) === false &&
               !excludedChildKeys?.has(child.key) &&
               (options.childArchiveFilter === undefined ||
                 matchesSessionArchiveFilter(child.entry, options.childArchiveFilter)),

@@ -659,3 +659,27 @@ it("pages children by their current controller and retains persistent children",
     },
   );
 });
+
+it("keeps promoted off-page chats out of the sidebar disclosure without dropping their original link", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg = { agents: { entries: { main: {} } } };
+    setRuntimeConfigSnapshot(cfg);
+    const parent = "agent:main:dashboard:original",
+      child = "agent:main:dashboard:child";
+    writeMain(parent, { updatedAt: 20 });
+    writeMain(child, { parentSessionKey: parent, sidebarRoot: true });
+    const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
+    try {
+      const opts = { archived: "all" as const, limit: 1 };
+      const page = await listRows(projection, opts);
+      expect(rowKeys(page)).toEqual([parent]);
+      expect(page.sessions[0]?.childSessions).toContain(child);
+      expect(
+        rowKeys(await listRows(projection, { ...opts, spawnedBy: parent, sidebarChildren: true })),
+      ).toEqual([]);
+      expect(page.sessions[0]?.sidebarMoves?.removed).toEqual([child]);
+    } finally {
+      projection.dispose();
+    }
+  });
+});
