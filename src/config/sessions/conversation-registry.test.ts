@@ -232,14 +232,21 @@ describe("conversation registry", () => {
     await closeOpenClawAgentDatabasesAsync(tempDir);
     expect(await read(base.conversationRef)).toMatchObject({
       label: "Builds",
-      importedThread: true,
+      threadSource: "imported",
       firstSeenAt: 100,
       lastSeenAt: 200,
     });
     await register({ ...base, label: "Releases" }, 300);
     const updated = await read(base.conversationRef);
     expect(updated?.label).toBe("Releases");
-    expect(updated).not.toHaveProperty("importedThread");
+    expect(updated).not.toHaveProperty("threadSource");
+    await register({ ...base, metadata: { threadSource: "observed" } }, 400);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(await read(base.conversationRef)).toMatchObject({
+      threadSource: "observed",
+      firstSeenAt: 100,
+      lastSeenAt: 400,
+    });
   });
 
   it("catalogs a directory address without inventing a model-context session", async () => {

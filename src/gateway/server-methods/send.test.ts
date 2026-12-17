@@ -832,9 +832,16 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
   });
 
-  it("reserves the topic bot before confirming a normalized send and its retry", async () => {
+  it("reserves the topic bot before confirming a normalized send and its retry", async ({
+    onTestFinished,
+  }) => {
     const context = topicRoutingContext();
-    const resolveConfirmedThread = vi.fn(() => undefined);
+    const registerThread = vi
+      .spyOn(await import("../conversation-list.js"), "registerConfirmedThread")
+      .mockImplementation(async ({ assertCurrent }) => assertCurrent());
+    onTestFinished(() => registerThread.mockRestore());
+    const entry = { kind: "group" as const, id: "-1001:topic:77", threadId: "77" };
+    const resolveConfirmedThread = vi.fn(() => entry);
     registerTopicSendPlugin({ resolveConfirmedThread });
     const result = { ok: true, chatId: "-1001", receipt: { threadId: "77" } };
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(jsonResult(result));
@@ -866,6 +873,9 @@ describe("gateway send conversation ownership", () => {
       params: { to: "-1001", threadId: "77" },
       result,
     });
+    expect(registerThread).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ agentId: "qa", accountId: "builds", entry }),
+    );
     await send("override-send", "default");
     expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
   });

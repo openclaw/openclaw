@@ -304,6 +304,7 @@ export const sendHandlers: GatewayRequestHandlers = {
         canonicalAction,
         sessionKey,
         agentId,
+        sendAgentId,
         needsDefaultTarget,
         accountId,
         effectiveAccountId,
