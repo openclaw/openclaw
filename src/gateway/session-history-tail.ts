@@ -6,6 +6,7 @@ import type {
 } from "../config/sessions/session-history-types.js";
 import { SessionTranscriptProjectionUnavailableError } from "../config/sessions/session-transcript-projection-error.js";
 import type { SessionEntry } from "../config/sessions/types.js";
+import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { resolveTranscriptPageEnd } from "../sessions/transcript-anchor-page.js";
 import type { TranscriptReadWindow } from "../sessions/transcript-read-window.js";
 import {
@@ -19,6 +20,7 @@ import {
   projectedHistoryTurnBoundary,
   createPreSessionStartAnnouncePairFilter,
 } from "./chat-display-projection.history.js";
+import { ChatTurnVisibility, isChatTurnActivity } from "./chat-turn-visibility.js";
 import type { CurrentUserProfileDisplayResolver } from "./current-user-profile-display.js";
 import type {
   SessionTranscriptPageReader,
@@ -230,6 +232,22 @@ async function readNewerChatHistoryMessages(params: {
   return page.messages.slice(anchorIndex + 1, anchorIndex + 1 + params.limit);
 }
 
+export function hasPendingChatTurnActivity(messages: unknown[]): boolean {
+  const turns = new ChatTurnVisibility();
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (isChatHistoryRecoveryUserBoundary(message)) {
+      break;
+    }
+    const runId = readSessionTranscriptRunId(message);
+    if (runId && !turns.outcome(runId) && isChatTurnActivity(message)) {
+      return true;
+    }
+    turns.observeRun(message);
+  }
+  return false;
+}
+
 export async function readChatHistoryRecoveryContext(params: {
   messages: unknown[];
   createRecovery: (messages: unknown[]) => {
@@ -289,8 +307,9 @@ export async function readChatHistoryRecoveryContext(params: {
       break;
     }
     recovery ??= params.createRecovery(params.messages);
-    recovery.append(context.slice(previousContextLength));
-    if (!recovery.pending) {
+    const chunk = context.slice(previousContextLength);
+    recovery.append(chunk);
+    if (!recovery.pending && !hasPendingChatTurnActivity(chunk)) {
       break;
     }
   }
@@ -443,7 +462,8 @@ async function readIncrementalChatHistoryTailAttempt(params: {
     if (
       recoveryContext !== undefined ||
       newestPageSeq === undefined ||
-      !result.projection.assistantErrorPending
+      (!result.projection.assistantErrorPending &&
+        !hasPendingChatTurnActivity(result.filteredRawMessages))
     ) {
       return result;
     }

@@ -7,6 +7,7 @@ import {
   extractAssistantTranscriptSourceText,
   isSilentAssistantTranscriptMessage,
   readTerminalSourceReplyDeliveryMirror,
+  resolveAssistantMessagePhase,
 } from "../shared/chat-message-content.js";
 import { isOpenClawDeliveryMirrorAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import {
@@ -18,6 +19,8 @@ import {
   isChatHistoryToolActivityBlock,
 } from "./chat-display-projection.helpers.js";
 import { projectPluginInlineView } from "./chat-display-projection.inline-view.js";
+import { mapChatDisplayMessages } from "./chat-display-projection.map.js";
+import { attachOpenClawTranscriptMeta } from "./session-transcript-entry-message.js";
 
 function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefined {
   const message = asOptionalRecord(row);
@@ -74,6 +77,9 @@ function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefine
   ) {
     return "visible";
   }
+  if (message.stopReason === "toolUse" || resolveAssistantMessagePhase(message) === "commentary") {
+    return "activity";
+  }
   const finished = message.stopReason === "stop" || message.stopReason === "end_turn";
   if (finished && message.display !== false) {
     if (isSilentAssistantTranscriptMessage(message)) {
@@ -108,9 +114,6 @@ function turnRowKind(row: unknown): "visible" | "silent" | "activity" | undefine
       );
     })
   ) {
-    return "activity";
-  }
-  if (message.stopReason === "toolUse" || message.phase === "commentary") {
     return "activity";
   }
   if (
@@ -158,4 +161,28 @@ export class ChatTurnVisibility {
 export function isChatTurnActivity(message: unknown): boolean {
   const kind = turnRowKind(message);
   return kind === "activity";
+}
+
+export function isSilentChatTurnEnd(message: unknown): boolean {
+  const stop = asOptionalRecord(message)?.stopReason;
+  return (
+    (stop === "stop" || stop === "end_turn") &&
+    Boolean(readSessionTranscriptRunId(message)) &&
+    turnRowKind(message) === "silent"
+  );
+}
+
+export function markSilentTurnActivity(messages: unknown[]): unknown[] {
+  if (messages.length < 2 || !messages.some(isSilentChatTurnEnd)) {
+    return messages;
+  }
+  const turns = new ChatTurnVisibility();
+  for (const message of messages) {
+    turns.observeRun(message);
+  }
+  return mapChatDisplayMessages(messages, (message) =>
+    turns.outcome(readSessionTranscriptRunId(message)) === "silent" && isChatTurnActivity(message)
+      ? attachOpenClawTranscriptMeta(message, { silentTurnActivity: true })
+      : message,
+  );
 }

@@ -194,6 +194,25 @@ it.each(["anchor", "tail", "offset"] as const)(
   },
 );
 
+it("keeps silent turn activity hidden when the ending falls on the next page", async () => {
+  await withHistoryState(async () => {
+    const run = { __openclaw: { runId: "background" } };
+    const { read } = await seedHistory([
+      makeMessage("Checking the reader.", { ...run, stopReason: "toolUse" }),
+      makeMessage("New reply", { __openclaw: { runId: "other" }, stopReason: "stop" }),
+      makeMessage("NO_REPLY", { ...run, stopReason: "stop" }),
+      makeMessage("New post"),
+    ]);
+    for (const selector of [{ offset: 2 }, { messageId: "message-0" }]) {
+      const page = await read({ ...selector, limit: 2 });
+      expect(page.messages).toMatchObject([
+        { __openclaw: { id: "message-0", silentTurnActivity: true } },
+        { content: "New reply" },
+      ]);
+    }
+  });
+});
+
 it.each([undefined, 0])("pages across a dense silent gap from offset %s", async (offset) => {
   await withHistoryState(async () => {
     const { read } = await seedHistory([
