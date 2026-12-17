@@ -1,38 +1,34 @@
 import { exitCliAfterOutput } from "../cli/one-shot-exit.js";
-import { LEGACY_IMPLICIT_AGENT_ID, normalizeAgentId } from "../routing/session-key.js";
 import { defaultRuntime, type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import type { DoctorDatabasePreflight } from "./doctor-database-preflight.js";
 import type { DoctorOptions } from "./doctor-prompter.js";
+import type { DoctorSessionSqliteOptions } from "./doctor-session-sqlite-types.js";
 import type { DoctorSessionSqliteReport } from "./doctor-session-sqlite.js";
 import type { DoctorSqliteMaintenanceAuthority } from "./doctor-sqlite-maintenance-lock.js";
 
 export { runDoctorProcess } from "./doctor-process.js";
 
 async function resolveExplicitSessionSqliteMaintenancePaths(
-  options: DoctorOptions,
+  sessionSqliteOptions: DoctorSessionSqliteOptions,
 ): Promise<string[]> {
-  if (!options.sessionSqliteStore) {
+  if (!sessionSqliteOptions.store) {
     return [];
   }
   const [
-    { resolveSessionStoreTargets },
+    { resolveDoctorSessionSqliteConfig, resolveDoctorSessionSqliteTargets },
     { resolveSqliteTargetFromSessionStorePath },
     { resolveSqliteDatabaseFilePaths },
   ] = await Promise.all([
-    import("../config/sessions/targets.js"),
+    import("./doctor-session-sqlite-targets.js"),
     import("../config/sessions/session-sqlite-target.js"),
     import("../infra/sqlite-files.js"),
   ]);
-  const requestedAgentId = normalizeAgentId(options.sessionSqliteAgent ?? LEGACY_IMPLICIT_AGENT_ID);
-  const targets = resolveSessionStoreTargets(
-    { agents: { entries: { [requestedAgentId]: {} } } },
-    {
-      store: options.sessionSqliteStore,
-      ...(options.sessionSqliteAgent ? { agent: options.sessionSqliteAgent } : {}),
-      ...(options.sessionSqliteAllAgents ? { allAgents: true } : {}),
-    },
-    { env: process.env },
-  );
+  const cfg = resolveDoctorSessionSqliteConfig(sessionSqliteOptions);
+  const { targets } = resolveDoctorSessionSqliteTargets({
+    ...sessionSqliteOptions,
+    cfg,
+    env: process.env,
+  });
   const protectedPaths: string[] = [];
   for (const target of targets) {
     const sqlitePath = resolveSqliteTargetFromSessionStorePath(target.storePath, {
@@ -72,19 +68,22 @@ export async function doctorCommand(
   if (options?.sessionSqlite) {
     const sessionSqliteMode = options.sessionSqlite;
     const { countBlockingSessionSqliteIssues } = await import("./doctor-session-sqlite-types.js");
+    const { resolveStrictDoctorSessionSqliteAgentId } =
+      await import("./doctor-session-sqlite-targets.js");
     const { isDestructiveDoctorSessionSqliteMode, withDoctorSqliteMaintenanceLock } =
       await import("./doctor-sqlite-maintenance-lock.js");
     const { runDoctorSessionSqlite, reconcileDoctorSessionSqlitePublication } =
       await import("./doctor-session-sqlite.js");
     const { withArtifactPreservingStateReads } =
       await import("../state/openclaw-state-db-readonly.js");
-    const sessionSqliteOptions = {
+    const sessionSqliteOptions: DoctorSessionSqliteOptions = {
       mode: sessionSqliteMode,
-      ...(options.fullIntegrityCheck ? { integrityCheck: "full" as const } : {}),
+      integrityCheck: options.integrityCheck,
       ...(options.sessionSqliteStore ? { store: options.sessionSqliteStore } : {}),
-      ...(options.sessionSqliteAgent ? { agent: options.sessionSqliteAgent } : {}),
+      ...(options.sessionSqliteAgent !== undefined ? { agent: options.sessionSqliteAgent } : {}),
       ...(options.sessionSqliteAllAgents ? { allAgents: true } : {}),
     };
+    resolveStrictDoctorSessionSqliteAgentId(sessionSqliteOptions.agent);
     const runSessionSqlite = async (authority?: DoctorSqliteMaintenanceAuthority) =>
       await runDoctorSessionSqlite(sessionSqliteOptions, authority);
     const reconcileHardlink = (filePath: string) =>
@@ -95,7 +94,10 @@ export async function doctorCommand(
             env: process.env,
             operation: `session SQLite ${sessionSqliteMode}`,
             ...(options.sessionSqliteStore
-              ? { protectedPaths: await resolveExplicitSessionSqliteMaintenancePaths(options) }
+              ? {
+                  protectedPaths:
+                    await resolveExplicitSessionSqliteMaintenancePaths(sessionSqliteOptions),
+                }
               : {}),
             ...(sessionSqliteMode !== "compact" ? { reconcileHardlink } : {}),
             run: runSessionSqlite,

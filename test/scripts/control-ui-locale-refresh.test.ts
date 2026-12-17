@@ -116,7 +116,6 @@ async function createFixture() {
   const identity = { sourceCommit, runId: "123", runAttempt: "1" };
   for (const locale of locales) {
     for (const assets of assetRoots) {
-      // Artifact transport owns opaque bytes; actual translation is proved by the finalizer suite.
       put(root, assets + "/" + locale + ".tm.jsonl", workerMemory(locale));
       put(
         root,
@@ -126,7 +125,6 @@ async function createFixture() {
     }
     await packControlUiLocaleArtifact({ root, directory, locale, identity });
   }
-  // A new finalizer checkout has canonical metadata and memory, never workers' files.
   runGit(root, ["restore", "--worktree", "--", ...assetRoots]);
   return {
     root,

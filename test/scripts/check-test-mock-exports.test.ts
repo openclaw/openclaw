@@ -22,7 +22,6 @@ describe("first-party mock export ratchet", () => {
   it("distinguishes real module pass-through, isolation, and closed or unproven factories", () => {
     const cases: [string, number][] = [
       ...[
-        'vi.mock("./value.js", () => ({ read: vi.fn() }));',
         'vi.mock("./value.js", async original => ({...original()}));',
         'vi.mock("./value.js", async original => {let result = {...await original()}; result = {}; return result;});',
         'let factory = async original => ({...await original()}); factory = () => ({}); vi.doMock("./value.js", factory);',
@@ -47,7 +46,6 @@ describe("first-party mock export ratchet", () => {
         '// mock-isolation: real module boots a database\nvi.mock("./value.js", () => ({read: vi.fn()}));',
         'const factory = async () => ({...await vi.importActual("./value.js")}); vi.mock("./value.js",factory);',
         'vi.mock("third-party", () => ({read: vi.fn()}));',
-        'const source = \'vi.mock("./value.js", () => ({}));\'; // vi.mock("./value.js", () => ({}));',
       ].map((source): [string, number] => [source, 0]),
     ];
     using parser = createNativeTypeScriptParser();

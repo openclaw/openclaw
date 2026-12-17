@@ -56,6 +56,35 @@ it("keeps completion receipts and hidden inputs out of the composer queue withou
   ).toMatchObject(expected);
 });
 
+it("shows why a queued input behind a stuck turn has not run", () => {
+  const message = { role: "user", content: [{ type: "text", text: "Are you still there?" }] };
+  const stuck = { ...input("stuck", message), stuck: true as const };
+
+  expect(buildPendingInputQueueItems([stuck, input("waiting", message)])).toMatchObject([
+    {
+      id: "pending-input:stuck",
+      sendError: "The last reply is stuck. Start a new session.",
+    },
+    { id: "pending-input:waiting", sendError: undefined },
+  ]);
+});
+
+it("shows a refused Steer ahead of the stuck notice", () => {
+  const message = { role: "user", content: [{ type: "text", text: "Are you still there?" }] };
+  const refused = {
+    ...input("refused", message),
+    stuck: true as const,
+    steerOutcome: { status: "queued" as const, reason: "unavailable" as const },
+  };
+
+  expect(buildPendingInputQueueItems([refused])).toMatchObject([
+    {
+      id: "pending-input:refused",
+      sendError: "This reply can’t take it yet. Message stays queued.",
+    },
+  ]);
+});
+
 it("retains completion receipts for transcript presentation outside the composer queue", () => {
   const receipt = { ...input("completion", completion), queued: undefined };
 

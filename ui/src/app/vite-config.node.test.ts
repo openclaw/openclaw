@@ -476,6 +476,7 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
     throw new Error("Expected one fixture build");
   }
   const files = readdirSync(path.join(outDir, "assets"));
+  const lazy = readFileSync(path.join(outDir, "assets/gzip.list"), "utf8").split("\n");
   for (const [moduleId, compressed] of [
     [chatEntry, true],
     ["/optional.js", false],
@@ -487,6 +488,7 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
       throw new Error(`Expected fixture chunk for ${moduleId}`);
     }
     expect(Buffer.byteLength(chunk.code)).toBeLessThan(4096);
+    expect(lazy.includes(chunk.fileName)).toBe(compressed);
     for (const suffix of ["br", "gz"]) {
       expect(files.includes(`${path.basename(chunk.fileName)}.${suffix}`)).toBe(compressed);
     }

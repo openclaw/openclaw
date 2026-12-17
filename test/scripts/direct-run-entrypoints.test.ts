@@ -65,7 +65,6 @@ async function implementationReadyBeforeSettlement(
   pidPath: string,
   operation: PromiseLike<unknown>,
 ): Promise<number> {
-  // Require the published PID record before reading it for termination.
   const recorded = () => existsSync(pidPath) && readFileSync(pidPath, "utf8").trim() !== "";
   await fixtureReadyBeforeSettlement(receipts, pidPath, operation, recorded);
   return Number.parseInt(readFileSync(pidPath, "utf8"), 10);
@@ -112,7 +111,6 @@ describe("script direct-run entrypoints", () => {
           }
           writeFileSync(path.join(checkoutRoot, "package.json"), '{"type":"module"}');
           writeFileSync(path.join(checkoutRoot, "pnpm-workspace.yaml"), "packages: []\n");
-          // Exercise the real entrypoint teardown without building/staging plugins.
           writeFileSync(
             path.join(checkoutRoot, "scripts/lib/dist-artifact-ownership.mts"),
             "export async function withDistArtifactOwnership(root, run) { return run(); }\n",
@@ -176,8 +174,6 @@ ${outcome === "SIGTERM" ? 'process.emit("SIGTERM");' : 'throw new Error("fixture
         const ownerPath = path.join(fixtureRoot, "owner.pid");
         const settledPath = path.join(fixtureRoot, "cleanup-settled");
         const clockPath = path.join(fixtureRoot, "supervisor-clock.mjs");
-        // Scale both owners equally: a competing 5s or 10s cutoff must still fail.
-        // Readiness and the test harness retain real time.
         writeFileSync(
           clockPath,
           `const realSetTimeout = globalThis.setTimeout;
@@ -440,7 +436,6 @@ process.exitCode = child.status ?? 1;
       mkdirSync(binDir);
       mkdirSync(home);
       mkdirSync(state);
-      // A failed version probe must fail before managed installation can download anything.
       writeFileSync(path.join(state, "tools"), "managed installation disabled for this fixture\n");
       const responses = {
         "--version": `crabbox ${fixtureVersion}`,
@@ -483,7 +478,6 @@ process.stdout.write(response + "\n");
         CRABBOX_PROVIDER: "ssh",
         OPENCLAW_CRABBOX_WRAPPER_IGNORE_REPO_BINARY: "1",
       };
-      // Preserve the real wrapper and Job lifecycle; compile its graph before the deadline.
       const result = await runNode(
         [path.resolve("scripts/crabbox-wrapper.mjs"), "--version"],
         preparedScriptWrapperEnv(
@@ -571,7 +565,6 @@ process.stdout.write(response + "\n");
 });
 
 it("retains fixture evidence when command cleanup is unconfirmed", async () => {
-  // Fault injection is limited to the receipt: real OS cleanup failure is unsafe to force.
   const failure = Object.assign(new Error("child cleanup unverified"), {
     code: "EPROCESSGROUP_CLEANUP_FAILED",
     processTreeState: "indeterminate",
@@ -603,7 +596,6 @@ it("retains fixture evidence when command cleanup is unconfirmed", async () => {
     expect(output).toContain("EPROCESSGROUP_CLEANUP_FAILED");
   } finally {
     spy.mockRestore();
-    // The real command has joined; only the injected receipt prevents removal.
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -669,7 +661,6 @@ it.each(["aggregate", "cause"] as const)(
       expect(output).toContain("joined stdout");
       expect(output).toContain("joined stderr");
     } finally {
-      // The real command joined; only the synthetic cleanup receipt retains this root.
       if (root) {
         rmSync(root, { recursive: true, force: true });
       }

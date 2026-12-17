@@ -65,17 +65,13 @@ function fixture(
     "scripts/lib/plugin-prerelease-test-plan.mts",
     "scripts/plan-release-workflow-matrix.mjs",
     "scripts/plan-targeted-docker-lane-groups.mjs",
+    "scripts/lib/update-compat-contract.mjs",
   ]);
   if (support) {
     cpSync(join(repo, "scripts/e2e/lib"), join(toolingRoot, "scripts/e2e/lib"), {
       recursive: true,
     });
-    for (const file of [
-      "update-compat-contract.mjs",
-      "openclaw-e2e-instance.sh",
-      "docker-e2e-watchdog.mjs",
-      "direct-run.mjs",
-    ]) {
+    for (const file of ["openclaw-e2e-instance.sh", "docker-e2e-watchdog.mjs", "direct-run.mjs"]) {
       copyFileSync(join(repo, "scripts/lib", file), join(toolingRoot, "scripts/lib", file));
     }
   }
@@ -246,7 +242,6 @@ describe("update-channel switch contracts", () => {
           }
         }
       }
-      // Selection follows committed source, not a dirty working-tree replacement.
       writeFileSync(join(f.selected.root, target), "throw new Error('untrusted');");
       writeFileSync(join(f.selected.root, gitRoute), "unknownContract();");
       const result = f.run(

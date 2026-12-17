@@ -43,7 +43,6 @@ export function createMergeOutcomeFixtureHarness() {
   let fixtureTemplate: ReturnType<typeof createFixtureTemplate> | undefined;
   const scripts = join(process.cwd(), "scripts");
   const wrapper = readFileSync(join(scripts, "pr"), "utf8");
-  // Generated entrypoints need the wrapper's interpreter guard before sourcing helpers.
   const shellPreambleEnd = wrapper.indexOf("\nset -euo pipefail\n");
   if (shellPreambleEnd < 0) {
     throw new Error("PR fixture requires the wrapper's strict-mode preamble boundary");
@@ -65,7 +64,6 @@ export function createMergeOutcomeFixtureHarness() {
   const unknownProjection = { mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" };
   const gitEnv = {
     PATH: process.env.PATH,
-    // Keep native Git guard policy while isolating Git's global/system configuration.
     HOME: process.env.HOME,
     XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
     GIT_CONFIG_GLOBAL: "/dev/null",
@@ -77,7 +75,6 @@ export function createMergeOutcomeFixtureHarness() {
     GIT_COMMITTER_NAME: "Merge Fixture",
     GIT_COMMITTER_EMAIL: "fixture@example.invalid",
   };
-  // Git 2.45 introduced no-lazy-fetch; older Git cannot prove offline probes.
   const supportsNoLazyFetch =
     spawnSync("git", ["--no-lazy-fetch", "--version"], { env: gitEnv }).status === 0;
 
@@ -93,7 +90,6 @@ export function createMergeOutcomeFixtureHarness() {
       const key = JSON.stringify(args);
       const cached = completed.get(key);
       if (cached) {
-        // Keep absolute Git worktree links and retained evidence paths intact.
         rmSync(cached.setup.f.root, { recursive: true, force: true });
         copyTreeCloseOnExec(cached.snapshot, cached.setup.f.root);
         cached.restoreEnvironment();
@@ -102,7 +98,6 @@ export function createMergeOutcomeFixtureHarness() {
       }
       const setup = create(...args);
       const snapshot = templateDirs.make("pr-recovery-setup-");
-      // Builders settle every command and recover failed dispatch locks before returning.
       copyTreeCloseOnExec(setup.f.root, snapshot);
       completed.set(key, {
         setup,
@@ -169,8 +164,6 @@ export function createMergeOutcomeFixtureHarness() {
     };
     prepare(head);
     const initial = {
-      // The CLI locator can use an adapter's numeric id; REST and GraphQL expose
-      // the authoritative pair independently of that projection.
       repo: {
         id: "R_kgDOQb6kRw" as string | number,
         url: "https://github.com/fixture/repo",
@@ -217,7 +210,6 @@ export function createMergeOutcomeFixtureHarness() {
       quotaAfterObservations: 0,
       quotaTriggered: false,
       quotaFailuresRemaining: null as number | null,
-      // Preserve GraphQL lifecycle fixtures through an explicit unsupported REST policy.
       restPolicy: "unsupported",
       restReadFailure: "",
       restDispatchChange: "",
@@ -330,6 +322,7 @@ export function createMergeOutcomeFixtureHarness() {
       audit: false,
       auditParent: "",
       gates: "pass",
+      reviewedHead: "",
       requiredCheckName: "CI",
       refusalCapture: "error: string rewrite protection blocked unsafe input\n",
       ciExit: 0,
@@ -1164,14 +1157,12 @@ elif [ "\${9:-}" = verify ]; then
 elif [ -n "\${5:-}" ]; then
   merge_complete 123 "$5"
 else
-  merge_run 123 "\${1:-false}" "\${2:-}" "\${3:-}" "\${4:-}" "\${6:-}" "\${7:-false}" "\${8:-}" "\${10:-}" "\${11:-false}" "\${12:-}" "\${13:-}" "\${FIXTURE_RETAIN_RESOURCES:-false}"
+  merge_run 123 "\${1:-false}" "\${2:-}" "\${3:-}" "\${4:-}" "\${6:-}" "\${7:-false}" "\${8:-}" "\${10:-}" "\${11:-false}" "\${12:-}" "\${13:-}" "\${FIXTURE_RETAIN_RESOURCES:-false}" "\${FIXTURE_REVIEWED_HEAD:-}"
 fi
 `,
       true,
     );
     const { bin } = template;
-    // The fixture isolates its environment; carry the test runner's Node 24
-    // shutdown policy through shell-launched helpers as well as the supervisor.
     template.program(
       "bin/node",
       `#!/bin/sh\nexec "$FIXTURE_NODE" ${nodeArgs.map((arg) => JSON.stringify(arg)).join(" ")} "$@"\n`,
@@ -1183,7 +1174,6 @@ fi
       ...gitEnv,
       PATH: `${bin}:${gitEnv.PATH}`,
       TMPDIR: root,
-      // Reuse compiled owner modules across native children, never mutable fixture state.
       NODE_COMPILE_CACHE: template.compileCache,
       NODE_OPTIONS: `--require ${JSON.stringify(ghPreload)}`,
       FIXTURE_STATE: statePath,
@@ -1252,6 +1242,7 @@ fi
             ...env,
             FIXTURE_REAL_GH: String(Boolean(state().quotaAt || state().restReadFailure)),
             FIXTURE_CLOCK_STEP: String(state().clockStep),
+            FIXTURE_REVIEWED_HEAD: state().reviewedHead,
             OPENCLAW_PR_MERGE_METHOD: method,
             OPENCLAW_PR_STRICT_DRIFT: state().strictDrift ? "1" : "",
           },
@@ -1290,7 +1281,6 @@ fi
     };
     const advance = (owner = "after\n", sibling = "advanced\n") => {
       const parent = git(["--git-dir=" + remote, "rev-parse", "main"]);
-      // Same-tree main advances must not become source commits within one clock second.
       const next = commit(tree(owner, sibling), [parent], "Main advance\n");
       git(["push", "-q", "origin", next + ":refs/heads/main"]);
       return next;
@@ -1355,8 +1345,6 @@ fi
       save,
       run,
       checkpointExecutionEnvironment: () => {
-        // Cached files and their execution controls form one completed setup.
-        // Restoring only files leaves hooks pointing into a removed test root.
         const checkpoint = { ...env };
         return () => {
           env = { ...checkpoint };

@@ -164,6 +164,13 @@ mixed Gateway/node versions: update either side first, and older node hosts
 continue to use status polling. A newer node advertises `workerHost.statusWait: 1`
 only to a Gateway that announces the capability. Reconnects renegotiate support.
 
+Hosted turns report a cut-off reply, an unanswered tool failure, or a turn that ended
+without an answer with the same notice or warning as Gateway-local turns when the node
+supervisor and its installed worker bundle both support `worker-terminal-evidence-v1`.
+Such a bundle also receives the turn's reply expectation, so its settled-tool recovery
+allows an intentional `NO_REPLY` only where the turn allows silence. With an older node
+or bundle, the answer is still delivered without that notice or warning.
+
 Requester-scoped background-process Stop is optional and negotiated against both
 the connected node supervisor and its installed worker bundle. An older node
 can still run an admitted turn with the same permission mode, approval policy,

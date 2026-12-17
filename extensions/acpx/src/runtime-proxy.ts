@@ -2,6 +2,7 @@ import type { AcpxRuntime as UpstreamRuntime } from "acpx/runtime";
 import { createLazyRuntimeMethodBinder } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   AcpRuntime,
+  AcpRuntimeCapabilities,
   AcpRuntimeHandle,
   AcpRuntimeTurn,
   AcpRuntimeTurnInput,
@@ -12,15 +13,25 @@ export type CompleteAcpRuntimeTurn = AcpRuntimeTurn &
 
 export type CompleteAcpRuntime = Omit<
   AcpRuntime,
-  "ensureSession" | "startTurn" | "getStatus" | "setConfigOption" | "prepareFreshSession"
+  | "ensureSession"
+  | "startTurn"
+  | "getStatus"
+  | "setConfigOption"
+  | "prepareFreshSession"
+  | "getCapabilities"
 > &
-  Required<Pick<AcpRuntime, "getCapabilities" | "setMode" | "doctor">> & {
+  Required<Pick<AcpRuntime, "setMode" | "doctor">> & {
     ensureSession(
       input: Parameters<AcpRuntime["ensureSession"]>[0] & {
         onPreflightRelease?: (release: () => Promise<void>) => void;
+        sessionOptions?: { systemPrompt?: { append: string } };
       },
     ): ReturnType<AcpRuntime["ensureSession"]>;
     startTurn(input: AcpRuntimeTurnInput): CompleteAcpRuntimeTurn;
+    getCapabilities(
+      input?: Parameters<NonNullable<AcpRuntime["getCapabilities"]>>[0],
+    ): Promise<AcpRuntimeCapabilities & { steer?: boolean }>;
+    steerTurn: UpstreamRuntime["steerTurn"];
     getStatus: UpstreamRuntime["getStatus"];
     setModel: UpstreamRuntime["setModel"];
     setConfigOption(
@@ -38,6 +49,8 @@ export type CompleteAcpRuntime = Omit<
       agentId?: string;
     }): ReturnType<UpstreamRuntime["findSession"]>;
     advertisesHttpMcp(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
+    advertisesAntigravity(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
+    advertisesSystemPromptAppend(input: { handle: AcpRuntimeHandle }): Promise<boolean>;
     shutdown(): Promise<void>;
   };
 
@@ -74,6 +87,10 @@ export function createLazyAcpRuntimeProxy(
     ownerAwareSessions: 1,
     findSession: bind((runtime) => runtime.findSession.bind(runtime)),
     advertisesHttpMcp: bind((runtime) => runtime.advertisesHttpMcp.bind(runtime)),
+    advertisesAntigravity: bind((runtime) => runtime.advertisesAntigravity.bind(runtime)),
+    advertisesSystemPromptAppend: bind((runtime) =>
+      runtime.advertisesSystemPromptAppend.bind(runtime),
+    ),
     shutdown: bind((runtime) => runtime.shutdown.bind(runtime)),
     ensureSession: bind((runtime) => runtime.ensureSession.bind(runtime)),
     startTurn(input) {
@@ -83,6 +100,7 @@ export function createLazyAcpRuntimeProxy(
       yield* (await resolveRuntime()).runTurn(input);
     },
     getCapabilities: bind((runtime) => runtime.getCapabilities.bind(runtime)),
+    steerTurn: bind((runtime) => runtime.steerTurn.bind(runtime)),
     getStatus: bind((runtime) => runtime.getStatus.bind(runtime)),
     setMode: bind((runtime) => runtime.setMode.bind(runtime)),
     setModel: bind((runtime) => runtime.setModel.bind(runtime)),

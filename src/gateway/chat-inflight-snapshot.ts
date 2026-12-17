@@ -1,10 +1,10 @@
 import type { AgentEventPayload } from "../infra/agent-events.js";
+import { nativeReplySource, type NativeReplySnapshot } from "./chat-native-reply.js";
 import { readChatRunProgressEvents } from "./server-chat-progress-snapshot.js";
 import type { ChatRunPlanSnapshot, ChatRunState } from "./server-chat-state.js";
 
-export type InFlightRunSnapshot = {
+export type InFlightRunSnapshot = NativeReplySnapshot & {
   runId: string;
-  text: string;
   textThroughEventSeq?: number;
   textFromMessage?: number | number[];
   startedAt?: number;
@@ -23,6 +23,11 @@ export function projectInFlightRunSnapshot(params: {
     ? params.captureEventSeq?.(run.liveTextGroup?.signal)
     : undefined;
   const projected = params.chatRunState.resolveBuffer(params.runId);
+  const item = run?.assistantItems?.get(run.assistantOccurrenceId);
+  const nativeReplies =
+    !run?.rawOffset && item?.start === 0 && !item.committed
+      ? item.source?.nativeReplies
+      : undefined;
   const plan = run?.planSnapshot;
   const events = readChatRunProgressEvents(
     run?.progressSnapshot,
@@ -30,6 +35,7 @@ export function projectInFlightRunSnapshot(params: {
   );
   return {
     runId: params.runId,
+    ...(nativeReplies?.size ? { [nativeReplySource]: nativeReplies } : {}),
     text: projected.suppress ? "" : projected.text,
     ...(textThroughEventSeq === undefined ? {} : { textThroughEventSeq }),
     ...(params.startedAtMs === undefined ? {} : { startedAt: params.startedAtMs }),

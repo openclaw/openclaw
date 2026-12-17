@@ -66,6 +66,9 @@ it("keeps strict legacy-user inspection on one admitted unit until its operation
   vi.spyOn(temporaryState, "resolvePreferredOpenClawTmpDir").mockReturnValue(control);
   const access = fs.access.bind(fs);
   vi.spyOn(fs, "access").mockImplementation(async (...args) => {
+    if (args[0] === "/etc/systemd/system/openclaw-gateway-lisa@gateway.service") {
+      throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    }
     if (
       ["/etc/systemd/system/", "/usr/lib/systemd/system/", "/lib/systemd/system/"].some((prefix) =>
         String(args[0]).startsWith(prefix),
@@ -78,6 +81,9 @@ it("keeps strict legacy-user inspection on one admitted unit until its operation
   exec.mockImplementation(async (command, args) => {
     if (command === "systemctl") {
       return success(args.includes("is-enabled") ? "enabled\n" : "");
+    }
+    if (command === "busctl" && args.includes("LoadUnit")) {
+      return nativeExit("", `Call failed: Unit ${args.at(-1)} not found.`, 1);
     }
     return await systemdManagerVersionProbe(command, args);
   });

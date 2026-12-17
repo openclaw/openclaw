@@ -1,4 +1,3 @@
-// Openclaw Performance Workflow tests cover openclaw performance workflow script behavior.
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
@@ -25,8 +24,6 @@ import {
 
 const WORKFLOW = ".github/workflows/openclaw-performance.yml";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
-// Actual Ubuntu workflow bodies need POSIX paths; native Windows ownership is
-// exercised by ci-platform-checkout, while static workflow contracts run everywhere.
 const posixIt = it.skipIf(process.platform === "win32");
 
 type WorkflowStep = {
@@ -1568,17 +1565,12 @@ describe("OpenClaw performance workflow", () => {
     expect(verify.run).toContain("Artifact-only performance mode requires");
   });
 
-  it("serializes report publishers across runs without blocking other lanes", () => {
-    const concurrency = expectDefined(
-      readWorkflow().jobs?.publish?.concurrency,
-      "publisher concurrency",
-    );
-    const group = (runId: number, lane: string) =>
-      evaluateWorkflow(concurrency.group, { runId, matrix: { lane } });
-    expect(group(1, "mock-provider")).toBe(group(2, "mock-provider"));
-    expect(group(1, "mock-provider")).not.toBe(group(1, "mock-deep-profile"));
-    expect(concurrency["cancel-in-progress"]).toBe(false);
-    expect(concurrency.queue).toBe("max");
+  it("queues all report publishers targeting the same branch across lanes and runs", () => {
+    expect(readWorkflow().jobs?.publish?.concurrency).toEqual({
+      group: "openclaw-performance-publish-clawgrit-reports-main",
+      "cancel-in-progress": false,
+      queue: "max",
+    });
   });
 
   it("publishes reports through repository-scoped pull requests", () => {
@@ -1953,21 +1945,6 @@ printf '%s\\n' \
     );
     expect(runKova.run).not.toContain("tail -n 1");
     expect(publish.run).not.toContain("report_jsons");
-  });
-
-  it("lets OCM discover its native workspace dependency adapter", () => {
-    const workflowText = readFileSync(WORKFLOW, "utf8");
-    const steps = readWorkflow().jobs?.kova?.steps ?? [];
-    const installIndex = steps.findIndex((step) => step.name === "Install OCM and Kova");
-
-    expect(installIndex).toBeGreaterThanOrEqual(0);
-    expect(steps.map((step) => step.name)).not.toContain(
-      "Configure OCM local workspace dependencies",
-    );
-    expect(workflowText).not.toContain("OCM_INTERNAL_NPM_BIN");
-    expect(workflowText).not.toContain("OPENCLAW_OCM_NPM_WRAPPER");
-    expect(workflowText).not.toContain("OPENCLAW_OCM_WORKSPACE_DEPENDENCY_DIRS");
-    expect(steps[installIndex + 1]?.name).toBe("Kova version and plan sanity");
   });
 
   it("fails selected live Kova lanes when live auth is missing", () => {

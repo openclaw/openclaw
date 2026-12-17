@@ -35,6 +35,8 @@ const targets = {
   },
 };
 
+export const protocolValidatorOutputs = Object.values(targets).flatMap((target) => target.outputs);
+
 function hashFiles(root, paths, filenameFilter) {
   const hash = createHash("sha256");
   const add = (relativePath) => {

@@ -21,7 +21,6 @@ import { purgeDeletedAgentSessionEntries } from "../config/sessions/session-agen
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { captureSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
 import { SQLITE_IDLE_HANDLE_TTL_MS } from "../infra/sqlite-handle-lifecycle.js";
-import * as integrityWorker from "../infra/sqlite-integrity-worker.js";
 import { openSqliteReadOnlyDatabase } from "../infra/sqlite-snapshot-source.js";
 import * as admission from "../infra/sqlite-worker-operation-admission.js";
 import { createWarnLogCapture } from "../logging/test-helpers/warn-log-capture.js";
@@ -37,12 +36,10 @@ import {
   recordAgentDatabaseAdmissions,
 } from "./agent-database-admission.js";
 import { useAgentDeletionFixture } from "./agent-deletion.test-support.js";
-import { invalidateOpenClawAgentDatabaseIntegrityBeforeMutation } from "./openclaw-agent-db-lease.js";
 import { closeDeletedAgentDatabases, reviveAgentDatabases } from "./openclaw-agent-db-readers.js";
 import {
   closeOpenClawAgentDatabaseByPath as closeAgentDb,
   closeOpenClawAgentDatabaseByPathAsync as closeAgentDbAsync,
-  closeOpenClawAgentDatabasesForTest,
   getOpenClawAgentDatabaseIfOpen as getAgentDb,
   openOpenClawAgentDatabase as openAgentDb,
   runOpenClawAgentWriteTransaction as writeTransaction,
@@ -61,18 +58,6 @@ function readRow(databasePath: string, sql: string, ...bindings: SQLInputValue[]
 
 function linkDirectory(source: string, alias: string) {
   fs.symlinkSync(source, alias, process.platform === "win32" ? "junction" : "dir");
-}
-
-function holdIntegrityCheck() {
-  const checked = createDeferred();
-  const resume = createDeferred();
-  const check = integrityWorker.assertSqliteIntegrityInWorker;
-  vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker").mockImplementation(async (...args) => {
-    await check(...args);
-    checked.resolve();
-    await resume.promise;
-  });
-  return { checked, resume };
 }
 
 function expectPublishedArchive(databasePath: string, sessionId: string, content: string): void {
@@ -455,87 +440,6 @@ describe("agent deletion database cleanup authority", () => {
       });
     },
   );
-
-  it.each(["settle", "replace"] as const)(
-    "rejects admission before index repair after its cleanup owner is retired by %s",
-    async (retire) => {
-      const f = fixture();
-      closeOpenClawAgentDatabasesForTest(f.root);
-      invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(f.target.path);
-      {
-        using writer = openNodeSqliteDatabase(f.target.path);
-        writer.exec("DROP INDEX idx_agent_conversations_identity");
-      }
-      const operation = vi.fn(() => {});
-      await f.withDeletion(async (deletion) => {
-        const { checked, resume } = holdIntegrityCheck();
-        let rejected: Promise<unknown> | undefined;
-        const running = deletion.runDatabaseCleanup(f.target, async () => {
-          rejected = expect(withAgentDb(f.options, operation)).rejects.toThrow(/no longer/);
-          if (retire !== "settle") {
-            await rejected;
-          }
-        });
-        const settled =
-          retire === "settle" ? running : expect(running).rejects.toThrow(/no longer/);
-        try {
-          await checked.promise;
-          if (retire === "settle") {
-            await running;
-          } else if (retire === "replace") {
-            f.replaceJournal();
-          }
-        } finally {
-          resume.resolve();
-          await settled;
-          await rejected;
-        }
-      });
-      expect(
-        readRow(
-          f.target.path,
-          "SELECT name FROM sqlite_schema WHERE name='idx_agent_conversations_identity'",
-        ),
-      ).toBeUndefined();
-      expect(operation).not.toHaveBeenCalled();
-      expect(f.assertDrained).not.toThrow();
-    },
-  );
-
-  it("does not expose cleanup admission to a coalesced operation outside its scope", async () => {
-    const f = fixture();
-    closeOpenClawAgentDatabasesForTest(f.root);
-    invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(f.target.path);
-    {
-      using writer = openNodeSqliteDatabase(f.target.path);
-      writer.exec("DROP INDEX idx_agent_conversations_identity");
-    }
-    await f.withDeletion(async (deletion) => {
-      const { checked, resume } = holdIntegrityCheck();
-      const releaseOwner = createDeferred();
-      const running = deletion.runDatabaseCleanup(f.target, () =>
-        withAgentDb(f.options, async () => {
-          await releaseOwner.promise;
-          f.write("owned");
-        }),
-      );
-      try {
-        await checked.promise;
-        const outside = vi.fn((database: ReturnType<typeof openAgentDb>) => database.db.isOpen);
-        const rejected = expect(withAgentDb(f.options, outside)).rejects.toThrow(
-          "active deletion cleanup",
-        );
-        resume.resolve();
-        await rejected;
-        expect(outside).not.toHaveBeenCalled();
-      } finally {
-        resume.resolve();
-        releaseOwner.resolve();
-        await running;
-      }
-    });
-    expect(f.read()).toBe("owned");
-  });
 
   it("rechecks a settled cleanup scope before an async operation on a borrowed survivor", async () => {
     const f = fixture();

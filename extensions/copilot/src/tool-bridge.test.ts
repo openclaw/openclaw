@@ -125,6 +125,23 @@ describe("createCopilotToolBridge", () => {
     expect(createOpenClawCodingTools).toHaveBeenCalledTimes(0);
   });
 
+  it("offers a supplied scribe its exact tool names on Copilot", async () => {
+    const granted = ["knowledge_status", "skills_read", "write"];
+    const bridge = await bridgeWithTools(makeTools(...granted, "apply_patch"), {
+      ...searchAttempt,
+      toolsAllow: [],
+      exactToolGrant: { mode: "exact", allow: granted },
+    });
+    expect(bridge.promptToolPolicy.apply().callableToolNames.toSorted()).toEqual(
+      granted.toSorted(),
+    );
+    expect(
+      bridge.promptToolPolicy.apply({ toolsAllow: ["skills_read", "apply_patch"] })
+        .callableToolNames,
+    ).toEqual(["skills_read"]);
+    expect(bridge.promptToolPolicy.apply({ toolsAllow: [] }).callableToolNames).toEqual([]);
+  });
+
   it("filters the hidden tool_search catalog before compacting narrowed tools", async () => {
     const opts = await captureOptions(
       { attemptParams: { ...searchAttempt, toolsAllow: ["read"] } },
@@ -374,13 +391,13 @@ describe("createCopilotToolBridge", () => {
         workspaceDir,
       });
       try {
-        const { tools } = result.promptToolPolicy.apply();
+        const { tools, callableToolNames } = result.promptToolPolicy.apply();
         expect(tools.map((tool) => tool.name)).toEqual(
-          expect.arrayContaining(["read", "apply_patch", "write"]),
+          expect.arrayContaining(["read", "apply_patch", "write", "ask_user"]),
         );
-        expect(tools.map((tool) => tool.name)).not.toContain("ask_user");
+        expect(callableToolNames).not.toContain("ask_user");
         const outputPath = path.join(workspaceDir, "denied.txt");
-        for (const denied of ["exec", "process", "write", "edit"]) {
+        for (const denied of ["exec", "process", "write", "edit", "ask_user"]) {
           await expect(
             invoke(sdkToolNamed(result, denied), {
               path: outputPath,
@@ -460,6 +477,28 @@ describe("createCopilotToolBridge", () => {
 });
 
 describe("createCopilotToolBridge tool conversion", () => {
+  it("preserves dispatch details for the host while sending text to the SDK", async () => {
+    const toolName = "dispatch_action";
+    const text = "copilot-live-smoke:phase-1-green";
+    const content = [{ type: "text", text }];
+    const sourceResult = {
+      content,
+      details: { tool: { name: "live_echo" }, result: { content } },
+    };
+    const onAgentToolResult = vi.fn();
+    const tool = await toSdk(makeTool({ name: toolName }, sourceResult), { onAgentToolResult });
+
+    await expect(invoke(tool, {})).resolves.toMatchObject({
+      resultType: "success",
+      textResultForLlm: text,
+    });
+    expect(onAgentToolResult).toHaveBeenCalledWith({
+      toolName,
+      isError: false,
+      result: sourceResult,
+    });
+  });
+
   it("bounds an oversized tool result before the SDK sees it", async () => {
     const full = [...Array.from({ length: 6_000 }, (_, i) => `row ${i}`), "LAST-ROW"].join("\n");
     const sourceTool = makeTool({}, { content: [{ type: "text", text: full }], details: {} });

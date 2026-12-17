@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-// Check Openclaw Package Tarball tests cover check openclaw package tarball script behavior.
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -565,8 +564,6 @@ syncBuiltinESMExports();
     checkCraftedTarball(entries, error);
   });
 
-  // Keep the two Unicode spellings in separate extraction roots because some
-  // filesystems treat them as the same file.
   it.each([
     "package/reserved|pipe.txt",
     "package/reserved<less.txt",
@@ -582,7 +579,6 @@ syncBuiltinESMExports();
     const extractedRoot = join(root, "extracted");
     mkdirSync(extractedRoot);
     extractSync({ file: tarball, cwd: extractedRoot, platform: "win32" });
-    // Read the reserved-character mapping from disk, not from the key under test.
     const extractedKeys = listFilesRecursively(extractedRoot).map((file) =>
       file.replaceAll(sep, "/").normalize("NFC").toLowerCase(),
     );
