@@ -39,8 +39,6 @@ scenario:
       - --env
       - OPENCLAW_LIVE_MODEL_TIMEOUT_MS=45000
       - --require-any
-      - ZAI_API_KEY
-      - --require-any
-      - Z_AI_API_KEY
+      - ZAI_API_KEY,Z_AI_API_KEY
       - --artifact-base
       - ${outputDir}

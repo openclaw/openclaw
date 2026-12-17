@@ -89,7 +89,6 @@ export function createLiveSuitePlan(options: LiveSuiteOptions) {
   if (filter) {
     const ids = new Set([
       ...(options.includeRepoE2e ? ["openshell-e2e"] : []),
-      ...(options.includeLiveSuites && !options.liveModelsOnly ? ["live-cache"] : []),
       ...runnable.flatMap((suite) => [suite.row.suite_id, suite.suiteGroup ?? []].flat()),
     ]);
     if (!ids.has(filter)) {

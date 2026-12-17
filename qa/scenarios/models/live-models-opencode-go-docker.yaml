@@ -39,8 +39,6 @@ scenario:
       - --env
       - OPENCLAW_LIVE_MODEL_TIMEOUT_MS=45000
       - --require-any
-      - OPENCODE_API_KEY
-      - --require-any
-      - OPENCODE_ZEN_API_KEY
+      - OPENCODE_API_KEY,OPENCODE_ZEN_API_KEY
       - --artifact-base
       - ${outputDir}

@@ -12,7 +12,7 @@ const MAX_LOG_BYTES = 8 * 1024 * 1024;
 type LiveSuiteOptions = {
   artifactBase: string;
   env: Record<string, string>;
-  requiredCredentials: string[];
+  requiredCredentials: string[][];
   scenarioId: string;
   script?: string;
   shard?: string;
@@ -56,7 +56,7 @@ export function parseLiveSuiteOptions(
         return [entry.slice(0, separator), entry.slice(separator + 1)];
       }),
     ),
-    requiredCredentials: values["require-any"],
+    requiredCredentials: values["require-any"].map((names) => names.split(",")),
     scenarioId,
     script,
     shard,
@@ -100,9 +100,16 @@ async function main(argv: string[]) {
     },
   });
   const startedAt = Date.now();
-  const { requiredCredentials } = options;
-  if (requiredCredentials.length > 0 && !requiredCredentials.some((name) => process.env[name])) {
-    const details = `${scenario.title} needs one of: ${requiredCredentials.join(", ")}`;
+  const missing = options.requiredCredentials.filter(
+    (names) => !names.some((name) => process.env[name]),
+  );
+  if (missing.length > 0) {
+    const details = missing
+      .map(
+        (names) =>
+          `${scenario.title} needs ${names.length > 1 ? "one of: " : ""}${names.join(", ")}`,
+      )
+      .join("; ");
     process.stderr.write(`${details}\n`);
     await writer.write({ details, durationMs: 1, status: "fail" });
     return 1;

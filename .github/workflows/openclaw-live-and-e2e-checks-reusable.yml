@@ -1192,112 +1192,6 @@ jobs:
           PUBLISHED_UPGRADE_SURVIVOR_BASELINES: ${{ needs.validate_selected_ref.outputs.upgrade_baselines }}
         run: node scripts/plan-release-workflow-matrix.mjs >> "$GITHUB_OUTPUT"
 
-  validate_release_live_cache:
-    name: ${{ inputs.test_runtime == 'bun' && 'validate_release_live_cache (Bun advisory)' || 'validate_release_live_cache' }}
-    needs: validate_selected_ref
-    if: (!inputs.prepare_only) && inputs.include_live_suites && !inputs.live_models_only && (inputs.live_suite_filter == '' || inputs.live_suite_filter == 'live-cache')
-    runs-on: &linux_runner_medium >-
-      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
-      toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
-      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') }}
-    timeout-minutes: 30
-    env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-      OPENCLAW_LIVE_CACHE_TEST: "1"
-      OPENCLAW_LIVE_TEST: "1"
-    steps:
-      - name: Checkout selected ref
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate_selected_ref.outputs.selected_sha }}
-          fetch-depth: 1
-
-      - name: Setup Node environment
-        uses: ./.github/actions/setup-node-env
-        with:
-          cache-mode: restore
-          node-version: ${{ env.NODE_VERSION }}
-          install-bun: "true"
-
-      - name: Validate live cache credentials
-        run: |
-          set -euo pipefail
-          if [[ -z "${OPENAI_API_KEY:-}" ]]; then
-            echo "Missing OPENAI_API_KEY secret for live-cache validation." >&2
-            exit 1
-          fi
-          if [[ -z "${ANTHROPIC_API_KEY:-}" ]]; then
-            echo "Missing ANTHROPIC_API_KEY secret for live-cache validation." >&2
-            exit 1
-          fi
-
-      - &download_test_bun
-        name: Download Bun test runtime
-        id: test_bun_download
-        if: inputs.test_runtime == 'bun'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.validate_selected_ref.outputs.test_bun_artifact_id }}
-          path: ${{ runner.temp }}/test-bun-runtime
-
-      - &activate_test_bun
-        name: Activate Bun test runtime
-        if: steps.test_bun_download.outcome == 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bun_dir="$(mktemp -d "$RUNNER_TEMP/openclaw-test-bun.XXXXXX")"
-          tar -xzf "$RUNNER_TEMP/test-bun-runtime/test-bun.tar.gz" -C "$bun_dir"
-          "$bun_dir/bun" --version
-          "$bun_dir/bun" --revision
-          echo "$bun_dir" >> "$GITHUB_PATH"
-
-      - name: Verify live prompt cache floors
-        env:
-          OPENCLAW_VITEST_RUNTIME: ${{ inputs.test_runtime }}
-        run: |
-          set -euo pipefail
-          mkdir -p .artifacts/live-cache
-          timeout --foreground --kill-after=30s 8m pnpm test:live:cache -- \
-            --reporter=default \
-            --reporter=json \
-            --outputFile.json=.artifacts/live-cache/cache-floors.vitest.json \
-            2>&1 | tee .artifacts/live-cache/cache-floors.log
-
-      - name: Verify live prompt prefix reuse
-        run: |
-          set -euo pipefail
-          mkdir -p .artifacts/live-cache
-          timeout --foreground --kill-after=30s 8m node --import ./scripts/tsx.mjs scripts/e2e/anthropic-cache-live.mts \
-            2>&1 | tee .artifacts/live-cache/prefix-reuse.log
-
-      - name: Verify live agent prompt prefix reuse
-        env:
-          OPENCLAW_LIVE_ANTHROPIC_CACHE_MODEL: claude-sonnet-5
-          OPENCLAW_VITEST_RUNTIME: ${{ inputs.test_runtime }}
-        run: |
-          set -euo pipefail
-          mkdir -p .artifacts/live-cache
-          timeout --foreground --kill-after=30s 8m pnpm test:live \
-            src/agents/embedded-agent-runner.cache.live.test.ts \
-            --testNamePattern 'release prompt-prefix gate' \
-            --reporter=default \
-            --reporter=json \
-            --outputFile.json=.artifacts/live-cache/agent-prefix-reuse.vitest.json \
-            2>&1 | tee .artifacts/live-cache/agent-prefix-reuse.log
-
-      - name: Upload live cache diagnostics
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: live-cache-${{ needs.validate_selected_ref.outputs.selected_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: .artifacts/live-cache/
-          retention-days: 14
-          if-no-files-found: warn
-
   validate_repo_e2e_gateway:
     name: Gateway E2E${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
     needs: validate_selected_ref
@@ -1382,8 +1276,26 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           install-bun: "true"
 
-      - *download_test_bun
-      - *activate_test_bun
+      - name: Download Bun test runtime
+        id: test_bun_download
+        if: inputs.test_runtime == 'bun'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.validate_selected_ref.outputs.test_bun_artifact_id }}
+          path: ${{ runner.temp }}/test-bun-runtime
+
+      - &activate_test_bun
+        name: Activate Bun test runtime
+        if: steps.test_bun_download.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun_dir="$(mktemp -d "$RUNNER_TEMP/openclaw-test-bun.XXXXXX")"
+          tar -xzf "$RUNNER_TEMP/test-bun-runtime/test-bun.tar.gz" -C "$bun_dir"
+          "$bun_dir/bun" --version
+          "$bun_dir/bun" --revision
+          echo "$bun_dir" >> "$GITHUB_PATH"
+
 
       - name: Install OpenShell CLI
         if: |
@@ -3571,7 +3483,11 @@ jobs:
     name: Native live suites (${{ matrix.label }})${{ inputs.test_runtime == 'bun' && ' (Bun advisory)' || '' }}
     needs: [validate_selected_ref, plan_release_workflow_matrices]
     if: (!inputs.prepare_only) && inputs.include_live_suites && needs.plan_release_workflow_matrices.outputs.live_native_suites != '[]'
-    runs-on: *linux_runner_medium
+    runs-on: &linux_runner_medium >-
+      ${{ inputs.runner_group != '' && fromJSON(format('{{"group":{0},"labels":{1}}}',
+      toJSON(inputs.runner_group), toJSON(inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404'))) || (inputs.use_github_hosted_runners && 'ubuntu-24.04' ||
+      vars.OPENCLAW_CI_RUNNER_BACKEND == 'boat' && 'boat' || 'blacksmith-2vcpu-ubuntu-2404') }}
     timeout-minutes: ${{ matrix.timeout_minutes }}
     strategy:
       fail-fast: false
@@ -3701,6 +3617,7 @@ jobs:
           printf 'ZAI_API_KEY=%s\nZ_AI_API_KEY=\n' "$ZAI_CODING_API_KEY" >> "$GITHUB_ENV"
 
       - name: Hydrate live auth/profile inputs
+        if: matrix.suite_id != 'live-cache'
         run: bash scripts/ci-hydrate-live-auth.sh
 
       - name: Download Bun test runtime

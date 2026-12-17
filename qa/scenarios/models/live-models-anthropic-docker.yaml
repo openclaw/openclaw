@@ -40,12 +40,6 @@ scenario:
       - --env
       - OPENCLAW_LIVE_MODEL_TIMEOUT_MS=45000
       - --require-any
-      - ANTHROPIC_OAUTH_TOKEN
-      - --require-any
-      - ANTHROPIC_API_KEY
-      - --require-any
-      - ANTHROPIC_API_KEY_OLD
-      - --require-any
-      - ANTHROPIC_API_TOKEN
+      - ANTHROPIC_OAUTH_TOKEN,ANTHROPIC_API_KEY,ANTHROPIC_API_KEY_OLD,ANTHROPIC_API_TOKEN
       - --artifact-base
       - ${outputDir}

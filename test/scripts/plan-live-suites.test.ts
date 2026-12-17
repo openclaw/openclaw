@@ -1,8 +1,14 @@
-import { describe, expect, it } from "vitest";
+import { spawnSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { createLiveSuitePlan } from "../../scripts/plan-live-suites.mts";
 import { selectFrozenCodexLiveSuites } from "../../scripts/resolve-frozen-codex-live-suite.mjs";
 import { parseLiveSuiteOptions } from "../e2e/qa-lab/runtime/live-suite.ts";
+import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { liveSuiteOptions } from "./live-suite-options.test-support.ts";
+
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
 type Options = Parameters<typeof createLiveSuitePlan>[0];
 
@@ -21,10 +27,10 @@ function plan(overrides: Partial<Options> = {}) {
 
 describe("live suite plan", () => {
   it.each([
-    ["beta", 3, 0, 2],
-    ["minimum", 3, 0, 2],
-    ["stable", 14, 0, 15],
-    ["full", 27, 8, 25],
+    ["beta", 4, 0, 2],
+    ["minimum", 4, 0, 2],
+    ["stable", 15, 0, 15],
+    ["full", 28, 8, 25],
   ])("selects the %s profile", (releaseProfile, native, media, docker) => {
     const selected = plan({ releaseProfile });
     expect([selected.native.length, selected.media.length, selected.docker.length]).toEqual([
@@ -92,9 +98,11 @@ describe("live suite plan", () => {
       const focused = plan({ liveSuiteFilter: filter });
       expect([...focused.native, ...focused.media, ...focused.docker], filter).toHaveLength(count);
     }
-    for (const filter of ["openshell-e2e", "live-cache"]) {
-      expect(plan({ liveSuiteFilter: filter })).toEqual({ native: [], media: [], docker: [] });
-    }
+    expect(plan({ liveSuiteFilter: "openshell-e2e" })).toEqual({
+      native: [],
+      media: [],
+      docker: [],
+    });
   });
 
   it.each<Partial<Options> & { liveSuiteFilter: string }>([
@@ -184,8 +192,13 @@ describe("live suite plan", () => {
     }
     expect(liveSuiteOptions("live-models-moonshot-docker")).toMatchObject({
       script: "scripts/test-live-models-docker.sh",
-      requiredCredentials: ["MOONSHOT_API_KEY", "KIMI_API_KEY"],
+      requiredCredentials: [["MOONSHOT_API_KEY", "KIMI_API_KEY"]],
       env: { OPENCLAW_LIVE_PROVIDERS: "moonshot", OPENCLAW_LIVE_MODELS: "modern" },
+    });
+    expect(liveSuiteOptions("live-cache")).toMatchObject({
+      script: "scripts/e2e/live-cache-proofs.sh",
+      requiredCredentials: [["OPENAI_API_KEY"], ["ANTHROPIC_API_KEY"]],
+      env: { OPENCLAW_LIVE_CACHE_TEST: "1", OPENCLAW_LIVE_TEST: "1" },
     });
     for (const id of ["deepseek-glm", "smoke"]) {
       expect(
@@ -198,5 +211,42 @@ describe("live suite plan", () => {
         OPENCLAW_QA_LIVE_SOURCE_ROOT: "/candidate",
       }).sourceRoot,
     ).toBe("/candidate");
+  });
+
+  it.each([
+    ["nothing", 3, 0],
+    ["cache-floors.vitest.json", 1, 23],
+    ["anthropic-cache-live.mts", 2, 23],
+    ["release prompt-prefix gate", 3, 23],
+  ])("stops the live cache proofs when %s fails", (failing, commands, status) => {
+    const root = tempDirs.make("live-cache-proofs-");
+    const calls = path.join(root, "calls");
+    writeFileSync(calls, "");
+    const stub = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$CALLS"
+[[ "$*" != *"$FAILING"* ]] || exit 23
+`;
+    for (const [name, body] of [
+      ["pnpm", stub],
+      ["node", stub],
+      [
+        "timeout",
+        '#!/usr/bin/env bash\nwhile [[ "$1" == --* ]]; do shift; done\nshift\nexec "$@"\n',
+      ],
+    ] as const) {
+      writeFileSync(path.join(root, name), body, { mode: 0o755 });
+    }
+    const result = spawnSync("bash", [path.resolve("scripts/e2e/live-cache-proofs.sh")], {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        PATH: `${root}:/usr/bin:/bin`,
+        CALLS: calls,
+        FAILING: failing,
+        OPENCLAW_LIVE_SHARD_REPORT_DIR: path.join(root, "reports"),
+      },
+    });
+    expect(result.status, result.stderr).toBe(status);
+    expect(readFileSync(calls, "utf8").trim().split("\n")).toHaveLength(commands);
   });
 });

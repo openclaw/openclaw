@@ -11182,11 +11182,13 @@ describe("package artifact reuse", () => {
       "Checkout trusted live shard harness",
       "Setup Node environment",
       "Setup trusted release harness",
-      "Hydrate live auth/profile inputs",
       "Run ${{ matrix.label }}",
     ]) {
       expect(workflowStep(nativeLiveJob, stepName).if).toBeUndefined();
     }
+    expect(workflowStep(nativeLiveJob, "Hydrate live auth/profile inputs").if).toBe(
+      "matrix.suite_id != 'live-cache'",
+    );
     for (const job of [
       nativeLiveJob,
       workflowJob(LIVE_E2E_WORKFLOW, "validate_live_media_provider_suites"),
@@ -11219,10 +11221,7 @@ describe("package artifact reuse", () => {
     expect(mediaStepNames.indexOf(chromiumInstall.name)).toBeLessThan(
       mediaStepNames.indexOf("Hydrate live auth/profile inputs"),
     );
-    expectTextToIncludeAll(workflow, [
-      "LIVE_SUITE_FILTER: ${{ inputs.live_suite_filter }}",
-      "timeout --foreground --kill-after=30s 8m pnpm test:live:cache",
-    ]);
+    expectTextToIncludeAll(workflow, ["LIVE_SUITE_FILTER: ${{ inputs.live_suite_filter }}"]);
     expect(workflow).not.toContain("OPENCLAW_LIVE_CLI_BACKEND_USE_CI_SAFE_CODEX_CONFIG=1");
     expect(workflow).not.toContain('service_tier=\\"fast\\"');
     expect(workflow).not.toContain("OPENCLAW_LIVE_CLI_BACKEND_ARGS=");
