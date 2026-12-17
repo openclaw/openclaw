@@ -1,10 +1,12 @@
 import {
   GOOGLE_REQUEST_BYTES_EXCLUSIVE,
   GOOGLE_VIDEO_SLOT_OMISSION,
+  reportProviderRequestTooLarge,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
 
 export function assertGoogleRequestSize(bytes: number): void {
   if (bytes >= GOOGLE_REQUEST_BYTES_EXCLUSIVE) {
+    reportProviderRequestTooLarge();
     throw new Error(
       `Google request body must be smaller than ${GOOGLE_REQUEST_BYTES_EXCLUSIVE} bytes`,
     );

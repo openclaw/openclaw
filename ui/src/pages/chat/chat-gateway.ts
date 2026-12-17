@@ -100,11 +100,16 @@ export function handleChatGatewayEvent(
       : incoming.message;
   const displayEvent =
     displayMessage === incoming.message ? incoming : { ...incoming, message: displayMessage };
-  const recordingError =
-    displayEvent.state === "error" &&
-    displayEvent.errorDetail?.providerRuntimeFailureKind === "dictation_too_large"
-      ? t("chat.sendErrors.dictationSizeRejected")
+  const failure =
+    displayEvent.state === "error"
+      ? displayEvent.errorDetail?.providerRuntimeFailureKind
       : undefined;
+  const recordingError =
+    failure === "dictation_context_too_large"
+      ? t("chat.sendErrors.dictationContextRejected")
+      : failure === "dictation_too_large"
+        ? t("chat.sendErrors.dictationSizeRejected")
+        : undefined;
   const payload = recordingError
     ? { ...displayEvent, errorMessage: recordingError }
     : displayEvent.state === "aborted" && displayEvent.stopReason === "auth-revoked"
@@ -183,7 +188,7 @@ export function handleChatGatewayEvent(
     payload.runId && authoritativeHistoryAppliedForRun(state, payload.runId) && sessionMatches,
   );
   if (
-    (recordingError || !sessionMatches || (state.chatRunId && !activeRunMatches)) &&
+    (recordingError || !sessionMatches || !activeRunMatches) &&
     payload.state !== "delta" &&
     payload.state !== "status"
   ) {

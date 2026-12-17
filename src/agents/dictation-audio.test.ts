@@ -11,6 +11,8 @@ import type { StreamFn } from "@openclaw/llm-core";
 import { Type } from "typebox";
 import { afterEach, expect, it, vi } from "vitest";
 import "../llm/ai-transport-host.js";
+import { projectChatErrorDetail } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
@@ -386,7 +388,7 @@ it("compacts before dictation and after a settled tool, then answers without rep
     },
   );
 });
-it("enforces Google's exclusive byte limit after adding dictation audio", async () => {
+it("reports the cause when the Google request exceeds its limit before or after adding audio", async () => {
   const received: number[] = [];
   await withDictationReceiver(
     (body, res) => {
@@ -423,15 +425,36 @@ it("enforces Google's exclusive byte limit after adding dictation audio", async 
               )
             ).result(),
           );
-          return { ...delivery, error: result.errorMessage };
+          const failure = result.errorMessage;
+          let failureKind: unknown;
+          if (failure) {
+            createAgentLifecycleTerminalBackstop({
+              runId: turn.runId,
+              sessionKey: turn.sessionKey,
+              getLifecycleGeneration: () => "generation",
+              resolveTerminationFields: () => ({}),
+              onTerminalEvent: ({ data }) => {
+                failureKind = projectChatErrorDetail(
+                  data.errorObservation,
+                )?.providerRuntimeFailureKind;
+              },
+            }).emit("error", new Error(failure));
+          }
+          return { confirmed: delivery.confirmed, failureKind, error: failure };
         });
       };
       const success = { confirmed: true, error: undefined };
       expect(await send(0)).toEqual(success);
       const padding = 20_000_000 - received[0]!;
+      expect(await send(20_000_000)).toEqual({
+        confirmed: false,
+        failureKind: "dictation_context_too_large",
+        error: expect.stringContaining("Google request body must be smaller than 20000000 bytes"),
+      });
+      expect(received).toHaveLength(1);
       expect(await send(padding)).toEqual({
         confirmed: false,
-        tooLarge: true,
+        failureKind: "dictation_too_large",
         error: expect.stringContaining("Google request body must be smaller than 20000000 bytes"),
       });
       expect(received).toHaveLength(1);

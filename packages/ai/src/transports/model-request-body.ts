@@ -100,7 +100,7 @@ export function inheritAudioInputStream<T extends StreamFn>(
   return wrapper;
 }
 
-const REQUEST_BODY = Symbol("modelRequestBody");
+const REQUEST_BODY = Symbol.for("openclaw.ai.modelRequestBody");
 const payloadObservers = new WeakMap<object, { wrapped?: object; isObserver?: () => boolean }>();
 
 export function markModelPayloadObserver<T extends object>(

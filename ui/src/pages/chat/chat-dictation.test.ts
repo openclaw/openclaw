@@ -15,7 +15,7 @@ import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-ac
 import { handleSendChat } from "./chat-send-submit.ts";
 import { selectChatInputDisplay } from "./history-merge.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
-import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
+import { reconcileChatRunFromSessionRow, reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 
 useChatSendBrowserFixture();
 
@@ -182,7 +182,36 @@ it("keeps text beside a newer draft when history confirms a send with a lost ack
   expect(host.chatMessage).toBe("Newer draft");
 });
 
-it("keeps a late size rejection distinct from an uncertain delivery", async () => {
+it.each(["final", "error"] as const)(
+  "does not infer delivery from an idle snapshot before %s",
+  (state) => {
+    const sessionKey = "agent:main:idle";
+    const runId = "finishing";
+    const host = makeChatHost({
+      sessionKey,
+      chatRunId: runId,
+      chatMessage: "",
+      requestHandlers: {},
+    });
+    trackDictationTurn(host, runId, sessionKey, undefined, "Original words");
+    reconcileChatRunFromSessionRow(host, {
+      key: sessionKey,
+      kind: "direct",
+      updatedAt: 1,
+      hasActiveRun: false,
+    });
+    expect(host.chatMessage).toBe("");
+    expect(host.chatError).toBeFalsy();
+    handleChatGatewayEvent(host, { sessionKey, runId, state });
+    expect(host.chatMessage).toBe(state === "error" ? "Original words" : "");
+    expect(host.chatQueue).toEqual([]);
+  },
+);
+
+it.each([
+  ["dictation_too_large", "didn’t fit"],
+  ["dictation_context_too_large", "too large even without audio"],
+])("keeps a late size rejection distinct from an uncertain delivery: %s", async (kind, reason) => {
   const send = vi.fn().mockResolvedValue({ status: "started", runId: "large" });
   const host = makeChatHost({
     chatMessage: "Original words",
@@ -193,10 +222,10 @@ it("keeps a late size rejection distinct from an uncertain delivery", async () =
     state: "error",
     sessionKey: host.sessionKey,
     runId: "large",
-    errorDetail: { providerRuntimeFailureKind: "dictation_too_large" },
+    errorDetail: { providerRuntimeFailureKind: kind },
   });
   expect(host.chatMessage).toBe("Original words");
-  expect(host.chatError).toContain("didn’t fit");
+  expect(host.chatError).toContain(reason);
   await resumeStoredChatOutboxes(host);
   expect(send).toHaveBeenCalledTimes(1);
   await handleSendChat(host);

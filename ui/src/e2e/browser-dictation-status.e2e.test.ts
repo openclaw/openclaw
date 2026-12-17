@@ -702,11 +702,14 @@ suite.define(() => {
     "keeps long dictation whole and asks before sending without audio: %s",
     (choice) =>
       suite.withPage({ permissions: ["microphone"] }, async ({ page }) => {
+        const words = "Please keep the last part of this recording too.";
         const frames = 61;
         const audioBytes = Math.ceil((44 + 512 + frames * 8192) / 3) * 4;
         const { gateway, textarea, admit, emit, close } = await openDictation(page, {
           ...(choice === "keep" ? { maxPayload: 512 * 1024 } : {}),
-          ...(choice === "frame" ? { maxPayload: audioBytes } : {}),
+          ...(choice === "frame"
+            ? { maxPayload: audioBytes + Buffer.byteLength(JSON.stringify(words)) }
+            : {}),
           methodResponses: {
             "chat.dictationSupport": {
               supported: true,
@@ -742,7 +745,6 @@ suite.define(() => {
             append({ inputBuffer: { getChannelData: () => samples } });
           }
         }, frames);
-        const words = "Please keep the last part of this recording too.";
         await emit(words);
         await expectDraft(textarea, words);
         await button(page, choice === "text" ? "Send" : "Stop and keep text", true).click();

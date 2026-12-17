@@ -115,6 +115,7 @@ type RunLifecycleHost = ToolStreamState &
   };
 
 type ReconcileOptions = {
+  inferredIdle?: boolean;
   outcome?: ChatRunUiStatus["phase"];
   sessionStatus?: TerminalSessionRunStatus;
   errorMessage?: string;
@@ -537,7 +538,9 @@ function applyChatRunLifecycle(host: RunLifecycleHost, options: ReconcileOptions
     clearRunIndicators(host, runId);
   }
   if (options.outcome && runId) {
-    settleDictationTurn(host, { runId, sessionKey, agentId, outcome: options.outcome });
+    if (!options.inferredIdle) {
+      settleDictationTurn(host, { runId, sessionKey, agentId, outcome: options.outcome });
+    }
     retireToolStreamLiveState(host, runId);
   }
   if (options.clearLocalRun) {
@@ -724,6 +727,7 @@ export function reconcileChatRunFromSessionRow(
   }
   reconcileChatRunLifecycle(host, {
     outcome: row.status === "done" ? "done" : "interrupted",
+    inferredIdle: row.lastRunId !== runId || row.status === undefined || row.status === "running",
     sessionStatus: row.status === "running" || row.status === undefined ? "killed" : row.status,
     errorMessage,
     suppressErrorNotice: row.suppressErrorNotice,

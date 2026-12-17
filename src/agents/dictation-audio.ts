@@ -1,4 +1,3 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import {
   resolveAudioInputApi,
   resolveAudioInputCapability,
@@ -9,6 +8,7 @@ import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEnabledDebugProxySettings } from "../proxy-capture/env.js";
+import { AsyncContext } from "../shared/async-context.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { modelTransportRoutesPhysicallyMatch } from "./model-compat-catalog.js";
 
@@ -19,20 +19,21 @@ type Attempt = Run & {
   replayCurrentTranscript?: true | "with_tool_failure_instruction";
   skipPreparedUserTurnMessage?: boolean;
 };
-type Delivery = { confirmed: boolean; tooLarge?: true };
+type Delivery = { confirmed: boolean; sizeFailure?: "context" | "audio" };
 export type DictationAudioSupport = false | { maxRequestBytes?: number };
 type Route = Pick<Model, "api" | "baseUrl" | "provider" | "id"> & {
   audio: NonNullable<ReturnType<typeof resolveAudioInputCapability>>;
 };
 type Pending = Turn & { delivery: Delivery; route?: Route; phase?: "started" | "continuing" };
 const turns = new Map<string, Pending>();
-const request = new AsyncLocalStorage<{
+const request = new AsyncContext<{
   turn: Pending;
+  confirm: () => void;
   transcript: string;
   body?: Uint8Array;
   onBytes?: (bytes: number) => void;
   sent?: boolean;
-}>();
+}>(Symbol.for("openclaw.dictationRequest"));
 
 function unavailable(): never {
   throw new Error("Dictation audio could not be delivered. Send the transcript again as text.");
@@ -45,6 +46,15 @@ function current(run: Run) {
 
 export function isDictationRun(run: Run) {
   return current(run) !== undefined;
+}
+
+export function dictationSizeFailure(run: Run) {
+  const failure = current(run)?.delivery.sizeFailure;
+  return failure === "context"
+    ? "dictation_context_too_large"
+    : failure === "audio"
+      ? "dictation_too_large"
+      : undefined;
 }
 
 export function allowDictationRecovery(run: Run, settledRunTools: boolean) {
@@ -365,7 +375,18 @@ export function withDictationRequest<T>(
     unavailable();
   }
   turn.phase = "started";
-  return request.run({ turn, transcript: transcript.trim() }, send);
+  return request.run(
+    {
+      turn,
+      transcript: transcript.trim(),
+      confirm: () => {
+        if (current(turn) === turn) {
+          turn.delivery.confirmed = true;
+        }
+      },
+    },
+    send,
+  );
 }
 
 export function dictationBodyObserver() {
@@ -379,11 +400,14 @@ export function dictationBodyObserver() {
     : undefined;
 }
 
-export function claimDictationBody(
-  model: Model,
-  init: RequestInit | undefined,
-  assertSize?: (bytes: number) => void,
-) {
+export function reportProviderRequestTooLarge(): void {
+  const scope = request.getStore();
+  if (scope) {
+    scope.turn.delivery.sizeFailure = scope.sent ? "audio" : "context";
+  }
+}
+
+export function claimDictationBody(model: Model, init: RequestInit | undefined) {
   const scope = request.getStore();
   if (!scope) {
     return undefined;
@@ -406,18 +430,8 @@ export function claimDictationBody(
   const encoded = turn.route.audio.encode(body, turn.wavBase64, scope.transcript) ?? unavailable();
   turn.wavBase64 = "";
   scope.onBytes?.(encoded.byteLength);
-  try {
-    assertSize?.(encoded.byteLength);
-  } catch (error) {
-    turn.delivery.tooLarge = true;
-    throw error;
-  }
   return {
     body: encoded,
-    confirm: () => {
-      if (current(turn) === turn) {
-        turn.delivery.confirmed = true;
-      }
-    },
+    confirm: scope.confirm,
   };
 }
