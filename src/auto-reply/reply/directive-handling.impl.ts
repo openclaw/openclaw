@@ -447,6 +447,8 @@ export async function handleDirectiveOnly(
       touchedSessionFields.push("modelFallback");
     }
     if (modelSelection) {
+      delete sessionEntry.modelFallback;
+      touchedSessionFields.push("modelFallback");
       if (speedModelChanged && (params.persistenceState || !directives.hasFastDirective)) {
         delete sessionEntry.fastMode;
         if (!touchedSessionFields.includes("fastMode")) {
