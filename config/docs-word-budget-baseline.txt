@@ -105,7 +105,7 @@ docs/gateway/config-agents/models.md	35
 docs/gateway/config-browser-ui-desktop.md	35
 docs/gateway/config-cloud-workers.md	36
 docs/gateway/config-extensions.md	33
-docs/gateway/config-gateway.md	78
+docs/gateway/config-gateway.md	79
 docs/gateway/config-hooks.md	38
 docs/gateway/config-tools/github-identity.md	92
 docs/gateway/configuration/hot-reload.md	51
