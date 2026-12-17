@@ -24,6 +24,8 @@ export function referencesSession(
 export const PROMOTION_MARKER = /^\s*<!--\s*openclaw-memory-promotion:([^\n]*?)\s*-->\s*$/u;
 const LINEAGE_MARKER = /^\s*<!--\s*openclaw-memory-lineage:[^\n]*?-->\s*$/u;
 
+const MARKDOWN_THEMATIC_BREAK = /^ {0,3}(?:(?:-[ \t]*){3,}|(?:_[ \t]*){3,}|(?:\*[ \t]*){3,})\r?$/u;
+
 export function scrubMemoryContent(params: {
   content: string;
   entryKeys: ReadonlySet<string>;
@@ -73,7 +75,7 @@ export function scrubMemoryContent(params: {
       if (
         (rowIndent !== undefined && nextLine.search(/\S/u) <= rowIndent) ||
         (isPlainSessionBlock &&
-          (!/\S/u.test(nextLine) || /^(?:---+|___+|\*\*\*+)\s*$/u.test(nextLine))) ||
+          (!/\S/u.test(nextLine) || MARKDOWN_THEMATIC_BREAK.test(nextLine))) ||
         (nextHeading && (!heading || nextHeading[1]!.length <= heading[1]!.length)) ||
         /\bSession ID:/iu.test(nextLine)
       ) {

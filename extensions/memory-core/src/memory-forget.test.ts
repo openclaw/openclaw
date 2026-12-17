@@ -112,6 +112,16 @@ describe("memory forget line ending properties", () => {
       "---",
       "Unrelated note after thematic break.",
       "",
+      "Session ID: target",
+      "Spaced separator note.",
+      "* * *",
+      "Keep after spaced asterisks.",
+      "",
+      "Session ID: target",
+      "Indented separator note.",
+      "  ***",
+      "Keep after indented asterisks.",
+      "",
     ].join("\n");
 
     const result = scrubMemoryContent({
@@ -122,13 +132,17 @@ describe("memory forget line ending properties", () => {
       agentId: "main",
     });
 
-    expect(result.removedEntries).toBe(2);
+    expect(result.removedEntries).toBe(4);
     expect(result.content).toContain("Important unrelated fact that must be preserved.");
     expect(result.content).toContain("- Critical project detail");
     expect(result.content).toContain("---\nUnrelated note after thematic break.");
+    expect(result.content).toContain("* * *\nKeep after spaced asterisks.");
+    expect(result.content).toContain("  ***\nKeep after indented asterisks.");
     expect(result.content).not.toContain("Session ID: target");
     expect(result.content).not.toContain("Temporary note from forgotten session.");
     expect(result.content).not.toContain("Another forgotten note.");
+    expect(result.content).not.toContain("Spaced separator note.");
+    expect(result.content).not.toContain("Indented separator note.");
   });
 
   it("preserves heading-scoped and bullet-scoped Session ID removal", () => {
