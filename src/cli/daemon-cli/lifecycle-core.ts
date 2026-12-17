@@ -168,7 +168,7 @@ export async function runServiceUninstall(params: {
   if (loaded === null) {
     return;
   }
-  if (loaded && params.stopBeforeUninstall && process.platform !== "linux") {
+  if (loaded && params.stopBeforeUninstall) {
     try {
       await params.service.stop({ env: process.env, stdout });
     } catch {}

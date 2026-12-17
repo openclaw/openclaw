@@ -819,8 +819,7 @@ it.each([
     branch: "the service manager uninstall fails",
     error: "Gateway uninstall failed: Error: unit busy",
     run: (json: boolean) => {
-      mockProcessPlatform("linux");
-      service.isLoaded.mockResolvedValue(true);
+      service.isLoaded.mockResolvedValue(false);
       service.uninstall.mockRejectedValue(new Error("unit busy"));
       return runServiceUninstall({
         ...failureRunArgs(json),
@@ -841,7 +840,7 @@ it.each([
       });
     },
   },
-])("names a next step when $branch", async ({ branch, error, run }) => {
+])("names a next step when $branch", async ({ error, run }) => {
   await expect(run(true)).rejects.toThrow("__exit__:1");
   expect(readJsonLog()).toMatchObject({ ok: false, error, hints: [failureHint] });
 
@@ -849,9 +848,6 @@ it.each([
   await expect(run(false)).rejects.toThrow("__exit__:1");
   expect(lifecycleTestRuntime.error).toHaveBeenCalledWith(error);
   expect(lifecycleRuntimeLogs).toContain(`Tip: ${failureHint}`);
-  if (branch === "the service manager uninstall fails") {
-    expect(service.stop).not.toHaveBeenCalled();
-  }
 });
 
 it.each([
