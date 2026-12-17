@@ -64,7 +64,7 @@ export async function pollStopEvidence<T>(options: {
 }
 
 export type StopReply = {
-  kind: "positive" | "negative" | "no-reply";
+  kind: "positive" | "negative" | "no-reply" | "invalid-response";
   ok: boolean;
   settledAt: number;
   receivedAt?: number;
@@ -80,9 +80,14 @@ export async function observeStopReply(
     const receivedAt = performance.now();
     const value = reply && typeof reply === "object" ? (reply as Record<string, unknown>) : {};
     const ok =
-      value.aborted === true && Array.isArray(value.runIds) && value.runIds.includes(runId);
+      value.aborted === true &&
+      Array.isArray(value.runIds) &&
+      value.runIds.length === 1 &&
+      value.runIds[0] === runId;
+    const refused =
+      value.aborted === false && Array.isArray(value.runIds) && value.runIds.length === 0;
     return {
-      kind: ok ? "positive" : "negative",
+      kind: ok ? "positive" : refused ? "negative" : "invalid-response",
       ok,
       receivedAt,
       settledAt: receivedAt,
@@ -297,4 +302,98 @@ export function classifyStopProviderClose(issue: number | undefined, at: number,
     : issue === undefined || at < issue
       ? ("setup" as const)
       : ("observation" as const);
+}
+
+export function latestCompletedStopRead<T>(reads: readonly StopRead<T>[], at: number) {
+  return reads
+    .filter((read) => read.completedAt > 0 && read.completedAt <= at)
+    .toSorted((a, b) => a.completedAt - b.completedAt)
+    .at(-1);
+}
+
+export type StopAppendRow = { session_id: string; event_id: string };
+export function observeIndependentStopAppend(options: {
+  sessionId: string;
+  before: readonly StopAppendRow[];
+  read(): Promise<StopAppendRow[]>;
+  reply: Promise<{ messageId: string }>;
+  reads: StopRead<StopAppendRow[]>[];
+  signal: AbortSignal;
+  deadlineAt: number;
+}) {
+  const known = new Set(options.before.map((row) => row.event_id));
+  assert(
+    options.before.every((row) => row.session_id === options.sessionId),
+    "Wrong append snapshot session",
+  );
+  const visible = pollStopEvidence({
+    read: async () => {
+      const rows = await options.read();
+      assert(
+        rows.every((row) => row.session_id === options.sessionId),
+        "Wrong append observation session",
+      );
+      const added = rows.filter((row) => !known.has(row.event_id));
+      assert(added.length <= 1, "Ambiguous new append identities");
+      return added;
+    },
+    accepts: (rows) => rows.length === 1,
+    reads: options.reads,
+    signal: options.signal,
+    deadlineAt: options.deadlineAt,
+  });
+  const correlated = Promise.all([visible, options.reply]).then(([rows, reply]) => {
+    assert.equal(
+      rows[0]!.event_id,
+      reply.messageId,
+      "Append reply does not match independently observed row",
+    );
+    return reply.messageId;
+  });
+  void visible.catch(() => {});
+  void correlated.catch(() => {});
+  return { visible, correlated };
+}
+
+export async function withStopQueryEvidence<T>(options: {
+  begin: number;
+  sources: readonly { queries: readonly StopQueryRecord[] }[];
+  record(evidence: {
+    queryRecords: StopQueryRecord[];
+    queryScope: { begin: number; end: number; description: string };
+  }): void;
+  run(): Promise<T>;
+}): Promise<T> {
+  try {
+    return await options.run();
+  } finally {
+    options.record({
+      queryRecords: options.sources
+        .flatMap((source) => source.queries)
+        .filter((query) => query.issuedAt >= options.begin)
+        .toSorted((a, b) => a.issuedAt - b.issuedAt),
+      queryScope: {
+        begin: options.begin,
+        end: performance.now(),
+        description:
+          "All controller PostgreSQL statements from sample setup through cleanup; includes polling, counters, holder and append visibility; excludes connect/end",
+      },
+    });
+  }
+}
+
+export function assertStopWarmupEvidence(sample: {
+  failures: readonly unknown[];
+  cleanupFailures: readonly unknown[];
+  reply?: StopReply;
+  postgres?: { coverage: { complete: boolean } };
+  host?: { coverage: { complete: boolean } };
+}) {
+  assert(
+    sample.failures.length === 0 && sample.cleanupFailures.length === 0,
+    "Warmup did not settle cleanly",
+  );
+  assert(sample.reply?.ok && sample.reply.kind === "positive", "Warmup Stop was not successful");
+  assert(sample.postgres?.coverage.complete, "Warmup PostgreSQL attribution incomplete");
+  assert(sample.host?.coverage.complete, "Warmup host attribution incomplete");
 }

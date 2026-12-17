@@ -1,5 +1,5 @@
 import { channel } from "node:diagnostics_channel";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { isMainThread, threadId } from "node:worker_threads";
 
@@ -84,6 +84,51 @@ async function observe() {
       }
     });
   }
+  const snapshot = () => ({
+    schemaVersion: 1,
+    pid: process.pid,
+    threadId,
+    isMainThread,
+    runtime: process.version,
+    sampleIntervalMs: 100,
+    dropped,
+    invalid,
+    events,
+    resources,
+  });
+  let snapshotSequence: string | undefined;
+  const checkpoint = () => {
+    if (!isMainThread) {
+      return;
+    }
+    try {
+      const value: unknown = JSON.parse(
+        readFileSync(path.join(directory, `${process.pid}.snapshot-request.json`), "utf8"),
+      );
+      if (
+        !value ||
+        typeof value !== "object" ||
+        !("sequence" in value) ||
+        typeof value.sequence !== "string" ||
+        !/^[a-f0-9-]{36}$/.test(value.sequence) ||
+        value.sequence === snapshotSequence
+      ) {
+        return;
+      }
+      const output = path.join(directory, `${process.pid}.snapshot-reply.json`);
+      writeFileSync(
+        output + ".tmp",
+        JSON.stringify({ sequence: value.sequence, observations: snapshot() }),
+        { mode: 0o600 },
+      );
+      renameSync(output + ".tmp", output);
+      snapshotSequence = value.sequence;
+    } catch (error) {
+      if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT") {
+        invalid++;
+      }
+    }
+  };
   const sample = () => {
     void profiles?.poll();
     if (resources.length >= maximum) {
@@ -100,7 +145,10 @@ async function observe() {
     });
   };
   sample();
-  const timer = setInterval(sample, 100);
+  const timer = setInterval(() => {
+    sample();
+    checkpoint();
+  }, 100);
   timer.unref();
   process.once("exit", () => {
     clearInterval(timer);
@@ -109,18 +157,7 @@ async function observe() {
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       writeFileSync(
         path.join(directory, `${process.pid}-${threadId}.json`),
-        JSON.stringify({
-          schemaVersion: 1,
-          pid: process.pid,
-          threadId,
-          isMainThread,
-          runtime: process.version,
-          sampleIntervalMs: 100,
-          dropped,
-          invalid,
-          events,
-          resources,
-        }),
+        JSON.stringify(snapshot()),
         { flag: "wx", mode: 0o600 },
       );
     } catch {

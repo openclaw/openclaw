@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -56,6 +57,40 @@ try {
   await import(
     new URL("../../scripts/lib/gateway-bench-stop-observer.mts?owner=second", import.meta.url).href
   );
+  const sequence = randomUUID();
+  channel("openclaw.agent-database.reservation").publish({ operation: "fixture", queueWaitMs: 1 });
+  channel("openclaw.worker.task").publish({ operation: "fixture", queueMs: 1 });
+  const checkpointPath = path.join(directory, `${process.pid}.snapshot-request.json`);
+  await fs.writeFile(checkpointPath + ".tmp", JSON.stringify({ sequence }));
+  await fs.rename(checkpointPath + ".tmp", checkpointPath);
+  let checkpoint;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      const reply = JSON.parse(
+        await fs.readFile(path.join(directory, `${process.pid}.snapshot-reply.json`), "utf8"),
+      );
+      if (reply.sequence === sequence) {
+        checkpoint = reply.observations;
+        break;
+      }
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+    await delay(20);
+  }
+  assert(checkpoint);
+  assert.equal(checkpoint.pid, process.pid);
+  assert.equal(checkpoint.threadId, 0);
+  assert.equal(checkpoint.dropped, 0);
+  assert.equal(checkpoint.invalid, 0);
+  assert(checkpoint.events.some((event) => event.channel === "openclaw.worker.task"));
+  assert(
+    checkpoint.events.some((event) => event.channel === "openclaw.agent-database.reservation"),
+  );
+  assert(checkpoint.resources.length > 1);
+  result.liveCheckpoint = true;
   result.started = await command("start", 1);
   assert.equal(result.started.ok, true);
   const done = once(worker, "message");

@@ -546,6 +546,9 @@ it
       }),
     ).toMatchObject({ runId, status: "started" });
     await withinTest(incoming.promise, signal);
+    await expect
+      .poll(row, { timeout: 10_000 })
+      .toMatchObject({ id: a, writer: runId, status: null });
     const prior = await row();
     expect(prior).toMatchObject({ id: a, writer: runId, status: null });
     const assertCommittedCancellation = () => {

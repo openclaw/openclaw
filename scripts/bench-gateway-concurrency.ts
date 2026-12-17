@@ -2122,6 +2122,35 @@ async function runGatewaySample(
     const loadCpuProfilePath = options.loadCpuProfDir
       ? path.resolve(options.loadCpuProfDir, `gateway-load-${randomUUID()}.cpuprofile`)
       : undefined;
+    let loadCpuProfileActive = false;
+    let heapProfileActive = false;
+    const stopLoadProfiles = async () => {
+      if (!gateway) {
+        return;
+      }
+      if (loadCpuProfileActive && loadCpuProfilePath) {
+        loadCpuProfileActive = false;
+        await controlGatewayProfile(gateway, "cpu", "stop", loadCpuProfilePath);
+        partialRun.loadCpuProfile = {
+          ...readGatewayCpuProfile(loadCpuProfilePath),
+          scope: "main-isolate",
+          ...(!options.durationMs
+            ? { workersManifestPath: `${loadCpuProfilePath}.workers.json` }
+            : {}),
+        };
+      }
+      if (heapProfileActive && heapProfilePath) {
+        heapProfileActive = false;
+        await controlGatewayProfile(gateway, "heap", "stop", heapProfilePath);
+        partialRun.heapProfile = {
+          ...readGatewayHeapProfile(heapProfilePath),
+          scope: "main-isolate",
+          ...(!options.durationMs
+            ? { workersManifestPath: `${heapProfilePath}.workers.json` }
+            : {}),
+        };
+      }
+    };
     const protocolVersion = await readGatewayProtocolVersion(options.entry);
     workload: try {
       const configPath = buildConfig(
@@ -2748,11 +2777,13 @@ async function runGatewaySample(
         await controlGatewayProfile(gateway, "cpu", "start", loadCpuProfilePath, {
           includeWorkers: !options.durationMs,
         });
+        loadCpuProfileActive = true;
       }
       if (heapProfilePath) {
         await controlGatewayProfile(gateway, "heap", "start", heapProfilePath, {
           includeWorkers: !options.durationMs,
         });
+        heapProfileActive = true;
       }
       const setupDurationMs = performance.now() - setupStartedAt;
       partialRun.setupDurationMs = setupDurationMs;
@@ -3047,30 +3078,8 @@ async function runGatewaySample(
       partialRun.memory.after = memoryAfter;
       timelineWindow = { from: timelineFrom, through: Date.now() };
       timelineWindowComplete = true;
-      let loadCpuProfile: BenchmarkRun["loadCpuProfile"];
-      if (loadCpuProfilePath) {
-        await controlGatewayProfile(gateway, "cpu", "stop", loadCpuProfilePath);
-        loadCpuProfile = {
-          ...readGatewayCpuProfile(loadCpuProfilePath),
-          scope: "main-isolate",
-          ...(!options.durationMs
-            ? { workersManifestPath: `${loadCpuProfilePath}.workers.json` }
-            : {}),
-        };
-      }
-      partialRun.loadCpuProfile = loadCpuProfile;
-      let heapProfile: BenchmarkRun["heapProfile"];
-      if (heapProfilePath) {
-        await controlGatewayProfile(gateway, "heap", "stop", heapProfilePath);
-        heapProfile = {
-          ...readGatewayHeapProfile(heapProfilePath),
-          scope: "main-isolate",
-          ...(!options.durationMs
-            ? { workersManifestPath: `${heapProfilePath}.workers.json` }
-            : {}),
-        };
-      }
-      partialRun.heapProfile = heapProfile;
+      await stopLoadProfiles();
+      const { loadCpuProfile, heapProfile } = partialRun;
       await live?.captureHistories(rpc);
       if (options.historyClients > 0 && !history.some((sample) => sample.ok)) {
         const failure = history[0]?.error ?? "no requests completed before turns finished";
@@ -3165,6 +3174,7 @@ async function runGatewaySample(
       for (const auxiliaryClient of auxiliaryClients) {
         await captureFailure("cleanup", () => auxiliaryClient.close());
       }
+      await captureFailure("diagnostics", stopLoadProfiles);
       await captureFailure("cleanup", async () => {
         if (gateway) {
           const exitedBeforeShutdown = gateway.exitCode !== null || gateway.signalCode !== null;

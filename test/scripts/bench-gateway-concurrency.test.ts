@@ -29,6 +29,12 @@ import {
   readGatewayHeapProfile,
 } from "../../scripts/lib/gateway-bench-profile.ts";
 import {
+  assertStopWarmupEvidence,
+  latestCompletedStopRead,
+  observeIndependentStopAppend,
+  withStopQueryEvidence,
+  type StopQueryRecord,
+  type StopRead,
   classifyStopProviderClose,
   observeStopReply,
   pollStopEvidence,
@@ -2454,7 +2460,6 @@ describe("Stop benchmark evidence validity", () => {
     expect(positive).toMatchObject({ kind: "positive", ok: true, receivedAt: expect.any(Number) });
     for (const request of [
       () => Promise.resolve({ aborted: false, runIds: [] }),
-      () => Promise.resolve({ aborted: true, runIds: ["other"] }),
       () => Promise.reject(new GatewayBenchResponseError("refused")),
     ]) {
       expect(await observeStopReply(request(), "run")).toMatchObject({
@@ -2618,4 +2623,166 @@ describe("Stop benchmark evidence validity", () => {
       });
     }
   });
+});
+
+describe("Stop benchmark independent evidence", () => {
+  it.each(["delayed", "lost"] as const)(
+    "observes a durable append with a %s RPC reply",
+    async (mode) => {
+      const reply = createDeferred<{ messageId: string }>();
+      const existing = { session_id: "session", event_id: "existing" };
+      const added = { session_id: "session", event_id: "new" };
+      const reads: StopRead<(typeof added)[]>[] = [];
+      const append = observeIndependentStopAppend({
+        sessionId: "session",
+        before: [existing],
+        read: async () => [existing, added],
+        reply: reply.promise,
+        reads,
+        signal: new AbortController().signal,
+        deadlineAt: performance.now() + 1000,
+      });
+      expect(await append.visible).toEqual([added]);
+      expect(reads).toHaveLength(1);
+      expect(reads[0]).toMatchObject({ matched: true, value: [added] });
+      expect(reads[0]!.completedAt).toBeGreaterThanOrEqual(reads[0]!.issuedAt);
+      if (mode === "lost") {
+        const failure = expect(append.correlated).rejects.toThrow("reply lost");
+        reply.reject(new Error("reply lost"));
+        await failure;
+        expect(reads[0]!.matched).toBe(true);
+      } else {
+        reply.resolve({ messageId: "new" });
+        expect(await append.correlated).toBe("new");
+      }
+    },
+  );
+
+  it.each(["wrong-reply", "wrong-session", "multiple-new"] as const)(
+    "rejects an uncorrelated append: %s",
+    async (mode) => {
+      const rows =
+        mode === "multiple-new"
+          ? [
+              { session_id: "session", event_id: "one" },
+              { session_id: "session", event_id: "two" },
+            ]
+          : [{ session_id: mode === "wrong-session" ? "other" : "session", event_id: "one" }];
+      const append = observeIndependentStopAppend({
+        sessionId: "session",
+        before: [],
+        read: async () => rows,
+        reply: Promise.resolve({ messageId: mode === "wrong-reply" ? "wrong" : "one" }),
+        reads: [],
+        signal: new AbortController().signal,
+        deadlineAt: performance.now() + 1000,
+      });
+      await expect(append.correlated).rejects.toThrow();
+    },
+  );
+
+  it("selects the latest completed waiter read, not an earlier matching one", () => {
+    const held = { issuedAt: 1, completedAt: 2, matched: true, value: ["waiter"] };
+    const gone = { issuedAt: 3, completedAt: 4, matched: false, value: [] };
+    const pending = { issuedAt: 5, completedAt: 0, matched: false };
+    expect(latestCompletedStopRead([held, gone, pending], 6)).toBe(gone);
+    const failed = { issuedAt: 5, completedAt: 6, matched: false, error: "read failed" };
+    expect(latestCompletedStopRead([held, gone, failed], 7)).toBe(failed);
+    expect(latestCompletedStopRead([held, gone], 3)).toBe(held);
+    expect(latestCompletedStopRead([pending], 6)).toBeUndefined();
+  });
+
+  it.each([
+    null,
+    {},
+    { aborted: true, runIds: ["other"] },
+    { aborted: true, runIds: ["run", "other"] },
+    { aborted: true, runIds: ["run", "run"] },
+    { aborted: false, runIds: ["other"] },
+    { aborted: true, runIds: [] },
+  ])("does not admit an invalid target response as a refusal: %j", async (response) => {
+    expect(await observeStopReply(Promise.resolve(response), "run")).toMatchObject({
+      kind: "invalid-response",
+      ok: false,
+      receivedAt: expect.any(Number),
+    });
+  });
+
+  const readyWarmup = () => ({
+    failures: [],
+    cleanupFailures: [],
+    reply: { kind: "positive" as const, ok: true, settledAt: 1, receivedAt: 1 },
+    postgres: { coverage: { complete: true } },
+    host: { coverage: { complete: true } },
+  });
+  it("admits a fully attributed successful warmup", () => {
+    expect(() => assertStopWarmupEvidence(readyWarmup())).not.toThrow();
+  });
+  it.each([
+    { postgres: undefined },
+    { postgres: { coverage: { complete: false } } },
+    { host: undefined },
+    { host: { coverage: { complete: false } } },
+    { failures: ["setup failure"] },
+    { cleanupFailures: ["cleanup failure"] },
+    { reply: { kind: "invalid-response" as const, ok: false, settledAt: 1 } },
+  ])("blocks the measured dispatch after an inadequate warmup: %j", (change) => {
+    const measured = vi.fn();
+    const continueRun = () => {
+      assertStopWarmupEvidence({ ...readyWarmup(), ...change });
+      measured();
+    };
+    expect(continueRun).toThrow();
+    expect(measured).not.toHaveBeenCalled();
+  });
+
+  it.each(["schema-identity", "target-row", "statistics-snapshot"])(
+    "retains partial SQL evidence after %s fails during setup",
+    async (operation) => {
+      const initial = new Error("original setup failure");
+      const queries: StopQueryRecord[] = [];
+      const record = vi.fn();
+      await expect(
+        withStopQueryEvidence({
+          begin: 1,
+          sources: [{ queries }],
+          record,
+          run: async () => {
+            queries.push({
+              connection: "observer",
+              operation: "previous",
+              issuedAt: 1,
+              completedAt: 2,
+              outcome: "ok",
+              cleanup: false,
+            });
+            try {
+              queries.push({
+                connection: "observer",
+                operation,
+                issuedAt: 3,
+                completedAt: 4,
+                outcome: "error",
+                cleanup: false,
+              });
+              throw initial;
+            } finally {
+              queries.push({
+                connection: "holder",
+                operation: "cleanup",
+                issuedAt: 5,
+                completedAt: 6,
+                outcome: "ok",
+                cleanup: true,
+              });
+            }
+          },
+        }),
+      ).rejects.toBe(initial);
+      expect(record).toHaveBeenCalledExactlyOnceWith({
+        queryRecords: queries,
+        queryScope: { begin: 1, end: expect.any(Number), description: expect.any(String) },
+      });
+    },
+  );
 });

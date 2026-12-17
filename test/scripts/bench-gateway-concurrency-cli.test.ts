@@ -63,6 +63,7 @@ childProcess.spawn = (command, args, options) => {
   const child = spawn(command, args, options);
   if (role && child.pid) appendFileSync(${JSON.stringify(receipts)}, JSON.stringify({ role, pid: child.pid, startTime: getFileLockProcessStartTime(child.pid), root: options.env.HOME ?? "" }) + "\\n");
   if (role === "gateway") child.on("message", (message) => {
+    if (message.channel === "openclaw-gateway-bench-profile" && ["cpu", "heap"].includes(message.kind) && ["start", "stop"].includes(message.action)) appendFileSync(${JSON.stringify(shutdowns)}, JSON.stringify({ pid: child.pid, type: "profile", kind: message.kind, action: message.action, error: message.error ?? null }) + "\\n");
     if (message.type === "openclaw-startup-benchmark:stopping") appendFileSync(${JSON.stringify(shutdowns)}, JSON.stringify({ pid: child.pid, type: "ack", accepted: message.accepted }) + "\\n");
   });
   return child;
@@ -133,7 +134,7 @@ syncBuiltinESMExports();\n`,
     const stopped = readFileSync(shutdowns, "utf8")
       .trim()
       .split("\n")
-      .map((line) => JSON.parse(line) as { pid: number; type: string });
+      .map((line) => JSON.parse(line) as { pid: number; type: string; action?: string });
     for (const child of children) {
       expect(child.startTime).not.toBeNull();
       expect(inspectManagedProcessGroup(child, processInspection)).toBe("dead");
@@ -143,6 +144,19 @@ syncBuiltinESMExports();\n`,
         if (collide && child === children[1]) {
           expect(events).toEqual([]);
           continue;
+        }
+        if (profile === "--load-cpu-prof-dir" || profile === "--heap-prof-dir") {
+          const kind = profile === "--heap-prof-dir" ? "heap" : "cpu";
+          expect(
+            events.filter((event) => event.type === "profile"),
+            "Profile must stop before Gateway shutdown",
+          ).toEqual([
+            { pid: child.pid, type: "profile", kind, action: "start", error: null },
+            { pid: child.pid, type: "profile", kind, action: "stop", error: null },
+          ]);
+          expect(events.findIndex((event) => event.action === "stop")).toBeLessThan(
+            events.findIndex((event) => event.type === "ack"),
+          );
         }
         expect(events.filter((event) => event.type === "ack")).toEqual([
           { pid: child.pid, type: "ack", accepted: true },

@@ -16,6 +16,10 @@ import {
   type GatewayBenchRuntimeOptions,
 } from "./gateway-bench-runtime.ts";
 import {
+  assertStopWarmupEvidence,
+  latestCompletedStopRead,
+  observeIndependentStopAppend,
+  withStopQueryEvidence,
   classifyStopProviderClose,
   observeStopReply,
   readStopEvidence,
@@ -66,6 +70,8 @@ type StopSample = {
   startupReads: StopRead<StopRow>[];
   durableReads: StopRead<StopRow>[];
   appendReads: StopRead<{ session_id: string; event_id: string }[]>[];
+  appendBefore?: { session_id: string; event_id: string }[];
+  appendCorrelation?: { messageId: string; matched: true };
   waiterReads: StopRead<
     {
       pid: number;
@@ -494,59 +500,7 @@ export async function runGatewayStopBenchmark(
       };
       samples.push(sample);
       active = sample;
-      sample.sessionId = (
-        await rpc<{ sessionId: string }>("sessions.create", { key, agentId: "main" })
-      ).sessionId;
-      const otherId = (
-        await rpc<{ sessionId: string }>("sessions.create", { key: other, agentId: "main" })
-      ).sessionId;
-      assert.notEqual(sample.sessionId, otherId);
-      if (!schema) {
-        const rows = (
-          await observer.query<{ table_schema: string }>(
-            "schema-identity",
-            "SELECT table_schema FROM information_schema.tables WHERE table_name='session_nodes' AND starts_with(table_schema,$1)",
-            [prefix],
-          )
-        ).rows;
-        assert.equal(rows.length, 1);
-        assert.match(rows[0]!.table_schema, /^[a-z][a-z0-9_]*$/);
-        schema = '"' + rows[0]!.table_schema + '"';
-      }
-      const row = async (): Promise<StopRow> => {
-        const rows = (
-          await observer.query<StopRow>(
-            "target-row",
-            `SELECT current_session_id AS sid,status,entry_json::jsonb->>'lastRunId' AS run,entry_json::jsonb->>'lifecycleRunId' AS writer FROM ${schema}.session_nodes WHERE session_key=$1`,
-            [key],
-          )
-        ).rows;
-        assert.equal(rows.length, 1);
-        assert.equal(rows[0]!.sid, sample.sessionId);
-        return rows[0]!;
-      };
-      const sent = await rpc<{ runId: string; status: string }>("chat.send", {
-        sessionKey: key,
-        message: "Synthetic Stop benchmark.",
-        idempotencyKey: sample.runId,
-      });
-      assert.equal(sent.runId, sample.runId);
-      assert.equal(sent.status, "started");
-      await poll(
-        async () => sample.providerRequests,
-        (count) => count === 1,
-      );
-      sample.before = await pollStopEvidence({
-        read: row,
-        accepts: (value) => value.writer === sample.runId && value.status !== "killed",
-        reads: sample.startupReads,
-        signal: controller.signal,
-        deadlineAt,
-      });
-      sample.timestamps.startupDurable = performance.now();
       let profiling = false;
-      const windowBegin = monotonicMicros();
-      const beforeWork = await snapshot();
       const control = new StopDatabase(
         dsn,
         prefix + "-" + phase + "-holder",
@@ -572,292 +526,409 @@ export async function runGatewayStopBenchmark(
       let suspension: string | undefined;
       let suspensionRequested = false;
       const suspensionRequestId = randomUUID();
-      try {
-        await control.connect();
-        await waiterReader.connect();
-        await appendReader.connect();
-        if (options.profileOutput && phase === "sample") {
-          await controlProfile("start", 1);
-          profiling = true;
-        }
-        await control.query("begin-holder", "BEGIN");
-        locked = true;
-        const holders = (
-          await control.query<{ pid: number }>(
-            "lock-holder",
-            `SELECT pg_backend_pid() AS pid FROM ${schema}.session_windows WHERE session_id=$1 FOR UPDATE`,
-            [otherId],
-          )
-        ).rows;
-        assert.equal(holders.length, 1);
-        const holder = holders[0]!.pid;
-        const injection = observations.start("inject", async () => {
-          sample.timestamps.appendIssued = performance.now();
+      await withStopQueryEvidence({
+        begin: sample.timestamps.setup!,
+        sources: [observer, control, waiterReader, appendReader],
+        record: (evidence) => Object.assign(sample, evidence),
+        run: async () => {
           try {
-            const reply = await rpc<{ messageId: string }>("chat.inject", {
-              sessionKey: other,
-              message: "Synthetic unrelated held insert.",
+            sample.sessionId = (
+              await rpc<{ sessionId: string }>("sessions.create", { key, agentId: "main" })
+            ).sessionId;
+            const otherId = (
+              await rpc<{ sessionId: string }>("sessions.create", { key: other, agentId: "main" })
+            ).sessionId;
+            assert.notEqual(sample.sessionId, otherId);
+            if (!schema) {
+              const rows = (
+                await observer.query<{ table_schema: string }>(
+                  "schema-identity",
+                  "SELECT table_schema FROM information_schema.tables WHERE table_name='session_nodes' AND starts_with(table_schema,$1)",
+                  [prefix],
+                )
+              ).rows;
+              assert.equal(rows.length, 1);
+              assert.match(rows[0]!.table_schema, /^[a-z][a-z0-9_]*$/);
+              schema = '"' + rows[0]!.table_schema + '"';
+            }
+            const row = async (): Promise<StopRow> => {
+              const rows = (
+                await observer.query<StopRow>(
+                  "target-row",
+                  `SELECT current_session_id AS sid,status,entry_json::jsonb->>'lastRunId' AS run,entry_json::jsonb->>'lifecycleRunId' AS writer FROM ${schema}.session_nodes WHERE session_key=$1`,
+                  [key],
+                )
+              ).rows;
+              assert.equal(rows.length, 1);
+              assert.equal(rows[0]!.sid, sample.sessionId);
+              return rows[0]!;
+            };
+            const sent = await rpc<{ runId: string; status: string }>("chat.send", {
+              sessionKey: key,
+              message: "Synthetic Stop benchmark.",
+              idempotencyKey: sample.runId,
             });
-            sample.timestamps.appendReply = performance.now();
-            return reply;
-          } catch (error) {
-            sample.timestamps.appendRejected = performance.now();
-            throw error;
-          }
-        });
-        const readWaiters = async () =>
-          (
-            await waiterReader.query<{
-              pid: number;
-              blockers: number[];
-              insert: boolean;
-              wait_event: string | null;
-              waited_ms: number | null;
-            }>(
-              "blocker-witness",
-              "SELECT a.pid,pg_blocking_pids(a.pid) AS blockers,(a.query ~* 'insert') AS insert,a.wait_event,(SELECT extract(epoch FROM clock_timestamp()-min(l.waitstart))*1000 FROM pg_locks l WHERE l.pid=a.pid AND NOT l.granted)::float8 AS waited_ms FROM pg_stat_activity a WHERE a.application_name=$1 AND $2=ANY(pg_blocking_pids(a.pid))",
-              [application, holder],
-            )
-          ).rows;
-        const waiters = await observations.start("initial-waiter", () =>
-          pollStopEvidence({
-            read: readWaiters,
-            accepts: (rows) => rows.length === 1 && rows[0]?.waited_ms !== null,
-            reads: sample.waiterReads,
-            signal: observations.signal,
-            deadlineAt,
-          }),
-        );
-        assert.deepEqual(waiters[0]!.blockers, [holder]);
-        assert.equal(waiters[0]!.insert, true);
-        assert(typeof waiters[0]!.waited_ms === "number" && waiters[0]!.waited_ms >= 0);
-        sample.blocker = {
-          holder,
-          waiter: waiters[0]!.pid,
-          waitEvent: waiters[0]!.wait_event,
-          initialWaitedMs: waiters[0]!.waited_ms,
-        };
-        assert.equal(sample.providerRequests, 1);
-        assert.equal(sample.providerOpen, 1, "Provider stream closed before Stop issue");
-        assert.equal(sample.providerClosures.length, 0, "Provider closed during setup");
-        sample.timestamps.issue = performance.now();
-        sample.admission = "stop-requested";
-        const stoppedRequest = observeStopReply(
-          rpc("chat.abort", {
-            sessionKey: key,
-            runId: sample.runId,
-            userInitiated: true,
-          }),
-          sample.runId,
-        );
-        sample.timestamps.releaseScheduled = sample.timestamps.issue + sample.holdMs;
-        release = observations.start("release", () =>
-          releaseStopLock({
-            scheduledAt: sample.timestamps.releaseScheduled!,
-            signal: controller.signal,
-            timestamps: sample.timestamps,
-            release: async () => {
-              waiterPolling.abort();
-              sample.releaseWitness = sample.waiterReads.findLast(
-                (read) => read.completedAt <= sample.timestamps.releaseIssued! && read.matched,
-              );
-              const witness = sample.releaseWitness?.value?.[0];
-              sample.blocker!.beforeReleaseWaitedMs = witness?.waited_ms ?? undefined;
-              await control.query("release-holder", "ROLLBACK");
-              locked = false;
-            },
-          }),
-        );
-        void observations.start("waiter-history", async () => {
-          const signal = AbortSignal.any([observations.signal, waiterPolling.signal]);
-          try {
-            while (!signal.aborted) {
-              await readStopEvidence(
-                readWaiters,
-                (rows) =>
-                  rows.length === 1 &&
-                  rows[0]?.pid === sample.blocker?.waiter &&
-                  rows[0]?.blockers.length === 1 &&
-                  rows[0]?.blockers[0] === holder,
-                sample.waiterReads,
-              );
-              await delay(20, undefined, { signal });
+            assert.equal(sent.runId, sample.runId);
+            assert.equal(sent.status, "started");
+            await poll(
+              async () => sample.providerRequests,
+              (count) => count === 1,
+            );
+            sample.before = await pollStopEvidence({
+              read: row,
+              accepts: (value) => value.writer === sample.runId && value.status !== "killed",
+              reads: sample.startupReads,
+              signal: controller.signal,
+              deadlineAt,
+            });
+            sample.timestamps.startupDurable = performance.now();
+            const windowBegin = monotonicMicros();
+            const beforeWork = await snapshot();
+            await control.connect();
+            await waiterReader.connect();
+            await appendReader.connect();
+            if (options.profileOutput && phase === "sample") {
+              await controlProfile("start", 1);
+              profiling = true;
             }
-          } catch (error) {
-            if (!waiterPolling.signal.aborted || controller.signal.aborted) {
-              throw error;
-            }
-          }
-        });
-        void observations.start("stop-reply", async () => {
-          sample.reply = await stoppedRequest;
-          sample.timestamps.replySettled = sample.reply.settledAt;
-          if (sample.reply.receivedAt !== undefined) {
-            sample.timestamps.reply = sample.reply.receivedAt;
-          }
-        });
-        void observations.start("durable-terminal", async () => {
-          await pollStopEvidence({
-            read: row,
-            accepts: (value) => value.status === "killed" && value.run === sample.runId,
-            reads: sample.durableReads,
-            signal: observations.signal,
-            deadlineAt,
-          });
-          sample.timestamps.durable = sample.durableReads.at(-1)!.completedAt;
-        });
-        void observations.start("public-cancellation", () =>
-          pollStopEvidence({
-            read: async () => sample.providerCloses === 1 && sample.abortedEvents === 1,
-            accepts: Boolean,
-            reads: [],
-            signal: observations.signal,
-            deadlineAt,
-          }),
-        );
-        void observations.start("append-visibility", async () => {
-          const appended = await injection;
-          await pollStopEvidence({
-            read: async () =>
+            await control.query("begin-holder", "BEGIN");
+            locked = true;
+            const holders = (
+              await control.query<{ pid: number }>(
+                "lock-holder",
+                `SELECT pg_backend_pid() AS pid FROM ${schema}.session_windows WHERE session_id=$1 FOR UPDATE`,
+                [otherId],
+              )
+            ).rows;
+            assert.equal(holders.length, 1);
+            const holder = holders[0]!.pid;
+            const readAppendRows = async () =>
               (
                 await appendReader.query<{ session_id: string; event_id: string }>(
                   "append-row",
-                  `SELECT session_id,event_id FROM ${schema}.transcript_event_identities WHERE session_id=$1 AND event_id=$2`,
-                  [otherId, appended.messageId],
+                  `SELECT session_id,event_id FROM ${schema}.transcript_event_identities WHERE session_id=$1`,
+                  [otherId],
                 )
-              ).rows,
-            accepts: (rows) => rows.length === 1,
-            reads: sample.appendReads,
-            signal: controller.signal,
-            deadlineAt,
-          });
-          sample.timestamps.appendDurable = sample.appendReads.at(-1)!.completedAt;
-        });
-        await observations.settle();
-        sample.failures.push(...observations.failures);
-        sample.timestamps.observationsJoined = performance.now();
-        suspensionRequested = true;
-        sample.timestamps.drainIssued = performance.now();
-        suspension = (
-          await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
-            requestId: suspensionRequestId,
-            drain: true,
-            terminalPolicy: "preserve",
-          })
-        ).suspensionId;
-        await poll(
-          () =>
-            rpc<Drain>("gateway.suspend.status", {
-              suspensionId: suspension,
-              includeLifecycle: true,
-            }),
-          (value) => value.status === "ready" && value.writeCustody.length === 0,
-        );
-        sample.timestamps.ready = performance.now();
-        sample.final = await row();
-        const afterWork = await snapshot();
-        sample.postgres = diffPostgresWork(beforeWork, afterWork);
-        sample.postgresSnapshots = { before: beforeWork, after: afterWork };
-        sample.window = { begin: windowBegin, end: monotonicMicros() };
-        if (profiling) {
-          sample.cpuProfile = await controlProfile("stop", 2);
-          profiling = false;
-        }
-        assert.equal(sample.final.status, "killed");
-        assert.equal(sample.final.run, sample.runId);
-        assert.equal(sample.providerRequests, 1);
-        assert.equal(sample.providerCloses, 1);
-        assert.equal(sample.abortedEvents, 1);
-        assert(
-          sample.timestamps.publicAborted! >= sample.timestamps.issue!,
-          "Public abort preceded Stop issue",
-        );
-        assert(sample.reply && sample.reply.kind !== "no-reply", "No Stop reply observed");
-        if (phase === "warmup") {
-          assert(sample.reply.ok, "Warmup Stop was not successful");
-        }
-      } catch (error) {
-        for (const failure of observations.failures) {
-          if (!sample.failures.includes(failure)) {
-            sample.failures.push(failure);
-          }
-        }
-        sample.failures.push({ operation: "sample", error: stopError(error) });
-      } finally {
-        sample.observationEnded = true;
-        observations.stop();
-        waiterPolling.abort();
-        const finish = async (operation: string, work: () => Promise<unknown>) => {
-          try {
-            await work();
-          } catch (error) {
-            sample.cleanupFailures.push({ operation, error: stopError(error) });
-          }
-        };
-        await finish("release-join", async () => {
-          await release;
-        });
-        if (locked) {
-          await finish("holder-rollback", async () => {
-            await control.query("cleanup-holder", "ROLLBACK", undefined, true);
-            locked = false;
-          });
-        }
-        await finish("holder-close", () => control.close());
-        await observations.settle();
-        for (const failure of observations.failures) {
-          if (!sample.failures.includes(failure)) {
-            sample.failures.push(failure);
-          }
-        }
-        if (profiling) {
-          await finish("profile-stop", () => controlProfile("stop", 2));
-        }
-        client.setDeadlineAt(performance.now() + 10_000);
-        if (suspensionRequested && !suspension) {
-          await finish("reconcile-suspension", async () => {
-            suspension = (
-              await client.request<{ suspensionId: string }>(
-                "gateway.suspend.prepare",
-                {
-                  requestId: suspensionRequestId,
-                  drain: true,
-                  terminalPolicy: "preserve",
+              ).rows;
+            sample.appendBefore = await readAppendRows();
+            const injection = observations.start("inject", async () => {
+              sample.timestamps.appendIssued = performance.now();
+              try {
+                const reply = await rpc<{ messageId: string }>("chat.inject", {
+                  sessionKey: other,
+                  message: "Synthetic unrelated held insert.",
+                });
+                sample.timestamps.appendReply = performance.now();
+                return reply;
+              } catch (error) {
+                sample.timestamps.appendRejected = performance.now();
+                throw error;
+              }
+            });
+            const append = observeIndependentStopAppend({
+              sessionId: otherId,
+              before: sample.appendBefore,
+              read: readAppendRows,
+              reply: injection,
+              reads: sample.appendReads,
+              signal: controller.signal,
+              deadlineAt,
+            });
+            void observations.start("append-visibility", async () => {
+              await append.visible;
+              sample.timestamps.appendDurable = sample.appendReads.at(-1)!.completedAt;
+            });
+            void observations.start("append-correlation", async () => {
+              sample.appendCorrelation = { messageId: await append.correlated, matched: true };
+            });
+            const readWaiters = async () =>
+              (
+                await waiterReader.query<{
+                  pid: number;
+                  blockers: number[];
+                  insert: boolean;
+                  wait_event: string | null;
+                  waited_ms: number | null;
+                }>(
+                  "blocker-witness",
+                  "SELECT a.pid,pg_blocking_pids(a.pid) AS blockers,(a.query ~* 'insert') AS insert,a.wait_event,(SELECT extract(epoch FROM clock_timestamp()-min(l.waitstart))*1000 FROM pg_locks l WHERE l.pid=a.pid AND NOT l.granted)::float8 AS waited_ms FROM pg_stat_activity a WHERE a.application_name=$1 AND $2=ANY(pg_blocking_pids(a.pid))",
+                  [application, holder],
+                )
+              ).rows;
+            const waiters = await observations.start("initial-waiter", () =>
+              pollStopEvidence({
+                read: readWaiters,
+                accepts: (rows) => rows.length === 1 && rows[0]?.waited_ms !== null,
+                reads: sample.waiterReads,
+                signal: observations.signal,
+                deadlineAt,
+              }),
+            );
+            assert.deepEqual(waiters[0]!.blockers, [holder]);
+            assert.equal(waiters[0]!.insert, true);
+            assert(typeof waiters[0]!.waited_ms === "number" && waiters[0]!.waited_ms >= 0);
+            sample.blocker = {
+              holder,
+              waiter: waiters[0]!.pid,
+              waitEvent: waiters[0]!.wait_event,
+              initialWaitedMs: waiters[0]!.waited_ms,
+            };
+            assert.equal(sample.providerRequests, 1);
+            assert.equal(sample.providerOpen, 1, "Provider stream closed before Stop issue");
+            assert.equal(sample.providerClosures.length, 0, "Provider closed during setup");
+            sample.timestamps.issue = performance.now();
+            sample.admission = "stop-requested";
+            const stoppedRequest = observeStopReply(
+              rpc("chat.abort", {
+                sessionKey: key,
+                runId: sample.runId,
+                userInitiated: true,
+              }),
+              sample.runId,
+            );
+            sample.timestamps.releaseScheduled = sample.timestamps.issue + sample.holdMs;
+            release = observations.start("release", () =>
+              releaseStopLock({
+                scheduledAt: sample.timestamps.releaseScheduled!,
+                signal: controller.signal,
+                timestamps: sample.timestamps,
+                release: async () => {
+                  waiterPolling.abort();
+                  sample.releaseWitness = latestCompletedStopRead(
+                    sample.waiterReads,
+                    sample.timestamps.releaseIssued!,
+                  );
+                  const witness = sample.releaseWitness?.value?.[0];
+                  sample.blocker!.beforeReleaseWaitedMs = witness?.waited_ms ?? undefined;
+                  await control.query("release-holder", "ROLLBACK");
+                  locked = false;
+                  assert(
+                    sample.releaseWitness?.matched &&
+                      !sample.releaseWitness.error &&
+                      sample.timestamps.releaseIssued! - sample.releaseWitness.issuedAt <= 100 &&
+                      sample.releaseWitness.value?.length === 1 &&
+                      witness?.pid === sample.blocker!.waiter &&
+                      witness.blockers.length === 1 &&
+                      witness.blockers[0] === holder &&
+                      witness.insert &&
+                      typeof witness.waited_ms === "number" &&
+                      witness.waited_ms >= 0,
+                    "Latest completed release witness is missing, contradictory or stale",
+                  );
                 },
-                5_000,
-              )
+              }),
+            );
+            void observations.start("waiter-history", async () => {
+              const signal = AbortSignal.any([observations.signal, waiterPolling.signal]);
+              try {
+                while (!signal.aborted) {
+                  await readStopEvidence(
+                    readWaiters,
+                    (rows) =>
+                      rows.length === 1 &&
+                      rows[0]?.pid === sample.blocker?.waiter &&
+                      rows[0]?.blockers.length === 1 &&
+                      rows[0]?.blockers[0] === holder,
+                    sample.waiterReads,
+                  );
+                  await delay(20, undefined, { signal });
+                }
+              } catch (error) {
+                if (!waiterPolling.signal.aborted || controller.signal.aborted) {
+                  throw error;
+                }
+              }
+            });
+            void observations.start("stop-reply", async () => {
+              sample.reply = await stoppedRequest;
+              sample.timestamps.replySettled = sample.reply.settledAt;
+              if (sample.reply.receivedAt !== undefined) {
+                sample.timestamps.reply = sample.reply.receivedAt;
+              }
+            });
+            void observations.start("durable-terminal", async () => {
+              await pollStopEvidence({
+                read: row,
+                accepts: (value) => value.status === "killed" && value.run === sample.runId,
+                reads: sample.durableReads,
+                signal: observations.signal,
+                deadlineAt,
+              });
+              sample.timestamps.durable = sample.durableReads.at(-1)!.completedAt;
+            });
+            void observations.start("public-cancellation", () =>
+              pollStopEvidence({
+                read: async () => sample.providerCloses === 1 && sample.abortedEvents === 1,
+                accepts: Boolean,
+                reads: [],
+                signal: observations.signal,
+                deadlineAt,
+              }),
+            );
+            await observations.settle();
+            sample.failures.push(...observations.failures);
+            sample.timestamps.observationsJoined = performance.now();
+            suspensionRequested = true;
+            sample.timestamps.drainIssued = performance.now();
+            suspension = (
+              await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
+                requestId: suspensionRequestId,
+                drain: true,
+                terminalPolicy: "preserve",
+              })
             ).suspensionId;
-          });
-        }
-        if (suspension) {
-          await finish("resume", () =>
-            client.request("gateway.suspend.resume", { suspensionId: suspension }, 5_000),
-          );
-        }
-        client.setDeadlineAt(deadlineAt);
-        await finish("waiter-close", () => waiterReader.close());
-        await finish("append-close", () => appendReader.close());
-        sample.queryRecords = [
-          ...observer.queries.filter((query) => query.issuedAt >= sample.timestamps.setup!),
-          ...control.queries,
-          ...waiterReader.queries,
-          ...appendReader.queries,
-        ].toSorted((a, b) => a.issuedAt - b.issuedAt);
-        sample.queryScope = {
-          begin: sample.timestamps.setup!,
-          end: performance.now(),
-          description:
-            "All controller PostgreSQL statements from sample setup through cleanup; includes polling, counters, holder and append visibility; excludes connect/end",
-        };
-        if (
-          sample.timestamps.issue !== undefined &&
-          sample.timestamps.releaseIssued !== undefined
-        ) {
-          sample.durableCoverage = stopReadCoverage(
-            sample.durableReads,
-            sample.timestamps.issue,
-            sample.timestamps.releaseIssued,
-          );
+            await poll(
+              () =>
+                rpc<Drain>("gateway.suspend.status", {
+                  suspensionId: suspension,
+                  includeLifecycle: true,
+                }),
+              (value) => value.status === "ready" && value.writeCustody.length === 0,
+            );
+            sample.timestamps.ready = performance.now();
+            sample.final = await row();
+            const afterWork = await snapshot();
+            sample.postgres = diffPostgresWork(beforeWork, afterWork);
+            sample.postgresSnapshots = { before: beforeWork, after: afterWork };
+            sample.window = { begin: windowBegin, end: monotonicMicros() };
+            if (profiling) {
+              sample.cpuProfile = await controlProfile("stop", 2);
+              profiling = false;
+            }
+            assert.equal(sample.final.status, "killed");
+            assert.equal(sample.final.run, sample.runId);
+            assert.equal(sample.providerRequests, 1);
+            assert.equal(sample.providerCloses, 1);
+            assert.equal(sample.abortedEvents, 1);
+            assert(
+              sample.timestamps.publicAborted! >= sample.timestamps.issue!,
+              "Public abort preceded Stop issue",
+            );
+            assert(
+              sample.reply &&
+                (sample.reply.kind === "positive" || sample.reply.kind === "negative"),
+              "No valid target Stop reply observed",
+            );
+            if (phase === "warmup") {
+              assert(sample.reply.ok, "Warmup Stop was not successful");
+              const sequence = randomUUID();
+              const request = path.join(
+                observationDirectory,
+                `${gatewayPid}.snapshot-request.json`,
+              );
+              await fs.writeFile(request + ".tmp", JSON.stringify({ sequence }), { mode: 0o600 });
+              await fs.rename(request + ".tmp", request);
+              const checkpoint = await poll(
+                async () => {
+                  try {
+                    const value: unknown = JSON.parse(
+                      await fs.readFile(
+                        path.join(observationDirectory, `${gatewayPid}.snapshot-reply.json`),
+                        "utf8",
+                      ),
+                    );
+                    assert(value && typeof value === "object", "Invalid host checkpoint");
+                    return value as { sequence?: unknown; observations?: unknown };
+                  } catch (error) {
+                    if (
+                      error &&
+                      typeof error === "object" &&
+                      "code" in error &&
+                      error.code === "ENOENT"
+                    ) {
+                      return undefined;
+                    }
+                    throw error;
+                  }
+                },
+                (value) => value?.sequence === sequence,
+              );
+              sample.host = selectStopHostWindow(
+                checkpoint!.observations,
+                gatewayPid!,
+                sample.window.begin,
+                sample.window.end,
+              );
+            }
+          } catch (error) {
+            for (const failure of observations.failures) {
+              if (!sample.failures.includes(failure)) {
+                sample.failures.push(failure);
+              }
+            }
+            sample.failures.push({ operation: "sample", error: stopError(error) });
+          } finally {
+            sample.observationEnded = true;
+            observations.stop();
+            waiterPolling.abort();
+            const finish = async (operation: string, work: () => Promise<unknown>) => {
+              try {
+                await work();
+              } catch (error) {
+                sample.cleanupFailures.push({ operation, error: stopError(error) });
+              }
+            };
+            await finish("release-join", async () => {
+              await release;
+            });
+            if (locked) {
+              await finish("holder-rollback", async () => {
+                await control.query("cleanup-holder", "ROLLBACK", undefined, true);
+                locked = false;
+              });
+            }
+            await finish("holder-close", () => control.close());
+            await observations.settle();
+            for (const failure of observations.failures) {
+              if (!sample.failures.includes(failure)) {
+                sample.failures.push(failure);
+              }
+            }
+            if (profiling) {
+              await finish("profile-stop", () => controlProfile("stop", 2));
+            }
+            client.setDeadlineAt(performance.now() + 10_000);
+            if (suspensionRequested && !suspension) {
+              await finish("reconcile-suspension", async () => {
+                suspension = (
+                  await client.request<{ suspensionId: string }>(
+                    "gateway.suspend.prepare",
+                    {
+                      requestId: suspensionRequestId,
+                      drain: true,
+                      terminalPolicy: "preserve",
+                    },
+                    5_000,
+                  )
+                ).suspensionId;
+              });
+            }
+            if (suspension) {
+              await finish("resume", () =>
+                client.request("gateway.suspend.resume", { suspensionId: suspension }, 5_000),
+              );
+            }
+            client.setDeadlineAt(deadlineAt);
+            await finish("waiter-close", () => waiterReader.close());
+            await finish("append-close", () => appendReader.close());
+            if (
+              sample.timestamps.issue !== undefined &&
+              sample.timestamps.releaseIssued !== undefined
+            ) {
+              sample.durableCoverage = stopReadCoverage(
+                sample.durableReads,
+                sample.timestamps.issue,
+                sample.timestamps.releaseIssued,
+              );
+            }
+          }
+        },
+      });
+      if (phase === "warmup") {
+        try {
+          assertStopWarmupEvidence(sample);
+        } catch (error) {
+          sample.failures.push({ operation: "warmup-admission", error: stopError(error) });
         }
       }
       if (sample.failures.length || sample.cleanupFailures.length) {
