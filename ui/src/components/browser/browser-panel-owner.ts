@@ -476,8 +476,8 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
           panel.reportError(error);
         }
       } finally {
-        if (openingNewTab && !invocation.isCurrent()) {
-          await snapshots.refreshTabs(client, operations.survivingInvocation(invocation, client));
+        if (openingNewTab && !invocation.isCurrent() && operations.captureClient() === client) {
+          await snapshots.refreshTabs(client, () => operations.captureClient() === client);
         }
         if (invocation.isCurrent()) {
           panel.setState("loading", false);
@@ -493,12 +493,9 @@ export function createBrowserPanel(host: BrowserPanelHost, notify: () => void) {
       if (host.fixedTab || host.dashboardTarget || operations.captureClient() !== client) {
         return;
       }
-      const refreshed = await snapshots.refreshTabs(
-        client,
-        () => operations.captureClient() === client,
-      );
+      await snapshots.refreshTabs(client, () => operations.captureClient() === client);
       const tab = panel.tabs.find((candidate) => candidate.targetId === targetId);
-      if (refreshed === "accepted" && current() && tab) {
+      if (current() && tab) {
         await panel.selectTab(tab.id);
       }
     },

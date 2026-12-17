@@ -82,13 +82,15 @@ function expectRequest(
 }
 
 describe("BrowserPanel capture and input ownership", () => {
-  it.each([false, "allocation", "navigation"] as const)(
+  it.each([false, "allocation", "navigation", "listing"] as const)(
     "opens a submitted address in the pending new tab (reselect during: %s)",
     async (reselectDuring) => {
       stubScreenshotMedia();
       const opening = createDeferred<ReturnType<typeof makeTab>>();
       const navigating = createDeferred();
       const navigationStarted = createDeferred();
+      const listing = createDeferred();
+      const listingStarted = createDeferred();
       const active = makeTab("active-tab", initialUrl, "Active");
       const blank = makeTab("blank-tab", "about:blank", "");
       const visibleTabs = [active];
@@ -109,10 +111,13 @@ describe("BrowserPanel capture and input ownership", () => {
           return { ok: true };
         },
         "/tabs/focus": () => ({}),
-        "/tabs": () => ({
-          running: true,
-          tabs: [...visibleTabs],
-        }),
+        "/tabs": async () => {
+          listingStarted.resolve();
+          if (reselectDuring === "listing") {
+            await listing.promise;
+          }
+          return { running: true, tabs: [...visibleTabs] };
+        },
         ...captureRoutes((request) =>
           visibleTabs.find((tab) => tab.tabId === request.body?.targetId)!,
         ),
@@ -121,7 +126,7 @@ describe("BrowserPanel capture and input ownership", () => {
       controller.beginNewTab();
       controller.urlDraft = destinationUrl;
       controller.commitUrlDraft();
-      if (reselectDuring === "allocation") {
+      if (reselectDuring === "allocation" || reselectDuring === "listing") {
         await controller.selectTab("active-tab", undefined, { focusBrowserTab: true });
       }
       opening.resolve(blank);
@@ -130,6 +135,11 @@ describe("BrowserPanel capture and input ownership", () => {
         await controller.selectTab("active-tab", undefined, { focusBrowserTab: true });
       }
       navigating.resolve();
+      if (reselectDuring === "listing") {
+        await listingStarted.promise;
+        await controller.selectTab("active-tab", undefined, { focusBrowserTab: true });
+        listing.resolve();
+      }
       await vi.waitFor(() =>
         expect(controller.tabs.map(({ id, url }) => ({ id, url }))).toEqual([
           { id: "active-tab", url: initialUrl },
@@ -210,6 +220,60 @@ describe("BrowserPanel capture and input ownership", () => {
       expect(controller.activeTargetId).toBe("other-tab");
       await controller.selectTab("child-tab");
       expect(controller.activeTargetId).toBe("child-tab");
+    },
+  );
+
+  it.each(["new tab", "refresh"] as const)(
+    "honors popup intent when a later %s overlaps its reply",
+    async (later) => {
+      stubScreenshotMedia();
+      const reply = createDeferred<unknown>();
+      const listing = createDeferred();
+      const listingStarted = createDeferred();
+      const opening = createDeferred<ReturnType<typeof makeTab>>();
+      const tabs = [
+        makeTab("active-tab", initialUrl, "Active"),
+        makeTab("child-tab", destinationUrl, "Child"),
+      ];
+      let lists = 0;
+      const { controller } = scenario("active-tab", initialUrl, {
+        "/operator/input": () => reply.promise,
+        "/tabs/focus": () => ({}),
+        "/tabs/open": async () => {
+          const tab = await opening.promise;
+          tabs.push(tab);
+          return tab;
+        },
+        "/tabs": async () => {
+          if (++lists === 1) {
+            listingStarted.resolve();
+            await listing.promise;
+          }
+          return { running: true, tabs: [...tabs] };
+        },
+        ...captureRoutes((request) => tabs.find((tab) => tab.tabId === request.body?.targetId)!),
+      });
+      controller.tabs = [remoteTab("active-tab", "raw-active", "Active", initialUrl)];
+      controller.input.handleStageClick(new MouseEvent("click", { clientX: 20, clientY: 20 }));
+      const pendingOpening =
+        later === "new tab" ? controller.openUrl("about:blank", { newTab: true }) : undefined;
+      reply.resolve({ sent: 1, openedTab: { targetId: "raw-child" } });
+      await listingStarted.promise;
+      if (later === "refresh") {
+        await controller.refreshAll();
+      }
+      listing.resolve();
+      await vi.waitFor(() =>
+        expect(controller.tabs.some((tab) => tab.id === "child-tab")).toBe(true),
+      );
+      if (later === "new tab") {
+        expect(controller.activeTargetId).toBe("active-tab");
+        opening.resolve(makeTab("blank-tab", "about:blank", ""));
+        await pendingOpening;
+        expect(controller.activeTargetId).toBe("blank-tab");
+      } else {
+        await vi.waitFor(() => expect(controller.activeTargetId).toBe("child-tab"));
+      }
     },
   );
 

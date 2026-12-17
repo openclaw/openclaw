@@ -56,7 +56,7 @@ interface BrowserPanelInputHost extends BrowserPanelStateWriter<
   readonly stream: Pick<BrowserPanelStream, "ownsView">;
   readonly operations: Pick<
     BrowserPanelOperations,
-    "beginInspection" | "captureClient" | "epoch" | "isLive"
+    "beginInspection" | "beginSnapshot" | "captureClient" | "epoch" | "isLive"
   >;
   readonly pendingInput: Pick<
     BrowserPanelPendingInput,
@@ -431,10 +431,11 @@ export class BrowserPanelInputOwner {
       if (inputs.length === 0) {
         return;
       }
-      const epoch = this.host.operations.epoch;
+      const invocation = this.host.operations.beginSnapshot(client);
+      const epoch = invocation.epoch;
       const current = () =>
         this.inputGeneration === generation &&
-        this.host.operations.isLive(epoch, client) &&
+        invocation.isCurrent() &&
         this.host.activeTargetId === targetId &&
         this.host.mode === "interact";
       let outcome: {
@@ -469,7 +470,7 @@ export class BrowserPanelInputOwner {
       const clicked = inputs.slice(0, sentCount).some(isClick);
       if (!current()) {
         dismiss();
-        if (clicked && outcome.openedTargetId) {
+        if (outcome.openedTargetId) {
           await this.host.followOpenedTab(outcome.openedTargetId, client, current);
         }
         return;
@@ -490,7 +491,7 @@ export class BrowserPanelInputOwner {
           this.queuedInputs = [];
           this.host.setState("noticeText", t("browser.inputDroppedAfterNavigation"));
         }
-        if (clicked && outcome.openedTargetId) {
+        if (outcome.openedTargetId) {
           await this.host.followOpenedTab(outcome.openedTargetId, client, current);
         }
       } else if (opened) {

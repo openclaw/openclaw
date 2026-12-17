@@ -108,7 +108,10 @@ export function registerBrowserOperatorInputRoutes(
         if (assertCurrent) {
           await assertCurrent();
         }
-        const ownership = inputs.some((input) => input.kind === "clickCoords")
+        const ownership = inputs.some(
+          (input) =>
+            input.kind === "clickCoords" || (input.kind === "press" && input.key === "Enter"),
+        )
           ? await resolveCdpTabOwnership({
               profileName: profileCtx.profile.name,
               cdpUrl,

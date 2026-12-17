@@ -117,7 +117,9 @@ export async function sendOperatorInputViaPlaywright(
         markNavigated();
       }
     };
-    const discovery = inputs.some((input) => input.kind === "clickCoords")
+    const discovery = inputs.some(
+      (input) => input.kind === "clickCoords" || (input.kind === "press" && input.key === "Enter"),
+    )
       ? await page
           .context()
           .newCDPSession(page)

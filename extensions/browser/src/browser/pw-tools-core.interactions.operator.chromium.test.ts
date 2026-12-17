@@ -72,11 +72,16 @@ describe.runIf(runChromiumProof)("operator input in Chromium", () => {
     return { page, send };
   }
 
-  it("reports only a new child of the clicked page", async () => {
+  it.each(["click", "Enter"])("reports only a new child activated with %s", async (activation) => {
     const { page, send } = await openFormPage();
     await page.setContent('<a href="/a" target="_blank" style="display:block;height:50px">New</a>');
     const popup = page.waitForEvent("popup");
-    const result = await send([{ kind: "clickCoords", x: 20, y: 20 }]);
+    await page.locator("a").focus();
+    const result = await send([
+      activation === "click"
+        ? { kind: "clickCoords", x: 20, y: 20 }
+        : { kind: "press", key: "Enter" },
+    ]);
     expect(result).toMatchObject({ sent: 1, openedTargetId: await readTargetId(await popup) });
     expect(await send([{ kind: "clickCoords", x: 20, y: 90 }])).not.toHaveProperty(
       "openedTargetId",
