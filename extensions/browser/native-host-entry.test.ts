@@ -8,7 +8,7 @@ import { encodeBrowserNativeResponse } from "./src/browser/extension-native-prot
 import { ensureExtensionRelayToken } from "./src/browser/extension-relay/relay-auth.js";
 import { getFreePort } from "./src/browser/test-port.js";
 
-async function selectedRelease(name: string) {
+async function releaseEntry(name: string, { deselected = false } = {}) {
   const prefix = await fs.mkdtemp(path.join(os.tmpdir(), "native-host-release-"));
   onTestFinished(() => fs.rm(prefix, { recursive: true, force: true }));
   const root = path.join(prefix, "releases", "selected", "openclaw");
@@ -16,7 +16,10 @@ async function selectedRelease(name: string) {
   const entry = path.join(browser, name);
   await fs.mkdir(browser, { recursive: true });
   await fs.writeFile(path.join(root, "package.json"), '{"name":"openclaw","type":"module"}');
-  await fs.symlink(root, path.join(prefix, "openclaw"));
+  const current = path.join(prefix, "releases", "current", "openclaw");
+  await fs.mkdir(current, { recursive: true });
+  await fs.writeFile(path.join(current, "package.json"), '{"name":"openclaw","type":"module"}');
+  await fs.symlink(deselected ? current : root, path.join(prefix, "openclaw"));
   await fs.copyFile(new URL(name, import.meta.url), entry);
   await fs.symlink(new URL("./src", import.meta.url), path.join(browser, "src"));
   const env = { ...process.env, OPENCLAW_STATE_DIR: prefix, OPENCLAW_OAUTH_DIR: prefix };
@@ -30,10 +33,10 @@ async function selectedRelease(name: string) {
   return { env, leases, launch };
 }
 
-it.skipIf(process.platform === "win32")(
-  "leases the relay daemon release until SIGTERM shutdown",
-  async () => {
-    const { env, leases, launch } = await selectedRelease("relay-daemon-entry.ts");
+it.skipIf(process.platform === "win32").each([false, true])(
+  "leases the relay daemon release until SIGTERM shutdown (deselected: %s)",
+  async (deselected) => {
+    const { env, leases, launch } = await releaseEntry("relay-daemon-entry.ts", { deselected });
     await ensureExtensionRelayToken(env);
     const port = await getFreePort();
     const child = launch("--port", String(port));
@@ -59,7 +62,7 @@ it.skipIf(process.platform === "win32")(
 it.skipIf(process.platform === "win32")(
   "leases a directly launched native host until its single response drains",
   async () => {
-    const { leases, launch } = await selectedRelease("native-host-entry.ts");
+    const { leases, launch } = await releaseEntry("native-host-entry.ts");
     const origin = "chrome-extension://kcdjddhmeafeomebliikmbpblkmkfoig/";
     const child = launch(
       "--manifest",

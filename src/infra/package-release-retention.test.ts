@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { withEnvAsync } from "../test-utils/env.js";
+import { readPackageReleaseLeases } from "./package-release-lease.js";
 import { startPackageReleaseLeaseHolder } from "./package-release-lease.test-support.js";
 import {
   collectPackageReleases,
@@ -677,16 +678,28 @@ describe.skipIf(process.platform === "win32")("release collection", () => {
     expect(releasesOf(fixture.prefix)).toEqual(["orphan"]);
   });
 
-  it("takes no lease for a release its link does not select", async () => {
+  it("leases a retained release after its link selects another, but not hidden or unlinked trees", async () => {
     const fixture = createPackageReleasePrefixFixture(dir);
-    const unselected = fixture.addRelease("staged", "2026.12.1");
+    const retained = fixture.addRelease("retained", "2026.12.1");
+    const hidden = fixture.addRelease(".staging-pending", "2026.12.2");
     fixture.addRelease("selected", "2026.11.3");
     fixture.linkTo("selected");
-    const stop = await startPackageReleaseLeaseHolder(unselected);
+    const unlinked = createPackageReleasePrefixFixture(path.join(dir, "unlinked"));
+    const orphan = unlinked.addRelease("orphan", "2026.12.1");
+    const stops = [];
     try {
-      expect(fs.existsSync(path.join(fixture.prefix, "releases", ".leases"))).toBe(false);
+      for (const root of [hidden, orphan, retained]) {
+        stops.push(await startPackageReleaseLeaseHolder(root));
+      }
+      expect(fs.readdirSync(path.join(fixture.prefix, "releases", ".leases"))).toEqual([
+        "retained",
+      ]);
+      expect(readPackageReleaseLeases(fixture.prefix, "retained").live).toBe(1);
+      expect(fs.existsSync(path.join(unlinked.prefix, "releases", ".leases"))).toBe(false);
     } finally {
-      await stop();
+      for (const stop of stops) {
+        await stop();
+      }
     }
   });
 });
