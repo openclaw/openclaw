@@ -1,7 +1,6 @@
-import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import { createApprovalAgentLabel } from "../../components/approval-agent.tsx";
 import "../../components/modal-dialog.tsx";
-import { useOptionalApplication } from "../../lib/reactive/context.ts";
 import { getLocale } from "../../lib/reactive/i18n.ts";
 import { roleText } from "./access-text.ts";
 import { guestCodeModeAgents, switchableQuickjsAgents } from "./people-roles.ts";
@@ -22,14 +21,9 @@ function namedText(single: string, plural: string, names: readonly string[]) {
 }
 
 export function CodeModeRoleNotice(props: { roles: Role[]; switchToQuickjs?: QuickjsSwitch }) {
-  const app = useOptionalApplication();
   const label = createApprovalAgentLabel();
   const agents = createMemo(() => guestCodeModeAgents(props.roles));
   const switchable = createMemo(() => switchableQuickjsAgents(props.roles));
-  createEffect(
-    () => agents().map((agent) => agent.agentId),
-    (agentIds) => void app?.agentIdentity.ensure(agentIds),
-  );
   const names = (agentIds: readonly string[]) =>
     agentIds.map((agentId) => {
       const name = label(agentId);

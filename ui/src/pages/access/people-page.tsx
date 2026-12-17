@@ -109,6 +109,9 @@ export function PeoplePage(props: { host: AccessHost; params?: AccessParams }) {
       if (!isCurrent()) {
         return;
       }
+      host.agents.loadIdentities(
+        guestCodeModeAgents(next.link.roles ?? []).map((agent) => agent.agentId),
+      );
       await motion.leaveRequests(
         new Set(
           (next.link.invites ?? [])
