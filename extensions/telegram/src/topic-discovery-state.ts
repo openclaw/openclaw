@@ -2,7 +2,11 @@ import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import { getTelegramRuntime } from "./runtime.js";
 import { resolveTelegramAccountBotId } from "./token.js";
-import type { TelegramTopicCacheObservation } from "./topic-name-cache.js";
+
+export type TelegramTopicCacheObservation = {
+  cacheId: string;
+  privateTopic?: { stored: string | null; memory: string | null };
+};
 
 export type TelegramTopicCleanup = {
   cache: TelegramTopicCacheObservation[];
@@ -26,8 +30,10 @@ export function openTelegramTopicProgress(assertCurrent?: () => void) {
 }
 
 function deletionPrefix(accountId: string, chatId: string, botUserId?: number) {
-  const identity = chatId.startsWith("-") ? [accountId, chatId] : [accountId, chatId, botUserId];
-  return `deleted.${sha256Hex(JSON.stringify(identity))}.`;
+  const chat = `deleted.${sha256Hex(JSON.stringify([accountId, chatId]))}.`;
+  // Visibility is bot-specific. A pending cleanup from any bot on this
+  // account can also retire a matching pre-upgrade cache revision.
+  return chatId.startsWith("-") || !botUserId ? chat : `${chat}${botUserId}.`;
 }
 
 export function telegramTopicDeletionKey(
@@ -81,8 +87,32 @@ export async function readDeletedTelegramTopics(
   if (direct && !botUserId) {
     return ids;
   }
-  const store = openTelegramTopicProgress();
   const prefix = deletionPrefix(accountId, chatId, botUserId);
+  for await (const { key } of deletionEntries(prefix)) {
+    ids.add(Number(key.slice(prefix.length)));
+  }
+  return ids;
+}
+
+export async function* pendingTelegramTopicRetirements(
+  accountId: string,
+  chatId: string,
+  cacheId: string,
+) {
+  for await (const { key, value } of deletionEntries(deletionPrefix(accountId, chatId))) {
+    if (value === true || !("cleanup" in value)) {
+      continue;
+    }
+    for (const saved of value.cleanup.cache) {
+      if (saved.cacheId === cacheId && saved.privateTopic) {
+        yield { threadId: key.slice(key.lastIndexOf(".") + 1), ...saved.privateTopic };
+      }
+    }
+  }
+}
+
+async function* deletionEntries(prefix: string) {
+  const store = openTelegramTopicProgress();
   let cursor = prefix;
   const limit = 256;
   for (;;) {
@@ -92,12 +122,12 @@ export async function readDeletedTelegramTopics(
       exclusiveStart: true,
       limit,
     });
-    for (const { key } of page) {
-      ids.add(Number(key.slice(prefix.length)));
-      cursor = key;
+    for (const entry of page) {
+      cursor = entry.key;
+      yield entry;
     }
     if (page.length < limit) {
-      return ids;
+      return;
     }
   }
 }
