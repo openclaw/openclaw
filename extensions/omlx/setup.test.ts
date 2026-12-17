@@ -634,6 +634,29 @@ describe("oMLX setup through the inference catalog", () => {
     },
   );
 
+  it.each([false, true])(
+    "keeps only agreed sizes across equivalent catalog IDs (reversed: %s)",
+    async (reverse) => {
+      const common = { model_type: "llm", parameterCount: 500_000_000 };
+      const listed = [
+        { ...common, id: "served-chat", max_model_len: 8192 },
+        { ...common, model_name: "served-chat", max_model_len: 32768 },
+        { ...common, model: "conflict", max_model_len: 8192 },
+        { ...common, id: "conflict", parameterCount: 70_000_000_000 },
+        { ...common, modelName: "partial" },
+        { id: "partial", model_type: "llm" },
+      ];
+      fixture(reverse ? listed.toReversed() : listed);
+      const live = await discoverOmlxProvider(catalogContext());
+      assert(live && "provider" in live);
+      expect(live.provider.models).toHaveLength(3);
+      const byId = new Map(live.provider.models.map((row) => [row.id, row]));
+      expect(byId.get("served-chat")).toMatchObject({ parameterCount: 500_000_000 });
+      expect(byId.get("conflict")).not.toHaveProperty("parameterCount");
+      expect(byId.get("partial")).not.toHaveProperty("parameterCount");
+    },
+  );
+
   it("keeps live sizes available to discovery but out of guided and CLI replace config", async () => {
     fixture([
       { id: modelId, model_type: "llm", max_model_len: 32_768, parameterCount: 4_000_000_000 },
