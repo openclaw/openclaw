@@ -198,6 +198,26 @@ it.each(["utility", "subagent"] as const)(
   },
 );
 
+it("refreshes a worker when a profile-qualified retry masks an automatic utility alias change", () => {
+  const config = (alias: string): OpenClawConfig => ({
+    agents: {
+      defaults: { model: "audit/one" },
+      entries: {
+        worker: {
+          utilityModel: { fallbacks: ["audit/quick@work"] },
+          models: { "audit/backup": { alias }, "audit/pinned": { alias: "quick@work" } },
+        },
+      },
+    },
+  });
+  const active = config("quick");
+  const renamed = config("other");
+  for (const reload of [prepareReload(active, renamed), prepareReload(renamed, active)]) {
+    expect(reload.refreshContextWindows).toBe(true);
+    expect(reload.scope.preservePluginGenerations).not.toBe(true);
+  }
+});
+
 it("retains native inventory when a worker shadows the renamed default alias", () => {
   const config = (alias: string): OpenClawConfig => ({
     agents: {

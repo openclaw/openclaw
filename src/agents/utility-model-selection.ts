@@ -219,7 +219,7 @@ export function resolveAutomaticUtilityModel(
   return { disabled: "not-offered" };
 }
 
-function resolveUtilityRefs(params: {
+export function resolveUtilityRefs(params: {
   cfg: OpenClawConfig;
   agentId?: string;
   raws: readonly string[];

@@ -14,6 +14,7 @@ import {
   resolveConfiguredModelRef,
   resolveModelRefWithConfiguredAliases,
 } from "../agents/model-selection-shared.js";
+import { resolveUtilityRefs } from "../agents/utility-model-selection.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import { resolveAgentModelFallbackValues } from "./model-input.js";
 import type { AgentDefaultsConfig } from "./types.agent-defaults.js";
@@ -105,6 +106,16 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
             defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
             raw: splitTrailingAuthProfile(utility.modelRef).model,
           })?.ref
+        : undefined,
+    automaticUtility:
+      utility.kind === "auto" && utility.fallbacks.length
+        ? resolveUtilityRefs({
+            cfg,
+            agentId,
+            raws: utility.fallbacks,
+            plugins: undefined,
+            providerFallback: primary?.provider ?? DEFAULT_PROVIDER,
+          }).map(({ resolved }) => resolved?.ref)
         : undefined,
     fallbacks: fallbackTargets(cfg, agentId, fallbacks),
     image: !agentId && cfg.agents?.defaults?.imageModel ? imageTargets(cfg) : undefined,
