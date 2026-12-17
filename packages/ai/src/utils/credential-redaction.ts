@@ -6,6 +6,7 @@ import {
 } from "@openclaw/normalization-core";
 import { parseRetryAfterHeadersSeconds } from "../internal/retry-after.js";
 import {
+  CONDITIONAL_COMPARISON_PREFIX,
   createDiagnosticSourceValuePredicate,
   isSymbolicTokenizerValue,
   normalizeDiagnosticFieldName,
@@ -44,7 +45,6 @@ const MEDIA_MIME_FIELDS = [
 const AUTHORIZATION_VALUE_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9+/._~=-]{8,}/giu;
 const JWT_VALUE_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/gu;
 const COOKIE_HEADER_RE = /\b((?:set-)?cookie\s*:\s*)([^\r\n]+)/giu;
-const CONDITIONAL_COMPARISON_PREFIX = String.raw`^[ \t]*(?:if|elif)[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*(?:==|!=|<=|>=)[ \t]*`;
 const QUOTED_CREDENTIAL_HEADER_RE = new RegExp(
   String.raw`(?<!${CONDITIONAL_COMPARISON_PREFIX})(["'])((?:[A-Za-z][A-Za-z0-9_.-]*[_.-])?(?:api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token))\1\s*:\s*([^,}\r\n]+)`,
   "gimu",

@@ -7,11 +7,78 @@ const SYMBOLIC_TOKENIZER_VALUES: Readonly<Record<string, string>> = {
   eostoken: "<eos>",
   unktoken: "<unk>",
 };
-const SOURCE_TYPE_REFERENCE = String.raw`(?:int|float|str|bool|bytes|None|(?:np|numpy)\.ndarray)`;
-const SOURCE_ANNOTATION_VALUE_RE = new RegExp(
-  String.raw`^${SOURCE_TYPE_REFERENCE}(?:[ \t]*,[ \t]*[A-Za-z_]\w*[ \t]*:[ \t]*${SOURCE_TYPE_REFERENCE})*[ \t]*,?[ \t]*(?:\)[ \t]*(?:->[ \t]*${SOURCE_TYPE_REFERENCE})?[ \t]*:)?[ \t]*$`,
-  "u",
-);
+export const CONDITIONAL_COMPARISON_PREFIX = String.raw`^[ \t]*(?:if|elif)[ \t]+[A-Za-z_][A-Za-z0-9_.]*[ \t]*(?:==|!=|<=|>=)[ \t]*`;
+const SOURCE_TYPES = [
+  "numpy.ndarray",
+  "np.ndarray",
+  "int",
+  "float",
+  "str",
+  "bool",
+  "bytes",
+  "None",
+];
+
+function isSourceAnnotation(value: string, parameters: boolean): boolean {
+  let cursor = 0;
+  const whitespace = () => {
+    while (value[cursor] === " " || value[cursor] === "\t") {
+      cursor++;
+    }
+  };
+  const type = () => {
+    const name = SOURCE_TYPES.find((candidate) => value.startsWith(candidate, cursor));
+    if (!name) {
+      return false;
+    }
+    cursor += name.length;
+    return !/[A-Za-z0-9_.]/u.test(value[cursor] ?? "");
+  };
+  whitespace();
+  if (!type()) {
+    return false;
+  }
+  whitespace();
+  while (value[cursor] === ",") {
+    cursor++;
+    whitespace();
+    if (cursor === value.length || value[cursor] === ")") {
+      break;
+    }
+    if (!parameters || !/[A-Za-z_]/u.test(value[cursor] ?? "")) {
+      return false;
+    }
+    while (/[A-Za-z0-9_]/u.test(value[cursor] ?? "")) {
+      cursor++;
+    }
+    whitespace();
+    if (value[cursor++] !== ":") {
+      return false;
+    }
+    whitespace();
+    if (!type()) {
+      return false;
+    }
+    whitespace();
+  }
+  if (parameters && value[cursor] === ")") {
+    cursor++;
+    whitespace();
+    if (value.startsWith("->", cursor)) {
+      cursor += 2;
+      whitespace();
+      if (!type()) {
+        return false;
+      }
+      whitespace();
+    }
+    if (value[cursor++] !== ":") {
+      return false;
+    }
+    whitespace();
+  }
+  return cursor === value.length;
+}
 const normalizedDiagnosticFieldNames = new Map<string, string>();
 const NORMALIZED_DIAGNOSTIC_FIELD_NAMES_MAX_ENTRIES = 4_096;
 
@@ -36,6 +103,8 @@ export function isSymbolicTokenizerValue(name: string, value: unknown): boolean 
 
 type SourceLineContext = {
   start: number;
+  end: number;
+  parentAllowsParameters: boolean;
   parentAllowsAnnotation: boolean;
   parentOpensMapping: boolean;
   parameterStart: number;
@@ -45,8 +114,12 @@ type SourceLineContext = {
 
 function sourceLineContexts(text: string): SourceLineContext[] {
   const lines: SourceLineContext[] = [];
-  const stack: Array<{ indentation: number; allowsAnnotation: boolean; opensMapping: boolean }> =
-    [];
+  const stack: Array<{
+    indentation: number;
+    allowsAnnotation: boolean;
+    opensMapping: boolean;
+    opensParameters: boolean;
+  }> = [];
   let offset = 0;
   for (const original of text.split("\n")) {
     const line = original.replace(/\r$/u, "");
@@ -64,6 +137,8 @@ function sourceLineContexts(text: string): SourceLineContext[] {
     const mapping = /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=)[^\r\n]*?[[{]/u.exec(line);
     lines.push({
       start: offset,
+      end: offset + line.length,
+      parentAllowsParameters: parent?.opensParameters ?? false,
       parentAllowsAnnotation: parent?.allowsAnnotation ?? false,
       parentOpensMapping: parent?.opensMapping ?? false,
       parameterStart,
@@ -71,10 +146,12 @@ function sourceLineContexts(text: string): SourceLineContext[] {
       firstMappingOpener: mapping ? mapping[0].length - 1 : Number.POSITIVE_INFINITY,
     });
     if (content) {
+      const opensParameters = /^[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*\([^)]*$/u.test(line);
       stack.push({
         indentation,
+        opensParameters,
         allowsAnnotation:
-          /^[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*\([^)]*$/u.test(line) ||
+          opensParameters ||
           /^[ \t]*class[ \t]+[A-Za-z_]\w*\((?:typing\.)?NamedTuple\):[ \t]*$/u.test(line),
         opensMapping: /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=)[ \t]*[[{][ \t]*$/u.test(line),
       });
@@ -90,22 +167,25 @@ function isSourceCredentialValue(
   raw: string,
   lineAt: (text: string, offset: number) => SourceLineContext,
 ): boolean {
-  const annotation = SOURCE_ANNOTATION_VALUE_RE.test(raw);
   const mapping =
     raw.trim() === "(" || /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\[[A-Za-z_]\w*\][ \t]*$/u.test(raw);
-  if (!annotation && !mapping) {
+  const possibleAnnotation = SOURCE_TYPES.some((type) => raw.startsWith(type));
+  if (!possibleAnnotation && !mapping) {
     return false;
   }
   const line = lineAt(text, offset);
   const column = offset - line.start;
-  return (
-    (annotation &&
-      (line.parentAllowsAnnotation ||
-        (line.parameterStart >= 0 &&
-          column >= line.parameterStart &&
-          column <= line.parameterEnd))) ||
-    (mapping && (line.parentOpensMapping || line.firstMappingOpener < column))
-  );
+  const parameters =
+    line.parentAllowsParameters ||
+    (line.parameterStart >= 0 && column >= line.parameterStart && column <= line.parameterEnd);
+  if (possibleAnnotation && (line.parentAllowsAnnotation || parameters)) {
+    // Logging captures only the first word; validate the complete signature tail.
+    const colon = text.indexOf(":", offset);
+    if (colon < line.end && isSourceAnnotation(text.slice(colon + 1, line.end), parameters)) {
+      return true;
+    }
+  }
+  return mapping && (line.parentOpensMapping || line.firstMappingOpener < column);
 }
 
 // Callers supply a colon field's key offset, preserving its declaration or mapping context.

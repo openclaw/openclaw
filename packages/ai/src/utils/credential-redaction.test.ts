@@ -1,9 +1,26 @@
+import { spawnSync } from "node:child_process";
 import { expect, it, vi } from "vitest";
 import {
   projectPreparedDiagnosticValue as projectPrepared,
   projectDiagnosticValue as project,
   redactDiagnosticText,
 } from "./credential-redaction.js";
+
+it("bounds rejection of a padded unsupported annotation", () => {
+  const script = `
+    import { projectDiagnosticValue } from "@openclaw/ai/diagnostics";
+    const input = "class State(NamedTuple):\\n    token: int" + " ".repeat(10_000) + "# rejected-tail";
+    const result = projectDiagnosticValue(input, { unbounded: true });
+    process.stdout.write(typeof result === "string" && !result.includes("rejected-tail") ? "masked" : "failed");
+  `;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    encoding: "utf8",
+    timeout: 2_000,
+  });
+  expect(result.error).toBeUndefined();
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe("masked");
+});
 
 it("bounds source-context scans across a long computed mapping line", () => {
   const input = `return [${Array.from({ length: 1_000 }, () => '{"token": lexicon.tokens[index]}').join(",")}]`;
@@ -38,6 +55,10 @@ it("preserves declared Python token types and computed mapping values", () => {
     'def metrics(values):\n    return {\n        "mean_per_token": (\n            sum(values) / len(values)\n        ),\n    }\n',
     'def tokens(ids):\n    return [{"token": lexicon.id_to_token[token_id]} for token_id in ids]\n',
     "if token == self.unknown_token:\n    return token\n",
+    "def decode(token: int) -> str:\n    return str(token)\n",
+    "def decode(token: int):\r\n    return token\r\n",
+    "def decode(\n    token: int,\n):\n    return token\n",
+    "def decode(token: int, other: float,):\n    return token\n",
   ];
   for (const source of sources) {
     expect(project(source, { unbounded: true })).toBe(source);
@@ -69,6 +90,10 @@ it("preserves exact tokenizer sentinel pairs without exempting credential fields
     'return {"token": (lookup("opaque-secret"))}',
     'def logits(token: str = "opaque-secret"):\n    return token',
     "class DecoderState(NamedTuple):\n    token: opaque-secret\n",
+    "def decode(token: integer-opaque-secret):\n    pass",
+    "def decode(token: int.foo-opaque-secret):\n    pass",
+    "def decode(token: int = opaque-secret):\n    pass",
+    "def decode(token: int) opaque-secret\n    pass",
     "def logits(\n    token: opaque-secret\n):\n    pass\n",
     "if token == self.unknown_token:\n    return token\napi_token: opaque-secret",
     '{"pad_token":"<eos>","token":"opaque-secret"}',

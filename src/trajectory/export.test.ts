@@ -140,7 +140,8 @@ afterAll(async () => {
 
 describe("exportTrajectoryBundle", () => {
   it("preserves bare token declarations through both export files", async () => {
-    const source = "class DecoderState(NamedTuple):\n    token: int\n";
+    const source =
+      "class DecoderState(NamedTuple):\n    token: int\n\ndef decode(self, token: int) -> str:\n    return str(token)\n";
     const { tmpDir, sessionFile } = exportPaths();
     writeToolCallSessionFile(sessionFile, source);
     const bundle = await exportFrom(tmpDir, { sessionFile });
@@ -156,6 +157,36 @@ describe("exportTrajectoryBundle", () => {
         }),
       ]),
     });
+  });
+
+  it("preserves bare comparison operands without swallowing following credentials", async () => {
+    for (const source of [
+      "if candidate == token:\n    return candidate\n",
+      "if candidate==token:\n    return token\n",
+      "if candidate == token:\r\n    return candidate\r\n",
+    ]) {
+      const secret = "opaque-following-credential-1234567890";
+      const { tmpDir, sessionFile } = exportPaths();
+      writeToolCallSessionFile(sessionFile, `${source}api_token: ${secret}`);
+      const bundle = await exportFrom(tmpDir, { sessionFile });
+      const event = readEvents(bundle.outputDir).find((entry) => entry.type === "tool.result");
+      expect(event?.data).toMatchObject({
+        message: { content: [{ text: expect.stringContaining(source) }] },
+      });
+      expect(readJson(bundle.outputDir, "session-branch.json")).toMatchObject({
+        entries: expect.arrayContaining([
+          expect.objectContaining({
+            id: "entry-tool-result",
+            message: expect.objectContaining({
+              content: [{ type: "text", text: expect.stringContaining(source) }],
+            }),
+          }),
+        ]),
+      });
+      for (const name of ["events.jsonl", "session-branch.json"]) {
+        expect(readText(bundle.outputDir, name)).not.toContain(secret);
+      }
+    }
   });
 
   it("preserves structured tokenizer markers through both export files", async () => {
