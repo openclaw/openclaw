@@ -1,6 +1,7 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { hasErrnoCode } from "../../infra/errno.js";
+import { probeTcpListener } from "../../infra/ports-probe.js";
 import { computeSandboxBrowserRuntimeHash } from "./browser-config-hash.js";
 import { resolveSandboxBrowserDockerCreateConfig } from "./config.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
@@ -121,7 +122,17 @@ export async function readSandboxBrowserObserverTarget(params: {
     ) {
       return undefined;
     }
-    return { containerId: state.id, noVncHost: address.host, noVncPort: address.port, password };
+    // Docker publishes noVNC on the Docker host's loopback. A Gateway in a bridge-networked
+    // container shares the engine but not that loopback, so prove the relay can dial it.
+    const reachable =
+      (await probeTcpListener(address.port, address.host, signal, Date.now() + 1_000)) === "busy";
+    return {
+      containerId: state.id,
+      noVncHost: address.host,
+      noVncPort: address.port,
+      password,
+      reachable,
+    };
   } catch (error) {
     if (
       collectNestedErrorCandidates(error).some(

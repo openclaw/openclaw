@@ -708,8 +708,11 @@ export const environmentsHandlers: GatewayRequestHandlers = {
         const caller = await resolveSessionEnvironmentCaller(options, params.source);
         let observing = false;
         try {
-          const { resolveSandboxDesktopTarget, observeSandboxDesktop } =
-            await import("../desktop/sandbox-source.js");
+          const {
+            resolveSandboxDesktopTarget,
+            observeSandboxDesktop,
+            SANDBOX_BROWSER_UNREACHABLE,
+          } = await import("../desktop/sandbox-source.js");
           const entry = await caller.loadEntry();
           const target = await resolveSandboxDesktopTarget({
             config: context.getRuntimeConfig(),
@@ -723,6 +726,9 @@ export const environmentsHandlers: GatewayRequestHandlers = {
             throw new Error(
               "No running headed sandbox browser is available for this session. Start it with the browser tool, then reopen Desktop.",
             );
+          }
+          if (!target.reachable) {
+            throw new Error(SANDBOX_BROWSER_UNREACHABLE);
           }
           const observed = await observeSandboxDesktop({
             target,

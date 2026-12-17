@@ -107,7 +107,11 @@ export async function loadDesktopEnvironments(
     selectedEnvironment?.status === "error" ||
     (!options.recoverToPicker && selectedEnvironment && selectedEnvironment.status !== "available")
   ) {
-    throw new Error(selectedEnvironment.worker?.error ?? t("desktop.sourceUnavailable"));
+    throw new Error(
+      selectedEnvironment.worker?.error ??
+        selectedEnvironment.desktopSetup?.detail ??
+        t("desktop.sourceUnavailable"),
+    );
   }
   if (
     options.recoverToPicker &&

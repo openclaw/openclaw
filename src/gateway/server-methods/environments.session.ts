@@ -299,7 +299,7 @@ export const environmentsSessionHandlers: GatewayRequestHandlers = {
           if (target) {
             sandboxBrowser = {
               sessionId: caller.identity.sessionId,
-              environment: sandboxDesktopEnvironment(caller.identity),
+              environment: sandboxDesktopEnvironment(caller.identity, target),
             };
           }
         }
