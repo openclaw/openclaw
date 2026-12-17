@@ -231,8 +231,12 @@ it("edits the requester’s personal automations from any conversation without b
     work: (tools: CreatorTransportTools) => Promise<void>,
     transport: "embedded" | "cli" = "embedded",
     incognito = false,
+    permission: { scopes?: string[]; readOnly?: boolean } = {},
   ) => {
-    const client = createOperatorClient({ profileId, scopes: ["operator.write"] });
+    const client = createOperatorClient({
+      profileId,
+      scopes: permission.scopes ?? ["operator.write"],
+    });
     client.internal = { authenticatedOperator: true, authenticatedControlUi: true };
     client.authPolicy = captureGatewayAuthPolicy(config, { role: "operator", authMethod: "token" });
     const source = expectDefined(
@@ -269,10 +273,7 @@ it("edits the requester’s personal automations from any conversation without b
         }),
       ).toBeUndefined();
     }
-    const admitted = expectDefined(
-      resolveGatewayChatCronCreatorAuthorityAdmission(options),
-      "chat admission",
-    );
+    const admitted = resolveGatewayChatCronCreatorAuthorityAdmission(options);
     try {
       await withPluginRuntimeGatewayRequestScope(
         { client, context: fixture.context, isWebchatConnect: () => false },
@@ -288,6 +289,9 @@ it("edits the requester’s personal automations from any conversation without b
                 creator,
                 senderIsOwner: false,
                 session,
+                ...(permission.readOnly
+                  ? { sessionPermissionPolicy: { mode: "read-only" as const, root: stateDir } }
+                  : {}),
               });
               try {
                 await work(tools);
@@ -455,6 +459,48 @@ it("edits the requester’s personal automations from any conversation without b
       scheduledToolPolicy: { version: 1, mode: "trusted" },
     },
   );
+  for (const transport of ["embedded", "cli"] as const) {
+    if (transport === "cli") {
+      await ensureMcpLoopbackServer();
+    }
+    try {
+      for (const permission of [
+        { scopes: ["operator.cron"] },
+        { scopes: ["operator.read"] },
+        { readOnly: true },
+      ]) {
+        const enqueue = vi.spyOn(cronService, "enqueueRun");
+        try {
+          await turn(
+            alice,
+            privateChat,
+            async (tools) => {
+              const run = tools.invoke(AUTOMATIONS_TOOL_NAME, {
+                action: "run",
+                runMode: "due",
+                jobId: uiJob.id,
+              });
+              if (transport === "embedded" && permission.scopes?.includes("operator.read")) {
+                await expect.soft(run).resolves.toMatchObject({ details: { gated: true } });
+              } else {
+                await expect.soft(run).rejects.toThrow();
+              }
+              expect.soft(enqueue).not.toHaveBeenCalled();
+            },
+            transport,
+            true,
+            permission,
+          );
+        } finally {
+          enqueue.mockRestore();
+        }
+      }
+    } finally {
+      if (transport === "cli") {
+        await closeMcpLoopbackServer();
+      }
+    }
+  }
   await turn(
     alice,
     privateChat,
