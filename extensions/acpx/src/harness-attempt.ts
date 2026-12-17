@@ -1865,6 +1865,20 @@ export async function runAcpHarnessAttempt(params: {
     const outputTokens = usage?.outputTokens ?? 0;
     const cacheReadTokens = usage?.cachedReadTokens ?? 0;
     const cacheWriteTokens = usage?.cachedWriteTokens ?? 0;
+    // The transcript requires numeric counters, but a missing read is not a
+    // measured miss. Keep the unmeasured part of a retry out of the hit rate.
+    const unmeasured = (request: typeof firstUsage) =>
+      request && request.cachedReadTokens === undefined
+        ? (request.inputTokens ?? 0) + (request.cachedWriteTokens ?? 0)
+        : 0;
+    const cacheGap = unmeasured(firstUsage) + unmeasured(retryUsage);
+    const cacheCoverage =
+      usage?.cachedReadTokens === undefined || cacheGap > 0
+        ? {
+            cacheTelemetry: { state: "unavailable" as const },
+            ...(usage?.cachedReadTokens !== undefined ? { cacheUnmeasuredInput: cacheGap } : {}),
+          }
+        : {};
     const totalTokens =
       usage?.totalTokens ?? inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens;
     const contextUsage =
@@ -1888,6 +1902,7 @@ export async function runAcpHarnessAttempt(params: {
                 ? { cacheWrite: usage.cachedWriteTokens }
                 : {}),
               total: totalTokens,
+              ...cacheCoverage,
               ...(usage.thoughtTokens !== undefined
                 ? { reasoningTokens: usage.thoughtTokens }
                 : {}),
@@ -1912,6 +1927,7 @@ export async function runAcpHarnessAttempt(params: {
         output: outputTokens,
         cacheRead: cacheReadTokens,
         cacheWrite: cacheWriteTokens,
+        ...cacheCoverage,
         totalTokens,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
         ...(contextUsage ? { contextUsage } : {}),

@@ -3,7 +3,7 @@ import { ConnectionsInput, DirectedRow } from "./connections-contract.js";
 import { RecordInput, RecordOutput } from "./inspection-contract.js";
 import { COMPACT_SNIPPET_CHARS } from "./limits.js";
 import { Definition, Evidence, Field, text } from "./model.js";
-import { Receipt } from "./mutation-contract.js";
+import { CorrectionRef, Receipt } from "./mutation-contract.js";
 import { PageBudget } from "./page-budget.js";
 import { RememberOutput, RememberResult } from "./remember-contract.js";
 import { SearchOutput } from "./retrieval-contract.js";
@@ -162,6 +162,7 @@ export const LeanHit = Type.Object(
     lifecycle: Type.Optional(text(20)),
     snippet: Type.Optional(text(COMPACT_SNIPPET_CHARS)),
     via: Type.Optional(Via),
+    correctionRef: Type.Optional(CorrectionRef),
   },
   { additionalProperties: false },
 );
