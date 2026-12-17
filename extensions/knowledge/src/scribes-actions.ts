@@ -19,11 +19,13 @@ import {
   type ScribeSetup,
 } from "./scribes-catalog.js";
 import {
+  hasScribeSetup,
   jobConversationKey,
   statusFromText,
   type ScribeJob,
   type ScribeSnapshot,
 } from "./scribes-state.js";
+import { storeOf } from "./store-entries.js";
 
 type ScribeHost = Pick<ControlUiHost, "request" | "sessions">;
 
@@ -120,6 +122,50 @@ async function declareScribe(
   const job = isRecord(result) && isRecord(result.job) ? result.job : result;
   // SAFETY: both answer with the written job.
   return isRecord(job) && typeof job.id === "string" ? (job as ScribeJob) : undefined;
+}
+
+export async function scheduleDefaultConsolidation(host: ControlUiHost, base: Page["base"]) {
+  if (!host.connection.canAdmin) {
+    return;
+  }
+  const id = "claim-consolidation";
+  const scribe = scribeById(id)!;
+  const snapshot = await base.invoke("stores_snapshot", { includeRecordCounts: false });
+  const agent = snapshot.defaultAgent;
+  if (!agent) {
+    return;
+  }
+  const store = storeOf(snapshot, agent);
+  if (!store || (await hasScribeSetup(host, agent, scribe, store.members))) {
+    return;
+  }
+  const status = await base.invoke("status", {});
+  if (!status.writesEnabled || status.agent !== agent) {
+    return;
+  }
+  const { missing } = await base.invoke("scribe_preflight", { agent, scribe: id });
+  if (missing.length) {
+    return;
+  }
+  const displayName = scribeLabel(scribe);
+  const { key } = await host.request<{ key: string }>("sessions.create", {
+    agentId: agent,
+    displayName,
+    surface: "plugin-dock",
+    idempotencyKey: `${scribeDeclarationKey(id)}:default:${agent}`,
+  });
+  const options = defaultOptions(id);
+  const setup = scribeSetup(id, "ongoing", options);
+  await declareScribe(
+    host,
+    { scribe, status: "available", jobs: [], session: { key, displayName } },
+    agent,
+    {
+      schedule: { kind: "cron", expr: options.schedule, tz: setup.timezone },
+      runMessage: runPrompt(setup),
+      saved: { job: {}, payload: { toolsAllow: ["skills_read", "knowledge_*"] } },
+    },
+  );
 }
 
 export async function importAgentMemories(host: ControlUiHost, base: Page["base"]) {

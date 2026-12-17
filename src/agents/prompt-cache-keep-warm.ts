@@ -71,7 +71,7 @@ import { isSameModelSnapshot } from "./embedded-agent-runner/replay-model-snapsh
 import { readModelSnapshotState } from "./embedded-agent-runner/replay-session-state.js";
 import { resolveEmbeddedSessionContextLimits } from "./embedded-agent-runner/run/session-context-limits.js";
 import { resolveFastModeState } from "./fast-mode.js";
-import { handoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
+import { resolveHandoffMaxBytes, replaysWholeHistory } from "./harness/context-handoff.js";
 import {
   IDLE_COMPACTION_MIN_PROMPT_TOKENS,
   isIdleSummaryDisabled,
@@ -474,7 +474,11 @@ async function readPlan(
     replaysWholeHistory({
       messages: (await project(messages)).windowed,
       route: `${route.provider}/${route.model}`,
-      maxBytes: handoffMaxBytes(contextWindow, maxActiveTranscriptBytes),
+      maxBytes: resolveHandoffMaxBytes({
+        contextTokens: contextWindow,
+        config: cfg,
+        maxActiveTranscriptBytes,
+      }),
       recorded: messages,
       now: Date.now(),
       cacheLifetimeMs: (history) =>
