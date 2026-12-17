@@ -185,12 +185,18 @@ agent()
   )
   .onRequest(methods.agent.session.prompt, async ({ client, params: { sessionId, prompt } }) => {
     const state = sessions.get(sessionId);
+    if (offerCompact) {
+      (state.promptModes ??= []).push(state.mode);
+    }
     state.history.push(
       prompt
         .filter((block) => block.type === "text")
         .map((block) => block.text)
         .join(""),
     );
+    if (offerCompact && modelControls && state.history.at(-1) === "/compact") {
+      state.compactSettings = { model: state.currentModelId, effort: state.effort };
+    }
     await save(sessionId);
     if (offerCompact && state.history.length === 1) {
       await client.notify(methods.client.session.update, {

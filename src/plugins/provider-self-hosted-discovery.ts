@@ -31,9 +31,15 @@ import {
 } from "../infra/net/fetch-guard.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  readEligibleOpenAICompatibleLiveModelId,
+  readLiveModelChatCapability,
+  readLiveModelContextWindow,
+  readOpenAICompatibleLiveModelId,
+} from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { readParsedField } from "../utils/string-readers.js";
-import { recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
+import { recordLiveModelSizes, recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
 import type { ProviderCatalogContext, ProviderCatalogOutcome } from "./types.js";
 
 const log = createSubsystemLogger("plugins/self-hosted-provider-discovery");
@@ -56,6 +62,8 @@ type OpenAICompatibleModelDiscoveryResult =
       kind: "success";
       health: "ready" | "loading" | "unknown";
       rows: OpenAICompatibleModelDiscoveryRow[];
+      modelIds: string[];
+      catalogRows: LocalCatalogRow[];
       fetchedAt: number;
       matchedLocalListener?: true;
     }
@@ -165,17 +173,120 @@ async function fetchSelfHostedDiscoveryJson(params: {
   }
 }
 
-function readDiscoveryRows(body: unknown): Record<string, unknown>[] {
+function readDiscoveryRows(body: unknown, rawResult: boolean | undefined) {
   const bodyRecord = asOptionalRecord(body);
   if (!Array.isArray(bodyRecord?.data)) {
     throw new Error("model list must contain data[]");
   }
-  return bodyRecord.data.filter(isRecord);
+  const models = bodyRecord.data.filter(isRecord);
+  const modelIds = models
+    .map((model) =>
+      rawResult ? readOpenAICompatibleLiveModelId(model) : normalizeOptionalString(model.id),
+    )
+    .filter((id) => id !== undefined);
+  // An empty listing can retire every model. Require an identifiable row
+  // before treating nonempty data as a replacement, even if all are disabled.
+  if (bodyRecord.data.length && !modelIds.length) {
+    throw new Error("model list contains no model IDs");
+  }
+  return { models, modelIds };
 }
 
 function shouldProbeRuntimeProps(model: Record<string, unknown>): boolean {
-  const status = asOptionalRecord(model.status)?.value;
-  return status === undefined || status === "loaded" || status === "sleeping";
+  const status = asOptionalRecord(model.status);
+  return (
+    status?.failed !== true &&
+    (status?.value === undefined || status.value === "loaded" || status.value === "sleeping")
+  );
+}
+
+type LocalCatalogCandidate = {
+  source: OpenAICompatibleModelDiscoveryRow;
+  id: string;
+  chat: boolean | undefined;
+  servingTokens: number | undefined;
+  peers?: Record<string, unknown>[];
+};
+
+type LocalCatalogRow = OpenAICompatibleModelDiscoveryRow & Omit<LocalCatalogCandidate, "source">;
+
+function catalogLimit({ source, servingTokens }: LocalCatalogCandidate) {
+  return servingTokens ?? readLiveModelContextWindow(source.model) ?? Infinity;
+}
+
+function selectCatalogRows(
+  rows: OpenAICompatibleModelDiscoveryRow[],
+  params: OpenAICompatibleLocalModelsParams,
+) {
+  const selected = new Map<string, LocalCatalogCandidate>();
+  for (const source of rows) {
+    const { model } = source;
+    const id = readEligibleOpenAICompatibleLiveModelId(model);
+    if (
+      !id ||
+      (!params.rawResult && !normalizeOptionalString(model.id)) ||
+      params.isCatalogModel?.(model) === false
+    ) {
+      continue;
+    }
+    const next: LocalCatalogCandidate = {
+      source,
+      id,
+      chat: readLiveModelChatCapability(model),
+      servingTokens: asPositiveSafeInteger(model.max_model_len),
+    };
+    const previous = selected.get(id);
+    if (!previous) {
+      selected.set(id, next);
+      continue;
+    }
+    // An endpoint can publish a chat and an embedding under one ID. A bare
+    // duplicate can't turn an explicit negative into a chat model.
+    if (previous.chat !== next.chat) {
+      if (next.chat === true || previous.chat === undefined) {
+        selected.set(id, next);
+      }
+      continue;
+    }
+    if (
+      params.routerModelProps &&
+      shouldProbeRuntimeProps(model) !== shouldProbeRuntimeProps(previous.source.model)
+    ) {
+      if (shouldProbeRuntimeProps(model)) {
+        selected.set(id, next);
+      }
+      continue;
+    }
+    // For equally eligible rows keep the tighter ceiling, and withhold
+    // conflicting parameter counts instead of guessing from listing order.
+    const peers = previous.peers ?? [previous.source.model];
+    peers.push(model);
+    const nextLimit = catalogLimit(next);
+    const previousLimit = catalogLimit(previous);
+    const chosen =
+      nextLimit < previousLimit ||
+      (nextLimit === previousLimit &&
+        next.servingTokens !== undefined &&
+        previous.servingTokens === undefined)
+        ? next
+        : previous;
+    chosen.peers = peers;
+    selected.set(id, chosen);
+  }
+  return [...selected.values()];
+}
+
+function projectCatalogRow({ source, ...entry }: LocalCatalogCandidate): LocalCatalogRow {
+  const selected = { ...source, ...entry };
+  const count = asPositiveSafeInteger(source.model.parameterCount);
+  if (
+    count !== undefined &&
+    entry.peers?.some((peer) => asPositiveSafeInteger(peer.parameterCount) !== count)
+  ) {
+    const { parameterCount: _count, ...model } = source.model;
+    selected.model = model;
+  }
+  return selected;
 }
 
 function resolveRuntimePropsUrl(params: { serverBaseUrl: string; modelId?: string }): string {
@@ -248,7 +359,7 @@ async function discoverOpenAICompatibleModelRows(
         ]
       : [{ path: "/v1/models", url: `${inferenceBaseUrl}/models` }];
   let modelList:
-    | { kind: "success"; models: Record<string, unknown>[] }
+    | ({ kind: "success" } & ReturnType<typeof readDiscoveryRows>)
     | Exclude<OpenAICompatibleModelDiscoveryResult, { kind: "success" }>
     | undefined;
   for (const candidate of modelCandidates) {
@@ -265,7 +376,7 @@ async function discoverOpenAICompatibleModelRows(
       modelList = { kind: "http-error", path: candidate.path, status: result.status };
     } else {
       try {
-        modelList = { kind: "success", models: readDiscoveryRows(result.body) };
+        modelList = { kind: "success", ...readDiscoveryRows(result.body, params.rawResult) };
       } catch (error) {
         modelList = { kind: "invalid-response", path: candidate.path, error };
       }
@@ -281,13 +392,15 @@ async function discoverOpenAICompatibleModelRows(
     return modelList ?? { kind: "unreachable", error: new Error("missing model response") };
   }
   const rows: OpenAICompatibleModelDiscoveryRow[] = modelList.models.map((model) => ({ model }));
+  const catalogRows = selectCatalogRows(rows, params);
   if (params.discoverRuntimeContext !== false) {
     const routerMode =
       params.routerModelProps &&
       rows.some(({ model }) => asOptionalRecord(model.status) !== undefined);
     const queryByModel = routerMode || (!params.routerModelProps && rows.length > 1);
-    const probeRows = rows
-      .filter(({ model }) => shouldProbeRuntimeProps(model))
+    const probeRows = catalogRows
+      .filter(({ source, chat }) => chat !== false && shouldProbeRuntimeProps(source.model))
+      .map(({ source }) => source)
       .slice(0, SELF_HOSTED_RUNTIME_CONTEXT_MAX_MODELS);
     const deadline = performance.now() + timeoutMs;
     await runTasksWithConcurrency({
@@ -321,10 +434,14 @@ async function discoverOpenAICompatibleModelRows(
     });
   }
 
+  // Download status and missing-model diagnostics need the original rows even
+  // when only a subset can supply live catalog facts.
   return {
     kind: "success",
     health,
     rows,
+    modelIds: modelList.modelIds,
+    catalogRows: catalogRows.map(projectCatalogRow),
     fetchedAt: Date.now(),
     ...(params.localListenerArgument ? { matchedLocalListener: true as const } : {}),
   };
@@ -346,6 +463,8 @@ type OpenAICompatibleLocalModelsParams = {
   healthPath?: string;
   modelsPathOrder?: "inference" | "server-first";
   routerModelProps?: boolean;
+  /** Reject provider-specific non-model rows before choosing an ID or probing its runtime. */
+  isCatalogModel?: (model: Record<string, unknown>) => boolean;
   localListenerArgument?: { flag: string; value: string };
   contextWindow?: number;
   discoverRuntimeContext?: boolean;
@@ -424,21 +543,32 @@ async function resolveDiscoveryRequestPolicy(
   };
 }
 
-export function recordOpenAICompatibleServingLimits(
+export function recordOpenAICompatibleModelFacts(
   result: Extract<OpenAICompatibleModelDiscoveryResult, { kind: "success" }>,
   baseUrl: string,
-  missingWindowIds?: ReadonlySet<string>,
+  target?: { missingWindowIds: ReadonlySet<string>; missingSizeIds: ReadonlySet<string> },
 ) {
-  for (const { model } of result.rows) {
-    const id = normalizeOptionalString(model.id);
-    if (!id || (missingWindowIds && !missingWindowIds.has(id))) {
+  const sizes = target?.missingSizeIds.size ? new Map<string, number | undefined>() : undefined;
+  for (const { id, model, chat, servingTokens, peers } of result.catalogRows) {
+    if (chat === false || !normalizeOptionalString(model.id)) {
+      continue;
+    }
+    // Catalog rows already share a normalized ID, including supported model aliases.
+    // An observation for a configured route still needs exact wire IDs throughout.
+    if (
+      sizes &&
+      target?.missingSizeIds.has(id) &&
+      id === model.id &&
+      !peers?.some((peer) => peer.id !== id)
+    ) {
+      sizes.set(id, asPositiveSafeInteger(model.parameterCount));
+    }
+    if (target && !target.missingWindowIds.has(id)) {
       continue;
     }
     const tokens =
-      asPositiveSafeInteger(model.max_model_len) ??
-      (missingWindowIds
-        ? readOpenAICompatibleContextWindow(model, asPositiveSafeInteger)
-        : undefined);
+      servingTokens ??
+      (target ? readOpenAICompatibleContextWindow(model, asPositiveSafeInteger) : undefined);
     if (tokens !== undefined) {
       recordLiveServingContextLimit({
         id,
@@ -448,6 +578,9 @@ export function recordOpenAICompatibleServingLimits(
         observedAt: result.fetchedAt,
       });
     }
+  }
+  if (sizes && Array.from(sizes.values()).some((count) => count !== undefined)) {
+    recordLiveModelSizes({ api: "openai-completions", baseUrl, byId: sizes });
   }
 }
 
@@ -473,7 +606,7 @@ export async function discoverOpenAICompatibleLocalModels(
   });
   params.onDiscoveryResult?.(result);
   if (result.kind === "success" && (!params.rawResult || params.captureServingLimits)) {
-    recordOpenAICompatibleServingLimits(result, params.baseUrl);
+    recordOpenAICompatibleModelFacts(result, params.baseUrl);
   }
   if (params.rawResult) {
     return result;
@@ -487,26 +620,21 @@ export async function discoverOpenAICompatibleLocalModels(
     }
     return [];
   }
-  if (result.rows.length === 0) {
+  if (result.catalogRows.length === 0) {
     log.warn(`No ${params.label} models found on local instance`);
     return [];
   }
 
   const topLevelContextByModelId = new Map<string, number>();
-  for (const { model } of result.rows) {
-    const modelId = normalizeOptionalString(model.id);
+  for (const { model, id: modelId, chat } of result.catalogRows) {
     const contextWindow = readOpenAICompatibleContextWindow(model);
-    if (modelId && contextWindow !== undefined) {
+    if (chat !== false && contextWindow !== undefined) {
       topLevelContextByModelId.set(modelId, contextWindow);
     }
   }
 
-  return result.rows.flatMap(({ model, props }) => {
-    const modelId = normalizeOptionalString(model.id);
-    if (!modelId) {
-      return [];
-    }
-    const servingTokens = asPositiveSafeInteger(model.max_model_len);
+  const models: ModelDefinitionConfig[] = [];
+  for (const { id: modelId, model, props, chat, servingTokens } of result.catalogRows) {
     const meta = asOptionalRecord(model.meta);
     const parentId = normalizeOptionalString(model.parent);
     const parentContextWindow =
@@ -521,7 +649,7 @@ export async function discoverOpenAICompatibleLocalModels(
       readOpenAICompatibleContextWindow(model) ??
       parentContextWindow ??
       SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
-    const modelConfig: ModelDefinitionConfig = {
+    models.push({
       id: modelId,
       name:
         normalizeOptionalString(model.display_name) ??
@@ -530,6 +658,7 @@ export async function discoverOpenAICompatibleLocalModels(
         modelId,
       ...(parameterCount !== undefined ? { parameterCount } : {}),
       reasoning: resolveSelfHostedModelReasoning(modelId),
+      ...(chat === false ? { inference: { chat: false } } : {}),
       input: ["text"],
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,
@@ -543,9 +672,9 @@ export async function discoverOpenAICompatibleLocalModels(
           ),
         ),
       ...(runtimeContextTokens ? { contextTokens: runtimeContextTokens } : {}),
-    };
-    return [modelConfig];
-  });
+    });
+  }
+  return models;
 }
 
 export type SelfHostedModelListingStatus = "ready" | "failed";
