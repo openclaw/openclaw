@@ -30,7 +30,7 @@ const FLOOD_PAUSE_WITHOUT_RETRY_AFTER_MS = 1_000;
 const floodLog = createSubsystemLogger("telegram/flood");
 const telegramThrottlerReleasedError = new PlatformMessageNotDispatchedError(
   "Telegram throttler for this token has been released",
-  { retryable: false },
+  { cause: undefined, retryable: false },
 );
 export class TelegramPreviewTurn {
   readonly #holds = new Set<() => void>();
