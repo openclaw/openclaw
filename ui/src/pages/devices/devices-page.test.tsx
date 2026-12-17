@@ -160,7 +160,8 @@ describe("DevicesPage gateway lifecycle", () => {
   });
 
   it("keeps an SSH edit through reconnect but retires it on Gateway replacement", async () => {
-    const snapshot = gatewaySnapshot(clientFor().client, true, [], ["operator.admin"]);
+    const { client } = clientFor();
+    const snapshot = gatewaySnapshot(client, true, ["config.patch"], ["operator.admin"]);
     const fixture = gatewayFixture(snapshot);
     const page = mountPage(fixture);
     const machines = { Lab: { host: "lab.example", user: "operator", port: 22 } };
@@ -181,7 +182,15 @@ describe("DevicesPage gateway lifecycle", () => {
     expect(dialogButton("Save").disabled).toBe(true);
     fixture.emitSnapshot(snapshot);
     expect(dialogButton("Save").disabled).toBe(true);
+    fixture.emitSnapshot(gatewaySnapshot(client, true, [], ["operator.admin"]));
     publish();
+    await waitForSolid(() => {
+      expect(dialogButton("Save").disabled).toBe(true);
+      openDeviceDisclosures(page.container);
+      expect(button(page.container, t("devices.inventory.removeAction")).disabled).toBe(true);
+    });
+    fixture.emitSnapshot(snapshot);
+    page.publishConfig();
     await waitForSolid(() => expect(dialogButton("Save").disabled).toBe(false));
     expect(port()).toHaveProperty("value", "2222");
     page.replaceGateway(

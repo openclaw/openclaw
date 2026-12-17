@@ -150,6 +150,7 @@ function PairingOutcome(props: { lifecycle: PairingOutcomeLifecycle; description
 
 export function DevicePairSetup(props: DevicePairSetupProps) {
   const [sshSelected, setSsh] = createSignal(false);
+  const [verifying, setVerifying] = createSignal(false);
   const canChooseSsh = () => props.sshConfig !== undefined && props.lifecycle.phase === "selection";
   const ssh = () => canChooseSsh() && sshSelected();
   const [refreshing, setRefreshing] = createOptimistic(false);
@@ -263,6 +264,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
             <Show when={canChooseSsh()}>
               <SettingsSegmented
                 class="device-connection-method"
+                disabled={verifying()}
                 ariaLabel={t("devices.pairing.title")}
                 value={ssh() ? "ssh" : "pair"}
                 options={[
@@ -294,7 +296,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               </div>
             </Show>
           </header>
-          <Show when={ssh() && props.sshConfig} keyed>
+          <Show when={canChooseSsh() && props.sshConfig} keyed>
             {(config) => {
               const settings = projectRuntimeConfig(config);
               const canSave = () => {
@@ -303,7 +305,9 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               };
               return (
                 <SshMachineForm
-                  config={canSave() ? config : undefined}
+                  hidden={!ssh()}
+                  onBusyChange={setVerifying}
+                  config={ssh() && canSave() ? config : undefined}
                   close={() => props.onClose()}
                 />
               );

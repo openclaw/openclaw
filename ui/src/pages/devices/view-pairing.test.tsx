@@ -59,7 +59,8 @@ describe("device pairing dialog", () => {
     const gateway = createApplicationGateway(snapshot);
     const config = createRuntimeConfigCapability(gateway.gateway);
     onTestFinished(() => config.dispose());
-    vi.spyOn(config, "patchFromSnapshot").mockRejectedValue(new Error("SSH check failed"));
+    const verification = createDeferred<boolean>();
+    vi.spyOn(config, "patchFromSnapshot").mockReturnValue(verification.promise);
     const view = mountSolid(() => (
       <Pairing lifecycle={{ phase: "selection", access: "full" }} sshConfig={config} />
     ));
@@ -75,13 +76,24 @@ describe("device pairing dialog", () => {
       fireEvent.input(field, { target: { value } });
     }
     flush();
+    const pair = view.getByRole("radio", { name: "Pair a device" });
+    pair.click();
+    flush();
+    expect(view.queryByRole("textbox", { name: "Machine name" })).toBeNull();
+    view.getByRole("radio", { name: "Use SSH" }).click();
+    flush();
+    expect(view.getByRole("textbox", { name: "Machine name" })).toHaveProperty("value", "Lab");
     const save = view.getByRole("button", { name: "Verify and save" });
     expect(save).toHaveProperty("disabled", true);
     setConfigSnapshot(config.state, { valid: true, config: {} });
     gateway.publish(snapshot);
     await waitForSolid(() => expect(save).toHaveProperty("disabled", false));
     save.click();
+    flush();
+    expect(pair).toHaveProperty("disabled", true);
+    verification.reject(new Error("SSH check failed"));
     await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
+    expect(pair).toHaveProperty("disabled", false);
     for (const [field, value] of fields) {
       expect(field).toHaveProperty("value", value);
     }

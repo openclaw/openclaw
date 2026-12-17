@@ -66,6 +66,8 @@ async function changeMachine(config: RuntimeConfigCapability, previous?: Machine
 export function SshMachineForm(props: {
   config?: RuntimeConfigCapability;
   machine?: Machine;
+  hidden?: boolean;
+  onBusyChange?: (busy: boolean) => void;
   close: () => void;
 }) {
   const id = createUniqueId();
@@ -79,6 +81,7 @@ export function SshMachineForm(props: {
     const data = new FormData(form);
     setError("");
     setBusy(true);
+    props.onBusyChange?.(true);
     try {
       await changeMachine(props.config, props.machine, {
         name: name().trim(),
@@ -93,11 +96,14 @@ export function SshMachineForm(props: {
       setError(err instanceof Error ? err.message : t("devices.ssh.failed"));
     } finally {
       setBusy(false);
+      if (form.isConnected) {
+        props.onBusyChange?.(false);
+      }
     }
   }
   return (
     <>
-      <div class="oc-dialog__body">
+      <div class="oc-dialog__body" hidden={props.hidden}>
         <form
           id={id}
           class="ssh-machine-form"
@@ -171,7 +177,7 @@ export function SshMachineForm(props: {
           </Show>
         </form>
       </div>
-      <openclaw-modal-actions class="oc-dialog__footer">
+      <openclaw-modal-actions class="oc-dialog__footer" hidden={props.hidden}>
         <button type="button" class="btn" disabled={busy()} onClick={() => props.close()}>
           {t("common.cancel")}
         </button>
@@ -240,6 +246,7 @@ export function SshMachines(props: {
                   </button>
                   <button
                     class="btn danger"
+                    disabled={!props.config}
                     onClick={(event) => void remove(item(), event.currentTarget)}
                   >
                     {t("devices.inventory.removeAction")}

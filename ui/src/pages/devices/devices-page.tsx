@@ -616,7 +616,7 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
 
   function viewProps(): DevicesProps {
     const devices = pageData.read();
-    const config = configRead().state;
+    const { state: config, canPatch } = configRead();
     const gatewaySnapshot = gatewayBinding.snapshot ?? context.gateway.snapshot;
     return {
       configRead: policyReads.config,
@@ -648,7 +648,8 @@ export function DevicesPage(props: { routeData?: DevicesRouteData }) {
       canAdmin,
       roleAllowsAdmin,
       configForm: bindingConfig(config),
-      sshConfig: canAdmin && gatewayBinding.connected ? context.runtimeConfig : undefined,
+      sshConfig:
+        canAdmin && gatewayBinding.connected && canPatch ? context.runtimeConfig : undefined,
       ...devicePolicyViewProps(devices, config, canRead && gatewayBinding.connected),
       execApprovalsSnapshot: approvalsSnapshot(),
       execApprovalsTarget,

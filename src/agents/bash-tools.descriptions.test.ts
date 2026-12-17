@@ -34,6 +34,7 @@ describe("tool descriptions", () => {
     });
     expect(new Set(definitions).size).toBe(1);
     expect(definitions[0]).toContain("list_machines");
+    expect(definitions[0]).toContain("foreground /bin/sh only");
     expect(definitions[0]).not.toMatch(/Cedar|Pine|lab\.example|operator/);
   });
 
