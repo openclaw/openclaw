@@ -1,4 +1,3 @@
-// Npm Verify Exec tests cover npm verify exec script behavior.
 import { afterEach, describe, expect, it } from "vitest";
 import { runNpmVerifyCommand } from "../../scripts/lib/npm-verify-exec.ts";
 import { withEnv } from "../../src/test-utils/env.js";

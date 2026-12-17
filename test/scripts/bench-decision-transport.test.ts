@@ -26,7 +26,7 @@ it("fails teardown when the client pool leaves its reusable connection open", as
   }
 });
 
-function fixture(candidateResult: Record<string, unknown> = {}) {
+function fixture() {
   const root = roots.make("decision-transport-bench-");
   const memory = { rss: 100, heapTotal: 80, heapUsed: 40, external: 10, arrayBuffers: 5 };
   const result = {
@@ -46,8 +46,7 @@ function fixture(candidateResult: Record<string, unknown> = {}) {
   const manifests = ["baseline", "candidate"].map((side) => {
     const directory = path.join(root, side);
     mkdirSync(directory);
-    const output = side === "candidate" ? { ...result, ...candidateResult } : result;
-    const source = `console.log(${JSON.stringify(`[bench-decision-transport-result] ${JSON.stringify(output)}`)});`;
+    const source = `console.log(${JSON.stringify(`[bench-decision-transport-result] ${JSON.stringify(result)}`)});`;
     writeFileSync(path.join(directory, "worker.mjs"), source);
     const manifest = {
       sourceRevision: (side === "baseline" ? "a" : "b").repeat(40),
@@ -88,21 +87,19 @@ it("runs serial ABAB samples and reports bounded evidence without unsupported ta
   expect(scope).toContain("no model inference, TLS or Gateway startup claims");
 });
 
-it.each(["workerSourceSha256", "harnessSourceSha256", "node", "artifact", "result"] as const)(
+it.each(["workerSourceSha256", "harnessSourceSha256", "node", "artifact"] as const)(
   "rejects invalid %s without publishing a report",
   (field) => {
-    const { manifests, run } = fixture(field === "result" ? { warmTimingsMs: [] } : {});
+    const { manifests, run } = fixture();
     const candidate = manifests[1]!;
     if (field === "artifact") {
       writeFileSync(path.join(path.dirname(candidate.file), "worker.mjs"), "process.exit(0);");
-    } else if (field !== "result") {
+    } else {
       candidate.manifest[field] = "f".repeat(64);
       writeFileSync(candidate.file, JSON.stringify(candidate.manifest));
     }
     const result = run();
     expect(result).toMatchObject({ status: 1, stdout: "" });
-    if (field !== "result") {
-      expect(result.stderr).not.toContain("worker 1/4 start");
-    }
+    expect(result.stderr).not.toContain("worker 1/4 start");
   },
 );

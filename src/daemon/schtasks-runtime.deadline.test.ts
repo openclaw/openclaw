@@ -1,6 +1,7 @@
 import type { SpawnSyncOptions, SpawnSyncReturns } from "node:child_process";
 import fs from "node:fs/promises";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import * as roots from "../infra/windows-install-roots.js";
 import { CommandProcessCleanupError } from "../process/exec-result.js";
 import { mockProcessPlatform } from "../test-utils/vitest-spies.js";
 import { readScheduledTaskRuntime, resolveFallbackRuntime } from "./schtasks-runtime.js";
@@ -185,9 +186,10 @@ it("retains a listener cleanup refusal rather than reporting stopped", async () 
   await expect(inspection).rejects.toBe(error);
 });
 it.each([
-  { queryMs: 40, expired: false },
-  { queryMs: 100, expired: true },
-])("charges registered query $queryMs ms to its deadline", async ({ queryMs, expired }) => {
+  { lookupMs: 40, queryMs: 40, expired: false },
+  { lookupMs: 0, queryMs: 100, expired: true },
+  { lookupMs: 100, queryMs: 0, expired: true },
+])("shares the task deadline across lookup $lookupMs", async ({ lookupMs, queryMs, expired }) => {
   const { readScheduledTaskCommand } =
     await vi.importActual<typeof import("./schtasks-layout.js")>("./schtasks-layout.js");
   const taskName = "\\Custom\\Gateway";
@@ -197,6 +199,10 @@ it.each([
     arguments: '"C:\\openclaw\\entry.js" gateway',
     workingDirectory: "",
   };
+  vi.spyOn(roots, "getWindowsPowerShellExePath").mockImplementation(() => {
+    now += lookupMs;
+    return "powershell.exe";
+  });
   native.mockImplementation(() => {
     now += queryMs;
     return result(JSON.stringify({ taskPath: taskName, state: 4, actions: [action] }));
@@ -215,8 +221,9 @@ it.each([
       programArguments: [action.path, "C:\\openclaw\\entry.js", "gateway"],
     });
   }
-  expect(native).toHaveBeenCalledOnce();
-  expect(native.mock.calls.map((call) => call[2]?.timeout)).toEqual([100]);
+  expect(native.mock.calls.map((call) => call[2]?.timeout)).toEqual(
+    lookupMs === 100 ? [] : [100 - lookupMs],
+  );
 });
 
 it.each([

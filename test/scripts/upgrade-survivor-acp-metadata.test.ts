@@ -47,7 +47,6 @@ it("observes migrated ACP metadata through the survivor command and rejects lost
       mode: "import",
     });
     expect(imported.targets.flatMap((target) => target.issues)).toEqual([]);
-    // Hand the isolated offline artifact to the same dependency-free observer used by release CI.
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
     const db = new DatabaseSync(state.statePath("state", "openclaw.sqlite"));

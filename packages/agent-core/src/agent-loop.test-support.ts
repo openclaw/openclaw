@@ -81,6 +81,10 @@ export function makeTool(name: string, executed: string[] = []): AgentTypes.Agen
   };
 }
 
+export function makeLabeledTool(name: string, executed: string[]): AgentTypes.AgentTool {
+  return { ...makeTool(name, executed), parameters: Type.Object({ title: Type.String() }) };
+}
+
 export function createTurnSequenceStream(
   turns: AssistantMessage["content"][],
   requestMessages: Message[][] = [],

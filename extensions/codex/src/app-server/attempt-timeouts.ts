@@ -1,3 +1,4 @@
+import { AgentHarnessPreflightError } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { raceWithTimeout } from "openclaw/plugin-sdk/time-runtime";
 import type { CodexAppServerClient } from "./client.js";
@@ -23,6 +24,18 @@ export class CodexAppServerStartupError extends Error {
   ) {
     super(message);
     this.name = "CodexAppServerStartupError";
+  }
+}
+
+export class CodexPrewriteHandoffTimeoutError extends AgentHarnessPreflightError {
+  override readonly code: CodexAppServerStartupError["code"];
+  readonly reason = "timed_out";
+
+  constructor(timeout: CodexAppServerStartupError) {
+    const message =
+      "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.";
+    super(message, { cause: timeout, userMessage: message, summaryAsTitle: true });
+    this.code = timeout.code;
   }
 }
 

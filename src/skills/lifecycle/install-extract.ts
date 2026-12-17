@@ -35,7 +35,6 @@ export async function extractSkillDownloadArchive(params: {
           : 0,
       tarGzip: kind === "tar" ? true : undefined,
       entryModes: kind === "tar-bzip2" ? "preserve" : "clamp",
-      // System tar ignores umask as root; retain the installer's existing mode policy.
       entryUmask: kind === "tar-bzip2" ? (process.geteuid?.() === 0 ? 0 : process.umask()) : 0,
     });
     if (kind === "tar-bzip2") {

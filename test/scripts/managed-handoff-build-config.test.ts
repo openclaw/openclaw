@@ -36,7 +36,6 @@ import {
 } from "../helpers/private-update-handoff-store.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 
-// The test runner relocates worker declarations; the production factory needs source metadata.
 vi.mock(
   "../../src/infra/update-managed-service-handoff-runtime-assets.js",
   async (importOriginal) => {
@@ -150,7 +149,6 @@ it.each(
       expect(commandFacts(runCommand(command, action!))).toMatchObject({ operationId, phase });
     }
   };
-  // Use the production graph unchanged, not the invocation compiler's extra plugins.
   const { bundles } = await build({ ...config, config: false, outDir, logLevel: "silent" });
   try {
     const runtimeWorker = await vi.importActual<
@@ -174,7 +172,6 @@ it.each(
     expect(
       collectPackageDistImportErrors({ files: packageFiles, readText: readPackageText }),
     ).toEqual([]);
-    // Reproduce the original archive defect without compiling an unchanged baseline.
     expect(
       collectPackageDistImportErrors({
         files: packageFiles.filter((name) => name !== `dist/${helperName}`),
@@ -183,7 +180,6 @@ it.each(
     ).toContain(`dist/${runtimeEntry} imports missing dist/${helperName}`);
     let entry: string;
     if (kind === "managed") {
-      // The repository runner compiles a separate graph from this production build.
       const invocationAssets = await vi.importActual<
         typeof import("../../src/infra/update-managed-service-handoff-runtime-assets.js")
       >("../../src/infra/update-managed-service-handoff-runtime-assets.js");
@@ -221,7 +217,6 @@ it.each(
       mkdirSync(base, { mode: 0o700 });
       const prepare = async () => {
         const fixture = await createPackageSwapFixture(base);
-        // npm nests proc-safe and its FreeBSD addon inside the installed package.
         const nativeModules = path.join(fixture.packageRoot, "node_modules");
         if (freebsd && !existsSync(nativeModules)) {
           const procSafe = realpathSync(packageDir("@openclaw/proc-safe"));
@@ -263,8 +258,6 @@ it.each(
       entry = resolvePackageActivationHelper(prepared.anchor);
     }
 
-    // Recovery must survive loss of the old package and all its neighboring assets.
-    // The POSIX activation helper intentionally has no Windows executable in custody.
     rmSync(outDir, { recursive: true });
     const result = spawnSync(
       resolveTestNodeExecPath(),

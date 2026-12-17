@@ -6,7 +6,6 @@ import {
   restorePackagedWorkerBundle,
 } from "./package-worker-bundle-lifecycle.mjs";
 
-/** Materializes the sealed worker graph as one content-addressed npm artifact. */
 export async function preparePackagedWorkerBundle(cwd = process.cwd()): Promise<string> {
   const packageRoot = path.resolve(cwd);
   const archiveDirectory = path.join(packageRoot, PACKAGED_WORKER_BUNDLE_DIRECTORY);

@@ -1,7 +1,5 @@
 import fs from "node:fs/promises";
 
-// The parser table includes the documented directives, shared execution/resource
-// controls, and accepted legacy aliases. Keep section membership from upstream.
 const source =
   "https://raw.githubusercontent.com/systemd/systemd/v260/src/core/load-fragment-gperf.gperf.in";
 const response = await fetch(source);

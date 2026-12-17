@@ -205,6 +205,11 @@ The bundled `fal` video-generation provider defaults to
     - `fal/bytedance/seedance-2.0/image-to-video`
     - `fal/bytedance/seedance-2.0/reference-to-video`
 
+    Use a listed `text-to-video` endpoint for a prompt alone. The listed
+    `image-to-video` endpoints require one starting image. For a video reference,
+    choose a Seedance `reference-to-video` endpoint. OpenClaw skips incompatible
+    endpoints before submission and tries the next configured fallback.
+
     HeyGen Video Agent requests send only the prompt. Reference images are
     rejected before a job is submitted: remove the image or choose a video model
     that supports images. The [published fal input schema](https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=fal-ai/heygen/v2/video-agent)

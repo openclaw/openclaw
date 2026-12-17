@@ -111,6 +111,42 @@ async function seed(stateDir: string) {
 }
 
 describe("transcript Gateway read authorization and errors", () => {
+  it("keeps the same archive available across capture changes and a database reopen", async () => {
+    await withOpenClawTestState(profileState, async ({ stateDir }) => {
+      const { selector } = await seed(stateDir);
+      const [, original] = await request("transcripts.get", { selector, includeUtterances: true });
+      expect(original).toMatchObject({
+        session: { selector, providerName: "Manual Transcript Import" },
+        utterances: [{ text: "Archive-only text" }],
+      });
+      await closeOpenClawStateDatabaseAsync();
+      for (const enabled of [false, true]) {
+        const cfg = { transcripts: { enabled } };
+        expect((await request("transcripts.status", {}, cfg))[1]).toMatchObject({
+          enabled,
+          active: [],
+          latestTranscript: { selector },
+        });
+        expect((await request("transcripts.list", {}, cfg))[1]).toMatchObject({
+          sessions: [{ selector, providerName: "Manual Transcript Import" }],
+        });
+        const [, reopened] = await request(
+          "transcripts.get",
+          { selector, includeUtterances: true },
+          cfg,
+        );
+        expect(reopened).toEqual(original);
+        const [, exported] = await request(
+          "transcripts.export",
+          { selector, format: "jsonl" },
+          cfg,
+        );
+        expect(exported).toMatchObject({ selector, encoding: "base64" });
+      }
+      expect(fs.existsSync(path.join(stateDir, "transcripts"))).toBe(false);
+    });
+  });
+
   it("requires write scope and archive visibility to generate notes", async () => {
     await withOpenClawTestState(profileState, async ({ stateDir }) => {
       const { selector, store, session } = await seed(stateDir);

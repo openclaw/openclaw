@@ -150,7 +150,6 @@ export { value, privateValue, local };
 console.log(value, privateValue, local, process.env.TOOLING_FIXTURE_PRELOADED);
 `,
   );
-  // Isolated pnpm links point out of package-local node_modules into the root store.
   const installed = fixture.writePackage(
     "fixture-pkg",
     'export default "workspace"; export { default as privateValue } from "private-pkg";',
@@ -162,7 +161,7 @@ console.log(value, privateValue, local, process.env.TOOLING_FIXTURE_PRELOADED);
   mkdirSync(join(donor, "node_modules"));
   const link = join(donor, "node_modules/fixture-pkg");
   symlinkSync(installed, link, directoryLink);
-  return { ...fixture, source, donor, entry, wrapper, installed, link, manifest };
+  return { ...fixture, source, donor, entry, wrapper, installed, manifest };
 }
 
 it("qualifies a donor independently of inherited hook Git context", () => {

@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-// Test-only GitHub transport for the real P admission producer and consumer.
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -20,8 +19,6 @@ export async function respond(args, config) {
       env: { ...process.env, PATH: process.env.MOCK_REAL_PATH },
     }).trim();
   const accepted = () => JSON.parse(readFileSync(config.admissionCapturePath, "utf8"));
-  // P is the main tip the helper dispatched from; it differs from the selected
-  // P only when main advanced before the admission POST.
   const advancedPath = config.admissionCapturePath + ".advanced";
   const publisherSha = () =>
     existsSync(advancedPath)
@@ -62,9 +59,7 @@ export async function respond(args, config) {
       try {
         git(["merge-base", "--is-ancestor", sha, "refs/heads/main"]);
         status = sha === git(["rev-parse", "refs/heads/main"]) ? "identical" : "ahead";
-      } catch {
-        // GitHub reports a non-ancestor comparison as data, not a transport failure.
-      }
+      } catch {}
       return JSON.stringify({
         status,
         merge_base_commit: { sha: status === "diverged" ? null : sha },
@@ -121,7 +116,6 @@ export async function respond(args, config) {
         !existsSync(config.admissionCapturePath) &&
         advanced < (config.options.advanceMainBeforeAdmission ?? 0)
       ) {
-        // Another merge lands on main between P selection and this read.
         sha = git(["commit-tree", git(["rev-parse", sha + "^{tree}"]), "-p", sha, "-m", "later"]);
         git(["update-ref", "refs/heads/main", sha]);
         writeFileSync(advancedPath, sha + "\n", { flag: "a" });
@@ -172,9 +166,6 @@ export async function respond(args, config) {
     }
     throw new Error("Unknown admission API read: " + route);
   };
-  // GitHub retains one immutable uploaded archive. Build those fixture bytes once
-  // after POST; separate fake API processes only read them. Live authority, source,
-  // job and attempt responses remain uncached and the production verifier still runs.
   const prepareArtifact = async () => {
     const { default: JSZip } = await import("jszip");
     const receipt = readFileSync(config.admissionReceiptPath);
@@ -234,7 +225,6 @@ export async function respond(args, config) {
       workflowFullRef: payload.ref === "main" ? "refs/heads/main" : "refs/tags/" + payload.ref,
       workflowSha: publisherSha(),
     };
-    // This executes P only. Immutable Q workflow/policy blobs are returned by Git.
     let receipt;
     try {
       receipt = produceQualificationAdmission({

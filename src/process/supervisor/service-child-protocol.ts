@@ -12,6 +12,7 @@ export type ServiceChildStart = {
   command: string;
   args: string[];
   argv0?: string;
+  sandboxTransport?: true;
   cwd?: string;
   env?: Record<string, string>;
   stdinMode: "inherit" | "pipe-open" | "pipe-closed";

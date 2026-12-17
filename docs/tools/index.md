@@ -180,11 +180,14 @@ for the agent's `message` tool; CLI `message read --json` remains unchanged.
 Completion and settle turns with a source-bound `message` grant may send text,
 `media`, or `attachments`, including media-only replies, the optional `caption`,
 and file metadata (`filename`, `contentType`, or `mimeType`).
-`MEDIA:` directives, explicit Markdown file links such as `[Download](file:///workspace/report.zip)` (or a `sandbox:/` path link),
-and remote Markdown images use the normal outbound media policy. File links become
-attachments, not browser-local download URLs. Local files supplied through `media`,
-`attachments`, `MEDIA:`, or file links must be within the allowed
-`mediaAccess.localRoots`; local Markdown image paths stay literal text.
+`MEDIA:` directives, Markdown file links on a line that holds only file links (such
+as `[Download](file:///workspace/report.zip)`, or a `sandbox:/` path link), and remote
+Markdown images use the normal outbound media policy. Those file links become
+attachments, not browser-local download URLs. A file link inside a sentence, list
+item, or heading is a citation: it stays in the text with its label and nothing is
+uploaded. Local files supplied through `media`, `attachments`, `MEDIA:`, or file
+links must be within the allowed `mediaAccess.localRoots`; local Markdown image
+paths stay literal text.
 The action stays `send`; channel, account, destination, and thread stay locked to
 the current conversation. `replyTo` may name the current message or thread, but
 cannot select another reply target. Inline reply and `audio_as_voice` directives

@@ -74,6 +74,8 @@ export function assertAssistantMediaPolicyCurrent(
     current.session?.sessionId !== policy.session?.sessionId ||
     current.messageId !== policy.messageId ||
     current.remote !== policy.remote ||
+    current.deviceFolder?.deviceId !== policy.deviceFolder?.deviceId ||
+    current.deviceFolder?.path !== policy.deviceFolder?.path ||
     current.executionCwd !== policy.executionCwd ||
     current.sandboxWorkspace?.hostRoot !== policy.sandboxWorkspace?.hostRoot ||
     current.sandboxWorkspace?.containerRoot !== policy.sandboxWorkspace?.containerRoot ||
@@ -379,6 +381,7 @@ function resolvePreparedAssistantMediaPolicy(
     executionCwd,
     sandboxWorkspace,
     remote,
+    deviceFolder: session ? entry?.deviceFolder : undefined,
     localRoots,
     workspaceOnly,
     reader,
