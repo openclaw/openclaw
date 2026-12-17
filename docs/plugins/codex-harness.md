@@ -849,7 +849,7 @@ delegation, regardless of these tool denies.
 - The official `@openclaw/codex` plugin installed. Include `codex` in
   `plugins.allow` if your config uses an allowlist.
 - Managed Codex app-server `0.160.0` or newer. The plugin ships
-  `@openai/codex` `0.177.3` and uses a newer stable `codex` from `PATH` only
+  `@openai/codex` `0.178.0` and uses a newer stable `codex` from `PATH` only
   after it passes a version check and an app-server handshake; see
   [Newer installed Codex](/plugins/codex-harness-reference/app-server-transport#newer-installed-codex).
   Explicit custom, remote, and macOS desktop-owned
@@ -1069,6 +1069,6 @@ nine child pages below. The anchors from the single-page version still resolve h
 - [Plugin hooks](/plugins/hooks)
 - [Diagnostics export](/gateway/diagnostics)
 - [Status](/cli/status)
-- [Testing](/help/testing-live#live-codex-app-server-harness-smoke)
+- [Testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-live.md#live-codex-app-server-harness-smoke)
 - [ACP agents](/tools/acp-agents) — how ACP agents are configured and bound
 - [ACP agents — setup](/tools/acp-agents-setup) — configuring this harness as an ACP agent

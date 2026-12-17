@@ -1,6 +1,7 @@
 import {
   getOpenClawSystemUpdateKind,
   isSystemPromptUpdateBoundary,
+  retireRuntimeContextPromptUpdate,
 } from "../../operator-messages.js";
 import type { AgentMessage } from "../../types.js";
 import {
@@ -176,7 +177,12 @@ export function* iterateSessionContextEntryFacts<T extends SessionContextEntryFa
 function* iterateContextSource<T extends ContextEntry>(
   pathEntries: readonly T[],
   source: ContextSelectionSource<T>,
-): Generator<{ entry: T; placement?: T; context: "current" | "retained" | "reset-retained" }> {
+): Generator<{
+  entry: T;
+  placement?: T;
+  context: "current" | "retained" | "reset-retained";
+  beforePromptBoundary?: true;
+}> {
   const { boundaryIndex, firstKeptIndex } = resolveSessionContextWindow(pathEntries);
   const operatorBoundaryIndex = pathEntries.findLastIndex(source.promptBoundary);
   const boundary = pathEntries[boundaryIndex];
@@ -251,7 +257,9 @@ function* iterateContextSource<T extends ContextEntry>(
     ) {
       continue;
     }
-    yield { entry, context };
+    yield index < operatorBoundaryIndex
+      ? { entry, context, beforePromptBoundary: true }
+      : { entry, context };
   }
 }
 
@@ -272,7 +280,13 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
     entry,
     placement,
     context,
-  }: { entry: T; placement?: T; context: "current" | "retained" | "reset-retained" },
+    beforePromptBoundary,
+  }: {
+    entry: T;
+    placement?: T;
+    context: "current" | "retained" | "reset-retained";
+    beforePromptBoundary?: true;
+  },
   readEntry: (entry: T) => SessionTreeEntry = (selected) => selected,
 ): AgentMessage | undefined {
   if (entry.type === "reset") {
@@ -288,6 +302,9 @@ export function projectSessionContextMessage<T extends SessionTreeEntry>(
       : context === "reset-retained" && hydrated.type === "message"
         ? hydrated.message
         : projectSessionEntryMessage(hydrated);
+  if (message && beforePromptBoundary && message.role === "custom") {
+    message = retireRuntimeContextPromptUpdate(message);
+  }
   if (!message) {
     return undefined;
   }

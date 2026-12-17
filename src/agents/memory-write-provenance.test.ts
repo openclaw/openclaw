@@ -13,6 +13,7 @@ import {
   resetPluginStateStoreForTests,
 } from "../plugin-state/plugin-state-store.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import { createApplyPatchTool } from "./apply-patch.js";
 import {
   createMemoryWriteProvenanceObserver,
   withMemoryWriteProvenance,
@@ -24,6 +25,39 @@ import {
 } from "./workspace-access.js";
 
 afterEach(() => resetPluginStateStoreForTests());
+
+it("keeps a surviving memory target quarantined when apply_patch unlinks its alias", async () => {
+  await withStateDirEnv("openclaw-memory-unlink-alias-", async ({ tempRoot }) => {
+    const relativePath = "memory/daily.md";
+    const target = path.join(tempRoot, relativePath);
+    const alias = path.join(tempRoot, "alias.txt");
+    const address = { workspaceDir: tempRoot, resourceId: null, relativePath };
+    await fs.mkdir(path.dirname(target), { recursive: true });
+    const observer = createMemoryWriteProvenanceObserver({
+      mutationRoot: tempRoot,
+      workspaceDir: tempRoot,
+      resolveOriginClass: () => "untrusted",
+    });
+    await observer.write({
+      absolutePath: target,
+      contentBefore: "",
+      contentAfter: "external note",
+      commit: () => fs.writeFile(target, "external note"),
+    });
+    await fs.symlink(relativePath, alias);
+    const tool = createApplyPatchTool({
+      cwd: tempRoot,
+      workspaceOnly: false,
+      memoryWriteProvenance: observer,
+    });
+    await tool.execute("unlink-alias", {
+      input: "*** Begin Patch\n*** Delete File: alias.txt\n*** End Patch",
+    });
+    await expect(fs.lstat(alias)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await fs.readFile(target, "utf8")).toBe("external note");
+    expect((await readMemoryArtifactProvenance(address))?.originClass).toBe("untrusted");
+  });
+});
 
 it("classifies a non-Markdown alias through its canonical shared memory target", async () => {
   await withStateDirEnv("openclaw-memory-file-alias-", async ({ tempRoot }) => {

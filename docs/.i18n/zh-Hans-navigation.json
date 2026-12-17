@@ -633,7 +633,6 @@
           "pages": [
             "zh-CN/help/environment",
             "zh-CN/help/debugging",
-            "zh-CN/help/testing",
             "zh-CN/diagnostics/flags"
           ]
         },
@@ -668,13 +667,6 @@
           "pages": [
             "zh-CN/help/faq-first-run",
             "zh-CN/help/faq-models"
-          ]
-        },
-        {
-          "group": "测试",
-          "pages": [
-            "zh-CN/help/testing-updates-plugins",
-            "zh-CN/help/testing-live"
           ]
         }
       ]

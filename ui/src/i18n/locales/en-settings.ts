@@ -2505,6 +2505,40 @@ const enSettings = {
   },
   memoryPage: {
     tablistLabel: "Memory sections",
+    upgrade: {
+      title: "Knowledge is available",
+      blocked: "Can’t switch to Knowledge",
+      unsuccessful: "Couldn’t switch to Knowledge",
+      retry: "Try again",
+      check: "Check your memory import",
+      description:
+        "Knowledge helps your agent remember more. Even in a fresh chat, it can recall facts you’ve corrected.",
+      guide: "How Knowledge works",
+      importDetails:
+        "Each agent uses its own model to import saved memories. Your original notes stay in place.",
+      privateChats: "Past private chats aren’t searched automatically.",
+      pending:
+        "Keep this page open while each agent imports its memories. This can take a few minutes.",
+      restart:
+        "Memory Core is still on. OpenClaw needs a restart to apply changes, so it can’t switch and import in one step.",
+      paths:
+        "Memory Core is still on. This import can’t include extra files or folders and can’t skip notes you’ve excluded from search.",
+      sessions:
+        "Memory Core is still on. This import doesn’t include conversation history. Keep Memory Core to search past conversations.",
+      notes:
+        "Memory Core is still on. Some notes are outside the long-term and dated notes this import can copy. Keep Memory Core to search them.",
+      deferred: "Knowledge couldn’t start. Wait for current work to finish before trying again.",
+      incomplete: "The import couldn’t finish. Try again when your agents are available.",
+      restored: "Memory Core is back on. {reason} Your originals are safe.",
+      restorePending:
+        "Memory Core is saved. Check your memory settings after OpenClaw restarts. {reason}",
+      switch: "Switch to Knowledge",
+      switching: "Switching to Knowledge…",
+      failed:
+        "Couldn’t confirm the switch. Check your memory settings before trying again. Your originals are safe.",
+      importFailed:
+        "We couldn’t confirm that Memory Core was restored. Check your memory settings. {reason}",
+    },
     tabs: {
       overview: "Overview",
       memories: "Memories",

@@ -149,7 +149,7 @@ function hasThinkingSwitch(template: unknown): boolean {
   return found;
 }
 
-export function readLlamaServerParameterCount(row: LlamaServerModelWire) {
+function readLlamaServerParameterCount(row: LlamaServerModelWire) {
   const status = normalizeStatus(row.status?.value);
   const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
   return row.status?.failed !== true && hasRuntime
@@ -174,6 +174,7 @@ export function mapLlamaServerModel(
   props?: LlamaServerPropsWire,
   useRuntimeDefaults = true,
   configuredModelIds?: ReadonlySet<string>,
+  peers?: readonly LlamaServerModelWire[],
 ): LlamaServerDiscoveredModel | null {
   if (!isLlamaServerCatalogModel(row)) {
     return null;
@@ -181,7 +182,12 @@ export function mapLlamaServerModel(
   const id = row.id.trim();
   const status = normalizeStatus(row.status?.value);
   const failed = row.status?.failed === true;
-  const parameterCount = readLlamaServerParameterCount(row);
+  // Generic discovery can withhold a top-level count when another row uses
+  // llama-server metadata. Compare the original peers using both representations.
+  const count = readLlamaServerParameterCount(peers?.[0] ?? row);
+  const parameterCount = peers?.some((peer) => readLlamaServerParameterCount(peer) !== count)
+    ? undefined
+    : count;
   const nativeContextWindow =
     asPositiveSafeInteger(row.context_length) ?? asPositiveSafeInteger(row.meta?.n_ctx_train);
   const runtimeContextWindow =

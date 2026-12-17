@@ -175,6 +175,7 @@ export type GroupHistorySnapshot = {
     parts: GroupHistoryPart[];
   }[];
   truncated?: true;
+  replyTarget?: { messageId: string; senderIds: readonly string[]; body: string | null };
 };
 
 export type GetReplyOptions = {
@@ -185,6 +186,8 @@ export type GetReplyOptions = {
     rowCount: number;
     replyTarget?: {
       entry: HistoryEntry;
+      retainedEntry?: HistoryEntry;
+      snapshot?: () => GroupHistorySnapshot["replyTarget"];
       readNewerCaption: () => { body: string; historyWithoutCaption: string } | undefined;
     };
     retainQueuedRows?: (
