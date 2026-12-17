@@ -66,7 +66,12 @@ export function stripJobRuntimeFields(job: CronStoreFile["jobs"][number]): Recor
           payload: {
             ...payload,
             ...(storedToolsAllow ? { toolsAllow: storedToolsAllow } : {}),
-            kind: payload.toolsAllowExact === true ? "exactAgentTurn" : "accessAgentTurn",
+            kind:
+              payload.toolsAllowExact !== true
+                ? "accessAgentTurn"
+                : rest.cyberAccessProgram === undefined
+                  ? "exactAgentTurn"
+                  : "exactAccessAgentTurn",
           },
         }
       : {}),
@@ -118,7 +123,10 @@ export function decodeStoredCronJobConfig(
       ? { schedule: { ...schedule, kind: "stream" }, streamSandbox }
       : {}),
     ...((payload?.kind === "accessAgentTurn" && jobJson.cyberAccessProgram !== undefined) ||
-    (payload?.kind === "exactAgentTurn" && payload.toolsAllowExact === true)
+    (payload?.kind === "exactAgentTurn" && payload.toolsAllowExact === true) ||
+    (payload?.kind === "exactAccessAgentTurn" &&
+      payload.toolsAllowExact === true &&
+      jobJson.cyberAccessProgram !== undefined)
       ? { payload: { ...payload, kind: "agentTurn" } }
       : {}),
     ...(payload?.kind === "pluginCommand" && isRecord(jobJson.pluginCommand)

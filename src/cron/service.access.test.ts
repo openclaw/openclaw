@@ -87,9 +87,11 @@ it("round-trips Access changes beside an existing job without rewriting its sele
       };
       const exact = await cron.add({ ...input(), cyberAccessProgram: "standard", payload });
       const { configJobs, store } = await loadCronJobsStoreWithConfigJobs(state.deps.storePath);
-      expect(configJobs.find((row) => row.id === exact.id)?.payload).toMatchObject({
-        kind: "exactAgentTurn",
-      });
+      const stored = configJobs.find((row) => row.id === exact.id);
+      assert(stored);
+      expect(getInvalidPersistedCronJobReason({ ...stored, cyberAccessProgram: undefined })).toBe(
+        "invalid-execution-policy",
+      );
       const row = store.jobs.find((entry) => entry.id === exact.id);
       assert(row);
       expect(cronJobReadView(row)).toMatchObject({ cyberAccessProgram: "standard", payload });

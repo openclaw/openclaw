@@ -107,10 +107,9 @@ export function getInvalidPersistedCronJobReason(
     }
   }
   const storedKind = asRecord(candidate.payload).kind;
-  const agentTurn =
-    storedKind === "agentTurn" ||
-    storedKind === "accessAgentTurn" ||
-    storedKind === "exactAgentTurn";
+  const exact = storedKind === "exactAgentTurn" || storedKind === "exactAccessAgentTurn";
+  const access = storedKind === "accessAgentTurn" || storedKind === "exactAccessAgentTurn";
+  const agentTurn = storedKind === "agentTurn" || access || exact;
   if (
     candidate.cyberAccessProgram !== undefined &&
     (!isCronCyberAccessProgram(candidate.cyberAccessProgram) || !agentTurn)
@@ -256,10 +255,10 @@ export function getInvalidPersistedCronJobReason(
     return "missing-payload";
   }
   const payloadRecord = payload as Record<string, unknown>;
-  if (payloadRecord.kind === "accessAgentTurn" && candidate.cyberAccessProgram === undefined) {
+  if (access && candidate.cyberAccessProgram === undefined) {
     return "invalid-execution-policy";
   }
-  if (storedKind === "exactAgentTurn" && payloadRecord.toolsAllowExact !== true) {
+  if (exact && payloadRecord.toolsAllowExact !== true) {
     return "invalid-payload";
   }
   const payloadKind = agentTurn
