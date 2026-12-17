@@ -13,12 +13,14 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { prepareSessionWorktree } from "../../gateway/session-worktree-preparation.js";
 import { prewarmLocalWorkspaceTemplates } from "../../gateway/worker-environments/local-workspace-prewarm.js";
 import { withDiagnosticsTimelineObserver } from "../../infra/diagnostics-timeline.js";
+import * as gitExec from "../../infra/git-exec.js";
 import * as processExec from "../../process/exec.js";
 import { resolveSandboxConfigForAgent } from "../sandbox/config.js";
 import { DOCKER_SANDBOX_ENGINE } from "../sandbox/container-engine.js";
 import * as dependencies from "../sandbox/dependency-template.js";
 import { prepareLocalSandboxWorkspace } from "../sandbox/local-workspace.js";
 import { observeWorktreeBase, resolveWorktreeBase } from "./base-ref.js";
+import * as materialize from "./checkout-materialize.js";
 import { detectWorktreeFilesystemBackend } from "./filesystem-backend.js";
 import { createCopyWorktreeBackend } from "./filesystem-backend.test-support.js";
 import { withWorktreePreparationTiming } from "./preparation-timing.js";
@@ -37,6 +39,7 @@ async function fixture() {
   const root = roots.make("openclaw-template-prewarm-");
   const repo = await initializeRepository(root);
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(root, "state"));
+  await fs.mkdir(path.join(root, "state"), { recursive: true });
   vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
   vi.stubEnv("GIT_ATTR_NOSYSTEM", "1");
   await git(repo, "config", "maintenance.auto", "false");
@@ -171,6 +174,81 @@ async function sandboxFixture() {
     );
   return { ...f, createSession: create, send, install };
 }
+
+it("retires a template whose in-place advance is aborted instead of leaving it preparing", async () => {
+  const f = await fixture();
+  await f.create("first");
+  const [template] = await sourceTemplates();
+  await f.advance("ahead\n");
+  const controller = new AbortController();
+  vi.spyOn(materialize, "advanceManagedWorktreeCheckout").mockImplementationOnce(async () => {
+    controller.abort(new Error("synthetic idle deferral"));
+    throw controller.signal.reason;
+  });
+
+  await prewarmLocalWorkspaceTemplates({
+    getConfig: () => f.config,
+    signal: controller.signal,
+    shouldDefer: async () => false,
+  }).catch(() => undefined);
+
+  expect(await sourceTemplates()).toEqual([]);
+  await expect(fs.access(template!.path)).rejects.toMatchObject({ code: "ENOENT" });
+  const next = await f.create("after-abort");
+  expect(await git(next.path, "status", "--porcelain")).toBe("");
+});
+
+it("creates from a ready template without fetching, advancing, checking out or rescanning", async () => {
+  const f = await fixture();
+  await f.create("first");
+  const [template] = await sourceTemplates();
+  await f.advance("ahead\n");
+  const commands = vi.spyOn(gitExec, "executeGitCommand");
+  const clones = vi.mocked(f.backend.cloneTemplate).mock.calls.length;
+
+  const second = await f.create("second");
+
+  expect(await git(second.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
+  expect(await git(second.path, "status", "--porcelain")).toBe("");
+  expect(vi.mocked(f.backend.cloneTemplate).mock.calls.length - clones).toBe(1);
+  expect(f.backend.createTemplate).toHaveBeenCalledOnce();
+  const slowPath = new Set([
+    "fetch",
+    "ls-remote",
+    "read-tree",
+    "checkout-index",
+    "update-index",
+    "--git-path",
+    "--list",
+  ]);
+  expect(commands.mock.calls.filter(([, args]) => args.some((arg) => slowPath.has(arg)))).toEqual(
+    [],
+  );
+});
+
+it("clones a ready sandbox template when the session changed a dependency input", async () => {
+  const f = await sandboxFixture();
+  {
+    using _ = await f.send(await f.createSession("a"));
+  }
+  await f.pass();
+  await f.pass();
+  const session = await f.createSession("b");
+  await fs.mkdir(path.join(session.workspaceDir, "extra"));
+  await fs.writeFile(path.join(session.workspaceDir, "extra/package.json"), "{}\n");
+  const clone = vi.mocked(f.backend.cloneTemplate);
+  clone.mockClear();
+  f.install.mockClear();
+
+  using prepared = await f.send(session);
+
+  expect(prepared).toBeDefined();
+  expect(clone).toHaveBeenCalledOnce();
+  expect(f.install).not.toHaveBeenCalled();
+  expect(await fs.readFile(path.join(prepared!.workspaceDir, "extra/package.json"), "utf8")).toBe(
+    "{}\n",
+  );
+});
 
 it.each([false, true])(
   "prepares the advanced default before the next create (sandbox source=%s)",
@@ -480,9 +558,11 @@ it("skips the in-place advance while a reader holds the template", async () => {
       expect.objectContaining({ id: template!.id, sourceCommit: template!.sourceCommit }),
     ]);
     expect(await git(template!.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
+    // The create starts at the template's commit; the next background pass advances it.
     const created = await f.create("during-reader");
-    expect(await git(created.path, "rev-parse", "HEAD")).toBe(target);
-    expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("B\n");
+    expect(target).not.toBe(template!.sourceCommit);
+    expect(await git(created.path, "rev-parse", "HEAD")).toBe(template!.sourceCommit);
+    expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("base\n");
     expect(await git(created.path, "status", "--porcelain")).toBe("");
     expect(vi.mocked(f.backend.cloneTemplate).mock.lastCall?.[0]).toBe(template!.path);
   } finally {
@@ -504,13 +584,8 @@ it("rebuilds the template after an interrupted in-place advance", async () => {
     new Error("interrupted before republication"),
   );
   await f.pass();
-  expect(await sourceTemplates()).toEqual([
-    expect.objectContaining({
-      id: template!.id,
-      status: "preparing",
-      sourceCommit: template!.sourceCommit,
-    }),
-  ]);
+  expect(await sourceTemplates()).toEqual([]);
+  await expect(fs.access(template!.path)).rejects.toMatchObject({ code: "ENOENT" });
   const built = vi.mocked(f.backend.createTemplate);
   const builds = built.mock.calls.length;
   const created = await f.create("after-interruption");
@@ -518,18 +593,13 @@ it("rebuilds the template after an interrupted in-place advance", async () => {
   expect(await fs.readFile(path.join(created.path, "README.md"), "utf8")).toBe("B\n");
   expect(await git(created.path, "status", "--porcelain")).toBe("");
   expect(built.mock.calls.length - builds).toBe(1);
-  const rows = await sourceTemplates();
-  expect(rows).toHaveLength(2);
-  expect(rows).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ id: template!.id, cacheKey: `retired:${template!.id}` }),
-      expect.objectContaining({
-        cacheKey: template!.cacheKey,
-        status: "ready",
-        sourceCommit: target,
-      }),
-    ]),
-  );
+  expect(await sourceTemplates()).toEqual([
+    expect.objectContaining({
+      cacheKey: template!.cacheKey,
+      status: "ready",
+      sourceCommit: target,
+    }),
+  ]);
 });
 
 it("holds a create until the in-place advance publishes, then clones the advanced template", async () => {
@@ -629,6 +699,7 @@ it("bounds discovery to recent successful creates, idle admission and a reposito
   observed.length = 0;
   const state = process.env.OPENCLAW_STATE_DIR;
   vi.stubEnv("OPENCLAW_STATE_DIR", path.join(f.root, "other-state"));
+  await fs.mkdir(path.join(f.root, "other-state"), { recursive: true });
   await f.pass();
   expect(observed).toEqual([]);
   vi.stubEnv("OPENCLAW_STATE_DIR", state);

@@ -622,7 +622,7 @@ export async function prepareSessionWorktreeCreation(params: {
     baseRef &&
     !params.projectGitUrl &&
     !lifecycleTarget.entry?.worktree &&
-    !(params.deferWorktree && (await namesRemoteDefault(workspace, baseRef, signal, commitGuard)))
+    !(await namesRemoteDefault(workspace, baseRef, signal, commitGuard))
       ? withSource
         ? await withWorktreeSourceWait(withSource, waitBudget, (current) =>
             resolveSessionWorktreeBase(workspace, baseRef, signal, () => {

@@ -113,6 +113,41 @@ export async function resolveWorktreeCreationBase(
   );
 }
 
+// A ready template satisfies a default-branch create, so it starts at the template's commit
+// without fetching even when origin is ahead; background refresh advances the template.
+// Other refs and pinned commits keep the resolving path unless they name that commit.
+export async function resolveTemplateBase(
+  repoRoot: string,
+  params: Pick<
+    CreateManagedWorktreeParams,
+    "baseRef" | "checkoutCommit" | "signal" | "commitGuard"
+  >,
+  commit: string,
+): Promise<ResolvedWorktreeBase | undefined> {
+  if (params.checkoutCommit !== undefined) {
+    return params.checkoutCommit === commit
+      ? { commit, gitOperand: commit, recordRef: params.baseRef ?? commit }
+      : undefined;
+  }
+  const head = await runGit(repoRoot, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], {
+    signal: params.signal,
+    beforeRun: params.commitGuard,
+  });
+  const defaultRef =
+    head.termination === "exit" && head.code === 0
+      ? head.stdout.trim().replace(/^refs\/remotes\//u, "")
+      : undefined;
+  if (
+    params.baseRef !== undefined &&
+    (!defaultRef || ![defaultRef, `refs/remotes/${defaultRef}`].includes(params.baseRef))
+  ) {
+    return undefined;
+  }
+  return defaultRef
+    ? { commit, gitOperand: commit, recordRef: defaultRef }
+    : { commit, gitOperand: commit, recordRef: "HEAD", noOrigin: true };
+}
+
 export async function resolveWorktreeBase(
   repoRoot: string,
   baseRef?: string,

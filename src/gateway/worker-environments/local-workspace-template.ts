@@ -298,20 +298,40 @@ async function retainReadyDependencyTemplate(
     (await worktreePathExists(path.join(preferred.path, "node_modules", ".modules.yaml")))
       ? preferred
       : undefined;
-  const listCompatibleGenerations = async () =>
-    (await listTemplatesAsync(env, guard.commitGuard, guard.workerAuthority))
-      .filter(
-        (row) =>
-          row.status === "ready" &&
-          row.backend === backend &&
-          worktreeTemplateMutationKey(row.cacheKey) === cacheKey &&
-          row.contentKey === contentKey(row.sourceCommit) &&
-          row.contentKey !== exactKey,
-      )
-      .toSorted((left, right) => right.createdAt - left.createdAt);
-  const candidates = exact ? undefined : await listCompatibleGenerations();
-  if (candidates?.length === 0) {
+  const generations = (await listTemplatesAsync(env, guard.commitGuard, guard.workerAuthority))
+    .filter(
+      (row) =>
+        row.status === "ready" &&
+        row.backend === backend &&
+        worktreeTemplateMutationKey(row.cacheKey) === cacheKey,
+    )
+    .toSorted((left, right) => right.createdAt - left.createdAt);
+  const candidates = generations.filter(
+    (row) => row.contentKey === contentKey(row.sourceCommit) && row.contentKey !== exactKey,
+  );
+  const retain = (candidate: WorktreeTemplateRecord) => {
+    guard.signal.throwIfAborted();
+    return retainWorktreeTemplate(
+      env,
+      { cacheKey, backend, contentKey: candidate.contentKey, now: Date.now() },
+      guard.commitGuard,
+      undefined,
+      guard.workerAuthority,
+    );
+  };
+  // Any ready generation beats a full copy: the clone moves its source to the selected commit.
+  // Accepted: its node_modules can predate the selected lockfile until the agent reinstalls.
+  const newest = async () => {
+    for (const generation of generations) {
+      const record = await retain(generation);
+      if (record) {
+        return { record, stale: true };
+      }
+    }
     return undefined;
+  };
+  if (!exact && candidates.length === 0) {
+    return await newest();
   }
   const [sourceDependentInstall, installFiles] = await Promise.all([
     runGit(
@@ -384,31 +404,15 @@ async function retainReadyDependencyTemplate(
     untracked.stdout ||
     untracked.stdoutTruncatedBytes
   ) {
-    return undefined;
+    return await newest();
   }
-  const retain = (candidate: WorktreeTemplateRecord) => {
-    guard.signal.throwIfAborted();
-    return retainWorktreeTemplate(
-      env,
-      {
-        cacheKey,
-        backend,
-        contentKey: candidate.contentKey,
-        validatedId: candidate.id,
-        now: Date.now(),
-      },
-      guard.commitGuard,
-      undefined,
-      guard.workerAuthority,
-    );
-  };
   if (exact) {
     const record = await retain(exact);
     if (record) {
-      return record;
+      return { record, stale: false };
     }
   }
-  for (const candidate of candidates ?? (await listCompatibleGenerations())) {
+  for (const candidate of candidates) {
     if (!(await worktreePathExists(path.join(candidate.path, "node_modules", ".modules.yaml")))) {
       continue;
     }
@@ -435,11 +439,11 @@ async function retainReadyDependencyTemplate(
     if (unchanged.code === 0 && unchanged.termination === "exit") {
       const record = await retain(candidate);
       if (record) {
-        return record;
+        return { record, stale: false };
       }
     }
   }
-  return undefined;
+  return await newest();
 }
 
 async function selectTemplate(params: LocalWorkspaceTemplateParams) {
@@ -526,11 +530,10 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
   const templateBackend = `sandbox-${backend.id}`;
   const selectedTemplate = async (record: PreparedWorktreeTemplate) => {
     try {
-      const exact = record.sourceCommit === params.baseCommit;
       const selected = {
         record,
         backend,
-        manifest: exact ? (manifest ?? (await prepareManifest(record, guard))) : undefined,
+        manifest: manifest ?? (await prepareManifest(record, guard)),
       };
       return {
         record,
@@ -543,12 +546,13 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
     }
   };
   if (params.requestForAgent !== undefined) {
-    const record = await retainReadyDependencyTemplate(
+    const selected = await retainReadyDependencyTemplate(
       params,
       { cacheKey, backend: templateBackend, contentKey: contentKeyFor },
       gitOptions,
     );
-    if (!record) {
+    const record = selected?.record;
+    if (!record || selected.stale) {
       requestLocalWorkspaceTemplate(
         JSON.stringify([cacheKey, contentKey, params.requestForAgent]),
         {
@@ -561,11 +565,13 @@ async function selectTemplate(params: LocalWorkspaceTemplateParams) {
       );
     }
     setWorktreePreparationTemplate(record ? "warm" : "unavailable", {
-      reason: record
-        ? record.sourceCommit === params.baseCommit
-          ? "ready"
-          : "compatible-ready"
-        : "no-compatible-ready",
+      reason: !record
+        ? "no-ready"
+        : selected.stale
+          ? "stale-ready"
+          : record.sourceCommit === params.baseCommit
+            ? "ready"
+            : "compatible-ready",
     });
     return record && (await selectedTemplate(record));
   }
@@ -717,7 +723,7 @@ async function cloneLocalWorkspaceTemplate(
   prepared: {
     record: Pick<WorktreeTemplateRecord, "path" | "sourceCommit">;
     backend: WorktreeFilesystemBackend;
-    manifest?: TemplateManifest;
+    manifest: TemplateManifest;
   },
   params: LocalWorkspaceTemplateCloneOptions,
   buildCacheInputs: string[],
@@ -756,7 +762,7 @@ async function cloneLocalWorkspaceTemplate(
     stateOwnerPath: guard.workerAuthority?.stateOwnerPath,
     killProcessTree: true,
   });
-  if (prepared.manifest) {
+  if (record.sourceCommit === params.baseCommit) {
     return { ...prepared.manifest, clonedDevice };
   }
   await timeWorktreePreparationPhase("checkout", () =>
@@ -768,6 +774,27 @@ async function cloneLocalWorkspaceTemplate(
       workerAuthority: guard.workerAuthority,
     }),
   );
+  // The checkout only moved tracked files, so the template manifest plus the commit diff
+  // describes the clone without rescanning it.
+  const changed = await runGit(
+    params.destination,
+    [
+      "diff-tree",
+      "--no-commit-id",
+      "-r",
+      "--no-renames",
+      "--name-only",
+      "-z",
+      record.sourceCommit,
+      params.baseCommit,
+      "--",
+    ],
+    { signal: guard.signal, beforeRun: guard.commitGuard, killProcessTree: true },
+  );
+  const changedPaths =
+    changed.code === 0 && changed.termination === "exit" && !changed.stdoutTruncatedBytes
+      ? changed.stdout.split("\0").filter(Boolean)
+      : undefined;
   const manifest = await timeWorktreePreparationPhase("snapshot", () =>
     captureTemplateWorkspaceManifest(
       {
@@ -775,6 +802,11 @@ async function cloneLocalWorkspaceTemplate(
         baseCommit: params.baseCommit,
         buildCacheInputs,
         captureFingerprints: clonedDevice !== undefined,
+        previous:
+          changedPaths &&
+          !changedPaths.some((entry) => path.posix.basename(entry) === ".gitattributes")
+            ? { ...prepared.manifest, changedPaths }
+            : undefined,
       },
       guard.signal,
     ),
