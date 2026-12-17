@@ -5,6 +5,7 @@ import { root } from "@openclaw/fs-safe/root";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { getOrCreatePromise } from "../../shared/lazy-promise.js";
 import { createCrustaceanSlug } from "../session-slug.js";
 import { resolveWorktreeBase } from "./base-ref.js";
 import { withWorktreeGitConfig } from "./checkout-git-config.js";
@@ -169,6 +170,49 @@ export async function prepareCheckoutPreview(params: {
     }
     return entries;
   }
+  const preparing = new Map<string, Promise<boolean>>();
+  async function prepareRead(file: string) {
+    if (!isPathInside(directory, file) || (await worktreePathExists(file))) {
+      return true;
+    }
+    const relative = path.relative(directory, file).split(path.sep).join("/");
+    if (relative === ".git" || relative.startsWith(".git/")) {
+      return false;
+    }
+    const parent = path.posix.dirname(relative);
+    const basename = path.posix.basename(relative);
+    const entry = (await list(parent === "." ? "" : parent)).find((item) => item.name === basename);
+    if (!entry) {
+      return true;
+    }
+    if (!entry.mode.startsWith("100")) {
+      return false;
+    }
+    if (inputs?.plainBlobs) {
+      const source = await root(repository.sourceRoot)
+        .then((repo) =>
+          repo.read(relative, { maxBytes: 1024 ** 2, symlinks: "reject", hardlinks: "reject" }),
+        )
+        .catch(() => undefined);
+      if (source) {
+        const oid = createHash(entry.oid.length === 64 ? "sha256" : "sha1")
+          .update(`blob ${source.buffer.length}\0`)
+          .update(source.buffer)
+          .digest("hex");
+        if (oid === entry.oid) {
+          params.assertCurrent?.();
+          await fs.mkdir(path.dirname(file), { recursive: true });
+          await fs.writeFile(file, source.buffer, {
+            flag: "wx",
+            mode: entry.mode === "100755" ? 0o755 : 0o644,
+          });
+          return true;
+        }
+      }
+    }
+    const result = await runGit(directory, ["checkout-index", "--quiet", "--", relative], options);
+    return result.code === 0;
+  }
   const readers = new Set<Promise<void>>();
   cleanup.defer(async () => {
     await Promise.all(readers);
@@ -196,53 +240,8 @@ export async function prepareCheckoutPreview(params: {
         },
       };
     },
-    async prepareRead(file: string) {
-      if (!isPathInside(directory, file) || (await worktreePathExists(file))) {
-        return true;
-      }
-      const relative = path.relative(directory, file).split(path.sep).join("/");
-      if (relative === ".git" || relative.startsWith(".git/")) {
-        return false;
-      }
-      const parent = path.posix.dirname(relative);
-      const basename = path.posix.basename(relative);
-      const entry = (await list(parent === "." ? "" : parent)).find(
-        (item) => item.name === basename,
-      );
-      if (!entry) {
-        return true;
-      }
-      if (!entry.mode.startsWith("100")) {
-        return false;
-      }
-      if (inputs?.plainBlobs) {
-        const source = await root(repository.sourceRoot)
-          .then((repo) =>
-            repo.read(relative, { maxBytes: 1024 ** 2, symlinks: "reject", hardlinks: "reject" }),
-          )
-          .catch(() => undefined);
-        if (source) {
-          const oid = createHash(entry.oid.length === 64 ? "sha256" : "sha1")
-            .update(`blob ${source.buffer.length}\0`)
-            .update(source.buffer)
-            .digest("hex");
-          if (oid === entry.oid) {
-            params.assertCurrent?.();
-            await fs.mkdir(path.dirname(file), { recursive: true });
-            await fs.writeFile(file, source.buffer, {
-              flag: "wx",
-              mode: entry.mode === "100755" ? 0o755 : 0o644,
-            });
-            return true;
-          }
-        }
-      }
-      const result = await runGit(
-        directory,
-        ["checkout-index", "--quiet", "--", relative],
-        options,
-      );
-      return result.code === 0;
+    prepareRead(file: string) {
+      return getOrCreatePromise(preparing, file, () => prepareRead(file), { evictOnSettled: true });
     },
     async readDirectory(file: string) {
       if (!isPathInside(directory, file)) {
