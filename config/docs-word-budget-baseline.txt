@@ -5,7 +5,7 @@
 docs/auth-credential-semantics.md	31
 docs/automation/cron-jobs/delivery.md	44
 docs/automation/cron-jobs/managing-jobs.md	34
-docs/automation/cron-jobs/payloads.md	49
+docs/automation/cron-jobs/payloads.md	50
 docs/automation/cron-jobs/schedules.md	37
 docs/channels/buzz.md	45
 docs/channels/clickclack.md	40
@@ -263,11 +263,9 @@ docs/tools/thinking.md	46
 docs/tools/tool-search.md	33
 docs/tools/video-generation.md	34
 docs/tools/web.md	34
-docs/web/control-ui.md	138
 docs/web/control-ui/chat.md	68
 docs/web/control-ui/connect-and-pair.md	38
 docs/web/control-ui/development.md	32
-docs/web/control-ui/feature-reference.md	76
 docs/web/control-ui/offline-and-reconnect.md	88
 docs/web/control-ui/panels.md	59
 docs/web/control-ui/sessions-and-sidebar.md	52
