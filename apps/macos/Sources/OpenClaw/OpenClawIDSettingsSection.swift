@@ -158,36 +158,6 @@ final class OpenClawIDSettingsModel {
         }
     }
 
-    func updateRoute() {
-        self.run {
-            guard let device = self.store.load(), device.approvedWith == .recoveryV2 else { return }
-            let text = try await OpenClawIDDiscoveryAccount(origin: device.discoveryOrigin)
-                .signedRoute(clawID: device.clawID)
-            let id = try await OpenClawIDV2Credential.updateRoute(
-                text,
-                enrollmentID: device.deviceEnrollmentID,
-                hostname: device.hostname,
-                clawID: device.clawID,
-                discoveryOrigin: device.discoveryOrigin,
-                databaseURL: self.store.databaseURL)
-            guard id != device.deviceEnrollmentID else { return }
-            guard self.store.load() == device, !Task.isCancelled else {
-                OpenClawIDV2Credential.forget(enrollmentID: id)
-                throw CancellationError()
-            }
-            self.store.save(.init(
-                hostname: device.hostname,
-                clawID: device.clawID,
-                discoveryOrigin: device.discoveryOrigin,
-                deviceEnrollmentID: id,
-                nodeEnrollmentID: nil,
-                approvedWith: .recoveryV2))
-            MacOpenClawIDOperatorRoute.shared.stop()
-            OpenClawIDV2Credential.forget(enrollmentID: device.deviceEnrollmentID)
-            await GatewayEndpointStore.shared.refresh()
-        }
-    }
-
     private func actions(_ device: MacOpenClawIDDevice) async throws -> OpenClawIDOwnerDeviceActions {
         let live = try await MacOpenClawIDOperatorRoute.shared.current()
         return try await OpenClawIDOwnerDeviceActions(
@@ -319,11 +289,7 @@ struct OpenClawIDSettingsSection: View {
                     "Your device on \(claw)",
                     detail: "Chat and dashboard access only. This Mac doesn’t run tools.",
                     icon: "checkmark.seal.fill")
-                HStack {
-                    Button("Open Dashboard") { self.model.retryPrimarySelection() }
-                    Button("Check Discovery") { self.model.updateRoute() }
-                    Button("Sign in…") { MacOpenClawIDSignInPresenter.shared.present() }
-                }.disabled(self.model.busy)
+                Button("Open Dashboard") { self.model.retryPrimarySelection() }.disabled(self.model.busy)
             case let .owner(claw, device, runsTools, approvedWith, needsSignIn):
                 self.header(
                     "\(device) · Your device on \(claw)",

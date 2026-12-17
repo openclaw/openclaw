@@ -55,6 +55,31 @@ public struct OpenClawIDV2Credential: Sendable {
         return (credential, SymmetricKey(data: bytes.prefix(96)), record.evidence)
     }
 
+    public func refreshRoute(
+        session: OpenClawIDDiscoverySession?,
+        discovery: OpenClawIDDiscoveryAccount) async throws -> Self
+    {
+        let context = self.channel.context
+        guard let session, session.accountID.utf8.elementsEqual(context.accountID.utf8) else { return self }
+        let owned = try? await discovery.ownedClaws(session)
+        try Task.checkCancellation()
+        guard let owned else { return self }
+        guard let claw = owned.first(where: { $0.clawID.utf8.elementsEqual(context.clawID.utf8) }),
+              claw.route.bindingDigest == self.channel.route.bindingDigest
+        else { throw OpenClawIDNodeEnrollmentError.notAdmitted }
+        return Self(
+            identity: self.identity,
+            channel: OpenClawIDV2Channel(
+                device: self.channel.device,
+                context: context,
+                route: claw.route,
+                grantID: self.channel.grantID,
+                scopeDigest: self.channel.scopeDigest,
+                clientKey: self.channel.clientKey),
+            serverKey: claw.route.serverKey,
+            relayURL: self.relayURL)
+    }
+
     public static func updateRoute(
         _ text: String,
         enrollmentID: UUID,

@@ -262,13 +262,17 @@ final class MacOpenClawIDDeviceStore {
                     databaseURL: databaseURL,
                     enrollmentID: device.deviceEnrollmentID,
                     assertCurrent: {})
-                let saved = try await OpenClawIDV2Credential.restore(
+                let enrolled = try await OpenClawIDV2Credential.restore(
                     enrollmentID: device.deviceEnrollmentID,
                     hostname: device.hostname,
                     clawID: device.clawID,
                     discoveryOrigin: device.discoveryOrigin,
                     store: store)
                 await store.close()
+                let saved = try await enrolled.refreshRoute(
+                    session: self.session(for: device),
+                    discovery: OpenClawIDDiscoveryAccount(origin: device.discoveryOrigin))
+                guard await self.load() == device else { throw CancellationError() }
                 return MacOpenClawIDOperatorCredential(
                     identity: saved.identity,
                     verifiedTarget: { (saved.serverKey, saved.relayURL) },
