@@ -101,7 +101,7 @@ export async function removeWorktreeIfLossless(
     throw new Error("ownerCleanup.terminalBefore must be epoch milliseconds at least 24 hours ago");
   }
   const policy = ownerCleanup
-    ? createManagedWorktreeOwnerPolicy(getConfig(), ownerCleanup)
+    ? createManagedWorktreeOwnerPolicy(getConfig(), ownerCleanup, env)
     : undefined;
   let record = params.record;
   const { id } = record;

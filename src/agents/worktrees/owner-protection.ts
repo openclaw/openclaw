@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { readResolvedSessionStoreTargetsInWorker } from "../../config/sessions/session-accessor.entry-read-runtime.js";
 import type { ResolvedSessionEntryStoreTarget } from "../../config/sessions/session-accessor.types.js";
+import { getSessionMaintenanceActivityAt } from "../../config/sessions/store-maintenance-activity.js";
 import { isTerminalSessionStatus, type SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -21,6 +22,7 @@ import {
   sessionChanges,
   sessionChangeScopeAffectsStoredRows,
 } from "../../sessions/session-row-changes.js";
+import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { WorktreeRemovalLockError } from "./removal-errors.js";
 import { IDLE_GC_MS } from "./retention.js";
 import type {
@@ -34,9 +36,15 @@ export type WorktreeOwnerCleanup = { terminalBefore: number };
 export function createManagedWorktreeOwnerPolicy(
   cfg: OpenClawConfig,
   conditional?: WorktreeOwnerCleanup,
+  env?: NodeJS.ProcessEnv,
 ): Required<
   Pick<WorktreeCleanupOwnerPolicy, "prepareOwners" | "readOwnerState" | "withOwnerCleanup">
 > {
+  const statePath = conditional ? resolveOpenClawStateSqlitePath(env) : undefined;
+  const placementScopeChanged = () =>
+    statePath !== undefined &&
+    (statePath !== resolveOpenClawStateSqlitePath() ||
+      statePath !== resolveOpenClawStateSqlitePath(env));
   type PlacementFacts = {
     context: SessionWorkerPlacementContext;
     current: (target: ResolvedSessionEntryStoreTarget) => Iterable<WorkerSessionPlacementRecord>;
@@ -75,7 +83,11 @@ export function createManagedWorktreeOwnerPolicy(
       if (conditional) {
         const record = ownsCleanup ? cleanup.record : undefined;
         const binding = entry?.worktree;
-        const lastActivity = Math.max(activityAt, entry?.endedAt ?? 0, entry?.archivedAt ?? 0);
+        const lastActivity = Math.max(
+          getSessionMaintenanceActivityAt(entry),
+          entry?.endedAt ?? 0,
+          entry?.archivedAt ?? 0,
+        );
         if (
           !record ||
           !entry ||
@@ -102,7 +114,10 @@ export function createManagedWorktreeOwnerPolicy(
       ) {
         return "active";
       }
-      const scope = resolveSessionStorePathCore(cfg.session?.store, { agentId: target.agentId });
+      const scope = resolveSessionStorePathCore(cfg.session?.store, {
+        agentId: target.agentId,
+        env,
+      });
       const identities = [target.canonicalKey, ownerId, entry?.sessionId];
       if (
         ownsCleanup &&
@@ -230,6 +245,9 @@ export function createManagedWorktreeOwnerPolicy(
         }
         return await run((mutation) => mutation());
       }
+      if (placementScopeChanged()) {
+        throw new WorktreeRemovalLockError("busy", "worker placement state directory differs");
+      }
       const ownerId = record.ownerId;
       const expected = preparedOwners.get(ownerId);
       let target = expected;
@@ -248,7 +266,7 @@ export function createManagedWorktreeOwnerPolicy(
       try {
         target = (
           await readResolvedSessionStoreTargetsInWorker(
-            { cfg, sessionKeys: [ownerId] },
+            { cfg, env, sessionKeys: [ownerId] },
             conditional ? "worktree-terminal" : "worktree",
           )
         ).get(ownerId);
@@ -260,14 +278,17 @@ export function createManagedWorktreeOwnerPolicy(
           );
         }
         const initial = expected ?? target;
-        const scope = resolveSessionStorePathCore(cfg.session?.store, { agentId: initial.agentId });
+        const scope = resolveSessionStorePathCore(cfg.session?.store, {
+          agentId: initial.agentId,
+          env,
+        });
         const entry = initial.entry;
         const owner = {
           ownerId,
           record,
           scope,
           target,
-          hasChanged: () => changed,
+          hasChanged: () => changed || placementScopeChanged(),
           entry: entry && { ...entry, worktree: entry.worktree && { ...entry.worktree } },
         };
         const identities = [target.canonicalKey, ownerId, owner.entry?.sessionId];

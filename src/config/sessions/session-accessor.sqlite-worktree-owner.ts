@@ -41,10 +41,12 @@ function readWorktree(value: string): NonNullable<SessionEntry["worktree"]> {
   };
 }
 
+const terminalActivityFields = ["endedAt", "lastActivityAt", "sessionStartedAt"] as const;
+
 export function readSessionWorktreeOwnerFactsInDatabase(
   database: Pick<OpenClawAgentReadOnlyDatabase, "db">,
   sessionKeys: readonly string[],
-  includeEndedAt = false,
+  includeTerminalActivity = false,
 ): SessionEntrySummary[] {
   if (sessionKeys.length === 0) {
     return [];
@@ -87,8 +89,8 @@ export function readSessionWorktreeOwnerFactsInDatabase(
     "worktree",
     "status",
   ];
-  if (includeEndedAt) {
-    keys.push("endedAt");
+  if (includeTerminalActivity) {
+    keys.push(...terminalActivityFields);
   }
   return rows.flatMap((row) => {
     assertCanonicalSessionKeyWrite(row.session_key);
@@ -102,7 +104,7 @@ export function readSessionWorktreeOwnerFactsInDatabase(
     const fields = scanJsonObjectFields(row.metadata_json, keys);
     const revision = fields.first.get("lifecycleRevision");
     const worktree = fields.first.get("worktree");
-    const invalidOptionalNumber = (key: "archivedAt" | "lastInteractionAt" | "endedAt") => {
+    const invalidOptionalNumber = (key: "archivedAt" | "lastInteractionAt") => {
       const token = fields.first.get(key);
       return token !== undefined && token.kind !== "number";
     };
@@ -116,7 +118,6 @@ export function readSessionWorktreeOwnerFactsInDatabase(
       (worktree !== undefined && worktree.kind !== "object") ||
       invalidOptionalNumber("archivedAt") ||
       invalidOptionalNumber("lastInteractionAt") ||
-      invalidOptionalNumber("endedAt") ||
       jsonScannedValue(fields.first.get("updatedAt"), "numeric") !== row.updated_at ||
       jsonScannedValue(fields.first.get("archivedAt")) !== row.archived_at ||
       jsonScannedValue(fields.first.get("lastInteractionAt")) !== row.last_interaction_at
@@ -127,7 +128,22 @@ export function readSessionWorktreeOwnerFactsInDatabase(
     }
     const lifecycleRevision = readJsonPredicateScalar(revision);
     const status = readJsonPredicateScalar(fields.first.get("status"));
-    const endedAt = readJsonPredicateScalar(fields.first.get("endedAt"));
+    const activity: Pick<SessionEntry, (typeof terminalActivityFields)[number]> = {};
+    if (includeTerminalActivity) {
+      for (const key of terminalActivityFields) {
+        const token = fields.first.get(key);
+        if (!token) {
+          continue;
+        }
+        const value = readJsonPredicateScalar(token);
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          throw canonicalSessionKeyMigrationRequiredError(
+            `invalid persisted session row requires repair for ${row.session_key}`,
+          );
+        }
+        activity[key] = value;
+      }
+    }
     if (lifecycleRevision !== undefined && typeof lifecycleRevision !== "string") {
       throw new Error("Session lifecycle revision metadata requires repair");
     }
@@ -138,7 +154,7 @@ export function readSessionWorktreeOwnerFactsInDatabase(
           sessionId: row.current_session_id,
           updatedAt: row.updated_at,
           ...(isTerminalSessionStatus(status) ? { status } : {}),
-          ...(typeof endedAt === "number" ? { endedAt } : {}),
+          ...activity,
           ...(row.archived_at === null ? {} : { archivedAt: row.archived_at }),
           ...(row.last_interaction_at === null
             ? {}

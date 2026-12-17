@@ -106,7 +106,8 @@ it("keeps ordinary GC independent of a legacy completion timestamp in the same b
   const { scope, database, update, write } = ownerFixture();
   const sibling = { sessionId: "sibling", updatedAt: 100, status: "done" as const };
   const siblingKey = "agent:main:sibling";
-  replaceSessionEntrySync({ ...scope, sessionKey: siblingKey }, { ...sibling, endedAt: 150 });
+  const terminal = { ...sibling, endedAt: 150, lastActivityAt: 170, sessionStartedAt: 80 };
+  replaceSessionEntrySync({ ...scope, sessionKey: siblingKey }, terminal);
   const legacy = { sessionId: "owner", updatedAt: 100, status: "done" };
   write(() => {
     update("entry_json", JSON.stringify({ ...legacy, endedAt: "2020-01-01T00:00:00Z" }));
@@ -125,7 +126,7 @@ it("keeps ordinary GC independent of a legacy completion timestamp in the same b
     expect.arrayContaining([legacy, sibling]),
   );
   expect(read("worktree-terminal", siblingKey)).toEqual([
-    { sessionKey: siblingKey, entry: { ...sibling, endedAt: 150 } },
+    { sessionKey: siblingKey, entry: terminal },
   ]);
   expect(() => read("worktree-terminal", scope.sessionKey)).toThrow("requires repair");
 });

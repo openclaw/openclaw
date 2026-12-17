@@ -224,38 +224,50 @@ it.each(["controller", "placement", "activity"])(
   },
 );
 
-it.each(["nonterminal", "recent", "ended-recent", "missing", "unreadable", "worktree-recent"])(
-  "requires positive terminal idle owner facts: %s",
-  async (state) => {
-    if (state === "nonterminal") {
-      await ownerEntry({ status: undefined });
-    }
-    if (state === "ended-recent") {
-      await ownerEntry({ endedAt: cutoff + 1 });
-    }
-    if (state === "recent") {
-      await ownerEntry({ lastInteractionAt: cutoff + 1 });
-    }
-    if (state === "missing") {
-      await deleteSessionEntryLifecycle({
-        storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
-        target: { canonicalKey: key, storeKeys: [key] },
-        archiveTranscript: false,
-      });
-    }
-    if (state === "unreadable") {
-      vi.spyOn(sessionReads, "readResolvedSessionStoreTargetsInWorker").mockRejectedValue(
-        new Error("owner read unavailable"),
-      );
-    }
-    if (state === "worktree-recent") {
-      await updateRegistryWorktree(process.env, record.id, { lastActiveAt: cutoff + 1 });
-    }
-    await expect(remove()).resolves.toBe(false);
-    expect(registry()?.runEndCleanup?.outcome).toBe("retained-busy");
-    await noPendingRemoval();
-  },
-);
+it.each([
+  "nonterminal",
+  "recent",
+  "ended-recent",
+  "activity-recent",
+  "started-recent",
+  "missing",
+  "unreadable",
+  "worktree-recent",
+])("requires positive terminal idle owner facts: %s", async (state) => {
+  if (state === "nonterminal") {
+    await ownerEntry({ status: undefined });
+  }
+  if (state === "ended-recent") {
+    await ownerEntry({ endedAt: cutoff + 1 });
+  }
+  if (state === "activity-recent") {
+    await ownerEntry({ lastActivityAt: cutoff + 1 });
+  }
+  if (state === "started-recent") {
+    await ownerEntry({ sessionStartedAt: cutoff + 1 });
+  }
+  if (state === "recent") {
+    await ownerEntry({ lastInteractionAt: cutoff + 1 });
+  }
+  if (state === "missing") {
+    await deleteSessionEntryLifecycle({
+      storePath: resolveSessionStorePathCore(undefined, { agentId: "main" }),
+      target: { canonicalKey: key, storeKeys: [key] },
+      archiveTranscript: false,
+    });
+  }
+  if (state === "unreadable") {
+    vi.spyOn(sessionReads, "readResolvedSessionStoreTargetsInWorker").mockRejectedValue(
+      new Error("owner read unavailable"),
+    );
+  }
+  if (state === "worktree-recent") {
+    await updateRegistryWorktree(process.env, record.id, { lastActiveAt: cutoff + 1 });
+  }
+  await expect(remove()).resolves.toBe(false);
+  expect(registry()?.runEndCleanup?.outcome).toBe("retained-busy");
+  await noPendingRemoval();
+});
 
 it("enforces 24 hours and permits equality at an older cutoff", async () => {
   await expect(
@@ -276,6 +288,24 @@ it("removes an eligible sparse checkout with tracked directories absent", async 
   });
   await expect(remove()).resolves.toBe(true);
   await expect(fs.stat(record.path)).rejects.toMatchObject({ code: "ENOENT" });
+});
+
+it("retains a checkout before reading owners from another placement store", async () => {
+  const env = { ...process.env };
+  const owner = new ManagedWorktreeService({ env, getConfig: () => ({}) });
+  const read = vi.spyOn(sessionReads, "readResolvedSessionStoreTargetsInWorker");
+  vi.stubEnv("OPENCLAW_STATE_DIR", path.join(stateDir, "other-state"));
+  try {
+    await expect(
+      owner.removeIfLossless(record.id, { ownerCleanup: { terminalBefore: cutoff } }),
+    ).resolves.toBe(false);
+    expect(read).not.toHaveBeenCalled();
+  } finally {
+    vi.stubEnv("OPENCLAW_STATE_DIR", stateDir);
+  }
+  expect(registry()?.runEndCleanup?.outcome).toBe("retained-busy");
+  await expect(fs.stat(record.path)).resolves.toBeDefined();
+  await noPendingRemoval();
 });
 
 it("retains a checkout when the owner and registry name a different same-origin clone", async () => {
