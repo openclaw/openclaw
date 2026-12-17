@@ -485,23 +485,6 @@ export function filterVisibleProjectedHistoryMessages(
     }
     if (isHiddenChatMessage(current, currentRoleContent, heartbeatUser)) {
       changed = true;
-      const provenance = normalizeInputProvenance(current.provenance);
-      if (
-        current.role === "user" &&
-        current.display !== false &&
-        provenance?.kind === "internal_system" &&
-        provenance.sourceTool === "cron_failure_repair" &&
-        provenance.sourceSummary
-      ) {
-        const { id, seq, runId, transcriptPosition } = readRecord(current["__openclaw"]) ?? {};
-        visible.push({
-          role: "custom",
-          customType: "cron-failure-repair",
-          content: provenance.sourceSummary,
-          timestamp: current.timestamp,
-          __openclaw: { id, seq, runId, transcriptPosition },
-        });
-      }
       pendingTurnBoundary = projectedHistoryTurnBoundary(current) || pendingTurnBoundary;
       continue;
     }

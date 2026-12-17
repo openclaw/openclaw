@@ -18,7 +18,7 @@ const watcherNotice =
   'Session "agent:main:watched" changed (other actor). Reconcile before acting: session_status sessionKey "agent:main:watched" changesSince 12.';
 
 it.each(["cron_failure_repair", "restart", "session_state", "session"] as const)(
-  "keeps private %s instructions out of pending, live, and reloaded chat",
+  "keeps %s inputs in the model transcript, not pending, live, or reloaded chat",
   async (sourceTool) => {
     await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
       const entry = { sessionId: "automation-repair", updatedAt: 1 };
@@ -38,14 +38,13 @@ it.each(["cron_failure_repair", "restart", "session_state", "session"] as const)
               error: "The queue helper is unavailable.",
               runAtMs: 1,
             });
-      const sourceSummary = "“Queue check” requested a repair";
       const repair = buildPersistedUserTurnMessage({
         text: brief,
         timestamp: 2,
         provenance: {
           kind: "internal_system",
           sourceTool,
-          sourceSummary,
+          sourceSummary: "Queue check requested a repair",
           jobId: "queue-check",
         },
       });
@@ -76,17 +75,10 @@ it.each(["cron_failure_repair", "restart", "session_state", "session"] as const)
         offset: undefined,
         messageId: undefined,
       });
+      expect(history.messages).toMatchObject([human, answer, quote]);
       const live = (message: unknown) =>
         projectSessionMessagePayload({ message, sessionKey: scope.sessionKey }).payload;
-      if (sourceTool === "cron_failure_repair") {
-        const card = { role: "custom", customType: "cron-failure-repair", content: sourceSummary };
-        expect(history.messages).toMatchObject([human, card, answer, quote]);
-        expect(live(repair)?.message).toMatchObject(card);
-        expect(JSON.stringify([history.messages[1], live(repair)])).not.toContain("queue helper");
-      } else {
-        expect(history.messages).toMatchObject([human, answer, quote]);
-        expect(live(repair)).toBeUndefined();
-      }
+      expect(live(repair)).toBeUndefined();
       if (sourceTool === "restart") {
         expect(history.messages[1]).toMatchObject({
           __openclaw: { turnBoundary: true, continuation: { source: "restart" } },

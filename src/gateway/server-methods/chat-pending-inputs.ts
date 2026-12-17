@@ -54,10 +54,6 @@ export function projectPendingInputMessage(
   projectProfile = createCurrentUserProfileMessageProjector(resolveCurrentUserProfileDisplay),
   resolveCronJobName?: (jobId: string) => string | undefined,
 ) {
-  const provenance = input.message.provenance;
-  if (provenance?.kind === "internal_system" && provenance.sourceTool === "cron_failure_repair") {
-    return undefined;
-  }
   if (input.state === "cancelled" && input.message.display === false) {
     return {
       role: "user",
