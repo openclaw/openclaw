@@ -433,6 +433,11 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
       this.swarm.hydrator?.dispose();
       this.swarm.hydrator = null;
     }
+    if (sourceChanged && snapshot.phase === "connected") {
+      // A previous connection's roster must not override the new hello's
+      // defaults while its authoritative roster refresh is still pending.
+      state.agentsList = null;
+    }
     state.client = snapshot.client;
     state.connected = snapshot.phase === "connected";
     state.gatewayWorkPaused = state.connected && !readsAvailable;
