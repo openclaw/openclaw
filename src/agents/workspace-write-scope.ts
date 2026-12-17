@@ -292,10 +292,9 @@ function* selectHostWorkspaceRoot(
   const canonicalTarget = path.join(canonicalParent, path.basename(target));
   const canonicalRoot = yield* canonicalPath(resolvedRoot, synchronous);
   const repository = yield* findRepository(canonicalRoot, synchronous);
+  const inConfiguredRoot = isPathInside(resolvedRoot, target);
   const containingRoot =
-    isPathInside(resolvedRoot, target) || isPathInside(canonicalRoot, target)
-      ? canonicalRoot
-      : undefined;
+    inConfiguredRoot || isPathInside(canonicalRoot, target) ? canonicalRoot : undefined;
   if (
     [target, canonicalTarget].some((entry) =>
       entry.split(path.sep).some((segment) => segment.toLowerCase() === ".git"),
@@ -306,7 +305,7 @@ function* selectHostWorkspaceRoot(
   }
   if (
     strictWorkspaceRoot ||
-    containingRoot ||
+    inConfiguredRoot ||
     !repository ||
     repository.kind === "metadata" ||
     (repository.kind === "linked" && !(yield* isRegisteredWorktree(repository, synchronous)))

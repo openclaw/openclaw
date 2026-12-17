@@ -219,6 +219,25 @@ it("explains how to bind file tools before accessing another repository's linked
   await expect(fs.readFile(path.join(workspace, "seed.txt"), "utf8")).resolves.toBe("fixture\n");
 });
 
+it("edits a registered checkout by its canonical path through a workspace alias", async () => {
+  const fixture = tempDirs.make("openclaw-worktree-alias-");
+  const repo = await repository(fixture, "repo");
+  const checkout = path.join(fixture, "checkout");
+  const alias = path.join(fixture, "workspace");
+  await git(repo, "worktree", "add", "--quiet", "--detach", checkout);
+  await fs.symlink(checkout, alias, process.platform === "win32" ? "junction" : "dir");
+  const target = path.join(checkout, "README.md");
+  await writeHostWorkspaceFile(alias, prepareWorkspaceToolRoot, target, "draft\n");
+  await fileTools(alias)("edit", { path: target, edits: [{ oldText: "draft", newText: "ready" }] });
+  await expect(fs.readFile(target, "utf8")).resolves.toBe("ready\n");
+  const admin = await git(checkout, "rev-parse", "--absolute-git-dir");
+  await fs.unlink(path.join(admin, "gitdir"));
+  await expect(
+    writeHostWorkspaceFile(alias, prepareWorkspaceToolRoot, target, "denied\n"),
+  ).rejects.toThrow(/escapes workspace root/);
+  await expect(fs.readFile(target, "utf8")).resolves.toBe("ready\n");
+});
+
 it("uses newly registered linked worktrees for host file tools and observes unregistration", async () => {
   const fixture = await fs.realpath(tempDirs.make("openclaw-linked-worktrees-"));
   const root = await repository(fixture, "repo");
