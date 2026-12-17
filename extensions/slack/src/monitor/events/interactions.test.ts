@@ -1,9 +1,6 @@
-import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { describe, expect, it, vi } from "vitest";
 import { encodeSlackApprovalAction } from "../../approval-actions.js";
-import { getSlackRuntime } from "../../runtime.js";
-import type { SlackInteractionCapture } from "./interaction-event.js";
 import {
   getSlackInteractionMocks,
   registerSlackInteractionEvents,
@@ -21,7 +18,7 @@ import {
 } from "./interactions.test-support.js";
 const {
   enqueueSessionEventMock: enqueueEvent,
-  captureSessionEventTargetMock: capturePublicTarget,
+  captureChannelInteractionTargetMock: captureInteraction,
   ack,
   respond,
   readSlackMessagesMock: readMessages,
@@ -30,9 +27,6 @@ const {
   resolveApprovalOverGatewayMock: resolveApproval,
   resolveQuestionOverGatewayMock: resolveQuestion,
 } = getSlackInteractionMocks();
-const captureSessionEventTargetMock = vi.fn<SlackInteractionCapture>((agentId, sessionKey) =>
-  capturePublicTarget(agentId, sessionKey),
-);
 const requireRecord = createRequireRecord("object", "expected-label-capitalized");
 function routeInput(resolve: Context["resolveSessionKey"]) {
   const input = resolve.mock.calls[0]?.[0];
@@ -143,7 +137,7 @@ function expectApproval(cfg: unknown, overrides: Record<string, unknown> = {}) {
 }
 function expectSessionEvent(agentId: string, sessionKey: string, senderId: string) {
   expect(eventOptions()).toMatchObject({ agentId, sessionKey, createIfMissing: true });
-  expect(captureSessionEventTargetMock).toHaveBeenCalledWith(agentId, sessionKey, {
+  expect(captureInteraction).toHaveBeenCalledWith(agentId, sessionKey, {
     context: expect.objectContaining({
       SenderId: senderId,
       AccountId: "default",
@@ -200,11 +194,6 @@ function interactionContext(options?: Parameters<typeof createContext>[0]) {
   return withActions(createContext(options));
 }
 function withActions(context: ReturnType<typeof createContext>) {
-  captureSessionEventTargetMock.mockClear();
-  getSlackRuntime().channel.inbound.buildContext = buildChannelInboundEventContext;
-  Object.assign(getSlackRuntime().system, {
-    captureChannelInteractionTargetV1: captureSessionEventTargetMock,
-  });
   return {
     ...context,
     act: (
@@ -266,7 +255,7 @@ describe("registerSlackInteractionEvents", () => {
     expect(ack).toHaveBeenCalledOnce();
     expect(trackEvent).toHaveBeenCalledOnce();
     expectSessionEvent("ops", "agent:ops:slack:channel:C1", "U123");
-    expect(captureSessionEventTargetMock.mock.calls[0]?.[2]?.context.ChatType).toBe("direct");
+    expect(captureInteraction.mock.calls[0]?.[2]?.context.ChatType).toBe("direct");
     expect(routeInput(resolveSessionKey)).toEqual([undefined, "im", "U123", undefined, "T9"]);
     expect(slackInteractionPayload()).toMatchObject({
       interactionType: "global_shortcut",
@@ -313,9 +302,7 @@ describe("registerSlackInteractionEvents", () => {
       },
     });
     expectSessionEvent("ops", "agent:ops:slack:channel:C1", "U123");
-    expect(captureSessionEventTargetMock.mock.calls[0]?.[2]?.context.SenderName).toBe(
-      "Ada Lovelace",
-    );
+    expect(captureInteraction.mock.calls[0]?.[2]?.context.SenderName).toBe("Ada Lovelace");
     expect(routeInput(resolveSessionKey)).toEqual(["C1", "channel", "U123", "200.100", "T9"]);
     expect(slackInteractionPayload()).toMatchObject({
       interactionType: "message_shortcut",
@@ -1391,7 +1378,7 @@ describe("registerSlackInteractionEvents", () => {
     expect(options.sessionKey).toBe("agent:main:slack:channel:C99");
     expect(options).toMatchObject({ deliveryContext: { channel: "slack", accountId: "default" } });
     expectSessionEvent("main", "agent:main:slack:channel:C99", "U900");
-    expect(captureSessionEventTargetMock.mock.calls[0]?.[2]?.context).toMatchObject({
+    expect(captureInteraction.mock.calls[0]?.[2]?.context).toMatchObject({
       ChatType: "channel",
       ChatId: "C99",
       From: "slack:channel:C99",

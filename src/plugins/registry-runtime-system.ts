@@ -10,7 +10,10 @@ import {
   getPluginRuntimeGatewayRequestScope,
   withPluginRuntimeGatewayRequestScope,
 } from "./runtime/gateway-request-scope.js";
-import { captureChannelInteractionTargetV1 } from "./runtime/runtime-session-events.js";
+import {
+  captureChannelInteractionTargetV1,
+  type ChannelInteractionBindingV1,
+} from "./runtime/runtime-session-events.js";
 import type { PluginRuntime } from "./runtime/types.js";
 
 export function createPluginSystemRuntime(params: {
@@ -20,7 +23,7 @@ export function createPluginSystemRuntime(params: {
   currentRegistry: () => PluginRegistry;
   assertRuntimeCurrent: () => void;
   runWithPluginScope: <T>(run: () => T) => T;
-}): PluginRuntime["system"] {
+}): PluginRuntime["system"] & Partial<ChannelInteractionBindingV1> {
   const {
     state: { registry, registryParams },
     record,
@@ -75,17 +78,17 @@ export function createPluginSystemRuntime(params: {
     (record.origin === "bundled" || record.trustedOfficialInstall) &&
     isPluginRecordActive(registry, record) &&
     registry.channels.some((entry) => entry.pluginId === pluginId && entry.plugin.id === pluginId);
+  const interaction: ChannelInteractionBindingV1 | undefined = canCaptureInteraction
+    ? {
+        captureChannelInteractionTargetV1: (...args) =>
+          route(() => captureChannelInteractionTargetV1(...args)),
+      }
+    : undefined;
   return {
     ...system,
+    ...interaction,
     captureSessionEventTarget: (agentId, sessionKey) =>
       route(() => system.captureSessionEventTarget(agentId, sessionKey)),
-    ...(canCaptureInteraction
-      ? {
-          captureChannelInteractionTargetV1: (
-            ...args: Parameters<typeof captureChannelInteractionTargetV1>
-          ) => route(() => captureChannelInteractionTargetV1(...args)),
-        }
-      : {}),
     enqueueSessionEvent: (...args) => route(() => system.enqueueSessionEvent(...args)),
     enqueueSystemEvent: (...args) => route(() => system.enqueueSystemEvent(...args)),
     captureSessionGeneration: (...args) => route(() => system.captureSessionGeneration(...args)),

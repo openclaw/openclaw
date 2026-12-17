@@ -22,6 +22,7 @@ import {
   clearGatewayContextResolver,
 } from "./runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "./runtime/index.js";
+import type { ChannelInteractionBindingV1 } from "./runtime/runtime-session-events.js";
 
 it("keeps plugin runtime snapshot readers independent of config IO and mutation facades", () => {
   expect(
@@ -72,21 +73,18 @@ it.each([
     expect(system).not.toHaveProperty("captureChannelInteractionTargetV1");
     api.registerChannel({ plugin: createChannelTestPluginBase({ id }) });
     markPluginRegistryActive(builder.registry);
-    const current = api.runtime.system;
+    const current: typeof system & Partial<ChannelInteractionBindingV1> = api.runtime.system;
     if (!supported) {
       expect(current).not.toHaveProperty("captureChannelInteractionTargetV1");
       return;
     }
-    if (
-      !("captureChannelInteractionTargetV1" in current) ||
-      typeof current.captureChannelInteractionTargetV1 !== "function"
-    ) {
+    if (!current.captureChannelInteractionTargetV1) {
       throw new Error("Registered channel is missing its interaction binding");
     }
     const capture = current.captureChannelInteractionTargetV1;
     const source = {
       context: buildChannelInboundEventContext(ingressMessage(id, target.sessionKey, "U1")),
-      reauthorize: async () => true,
+      reauthorize: async () => ({}),
     };
     host.capture.mockResolvedValueOnce({ ...target, sessionId: "original", generation: "process" });
     await capture(target.agentId, target.sessionKey, source);

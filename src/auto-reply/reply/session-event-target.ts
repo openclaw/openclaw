@@ -80,8 +80,10 @@ import { narrowSessionEventSettings } from "./session-event-policy-inheritance.j
 
 export type SessionEventInteraction = Readonly<{
   context: BuiltChannelInboundEventContext;
-  reauthorize: () => Promise<boolean>;
+  reauthorize: () => Promise<false | { senderName?: string }>;
 }>;
+
+type CapturedSessionEventInteraction = SessionEventInteraction & { senderName?: string };
 
 const targetScopes = resolveGlobalSingleton(
   Symbol.for("openclaw.sessionEvents.targetScopes"),
@@ -107,7 +109,7 @@ const targetScopes = resolveGlobalSingleton(
           authority: PreparedCommandOwnerAuthority;
           requester: CommandOwnerRequester;
         };
-        interaction?: SessionEventInteraction;
+        interaction?: CapturedSessionEventInteraction;
         scheduledRequester?: SessionEventScheduledRequester;
         deletion?: { agentId: string; isBlocked: () => boolean };
       }
@@ -174,7 +176,7 @@ export async function captureSessionEventTargetForHost(
   const agentId = normalizeAgentId(requestedAgentId);
   const sessionKey = resolveSessionEventKey(agentId, requestedSessionKey);
   const cfg = getSessionEventRuntimeConfig();
-  let interaction: SessionEventInteraction | undefined;
+  let interaction: CapturedSessionEventInteraction | undefined;
   if (options.interaction) {
     const { context, reauthorize } = options.interaction;
     const gateway = readChannelContextGatewayContextResolver(context)?.();
@@ -190,7 +192,11 @@ export async function captureSessionEventTargetForHost(
     ) {
       throw new Error("Session event requires a verified channel interaction for its target");
     }
-    interaction = { context: Object.freeze({ ...context }), reauthorize };
+    interaction = {
+      context: Object.freeze({ ...context }),
+      reauthorize,
+      senderName: context.SenderName,
+    };
   }
   const env = options.env ? { ...options.env } : undefined;
   const storePath = resolveSessionStorePathCore(cfg.session?.store, { agentId, env });
@@ -640,9 +646,12 @@ export function readSessionEventInteraction(target: SessionEventTarget) {
   return interaction;
 }
 
-export async function reauthorizeSessionEventInteraction(interaction: SessionEventInteraction) {
+export async function reauthorizeSessionEventInteraction(
+  interaction: CapturedSessionEventInteraction,
+) {
   const { context } = interaction;
-  if (!(await interaction.reauthorize())) {
+  const refreshed = await interaction.reauthorize();
+  if (!refreshed || (interaction.senderName && !refreshed.senderName)) {
     throw new Error("Channel interaction access ended before execution");
   }
   const owner = getCommandOwnerAuthority(context);
@@ -665,6 +674,7 @@ export async function reauthorizeSessionEventInteraction(interaction: SessionEve
   if (!hasCurrentInteractionRequester(context)) {
     throw new Error("Channel interaction requester is no longer current");
   }
+  interaction.senderName = refreshed.senderName;
 }
 
 export function readSessionEventTargetScheduledRequesterRef(

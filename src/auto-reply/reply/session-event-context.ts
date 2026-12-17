@@ -305,8 +305,9 @@ export function buildSessionEventContext(params: {
       ? `${occurrenceId}:readmission-${params.readmissionAttempt}`
       : occurrenceId,
   };
-  const interaction = readSessionEventInteraction(target)?.context;
-  if (interaction) {
+  const captured = readSessionEventInteraction(target);
+  if (captured) {
+    const interaction = captured.context;
     if (
       options.source !== "plugin" ||
       !channelRouteTargetsMatchExact({
@@ -322,7 +323,7 @@ export function buildSessionEventContext(params: {
       throw new Error("Session event does not match the captured channel interaction");
     }
     ctx.SenderId = interaction.SenderId;
-    ctx.SenderName = interaction.SenderName;
+    ctx.SenderName = captured.senderName;
     ctx.ChatType = interaction.ChatType;
     ctx.ChatId = interaction.ChatId;
     ctx.NativeChannelId = interaction.NativeChannelId;

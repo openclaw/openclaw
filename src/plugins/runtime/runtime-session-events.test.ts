@@ -99,7 +99,7 @@ describe("plugin session-event boundary", () => {
     const capture = () =>
       captureChannelInteractionTargetV1(address.agentId, address.sessionKey, {
         context,
-        reauthorize: async () => true,
+        reauthorize: async () => ({}),
       });
     await expect(inOwnerScope(capture)).rejects.toThrow("channel interaction");
     await expect(

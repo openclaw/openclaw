@@ -26,6 +26,7 @@ import {
 } from "../../plugins/runtime.js";
 import { bindGatewayContextResolver } from "../../plugins/runtime/gateway-request-scope.js";
 import { createPluginRuntime } from "../../plugins/runtime/index.js";
+import type { ChannelInteractionBindingV1 } from "../../plugins/runtime/runtime-session-events.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { publishCanonicalUserChannelPolicy } from "../../state/user-channel-identity-operations.js";
@@ -233,13 +234,12 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         system,
         channel: { inbound },
       } = api.runtime;
-      if (
-        !("captureChannelInteractionTargetV1" in system) ||
-        typeof system.captureChannelInteractionTargetV1 !== "function"
-      ) {
+      const registered: typeof system & Partial<ChannelInteractionBindingV1> = system;
+      const captureInteraction = registered.captureChannelInteractionTargetV1;
+      if (!captureInteraction) {
         throw new Error("Registered channel is missing its interaction binding");
       }
-      const captureInteraction = system.captureChannelInteractionTargetV1;
+      const profiles = new Map([["U4", "Ada"]]);
       const main = "agent:main:main";
       const peer = "agent:main:slack:direct:u2";
       const modal = "agent:main:slack:channel:c99";
@@ -255,7 +255,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         const to = direct ? `user:${senderId}` : sessionKey === modal ? undefined : "channel:C1";
         const message = ingressMessage(channel, sessionKey, senderId, {
           accountId,
-          sender: { id: senderId, name: senderId === "U4" ? "Ada" : undefined },
+          sender: { id: senderId, name: profiles.get(senderId) },
           from: direct ? `slack:${senderId}` : `slack:channel:${channelId}`,
           conversation: direct
             ? { kind: "direct", id: "D1" }
@@ -271,7 +271,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         const context = inbound.buildContext({ ...message, channelIngress });
         const expectedTarget = await captureInteraction("main", sessionKey, {
           context,
-          reauthorize: async () => allowed,
+          reauthorize: async () => allowed && { senderName: profiles.get(senderId) },
         });
         return (destination = to) =>
           system.enqueueSessionEvent("Interaction", {
@@ -288,11 +288,12 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         });
       }
       const attempts: unknown[] = [];
+      const starts: unknown[] = [];
       using boundary = vi
         .spyOn(dispatch, "dispatchInboundMessageWithRoutedChannelDispatcher")
         .mockImplementation(async ({ ctx, cfg, replyOptions }) => {
           const execution = replyOptions?.internalEventExecution;
-          attempts.push({
+          const attempt = {
             sender: ctx.SenderId,
             owner: getCommandOwnerAuthority(ctx)?.isCurrent() ?? false,
             principal: replyOptions?.sessionPrincipalTurn,
@@ -302,7 +303,8 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
               agentId: "main",
             })?.deny,
             roomPolicy: resolveInboundConversationToolPolicy({ ctx, config: cfg })?.deny,
-          });
+          };
+          attempts.push(attempt);
           if (attempts.length === 1) {
             config = {
               ...config,
@@ -321,6 +323,7 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
           }
           await execution?.beforeStart?.();
           execution?.onStarted?.("interaction-run");
+          starts.push(attempt);
           return { queuedFinal: false, counts: { tool: 0, block: 0, final: 0 } };
         });
       await expect(capture(main, "U1", "asserted")).rejects.toThrow("verified channel interaction");
@@ -375,6 +378,27 @@ it("keeps the admitted channel requester on a policy retry and refuses revoked i
         { sender: "U1", roomPolicy: ["edit"] },
         { sender: "U900", roomPolicy: ["exec"] },
       ]);
+
+      const beforeRecovery = starts.length;
+      const byName = await capture(main, "U5");
+      const byId = await capture(main, "U1");
+      profiles.set("U5", "Ada");
+      profiles.set("U1", "Grace");
+      for (const sendRecovered of [byName, byId]) {
+        const receipt = sendRecovered();
+        await expect(receipt.accepted).resolves.toMatchObject({ ok: true });
+        await expect(receipt.settled).resolves.toMatchObject({
+          status: "completed",
+          executionStarted: true,
+        });
+      }
+      expect(starts.slice(beforeRecovery)).toMatchObject([
+        { sender: "U5", roomPolicy: ["web_search"] },
+        { sender: "U1", senderPolicy: ["read"], roomPolicy: ["edit"] },
+      ]);
+      const missing = await capture(main, "U4");
+      profiles.delete("U4");
+      await expect(missing().settled).resolves.toMatchObject(stopped);
 
       const formerOwner = await capture(peer, "U2");
       await publishOwners(["slack:U3"]);

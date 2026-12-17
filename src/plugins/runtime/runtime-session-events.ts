@@ -37,6 +37,10 @@ export function captureSessionEventTarget(
   return captureTarget(agentId, sessionKey);
 }
 
+export type ChannelInteractionBindingV1 = {
+  captureChannelInteractionTargetV1: typeof captureChannelInteractionTargetV1;
+};
+
 export async function captureChannelInteractionTargetV1(
   agentId: string,
   sessionKey: string,

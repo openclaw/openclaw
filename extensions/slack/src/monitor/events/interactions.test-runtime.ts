@@ -1,6 +1,7 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
 import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { createChannelInteractiveDispatcher } from "openclaw/plugin-sdk/plugin-runtime";
+import type { ChannelInteractionBindingV1 } from "openclaw/plugin-sdk/session-binding-runtime";
 import { beforeAll, beforeEach, vi } from "vitest";
 import type { SlackInteractiveHandlerContext } from "../../interactive-dispatch.js";
 import type { SlackMessageHandler } from "../message-handler.js";
@@ -11,6 +12,9 @@ const enqueueSessionEventMock = vi.hoisted(() =>
 );
 const captureSessionEventTargetMock = vi.hoisted(() =>
   vi.fn<PluginRuntime["system"]["captureSessionEventTarget"]>(),
+);
+const captureChannelInteractionTargetMock = vi.hoisted(() =>
+  vi.fn<ChannelInteractionBindingV1["captureChannelInteractionTargetV1"]>(),
 );
 const ack = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
 const respond = vi
@@ -80,12 +84,15 @@ vi.mock("../../test-runtime.test-support.js", async (importOriginal) => {
   return {
     ...actual,
     installSlackTestRuntime: () =>
-      actual.installSlackTestRuntime({
-        system: {
-          captureSessionEventTarget: captureSessionEventTargetMock,
-          enqueueSessionEvent: enqueueSessionEventMock,
+      actual.installSlackInteractionTestRuntime(
+        {
+          system: {
+            captureSessionEventTarget: captureSessionEventTargetMock,
+            enqueueSessionEvent: enqueueSessionEventMock,
+          },
         },
-      }),
+        captureChannelInteractionTargetMock,
+      ),
   };
 });
 
@@ -145,10 +152,9 @@ beforeEach(() => {
     accepted: Promise.resolve({ ok: true }),
     settled: Promise.resolve({ status: "completed", executionStarted: true, delivered: true }),
   });
-  captureSessionEventTargetMock.mockReset();
-  captureSessionEventTargetMock.mockImplementation(
-    createPluginRuntimeMock().system.captureSessionEventTarget,
-  );
+  const { captureSessionEventTarget } = createPluginRuntimeMock().system;
+  captureSessionEventTargetMock.mockReset().mockImplementation(captureSessionEventTarget);
+  captureChannelInteractionTargetMock.mockReset().mockImplementation(captureSessionEventTarget);
   dispatchPluginInteractiveHandlerMock.mockClear();
   resolvePluginConversationBindingApprovalMock.mockClear();
   resolvePluginConversationBindingApprovalMock.mockResolvedValue({ status: "expired" });
@@ -184,6 +190,7 @@ export function getSlackInteractionMocks() {
   return {
     enqueueSessionEventMock,
     captureSessionEventTargetMock,
+    captureChannelInteractionTargetMock,
     ack,
     respond,
     readSlackMessagesMock,

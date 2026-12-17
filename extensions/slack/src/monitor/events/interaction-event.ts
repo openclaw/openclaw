@@ -1,4 +1,5 @@
 import type { PluginRuntime } from "openclaw/plugin-sdk/channel-core";
+import type { ChannelInteractionBindingV1 } from "openclaw/plugin-sdk/session-binding-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { getSlackRuntime } from "../../runtime.js";
 import { truncateSlackText } from "../../truncate.js";
@@ -165,26 +166,6 @@ function formatSlackInteractionSystemEvent(payload: Record<string, unknown>): st
 }
 
 type SessionEventOptions = Parameters<PluginRuntime["system"]["enqueueSessionEvent"]>[1];
-export type SlackInteractionCapture = (
-  agentId: string,
-  sessionKey: string,
-  interaction: {
-    context: ReturnType<PluginRuntime["channel"]["inbound"]["buildContext"]>;
-    reauthorize: () => Promise<boolean>;
-  },
-) => Promise<NonNullable<SessionEventOptions["expectedTarget"]>>;
-
-function supportsInteractionCapture(
-  system: PluginRuntime["system"],
-): system is PluginRuntime["system"] & {
-  captureChannelInteractionTargetV1: SlackInteractionCapture;
-} {
-  return (
-    "captureChannelInteractionTargetV1" in system &&
-    typeof system.captureChannelInteractionTargetV1 === "function"
-  );
-}
-
 export type SlackInteractionEventRoute = Pick<SessionEventOptions, "agentId" | "sessionKey"> &
   Required<Pick<SessionEventOptions, "expectedTarget" | "deliveryContext">>;
 
@@ -226,8 +207,8 @@ export async function captureSlackInteractionEventRoute(
   const conversationId = channelId ?? senderId;
   try {
     const runtime = getSlackRuntime();
-    const system = runtime.system;
-    if (!supportsInteractionCapture(system)) {
+    const system: PluginRuntime["system"] & Partial<ChannelInteractionBindingV1> = runtime.system;
+    if (!system.captureChannelInteractionTargetV1) {
       throw new Error("Slack interactions require a host with registered interaction capture");
     }
     const channelIngress = await resolveSlackCommandIngress({
@@ -290,13 +271,15 @@ export async function captureSlackInteractionEventRoute(
           expectedSenderId: senderId,
           interactiveEvent: true,
         });
-        return (
-          auth.allowed &&
-          auth.channelType === channelType &&
-          auth.senderName === senderName &&
-          (!current.allowNameMatching || auth.channelName === channelName) &&
-          current.isRuntimePolicyCurrent()
-        );
+        if (
+          !auth.allowed ||
+          auth.channelType !== channelType ||
+          (current.allowNameMatching && auth.channelName !== channelName) ||
+          !current.isRuntimePolicyCurrent()
+        ) {
+          return false;
+        }
+        return { senderName: auth.senderName };
       },
     });
     return {
