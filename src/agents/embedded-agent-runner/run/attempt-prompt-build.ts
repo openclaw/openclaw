@@ -332,7 +332,9 @@ export async function prepareEmbeddedAttemptPromptAssembly(input: {
           model,
         });
   };
-  input.registerSystemPromptTransform?.(compose, { replacesBase: Boolean(legacySystemPrompt) });
+  if (input.pinnedSystemPrompt === undefined) {
+    input.registerSystemPromptTransform?.(compose, { replacesBase: Boolean(legacySystemPrompt) });
+  }
   const composedSystemPrompt =
     input.pinnedSystemPrompt ??
     composeSessionPermissionNotice(

@@ -726,14 +726,42 @@ describe("buildAttemptSystemPrompt", () => {
   });
 
   it("measures the published prompt after additions, replacement and permission refresh", async () => {
-    const { prepared, read, refreshSystemPrompt } = await preparePermissionPrompt({
+    const fixture = await preparePermissionPrompt({
       contextFiles: [{ path: "AGENTS.md", content: "Follow workspace rules." }],
       skills: { prompt: skillsCatalog, toolsAllow: ["read"] },
     });
+    const { prepared, read, refreshSystemPrompt } = fixture;
     const { systemPromptReport: report, systemPromptText } = prepared;
     const tools = report?.tools;
     const published = "Hook prefix\n\n" + systemPromptText + "\n\nHook suffix";
     prepared.recordPublishedSystemPrompt!(`  ${published}\n`);
+    await prepareEmbeddedAttemptPromptAssembly({
+      attempt: { ...fixture.attempt, prompt: "Continue", runId: randomUUID() },
+      activeSession: { messages: [] },
+      sessionManager: { getLeafId: () => null },
+      hookRunner: createHookRunner({
+        hooks: [],
+        plugins: [],
+        typedHooks: [
+          {
+            pluginId: "replacement-hook",
+            hookName: "before_prompt_build",
+            source: "test",
+            handler: async () => ({ systemPrompt: "Discarded hook replacement" }),
+          },
+        ],
+      }),
+      hookAgentId: "main",
+      sessionAgentId: "main",
+      diagnosticTrace: { traceId: "11111111111111111111111111111111" },
+      isRawModelRun: false,
+      systemPromptText,
+      pinnedSystemPrompt: published,
+      hasBaselineTools: () => true,
+      applyPromptBuildToolsAllow: () => fixture.effectiveTools.map(({ name }) => name),
+      registerSystemPromptTransform: prepared.registerSystemPromptTransform,
+      setActiveSessionSystemPrompt: (prompt) => prepared.recordPublishedSystemPrompt!(prompt),
+    });
     expect(report?.systemPrompt).toMatchObject({
       chars: published.length,
       hash: createHash("sha256").update(published).digest("hex"),
