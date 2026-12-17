@@ -786,7 +786,9 @@ and relaying grants nothing: every message is an existing signed statement or pu
 that the receiving side verifies itself. Discovery additionally enforces account ownership
 and reauthentication where this document requires independent approval.
 
-**Authentication.** The Gateway side sends `x-openclaw-registration-holder: <holder>` from
+**Authentication.** Fresh credentials come from the authorization-code flow; the
+device-grant ID token does not carry `auth_time`, so a CLI device sign-in cannot approve.
+The Gateway side sends `x-openclaw-registration-holder: <holder>` from
 its live [registration lease](#portable-identity-and-active-registration); a stale holder
 gets `409 conflict`. The client side sends `authorization: Bearer <credential>` for the
 owning account. A _fresh_ credential is a raw OpenClaw ID ID token (not a `ds_` session)
@@ -811,10 +813,13 @@ whose `auth_time` is at most 300 seconds old; requests marked fresh refuse anyth
    `{state, keys?, approval?}` with `state` one of `waiting_keys`, `keys`, `planned`,
    `approved`, `published`, `expired`, `cancelled`.
 5. Gateway, with those keys as `PublicationResetOwner.inputs()`: `POST
-   /v2/claws/:clawId/reset-requests/:requestId/plan` (holder) `{plan}`, where `plan` is the
-   exact `prepareClawReset` request JSON → `204`.
-6. Client: `GET /v2/reset-requests/:requestId` (session) → `{plan}`. It reconstructs the
-   plan, checks its own keys, the claw, hostname and predecessor, and signs `proof.owner`.
+   /v2/claws/:clawId/reset-requests/:requestId/plan` (holder) `{plan, evidence}`, where
+   `plan` is the exact `prepareClawReset` request JSON and `evidence` is the successor
+   Gateway's signed `{publication, projection, route}` → `204`. Discovery stores both
+   verbatim and checks that `evidence` verifies against the plan's successor binding.
+6. Client: `GET /v2/reset-requests/:requestId` (session) → `{plan, evidence}`. It
+   reconstructs the plan, runs `plan.prepareProof(evidence)` to obtain `resetDigest`, checks
+   its own keys, the claw, hostname and predecessor, and signs `proof.owner`.
    `POST /v2/reset-requests/:requestId/approve` (fresh) `{operationId, resetDigest,
    owner}` → `204`. Discovery records the account, `auth_time`, operation and digest.
 7. Gateway, after the local commit: `POST /v2/claws/:clawId/reset-requests/:requestId/publish`
