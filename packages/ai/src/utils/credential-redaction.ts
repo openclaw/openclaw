@@ -5,6 +5,11 @@ import {
   stableStringify,
 } from "@openclaw/normalization-core";
 import { parseRetryAfterHeadersSeconds } from "../internal/retry-after.js";
+import {
+  createDiagnosticSourceValuePredicate,
+  isSymbolicTokenizerValue,
+  normalizeDiagnosticFieldName,
+} from "./diagnostic-source.js";
 
 const NON_CREDENTIAL_FIELD_NAMES = new Set([
   "passwordfile",
@@ -14,12 +19,6 @@ const NON_CREDENTIAL_FIELD_NAMES = new Set([
   "tokenlimit",
   "tokens",
 ]);
-const SYMBOLIC_TOKENIZER_VALUES: Readonly<Record<string, string>> = {
-  padtoken: "<pad>",
-  bostoken: "<bos>",
-  eostoken: "<eos>",
-  unktoken: "<unk>",
-};
 const CREDENTIAL_FIELD_SUFFIX_RE =
   /(?:apikey|cookie|credential|passphrase|passwd|password|privatekey|secret|secret(?:access)?key|signingkey|token)$/u;
 const MEDIA_PAYLOAD_SUFFIXES =
@@ -30,7 +29,6 @@ const MEDIA_FIELD_NAME_RE = new RegExp(
 );
 const MEDIA_PAYLOAD_SUFFIX_RE = new RegExp(`^(?:${MEDIA_PAYLOAD_SUFFIXES})$`, "u");
 const MEDIA_WRAPPER_NAME_RE = /^(?:input_|output_)?(?:audio|image|video)s?(?:_|$)/iu;
-const DIAGNOSTIC_FIELD_SEPARATOR_RE = /[^a-z0-9]/g;
 const MEDIA_TYPE_RE = /^(?:input|output)?(?:audio|image|video)/u;
 const MEDIA_MIME_RE = /^(?:audio|image|video)\//iu;
 const MEDIA_ARRAY_INDEX_RE = /^(?:0|[1-9]\d*)$/u;
@@ -55,11 +53,6 @@ const CREDENTIAL_HEADER_NAME = String.raw`api[_.-]?key|authorization|passphrase|
 const CREDENTIAL_HEADER_RE = new RegExp(
   String.raw`(?=(?:${CREDENTIAL_HEADER_NAME})\s*:)(?<!${CONDITIONAL_COMPARISON_PREFIX}(?:[A-Za-z_][A-Za-z0-9_.]*[_.])?)(?<=\b|\b[A-Za-z][A-Za-z0-9_.-]*[_.-])(${CREDENTIAL_HEADER_NAME})\s*:\s*([^\r\n]+)`,
   "gimu",
-);
-const SOURCE_TYPE_REFERENCE = String.raw`(?:int|float|str|bool|bytes|None|(?:np|numpy)\.ndarray)`;
-const SOURCE_ANNOTATION_VALUE_RE = new RegExp(
-  String.raw`^${SOURCE_TYPE_REFERENCE}(?:[ \t]*,[ \t]*[A-Za-z_]\w*[ \t]*:[ \t]*${SOURCE_TYPE_REFERENCE})*[ \t]*,?[ \t]*(?:\)[ \t]*(?:->[ \t]*${SOURCE_TYPE_REFERENCE})?[ \t]*:)?[ \t]*$`,
-  "u",
 );
 const LOOSE_QUOTED_CREDENTIAL_PAIR_RE =
   /\b((?!(?:api|endpoint|method|model|provider|status|type)=)[A-Za-z][A-Za-z0-9_.-]{0,64})=(["'])([A-Za-z0-9+/._~%=-]{16,})\2/giu;
@@ -155,21 +148,6 @@ function hasSensitiveProseContent(value: string): boolean {
   return false;
 }
 
-const normalizedDiagnosticFieldNames = new Map<string, string>();
-const NORMALIZED_DIAGNOSTIC_FIELD_NAMES_MAX_ENTRIES = 4_096;
-
-function normalizeDiagnosticFieldName(value: string): string {
-  let normalized = normalizedDiagnosticFieldNames.get(value);
-  if (normalized === undefined) {
-    normalized = value.toLowerCase().replaceAll(DIAGNOSTIC_FIELD_SEPARATOR_RE, "");
-    if (normalizedDiagnosticFieldNames.size >= NORMALIZED_DIAGNOSTIC_FIELD_NAMES_MAX_ENTRIES) {
-      normalizedDiagnosticFieldNames.clear();
-    }
-    normalizedDiagnosticFieldNames.set(value, normalized);
-  }
-  return normalized;
-}
-
 export function isCredentialFieldName(name: string): boolean {
   const normalized = normalizeDiagnosticFieldName(name);
   if (!normalized || NON_CREDENTIAL_FIELD_NAMES.has(normalized)) {
@@ -182,93 +160,12 @@ export function isCredentialFieldName(name: string): boolean {
   );
 }
 
-function isSymbolicTokenizerValue(name: string, value: unknown): boolean {
-  return (
-    typeof value === "string" &&
-    SYMBOLIC_TOKENIZER_VALUES[normalizeDiagnosticFieldName(name)] === value
-  );
-}
-
-type SourceLineContext = {
-  start: number;
-  parentAllowsAnnotation: boolean;
-  parentOpensMapping: boolean;
-  parameterStart: number;
-  parameterEnd: number;
-  firstMappingOpener: number;
-};
-
-function sourceLineContexts(text: string): SourceLineContext[] {
-  const lines: SourceLineContext[] = [];
-  const stack: Array<{ indentation: number; allowsAnnotation: boolean; opensMapping: boolean }> =
-    [];
-  let offset = 0;
-  for (const original of text.split("\n")) {
-    const line = original.replace(/\r$/u, "");
-    const content = line.trim();
-    const indentation = line.length - line.trimStart().length;
-    if (content) {
-      while ((stack.at(-1)?.indentation ?? -1) >= indentation) {
-        stack.pop();
-      }
-    }
-    const parent = stack.at(-1);
-    const parameters = /^[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*\(/u.exec(line);
-    const parameterStart = parameters ? parameters[0].length : -1;
-    const closing = parameterStart < 0 ? -1 : line.indexOf(")", parameterStart);
-    const mapping = /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=)[^\r\n]*?[[{]/u.exec(line);
-    lines.push({
-      start: offset,
-      parentAllowsAnnotation: parent?.allowsAnnotation ?? false,
-      parentOpensMapping: parent?.opensMapping ?? false,
-      parameterStart,
-      parameterEnd: closing < 0 ? line.length : closing,
-      firstMappingOpener: mapping ? mapping[0].length - 1 : Number.POSITIVE_INFINITY,
-    });
-    if (content) {
-      stack.push({
-        indentation,
-        allowsAnnotation:
-          /^[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*\([^)]*$/u.test(line) ||
-          /^[ \t]*class[ \t]+[A-Za-z_]\w*\((?:typing\.)?NamedTuple\):[ \t]*$/u.test(line),
-        opensMapping: /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=)[ \t]*[[{][ \t]*$/u.test(line),
-      });
-    }
-    offset += original.length + 1;
-  }
-  return lines;
-}
-
-function isSourceCredentialValue(
-  text: string,
-  offset: number,
-  raw: string,
-  lineAt: (text: string, offset: number) => SourceLineContext,
-): boolean {
-  const annotation = SOURCE_ANNOTATION_VALUE_RE.test(raw);
-  const mapping =
-    raw.trim() === "(" || /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\[[A-Za-z_]\w*\][ \t]*$/u.test(raw);
-  if (!annotation && !mapping) {
-    return false;
-  }
-  const line = lineAt(text, offset);
-  const column = offset - line.start;
-  return (
-    (annotation &&
-      (line.parentAllowsAnnotation ||
-        (line.parameterStart >= 0 &&
-          column >= line.parameterStart &&
-          column <= line.parameterEnd))) ||
-    (mapping && (line.parentOpensMapping || line.firstMappingOpener < column))
-  );
-}
-
 function preserveCredentialTextValue(
   text: string,
   offset: number,
   key: string,
   raw: string,
-  lineAt: (text: string, offset: number) => SourceLineContext,
+  sourceValue: ReturnType<typeof createDiagnosticSourceValuePredicate>,
 ): boolean {
   const quoted = /^(["'])([^"']*)\1[ \t]*$/u.exec(raw);
   const symbolic = quoted?.[2] ?? raw.trim();
@@ -281,30 +178,12 @@ function preserveCredentialTextValue(
     prefix = text.slice(start, offset);
   }
   return (
-    isSymbolicTokenizerValue(prefix + key, symbolic) ||
-    (!quoted && isSourceCredentialValue(text, offset, raw, lineAt))
+    isSymbolicTokenizerValue(prefix + key, symbolic) || (!quoted && sourceValue(text, offset, raw))
   );
 }
 
 function redactCredentialText(value: string): string {
-  let sourceContext: { text: string; lines: SourceLineContext[] } | undefined;
-  const lineAt = (text: string, offset: number) => {
-    if (sourceContext?.text !== text) {
-      sourceContext = { text, lines: sourceLineContexts(text) };
-    }
-    const lines = sourceContext.lines;
-    let low = 0;
-    let high = lines.length - 1;
-    while (low < high) {
-      const middle = Math.ceil((low + high) / 2);
-      if (expectDefined(lines[middle], "source line").start <= offset) {
-        low = middle;
-      } else {
-        high = middle - 1;
-      }
-    }
-    return expectDefined(lines[low], "source line");
-  };
+  const sourceValue = createDiagnosticSourceValuePredicate();
   return value
     .replace(AUTHORIZATION_VALUE_RE, "$1 <redacted>")
     .replace(JWT_VALUE_RE, "<redacted-jwt>")
@@ -312,14 +191,16 @@ function redactCredentialText(value: string): string {
     .replace(
       QUOTED_CREDENTIAL_HEADER_RE,
       (match: string, quote: string, key: string, raw: string, offset: number, text: string) =>
-        preserveCredentialTextValue(text, offset, key, raw, lineAt)
+        preserveCredentialTextValue(text, offset, key, raw, sourceValue)
           ? match
           : `${quote}${key}${quote}: <redacted>`,
     )
     .replace(
       CREDENTIAL_HEADER_RE,
       (match: string, key: string, raw: string, offset: number, text: string) =>
-        preserveCredentialTextValue(text, offset, key, raw, lineAt) ? match : `${key}: <redacted>`,
+        preserveCredentialTextValue(text, offset, key, raw, sourceValue)
+          ? match
+          : `${key}: <redacted>`,
     )
     .replace(LOOSE_QUOTED_CREDENTIAL_PAIR_RE, "$1=$2<redacted>$2")
     .replace(LOOSE_CREDENTIAL_PAIR_RE, "$1=<redacted>");

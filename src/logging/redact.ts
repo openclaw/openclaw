@@ -3,6 +3,7 @@ import {
   findStructuredAuthParamRanges,
   redactStructuredAuthHeaders,
 } from "../../packages/acp-core/src/structured-auth-redaction.js";
+import { isSymbolicTokenizerValue } from "../../packages/ai/src/utils/diagnostic-source.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { compileConfigRegex } from "../security/config-regex.js";
 import { readLoggingConfig } from "./config.js";
@@ -936,6 +937,7 @@ export function redactSecrets<T>(value: T): T {
 
 function preservesStructuredReference(key: string, value: string): boolean {
   return (
+    isSymbolicTokenizerValue(key, value) ||
     (key.toLowerCase() === "session" && STRUCTURED_INTERNAL_SOURCE_PATH_VALUE_RE.test(value)) ||
     isShellReferenceToKey(key, value)
   );

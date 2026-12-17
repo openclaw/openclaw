@@ -7,6 +7,7 @@ import {
   HTTP_AUTH_SCHEME_PATTERN,
   HTTP_AUTH_SERIALIZED_QUOTE_PATTERN,
 } from "../../packages/acp-core/src/structured-auth-redaction.js";
+import { createDiagnosticSourceValuePredicate } from "../../packages/ai/src/utils/diagnostic-source.js";
 import { PAIRING_REDACT_PATTERNS } from "./redact-pairing.js";
 import {
   parseRedactPatternSource,
@@ -315,11 +316,21 @@ const CONFIG_KEY_PROBE = new RegExp(
 );
 
 function* matchConfigAssignments(text: string): Iterable<RedactMatch> {
+  if (!CONFIG_KEY_PROBE.test(text)) {
+    return;
+  }
+  const sourceValue = createDiagnosticSourceValuePredicate();
   const lineBreaks = text.matchAll(/[\r\n]/gu);
   let lineStart = 0;
   let lineEnd = -1;
   for (const match of text.matchAll(CONFIG_ASSIGNMENT_RE)) {
     const value = match[2]!;
+    if (
+      /:[ \t]*$/u.test(match[0].slice(0, match[0].length - value.length)) &&
+      sourceValue(text, match.index + (match[1]?.length ?? 0), value)
+    ) {
+      continue;
+    }
     if (INDEXED_SOURCE_VALUE_RE.test(value)) {
       const start = match.index + match[0].length - value.length;
       while (lineEnd < start) {
@@ -340,7 +351,6 @@ function* matchConfigAssignments(text: string): Iterable<RedactMatch> {
 export const CONFIG_ASSIGNMENT_MATCHER = Object.freeze({
   source: CONFIG_ASSIGNMENT_REDACT_PATTERN,
   exec: matchConfigAssignments,
-  couldMatch: (text: string) => CONFIG_KEY_PROBE.test(text),
 });
 const TELEGRAM_BOT_TOKEN_REDACT_PATTERN = String.raw`\bbot(\d{6,}:[A-Za-z0-9_-]{20,})\b`;
 const AWS_ARN_ACCOUNT_PATTERN = String.raw`\barn:aws(?:-cn|-us-gov|-iso|-iso-b|-iso-e|-iso-f|-eusc)?:[a-z0-9-]+:[a-z0-9-]*:\d{12}`;

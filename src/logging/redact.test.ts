@@ -864,6 +864,28 @@ it("reuses scalar probes only within the current log record", () => {
 });
 
 describe("structured diagnostic properties", () => {
+  it("preserves exact tokenizer markers while masking other token values", () => {
+    expect(
+      redactSecrets({
+        pad_token: "<pad>",
+        bos_token: "<bos>",
+        eos_token: "<eos>",
+        unk_token: "<unk>",
+        token: "<eos>",
+        wrong: { pad_token: "<eos>" },
+        credential: "opaque-token-credential",
+      }),
+    ).toEqual({
+      pad_token: "<pad>",
+      bos_token: "<bos>",
+      eos_token: "<eos>",
+      unk_token: "<unk>",
+      token: "***",
+      wrong: { pad_token: "***" },
+      credential: "***",
+    });
+  });
+
   const redact = redactSecrets;
   it("uses current registry masking before reusing an exact text probe", () => {
     const text = "opaque-fixture-value";

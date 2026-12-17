@@ -103,6 +103,11 @@ describe("default pattern table", () => {
   });
 
   it("still masks literal and ambiguous source assignment values", () => {
+    for (const assignment of ["token = int", "password = str"]) {
+      expect(
+        redactSensitiveText(`class State(NamedTuple):\n    ${assignment}`, { mode: "tools" }),
+      ).not.toContain(assignment);
+    }
     for (const value of [
       '"lexicon.id_to_token[token_id]"',
       "opaque-credential-1234567890",

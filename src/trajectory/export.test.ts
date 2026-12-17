@@ -139,6 +139,57 @@ afterAll(async () => {
 });
 
 describe("exportTrajectoryBundle", () => {
+  it("preserves bare token declarations through both export files", async () => {
+    const source = "class DecoderState(NamedTuple):\n    token: int\n";
+    const { tmpDir, sessionFile } = exportPaths();
+    writeToolCallSessionFile(sessionFile, source);
+    const bundle = await exportFrom(tmpDir, { sessionFile });
+    const event = readEvents(bundle.outputDir).find((entry) => entry.type === "tool.result");
+    expect(event?.data).toMatchObject({
+      message: { content: [{ type: "text", text: source }] },
+    });
+    expect(readJson(bundle.outputDir, "session-branch.json")).toMatchObject({
+      entries: expect.arrayContaining([
+        expect.objectContaining({
+          id: "entry-tool-result",
+          message: expect.objectContaining({ content: [{ type: "text", text: source }] }),
+        }),
+      ]),
+    });
+  });
+
+  it("preserves structured tokenizer markers through both export files", async () => {
+    const markers = {
+      pad_token: "<pad>",
+      bos_token: "<bos>",
+      eos_token: "<eos>",
+      unk_token: "<unk>",
+    };
+    const secret = "opaque-structured-credential-1234567890";
+    const bundle = await exportBranch([
+      messageEntry(
+        "entry-call",
+        null,
+        assistantMessage([
+          {
+            type: "toolCall",
+            id: "call-markers",
+            name: "decode",
+            arguments: { ...markers, apiToken: secret },
+          },
+        ]),
+      ),
+    ]);
+    const event = readEvents(bundle.outputDir).find((entry) => entry.type === "tool.call");
+    expect(event?.data).toMatchObject({ arguments: markers });
+    expect(readJson(bundle.outputDir, "session-branch.json")).toMatchObject({
+      entries: [{ message: { content: [{ arguments: markers }] } }],
+    });
+    for (const name of ["events.jsonl", "session-branch.json"]) {
+      expect(readText(bundle.outputDir, name)).not.toContain(secret);
+    }
+  });
+
   it("preserves source syntax in both diagnostic exports while masking credentials", async () => {
     const source = [
       "class DecoderState(NamedTuple):",
