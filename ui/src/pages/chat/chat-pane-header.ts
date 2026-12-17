@@ -417,7 +417,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
         this.publishHeaderError(access.reason, undefined, true);
         return;
       }
-      void this.switchToBranch(leafEntryId);
+      void this.runHistoryAction("switch", leafEntryId);
     };
     const runner = row?.placement?.state === "active" ? row.placement.runner : undefined;
     const readMachineName = this.headerMachineNameMemo.read(

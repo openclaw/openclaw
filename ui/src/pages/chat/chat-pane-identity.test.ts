@@ -7,6 +7,7 @@ import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import type { ExecApprovalRequest } from "../../app/exec-approval.ts";
+import * as chunkImports from "../../app/stale-chunk-reload.ts";
 import { t } from "../../i18n/index.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
@@ -19,6 +20,7 @@ import {
   createInitializationContext,
   createSessionContext,
 } from "./chat-application-context.test-support.ts";
+import * as historyActions from "./chat-history-actions.ts";
 import { setChatHistoryLoad } from "./chat-history-state.ts";
 import { consumePaneSessionHandoff } from "./chat-pane-shared.ts";
 import {
@@ -658,6 +660,30 @@ function createForkPane(forkAtMessage: ForkFixture) {
 }
 
 describe("chat pane message cuts", () => {
+  it("does not create a fork when the history controls fail to load", async () => {
+    const fork = vi.fn();
+    const { pane, state, navigate } = createForkPane(fork);
+    pane.onPaneSessionChange = navigate;
+    const load = vi
+      .spyOn(chunkImports, "retryControlUiImport")
+      .mockRejectedValueOnce(new Error("History unavailable"));
+    onTestFinished(() => load.mockRestore());
+    await pane.runHistoryAction("fork", "assistant-entry");
+    expect(state.chatError).toContain("History unavailable");
+    expect(fork).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it("does not fork a replacement session while history actions load", async () => {
+    const fork = vi.fn();
+    const { pane, state } = createForkPane(fork);
+    const pending = pane.runHistoryAction("fork", "assistant-entry");
+    state.sessionKey = "agent:main:replacement";
+    await pending;
+    expect(fork).not.toHaveBeenCalled();
+    expect(state.chatError).toBeNull();
+  });
+
   it("restores forked prompt attachments into the new session composer", async () => {
     const { pane, state } = createForkPane(
       vi.fn().mockResolvedValue({
@@ -668,7 +694,7 @@ describe("chat pane message cuts", () => {
     );
     state.chatAttachments = [{ id: "old", mimeType: "image/jpeg", dataUrl: "data:old" }];
 
-    await pane.forkFromMessage("user-entry");
+    await pane.runHistoryAction("fork", "user-entry", historyActions);
 
     expect(state.sessionKey).toBe("agent:main:current");
     expect(state.chatAttachments).toEqual([
@@ -697,7 +723,7 @@ describe("chat pane message cuts", () => {
       if (change === "agent selection") {
         state.sessionKey = "global";
       }
-      const pending = pane.forkFromMessage("user-entry");
+      const pending = pane.runHistoryAction("fork", "user-entry", historyActions);
       expect(forkAtMessage).toHaveBeenCalledOnce();
       if (change === "agent selection") {
         state.assistantAgentId = "work";
@@ -738,7 +764,7 @@ describe("chat pane message cuts", () => {
       if (!stale) {
         leaveAndReturn();
       }
-      const pending = pane.forkFromMessage("user-entry");
+      const pending = pane.runHistoryAction("fork", "user-entry", historyActions);
       if (stale) {
         leaveAndReturn();
       }

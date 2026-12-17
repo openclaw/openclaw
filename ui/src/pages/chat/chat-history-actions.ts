@@ -18,7 +18,6 @@ import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import { refreshChatBranches } from "./chat-history-branches.ts";
 import { resetChatHistoryProjection, setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
-import { preparePaneSessionHandoff } from "./chat-pane-shared.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
 import type { ChatAttachmentReadLifecycle } from "./components/chat-attachment-reads.ts";
 import {
@@ -210,8 +209,6 @@ export async function switchChatHistoryBranch(
 }
 
 export function restoreForkedChat(
-  context: Parameters<typeof preparePaneSessionHandoff>[0],
-  paneId: string,
   state: Parameters<typeof persistChatComposerState>[0],
   result: SessionsRewindResult & { sessionKey: string },
 ) {
@@ -222,5 +219,17 @@ export function restoreForkedChat(
     mentions: [],
     replyTarget: null,
   });
-  preparePaneSessionHandoff(context, paneId, result.sessionKey, draft);
+  return draft;
+}
+
+export async function changeHistory(
+  kind: "rewind" | "switch",
+  entryId: string,
+  state: RewindChatHistoryState & SwitchChatHistoryBranchState,
+  reads: Parameters<typeof rewindChatHistory>[2],
+  onIncomplete: () => void,
+) {
+  return kind === "switch"
+    ? switchChatHistoryBranch(state, entryId)
+    : Boolean(await rewindChatHistory(state, entryId, reads, onIncomplete));
 }

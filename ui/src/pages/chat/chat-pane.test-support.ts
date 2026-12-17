@@ -115,7 +115,11 @@ export type TestChatPane = HTMLElement &
     setPaneSessionKey: (sessionKey: string) => string | null;
     catalogLoadGeneration: number;
     continueCatalogSession: ChatPaneRuntime["continueCatalogSession"];
-    forkFromMessage: (entryId: string) => Promise<void>;
+    runHistoryAction: (
+      kind: "fork" | "rewind" | "switch",
+      entryId: string,
+      ready?: typeof import("./chat-history-actions.ts"),
+    ) => Promise<boolean>;
     retireHeaderSessionMutations: () => void;
     createSession: () => Promise<boolean>;
     restoreArchivedSession: (sessionKey: string, expectedSessionId: string) => Promise<void>;

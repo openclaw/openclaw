@@ -222,8 +222,10 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       state,
       sessionParticipationBlocked,
       onDenied: (reason) => this.publishHeaderError(reason, undefined, true),
-      onRewind: (entryId) => this.rewindToMessage(entryId),
-      onFork: (entryId) => this.forkFromMessage(entryId),
+      onRewind: (entryId) => this.runHistoryAction("rewind", entryId),
+      onFork: async (entryId) => {
+        await this.runHistoryAction("fork", entryId);
+      },
     });
     const setReply = (target: ChatProps["replyTarget"]) => {
       state.chatReplyTarget = target;
