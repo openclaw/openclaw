@@ -57,7 +57,7 @@ import {
   resolveMaintenanceConfigFromInput,
 } from "../config/sessions/store-maintenance.js";
 import type { ResolvedSessionMaintenanceConfigInput } from "../config/sessions/store-maintenance.js";
-import type { AmbientTranscriptWatermark } from "../config/sessions/types.js";
+import type { AmbientTranscriptWatermark, InternalSessionEntry } from "../config/sessions/types.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import { resolveAgentIdFromSessionKey } from "../routing/session-key.js";
@@ -350,6 +350,11 @@ export function resolveTranscriptSessionKeyBySessionId(
 
 export { resolveTranscriptSessionKeyBySessionIdAsync } from "../config/sessions/session-accessor.js";
 
+function applyPluginSessionFields(entry: InternalSessionEntry, input: Partial<SessionEntry>) {
+  const { patch, editCopiedTitleSource } = projectPluginSessionEntryPatch(input);
+  return preserveGenerationPrivateFields(entry, patch, editCopiedTitleSource);
+}
+
 /** @deprecated Use prepareSessionEntryPatch or applySessionEntryPatch. Final compatibility day: 2026-12-31. Removal in the first January 2027 stable release. */
 export async function patchSessionEntry(
   params: PatchSessionEntryParams,
@@ -368,10 +373,7 @@ export async function patchSessionEntry(
           ? projectPluginSessionEntry(context.existingEntry)
           : undefined,
       });
-      if (!patch) {
-        return null;
-      }
-      return preserveGenerationPrivateFields(persistedEntry, projectPluginSessionEntryPatch(patch));
+      return applyPluginSessionFields(persistedEntry, patch);
     },
     {
       ...sessionEntryCommitGuardOptions(
@@ -400,9 +402,7 @@ export async function prepareSessionEntryPatch(
       if (params.authority?.kind === "host") {
         params.authority.assertCurrent();
       }
-      return patch
-        ? preserveGenerationPrivateFields(existing, projectPluginSessionEntryPatch(patch))
-        : null;
+      return patch ? applyPluginSessionFields(existing, patch) : null;
     },
     sessionEntryPatchOptions(params),
   );
@@ -416,7 +416,7 @@ export async function applySessionEntryPatch(
     toSessionAccessScope(params),
     {
       kind: "public-fields",
-      patch: projectPluginSessionEntryPatch(params.patch),
+      ...projectPluginSessionEntryPatch(params.patch),
       expected: params.expected,
     },
     sessionEntryPatchOptions(params),
@@ -427,7 +427,7 @@ export async function applySessionEntryPatch(
 function sessionEntryPatchFields(params: Omit<PatchSessionEntryParams, "update">) {
   return {
     fallbackEntry: params.fallbackEntry
-      ? projectPluginSessionEntryPatch(params.fallbackEntry)
+      ? projectPluginSessionEntryPatch(params.fallbackEntry).patch
       : undefined,
     maintenanceConfig:
       params.maintenanceConfig !== undefined
@@ -514,7 +514,7 @@ export async function updateSessionStoreEntry(
         return null;
       }
       const persistedEntry = internalEntry;
-      return preserveGenerationPrivateFields(persistedEntry, projectPluginSessionEntryPatch(patch));
+      return applyPluginSessionFields(persistedEntry, patch);
     },
     {
       skipMaintenance: params.skipMaintenance,
@@ -529,8 +529,8 @@ export async function upsertSessionEntry(params: UpsertSessionEntryParams): Prom
   const publicEntry = projectPluginSessionEntryPatch(params.entry);
   await applySessionEntryOperation(
     toSessionAccessScope(params),
-    { kind: "public-fields", patch: publicEntry },
-    { result: "none", fallbackEntry: publicEntry, replaceEntry: true },
+    { kind: "public-fields", ...publicEntry },
+    { result: "none", fallbackEntry: publicEntry.patch, replaceEntry: true },
   );
 }
 

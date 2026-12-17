@@ -487,18 +487,9 @@ describe("session-store-runtime", () => {
     },
   );
 
-  it.each(["apply", "prepare", "upsert", "patch"] as const)(
-    "accepts a changed title in a copied SDK entry without reviving stale titles via %s",
-    async (operation) => {
-      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
-      const read = async () => {
-        const entry = await getSessionEntryAsync({ ...scope, readConsistency: "latest" });
-        if (!entry) {
-          throw new Error("Missing saved topic");
-        }
-        return entry;
-      };
-      const write = async (entry: SessionEntry) => {
+  const topicWrites = ["apply", "prepare", "upsert", "patch"] as const;
+  function topicWriter(scope: { sessionKey: string; storePath: string }, operation: (typeof topicWrites)[number]) {
+    return async (entry: SessionEntry) => {
         if (operation === "upsert") {
           await upsertSessionEntry({ ...scope, entry });
         } else if (operation === "apply") {
@@ -509,6 +500,20 @@ describe("session-store-runtime", () => {
           await patchSessionEntry({ ...scope, update: () => entry });
         }
       };
+  }
+
+  it.each(topicWrites)(
+    "accepts a changed title in a copied SDK entry without reviving stale titles via %s",
+    async (operation) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const read = async () => {
+        const entry = await getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+        if (!entry) {
+          throw new Error("Missing saved topic");
+        }
+        return entry;
+      };
+      const write = topicWriter(scope, operation);
       await seedMirroredTopic(scope.sessionKey);
       const before = await read();
       expect(before.topicNameSnapshot?.name).toBe("Budget");
@@ -568,6 +573,45 @@ describe("session-store-runtime", () => {
       expect((await read("work"))?.topicName).toBe(topicName);
       expect((await read("alerts"))?.topicName).toBe("Budget");
       expect(loadInternalSessionEntry(scope)).not.toHaveProperty("topicNameSnapshot");
+    },
+  );
+
+  it.each(topicWrites)(
+    "keeps a newer name or clear during a copied source edit via %s",
+    async (operation) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      const read = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+      await applySessionEntryPatch({
+        ...scope,
+        patch: { topicName: "Budget", topicNameSource: "automatic" },
+      });
+      const before = await read();
+      if (!before) {
+        throw new Error("Missing saved topic");
+      }
+      const entry = { ...before, topicNameSource: "explicit", label: "Planning" } as const;
+      const write = topicWriter(scope, operation);
+      await applySessionEntryPatch({
+        ...scope,
+        patch: { topicName: "Forecast", topicNameSource: "automatic" },
+      });
+      await write(entry);
+      expect.soft(await read()).toMatchObject({
+        topicName: "Forecast",
+        topicNameSource: "automatic",
+        topicNameRoute: before.topicNameRoute,
+        displayName: "Forecast",
+        label: "Planning",
+      });
+      await applySessionEntryPatch({ ...scope, patch: { topicName: undefined } });
+      await write(entry);
+      const cleared = await read();
+      expect.soft(cleared?.topicName).toBeUndefined();
+      expect.soft(cleared?.topicNameSource).toBeUndefined();
+      expect.soft(cleared?.displayName).toBeUndefined();
+      expect.soft(cleared?.label).toBe("Planning");
+      expect(loadInternalSessionEntry(scope)).not.toHaveProperty("editCopiedTitleSource");
     },
   );
 
