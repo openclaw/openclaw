@@ -361,6 +361,7 @@ describe("dependency guard script", () => {
   it("allows Maintain authors to reuse a direct dependency from the merge base", () => {
     for (const test of [
       { name: "libdeflate reuse", target: "package.json", field: "devDependencies" },
+      { name: "two-document lockfile", twoDocuments: true },
       { name: "development to runtime", target: "package.json", field: "dependencies" },
       { name: "root to plugin", target: "extensions/example/package.json", source: "." },
       { name: "semver update", version: "^0.2.0", field: "optionalDependencies" },
@@ -374,9 +375,12 @@ describe("dependency guard script", () => {
       const source = importer === "." ? "package.json" : `${importer}/package.json`;
       const base = { devDependencies: { libdeflate: test.before ?? "0.1.0", other: "1" } };
       const files = [{ filename: target }, { filename: "pnpm-lock.yaml" }];
-      const lockfile = JSON.stringify({
+      let lockfile = JSON.stringify({
         importers: { [importer]: { devDependencies: { libdeflate: { specifier: "0.1.0" } } } },
       });
+      if (test.twoDocuments) {
+        lockfile = `---\nlockfileVersion: '9.0'\nimporters: {}\n---\n${lockfile}`;
+      }
       const blob = `${repoPath}/git/blobs/${cleanupSha}`;
       const result = runDependencyGuard({
         [`GET ${pullPath}`]: { ...pullRequest, changed_files: files.length },
@@ -447,6 +451,11 @@ describe("dependency guard script", () => {
       { name: "age exception alongside reuse", policy: true },
       { name: "new manifest", added: true },
       { name: "invalid lockfile", raw: "importers: [" },
+      { name: "invalid document framing", raw: `---\n${JSON.stringify(index)}` },
+      {
+        name: "environment-only declaration",
+        raw: `---\n${JSON.stringify(index)}\n---\nimporters: {}\n`,
+      },
       { name: "duplicate lockfile key", raw: "importers: {}\nimporters: {}\n" },
     ];
     for (const test of cases) {

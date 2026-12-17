@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import { validRange } from "semver";
 import { parseDocument } from "yaml";
+import { pnpmLockfileDocuments } from "../lib/pnpm-lockfile-documents.mjs";
 import { parseReleaseVersion } from "../lib/release-version.mjs";
 import { GitHubDiffDataError } from "./guard-shared.mjs";
 import { loadSecurityReviewPolicy } from "./security-review-policy.mjs";
@@ -245,9 +246,14 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
         path: "pnpm-lock.yaml",
         ref: mergeBaseSha,
       });
-      importers =
-        parseYamlMapping(contents && Buffer.from(contents, "base64").toString("utf8"))?.importers ??
-        {};
+      try {
+        const { dependencies } = pnpmLockfileDocuments(
+          Buffer.from(contents ?? "", "base64").toString("utf8"),
+        );
+        importers = parseYamlMapping(dependencies)?.importers ?? {};
+      } catch {
+        importers = {};
+      }
     }
     for (const [importer, dependencies] of Object.entries(importers)) {
       const path = importer === "." ? "package.json" : `${importer}/package.json`;
