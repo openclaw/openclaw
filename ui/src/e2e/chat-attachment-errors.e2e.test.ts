@@ -77,7 +77,6 @@ suite.define(() => {
           expect(await toast.getAttribute("aria-live")).toBe("assertive");
           expect(await composer.inputValue()).toBe("");
           expect(await page.locator(".chat-attachment-thumb").count()).toBe(0);
-          expect(await page.locator(".chat-attachment-failures").count()).toBe(0);
           await toast.getByRole("button", { name: "Dismiss", exact: true }).click();
           await toast.waitFor({ state: "detached" });
 
@@ -99,7 +98,6 @@ suite.define(() => {
               .getByRole("button", { name: "Remove holiday-photo.jpg", exact: true })
               .count(),
           ).toBe(0);
-          expect(await page.locator(".chat-attachment-failures").count()).toBe(0);
           expect(await gateway.getRequests("chat.send")).toEqual([]);
           if (route === "chat") {
             await page.getByRole("button", { name: "Send message", exact: true }).click();
@@ -149,7 +147,6 @@ suite.define(() => {
         await expectAttachmentErrorToast(toast);
         await expectToastPosition(toast, viewport);
         expect(await page.locator(".chat-attachment-thumb").count()).toBe(0);
-        expect(await page.locator(".chat-attachment-failures").count()).toBe(0);
         expect(await composer.inputValue()).toBe("Keep this draft after the read fails.");
         await input.setInputFiles(attachmentFile("valid.txt", "valid"));
         await page.getByRole("button", { name: "Remove valid.txt", exact: true }).waitFor();

@@ -57,7 +57,7 @@ export async function initializeControlUiPlugin(
   return complete;
 }
 
-export type ControlUiPluginModule = {
+type ControlUiPluginModule = {
   default?: ControlUiPlugin;
   pluginId?: string;
   settingsViews?: readonly (ControlUiSettingsView | ControlUiChannelSettingsView)[];

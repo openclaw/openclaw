@@ -288,6 +288,7 @@ it("keeps a recently restarted successor up instead of repeating runtime recover
     completedAtMs: Date.now() - 60_000,
   });
   await recover();
+  expect(io.history).toHaveBeenCalledWith(undefined, { plannedRestartOnly: true });
   expectReported(/last five minutes/, io.service);
 });
 

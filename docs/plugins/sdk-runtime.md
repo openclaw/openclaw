@@ -126,12 +126,12 @@ A session on a subscription login owned by a CLI backend (for example `claude-cl
 
 ### Forked turns with plugin tools
 
-`api.runtime.subagent.runForkedTurn(...)` runs background work with tools against a session, for example a reviewer that records a note. It reads through the entry `through` names, or the latest message. In an `agent_end` hook, `ctx.sessionKey` and `ctx.completedTurn` name the finished turn.
+`api.runtime.subagent.runForkedTurn(...)` runs background work with tools against a session, for example a reviewer that records a note. Without `through`, it reads the session's current context, the conversation its next turn would send (after compaction, the summary plus kept messages). With `through`, it reads up to that entry and stays anchored even if later messages arrive. In an `agent_end` hook, `ctx.sessionKey` and `ctx.completedTurn` name the finished turn.
 
 ```typescript
 const result = await api.runtime.subagent.runForkedTurn({
   sessionKey,
-  through: { sessionId, entryId }, // optional; the latest message when omitted
+  through: { sessionId, entryId }, // optional; the current context when omitted
   prompt: "Review this conversation and record one reusable note.",
   tools: ["my_plugin_note", "read"], // this plugin's tools, plus read, ls or exec
   runId: `my-plugin-review:${reviewId}`, // optional; unique per run

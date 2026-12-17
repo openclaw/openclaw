@@ -1,5 +1,9 @@
 import path from "node:path";
 import { zstdDecompressSync } from "node:zlib";
+import {
+  createBoundaryAwareStreamFnForModel,
+  resolveWrappedOutputReservation,
+} from "@openclaw/ai/transports";
 import type { Model, ProviderReplayState, StreamFn } from "@openclaw/llm-core";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { Type } from "typebox";
@@ -15,11 +19,21 @@ import { runWithSessionTranscriptReadFence } from "../../../config/sessions/sess
 import { waitForSessionTranscriptProjection } from "../../../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
+import {
   createUserTurnTranscriptRecorder,
   type UserTurnTranscriptRecorder,
 } from "../../../sessions/user-turn-transcript.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
+import { loadBundledPluginFacade } from "../../../test-utils/bundled-plugin-public-surface.js";
+import {
+  registerProviderPlugin,
+  requireRegisteredProvider,
+} from "../../../test-utils/plugin-registration.js";
 import { useSessionStoreTempDirs } from "../../../test-utils/session-state-cleanup.js";
 import { applyAgentCompactionSettingsFromConfig } from "../../agent-settings.js";
 import { clearBoundaryMaintenance, declineEngineCompaction } from "../../context-pressure.js";
@@ -53,6 +67,7 @@ import { sessionManagerReleaseTranscript } from "../../sessions/session-manager-
 import { withSessionManagerWrite } from "../../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../../sessions/session-manager.js";
 import { SettingsManager } from "../../sessions/settings-manager.js";
+import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
 import {
   createToolResultPromptProjectionState,
@@ -62,6 +77,7 @@ import {
 } from "../session-prompt-state.js";
 import { normalizeMessagesForLlmBoundary } from "./attempt-llm-boundary.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
+import { resolvePersistedRequestAnchor } from "./preemptive-compaction.js";
 import {
   createEngineRequestedCompactionBoundary,
   createRequestBoundaryCompaction,
@@ -300,6 +316,29 @@ const isSummaryRequest = (payload: Payload) =>
     CHECKPOINT_INSTRUCTION_MARKER,
   );
 
+async function outputResolver(selected: Model, provider?: string | null) {
+  if (!provider) {
+    return provider === null
+      ? undefined
+      : createBoundaryAwareStreamFnForModel(selected)?.resolveOutputTokens;
+  }
+  const entry = await loadBundledPluginFacade<{
+    default: Parameters<typeof registerProviderPlugin>[0]["plugin"];
+  }>({ pluginId: provider, artifactBasename: "index.js" });
+  const { providers } = await registerProviderPlugin({
+    plugin: entry.default,
+    id: provider,
+    name: provider,
+  });
+  const owner = requireRegisteredProvider(providers, provider);
+  return owner.wrapStreamFn
+    ? resolveWrappedOutputReservation(
+        createBoundaryAwareStreamFnForModel(selected)?.resolveOutputTokens,
+        owner.resolveRequestOutputTokens,
+      )
+    : owner.resolveRequestOutputTokens;
+}
+
 async function fixture(
   options: {
     boundary?: boolean;
@@ -313,13 +352,15 @@ async function fixture(
     contextTokenBudget?: number;
     extension?: NonNullable<Parameters<typeof createTestSession>[0]>["extension"];
     model?: Model;
+    maxOutputTokens?: number;
+    outputProvider?: string | null;
     systemPrompt?: string;
     runtimeContext?: string;
     timeoutMs?: number;
     config?: OpenClawConfig;
     recorder?: UserTurnTranscriptRecorder;
     persistToolResultProjections?: () => Promise<void>;
-    replayCurrentTranscript?: true;
+    replayCurrentTranscript?: true | "with_tool_failure_instruction";
     beforeBoundaryCompaction?: () => Promise<string>;
     projectedHistory?: true;
   } = {},
@@ -342,7 +383,7 @@ async function fixture(
     settingsManager:
       options.settingsManager ??
       SettingsManager.inMemory({
-        compaction: { enabled: true, reserveTokens: 2_000, keepRecentTokens: 500 },
+        compaction: { enabled: true, reserveTokens: contextTokenBudget / 4, keepRecentTokens: 500 },
         retry: { enabled: false },
       }),
     customTools: [
@@ -388,6 +429,8 @@ async function fixture(
       : createRequestBoundaryCompaction({
           session,
           engineRequest: options.engineRequest,
+          maxOutputTokens: options.maxOutputTokens,
+          resolveOutputTokens: await outputResolver(activeModel, options.outputProvider),
           contextTokenBudget,
           reserveTokens: settingsManager.getCompactionReserveTokens(),
           isToolBoundarySafe: () => options.toolSafe ?? true,
@@ -444,7 +487,10 @@ async function fixture(
           : promptSession();
       },
     });
-  const prepareRequest = async (contextTokens?: number) => {
+  const prepareRequest = async (
+    contextTokens?: number,
+    streamOptions: Parameters<StreamFn>[2] = {},
+  ) => {
     if (!boundary) {
       throw new Error("Expected a request boundary");
     }
@@ -453,7 +499,7 @@ async function fixture(
       providerStream,
       activeModel,
       { systemPrompt, messages, tools: session.agent.state.tools },
-      {},
+      streamOptions,
       contextTokens === undefined
         ? undefined
         : { requestIndex: 1, messageCount: messages.length, contextTokens },
@@ -475,6 +521,208 @@ const completedCompactions = (events: AgentSessionEvent[]) =>
   events.filter((event) => event.type === "compaction_end" && event.outcome.status === "completed");
 
 describe("warm text compaction at the request boundary", () => {
+  it.each([
+    { retry: "plain", maxTokens: 1_870, compact: false },
+    { retry: "guided", maxTokens: 1_820, compact: false },
+    { retry: "guided", maxTokens: 1_870, compact: true },
+    { retry: "measured", maxTokens: 1_820, compact: true },
+    { retry: "zero override", maxTokens: 1_870, compact: true },
+  ])(
+    "reserves reply space when tools alone reach the threshold ($retry, reply $maxTokens)",
+    async ({ retry, maxTokens, compact }) => {
+      const recovery = retry !== "plain";
+      const history = SessionManager.inMemory();
+      await history.appendMessageAsync({ role: "user", content: "Look it up", timestamp: 1 });
+      await history.appendMessageAsync(
+        createAssistant(model, "Old detail. ".repeat(250), "stop", 6_100),
+      );
+      const message = {
+        role: "user" as const,
+        content: "current request",
+        timestamp: 3,
+        idempotencyKey: "retry:user",
+        __openclaw: { modelPromptProjection: { version: 1, text: "current request" } },
+      };
+      await history.appendMessageAsync(message);
+      const recorder = createUserTurnTranscriptRecorder({ message, target: () => undefined });
+      recorder.markRuntimePersisted(message);
+      const f = await fixture({
+        history,
+        recorder,
+        model: { ...model, maxTokens },
+        maxOutputTokens: retry === "zero override" ? 0 : undefined,
+        replayCurrentTranscript: recovery ? "with_tool_failure_instruction" : true,
+      });
+      if (retry === "measured") {
+        f.onModelRequest.mockImplementationOnce((active, context) =>
+          resolvePersistedRequestAnchor(context.messages, active),
+        );
+      }
+      const description = "Read a record. ".repeat(1_400);
+      f.session.agent.state.tools[0]!.description = description;
+      replies = [compact ? "summary" : "done"];
+
+      await f.submit();
+
+      expect(requests.map(isSummaryRequest)).toEqual([compact]);
+      expect(requests[0]?.tools).toMatchObject([{ name: "lookup", description }]);
+      expect(JSON.stringify(requests[0]?.messages).includes(TOOL_FAILURE_INSTRUCTION)).toBe(
+        recovery,
+      );
+      expect(f.onCompacted).toHaveBeenCalledTimes(compact ? 1 : 0);
+      if (retry === "measured") {
+        expect(f.onModelRequest.mock.calls[1]?.[4]?.contextTokens).toBe(6_101);
+      }
+    },
+  );
+
+  const pluginStream = { provider: null };
+  const vertexStream = { window: 110_000, provider: "anthropic-vertex" };
+  it.each([
+    ["anthropic-messages", model.id, 128_000, undefined, undefined, 0, { window: 110_000 }],
+    ["anthropic-messages", model.id, 128_000, 50_000, undefined, 1, { window: 110_000 }],
+    ["anthropic-messages", model.id, 128_000, undefined, undefined, 1, vertexStream],
+    ["anthropic-messages", model.id, 128_000, 32_000, undefined, 0, vertexStream],
+    ["openai-chatgpt-responses", "gpt-5.4", 3_000, 256, undefined, 1, pluginStream],
+    ["openai-completions", "local", 1_200, 3_000, undefined, 0],
+    ["openai-completions", "local", 1_200, undefined, undefined, 0],
+    ["openai-completions", "local", 1_200, undefined, undefined, 0, { provider: "lmstudio" }],
+    ["openai-completions", "system", 1_024, undefined, undefined, 0, { provider: "apple-fm" }],
+    ["openai-completions", "local", 1_200, undefined, undefined, 1, { nativeLimit: 3_000 }],
+    ["openai-responses", "local", 3_000, undefined, undefined, 1],
+    ["openai-responses", "local", 1_200, undefined, undefined, 0],
+    [
+      "google-generative-ai",
+      "gemini-2.5-pro",
+      1_200,
+      undefined,
+      undefined,
+      1,
+      { provider: "google" },
+    ],
+    ["ollama", "local", 1_200, 3_000, 1_024, 1, { provider: "ollama" }],
+    ["ollama", "local", 3_000, 1_200, undefined, 1, { provider: "ollama", numCtx: 7_000 }],
+    ["ollama", "local", 3_000, 1_200, 1_024, 0, { provider: "ollama", nativeLimit: 3_000 }],
+    ["anthropic-messages", model.id, 1_200, 3_000, undefined, 1],
+    [
+      "bedrock-converse-stream",
+      "us.anthropic.claude-opus-4-8",
+      1_200,
+      3_000,
+      undefined,
+      1,
+      { provider: "amazon-bedrock" },
+    ],
+    ["anthropic-messages", model.id, 3_000, 1_200, 1_024, 0],
+    ["anthropic-messages", model.id, 3_000, 1_200, 1_024, 1, pluginStream],
+    ["anthropic-messages", "claude-sonnet-4-5", 3_000, 1_200, 1_024, 1],
+    ["anthropic-messages", "claude-sonnet-4-5", 3_000, 1_200, 256, 0],
+    ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, undefined, 1, { provider: "google" }],
+    ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 0, { provider: "google" }],
+    ["google-generative-ai", "gemini-2.5-pro", 3_000, 1_200, 256, 1, pluginStream],
+  ] as const)(
+    "reserves the reply on %s/%s (%i to %s, thinking budget %s) case %#",
+    async (
+      api,
+      id,
+      limit,
+      maxTokens,
+      budget,
+      count,
+      route: {
+        window?: number;
+        provider?: string | null;
+        nativeLimit?: number;
+        numCtx?: number;
+      } = {},
+    ) => {
+      const { window: contextTokenBudget = 8_000, provider: outputProvider, nativeLimit } = route;
+      const history = SessionManager.inMemory();
+      await history.appendMessageAsync({
+        role: "user",
+        content: "Check the result. ".repeat(172),
+        timestamp: 1,
+      });
+      const f = await fixture({
+        history,
+        contextTokenBudget,
+        outputProvider,
+        model: {
+          ...model,
+          api,
+          id,
+          provider: outputProvider ?? model.provider,
+          params:
+            api === "ollama"
+              ? { num_predict: nativeLimit, num_ctx: route.numCtx }
+              : { maxTokens: nativeLimit },
+          reasoning: true,
+          maxTokens: limit,
+          contextWindow: contextTokenBudget,
+        },
+      });
+      f.session.agent.state.tools[0]!.description = "Read a record. ".repeat(
+        contextTokenBudget === 8_000 ? 1_400 : 19_774,
+      );
+      const compact = vi
+        .spyOn(f.session, agentSessionRunWarmCompaction)
+        .mockResolvedValue(undefined);
+      await f.prepareRequest(undefined, {
+        maxTokens,
+        reasoning: "low",
+        thinkingBudgets: budget === undefined ? undefined : { low: budget },
+      });
+      expect(compact).toHaveBeenCalledTimes(count);
+    },
+  );
+
+  it("does not assume a reply cap when a request hook can raise it", async () => {
+    const f = await fixture({
+      history: SessionManager.inMemory(),
+      systemPrompt: "Read a record. ".repeat(1_400),
+    });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    await f.prepareRequest();
+    expect(compact).not.toHaveBeenCalled();
+    initializeGlobalHookRunner(
+      createMockPluginRegistry([
+        {
+          hookName: "before_model_request",
+          handler: async () => ({ payload: { max_tokens: 3_000 } }),
+        },
+      ]),
+    );
+    try {
+      await f.prepareRequest();
+      expect(compact).toHaveBeenCalledOnce();
+    } finally {
+      resetGlobalHookRunner();
+    }
+  });
+
+  it("keeps the soft trigger on the runner budget when a native window is smaller", async () => {
+    const f = await fixture({
+      history: SessionManager.inMemory(),
+      model: { ...model, provider: "ollama", api: "ollama", params: { num_ctx: 8_000 } },
+      outputProvider: "ollama",
+      contextTokenBudget: 32_000,
+    });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    await f.prepareRequest(7_000);
+    expect(compact).not.toHaveBeenCalled();
+  });
+
+  it("rejects a prompt above the native window even below the runner threshold", async () => {
+    const f = await fixture({
+      history: SessionManager.inMemory(),
+      model: { ...model, provider: "ollama", api: "ollama", params: { num_ctx: 8_000 } },
+      outputProvider: "ollama",
+      contextTokenBudget: 32_000,
+      systemPrompt: "Read a record. ".repeat(2_400),
+    });
+    await expect(f.prepareRequest()).rejects.toThrow(CONTEXT_OVERFLOW_ERROR_MESSAGE);
+  });
+
   async function oversizedHistory() {
     const f = await fixture({ model: { ...model, contextWindow: 8_000 } });
     await f.sessionManager.appendMessageAsync({
@@ -680,6 +928,20 @@ describe("warm text compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
+  it("keeps the requested warm summary budget without a verified stream cap", async () => {
+    const f = await fixture({
+      model: { ...model, contextWindow: 8_000, maxTokens: 4_096 },
+      outputProvider: null,
+    });
+    const compact = vi.spyOn(f.session, agentSessionRunWarmCompaction).mockResolvedValue(undefined);
+    await f.prepareRequest(6_200, { maxTokens: 512 });
+    const warm = expectDefined(compact.mock.calls[0]?.[0], "warm summary");
+    replies = ["summary"];
+    await warm(CHECKPOINT_INSTRUCTION_MARKER, new AbortController().signal);
+    expect(requests.map(isSummaryRequest)).toEqual([true]);
+    expect(requests[0]?.max_tokens).toBe(512);
+  });
+
   it("summarizes cold when the warm request cannot carry its output in the window", async () => {
     replies = ["summary"];
     const f = await fixture({ model: { ...model, contextWindow: 12_000, maxTokens: 4_000 } });
@@ -777,9 +1039,14 @@ describe("warm text compaction at the request boundary", () => {
     },
   );
 
-  it.each([false, true])(
-    "defers once across rebuilt attempt boundaries (runtime carrier: %s)",
-    async (carrier) => {
+  it.each([
+    { carrier: false, requested: 512, verified: undefined, defer: true, measured: true },
+    { carrier: true, requested: 512, verified: 3_000, defer: true, measured: true },
+    { carrier: false, requested: 2_048, verified: 512, defer: false, measured: true },
+    { carrier: true, requested: 2_048, verified: 512, defer: false, measured: false },
+  ])(
+    "uses the requested reply after tools (requested $requested, verified $verified, measured $measured)",
+    async ({ carrier, requested, verified, defer, measured }) => {
       const f = await fixture({ history: SessionManager.inMemory() });
       const compact = vi
         .spyOn(f.session, agentSessionRunWarmCompaction)
@@ -802,6 +1069,7 @@ describe("warm text compaction at the request boundary", () => {
         const messages = carrier ? [result, context] : [result];
         return createRequestBoundaryCompaction({
           session: f.session,
+          resolveOutputTokens: () => verified,
           runId: "pr205959-check-" + String(carrier),
           contextTokenBudget: 8_000,
           reserveTokens: 2_000,
@@ -812,15 +1080,19 @@ describe("warm text compaction at the request boundary", () => {
           onCompacted: () => {},
         })(
           f.session.agent.streamFn,
-          model,
-          { messages },
-          { maxTokens: 512 },
-          { requestIndex: 1, messageCount: messages.length, contextTokens: 6_988 },
+          { ...model, maxTokens: 4_096 },
+          { messages, systemPrompt: measured ? undefined : "Read a record. ".repeat(1_400) },
+          { maxTokens: requested },
+          measured
+            ? { requestIndex: 1, messageCount: messages.length, contextTokens: 6_988 }
+            : undefined,
         );
       };
       await expect(send()).resolves.toBeUndefined();
-      expect(compact).not.toHaveBeenCalled();
-      await expect(send()).resolves.toBeUndefined();
+      if (defer) {
+        expect(compact).not.toHaveBeenCalled();
+        await expect(send()).resolves.toBeUndefined();
+      }
       expect(compact).toHaveBeenCalledOnce();
     },
   );
