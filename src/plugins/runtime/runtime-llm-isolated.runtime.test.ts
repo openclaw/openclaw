@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { parseCliOutput } from "../../agents/cli-output.js";
+import { createClaudeBackend, joinJsonlFrames } from "../../agents/cli-output.test-helpers.js";
 import * as modelsConfigState from "../../agents/models-config-state.js";
 import { PreparedModelRuntimeOwnerNotPublishedError } from "../../agents/prepared-model-runtime.errors.js";
 import { resolveSimpleCompletionSelectionForAgent } from "../../agents/simple-completion-selection.js";
@@ -357,6 +359,140 @@ describe("runtime.llm.complete isolated agent runtime", () => {
     if (total !== undefined) {
       expect(pricing).not.toHaveBeenCalled();
     }
+  });
+
+  it.each([
+    {
+      name: "component-only terminal usage",
+      reports: [{ input_tokens: 1, output_tokens: 1 }],
+      expected: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    },
+    {
+      name: "terminal cache buckets",
+      reports: [
+        {
+          input_tokens: 12,
+          output_tokens: 3,
+          cache_read_input_tokens: 4,
+          cache_creation_input_tokens: 7,
+        },
+      ],
+      expected: {
+        inputTokens: 12,
+        outputTokens: 3,
+        cacheReadTokens: 4,
+        cacheWriteTokens: 7,
+        totalTokens: 26,
+      },
+    },
+    {
+      name: "cumulative native turns instead of the last call",
+      reports: [
+        { input_tokens: 4, output_tokens: 1 },
+        { input_tokens: 2, output_tokens: 1 },
+      ],
+      expected: { inputTokens: 6, outputTokens: 2, totalTokens: 8 },
+    },
+    {
+      name: "unavailable aggregate despite a positive last call",
+      reports: [{ input_tokens: 1, output_tokens: 1 }, undefined],
+      expected: {},
+    },
+    {
+      name: "measured zero",
+      reports: [{ input_tokens: 0, output_tokens: 0 }],
+      expected: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    },
+    {
+      name: "measured zero input",
+      reports: [{ input_tokens: 0, output_tokens: 1 }],
+      expected: { outputTokens: 1, totalTokens: 1 },
+    },
+    {
+      name: "measured zero output",
+      reports: [{ input_tokens: 1, output_tokens: 0 }],
+      expected: { inputTokens: 1, totalTokens: 1 },
+    },
+  ])("returns settled Claude usage for $name", async ({ reports, expected }) => {
+    const frames = reports.flatMap((usage, index) => [
+      ...(reports.length > 1
+        ? [
+            {
+              type: "assistant",
+              message: {
+                id: `call-${index}`,
+                model: "claude",
+                role: "assistant",
+                content: [{ type: "text", text: "isolated" }],
+                usage,
+              },
+            },
+          ]
+        : []),
+      {
+        type: "result",
+        result: "isolated",
+        usage,
+        openclaw_interim_result: index < reports.length - 1,
+      },
+    ]);
+    const parsed = parseCliOutput({
+      raw: joinJsonlFrames(...frames),
+      backend: createClaudeBackend("claude"),
+      providerId: "claude-cli",
+      outputMode: "jsonl",
+    });
+    expect(parsed.errorText).toBeUndefined();
+    expect(parsed.diagnosticUsage).toBeDefined();
+    hoisted.runIsolatedCompletion.mockResolvedValueOnce({
+      ...parsed,
+      provider: "claude-cli",
+      model: "fixture",
+      owner: { kind: "cli", id: "claude-cli" },
+    });
+    const usageTotals: Array<number | undefined> = [];
+    const stop = onTrustedInternalDiagnosticEvent((event) => {
+      if (event.type === "model.usage") {
+        usageTotals.push(event.usage.total);
+      }
+    });
+    try {
+      const result = await authorizedLlm().complete(isolatedRequest());
+
+      expect(result.usage).toEqual(expected);
+      expect(usageTotals).toEqual(expected.totalTokens ? [expected.totalTokens] : []);
+    } finally {
+      stop();
+    }
+  });
+
+  it.each([
+    {
+      name: "derived aggregate total",
+      diagnosticUsage: { input: 1, output: 1 },
+      expected: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+    },
+    {
+      name: "explicit aggregate total",
+      diagnosticUsage: { input: 1, output: 1, totalTokens: 9 },
+      expected: { inputTokens: 1, outputTokens: 1, totalTokens: 9 },
+    },
+    { name: "cost-only aggregate", diagnosticUsage: {}, expected: {} },
+  ])("preserves raw cost with $name", async ({ diagnosticUsage, expected }) => {
+    using pricing = vi.spyOn(modelsConfigState, "captureModelsJsonCostSource");
+    pricing.mockRejectedValue(new Error("Recorded billing must not prepare fallback pricing"));
+    hoisted.runIsolatedCompletion.mockResolvedValueOnce({
+      text: "isolated",
+      provider: "claude-cli",
+      model: "fixture",
+      owner: { kind: "cli", id: "claude-cli" },
+      diagnosticUsage: { ...diagnosticUsage, costUsd: 0.125 },
+    });
+
+    const result = await authorizedLlm().complete(isolatedRequest());
+
+    expect(result.usage).toEqual({ ...expected, costUsd: 0.125 });
+    expect(pricing).not.toHaveBeenCalled();
   });
 
   it("keeps usage-free isolated completions silent", async () => {

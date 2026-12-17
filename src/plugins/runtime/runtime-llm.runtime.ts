@@ -3,7 +3,7 @@ import { normalizeOptionalString } from "@openclaw/normalization-core/string-coe
 import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { normalizeModelRef } from "../../agents/model-selection-normalize.js";
-import { makeZeroUsageSnapshot } from "../../agents/usage.js";
+import { makeZeroUsageSnapshot, normalizeUsage, toDiagnosticUsage } from "../../agents/usage.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { Api, Message } from "../../llm/types.js";
 import { getChildLogger } from "../../logging.js";
@@ -316,11 +316,25 @@ export function createRuntimeLlm(options: CreateRuntimeLlmOptions = {}): {
           operatorAuthority,
           assertCurrent,
         });
+        const selectedUsage = result.diagnosticUsage ?? result.usage;
+        const aggregateUsage = normalizeUsage(result.diagnosticUsage);
+        const rawUsage =
+          aggregateUsage &&
+          aggregateUsage.usageReport?.state !== "unavailable" &&
+          aggregateUsage.total === undefined &&
+          [
+            aggregateUsage.input,
+            aggregateUsage.output,
+            aggregateUsage.cacheRead,
+            aggregateUsage.cacheWrite,
+          ].some((value) => value !== undefined)
+            ? { ...selectedUsage, total: toDiagnosticUsage(aggregateUsage).total }
+            : selectedUsage;
         return finalizePluginLlmCompletion({
           cfg,
           assertCurrent,
           hostPluginId: pluginPolicyId,
-          rawUsage: result.usage,
+          rawUsage,
           result: {
             text: result.text,
             provider: result.provider,

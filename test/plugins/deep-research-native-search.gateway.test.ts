@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { fileURLToPath } from "node:url";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { prepareSystemAgentRunAdmission } from "../../src/agents/admitted-run-context.js";
 import { setSessionMcpRuntimeScheduler } from "../../src/agents/agent-bundle-mcp-manager-api.js";
 import { disposeAllSessionMcpRuntimes } from "../../src/agents/agent-bundle-mcp-tools.js";
@@ -28,6 +29,7 @@ import {
   bindLegacyPluginSdkResourceHost,
   LegacyPluginSdkResourceHost,
 } from "../../src/plugins/legacy-sdk-resource-host.js";
+import { createPluginModuleLoader } from "../../src/plugins/loader-module-runtime.js";
 import * as pluginLoader from "../../src/plugins/loader.js";
 import { clearPluginLoaderCache } from "../../src/plugins/loader.test-fixtures.js";
 import {
@@ -49,6 +51,29 @@ import {
 import { withOpenClawTestState } from "../../src/test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../src/test-utils/port-claims.js";
 import { writeClaudeCliFixturePackage } from "../helpers/claude-cli-native-spawn-proof.js";
+import { createTempDirTracker } from "../helpers/temp-dir.js";
+
+const repository = fileURLToPath(new URL("../../", import.meta.url));
+const loadHost = createPluginModuleLoader({
+  devSourceRoot: repository,
+  pluginSdkResolution: "src",
+});
+const { registerBundledLinuxProcessOwnerFixture } = loadHost(
+  path.join(repository, "src/plugin-sdk/test-env.ts"),
+) as typeof import("../../src/plugin-sdk/test-env.js");
+const { resolveRuntimeProcessEntrypointUrl } = loadHost(
+  path.join(repository, "src/infra/runtime-process-url.ts"),
+) as typeof import("../../src/infra/runtime-process-url.js");
+const processOwnerDirs = createTempDirTracker();
+beforeAll(async () => {
+  await registerBundledLinuxProcessOwnerFixture(processOwnerDirs.make("research-process-owner-"));
+  if (process.platform === "linux") {
+    const owner = resolveRuntimeProcessEntrypointUrl("serviceChildGroupAnchor");
+    expect(owner.pathname).toMatch(/\.mjs$/);
+    await access(owner);
+  }
+});
+afterAll(() => processOwnerDirs.cleanup());
 
 afterEach(() => drainGlobalSingletonLifecycleState());
 
