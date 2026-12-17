@@ -22,6 +22,7 @@ import {
 import { normalizeProviderId } from "../agents/model-selection.js";
 import { replaceConfigFile, resolveStateDir, type OpenClawConfig } from "../config/config.js";
 import { readConfigIncludeFileWithGuards } from "../config/includes.js";
+import { ConfigWritePostCommitError } from "../config/io.write-errors.js";
 import { formatJsonFileValue } from "../config/mutate.include-io.js";
 import { resolveIncludeOwnedWriteCandidate } from "../config/mutate.js";
 import {
@@ -793,23 +794,25 @@ export async function runSecretsApply(params: {
       afterWrite: { mode: "auto" },
     });
   } catch (err) {
-    for (const [pathname, snapshot] of snapshots.entries()) {
-      try {
-        restoreFileSnapshot(pathname, snapshot, env);
-      } catch {}
-    }
-    for (const snapshot of authStoreSnapshots) {
-      if (!snapshot.owned) {
-        continue;
+    if (!(err instanceof ConfigWritePostCommitError) || err.rollbackStatus === "restored") {
+      for (const [pathname, snapshot] of snapshots.entries()) {
+        try {
+          restoreFileSnapshot(pathname, snapshot, env);
+        } catch {}
       }
-      try {
-        restoreAuthProfileStorePersistenceSnapshot(
-          snapshot.persistence,
-          snapshot.owned,
-          snapshot.target.kind === "agent" ? snapshot.target.agentDir : undefined,
-          snapshot.target.kind === "shared" ? { stateDir: snapshot.target.stateDir } : {},
-        );
-      } catch {}
+      for (const snapshot of authStoreSnapshots) {
+        if (!snapshot.owned) {
+          continue;
+        }
+        try {
+          restoreAuthProfileStorePersistenceSnapshot(
+            snapshot.persistence,
+            snapshot.owned,
+            snapshot.target.kind === "agent" ? snapshot.target.agentDir : undefined,
+            snapshot.target.kind === "shared" ? { stateDir: snapshot.target.stateDir } : {},
+          );
+        } catch {}
+      }
     }
     throw new Error(`Secrets apply failed: ${String(err)}`, { cause: err });
   }

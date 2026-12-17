@@ -267,7 +267,9 @@ Plan contract details (allowed target paths, validation rules, failure semantics
 
 ### Recovery after applying a plan
 
-When `secrets apply` writes a config or included file, the new `.bak` recovery copy uses the plan’s references in place of the migrated plaintext. Restoring that copy requires access to the referenced secrets. If a later write fails, OpenClaw tries to restore the original files from memory.
+When `secrets apply` writes a config or included file, the new `.bak` recovery copy uses the plan’s references in place of the migrated plaintext. Restoring that copy requires access to the referenced secrets.
+
+If apply fails before saving the config, or config rollback succeeds, OpenClaw attempts to undo account and `.env` changes. Otherwise, it keeps those changes because the new config may still need them. Inspect the current config before retrying when rollback fails or cannot be confirmed.
 
 Older backups rotate normally and may still contain plaintext. Check them separately, along with manual copies and pre-update snapshots. `secrets audit` does not scan backups.
 

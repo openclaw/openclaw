@@ -1,3 +1,4 @@
+import fsNode from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -30,6 +31,8 @@ import {
 } from "../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
+import { setRuntimeConfigSnapshotRefreshHandler } from "../config/runtime-snapshot.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import * as pluginManifestRegistry from "../plugins/manifest-registry.js";
 import {
@@ -258,6 +261,7 @@ describe("secrets apply", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    setRuntimeConfigSnapshotRefreshHandler(null);
     clearRuntimeAuthProfileStoreSnapshots();
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
@@ -1043,6 +1047,114 @@ describe("secrets apply", () => {
     expect(await readText(file)).toBe(original);
     await expect(fs.stat(`${file}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
   });
+
+  it.each([
+    ["root", "unknown"],
+    ["include", "restored"],
+    ["include", "not-restored"],
+    ["include", "unknown"],
+  ] as const)(
+    "keeps accounts and env consistent after %s rollback is %s",
+    async (owner, status) => {
+      const previous = { ...OPENAI_API_KEY_ENV_REF, provider: "old" };
+      const ref = { ...previous, provider: "saved", id: "OPENAI_KEY_NEXT" };
+      const secrets = { providers: { old: { source: "env", allowlist: [previous.id] } } };
+      const file =
+        owner === "root" ? fixture.configPath : path.join(fixture.stateDir, "secrets.json");
+      await writeConfig(owner === "root" ? { secrets } : { secrets: { $include: "secrets.json" } });
+      if (owner === "include") {
+        await writeJsonFile(file, secrets);
+      }
+      await writeProfiles({
+        "openai:default": { type: "api_key", provider: "openai", keyRef: previous },
+        "openai:plaintext": apiKey(fixture.env.OPENAI_API_KEY!),
+      });
+      const originalEnv = `OPENAI_API_KEY=${fixture.env.OPENAI_API_KEY}\nUNRELATED=value\n`;
+      await fs.writeFile(fixture.envPath, originalEnv);
+      const before = persisted();
+      if (owner === "root") {
+        const rename = fsNode.renameSync;
+        vi.spyOn(fsNode, "renameSync").mockImplementation((source, destination) => {
+          rename(source, destination);
+          if (destination === file) {
+            const raw = fsNode.readFileSync(file);
+            rename(file, `${file}.owned`);
+            fsNode.writeFileSync(file, raw, { mode: 0o600 });
+          }
+        });
+      } else {
+        const readFile = fs.readFile.bind(fs);
+        setRuntimeConfigSnapshotRefreshHandler({
+          preflight: () => undefined,
+          refresh: async () => {
+            if (status === "not-restored") {
+              await fs.appendFile(file, "\n");
+            } else if (status === "unknown") {
+              vi.spyOn(fs, "readFile").mockImplementation((...args) => {
+                if (args[0] === file) {
+                  return Promise.reject(
+                    Object.assign(new Error("injected rollback read failure"), { code: "EIO" }),
+                  );
+                }
+                return readFile(...args);
+              });
+            }
+            throw new Error("injected post-publication failure");
+          },
+        });
+      }
+      const failure = await apply(
+        createPlan({
+          targets: [
+            { ...createAuthTarget(), ref },
+            { ...createAuthTarget("main", "openai:plaintext"), ref },
+          ],
+          providerUpserts: { saved: { source: "env", allowlist: [ref.id] } },
+          providerDeletes: [previous.provider],
+          options: { ...NO_SCRUB, scrubEnv: true },
+        }),
+      ).catch((error: unknown) => error);
+      vi.restoreAllMocks();
+      expect(failure).toMatchObject({
+        cause: {
+          name: "ConfigWritePostCommitError",
+          rollbackStatus: status,
+          publication: "complete",
+        },
+      });
+      if (owner === "root") {
+        expect(await readText(file)).toBe(await readText(`${file}.owned`));
+      } else {
+        expect(failure).toHaveProperty(
+          "cause.message",
+          expect.stringContaining("injected post-publication failure"),
+        );
+      }
+      const saved = await readJsonFile(file);
+      const config = (owner === "root" ? saved : { secrets: saved }) as OpenClawConfig;
+      const profile = (await readAuthStore(fixture)).profiles["openai:default"];
+      expect(profile?.type).toBe("api_key");
+      if (profile?.type !== "api_key") {
+        throw new Error("saved API-key profile is missing");
+      }
+      await expect
+        .soft(
+          resolveSecretRefValue(expectDefined(profile.keyRef, "saved account reference"), {
+            config,
+            env: fixture.env,
+          }),
+        )
+        .resolves.toBe(fixture.env.OPENAI_API_KEY);
+      expect
+        .soft(await readText(fixture.envPath))
+        .toBe(status === "restored" ? originalEnv : "UNRELATED=value\n");
+      if (status === "restored") {
+        expect(persisted()).toEqual(before);
+      } else {
+        expect(profile).toEqual({ type: "api_key", provider: "openai", keyRef: ref });
+      }
+    },
+  );
 
   it("atomically deletes a newly created auth store when a later auth write fails", async () => {
     const firstAgentDir = path.join(fixture.rootDir, "custom-first-agent");
