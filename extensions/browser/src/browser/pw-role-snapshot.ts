@@ -40,6 +40,10 @@ export function findRoleSnapshotLineRef(line: string): string | undefined {
   return parseSnapshotLine(line)?.ref;
 }
 
+function isRoleSnapshotNodeLine(line: string): boolean {
+  return parseSnapshotLine(line) !== null;
+}
+
 function getRoleSnapshotIdentityKey(
   ref: string,
   value: RoleRef,
@@ -57,36 +61,57 @@ export function getRoleSnapshotIdentityKeys<T extends RoleRef>(
   );
 }
 
-function truncateRoleSnapshot(lines: readonly string[], maxChars: number) {
+function normalizeSnapshotBudget(value: number | undefined) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value) || undefined
+    : undefined;
+}
+
+function truncateRoleSnapshot(lines: readonly string[], maxChars: number, maxNodes?: number) {
   const marker =
     maxChars >= ROLE_SNAPSHOT_TRUNCATION_MARKER.length ? ROLE_SNAPSHOT_TRUNCATION_MARKER : "…";
+  const full = lines.join("\n");
+  if (
+    full.length <= maxChars &&
+    (maxNodes === undefined || lines.filter(isRoleSnapshotNodeLine).length <= maxNodes)
+  ) {
+    return { snapshot: full, lineCount: lines.length, truncated: false };
+  }
   let prefix = "";
   let lineCount = 0;
+  let nodeCount = 0;
   for (const line of lines) {
+    const isNode = isRoleSnapshotNodeLine(line);
+    if (isNode && maxNodes !== undefined && nodeCount >= maxNodes) {
+      break;
+    }
     const candidate = prefix ? `${prefix}\n${line}` : line;
     if (candidate.length + 2 + marker.length > maxChars) {
       break;
     }
     prefix = candidate;
     lineCount += 1;
+    nodeCount += isNode ? 1 : 0;
   }
-  return { snapshot: prefix ? `${prefix}\n\n${marker}` : marker, lineCount };
+  return {
+    snapshot: prefix ? `${prefix}\n\n${marker}` : marker,
+    lineCount,
+    truncated: true,
+  };
 }
 
 export function finalizeRoleSnapshot<T extends RoleRef>(params: {
   snapshot: string;
   refs: Record<string, T>;
   maxChars?: number;
+  limit?: number;
   delta?: {
     mode: RoleSnapshotIdentityMode;
     previousKeys?: ReadonlySet<string>;
   };
 }): RoleSnapshotResult<T> {
-  const normalizedMaxChars =
-    typeof params.maxChars === "number" && Number.isFinite(params.maxChars) && params.maxChars > 0
-      ? Math.floor(params.maxChars)
-      : undefined;
-  const maxChars = normalizedMaxChars && normalizedMaxChars > 0 ? normalizedMaxChars : undefined;
+  const maxChars = normalizeSnapshotBudget(params.maxChars);
+  const maxNodes = normalizeSnapshotBudget(params.limit);
   const delta = params.delta;
   const previousKeys = delta?.previousKeys;
   const sourceLines = params.snapshot.split("\n");
@@ -114,8 +139,12 @@ export function finalizeRoleSnapshot<T extends RoleRef>(params: {
     }
   }
   const sourceSnapshot = annotated ? sourceLines.join("\n") : params.snapshot;
-  const truncated = maxChars !== undefined && sourceSnapshot.length > maxChars;
-  const bounded = truncated ? truncateRoleSnapshot(sourceLines, maxChars) : undefined;
+  const overCharBudget = maxChars !== undefined && sourceSnapshot.length > maxChars;
+  const bounded =
+    overCharBudget || maxNodes !== undefined
+      ? truncateRoleSnapshot(sourceLines, maxChars ?? Number.POSITIVE_INFINITY, maxNodes)
+      : undefined;
+  const truncated = bounded?.truncated ?? false;
   const snapshot = bounded?.snapshot ?? sourceSnapshot;
   const outputLines = truncated ? snapshot.split("\n") : sourceLines;
   const visibleRefs = new Set<string>();

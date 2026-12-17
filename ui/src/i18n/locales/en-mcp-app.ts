@@ -46,6 +46,8 @@ const enMcpApp = {
       mountUnavailable: "There was no place to display this app.",
       sandboxTimedOut: "This app took too long to load. Try again.",
       sandboxUnavailable: "The app’s display frame wasn’t available.",
+      sandboxOverloaded: "The app relay was overloaded. Try again.",
+      sandboxNavigated: "The app navigated away from its document.",
       initializationTimedOut: "This app took too long to load. Try again.",
       requestFailed: "OpenClaw couldn’t confirm that this app request succeeded.",
       unsupportedResources: "This app returned a resource list OpenClaw can’t read.",

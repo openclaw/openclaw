@@ -111,7 +111,7 @@ export async function assertCodexNativeHookRelayAllowed(
 }
 
 export function scheduleCodexNativeHookRelayUnregister(params: {
-  relay: ReturnType<typeof registerNativeHookRelayForBundledRuntime>;
+  relay: CodexNativeHookRelay;
   hookTimeoutSec?: number;
 }): void {
   const hookTimeoutMs =

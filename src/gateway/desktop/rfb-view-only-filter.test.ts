@@ -7,10 +7,10 @@ const FRAMEBUFFER_REQUEST = Buffer.from([3, 1, 0, 0, 0, 0, 0, 64, 0, 64]);
 const KEY_EVENT = Buffer.from([4, 1, 0, 0, 0, 0, 0, 65]);
 const PIXEL_FORMAT = Buffer.alloc(20);
 
-function encodings(count: number) {
-  const message = Buffer.alloc(4 + count * 4);
+function encodings() {
+  const message = Buffer.alloc(4 + 24 * 4);
   message[0] = 2;
-  message.writeUInt16BE(count, 2);
+  message.writeUInt16BE(24, 2);
   return message;
 }
 
@@ -46,7 +46,7 @@ it.each([false, true])(
   "filters input and preserves display/flow control (fragmented: %s)",
   (fragmented) => {
     const filter = enterMessagePhase();
-    const setEncodings = encodings(24);
+    const setEncodings = encodings();
     const clientFence = Buffer.from([248, 0, 0, 0, 0, 0, 0, 0, 1, 0]);
     const enableContinuousUpdates = Buffer.from([150, 1, 0, 0, 0, 0, 0, 64, 0, 64]);
     const cutText = Buffer.alloc(16);

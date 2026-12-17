@@ -429,6 +429,20 @@ it.skipIf(process.platform === "win32")(
     }),
 );
 
+it.skipIf(process.platform !== "linux")("batches blame history without system clock tools", () =>
+  withHistoryFixture(async ({ root, origin, file, git, reader }) => {
+    const shim = path.join(root, "git");
+    const script = await fs.readFile(shim, "utf8");
+    await fs.writeFile(shim, script.replace("\n", "\ncommand() { return 127; }\n"));
+    const { invoke, newPacks } = await reader();
+    const args = ["blame", "HEAD", "--", file];
+    const result = await invoke(args);
+    expect(result.code, result.stderr).toBe(0);
+    expect(result.stdout).toBe(git(origin, args));
+    expect(await newPacks()).toHaveLength(1);
+  }),
+);
+
 it.skipIf(process.platform === "win32")(
   "batches blame history across edited renames without unrelated blobs",
   () =>
