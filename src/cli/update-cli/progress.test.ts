@@ -182,6 +182,23 @@ describe("update progress", () => {
     expect(json).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: "ok" }));
   });
 
+  it.each([
+    ["another-update", runId],
+    ["", ""],
+  ])(
+    "withholds retained disposition for command %j and receipt %j",
+    async (commandId, receiptId) => {
+      const writeJson = jsonOutput();
+      await printResult(
+        { ...result, runId: commandId, coreDisposition: "already-current" },
+        { json: true },
+        { record: { ...run, runId: receiptId, phase: "finished", status: "succeeded" } },
+      );
+      expect(writeJson).toHaveBeenCalledOnce();
+      expect(writeJson.mock.lastCall?.[0]).not.toHaveProperty("coreDisposition");
+    },
+  );
+
   it("replaces late warning snapshots without reopening history", async () => {
     const writeJson = jsonOutput();
     const captured: UpdateRunRecord = {

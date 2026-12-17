@@ -345,7 +345,9 @@ export async function prepareResult(
         !result.failedStep &&
         reportedRun?.phase === "finished" &&
         reportedRun.status === status &&
-        reportedRun.runId === result.runId &&
+        // Bind the retained artifact to this updater ledger receipt, not a chat session.
+        result.runId &&
+        Object.is(reportedRun.runId, result.runId) &&
         [result.rollbackOutcome, reportedRun.verification.rollbackOutcome].every(
           (outcome) => !outcome || outcome.status === "not-needed",
         ) &&
