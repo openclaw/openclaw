@@ -333,6 +333,13 @@ function sanitizeSharedErrorMessage(message: string): string {
 }
 
 function readTimeoutWatchdogDetail(raw: string): string | undefined {
+  if (
+    /^(?:Execution|Result processing) time limit reached; elapsed: \d+(?:\.\d+)?s; limit: \d+(?:\.\d+)?s; pending stage: (?:saving conversation progress|saving the response|waiting for turn notifications|not reported)\.$/u.test(
+      raw,
+    )
+  ) {
+    return raw;
+  }
   const match = raw.match(
     /^LLM idle timeout \((\d+)s\): (no response from model|no model progress)$/iu,
   );
@@ -371,15 +378,26 @@ export function appendProviderErrorDetail(
     : genericTimeout
       ? "Timeout stage and duration were not reported."
       : shared
-        ? (parseApiErrorInfo(raw)?.message ?? (reason === "timeout" ? raw : undefined))
+        ? parseApiErrorInfo(raw)?.message
         : readProviderErrorMessage(raw, false);
+  return appendSanitizedErrorDetail(copy, message, shared);
+}
+
+function appendSanitizedErrorDetail(
+  copy: string,
+  message: string | undefined,
+  shared: boolean,
+): string {
   const detail =
     !message || /^[{[<]|\{"/u.test(message)
       ? ""
       : shared
         ? sanitizeSharedErrorMessage(message)
         : stripIdentifiers(sanitizeProviderErrorMessage(message));
-  return !detail || copy.includes(detail) || copy.includes(escapeMarkdownText(detail))
+  return !detail ||
+    copy.includes(ERROR_DETAILS_SEPARATOR) ||
+    copy.includes(detail) ||
+    copy.includes(escapeMarkdownText(detail))
     ? copy
     : `${copy}${ERROR_DETAILS_SEPARATOR}${detail}`;
 }
@@ -392,9 +410,14 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
   const attempt = requested
     ? attempts?.findLast((a) => a.provider === requested.provider && a.model === requested.model)
     : undefined;
-  const selected = attempt ?? error;
-  const raw = attempt
-    ? attempt.errorIsProviderDiagnostic
+  const useRequested = Boolean(
+    attempt &&
+    (attempt.errorIsProviderDiagnostic ||
+      (attempt.reason === "timeout" && (attempt.timeout || attempt.cliTimeout))),
+  );
+  const selected = useRequested && attempt ? attempt : error;
+  const raw = useRequested
+    ? attempt?.errorIsProviderDiagnostic
       ? attempt.error
       : undefined
     : error.rawError;
@@ -422,13 +445,7 @@ export function appendFailoverErrorDetail(text: string, error: unknown, shared =
     if (retries !== undefined && Number.isSafeInteger(retries) && retries >= 0) {
       parts.push(`retries: ${retries}`);
     }
-    return appendProviderErrorDetail(
-      text,
-      parts.join("; ") + ".",
-      "timeout",
-      selected.code,
-      shared,
-    );
+    return appendSanitizedErrorDetail(text, parts.join("; ") + ".", shared);
   }
   return appendProviderErrorDetail(text, raw, selected.reason, selected.code, shared);
 }

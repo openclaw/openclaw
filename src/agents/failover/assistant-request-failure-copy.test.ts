@@ -416,6 +416,47 @@ it("applies direct and group timeout-detail settings without losing safe shared 
   ).toBe("Failed.");
 });
 
+it("keeps known native timeout details in opted-in shared replies", () => {
+  const detail =
+    "Execution time limit reached; elapsed: 1200.003829s; limit: 1200s; pending stage: saving conversation progress.";
+  expect(appendProviderErrorDetail("Failed.", detail, "timeout", undefined, true)).toBe(
+    "Failed.\n\nError details: " + detail,
+  );
+});
+
+it("does not share unstructured timeout diagnostics", () => {
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      "Timeout while reading Confidential Forecast",
+      "timeout",
+      undefined,
+      true,
+    ),
+  ).toBe("Failed.");
+  const error = new FailoverError("Request timed out.", {
+    reason: "timeout",
+    timeout: { timeoutPhase: "provider", retryCount: 6 },
+  });
+  expect(appendFailoverErrorDetail("Failed.", error, true)).toBe(
+    "Failed.\n\nError details: Stage: model request; duration not reported; retries: 6.",
+  );
+});
+
+it("keeps the aggregate provider diagnostic when the requested attempt has no diagnostic", () => {
+  const error = new FailoverError("All models failed", {
+    reason: "server_error",
+    rawError: '502 {"error":{"message":"Upstream unavailable"}}',
+    requested: { provider: "openai", model: "example" },
+    attempts: [
+      { provider: "openai", model: "example", reason: "unknown", error: "Local setup failure" },
+    ],
+  });
+  expect(appendFailoverErrorDetail("Failed.", error)).toBe(
+    "Failed.\n\nError details: Upstream unavailable",
+  );
+});
+
 it("keeps the requested timeout stage and retries separate from fallback failures", () => {
   const requested = { provider: "openai", model: "example" };
   const fallback = { provider: "other", model: "example" };
