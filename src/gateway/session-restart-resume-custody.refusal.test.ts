@@ -223,10 +223,57 @@ it.each([
       const settled = subagentRuns.get(child.runId);
       expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(delivered ? 0 : 1);
       expect(settled?.delivery?.status).toBe(delivered ? "delivered" : "discarded");
+      if (delivered) {
+        expect(settled?.delivery?.requesterDelivery).toMatchObject({ state: "consumed", runId });
+      }
       expect(settled?.lateExecCompletion).toEqual(child.lateExecCompletion);
       expect(settled?.requesterSettleWake).toBeUndefined();
     }),
 );
+
+it("retains a committed batch across an interruption between child recoveries", () =>
+  withState(async () => {
+    const chat = openChat("committed-batch");
+    const first = owedChild(chat, "alpha", Date.now());
+    const second = owedChild(chat, "beta", Date.now());
+    const batchRunIds = [first.runId, second.runId];
+    const runId = `announce:requester-settle:main:${chat.sessionKey}:alpha,beta`;
+    for (const child of [first, second]) {
+      child.requesterSettleWake = { status: "dispatching", attemptCount: 1, batchRunIds };
+      child.delivery = { status: "pending", requesterDelivery: { state: "waiting", runId } };
+    }
+    saveSubagentRegistryChangesToSqlite(subagentRuns, batchRunIds);
+    await sessionAccessor.appendTranscriptMessage(
+      { ...target(), ...chat },
+      {
+        message: {
+          role: "user",
+          content: "Both results",
+          timestamp: Date.now(),
+          idempotencyKey: runId + ":user",
+          provenance: {
+            kind: "inter_session",
+            sourceTool: "subagent_settle",
+            sourceSessionKey: first.childSessionKey,
+          },
+        },
+      },
+    );
+    const unavailable = new OperatorRefusalError("requester-source-unavailable");
+    restore
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(new GatewayOperatorAccessUnavailableError())
+      .mockRejectedValue(unavailable);
+    await restartRecovery();
+    await restartRecovery();
+    expect(await notices(chat, MISSING_SOURCE_NOTICE)).toHaveLength(0);
+    for (const id of batchRunIds) {
+      expect(subagentRuns.get(id)?.delivery).toMatchObject({
+        status: "delivered",
+        requesterDelivery: { state: "consumed", runId },
+      });
+    }
+  }));
 
 it("settles a refused result older than 7 days without a chat notice", () =>
   withState(async () => {
