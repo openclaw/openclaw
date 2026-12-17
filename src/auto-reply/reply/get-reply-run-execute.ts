@@ -635,6 +635,7 @@ export async function executePreparedReplyRun(
         permissionMode: admittedSessionSettings?.permissionMode,
         sessionRoot: normalizeOptionalString(preparedSessionState.sessionEntry?.sessionRoot),
         operatorAuthority: opts?.operatorAuthority,
+        senderPermissionMode: opts?.senderPermissionMode,
       }),
       blindPrompt: preparedSessionState.sessionEntry?.blindPrompt,
       config: cfg,

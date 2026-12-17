@@ -30,6 +30,7 @@ import { readBestEffortConfig, type OpenClawConfig } from "../config/config.js";
 import { ADMIN_SCOPE, APPROVALS_SCOPE, type OperatorScope } from "../gateway/method-scopes.js";
 import { readFileDescriptorBounded } from "../infra/boundary-file-read.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { escapeApprovalReviewJson } from "../infra/exec-approval-text-sanitize.js";
 import {
   collectExecPolicyScopeSnapshots,
   SESSION_EXEC_OVERRIDES_NOTE,
@@ -266,6 +267,12 @@ function escapeApprovalTextForTerminal(value: string): string {
     escaped += char;
   }
   return escaped;
+}
+
+function escapePendingApprovalSummary(entry: PendingApprovalCliEntry): string {
+  return entry.kind === "system-agent"
+    ? escapeApprovalReviewJson(entry.summary)
+    : escapeApprovalTextForTerminal(entry.summary);
 }
 
 const APPROVAL_ID_TERMINAL_SAFE_RE = /^[A-Za-z0-9._:][A-Za-z0-9._:-]{0,127}$/;
@@ -682,10 +689,16 @@ export function registerExecApprovalsCli(program: Command) {
               { key: "AgentSession", header: "Agent / Session", minWidth: 16, flex: true },
               { key: "Requested", header: "Requested", minWidth: 12 },
               { key: "Expires", header: "Expires In", minWidth: 10 },
-              { key: "Summary", header: "Command / Summary", minWidth: 20, flex: true },
+              {
+                key: "Summary",
+                header: "Command / Summary",
+                minWidth: 20,
+                flex: true,
+                preserveHomePaths: true,
+              },
             ],
             rows: entries.map((entry) => {
-              const summary = escapeApprovalTextForTerminal(entry.summary);
+              const summary = escapePendingApprovalSummary(entry);
               const formattedId = formatApprovalIdForTerminal(entry.id);
               const parts = [entry.agentId, entry.sessionKey].filter((value): value is string =>
                 Boolean(value),
@@ -705,7 +718,7 @@ export function registerExecApprovalsCli(program: Command) {
         defaultRuntime.log(theme.heading("Full request text"));
         for (const entry of entries) {
           defaultRuntime.log(
-            `${formatApprovalIdForTerminal(entry.id)}: ${escapeApprovalTextForTerminal(entry.summary)}`,
+            `${formatApprovalIdForTerminal(entry.id)}: ${escapePendingApprovalSummary(entry)}`,
           );
         }
       });

@@ -434,13 +434,22 @@ export function resolveTtsProviderOrder(
   const normalizedPrimary =
     canonicalizeSpeechProviderIdFromInventory(primary, effectiveCfg, providers) ?? primary;
   const ordered = new Set<TtsProvider>([normalizedPrimary]);
-  for (const ref of resolveVoiceModelRefs(effectiveCfg?.agents?.defaults?.voiceModel)) {
-    const provider =
-      canonicalizeSpeechProviderIdFromInventory(ref.provider, effectiveCfg, providers) ??
-      ref.provider;
-    ordered.add(provider);
+  const inventory = sortSpeechProvidersForAutoSelection(effectiveCfg, providers);
+  const voiceModel = normalizeSpeechVoiceModelConfig(
+    effectiveCfg?.agents?.defaults?.voiceModel,
+    inventory,
+  );
+  for (const ref of resolveVoiceModelRefs(voiceModel)) {
+    const provider = findInventoryProvider(inventory, ref.provider);
+    // A missing provider can still be probed by the gateway. A known provider earns
+    // a configured slot only for a model synthesis would actually try.
+    if (!provider) {
+      ordered.add(canonicalizeSpeechProviderId(ref.provider, effectiveCfg) ?? ref.provider);
+    } else if (voiceProviderSupportsModel(provider, ref.model)) {
+      ordered.add(provider.id);
+    }
   }
-  for (const provider of sortSpeechProvidersForAutoSelection(effectiveCfg, providers)) {
+  for (const provider of inventory) {
     ordered.add(provider.id);
   }
   return [...ordered];
