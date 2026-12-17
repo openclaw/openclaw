@@ -1,5 +1,5 @@
 import { setImmediate } from "node:timers/promises";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   ensureCodexAppServerClientRuntime,
   releaseCodexAppServerLiveThread,
@@ -157,6 +157,23 @@ it("cancels a closed owner handoff and admits a successor without releasing the 
   } finally {
     fixture.old.emitExit();
     await Promise.allSettled([first, next]);
+    fixture.cleanup();
+  }
+});
+
+it("bounds a handoff when the previous client closed but its process never exited", async () => {
+  const fixture = await createHandoffFixture("missing-exit");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    fixture.old.client.close();
+    const handoff = fixture.handoff().catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fixture.old.process.exitCode).toBeNull();
+    fixture.old.emitExit();
+    await expect(handoff).resolves.toMatchObject({ reason: "timed_out" });
+    expect(fixture.successor.writes).toEqual([]);
+  } finally {
+    vi.useRealTimers();
     fixture.cleanup();
   }
 });

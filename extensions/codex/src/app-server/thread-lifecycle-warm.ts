@@ -182,11 +182,30 @@ export async function releaseCodexBoundLiveThread(
     options.onExitWaitCancelled?.();
     return codexThreadLifecycleAbortError(signal);
   };
+  const waitForShutdown = (shutdown: Promise<void>) =>
+    options.lifecycleTiming.measure("retired-thread-runtime-release", () =>
+      raceWithTimeout(
+        shutdown,
+        CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
+        () => {
+          options.onExitWaitCancelled?.();
+          throw new CodexAppServerStartupError(
+            "timed_out",
+            "The previous Codex thread did not confirm shutdown before the handoff timed out. Try sending your message again in a few seconds. If the conversation still cannot resume, start a new chat.",
+          );
+        },
+        {
+          signal: options.signal,
+          onAbort: (signal) => {
+            throw exitWaitAbortError(signal);
+          },
+        },
+      ),
+    );
   const changedClient = options.ownerClientId && options.ownerClientId !== options.clientId;
   const previous = changedClient
     ? await retainSharedCodexAppServerClientByInstanceId(options.ownerClientId!, {
-        signal: options.signal,
-        createAbortError: exitWaitAbortError,
+        waitForExit: waitForShutdown,
       })
     : undefined;
   if (changedClient && !previous) {
@@ -300,25 +319,7 @@ export async function releaseCodexBoundLiveThread(
               ),
           );
         }
-        await options.lifecycleTiming.measure("retired-thread-runtime-release", () =>
-          raceWithTimeout(
-            Promise.race(stopped),
-            CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
-            () => {
-              options.onExitWaitCancelled?.();
-              throw new CodexAppServerStartupError(
-                "timed_out",
-                "The previous Codex thread did not confirm shutdown before the handoff timed out. Try sending your message again in a few seconds. If the conversation still cannot resume, start a new chat.",
-              );
-            },
-            {
-              signal: options.signal,
-              onAbort: (signal) => {
-                throw exitWaitAbortError(signal);
-              },
-            },
-          ),
-        );
+        await waitForShutdown(Promise.race(stopped));
       } else if (released && threadClosed) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         await racePromiseWithAbortSignal(
