@@ -2232,6 +2232,40 @@ describe("ClawHub detached postpublish verification", () => {
     },
   );
 
+  it("retains verified siblings after an incomplete first batch without claiming completion", async () => {
+    const f = fixture();
+    f.transactions.packages.unshift(
+      ...Array.from({ length: 8 }, (_, index) => ({
+        ...f.entry,
+        name: `@openclaw/absent-${index}`,
+        artifactName: `package-absent-${index}`,
+      })),
+    );
+    replaceJsonArtifact(f, f.transactionsArtifact, "transactions.json", f.transactions);
+    sealParent(f);
+    replaceJsonArtifact(f, f.recoveryArtifact, "recovery-manifest.json", {
+      ...f.transactions,
+      kind: "openclaw-clawhub-recovery-manifest",
+      packages: f.transactions.packages.map((entry) => ({
+        ...entry,
+        publicationStatus: "unavailable",
+      })),
+    });
+    await expect(verifyClawHubPostpublish(f.options)).rejects.toThrow(
+      "Expected one package artifact for @openclaw/absent-0",
+    );
+    const evidence = JSON.parse(readFileSync(join(f.options.outputDir, "evidence.json"), "utf8"));
+    expect(evidence).toMatchObject({
+      complete: false,
+      packages: [{ artifactId: f.packageArtifact.id, inventoryDigest: f.entry.inventoryDigest }],
+    });
+    expect(evidence.publicationAttempts).toHaveLength(9);
+    expect(evidence.publicationAttempts[8]).toMatchObject({
+      name: f.entry.name,
+      publication: { state: "published" },
+    });
+  });
+
   it("verifies historical successful publishers without recovery manifests", async () => {
     const f = fixture();
     f.setArtifacts(20, [f.metadata.get("actions/artifacts/2"), f.packageArtifact]);
