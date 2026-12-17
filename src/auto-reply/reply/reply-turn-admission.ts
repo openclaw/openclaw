@@ -396,6 +396,9 @@ export async function admitReplyTurn(
               originatingLeafEntryId: params.originatingLeafEntryId,
               upstreamAbortSignal: params.upstreamAbortSignal,
             });
+            if (workspaceReadiness?.preview) {
+              operation.prepareWorkspace = workspaceReadiness.waitUntilReady;
+            }
             bindGatewayContextResolver(operation, resolveGatewayContext);
           }
         } catch (error) {

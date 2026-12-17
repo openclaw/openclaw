@@ -377,7 +377,13 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
           ) {
             phase?.mark("worktree");
             session.entry = entry = { ...entry };
+            // A queued turn outlives the temporary view. Bind the active turn's
+            // checkout before the follow-up captures its working directory.
+            await admission.expectedActiveReplyOperation?.prepareWorkspace?.();
             workspacePreparation = prepareSessionWorkspace({
+              requiresCheckout:
+                request.normalizedAttachments.length > 0 ||
+                Boolean(admission.expectedActiveReplyOperation),
               admission,
               client,
               context,
@@ -386,11 +392,12 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
             using promptReadyWait = diagnostics.scope("detail.dispatch.workspace_prompt_ready");
             await workspacePreparation.promptReady;
             promptReadyWait?.finish();
-            workspacePreparation.assertCurrent();
           }
+          await using _ = workspacePreparation?.preview;
+          workspacePreparation?.assertCurrent();
           const assertWorkspaceRunOwnership = workspacePreparation?.assertCurrent;
           if (messageInjectionAttempt) {
-            using _ = diagnostics.scope("detail.run_admission.steer_finalize");
+            using steerWait = diagnostics.scope("detail.run_admission.steer_finalize");
             const injected = await finalizeAcceptedChatSendMessageInjection({
               attempt: messageInjectionAttempt,
               sourceRef: admission.sourceRef,
@@ -401,6 +408,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               startedAt: admissionStartedAt,
               target: messageInjectionTarget!,
             });
+            steerWait?.finish();
             assertWorkspaceRunOwnership?.();
             if (injected) {
               acceptedMessageInjection = true;
@@ -599,7 +607,7 @@ export function startChatDispatch(params: StartChatDispatchParams): Promise<void
               try {
                 return await runDispatch();
               } finally {
-                if (workspacePreparation) {
+                if (workspacePreparation && !workspacePreparation.preview) {
                   using readinessWait = diagnostics.scope("detail.dispatch.workspace_readiness");
                   await workspacePreparation.waitUntilReady();
                   readinessWait?.finish();

@@ -134,7 +134,7 @@ export async function prepareWorktreeDestination(params: {
 export async function createWithWorktreeAllocation(
   input: Pick<
     CreateManagedWorktreeParams,
-    "signal" | "commitGuard" | "withSource" | "waitBudget"
+    "signal" | "commitGuard" | "withSource" | "waitBudget" | "previewId"
   > & {
     env: NodeJS.ProcessEnv;
     workerAuthority?: WorktreeWorkerAuthority;
@@ -150,7 +150,7 @@ export async function createWithWorktreeAllocation(
     waitBudget: input.waitBudget ?? { remainingMs: WORKTREE_CREATE_LEASE_WAIT_MS },
   };
   for (;;) {
-    const publication: WorktreeCreationPublication = { id: randomUUID() };
+    const publication: WorktreeCreationPublication = { id: params.previewId ?? randomUUID() };
     try {
       const allocated = startWorktreePreparationPhase("allocate");
       try {

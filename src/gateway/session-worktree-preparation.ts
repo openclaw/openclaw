@@ -23,6 +23,11 @@ import {
   namesRemoteDefault,
   resolveWorktreeBase,
 } from "../agents/worktrees/base-ref.js";
+import { isSandboxWritableWorktreeSource } from "../agents/worktrees/checkout-policy.js";
+import {
+  prepareCheckoutPreview,
+  type CheckoutPreview,
+} from "../agents/worktrees/checkout-preview.js";
 import {
   SessionWorktreeSourceChangedError,
   WorktreePendingContentionError,
@@ -35,7 +40,7 @@ import {
   readRegistryWorktree,
   readSessionWorktreeBinding,
 } from "../agents/worktrees/registry-read.js";
-import { resolveRepositoryPaths } from "../agents/worktrees/repository-paths.js";
+import { resolveRepository, resolveRepositoryPaths } from "../agents/worktrees/repository-paths.js";
 import { captureWorktreeRunEndContext } from "../agents/worktrees/run-end-lifecycle.js";
 import { ManagedWorktreeService, WorktreeRepositoryError } from "../agents/worktrees/service.js";
 import type {
@@ -50,6 +55,7 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { hasInternalHookListeners } from "../hooks/internal-hooks.js";
 import { formatErrorMessage } from "../infra/errors.js";
+import { readGitHead } from "../infra/git-root.js";
 import { listWorkspaceProjects } from "../projects/project-registry.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
 import { getSessionRepositoryWorkspaceStore } from "../state/session-repository-workspaces.js";
@@ -149,6 +155,8 @@ export async function prepareSessionWorktree(params: {
   withRollback?: SpawnParentWorktreeSource["withRollback"];
   onProgress?: CreateManagedWorktreeParams["onProgress"];
   prepareCheckout?: CreateManagedWorktreeParams["prepareCheckout"];
+  promote?: CheckoutPreview;
+  onPreview?: (view: CheckoutPreview) => void;
   onPromptReady?: (prepared: PreparedGatewaySessionLifecycle) => Promise<void>;
 }): Promise<SessionWorktreePreparationResult> {
   const { target, commitGuard } = params;
@@ -274,8 +282,10 @@ export async function prepareSessionWorktree(params: {
     const boundId = normalizeOptionalString(target.entry?.worktree?.id);
     const existing = await readSessionWorktreeBinding(context, boundId, target.key);
     commitGuard?.();
+    const previewSource =
+      workspace && params.onPreview && !existing ? await resolveRepository(workspace) : undefined;
     const repository =
-      workspace && (existing || params.onPromptReady)
+      workspace && !previewSource && (existing || params.onPromptReady)
         ? await resolveRepositoryPaths(workspace)
         : undefined;
     await checkSource();
@@ -304,22 +314,46 @@ export async function prepareSessionWorktree(params: {
       }
     }
     await checkSource();
+    const earlyPrompt =
+      params.onPromptReady &&
+      !sandboxRequired &&
+      !hasInternalHookListeners("agent", "bootstrap") &&
+      workspace &&
+      workspace === (previewSource ?? repository)?.sourceRoot;
+    const suggestedName = sessionBranchSlug(params.label);
+    const preview = params.promote;
+    if (
+      earlyPrompt &&
+      previewSource &&
+      params.onPreview &&
+      !(await isSandboxWritableWorktreeSource(previewSource, params.cfg, env))
+    ) {
+      const view = await prepareCheckoutPreview({
+        repository: previewSource,
+        commit: params.checkoutCommit,
+        configuredRoot: params.cfg.worktreeRoot,
+        suggestedName,
+        signal: params.signal,
+        assertCurrent: commitGuard,
+      });
+      if (view) {
+        params.onPreview(view);
+        return ok({});
+      }
+    }
     const createParams = {
       ownerKind: "session" as const,
       ownerId: target.key,
-      name: params.name,
-      suggestedName: sessionBranchSlug(params.label),
+      name: preview?.name ?? params.name,
+      previewId: preview?.id,
+      suggestedName,
       signal: params.signal,
       commitGuard,
       withSource,
       waitBudget,
       withRollback,
       onProgress: params.onProgress,
-      ...(params.onPromptReady &&
-      !sandboxRequired &&
-      !hasInternalHookListeners("agent", "bootstrap") &&
-      repository &&
-      workspace === repository.sourceRoot
+      ...(earlyPrompt && !preview
         ? {
             onPromptReady: async (
               worktree: Parameters<NonNullable<CreateManagedWorktreeParams["onPromptReady"]>>[0],
@@ -344,7 +378,13 @@ export async function prepareSessionWorktree(params: {
           ...createParams,
           repoRoot: workspace,
           baseRef: params.baseRef,
-          checkoutCommit: params.checkoutCommit,
+          checkoutCommit:
+            preview &&
+            params.checkoutCommit &&
+            params.baseRef &&
+            readGitHead(workspace)?.ref === `refs/heads/${params.baseRef}`
+              ? undefined
+              : params.checkoutCommit,
           prepareCheckout: params.prepareCheckout,
           runSetupScript: sandboxRequired ? false : params.runSetupScript,
           provisionIgnoredFiles: !sandboxRequired,
@@ -358,6 +398,11 @@ export async function prepareSessionWorktree(params: {
     ): Promise<Result<PreparedGatewaySessionLifecycle, ErrorShape>> => {
       commitGuard?.();
       assertSourceCurrent?.();
+      if (preview && worktree.path !== preview.directory) {
+        throw new SessionWorktreeSourceChangedError(
+          "The worktree destination changed during checkout.",
+        );
+      }
       const spawnedCwd = await prepareSessionWorktreeCwd(worktree.path, sourceRoot, workspace);
       const sessionRoot = await fs.realpath(worktree.path);
       commitGuard?.();

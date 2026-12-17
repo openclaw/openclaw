@@ -23,6 +23,7 @@ import { cloneHostSnapshot as cloneSnapshot } from "./host-snapshot.js";
 const WORKSPACE_TOOL_NAMES = Object.freeze([
   "exec",
   "process",
+  "sessions_spawn",
   "read",
   "write",
   "edit",

@@ -38,6 +38,7 @@ export function createLsTool(
   cwd: string,
   options?: {
     operations?: LsOperations;
+    preview?: (file: string) => Promise<DirectoryEntry[] | undefined> | undefined;
     modelBudget?: ToolResultBudget;
   },
 ): AgentTool<typeof lsSchema, LsToolDetails> {
@@ -56,7 +57,8 @@ export function createLsTool(
         try {
           const dirPath = resolvePath(path || ".", cwd);
           const effectiveLimit = normalizePositiveLimit(limit, DEFAULT_LIMIT);
-          const directoryEntries = await ops.readDirectory(dirPath, signal);
+          const directoryEntries =
+            (await options?.preview?.(dirPath)) ?? (await ops.readDirectory(dirPath, signal));
           assertFileToolNotAborted(signal);
           const entries = directoryEntries
             .filter((entry) => after === undefined || entry.name > after)

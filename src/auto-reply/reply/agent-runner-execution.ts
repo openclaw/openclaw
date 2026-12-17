@@ -449,7 +449,10 @@ async function executeAgentTurnInternalLoop(
       try {
         fallbackResult = await runAgentFallbackCandidates(cycleParams);
       } finally {
-        await captureAgentWorkspaceReadiness(params.sessionKey)?.waitUntilReady();
+        const workspace = captureAgentWorkspaceReadiness(params.sessionKey);
+        if (!workspace?.preview) {
+          await workspace?.waitUntilReady();
+        }
       }
       cycleParams.timing.logIfSlow({
         runId: cycleParams.runId,

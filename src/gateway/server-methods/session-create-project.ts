@@ -7,8 +7,10 @@ import {
   type ErrorShape,
   type SessionsCreateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
+import type { AgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { WORKTREE_CREATE_LEASE_WAIT_MS } from "../../agents/worktrees/allocation.js";
 import { namesRemoteDefault, resolveDefaultBranchBase } from "../../agents/worktrees/base-ref.js";
+import type { CheckoutPreview } from "../../agents/worktrees/checkout-preview.js";
 import { patchSessionEntryCore } from "../../config/sessions/session-accessor.js";
 import { withSessionActorStorage } from "../../config/sessions/session-actor-storage-acquisition.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
@@ -226,7 +228,8 @@ export function prepareSessionWorkspace(params: {
   client: GatewayRequestHandlerOptions["client"];
   context: GatewayRequestHandlerOptions["context"];
   session: PreparedChatSendSession;
-}) {
+  requiresCheckout: boolean;
+}): AgentWorkspaceReadiness & { promptReady: Promise<void> } {
   const { admission, client, context, session } = params;
   const { entry, clientRunId, sessionKey } = session;
   if (!entry) {
@@ -253,22 +256,38 @@ export function prepareSessionWorkspace(params: {
     assertAgentRunLifecycleGenerationCurrent(admission.lifecycleGeneration);
   };
   const promptReady = createDeferredCore();
+  let preview: CheckoutPreview | undefined;
   let preparationFailure: Error | undefined;
   let workspaceReady = false;
-  const preparation = prepareSessionWorkspaceForRun({
-    ...session,
-    entry,
-    runId: clientRunId,
-    context,
-    signal,
-    assertCurrent: assertRunOwnership,
-    runSetupScript: client?.connect?.scopes?.includes(ADMIN_SCOPE) === true,
-    onPromptReady: session.cfg.cloudWorkers?.requiredProfile
-      ? undefined
-      : () => promptReady.resolve(),
-  });
-  const ready = preparation
-    .then(async () => {
+  const prepare = async (promote?: CheckoutPreview) => {
+    try {
+      if (promote) {
+        await promote[Symbol.asyncDispose]();
+      }
+      await prepareSessionWorkspaceForRun({
+        ...session,
+        entry,
+        runId: clientRunId,
+        context,
+        signal,
+        assertCurrent: assertRunOwnership,
+        runSetupScript: client?.connect?.scopes?.includes(ADMIN_SCOPE) === true,
+        promote,
+        onPreview:
+          promote || params.requiresCheckout
+            ? undefined
+            : (view) => {
+                preview = view;
+              },
+        onPromptReady:
+          session.cfg.cloudWorkers?.requiredProfile || promote
+            ? undefined
+            : () => promptReady.resolve(),
+      });
+      if (preview) {
+        promptReady.resolve();
+        return;
+      }
       assertRunOwnership();
       await ensureSessionDiffBaseline({
         agentId: session.agentId,
@@ -281,8 +300,8 @@ export function prepareSessionWorkspace(params: {
       assertRunOwnership();
       workspaceReady = true;
       promptReady.resolve();
-    })
-    .catch((error: unknown) => {
+    } catch (error) {
+      await preview?.[Symbol.asyncDispose]();
       if (!signal.aborted) {
         preparationFailure = toErrorObject(
           error,
@@ -293,7 +312,9 @@ export function prepareSessionWorkspace(params: {
       const failure = preparationFailure ?? error;
       promptReady.reject(failure);
       throw failure;
-    });
+    }
+  };
+  let ready = prepare();
   void ready.catch(() => {});
   void promptReady.promise.catch(() => {});
   return {
@@ -301,7 +322,17 @@ export function prepareSessionWorkspace(params: {
     assertCurrent: assertRunOwnership,
     promptReady: promptReady.promise,
     isReady: () => workspaceReady,
-    waitUntilReady: () => ready,
+    get preview() {
+      return preview;
+    },
+    waitUntilReady: () => {
+      if (preview) {
+        const view = preview;
+        preview = undefined;
+        ready = prepare(view);
+      }
+      return ready;
+    },
     getFailure: () => preparationFailure,
   };
 }
@@ -319,6 +350,8 @@ export async function prepareSessionWorkspaceForRun(params: {
   assertCurrent: SessionSourceAssertion;
   runSetupScript: boolean;
   onPromptReady?: () => void;
+  promote?: CheckoutPreview;
+  onPreview?: (view: CheckoutPreview) => void;
 }): Promise<void> {
   const {
     entry,
@@ -375,6 +408,9 @@ export async function prepareSessionWorkspaceForRun(params: {
           throw new Error(SESSION_PROJECT_OWNERSHIP_ERROR);
         }
       };
+      if (params.promote) {
+        assertSavedWorkspaceIntent(entry);
+      }
       const gitUrl = normalizeSessionProjectGitUrl(saved.pendingProjectGitUrl);
       if (
         Object.hasOwn(saved, "pendingProjectGitUrl") &&
@@ -431,6 +467,16 @@ export async function prepareSessionWorkspaceForRun(params: {
         assertRunOwnership();
         emitAgentRunStatusEvent({ runId: clientRunId, sessionKey, agentId, phase });
       };
+      // Legacy URL-only retries have no saved worktree selection to resume.
+      const onPreview =
+        pending &&
+        params.onPromptReady &&
+        !pending.name &&
+        !pending.source &&
+        !saved.worktree &&
+        !saved.spawnedBy
+          ? params.onPreview
+          : undefined;
       pending ??= { titleSource: "" };
       let acceptedBase: { baseRef?: string; baseCommit: string } | undefined;
       if (!pending.baseCommit && project?.source === "cloned") {
@@ -449,7 +495,7 @@ export async function prepareSessionWorkspaceForRun(params: {
           : await prepareDefault();
         acceptedBase = base && { baseRef: base.recordRef, baseCommit: base.commit };
       }
-      if (pending.baseRef && !pending.baseCommit && !acceptedBase) {
+      if (pending.baseRef && !pending.baseCommit && !acceptedBase && (!params.promote || project)) {
         if (await namesRemoteDefault(directory, pending.baseRef, signal)) {
           status("preparing_worktree_base");
         }
@@ -469,7 +515,9 @@ export async function prepareSessionWorkspaceForRun(params: {
         }
         acceptedBase = { baseCommit: resolved.value };
       }
-      if (acceptedBase) {
+      // Only a real checkout accepts a moving default branch. A preview uses
+      // its own snapshot and leaves the original selection available for checkout.
+      if (acceptedBase && !onPreview) {
         const next = { ...pending, ...acceptedBase };
         const updated = await patchSessionEntryCore(
           target,
@@ -500,8 +548,10 @@ export async function prepareSessionWorkspaceForRun(params: {
         },
         workspace: directory,
         name: pending.name,
-        baseRef: pending.baseRef,
-        checkoutCommit: pending.baseCommit,
+        onPreview,
+        promote: params.promote,
+        baseRef: acceptedBase?.baseRef ?? pending.baseRef,
+        checkoutCommit: acceptedBase?.baseCommit ?? pending.baseCommit,
         label: resolveExplicitSessionName(saved),
         runSetupScript: !cfg.cloudWorkers?.requiredProfile && params.runSetupScript,
         signal,
@@ -535,6 +585,9 @@ export async function prepareSessionWorkspaceForRun(params: {
       });
       if (!result.ok) {
         throw new Error(result.error.message);
+      }
+      if (!result.value.worktree) {
+        return;
       }
       const bound = await commitPreparedSessionWorkspace({
         prepared: result.value,

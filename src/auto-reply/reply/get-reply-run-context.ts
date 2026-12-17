@@ -15,6 +15,7 @@ import {
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import type { SilentReplyPromptMode } from "../../agents/system-prompt.types.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
+import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import { copyChannelParticipantAdmissionEvidence } from "../../channels/message-access/admission-evidence.js";
 import { resolveCronSessionWorkspaceOwnershipError } from "../../cron/run-authority.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
@@ -355,7 +356,7 @@ export async function prepareReplyRunContext(params: RunPreparedReplyParams) {
   const sessionWorkspaceOverride = resolveIngressWorkspaceOverrideForSessionRun({
     spawnedBy: sessionEntry?.spawnedBy,
     workspaceDir: sessionEntry?.spawnedWorkspaceDir,
-    cwd: sessionEntry?.spawnedCwd,
+    cwd: captureAgentWorkspaceReadiness(sessionKey)?.preview?.directory ?? sessionEntry?.spawnedCwd,
   });
   if (opts?.scheduledAutomation) {
     opts.abortSignal?.throwIfAborted();

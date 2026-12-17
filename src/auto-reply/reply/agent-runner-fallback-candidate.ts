@@ -5,6 +5,7 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { resolveSessionSpeedModelRef } from "../../agents/session-model-ref.js";
 import { resolveSessionRuntimeOverrideForProvider } from "../../agents/session-runtime-compat.js";
+import { captureAgentWorkspaceReadiness } from "../../agents/workspace-readiness.js";
 import {
   assertCronCandidateSandboxPlacement,
   assertCronRuntimeAuthorityCandidate,
@@ -414,6 +415,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
           } satisfies AgentFallbackCandidateCommonParams;
           let result: EmbeddedAgentRunResult;
           if (runOptions.route.kind === "cli") {
+            await captureAgentWorkspaceReadiness(turn.sessionKey)?.waitUntilReady();
             result = await runCliFallbackCandidate({
               ...common,
               cliExecutionProvider: runOptions.route.backend,

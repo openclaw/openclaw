@@ -38,6 +38,7 @@ type RemoteDefaultAttempt = {
 };
 type RemoteDefaultPreparation = { borrowers: number; attempt?: RemoteDefaultAttempt };
 export type WorktreeBasePreparation = (options: {
+  previewId?: string;
   idleIoPriority?: boolean;
   signal?: AbortSignal;
   assertCurrent?: () => void;
@@ -73,7 +74,7 @@ export async function resolveWorktreeCreationBase(
   repoRoot: string,
   params: Pick<
     CreateManagedWorktreeParams,
-    "baseRef" | "checkoutCommit" | "signal" | "commitGuard" | "onProgress"
+    "baseRef" | "checkoutCommit" | "signal" | "commitGuard" | "onProgress" | "previewId"
   > & {
     prepareBase?: WorktreeBasePreparation;
     waitBudget?: WorktreeWaitBudget;
@@ -103,6 +104,7 @@ export async function resolveWorktreeCreationBase(
       params.onProgress?.("base");
       return prepareBase
         ? await prepareBase({
+            previewId: params.previewId,
             signal,
             assertCurrent: commitGuard,
             localDefault: "fast-forward",
@@ -273,6 +275,7 @@ export async function withWorktreeBasePreparation<T>(
   let active = true;
   const resolutions: Promise<ResolvedWorktreeBase>[] = [];
   const resolve: WorktreeBasePreparation = async ({
+    previewId,
     signal,
     assertCurrent,
     localDefault = "preserve",
@@ -328,7 +331,10 @@ export async function withWorktreeBasePreparation<T>(
     try {
       for (;;) {
         options.beforeRun();
-        let attempt = shared.attempt;
+        // A preview may have warmed the cache before the branch moved. At
+        // first write, join an in-flight discovery or start a fresh one.
+        let attempt =
+          previewId && shared.attempt?.refreshedAt !== undefined ? undefined : shared.attempt;
         let ownsAttempt = false;
         if (!attempt) {
           ownsAttempt = true;

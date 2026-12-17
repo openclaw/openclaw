@@ -1,8 +1,10 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
+import type { CheckoutPreview } from "./worktrees/checkout-preview.js";
 
 export type AgentWorkspaceReadiness = Readonly<{
   sessionKey: string;
+  preview?: Pick<CheckoutPreview, "directory" | "prepareRead" | "readDirectory"> & AsyncDisposable;
   waitUntilReady: () => Promise<void>;
   assertCurrent: () => void;
   isReady?: () => boolean;

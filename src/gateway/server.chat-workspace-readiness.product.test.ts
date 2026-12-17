@@ -14,6 +14,7 @@ import {
 } from "../../test/helpers/promise.js";
 import "../agents/embedded-agent.js";
 import * as workspaceReadiness from "../agents/workspace-readiness.js";
+import { gitIdentity } from "../agents/worktrees/git-fixture.test-support.js";
 import { requireGit } from "../agents/worktrees/git.js";
 import { readRegistryWorktrees } from "../agents/worktrees/registry-read.js";
 import { updateRegistryWorktree } from "../agents/worktrees/registry.js";
@@ -65,8 +66,8 @@ function finishText(response: ServerResponse, text: string, id: string) {
 function finishWithTool(response: ServerResponse, name: string, args: Record<string, unknown>) {
   const item = {
     type: "function_call",
-    id: "fc_read_remaining",
-    call_id: "call_read_remaining",
+    id: `fc_${name}_remaining`,
+    call_id: `call_${name}_remaining`,
     name,
     arguments: JSON.stringify(args),
     status: "completed",
@@ -82,7 +83,7 @@ function finishWithTool(response: ServerResponse, name: string, args: Record<str
   writeEvent(response, "output_item.done", { output_index: 1, item });
   writeEvent(response, "completed", {
     response: {
-      id: "resp_read_remaining",
+      id: `resp_${name}_remaining`,
       status: "completed",
       output: [assistantMessage, item],
       usage: { input_tokens: 20, output_tokens: 8, total_tokens: 28 },
@@ -503,6 +504,60 @@ it(
       await gateway.client.request("agent.wait", { runId: failed.runId, timeoutMs: 60_000 });
       expect(terminalErrors).toHaveLength(1);
       expect(JSON.stringify(terminalErrors)).toContain(preparationError.message);
+
+      activeGate = undefined;
+      const upstream = state.path("upstream");
+      await requireGit(repo, ["clone", "-q", repo, upstream]);
+      await requireGit(repo, ["remote", "add", "origin", upstream]);
+      await requireGit(repo, ["fetch", "-q", "origin"]);
+      await requireGit(repo, ["remote", "set-head", "origin", "main"]);
+      await fs.writeFile(path.join(repo, "src/remaining.txt"), "uncommitted edit");
+      nextCall = createDeferred<ProviderCall>();
+      const deferred = await createWorktree<{ key: string; runId: string }>("readiness-lazy", {
+        worktreeName: undefined,
+        worktreeBaseRef: "main",
+        message: userMessage,
+      });
+      const owned = async () =>
+        (await readRegistryWorktrees(process.env)).filter((row) => row.ownerId === deferred.key);
+      const runTool = async (runId: string, name: string, args: Record<string, string>) => {
+        const request = await wait(nextCall.promise);
+        expect(await owned()).toHaveLength(0);
+        if (name === "write") {
+          await fs.writeFile(path.join(upstream, "new-on-main.txt"), "new tip");
+          await requireGit(upstream, ["add", "new-on-main.txt"]);
+          await requireGit(upstream, [...gitIdentity, "commit", "-qm", "advance main"]);
+        }
+        nextCall = createDeferred<ProviderCall>();
+        request.response.writeHead(200, { "content-type": "text/event-stream" });
+        finishWithTool(request.response, name, args);
+        const reply = await wait(nextCall.promise);
+        finishText(reply.response, "Done.", name);
+        await expectRun(runId);
+        return JSON.stringify(reply.body.input);
+      };
+      expect(await runTool(deferred.runId, "read", { path: "src/remaining.txt" })).toContain(
+        fileContents.trim(),
+      );
+      expect(await owned()).toHaveLength(0);
+
+      nextCall = createDeferred<ProviderCall>();
+      const followup = await client.request<{ runId: string }>("chat.send", {
+        sessionKey: deferred.key,
+        message: "Write the marker to result.txt.",
+        idempotencyKey: "readiness-lazy-write",
+      });
+      await runTool(followup.runId, "write", { path: "result.txt", content: fileContents });
+      const checkouts = await owned();
+      expect(checkouts).toHaveLength(1);
+      const checkout = expectDefined(checkouts[0], "private checkout");
+      expect(await fs.readFile(path.join(checkout.path, "new-on-main.txt"), "utf8")).toBe(
+        "new tip",
+      );
+      expect(await fs.readFile(path.join(checkout.path, "result.txt"), "utf8")).toBe(fileContents);
+      await expect(fs.access(path.join(repo, "result.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
       expect(failures).toEqual([]);
     } finally {
       activeGate?.release.resolve();

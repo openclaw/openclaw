@@ -3,6 +3,7 @@ import {
   getInternalToolExecutionPreparer,
 } from "../../../packages/agent-core/src/internal-hooks.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
 import {
   bindAgentToolSourceExecutionGuard,
@@ -10,7 +11,9 @@ import {
 } from "../agent-tool-source-execution-guard.js";
 import { wrapToolWithAbortSignal } from "../agent-tools.abort.js";
 import { rewrapToolWithBeforeToolCallHook } from "../agent-tools.before-tool-call.js";
+import { getToolParamsRecord, normalizeFileToolPathParam } from "../agent-tools.params.js";
 import type { BeforeToolCallMetadataScope } from "../before-tool-call-metadata.js";
+import { resolveLocalPathToCwd } from "../sessions/tools/path-utils.js";
 import { markToolExecutionNotStarted as registerTrustedToolNoStartError } from "../tool-effect-receipt.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { wrapToolWithGatewayCallerIdentity } from "../tools/gateway-caller-context.js";
@@ -72,24 +75,38 @@ export function gateBoundTool(
     observeResult(result, toolName);
     return result;
   };
-  const awaitWorkspace = async () => {
-    await assertCurrent();
-    if (workspaceReadiness) {
-      await workspaceReadiness.waitUntilReady();
-      await assertCurrent();
-    }
-  };
+  const awaitWorkspace = workspaceReadiness
+    ? async (args: unknown) => {
+        await assertCurrent();
+        const view = workspaceReadiness.preview;
+        if (view && !getPluginToolMeta(tool)) {
+          if (toolName === "ls") {
+            return;
+          }
+          if (toolName === "read") {
+            const input = getToolParamsRecord(args);
+            const file = input?.path ?? input?.file_path;
+            if (
+              typeof file === "string" &&
+              (await view.prepareRead(
+                resolveLocalPathToCwd(normalizeFileToolPathParam(file), view.directory),
+              ))
+            ) {
+              return assertCurrent();
+            }
+          }
+        }
+        await workspaceReadiness.waitUntilReady();
+        await assertCurrent();
+      }
+    : assertCurrent;
   const gated: AnyAgentTool = {
     ...tool,
     ...(execute
       ? {
           execute: async (...args: Parameters<NonNullable<AnyAgentTool["execute"]>>) => {
             try {
-              if (workspaceReadiness) {
-                await awaitWorkspace();
-              } else {
-                await assertCurrent();
-              }
+              await awaitWorkspace(args[1]);
             } catch (error) {
               throw registerTrustedToolNoStartError(error);
             }
@@ -103,11 +120,7 @@ export function gateBoundTool(
   );
   if (sourcePreparer) {
     attachInternalToolExecutionPreparer(gated, async (preparationParams) => {
-      if (workspaceReadiness) {
-        await awaitWorkspace();
-      } else {
-        await assertCurrent();
-      }
+      await awaitWorkspace(preparationParams.args);
       const prepared = await sourcePreparer(preparationParams);
       try {
         await assertCurrent();
@@ -124,11 +137,7 @@ export function gateBoundTool(
       return {
         ...prepared,
         execute: async (onImplementationStart) => {
-          if (workspaceReadiness) {
-            await awaitWorkspace();
-          } else {
-            await assertCurrent();
-          }
+          await awaitWorkspace(prepared.args);
           return acceptResult(await prepared.execute(onImplementationStart));
         },
       };

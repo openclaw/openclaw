@@ -134,6 +134,7 @@ export type ReplyMessageInjectionAttempt = {
 };
 
 export type ReplyOperation = {
+  prepareWorkspace?: () => Promise<void>;
   readonly watchdog: SessionControllerWatchdog;
   readonly personalToolParticipants?: ReplyTurnParticipants;
   readonly key: string;

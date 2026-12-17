@@ -54,6 +54,7 @@ import { SANDBOX_SUBAGENT_ATTACHMENTS_MOUNT } from "./subagents/subagent-attachm
 import { bindAgentToolReplaySafety } from "./tool-replay-safety.js";
 import { resolveToolResultBudget } from "./tool-result-limits.js";
 import { getAgentWorkspaceAccess, WorkspaceAccessUnavailableError } from "./workspace-access.js";
+import { captureAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 const filesystemAction: AgentToolActionDescriptor = Object.freeze({
   family: "data",
@@ -306,9 +307,11 @@ export function createCoreCodingTools(options: CoreCodingToolsOptions): AnyAgent
             },
           }
         : undefined;
+    const workspace = captureAgentWorkspaceReadiness(options.execDefaults.runSessionKey);
     if (!sandbox || readDirectory) {
       const ls = createLsTool(options.codingRoot, {
         operations: listingOperations,
+        preview: workspace?.preview ? (file) => workspace.preview?.readDirectory(file) : undefined,
         modelBudget: resolveToolResultBudget(options.modelContextWindowTokens),
       });
       const guardedLs = guardWorkspaceTool(ls);

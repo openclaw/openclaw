@@ -66,7 +66,10 @@ async function promptPaths(options: CheckoutSource): Promise<string[] | undefine
     }
     selected.push({ path: name, oid: entry.oid });
   }
-  if (!selected.length || selected.length > 4096) {
+  if (!selected.length) {
+    return [];
+  }
+  if (selected.length > 4096) {
     return undefined;
   }
   const sizes = await options.git.require(
@@ -93,13 +96,13 @@ export async function prepareWorktreePromptFiles(
   options: CheckoutSource & {
     destination: string;
     checkoutOptions: GitCommandOptions;
-    onMaterializationStart: () => void;
+    onMaterializationStart?: () => void;
   },
 ): Promise<boolean> {
   if (!(await resolveWorktreeCheckoutKey(options, "prompt"))) {
     return false;
   }
-  options.onMaterializationStart();
+  options.onMaterializationStart?.();
   await options.git.require(
     options.destination,
     ["read-tree", "--no-recurse-submodules", options.commit],
@@ -108,6 +111,9 @@ export async function prepareWorktreePromptFiles(
   const paths = await promptPaths(options);
   if (!paths) {
     return false;
+  }
+  if (!paths.length) {
+    return true;
   }
   const attributes = await options.git.worker.buffered(
     options.destination,
