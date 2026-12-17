@@ -34,7 +34,7 @@ import {
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
 import { getTelegramRuntime, setTelegramRuntime } from "./runtime.js";
 import { getCachedSticker } from "./sticker-cache.js";
-import { getTopicMetadata, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
+import { getTopicMetadata, readTelegramTopicSnapshot, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
 
 vi.mock("openclaw/plugin-sdk/agent-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/agent-runtime")>()),
@@ -487,6 +487,37 @@ it.each([
       override ? "agent:support:main" : "agent:main:main",
       `agent:${override ? "support" : "ops"}:main:thread:${chat.id}:77`,
     ]);
+  },
+);
+
+it.each([
+  { enabled: false, reply: true },
+  { enabled: true, reply: false },
+  { enabled: true, reply: true },
+])(
+  "keeps a private reply ID out of discovery and automatic labels (capable $enabled, reply $reply)",
+  async ({ enabled, reply }) => {
+    const telegram = { ...openUnstreamed, autoTopicLabel: true };
+    const cfg = { channels: { telegram } };
+    const generated = vi.spyOn(replyRuntime, "generateConversationLabel").mockResolvedValue(null);
+    try {
+      const bot = await configuredBot(telegram, {}, enabled);
+      await handleMessage(bot, nextTelegramTestMessageId(), {
+        ...commandMessage("hello"),
+        entities: [],
+        message_thread_id: 77,
+        ...(reply && { reply_to_message: { ...messageBase, message_id: 77, text: "earlier" } }),
+      });
+      expect(harness.replySpy.mock.calls.map(([ctx]) => [ctx.OriginatingTo, String(ctx.MessageThreadId)])).toEqual([
+        [`telegram:${chat.id}`, "77"],
+      ]);
+      expect(apiPayloads("sendMessage")).toEqual([expect.objectContaining({message_thread_id: 77})]);
+      const scope = resolveTelegramTopicNameCacheScope({cfg,accountId: "default",defaultAgentId:"main"});
+      expect((await readTelegramTopicSnapshot(String(chat.id), scope)).has(77)).toBe(false);
+      expect(generated).not.toHaveBeenCalled();
+    } finally {
+      generated.mockRestore();
+    }
   },
 );
 

@@ -39,6 +39,7 @@ import type {
 } from "./bot-message-dispatch.types.js";
 import {
   getTelegramTextParts,
+  resolveTelegramDmTopicMode,
   resolveTelegramReplyId,
   telegramPrivateTopicRoute,
 } from "./bot/helpers.js";
@@ -334,7 +335,8 @@ export const dispatchTelegramMessage = async (
   const isDmTopic =
     !dispatchContext.isGroup &&
     dispatchContext.threadSpec.scope === "dm" &&
-    dispatchContext.threadSpec.id != null;
+    dispatchContext.threadSpec.id != null &&
+    resolveTelegramDmTopicMode(dispatchContext.primaryCtx.me, dispatchContext.msg).isTopicMessage;
   await prepareTelegramSticker({ cfg, context: dispatchContext });
   if (isDmTopic) {
     try {
