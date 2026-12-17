@@ -90,6 +90,24 @@ Share that mapping with `resolveCliActionRequest` and validate the destination
 before mapping a thread reply to a send. Discovery filters these declarations
 through the account's available actions. They grant no permissions.
 
+### Selecting the thread account
+
+For each action that accepts a native thread parameter, register a parser
+in `threading.deliveryThreadIds`. Return the effective ID or `undefined`
+when absent. Follow transport precedence. A Telegram poll with
+`messageThreadId: 88` and `threadId: 77` goes to topic 88. Reject conflicting
+IDs for explicit controls like closing a forum topic.
+
+If `threading.resolveCurrentChannelId` projects topic addresses, OpenClaw
+calls `threading.resolveAutoThreadId` before choosing a delivery account.
+The account ID can be unset. The inherited thread determines binding,
+policy and delivery. Set `topLevel: true` or `threadId: null` to suppress
+inheritance.
+
+Creation uses the parent returned by
+`conversationBindings.resolveConversationRef`. An explicit account
+selection still takes precedence.
+
 ### Progress visibility acceptance
 
 Progress callbacks report what the operator can see, not merely what a plugin queued. Return

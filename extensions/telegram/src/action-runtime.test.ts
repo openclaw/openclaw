@@ -264,6 +264,15 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it.each([
+    { chatId: "-1001:direct-topic:77" },
+    { chatId: "-1001", directMessagesTopicId: 77 },
+    { chatId: "-1001", direct_messages_topic_id: 77 },
+  ])("rejects inbox addresses for topic edits before calling Telegram %j", async (params) => {
+    await expect(invoke("topic-edit", { ...params, threadId: 88, name: "Builds" }, admin)).rejects.toThrow("channel inbox");
+    expect(requests).toEqual([]);
+  });
+
   it("requires enabled topic controls and an unambiguous, authorized forum target", async () => {
     const target = { to: "-1001:topic:77" };
     await expect(invoke("thread-close", target)).rejects.toThrow(/manageForumTopics/);

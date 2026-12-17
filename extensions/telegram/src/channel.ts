@@ -52,6 +52,7 @@ import {
   readTelegramDeliveryThreadId,
   readTelegramThreadControlTarget,
   readTelegramThreadId,
+  readTelegramTopicEditThreadId,
 } from "./action-params.js";
 import { resolveTelegramAutoThreadId } from "./action-threading.js";
 import { telegramAgentPrompt } from "./agent-prompt.js";
@@ -863,7 +864,7 @@ export const telegramPlugin = createChatChannelPlugin({
       send: readTelegramDeliveryThreadId,
       poll: readTelegramDeliveryThreadId,
       sticker: readTelegramThreadId,
-      "topic-edit": readTelegramThreadId,
+      "topic-edit": readTelegramTopicEditThreadId,
       ...Object.fromEntries(
         TELEGRAM_THREAD_CONTROLS.map((action) => [
           action,

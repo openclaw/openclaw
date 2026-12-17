@@ -33,6 +33,7 @@ import {
   readTelegramReplyToMessageId,
   readTelegramSendMediaUrls,
   readTelegramThreadId,
+  readTelegramTopicEditThreadId,
   readTelegramThreadControlTarget,
 } from "./action-params.js";
 import {
@@ -748,7 +749,7 @@ export async function handleTelegramAction(
         chatId: result.chatId,
       });
     }
-    const messageThreadId = readTelegramThreadId(params);
+    const messageThreadId = readTelegramTopicEditThreadId(params);
     if (typeof messageThreadId !== "number") {
       throw new Error("messageThreadId or threadId is required.");
     }
