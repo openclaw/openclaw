@@ -49,7 +49,7 @@ type ReservationTiming = AgentDatabaseWriteTiming & {
 
 const MAX_BACKGROUND_DEFERRAL_MS = 5_000;
 
-function acquireAgentDatabaseWriter<T, Prepared>(
+export function runOpenClawAgentWriteAcquisition<T, Prepared>(
   prepared: Prepared | undefined,
   prepare: () => Promise<Prepared>,
   reserve: (prepared: Prepared) => Promise<T>,
@@ -278,7 +278,7 @@ export function runOpenClawAgentPreparedWriteAdmission<
   reentrant = false,
   request?: { signal?: AbortSignal; caller?: DirectReservationCaller },
 ): Promise<T> {
-  return acquireAgentDatabaseWriter(
+  return runOpenClawAgentWriteAcquisition(
     undefined,
     prepare,
     (source) =>
@@ -493,7 +493,7 @@ async function runAgentDatabasePathWriteAdmission<T>(
         const capturedIdentity = preparedIdentity ?? reentrantIdentity;
         return capturedIdentity
           ? reserve(retained?.identity ?? capturedIdentity, observed)
-          : acquireAgentDatabaseWriter(
+          : runOpenClawAgentWriteAcquisition(
               retained?.identity,
               () => readDatabasePathIdentity(pathname),
               (identity) => reserve(identity, observed),
@@ -516,6 +516,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
   caller?: WorkerReservationCaller,
   concurrentBoardReads?: "transcript-only",
   sessionWrite?: AgentDatabaseRequestExecutionSource["sessionWrite"],
+  preparedIdentity?: DatabasePathIdentity,
 ): Promise<T> {
   if (priority === "background") {
     const storePath = await resolveDatabasePathKeyAsync(resolveOpenClawAgentSqlitePath(options));
@@ -547,7 +548,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
         undefined,
         concurrentBoardReads,
         true,
-        undefined,
+        preparedIdentity,
         sessionWrite,
       ),
     caller,
@@ -564,7 +565,7 @@ export function runOpenClawAgentBoardReadAdmission<T>(
     return run();
   }
   const pathname = resolveOpenClawAgentSqlitePath(options);
-  return acquireAgentDatabaseWriter(
+  return runOpenClawAgentWriteAcquisition(
     undefined,
     () => readDatabasePathIdentity(pathname),
     (identity) =>
@@ -743,7 +744,7 @@ export async function runOpenClawAgentWriteAdmissions<T>(
       },
     );
   };
-  return acquireAgentDatabaseWriter(
+  return runOpenClawAgentWriteAcquisition(
     missing.length === 0 ? identities : undefined,
     async () => {
       await Promise.all(

@@ -24,9 +24,9 @@ import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/ses
 import { createSessionWorkerExecutionSource } from "../config/sessions/session-worker-execution-source.js";
 import { resolveStateDir } from "../config/state-dir.js";
 import { getDatabaseEngineSelection } from "../infra/database-engine/context.js";
-import { runWithSqliteDatabaseAdmissionTurn } from "../infra/sqlite-database-admission-turn.js";
 import { canShareSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
+import type { DatabasePathIdentity } from "../infra/sqlite-worker-identity.js";
 import {
   createSqliteWorkerOperationAdmission,
   type SqliteWorkerOperationAdmission,
@@ -35,11 +35,11 @@ import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import type { OpenClawAgentDatabaseOptions } from "../state/openclaw-agent-db-contract.js";
-import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import type { AgentDatabaseRequestExecutionSource } from "../state/openclaw-agent-execution-admission-contract.js";
 import { captureOpenClawAgentDatabaseExecutionAsync } from "../state/openclaw-agent-execution.js";
 import {
   hasOpenClawAgentExclusiveWriteAdmission,
+  runOpenClawAgentWriteAcquisition,
   runOpenClawAgentWorkerWrite,
 } from "../state/openclaw-agent-write-admission.js";
 import type { TrajectoryRuntimeRetentionPolicy } from "./runtime-retention.contract.js";
@@ -223,7 +223,8 @@ function buildSqliteTrajectoryRuntimeSink(
     }
     return { maxGlobalRuntimeBytes: policy.maxGlobalRuntimeBytes, trajectoryArchiveGuard: false };
   };
-  let pendingEvents = new Map<SerializedTrajectoryEvent, number>();
+  let pendingEvents = new Map<SerializedTrajectoryEvent, { bytes: number; sequence: number }>();
+  let sequence = 0;
   let queuedBytes = 0;
   let discardPrevious = false;
   let inFlight:
@@ -242,13 +243,14 @@ function buildSqliteTrajectoryRuntimeSink(
       );
     }
     while (queuedBytes > params.maxRuntimeFileBytes && pendingEvents.size > 1) {
-      const [oldest, oldestBytes] = pendingEvents.entries().next().value!;
+      const [oldest, value] = pendingEvents.entries().next().value!;
       pendingEvents.delete(oldest);
-      queuedBytes -= oldestBytes;
+      queuedBytes -= value.bytes;
       discardPrevious = true;
     }
   };
   const flushPending = async () => {
+    const cutoff = sequence;
     if (unsettledAppend) {
       throw unsettledAppend;
     }
@@ -264,13 +266,19 @@ function buildSqliteTrajectoryRuntimeSink(
         if (unsettledAppend) {
           throw unsettledAppend;
         }
-        if (pendingEvents.size === 0) {
+        const selected = new Map(
+          [...pendingEvents].filter(([, value]) => value.sequence <= cutoff),
+        );
+        if (selected.size === 0) {
           return;
         }
-        const batch = { events: pendingEvents, bytes: queuedBytes, discardPrevious };
+        const batch = { events: selected, bytes: 0, discardPrevious };
+        for (const [event, value] of selected) {
+          pendingEvents.delete(event);
+          batch.bytes += value.bytes;
+        }
         inFlight = batch;
-        pendingEvents = new Map();
-        queuedBytes = 0;
+        queuedBytes -= batch.bytes;
         discardPrevious = false;
         const events = [...batch.events.keys()];
         try {
@@ -345,7 +353,10 @@ function buildSqliteTrajectoryRuntimeSink(
     },
     write: (event: TrajectoryEvent, line: string) => {
       const bytes = Buffer.byteLength(line, "utf8") + 1;
-      pendingEvents.set({ runId: event.runId, ts: event.ts, type: event.type, line }, bytes);
+      pendingEvents.set(
+        { runId: event.runId, ts: event.ts, type: event.type, line },
+        { bytes, sequence: ++sequence },
+      );
       queuedBytes += bytes;
       trimPending();
       scheduleFlush();
@@ -405,7 +416,33 @@ async function runSqliteTrajectoryRuntimeWrite(
     },
   };
   let appended = false;
-  const reserve = () =>
+  const key = target.sessionKey;
+  const prepare =
+    key &&
+    canShareSqliteDatabaseAdmissions() &&
+    getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres" &&
+    parseAgentSessionKey(key)?.agentId === options.agentId &&
+    resolveSqliteSessionKey(key, options.agentId) === key
+      ? async () => {
+          assertCommitAllowed?.();
+          execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
+          assertCommitAllowed?.();
+          const file = execution.fileIdentity;
+          if (file && !hasOpenClawAgentExclusiveWriteAdmission(file.nativeLocation)) {
+            const lane = execution.reserveSessionLane?.();
+            if (lane) {
+              source.sessionWrite = {
+                kind: "trajectory-append",
+                sessionKey: key,
+                sessionId: target.sessionId,
+                lane,
+              };
+            }
+          }
+          return execution.capturedIdentity;
+        }
+      : undefined;
+  const reserve = (identity?: DatabasePathIdentity) =>
     runOpenClawAgentWorkerWrite(
       options,
       async () => {
@@ -476,42 +513,11 @@ async function runSqliteTrajectoryRuntimeWrite(
       undefined,
       undefined,
       source.sessionWrite,
+      identity,
     );
   try {
-    const key = target.sessionKey;
-    if (
-      key &&
-      canShareSqliteDatabaseAdmissions() &&
-      getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres" &&
-      parseAgentSessionKey(key)?.agentId === options.agentId &&
-      resolveSqliteSessionKey(key, options.agentId) === key
-    ) {
-      const pathname = resolveOpenClawAgentSqlitePath(options);
-      await runWithSqliteDatabaseAdmissionTurn(
-        [pathname],
-        () => {
-          const file = execution?.fileIdentity;
-          if (file && !hasOpenClawAgentExclusiveWriteAdmission(file.nativeLocation)) {
-            const lane = execution?.reserveSessionLane?.();
-            if (lane) {
-              source.sessionWrite = {
-                kind: "trajectory-append",
-                sessionKey: key,
-                sessionId: target.sessionId,
-                lane,
-              };
-            }
-          }
-          return reserve();
-        },
-        [],
-        undefined,
-        async () => {
-          execution = await captureOpenClawAgentDatabaseExecutionAsync(options);
-          return { readIdentities: new Map([[pathname, execution.capturedIdentity]]) };
-        },
-        assertCommitAllowed,
-      );
+    if (prepare) {
+      await runOpenClawAgentWriteAcquisition(undefined, prepare, reserve);
     } else {
       await reserve();
     }

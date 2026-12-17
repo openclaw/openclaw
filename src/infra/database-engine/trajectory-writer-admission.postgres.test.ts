@@ -9,7 +9,10 @@ import { createDeferredCore } from "../../shared/deferred.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import * as executionOwner from "../../state/openclaw-agent-execution.js";
 import { agentDatabaseWriteAdmissionState } from "../../state/openclaw-agent-write-admission-state.js";
-import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
+import {
+  runOpenClawAgentPreparedWriteAdmission,
+  runOpenClawAgentWriteAdmission,
+} from "../../state/openclaw-agent-write-admission.js";
 import { createSqliteTrajectoryRuntimeSink } from "../../trajectory/runtime-store-writer.js";
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
 import { withEngineStoreAdmission } from "./admission-scope.js";
@@ -169,6 +172,81 @@ describe.skipIf(!mixedAgentConnection)("trajectory writer admission", () => {
       release.resolve();
       await Promise.allSettled([flush]);
       await observer.end();
+    }
+  });
+
+  it("keeps a flush invocation prefix before intervening maintenance", async () => {
+    const a = await fixture();
+    const observer = await connect();
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const work: Promise<unknown>[] = [];
+    const held = runOpenClawAgentWriteAdmission(a.options, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    work.push(held);
+    try {
+      await entered.promise;
+      const earlier = a.sink.flush();
+      work.push(earlier);
+      const atMaintenance = runOpenClawAgentWriteAdmission(a.options, () => a.rows(observer));
+      work.push(atMaintenance);
+      const later = { ...a.event, type: "after-maintenance-reservation" };
+      a.sink.write(later, JSON.stringify(later));
+      const following = a.sink.flush();
+      work.push(following);
+      release.resolve();
+      const [rows] = await Promise.all([atMaintenance, earlier, following, held]);
+      expect(rows).toEqual([{ event: a.event }]);
+      expect(await a.rows(observer)).toEqual([{ event: a.event }, { event: later }]);
+    } finally {
+      release.resolve();
+      await Promise.allSettled(work);
+      await observer.end();
+    }
+  });
+
+  it("keeps an earlier prepared maintenance acquisition ahead of trajectory discovery", async () => {
+    const a = await fixture();
+    const observer = await connect();
+    const execution = await executionOwner.captureOpenClawAgentDatabaseExecutionAsync(a.options);
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const selected = createDeferredCore();
+    const work: Promise<unknown>[] = [];
+    const capture = executionOwner.captureOpenClawAgentDatabaseExecutionAsync;
+    using discovery = vi
+      .spyOn(executionOwner, "captureOpenClawAgentDatabaseExecutionAsync")
+      .mockImplementationOnce(async (...args) => {
+        await selected.promise;
+        return capture(...args);
+      });
+    const maintenance = runOpenClawAgentPreparedWriteAdmission(
+      async () => {
+        entered.resolve();
+        await release.promise;
+        selected.resolve();
+        return { options: a.options, identity: execution.capturedIdentity };
+      },
+      () => a.rows(observer),
+    );
+    work.push(maintenance);
+    try {
+      await entered.promise;
+      const flush = a.sink.flush();
+      work.push(flush);
+      release.resolve();
+      const [rows] = await Promise.all([maintenance, flush]);
+      expect(discovery).toHaveBeenCalledOnce();
+      expect(rows).toEqual([]);
+      expect(await a.rows(observer)).toEqual([{ event: a.event }]);
+    } finally {
+      release.resolve();
+      selected.resolve();
+      await Promise.allSettled(work);
+      await observer.end();
+      await execution.release();
     }
   });
 
