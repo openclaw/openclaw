@@ -646,24 +646,28 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
     },
     security: discordSecurityAdapter,
     threading: {
-      threadAddressing:"address",
-      discovery:{source:"native",scope:"guild"},
-      operations:{
-        create:"thread-create",
-        list:"thread-list",
-        reply:{
-          action:"thread-reply",
-          resolveTarget({target,threadId}) {
-            const normalized=normalizeDiscordMessagingTarget(target);
-            if (!normalized?.startsWith("channel:") ||
-              (threadId !== undefined && normalizeDiscordMessagingTarget(threadId) !== normalized)) {
-              throw new Error("Use the Discord thread ID as the target. Omit --thread-id or supply the same ID.");
+      threadAddressing: "address",
+      discovery: { source: "native", scope: "guild" },
+      operations: {
+        create: "thread-create",
+        list: "thread-list",
+        reply: {
+          action: "thread-reply",
+          resolveTarget({ target, threadId }) {
+            const normalized = normalizeDiscordMessagingTarget(target);
+            if (
+              !normalized?.startsWith("channel:") ||
+              (threadId !== undefined && normalizeDiscordMessagingTarget(threadId) !== normalized)
+            ) {
+              throw new Error(
+                "Use the Discord thread ID as the target. Omit --thread-id or supply the same ID.",
+              );
             }
-            return {target:normalized};
+            return { target: normalized };
           },
         },
-        archive:"thread-archive",
-        reopen:"thread-reopen",
+        archive: "thread-archive",
+        reopen: "thread-reopen",
       },
       matchesToolContextTarget: matchesDiscordToolContextTarget,
       resolveCurrentChannelId: resolveDiscordAttachedOutboundTarget,

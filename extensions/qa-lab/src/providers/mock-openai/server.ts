@@ -1342,6 +1342,23 @@ async function buildResponsesPayload(
       return buildAssistantEvents(String(missing.length));
     }
   }
+  if (
+    prompt ===
+    "Continue unfinished work from the current results. If nothing can advance, don’t repeat the status."
+  ) {
+    const checked = input.slice(0, -1);
+    const final = checked.at(-1);
+    if (
+      final?.role === "assistant" &&
+      final.phase !== "commentary" &&
+      hasToolOutput(checked) &&
+      QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE.test(
+        splitMockConversationContext(extractLastUserText(checked)).current,
+      )
+    ) {
+      return buildAssistantEvents("NO_REPLY");
+    }
+  }
   const isTelegramCurrentSessionStatusTurn =
     QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE.test(prompt) ||
     (hasCompletedToolOutput && QA_TELEGRAM_CURRENT_SESSION_STATUS_PROMPT_RE.test(allInputText));

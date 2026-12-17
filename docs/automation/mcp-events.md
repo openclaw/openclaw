@@ -206,7 +206,7 @@ changes the source never delivered and no longer retains.
 
 Pause or remove event automations before disabling the plugin. Before downgrading
 to a version that predates event schedules, remove those jobs using the current
-version and check the target release's [database compatibility](/reference/database-schemas/storage-changes#preflight-a-target-release)
+version and check the target release's [database compatibility](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#preflight-a-target-release)
 against a copied state database. Removing event jobs does not undo database
 schema upgrades. If the target release rejects the newer schema, restore a
 compatible pre-upgrade backup instead of opening the upgraded state with it.

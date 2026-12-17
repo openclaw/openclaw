@@ -18,12 +18,18 @@ import {
   normalizeTelegramOutboundTarget,
   parseTelegramTarget,
 } from "./targets.js";
-import { listBindingsForAccount } from "./thread-bindings-state.js";
+import {
+  configuredBindingPeersForAccount,
+  listBindingsForAccount,
+} from "./thread-bindings-state.js";
+import { resolveTelegramAccountBotId } from "./token.js";
 import {
   buildTelegramConversationId,
   resolveTelegramDeliveryThread,
   resolveTelegramTargetThread,
+  telegramTargetForAccount,
 } from "./topic-conversation.js";
+import { readTelegramTopicDeletions, telegramTopicDeletionKey } from "./topic-discovery-state.js";
 
 export async function prepareTelegramConversationRouteOwnersAsync(
   inputs: readonly Parameters<
@@ -34,16 +40,25 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   >[1],
   scope: "effective" | "explicit" = "effective",
 ) {
+  const topicKeys = new Set<string>();
   const prepared = inputs.map((params) => {
     const conversation = params.conversation;
-    const target = parseTelegramTarget(conversation.target?.trim() || conversation.peerId);
+    const accountId = normalizeAccountId(params.accountId);
+    const address = telegramTargetForAccount(
+      conversation.target?.trim() || conversation.peerId,
+      accountId,
+    );
+    const peerId = telegramTargetForAccount(conversation.peerId, accountId);
+    if (!address || peerId === undefined) {
+      return null;
+    }
+    const target = parseTelegramTarget(address);
     const chatId = target.chatId.trim();
     if (!chatId) {
       return null;
     }
     const threadSpec = resolveTelegramTargetThread(target, conversation.threadId);
-    const peer =
-      conversation.kind === "direct" ? parseTelegramTarget(conversation.peerId) : undefined;
+    const peer = conversation.kind === "direct" ? parseTelegramTarget(peerId) : undefined;
     if (
       peer?.messageThreadId !== undefined &&
       (peer.chatId !== chatId ||
@@ -52,7 +67,6 @@ export async function prepareTelegramConversationRouteOwnersAsync(
     ) {
       return null;
     }
-    const accountId = normalizeAccountId(params.accountId);
     const accountConfig = mergeTelegramAccountConfig(params.cfg, accountId);
     if (
       params.cfg.channels?.telegram?.enabled === false ||
@@ -60,6 +74,20 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       !hasTelegramAccountConfig(params.cfg, accountId)
     ) {
       return null;
+    }
+    let deletionKey: string | undefined;
+    if (
+      scope === "effective" &&
+      threadSpec.id !== undefined &&
+      isNumericTelegramChatId(chatId) &&
+      (threadSpec.scope === "forum" || threadSpec.scope === "dm")
+    ) {
+      const direct = threadSpec.scope === "dm";
+      const botId = direct ? resolveTelegramAccountBotId(params.cfg, accountId) : undefined;
+      if (!direct || botId) {
+        deletionKey = telegramTopicDeletionKey(accountId, chatId, threadSpec.id, botId);
+        topicKeys.add(deletionKey);
+      }
     }
     const { topicConfig } = resolveTelegramScopedGroupConfig(accountConfig, chatId, threadSpec.id);
     const routeInspection = prepareTelegramConversationRouteInspection({
@@ -72,6 +100,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       topicAgentId: topicConfig?.agentId,
     });
     return {
+      deletionKey,
       conversation: routeInspection.conversation,
       resolve(inspection: ConversationBindingInspection) {
         const result = routeInspection.resolve(inspection);
@@ -106,6 +135,12 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       },
     };
   });
+  const deleted = await readTelegramTopicDeletions([...topicKeys]);
+  for (const [index, item] of prepared.entries()) {
+    if (item?.deletionKey && deleted.has(item.deletionKey)) {
+      prepared[index] = null;
+    }
+  }
   const inspect = await inspectBindings(
     prepared.flatMap((item) => (item ? [item.conversation] : [])),
   );
@@ -128,8 +163,9 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
   const chats = new Map<string, { scope: string; topics: Set<string> }>();
   const wildcardKinds = new Set<"group" | "direct">();
   const include = (target: string) => {
-    const parsed = parseTelegramTarget(target);
-    if (!isNumericTelegramChatId(parsed.chatId)) {
+    const address = telegramTargetForAccount(target, accountId);
+    const parsed = address ? parseTelegramTarget(address) : undefined;
+    if (!parsed || !isNumericTelegramChatId(parsed.chatId)) {
       return;
     }
     const chat = chats.get(parsed.chatId) ?? { scope: parsed.chatId, topics: new Set<string>() };
@@ -140,17 +176,11 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
     chats.set(parsed.chatId, chat);
   };
 
-  for (const { match, type } of cfg.bindings ?? []) {
-    if (
-      match.channel.trim().toLowerCase() === "telegram" &&
-      (match.accountId?.trim() === "*" || normalizeAccountId(match.accountId) === accountId) &&
-      match.peer?.id
-    ) {
-      if (type !== "acp" && match.peer.id.trim() === "*") {
-        wildcardKinds.add(match.peer.kind === "channel" ? "group" : match.peer.kind);
-      } else {
-        include(match.peer.id);
-      }
+  for (const { peer, type } of configuredBindingPeersForAccount(cfg, accountId)) {
+    if (type !== "acp" && peer.id.trim() === "*") {
+      wildcardKinds.add(peer.kind === "channel" ? "group" : peer.kind);
+    } else {
+      include(peer.id);
     }
   }
   for (const [kind, section] of [

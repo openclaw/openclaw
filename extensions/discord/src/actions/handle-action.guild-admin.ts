@@ -170,16 +170,16 @@ export async function tryHandleDiscordMessageActionGuildAdmin(params: {
       throw new Error("Thread management requires a Discord sender or a direct operator.");
     }
     const targets = ["channelId", "to", "target", "threadId"].flatMap((key) => {
-      const target = readStringParam(actionParams,key);
+      const target = readStringParam(actionParams, key);
       return target ? [resolveDiscordChannelId(target)] : [];
     });
     if (new Set(targets).size !== 1) {
       throw new Error("Choose one explicit Discord thread ID to archive or reopen.");
     }
     return await runAction("channelEdit", {
-      channelId:targets[0],
-      archived:action==="thread-archive",
-      requireThread:true,
+      channelId: targets[0],
+      archived: action === "thread-archive",
+      requireThread: true,
       ...sender,
     });
   }

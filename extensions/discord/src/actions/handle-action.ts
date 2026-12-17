@@ -282,6 +282,9 @@ async function dispatchDiscordMessageAction(
       messageId,
       emoji,
       remove,
+      ...(params.trackToolCalls === true || params.track_tool_calls === true
+        ? { trackToolCalls: true }
+        : {}),
     });
   }
 
@@ -379,7 +382,10 @@ async function dispatchDiscordMessageAction(
   }
 
   if (action === "sticker") {
-    const to = readStringParam(params, "to", { required: true });
+    const to = resolveDiscordAttachedOutboundTarget({
+      to: readTarget(["to", "target"]),
+      threadId: readStringParam(params, "threadId"),
+    });
     const stickerIds =
       readStringArrayParam(params, "stickerId", {
         required: true,

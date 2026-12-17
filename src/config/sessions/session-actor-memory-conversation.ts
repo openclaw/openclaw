@@ -41,8 +41,11 @@ function registerIdentities(
     if (preserveExisting && previous) {
       continue;
     }
+    // Keep the same address-only rediscovery policy as the SQLite catalogue.
+    const saved = previous?.identity;
+    const keepImport = saved?.metadata?.threadSource === "imported" && !identity.label && !identity.metadata;
     shared.catalog.set(identity.conversationRef, {
-      identity: structuredClone(identity),
+      identity: structuredClone(keepImport ? { ...identity, label: saved.label, metadata: saved.metadata } : identity),
       firstSeenAt: previous?.firstSeenAt ?? now,
       lastSeenAt: now,
     });

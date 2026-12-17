@@ -418,6 +418,8 @@ jobs:
           UPGRADE_SURVIVOR_SCENARIOS: ${{ (inputs.run_release_soak || inputs.release_profile == 'stable' || inputs.release_profile == 'full') && 'reported-issues' || '' }}
           TARGET_CONTEXT_REF: ${{ inputs.target_context_ref }}
           ALLOW_UNRELEASED_CHANGELOG: ${{ inputs.allow_unreleased_changelog || (inputs.target_context_ref == '' && (inputs.ref == 'main' || inputs.ref == 'refs/heads/main')) }}
+          # A separately pinned admission verifier must understand the narrower seal.
+          PACKAGE_ONLY: ${{ inputs.rerun_group == 'build-only' && (steps.publication_dispatch.outputs.qualification_admission_json == '' || steps.tooling_identity.outputs.package_only_supported == 'true') }}
           PACKAGE_PUBLISHED: ${{ inputs.release_package_spec != '' }}
           RELEASE_PACKAGE_SPEC: ${{ inputs.release_package_spec }}
           PACKAGE_ACCEPTANCE_PACKAGE_SPEC: ${{ inputs.package_acceptance_package_spec }}
@@ -455,6 +457,7 @@ jobs:
             --argjson allowUnreleasedChangelog "$ALLOW_UNRELEASED_CHANGELOG" \
             --argjson packagePublished "$PACKAGE_PUBLISHED" \
             --arg sharedImagePolicy "no-push-artifact" \
+            --argjson packageOnly "${PACKAGE_ONLY:-false}" \
             '$ARGS.named' > "$input"
           result="$(
             node workflow/scripts/full-release-candidate-contract.mjs request \

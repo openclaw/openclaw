@@ -11,7 +11,7 @@ import {
 import type { OutboundReplyFacts } from "../../channels/message/types.js";
 import { normalizeConversationReadInvocationOrigin } from "../../channels/plugins/conversation-read-origin.js";
 import { dispatchChannelMessageAction } from "../../channels/plugins/message-action-dispatch.js";
-import { resolveChannelMessageActionFacts } from "../../channels/plugins/message-action-names.js";
+import { resolveActionThreadTarget } from "../../channels/plugins/thread-actions.js";
 import type {
   ChannelId,
   ChannelMessageActionName,
@@ -212,6 +212,7 @@ export async function executeGatewayAction(
   if (
     params.action === "thread-list" &&
     conversationReadOrigin === "direct-operator" &&
+    normalizeOptionalString(ctx.params.to) &&
     channelPlugin.directory?.prepareThreadListing
   ) {
     const { listKnownThreads } = await import("./message-thread-directory.js");
@@ -248,10 +249,13 @@ export async function executeGatewayAction(
     };
     const runtime = await loadMessageGatewayRuntime();
     const gateway = resolveOutboundMessageGatewayOptions(messageGateway);
-    const asOwner = isDirectMessageOperator(ctx.input) &&
-      gateway.mode === "cli" && gateway.clientName === "cli" &&
+    const asOwner =
+      isDirectMessageOperator(ctx.input) &&
+      gateway.mode === "cli" &&
+      gateway.clientName === "cli" &&
       !agentRuntimeIdentityToken &&
-      ctx.input.senderIsOwner === true && channelPlugin.actions?.requiresDirectOperatorOwner?.(params.action);
+      ctx.input.senderIsOwner === true &&
+      channelPlugin.actions?.requiresDirectOperatorOwner?.(params.action);
     const timeoutMs =
       actionParams.action === "send"
         ? Math.min(gateway.timeoutMs, MESSAGE_ACTION_INITIAL_SEND_TIMEOUT_MAX_MS)
@@ -269,7 +273,9 @@ export async function executeGatewayAction(
     ) =>
       messageGateway?.request
         ? messageGateway.request<R>(options, requestContext)
-        : asOwner ? runtime.callGateway<R>({...options,scopes:[ADMIN_SCOPE]}) : runtime.callGatewayLeastPrivilege<R>(options);
+        : asOwner
+          ? runtime.callGateway<R>({ ...options, scopes: [ADMIN_SCOPE] })
+          : runtime.callGatewayLeastPrivilege<R>(options);
     try {
       payload = await runWithSessionSourceScope(
         assertDirectAdapterHandoff,
@@ -353,7 +359,7 @@ export async function executeMessagePoll(ctx: ResolvedActionContext): Promise<Me
     cfg,
     channel,
     action,
-    target: resolveThreadContextTarget(to, resolvedThreadId, channelPlugin.threading),
+    target: resolveThreadContextTarget(to, resolvedThreadId, channelPlugin.threading) ?? to,
     toolContext: input.toolContext,
     accountId,
     agentId,
@@ -493,8 +499,8 @@ export async function executeMessagePlugin(
 
   const targetForThreading =
     normalizeOptionalString(params.to) ?? normalizeOptionalString(params.channelId) ?? "";
-  const threadTarget = resolveChannelMessageActionFacts(action)?.threadTarget;
-  if (targetForThreading && threadTarget !== "explicit" && threadTarget !== "no-inherit") {
+  const threadTarget = resolveActionThreadTarget(action, channelPlugin.threading);
+  if (targetForThreading && (!threadTarget || threadTarget === "delivery")) {
     resolveAndApplyOutboundThreadId(params, {
       cfg,
       to: targetForThreading,

@@ -186,7 +186,7 @@ does not force the legacy `response_format` parameter on custom endpoints.
 | OpenRouter image generation                      | `openrouter/google/gemini-3.1-flash-image-preview`                                                  | `OPENROUTER_API_KEY`                           |
 | LiteLLM image generation                         | `litellm/gpt-image-2`                                                                               | `LITELLM_API_KEY`                              |
 | Microsoft Foundry MAI image generation           | `microsoft-foundry/<deployment-name>`                                                               | `AZURE_OPENAI_API_KEY` or Entra ID             |
-| Google Gemini image generation                   | `google/gemini-nano-banana-2.1`                                                                     | `GEMINI_API_KEY` or `GOOGLE_API_KEY`           |
+| Google Gemini image generation                   | `google/gemini-nano-banana-2.1` (default), `google/gemini-nano-banana-3`                            | `GEMINI_API_KEY` or `GOOGLE_API_KEY`           |
 
 The same tool handles text-to-image and reference-image editing. Use `image`
 for one reference or `images` for multiple. For Krea 2 models on fal, those

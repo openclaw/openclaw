@@ -309,24 +309,24 @@ type ChannelDirectoryListParams = {
 };
 
 export type ChannelThreadListing = {
-    parent: string;
-    entries: readonly ChannelDirectoryEntry[];
-    resolveImport?: (
-      entries: readonly { id: string; name?: string }[],
-    ) => Promise<ChannelDirectoryEntry[]>;
-    resolve: (conversation: { target: string; threadId?: string }) =>
-      | {
-          target: string;
-          threadId: string;
-          name?: string;
-          source?: "configured" | "binding" | "observed" | "imported";
-          observedAt?: number;
-          closed?: boolean;
-          hidden?: boolean;
-        }
-      | undefined;
-    onRegistered?: () => Promise<void>;
-    notice?: (params: { operatorId: string }) => Promise<string | undefined>;
+  parent: string;
+  entries: readonly ChannelDirectoryEntry[];
+  resolveImport?: (
+    entries: readonly { id: string; name?: string }[],
+  ) => Promise<ChannelDirectoryEntry[]>;
+  resolve: (conversation: { target: string; threadId?: string }) =>
+    | {
+        target: string;
+        threadId: string;
+        name?: string;
+        source?: "configured" | "binding" | "observed" | "imported";
+        observedAt?: number;
+        closed?: boolean;
+        hidden?: boolean;
+      }
+    | undefined;
+  onRegistered?: () => Promise<void>;
+  notice?: (params: { operatorId: string }) => Promise<string | undefined>;
 };
 
 export type ChannelDirectoryAdapter = {
@@ -337,7 +337,6 @@ export type ChannelDirectoryAdapter = {
     parent: string;
     assertCurrent: () => void;
   }) => Promise<ChannelThreadListing>;
-  /** Settle a displayed notice without repeating discovery or replaying its cursor. */
   acknowledgeThreadNotice?: (params: {
     cfg: OpenClawConfig;
     accountId: string;

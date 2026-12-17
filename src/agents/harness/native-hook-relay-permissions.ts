@@ -5,6 +5,7 @@ import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { isApprovalNotFoundError } from "../../infra/approval-errors.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import {
+  formatSystemRunBindingRecovery,
   prepareSystemRunMutableFileBinding,
   revalidateSystemRunMutableFileBinding,
   type SystemRunMutableFileBinding,
@@ -224,7 +225,11 @@ export async function runNativeHookRelayPermissionRequest(params: {
   const mutableFileBinding = await prepareNativeHookMutableFileBinding(request);
   params.registration.assertActive?.();
   if (!mutableFileBinding.ok) {
-    return codexResponses.renderPermissionDecisionResponse("deny", mutableFileBinding.message);
+    const recovery = formatSystemRunBindingRecovery(mutableFileBinding.message);
+    return codexResponses.renderPermissionDecisionResponse(
+      "deny",
+      recovery ? `${mutableFileBinding.message}. ${recovery}` : mutableFileBinding.message,
+    );
   }
   const approvalKey = nativeHookRelayPermissionApprovalKey({
     registration: params.registration,

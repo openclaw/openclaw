@@ -9,6 +9,24 @@ import {
 } from "./targets.js";
 
 describe("parseTelegramTarget", () => {
+  it("resolves legacy group prefixes before compact topic IDs", () => {
+    expect(parseTelegramTarget("group:123")).toEqual({ chatId: "123", chatType: "direct" });
+    expect(parseTelegramTarget("group:-1001:42")).toEqual({
+      chatId: "-1001",
+      chatType: "group",
+      messageThreadId: 42,
+    });
+    expect(parseTelegramTarget("group:-1001:direct-topic:42")).toEqual({
+      chatId: "-1001",
+      chatType: "group",
+      directMessagesTopicId: 42,
+    });
+    expect(parseTelegramTarget("@group:123")).toMatchObject({
+      chatId: "@group",
+      messageThreadId: 123,
+    });
+  });
+
   it("does not route unsafe topic suffixes", () => {
     expect(parseTelegramTarget("-1001234567890:9007199254740992")).toEqual({
       chatId: "-1001234567890:9007199254740992",
@@ -26,6 +44,7 @@ describe("hasRejectedTelegramTopic", () => {
     for (const target of [
       "-1001234567890:topic:0",
       "-1001234567890:0",
+      "group:-1001:topic:0",
       "telegram:group:-1001234567890:topic:0",
       "@fixture:topic:0",
     ]) {

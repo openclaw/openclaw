@@ -32,6 +32,26 @@ describe("normalizeMessageActionInput", () => {
     currentMessageId: "thread",
   };
 
+  it("shares the inherited thread with reservation unless the send requests the parent", () => {
+    const resolveAutoThreadId = vi.fn(() => "77");
+    const normalize = (args: Record<string, unknown>) =>
+      normalizeMessageActionInput(
+        makeInput("send", args, {
+          ...context("parent", "forum"),
+          route: { cfg: {}, accountId: "builds" },
+          threading: { resolveCurrentChannelId: ({ to }) => to, resolveAutoThreadId },
+        }),
+      );
+    expect(normalize({})).toMatchObject({ to: "parent", threadId: "77" });
+    expect(normalize({ topLevel: true })).not.toHaveProperty("threadId");
+    expect(normalize({ threadId: null }).threadId).toBeNull();
+    expect(normalize({ threadId: 88 }).threadId).toBe("88");
+    expect(resolveAutoThreadId).toHaveBeenCalledOnce();
+    expect(resolveAutoThreadId).toHaveBeenCalledWith(
+      expect.objectContaining({ to: "parent", accountId: "builds" }),
+    );
+  });
+
   it("normalizes destination spellings with the same precedence as parameter readers", () => {
     const normalize = (args: Record<string, unknown>) =>
       normalizeMessageActionInput({
@@ -69,30 +89,33 @@ describe("normalizeMessageActionInput", () => {
     },
   );
 
-  it.each(["thread-close", "thread-archive", "thread-reopen", "thread-hide", "thread-unhide"] as const)(
-    "requires explicit and consistent destinations for %s",
-    (action) => {
-      const normalize = (args: Record<string, unknown>) =>
-        normalizeMessageActionInput({ action, args, toolContext: routedThreadContext });
-      expect(() => normalize({})).toThrow(/target/i);
-      expect(() => normalize({ target: "T1", channelId: "T2" })).toThrow(/conflicting/);
-      expect(() => normalize({ to: "T1", channel_id: "T2" })).toThrow(/conflicting/);
-      expect(() => normalize({ target: "C1", threadId: 6, thread_id: "7" })).toThrow(/conflicting/);
-      expect(() => normalize({ target: "C1", thread_id: { id: 7 } })).toThrow(/string or number/);
-      expect(normalize({ target: "C1:topic:77", threadId: null, thread_id: 88 })).toMatchObject({
-        to: "C1:topic:77",
-        threadId: "88",
-      });
-      expect(normalize({ channelId: null, channel_id: "C1", threadId: "77" })).toMatchObject({
-        to: "C1",
-        threadId: "77",
-      });
-      expect(normalize({ target: "C1", thread_id: "7" })).toMatchObject({
-        to: "C1",
-        threadId: "7",
-      });
-    },
-  );
+  it.each([
+    "thread-close",
+    "thread-archive",
+    "thread-reopen",
+    "thread-hide",
+    "thread-unhide",
+  ] as const)("requires explicit and consistent destinations for %s", (action) => {
+    const normalize = (args: Record<string, unknown>) =>
+      normalizeMessageActionInput({ action, args, toolContext: routedThreadContext });
+    expect(() => normalize({})).toThrow(/target/i);
+    expect(() => normalize({ target: "T1", channelId: "T2" })).toThrow(/conflicting values for target, channelId\. Pass one field or use matching IDs/);
+    expect(() => normalize({ to: "T1", channel_id: "T2" })).toThrow(/conflicting values for to, channel_id\./);
+    expect(() => normalize({ target: "C1", threadId: 6, thread_id: "7" })).toThrow(/conflicting values for threadId, thread_id\. Pass one field or use matching IDs/);
+    expect(() => normalize({ target: "C1", thread_id: { id: 7 } })).toThrow(/string or number/);
+    expect(normalize({ target: "C1:topic:77", threadId: null, thread_id: 88 })).toMatchObject({
+      to: "C1:topic:77",
+      threadId: "88",
+    });
+    expect(normalize({ channelId: null, channel_id: "C1", threadId: "77" })).toMatchObject({
+      to: "C1",
+      threadId: "77",
+    });
+    expect(normalize({ target: "C1", thread_id: "7" })).toMatchObject({
+      to: "C1",
+      threadId: "7",
+    });
+  });
 
   it("keeps guild queries untargeted and passes an explicit parent through for a topic listing", () => {
     const normalize = (args: Record<string, unknown>) =>
