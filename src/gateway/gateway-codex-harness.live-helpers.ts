@@ -3,6 +3,11 @@ import { splitShellArgs } from "../utils/shell-argv.js";
 
 export const CODEX_HARNESS_MAX_LARGE_OUTPUT_BYTES = 800_000;
 
+// Codex 0.178.0 ships Luna with V1 children. Only the isolated takeover needs V2.
+export function resolveCodexHarnessProbeModel(modelKey: string, probe: "ordinary" | "native") {
+  return probe === "native" && modelKey === "openai/gpt-5.6-luna" ? "openai/gpt-5.6-sol" : modelKey;
+}
+
 export function shouldUseCodexHarnessSubagentOnlyFastPath(params: {
   chatImageProbe: boolean;
   codeModeOnly: boolean;

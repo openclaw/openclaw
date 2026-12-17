@@ -70,6 +70,7 @@ import {
   isExpectedYieldedAgentTimeout,
   isRetryableCodexHarnessLiveError,
   isStrictExpectedCodexModelsCommandText,
+  resolveCodexHarnessProbeModel,
   shouldUseCodexHarnessSubagentOnlyFastPath,
 } from "./gateway-codex-harness.live-helpers.js";
 import {
@@ -2291,7 +2292,11 @@ describeLive("gateway live (Codex harness)", () => {
     "refuses takeover of a native child without displacing its parent or losing earlier results",
     () =>
       runNativeChildTakeoverProbe({
-        modelKey: process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL,
+        modelKey: resolveCodexHarnessProbeModel(
+          process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL,
+          "native",
+        ),
+        expectedEffort: resolveCodexHarnessExpectedAppServerEffort,
         authMode: CODEX_HARNESS_AUTH_MODE,
         timeoutMs: CODEX_HARNESS_REQUEST_TIMEOUT_MS,
         thinking: CODEX_HARNESS_THINKING,
@@ -2310,7 +2315,10 @@ describeLive("gateway live (Codex harness)", () => {
       ? "recalls a failed command through compact session history"
       : "runs gateway agent turns through the plugin-owned Codex app-server harness",
     async () => {
-      const modelKey = process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL;
+      const modelKey = resolveCodexHarnessProbeModel(
+        process.env.OPENCLAW_LIVE_CODEX_HARNESS_MODEL ?? DEFAULT_CODEX_MODEL,
+        "ordinary",
+      );
       const token = `test-${randomUUID()}`;
       const instance = await createCodexHarnessLiveInstance(token, CODEX_HARNESS_AUTH_MODE);
       const { configPath, port } = instance;
