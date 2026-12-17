@@ -112,7 +112,7 @@ function createObservedTool(
 describe("computer targeted action observations", () => {
   beforeEach(resetComputerToolMocks);
 
-  it("uses one text observation for a named batch and keeps explicit window screenshots available", async () => {
+  it("keeps window screenshots by default and supports text-only reads for batches", async () => {
     const computerUse = v2Descriptor(["get_window_state", "run_steps", "bring_to_front"]);
     let reads = 0;
     const invoke = vi.fn<ComputerToolTransport["invoke"]>(async ({ commandParams }) => {
@@ -131,7 +131,11 @@ describe("computer targeted action observations", () => {
     });
     const windowRef = "editor";
     const observationId = "observation-1";
-    const initial = await tool.execute("read", { action: "get_window_state", windowRef });
+    const initial = await tool.execute("read", {
+      action: "get_window_state",
+      windowRef,
+      includeScreenshot: false,
+    });
     expect(initial.content.some((b) => b.type === "image")).toBe(false);
     const steps = [{ click: "Save", role: "button" }, { type: " title " }];
     await expect(
@@ -162,15 +166,7 @@ describe("computer targeted action observations", () => {
       steps,
     });
     expect(failed.details).toMatchObject({ ok: false, result: { details: { failedStep: 1 } } });
-    expect(invoke.mock.calls.at(-1)?.[0].commandParams).toMatchObject({
-      action: "get_window_state",
-      includeScreenshot: false,
-    });
-    const image = await tool.execute("pixels", {
-      action: "get_window_state",
-      windowRef,
-      includeScreenshot: true,
-    });
+    const image = await tool.execute("pixels", { action: "get_window_state", windowRef });
     expect(image.content.some((b) => b.type === "image")).toBe(true);
   });
 

@@ -51,6 +51,8 @@ type CuaWindowTarget = {
 };
 
 type CuaElementTarget = {
+  label?: string;
+  role?: string;
   elementIndex: number;
   elementToken?: string;
   snapshotId?: string;

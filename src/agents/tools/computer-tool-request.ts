@@ -264,7 +264,7 @@ export function buildComputerActParams(params: {
       };
       if (!validateComputerActParams(batch) || input.deliveryMode !== undefined) {
         throw new Error(
-          "run_steps needs windowRef, observationId and 1–64 named clicks or text entries. Use bring_to_front first for focused editing.",
+          "run_steps needs windowRef, observationId and 1–64 named clicks or text entries. Omit deliveryMode. Use bring_to_front first for focused editing.",
         );
       }
       return batch;

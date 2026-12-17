@@ -106,7 +106,6 @@ function buildComputerToolDescription(
   const hasAction = (action: ComputerUseV2ActionName) => capabilities.actions.includes(action);
   const hasAnyAction = (actions: readonly ComputerUseV2ActionName[]) => actions.some(hasAction);
   const hasWindowState = hasAction("get_window_state");
-  const hasSteps = hasAction("run_steps");
   const hasImageObservation = capabilities.observations.includes("image");
   const hasAccessibilityObservation = capabilities.observations.includes("accessibility");
   const hasMutation = hasAnyAction(MUTATION_ACTIONS);
@@ -147,36 +146,38 @@ function buildComputerToolDescription(
       ? "`screenshot` and `wait` capture the desktop and return frameId; they do not accept window or browser targets."
       : "",
     hasWindowState && hasAction("list_windows") ? "Use `list_windows` to obtain windowRef." : "",
-    hasSteps
-      ? 'Read controls with get_window_state(windowRef). Request includeScreenshot:true for pixels. Use run_steps with that windowRef and observationId for one or more actions in order, e.g. steps:[{"click":"Save","role":"button"},{"type":"Notes"}]. Use full control names and roles from the latest view. A failed step stops the batch. Check the result before continuing and never blindly repeat input.'
-      : hasWindowState && hasImageObservation && hasAccessibilityObservation
-        ? "Observe first with `get_window_state` using windowRef: it returns the window image, accessibility, and observationId for window input; ground the target on both image and accessibility."
-        : hasWindowState
-          ? `Observe first with \`get_window_state\` and ground on its advertised ${[
-              ...(hasImageObservation ? ["image"] : []),
-              ...(hasAccessibilityObservation ? ["accessibility"] : []),
-            ].join(" and ")} data.`
-          : "",
+    hasWindowState && hasImageObservation && hasAccessibilityObservation
+      ? "Observe first with `get_window_state` using windowRef: it returns the window image, accessibility, and observationId for window input; ground the target on both image and accessibility."
+      : hasWindowState
+        ? `Observe first with \`get_window_state\` and ground on its advertised ${[
+            ...(hasImageObservation ? ["image"] : []),
+            ...(hasAccessibilityObservation ? ["accessibility"] : []),
+          ].join(" and ")} data.`
+        : "",
+    hasAction("run_steps")
+      ? 'When labels suffice, get_window_state with includeScreenshot:false skips capture. Use run_steps with windowRef and observationId, omitting deliveryMode, for ordered steps like [{"click":"Search","role":"button"},{"type":"notes"}]. Each click must match one exact label and role in that view. Execution stops on failure. Read the window again for pixels.'
+      : "",
     hasWindowState && hasAccessibilityObservation && hasAction("get_accessibility_tree")
       ? "Use `get_accessibility_tree` for unfiltered desktop discovery. For a window subtree or `query`, `depth`, and `maxElements` filters, use `get_window_state` with `windowRef`."
       : "",
-    !hasSteps && targetOrder.length > 0 ? `Target order: ${targetOrder.join(" > ")}.` : "",
+    targetOrder.length > 0 ? `Target order: ${targetOrder.join(" > ")}.` : "",
     hasWindowPixelTarget
       ? "Window inputs follow `details.coordinateSpace`: `image-pixels` uses the delivered image; accessibility bounds retain provider-native units."
       : "",
-    hasSteps && hasAction("bring_to_front")
+    hasBackground && hasForeground
+      ? 'For single window actions, try `deliveryMode:"background"` first. Use foreground only if refused or ineffective.'
+      : hasBackground
+        ? 'For window input, use the advertised `deliveryMode:"background"` path.'
+        : "",
+    hasAction("run_steps") && hasAction("bring_to_front")
       ? "Use bring_to_front before formatting text in an inactive window. Background controls can report success without changing the document."
-      : hasBackground && hasForeground
-        ? 'For window input, use `deliveryMode:"background"` first. Escalate to foreground only after that attempt reports ineffective or refused.'
-        : hasBackground
-          ? 'For window input, use the advertised `deliveryMode:"background"` path.'
-          : "",
+      : "",
     hasAction("hold_key")
       ? "Use `hold_key` for a bounded keyboard hold when sustained input is needed."
       : hasAction("key")
         ? "This computer supports key taps only; sustained keyboard input is unavailable."
         : "",
-    hasMutation && !hasSteps
+    hasMutation
       ? 'Result precedence is `effect:"confirmed"` > `unverifiable` > `suspected_noop`; action evidence alone does not prove the user\'s goal. Re-observe before another mutation, and never blind-retry a mutation.'
       : "",
     hasWindowState && hasMutation
@@ -557,15 +558,9 @@ export function createComputerTool(options?: {
         if (!wireParams) {
           throw new Error(`Unknown action: ${action}`);
         }
-        const textFirst = resolved.capabilities?.actions.includes("run_steps");
         const actResult = await session.invokeComputerAct({
           resolved,
-          wireParams:
-            textFirst &&
-            wireParams.action === "get_window_state" &&
-            params.includeScreenshot === undefined
-              ? { ...wireParams, includeScreenshot: false }
-              : wireParams,
+          wireParams,
           toolCallId,
           signal,
         });
@@ -582,12 +577,7 @@ export function createComputerTool(options?: {
           if (observeWindow) {
             const observation = await session.invokeComputerAct({
               resolved,
-              wireParams: {
-                action: "get_window_state",
-                executionId,
-                windowRef,
-                ...(textFirst && !("x" in wireParams) ? { includeScreenshot: false } : {}),
-              },
+              wireParams: { action: "get_window_state", executionId, windowRef },
               toolCallId,
               purpose: "follow-up-observation",
               signal,

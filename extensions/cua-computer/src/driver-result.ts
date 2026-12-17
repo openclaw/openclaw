@@ -380,6 +380,8 @@ export function windowObservation(
     }
     const elementRef = issueElementRef(observation, {
       elementIndex: parsed.data.element_index,
+      label: parsed.data.label,
+      role: parsed.data.role,
       ...(parsed.data.element_token ? { elementToken: parsed.data.element_token } : {}),
       ...(snapshotId ? { snapshotId } : {}),
     });
@@ -441,6 +443,32 @@ export function windowObservation(
   };
 }
 
+function stepFailure(code: unknown) {
+  switch (code) {
+    case "background_unavailable":
+    case "background_occluded":
+    case "off_space_or_ax_unresolved":
+      return { code, recovery: "Check the window, then use a single foreground action if needed." };
+    case "no_focused_text_input":
+      return { code, recovery: "Focus a text field before typing." };
+    case "type_text_incomplete":
+      return { code, recovery: "Read the text field and enter only the missing text." };
+    case "desktop_locked":
+      return { code, recovery: "Ask the user to unlock the desktop before continuing." };
+    case "not_found":
+    case "ambiguous":
+    case "not_addressable":
+    case "stale_element_token":
+    case "element_outside_target_window":
+      return {
+        code,
+        recovery: "Read the window again and choose a current element or pixel target.",
+      };
+    default:
+      return { code: "step_failed", recovery: "Check the window before continuing." };
+  }
+}
+
 export function windowStepsResult(
   result: CuaToolResult,
   state: CuaFrameState,
@@ -454,7 +482,13 @@ export function windowStepsResult(
     ? { completed: batch.executed }
     : failed === undefined
       ? { error: "Batch failed. Check the window before continuing." }
-      : { completed: failed, failedStep: failed + 1 };
+      : {
+          completed: failed,
+          failedStep: failed + 1,
+          ...stepFailure(
+            Array.isArray(batch.steps) ? asOptionalRecord(batch.steps[failed])?.code : batch.code,
+          ),
+        };
   const observed = asOptionalRecord(asOptionalRecord(batch.observation)?.state);
   const view =
     observed?.pid === window.pid && observed.window_id === window.windowId

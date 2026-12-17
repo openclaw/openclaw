@@ -464,7 +464,23 @@ export async function handleWindowAct(
     }
     case "run_steps": {
       const { ref, target } = requireWindowTarget(driver, state, input);
-      resolveObservation(state, input.observationId!, ref);
+      const observation = resolveObservation(state, input.observationId!, ref);
+      const elements = [...observation.elements.values()];
+      const role = (value?: string) => value?.trim().toLowerCase().replace(/^ax/, "");
+      const steps = input.steps!.map((step, index) => {
+        if ("type" in step) {
+          return { type_text: { text: step.type } };
+        }
+        const matches = elements.filter(
+          (element) => element.label === step.click && role(element.role) === role(step.role),
+        );
+        if (matches.length !== 1 || !matches[0]?.elementToken) {
+          throw new Error(
+            `COMPUTER_INVALID_REQUEST: step ${index + 1} needs one exact label and role. No steps ran. Read the window again or use a single targeted click.`,
+          );
+        }
+        return { click: { element_token: matches[0].elementToken } };
+      });
       state.observation = undefined;
       const result = await callWindowTool(
         driver,
@@ -473,11 +489,7 @@ export async function handleWindowAct(
         {
           pid: target.pid,
           window_id: target.windowId,
-          steps: input.steps!.map((step) =>
-            "click" in step
-              ? { click: { role: step.role, name: step.click } }
-              : { type_text: { text: step.type } },
-          ),
+          steps,
           observe: { include_screenshot: false, tree_format: "both", since: null },
         },
         signal,

@@ -293,6 +293,10 @@ describe("cua-computer provider", () => {
           ok: false,
           executed: 2,
           failed_step: 1,
+          steps: [
+            { ok: true },
+            { ok: false, code: "background_unavailable", message: "native-element-token-7" },
+          ],
           observation: {
             state: {
               ...fixtures.windowState,
@@ -308,7 +312,7 @@ describe("cua-computer provider", () => {
     const plan = {
       windowRef,
       observationId,
-      steps: [{ type: " a " }, { click: "Save", role: "button" }, { type: "later" }],
+      steps: [{ click: "Body", role: "text field" }, { type: " a " }, { type: "later" }],
     };
     await expect(
       computer.send("run_steps", {
@@ -317,19 +321,32 @@ describe("cua-computer provider", () => {
       }),
     ).rejects.toThrow("COMPUTER_INVALID_REQUEST");
     expect(callTool).toHaveBeenCalledTimes(2);
+    await expect(
+      computer.send("run_steps", {
+        ...plan,
+        steps: [{ type: "early" }, { click: "Bo", role: "text field" }],
+      }),
+    ).rejects.toThrow("step 2");
+    expect(callTool).toHaveBeenCalledTimes(2);
     const batch = await computer.read("run_steps", plan);
     expectLastTool(callTool, "run_steps", {
       ...nativeWindow,
       steps: [
+        { click: elementToken },
         { type_text: { text: " a " } },
-        { click: { name: "Save", role: "button" } },
         { type_text: { text: "later" } },
       ],
       observe: { include_screenshot: false, tree_format: "both", since: null },
     });
     expect(batch).toMatchObject({
       ok: false,
-      details: { completed: 1, failedStep: 2, displayText: '- AXStaticText = "42"' },
+      details: {
+        completed: 1,
+        failedStep: 2,
+        code: "background_unavailable",
+        recovery: expect.stringContaining("foreground"),
+        displayText: '- AXStaticText = "42"',
+      },
     });
     expect(JSON.stringify(batch)).not.toContain("native-element-token-7");
     await expect(computer.send("run_steps", plan)).rejects.toThrow("COMPUTER_STALE_OBSERVATION");
