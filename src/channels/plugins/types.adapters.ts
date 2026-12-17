@@ -309,26 +309,24 @@ type ChannelDirectoryListParams = {
 };
 
 export type ChannelThreadListing = {
-    parent: string;
-    entries: readonly ChannelDirectoryEntry[];
-    resolveImport?: (entries: readonly {id: string; name?: string}[]) => Promise<ChannelDirectoryEntry[]>;
-    resolve: (conversation: { target: string; threadId?: string }) =>
-      | {
-          target: string;
-          threadId: string;
-          name?: string;
-          source?: "configured" | "binding" | "observed" | "imported";
-          observedAt?: number;
-          closed?: boolean;
-          hidden?: boolean;
-        }
-      | undefined;
-    onRegistered?: (assertCurrent: () => void) => Promise<void>;
-    notice?: (params: {
-      operatorId: string;
-      acknowledge: boolean;
-      assertCurrent: () => void;
-    }) => Promise<string | undefined>;
+  parent: string;
+  entries: readonly ChannelDirectoryEntry[];
+  resolveImport?: (
+    entries: readonly { id: string; name?: string }[],
+  ) => Promise<ChannelDirectoryEntry[]>;
+  resolve: (conversation: { target: string; threadId?: string }) =>
+    | {
+        target: string;
+        threadId: string;
+        name?: string;
+        source?: "configured" | "binding" | "observed" | "imported";
+        observedAt?: number;
+        closed?: boolean;
+        hidden?: boolean;
+      }
+    | undefined;
+  onRegistered?: () => Promise<void>;
+  notice?: (params: { operatorId: string }) => Promise<string | undefined>;
 };
 
 export type ChannelDirectoryAdapter = {
@@ -337,7 +335,15 @@ export type ChannelDirectoryAdapter = {
     accountId: string;
     agentId: string;
     parent: string;
+    assertCurrent: () => void;
   }) => Promise<ChannelThreadListing>;
+  acknowledgeThreadNotice?: (params: {
+    cfg: OpenClawConfig;
+    accountId: string;
+    parent: string;
+    operatorId: string;
+    assertCurrent: () => void;
+  }) => Promise<void>;
   self?: (params: {
     cfg: OpenClawConfig;
     accountId?: string | null;

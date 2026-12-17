@@ -12,6 +12,7 @@ import {
   normalizeConversationReadInvocationOrigin,
   type ConversationReadInvocationOrigin,
 } from "../../channels/plugins/conversation-read-origin.js";
+import type { CliThreadAction } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ChannelId,
@@ -85,7 +86,10 @@ export type MessageActionInput = Pick<
   requesterOrigin?: RequesterOrigin;
   senderIsOwner?: boolean;
   conversationReadOrigin?: ConversationReadInvocationOrigin;
-  threadImport?: NonNullable<import("../../../packages/gateway-protocol/src/schema/agent.js").ConversationListParams["threads"]>["import"];
+  threadImport?: NonNullable<
+    import("../../../packages/gateway-protocol/src/schema/agent.js").ConversationListParams["threads"]
+  >["import"];
+  cliThreadAction?: CliThreadAction;
   interactiveThreadListing?: boolean;
   workspaceDir?: string;
   /** @internal Captured creation readiness; never persisted or sent to channel adapters. */
@@ -132,6 +136,10 @@ export type MessageActionInput = Pick<
   inboundEventKind?: InboundEventKind;
   inboundAudio?: boolean;
 };
+
+export function requiresCoreMessageDelivery(input: MessageActionInput) {
+  return input.forceCoreDelivery === true || input.requireQueuePersistence === true;
+}
 
 export function messageActionRequesterMediaContext(input: MessageActionInput) {
   return {

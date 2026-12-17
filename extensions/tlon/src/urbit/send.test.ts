@@ -53,7 +53,7 @@ describe("sendDm", () => {
       },
     });
     expect(result.receipt.threadId).toBeUndefined();
-    expect(result.receipt.parts[0]?.raw).toMatchObject({conversationId:"club:0v1.abcde"});
+    expect(result.receipt.parts[0]?.raw).toMatchObject({ conversationId: "club:0v1.abcde" });
   });
 
   it("passes numeric group reply ids through aura formatting", async () => {

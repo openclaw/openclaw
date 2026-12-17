@@ -3,33 +3,28 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import type { SubscribeEmbeddedAgentSessionParams } from "../../src/agents/embedded-agent-subscribe.types.js";
 import type { AgentSessionEvent } from "../../src/agents/sessions/index.js";
+import { createPerfSourceLoader } from "../lib/perf-source-loader.ts";
 
 const { values } = parseArgs({
   options: { owner: { type: "string" }, retained: { type: "boolean", default: false } },
 });
 const ownerUrl = new URL("../../src/agents/embedded-agent-subscribe.handlers.ts", import.meta.url);
 const source = readFileSync(values.owner ?? ownerUrl, "utf8");
-let loaded = false;
+const sourceLoader = createPerfSourceLoader(ownerUrl, source);
 const hooks = registerHooks({
-  load(url, context, nextLoad) {
-    if (url !== ownerUrl.href) {
-      return nextLoad(url, context);
-    }
-    loaded = true;
-    return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
-  },
+  load: sourceLoader.load,
 });
 const { subscribeEmbeddedAgentSession } =
   await import("../../src/agents/embedded-agent-subscribe.js");
 const { sessionManagerReadTranscriptStart } =
   await import("../../src/agents/sessions/session-manager-current-turn.js");
 hooks.deregister();
-assert(loaded, "The selected event owner must be loaded");
+assert(sourceLoader.loaded, "The selected event owner must be loaded");
 
 const subscribers = 8;
 const eventsPerSubscriber = 1_000;

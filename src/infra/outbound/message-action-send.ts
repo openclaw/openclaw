@@ -33,6 +33,7 @@ import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
+import { parseThreadSessionSuffix } from "../../sessions/session-key-utils.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
@@ -48,6 +49,7 @@ import { isPathInside } from "../path-guards.js";
 import { throwIfAborted } from "./abort.js";
 import {
   messageActionRequesterMediaContext,
+  requiresCoreMessageDelivery,
   type MessageActionInput,
   type MessageActionResult,
   type ResolvedActionContext,
@@ -73,7 +75,9 @@ import {
 import {
   resolveAndApplyOutboundReplyToId,
   resolveAndApplyOutboundThreadId,
+  suppressesImplicitThreading,
 } from "./message-action-threading.js";
+import { resolveThreadContextTarget } from "./outbound-policy.js";
 import {
   executeSendAction,
   hasCorePresentationDelivery,
@@ -370,7 +374,10 @@ export async function buildMessagePayload(params: {
 
 const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 
-export async function executeMessageSend(ctx: ResolvedActionContext): Promise<MessageActionResult> {
+export async function executeMessageSend(
+  ctx: ResolvedActionContext,
+  gatewaySelectsAccount: boolean,
+): Promise<MessageActionResult> {
   const {
     cfg,
     params,
@@ -387,25 +394,28 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
   throwIfAborted(abortSignal);
   const action: ChannelMessageActionName = "send";
   const to = readToolStringParam(params, "to", { required: true });
+  const contextTarget = resolveThreadContextTarget(to, params.threadId, channelPlugin.threading);
   let sendPayload = await buildMessagePayload({
     actionParams: params,
     input,
     channel,
-    target: to,
+    target: contextTarget ?? to,
     accountId,
     agentId,
   });
 
-  const responsePrefix = resolveResponsePrefixTemplate(
-    resolveResponsePrefix(cfg, agentId ?? "", {
-      channel,
-      accountId: accountId ?? undefined,
-    }),
-    {
-      ...input.responsePrefixContext,
-      identityName: normalizeOptionalString(resolveAgentIdentity(cfg, agentId ?? "")?.name),
-    },
-  );
+  const responsePrefix = gatewaySelectsAccount
+    ? undefined
+    : resolveResponsePrefixTemplate(
+        resolveResponsePrefix(cfg, agentId ?? "", {
+          channel,
+          accountId: accountId ?? undefined,
+        }),
+        {
+          ...input.responsePrefixContext,
+          identityName: normalizeOptionalString(resolveAgentIdentity(cfg, agentId ?? "")?.name),
+        },
+      );
   const prefixHasUnresolvedVar =
     responsePrefix !== undefined && UNRESOLVED_PREFIX_VAR_PATTERN.test(responsePrefix);
   if (
@@ -428,6 +438,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
 
   const initialReply = resolveAndApplyOutboundReplyToId(params, {
     channel,
+    target: contextTarget,
     toolContext: input.toolContext,
     matchesToolContextTarget: channelPlugin.threading?.matchesToolContextTarget,
   });
@@ -448,7 +459,9 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
           agentId,
           accountId,
           target: to,
-          currentSessionKey: input.sourceReplySessionKey,
+          currentSessionKey: suppressesImplicitThreading(params)
+            ? parseThreadSessionSuffix(input.sourceReplySessionKey).baseSessionKey
+            : input.sourceReplySessionKey,
           resolvedTarget,
           replyToId: readToolStringParam(params, "replyTo"),
           threadId: resolvedThreadId,
@@ -539,8 +552,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
       accountId: input.sessionKey ? (input.requesterAccountId ?? accountId) : accountId,
     });
 
-  const requiresCoreDelivery =
-    input.forceCoreDelivery === true || input.requireQueuePersistence === true;
+  const requiresCoreDelivery = requiresCoreMessageDelivery(input);
   const usesGatewayAction =
     !requiresCoreDelivery &&
     Boolean(gateway) &&

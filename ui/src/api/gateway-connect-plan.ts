@@ -68,7 +68,7 @@ export type GatewayBrowserClientOptions = GatewayBrowserConnectOptions & {
 
 export type GatewayEventListener = (evt: EventFrame) => void;
 
-export type GatewayBrowserConnectOptions = {
+type GatewayBrowserConnectOptions = {
   includeSessionMessageBodies?: boolean;
   url: string;
   nativeConnectAuth?: NativeGatewayConnectAuth;

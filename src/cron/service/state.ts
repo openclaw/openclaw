@@ -34,7 +34,6 @@ import type {
   CronEvent,
   CronJob,
   CronNextCheckProposal,
-  CronScriptEvidence,
   CronJobCreate,
   CronJobPatch,
   CronRunDeliveryResult,
@@ -199,6 +198,7 @@ export type CronServiceDeps = {
   restoreDeferredSessionEvents?: (
     job: CronStoredJob,
     onOverflow?: () => void,
+    resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
   ) => Promise<(() => Promise<void>) | undefined>;
   deferredNoticeWarning?: (
     previous: CronStoredJob,
@@ -240,7 +240,6 @@ export type CronServiceDeps = {
       CronRunDeliveryResult & {
         outputText?: string;
         nextCheck?: CronNextCheckProposal;
-        scriptEvidence?: CronScriptEvidence;
       }
   >;
   runSessionEvent?: (params: {
@@ -565,7 +564,9 @@ export function emitCronDefinitionChanges(
       if (previousRevision === nextRevision) {
         inventoryChanged ||=
           previous.state.oneShotEnded !== next.state.oneShotEnded ||
-          previous.pendingOwnerProfileId !== next.pendingOwnerProfileId;
+          previous.pendingOwnerProfileId !== next.pendingOwnerProfileId ||
+          previous.state.review?.reviewedAtMs !== next.state.review?.reviewedAtMs ||
+          Boolean(previous.state.review?.offer) !== Boolean(next.state.review?.offer);
         continue;
       }
     }

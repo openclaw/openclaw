@@ -331,7 +331,19 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       ),
       message_id: optionalStringSchema("snake_case alias of messageId; same defaults."),
     }),
-    actions: ["react","reactions","read","edit","delete","unsend","pin","unpin","reply","thread-create","thread-reply"],
+    actions: [
+      "react",
+      "reactions",
+      "read",
+      "edit",
+      "delete",
+      "unsend",
+      "pin",
+      "unpin",
+      "reply",
+      "thread-create",
+      "thread-reply",
+    ],
   },
   {
     build: () => ({
@@ -343,17 +355,7 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       track_tool_calls: optionalBooleanSchema("snake_case alias of trackToolCalls."),
       groupId: optionalStringSchema(),
     }),
-    actions: [
-      "react",
-      "reactions",
-      "read",
-      "edit",
-      "delete",
-      "unsend",
-      "pin",
-      "unpin",
-      "reply",
-    ],
+    actions: ["react", "reactions", "read", "edit", "delete", "unsend", "pin", "unpin", "reply"],
   },
   {
     build: () => ({
@@ -417,7 +419,11 @@ const MESSAGE_SCHEMA_GROUPS: ReadonlyArray<{
       kind: optionalStringSchema(),
     }),
     actions: CONVERSATION_ID_ACTIONS.filter(
-      (action) => !action.startsWith("thread-") && action !== "topic-create" && action !== "topic-edit" && action !== "emoji-list",
+      (action) =>
+        !action.startsWith("thread-") &&
+        action !== "topic-create" &&
+        action !== "topic-edit" &&
+        action !== "emoji-list",
     ),
   },
   {

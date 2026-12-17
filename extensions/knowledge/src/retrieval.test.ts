@@ -351,6 +351,24 @@ it("bounded contextual snippets have truthful original Markdown lines", async ()
   expect(compact.snippet.isWellFormed()).toBe(true);
 });
 
+it("FTS snippets keep complete Unicode characters at the full and compact boundaries", async () => {
+  const f = await fixture();
+  const lead = "🧭" + " ".repeat(40) + "needle";
+  const body = "x".repeat(99) + "🧭" + " ".repeat(57) + lead + " ".repeat(372) + "🧭 tail";
+  await f.put("unicode_snippet", "A long passage", body);
+
+  const { hits } = await f.service.grep({ query: "needle" }, f.owner);
+  expect.soft(hits[0]?.snippet).toMatchObject({
+    field: "body",
+    start: 99,
+    end: 578,
+    text: body.slice(99, 578),
+    truncated: true,
+  });
+  const compact = await f.agent.grep({ query: "needle" }, f.owner);
+  expect(compact.hits[0]?.snippet).toBe(lead);
+});
+
 it("FTS operators are literal words, malformed/oversized input is rejected, Unicode terms work", async () => {
   const f = await fixture();
   await f.put("unicode_record", "Café project", "alpha OR beta 東京");
@@ -623,6 +641,37 @@ it("a default keyword search cannot match on English stopwords alone", async () 
   ]);
   expect(await f.total({ query: "the", mode: "any" })).toBe(2);
 });
+
+it.each(["direct", "superseded"] as const)(
+  "ranks complete %s matches first on a relaxed search",
+  async (kind) => {
+    const f = await fixture();
+    async function put(id: string, title: string, body: string) {
+      if (kind === "superseded") {
+        await f.put(`${id}_old`, title, body, superseded(id));
+        await f.put(id, "Replacement", "Updated.");
+      } else {
+        await f.put(id, title, body);
+      }
+    }
+    await put("deploy_region", "Operations note", "Orchid deploy region is Singapore.");
+    await put("plant_guide", "Orchid", "A botanical guide.");
+    for (let i = 0; i < 4; i++) {
+      await put(`deployment_log_${i}`, `Log ${i}`, "The deploy region is Berlin.");
+    }
+    const question = { query: "what is the Orchid deploy region?", limit: 1 };
+    const first = await f.service.grep(question, f.owner);
+    expect(first.coverage.complete).toBe(true);
+    expect(first.queryMode).toBe("any");
+    expect(ids(first)).toEqual(["deploy_region"]);
+    expect(first.hits[0]?.via?.id).toBe(kind === "superseded" ? "deploy_region_old" : undefined);
+    expect(first.total).toBe(6);
+    expect(ids(await f.service.grep({ ...question, offset: 1 }, f.owner))).toEqual(["plant_guide"]);
+    expect(
+      ids(await f.service.grep({ query: "Orchid deploy region", mode: "any", limit: 1 }, f.owner)),
+    ).toEqual(["plant_guide"]);
+  },
+);
 
 it("English inflections match, and a store indexed with the old tokenizer rebuilds", async () => {
   const f = await fixture();

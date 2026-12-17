@@ -67,7 +67,7 @@ function renderObjectSummary(payload: unknown, opts: FormatOpts): string {
 
   const rows = keys.slice(0, 20).map((k) => {
     const value = renderSummaryValue(obj[k]);
-    return { Key: k, Value: shortenText(value, 96) };
+    return { Key: k, Value: shortenText(value, k === "warning" ? 768 : 96) };
   });
   return renderTerminalSafeTable({
     width: opts.width,
@@ -251,11 +251,20 @@ export function formatMessageCliText(
   }
 
   const payload = result.payload;
-  if (result.action === "thread-list" && isRecord(payload) && isRecord(payload.import) && Array.isArray(payload.import.targets)) {
+  if (
+    result.action === "thread-list" &&
+    isRecord(payload) &&
+    isRecord(payload.import) &&
+    Array.isArray(payload.import.targets)
+  ) {
     const batch = payload.import;
-    const targets=payload.import.targets.filter((item):item is string=>typeof item === "string").map(item=>sanitizeTerminalText(item));
+    const targets = payload.import.targets
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => sanitizeTerminalText(item));
     return [
-      batch.applied ? "Thread addresses registered." : "Preview only. Rerun with --apply to register these addresses.",
+      batch.applied
+        ? "Thread addresses registered."
+        : "Preview only. Rerun with --apply to register these addresses.",
       ...targets,
       `${Number(batch.alreadyKnown)} already known. ${Number(batch.duplicates)} duplicate entries.`,
       "Confirm the topic IDs in the channel. Import does not verify that a topic exists.",

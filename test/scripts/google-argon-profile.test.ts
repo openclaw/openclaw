@@ -1,3 +1,4 @@
+import { withServer } from "openclaw/plugin-sdk/test-env";
 import { assert, beforeAll, expect, it, vi } from "vitest";
 import { resolveProviderModelInput } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
 import { resolveInitialThinkLevel } from "../../src/agents/embedded-agent-runner/run/runtime-resolution.js";
@@ -46,7 +47,7 @@ async function loadArgon() {
     providerPolicySource: { providers: [{ provider: google }] },
     preparedModelProfile,
   };
-  return { google, route, model, query };
+  return { google, route, model, query, vertex: result.providers["google-vertex"] };
 }
 
 let argon: Awaited<ReturnType<typeof loadArgon>>;
@@ -198,3 +199,88 @@ it.each(["google-interactions", "google-generative-ai"] as const)(
     }
   },
 );
+
+it("keeps a Google Argon preference out of a custom Vertex alias request", async () => {
+  const { google, query, vertex } = argon;
+  const provider = "google-vertex";
+  const modelId = google.normalizeModelId?.({ provider, modelId: "gemini-4" });
+  assert(modelId === "gemini-4-argon" && vertex?.api === "google-vertex");
+  const row = vertex.models.find(({ id }) => id === modelId);
+  assert(row?.reasoning);
+  const route = { provider, modelId };
+  const current = prepareCandidateModelProfile({
+    ...route,
+    wireModelId: row.id,
+    runtime: "openclaw",
+    previous: query.preparedModelProfile,
+  });
+  expect(current.modelProfile.resolved.profileId).toBe("openclaw/base");
+  const requests: Array<{ path: string | undefined; body: string }> = [];
+  await withServer(
+    (req, res) => {
+      let body = "";
+      req.setEncoding("utf8");
+      req.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      req.on("end", () => {
+        requests.push({ path: req.url, body });
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(
+          'data: {"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}]}\n\ndata: [DONE]\n\n',
+        );
+      });
+    },
+    async (baseUrl) => {
+      const model = {
+        ...row,
+        provider,
+        baseUrl,
+        api: "google-vertex" as const,
+        input: resolveProviderModelInput(row),
+      };
+      // Keep the original Google preparation here to exercise candidate rejection.
+      const input = { ...query, provider, model: modelId, cfg: {} };
+      expect(resolveThinkingSelection({ ...input, catalog: [model] })).toStrictEqual({
+        requestedLevel: "medium",
+        level: "medium",
+        supported: true,
+      });
+      const listed = {
+        ...model,
+        compat: { ...model.compat, defaultThinkingLevel: "low" as const },
+      };
+      const selected = resolveThinkingSelection({ ...input, catalog: [listed] });
+      expect(selected).toStrictEqual({ requestedLevel: "low", level: "low", supported: true });
+      const thinkingLevel = selected.level;
+      assert(thinkingLevel === "low");
+      const streamFn = google.createStreamFn?.({ ...route, model: listed });
+      assert(streamFn);
+      const wrapped = google.wrapStreamFn?.({ ...route, model: listed, streamFn, thinkingLevel });
+      assert(wrapped);
+      const options = {
+        apiKey: "synthetic-key",
+        reasoning: thinkingLevel,
+        project: "fixture",
+        location: "us-central1",
+      } as const;
+      const stream = await wrapped(
+        listed,
+        {
+          messages: [{ role: "user", content: "Reply ok.", timestamp: 1 }],
+        },
+        options,
+      );
+      const result = await stream.result();
+      expect(result.stopReason, result.errorMessage).toBe("stop");
+    },
+  );
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.path).toBe(
+    "/v1/projects/fixture/locations/us-central1/publishers/google/models/gemini-4-argon:streamGenerateContent?alt=sse",
+  );
+  expect(JSON.parse(requests[0]!.body)).toHaveProperty("generationConfig.thinkingConfig", {
+    includeThoughts: true,
+    thinkingLevel: "LOW",
+  });
+});

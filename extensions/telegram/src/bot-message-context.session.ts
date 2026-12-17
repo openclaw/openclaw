@@ -31,6 +31,7 @@ import {
   getTelegramTextParts,
   normalizeForwardedContext,
   resolveTelegramPrimaryMedia,
+  telegramPrivateTopicRoute,
   type TelegramReplyTarget,
 } from "./bot/helpers.js";
 import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
@@ -189,6 +190,7 @@ export async function buildTelegramInboundContextPayload(
     mentionFacts,
     groupThread,
     commandSource,
+    commandInterpretationSuppressed,
     nativeCommandBody,
     executableSource,
     stickerCacheHit,
@@ -372,10 +374,21 @@ export async function buildTelegramInboundContextPayload(
     agentId: route.agentId,
   });
   const envelopeOptions = resolveEnvelopeFormatOptions(cfg);
-  const previousTimestamp = await sessionRuntime.readSessionUpdatedAtAsync({
-    storePath,
-    sessionKey: route.sessionKey,
-  });
+  const scope = { storePath, sessionKey: route.sessionKey };
+  const useSavedTitle = dmThreadHasOwnSession && !msg.forum_topic_edited?.name?.trim();
+  const prior = useSavedTitle
+    ? await sessionRuntime.getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: telegramPrivateTopicRoute(route.accountId, chatId, threadSpec),
+      })
+    : undefined;
+  const privateLabel = prior?.topicName
+    ? { ThreadLabel: prior.topicName, ThreadLabelSource: prior.topicNameSource }
+    : { ThreadLabel: topicName, ThreadLabelSource: topicNameSource };
+  const previousTimestamp = useSavedTitle
+    ? prior?.updatedAt
+    : await sessionRuntime.readSessionUpdatedAtAsync(scope);
   const ambientTranscriptWatermarkKey =
     isGroup && historyKey
       ? sessionRuntime.resolveAmbientTranscriptWatermarkKey({
@@ -565,6 +578,7 @@ export async function buildTelegramInboundContextPayload(
     },
     channelContext: {
       chat: {
+        ...(params.dmTopicId != null ? { topicId: params.dmTopicId } : {}),
         commandSource: executableSource,
         commandInvocationText: normalizeCommandBody(nativeCommandBody ?? executableSource.text, {
           botUsername: normalizeOptionalLowercaseString(primaryCtx.me?.username),
@@ -620,6 +634,7 @@ export async function buildTelegramInboundContextPayload(
     },
     contextVisibility: contextVisibilityMode,
     extra: {
+      CommandInterpretationSuppressed: commandInterpretationSuppressed || undefined,
       GroupThread: groupThread,
       BotUsername: primaryCtx.me?.username ?? undefined,
       AmbientTranscriptWatermarkKey: ambientTranscriptWatermarkKey,
@@ -671,8 +686,7 @@ export async function buildTelegramInboundContextPayload(
       LocationLivePeriodSeconds: primaryCtx.message?.location?.live_period,
       IsForum: isForum,
       TopicName: isForum && topicName ? topicName : undefined,
-      ThreadLabel: !isGroup && threadSpec.scope === "dm" ? topicName : undefined,
-      ThreadLabelSource: !isGroup && threadSpec.scope === "dm" ? topicNameSource : undefined,
+      ...(!isGroup && threadSpec.scope === "dm" ? privateLabel : {}),
     },
   } satisfies BuildChannelInboundEventContextAsyncParams);
 

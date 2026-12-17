@@ -53,11 +53,20 @@ function findSkillCommand(
   if (!normalized) {
     return undefined;
   }
-  return skillCommands.find(
+  const exact = skillCommands.find(
     (entry) =>
       normalizeSkillCommandLookup(entry.name) === normalized ||
       normalizeSkillCommandLookup(entry.skillName) === normalized,
   );
+  if (exact) {
+    return exact;
+  }
+  const slugMatches = skillCommands.filter(
+    (entry) =>
+      entry.librarySlug !== undefined &&
+      normalizeSkillCommandLookup(entry.librarySlug) === normalized,
+  );
+  return slugMatches.length === 1 ? slugMatches[0] : undefined;
 }
 
 function isEscapedReference(text: string, index: number): boolean {
@@ -155,17 +164,22 @@ export function expandExplicitSkillReferences(params: {
       }
     }
   } else {
+    const referenceable = params.skillCommands.filter((entry) => !entry.promptTemplate);
+    const allReferenceable =
+      allCommands !== params.skillCommands
+        ? allCommands.filter((entry) => !entry.promptTemplate)
+        : referenceable;
     const seen = new Set<string>();
     for (const name of skillReferenceNames(params.text)) {
-      const command = findSkillCommand(params.skillCommands, name);
+      const command = findSkillCommand(referenceable, name);
       if (command) {
-        if (!command.promptTemplate && !seen.has(command.name)) {
+        if (!seen.has(command.name)) {
           seen.add(command.name);
           available.push(command);
         }
-      } else if (allCommands !== params.skillCommands) {
-        const hidden = findSkillCommand(allCommands, name);
-        if (hidden && !hidden.promptTemplate && isUnavailable(hidden)) {
+      } else if (allReferenceable !== referenceable) {
+        const hidden = findSkillCommand(allReferenceable, name);
+        if (hidden && isUnavailable(hidden)) {
           unavailable = hidden;
           break;
         }

@@ -1,24 +1,20 @@
+import { projectSessionDeliveryChange, projectThreadTitle } from "./metadata-projection.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
+import { deliveryWithoutMirroredTitle, sessionThreadTitleRoute } from "./thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
-function generationValidPrivateFieldsForSameSession(
-  existingEntry: SessionEntryWithForkRequesterInput | undefined,
-  nextSessionId: string | undefined,
-  nextLifecycleRevision: string | undefined,
-): Partial<InternalSessionEntry> | undefined {
-  if (
-    !existingEntry ||
-    existingEntry.sessionId !== nextSessionId ||
-    existingEntry.lifecycleRevision !== nextLifecycleRevision
-  ) {
-    return undefined;
-  }
-  const state: Partial<SessionEntryWithForkRequesterInput> = {
+function sameSessionPrivateFields(
+  existingEntry: SessionEntryWithForkRequesterInput,
+): Partial<InternalSessionEntry> {
+  return {
     ...(existingEntry.forkRequesterUserEntryId
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
+    ...(existingEntry.otherThreadTitles
+      ? { otherThreadTitles: existingEntry.otherThreadTitles }
+      : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
       : {}),
@@ -51,47 +47,115 @@ function generationValidPrivateFieldsForSameSession(
       ? { resumeAfterRestart: existingEntry.resumeAfterRestart }
       : {}),
   };
-  return Object.keys(state).length > 0 ? state : undefined;
 }
 
-function clearGenerationPrivateFieldsForRotatedSessionPatch(
-  existingEntry: InternalSessionEntry,
+/** Public reads omit the fork's recorded room; an echoed lineage must not erase it. */
+function preserveForkConversationScope(
+  persistedEntry: InternalSessionEntry,
   publicPatch: Partial<SessionEntry>,
 ): Partial<InternalSessionEntry> {
-  return (Object.hasOwn(publicPatch, "sessionId") &&
-    publicPatch.sessionId !== existingEntry.sessionId) ||
-    (Object.hasOwn(publicPatch, "lifecycleRevision") &&
-      publicPatch.lifecycleRevision !== existingEntry.lifecycleRevision)
-    ? {
-        ...publicPatch,
-        ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH,
-      }
-    : publicPatch;
+  const persisted = persistedEntry.forkSource;
+  const patched = publicPatch.forkSource;
+  if (
+    !persisted?.conversationScope ||
+    !patched ||
+    patched.sessionKey !== persisted.sessionKey ||
+    patched.sessionId !== persisted.sessionId
+  ) {
+    return publicPatch;
+  }
+  return {
+    ...publicPatch,
+    forkSource: { ...patched, conversationScope: persisted.conversationScope },
+  };
 }
 
 export function preserveGenerationPrivateFields(
   persistedEntry: InternalSessionEntry,
-  publicPatch: Partial<SessionEntry>,
+  inputPatch: Partial<SessionEntry>,
 ): Partial<InternalSessionEntry> {
-  const nextSessionId = Object.hasOwn(publicPatch, "sessionId")
-    ? publicPatch.sessionId
-    : persistedEntry.sessionId;
-  const nextLifecycleRevision = Object.hasOwn(publicPatch, "lifecycleRevision")
-    ? publicPatch.lifecycleRevision
-    : persistedEntry.lifecycleRevision;
-  const privateFields = generationValidPrivateFieldsForSameSession(
-    persistedEntry,
-    nextSessionId,
-    nextLifecycleRevision,
-  );
-  return privateFields
-    ? {
-        ...publicPatch,
-        ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
-        persistedEntry.lifecycleRevision !== undefined
-          ? { lifecycleRevision: persistedEntry.lifecycleRevision }
-          : {}),
-        ...privateFields,
-      }
-    : clearGenerationPrivateFieldsForRotatedSessionPatch(persistedEntry, publicPatch);
+  const publicPatch = preserveForkConversationScope(persistedEntry, inputPatch);
+  if (
+    (Object.hasOwn(publicPatch, "sessionId") &&
+      publicPatch.sessionId !== persistedEntry.sessionId) ||
+    (Object.hasOwn(publicPatch, "lifecycleRevision") &&
+      publicPatch.lifecycleRevision !== persistedEntry.lifecycleRevision)
+  ) {
+    return { ...publicPatch, ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH };
+  }
+  const { topicName, topicNameRoute, topicNameSource, otherThreadTitles } = persistedEntry;
+  const writesDelivery = Object.hasOwn(publicPatch, "delivery");
+  // A returned title carries its owner, even when the owner is unknown (null).
+  // Delivery, sessionId and updatedAt are all valid fields of a deliberate patch.
+  const scopedSnapshot = publicPatch.topicNameRoute !== undefined;
+  const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
+  const writesTitle = !scopedSnapshot && Object.hasOwn(publicPatch, "topicName");
+  const route = writesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
+  const editScopedTitle =
+    writesTitle &&
+    Boolean(
+      topicNameRoute !== undefined ||
+      otherThreadTitles ||
+      route ||
+      (writesDelivery && sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
+    );
+  const copiedTitle =
+    scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName;
+  const presentation =
+    !copiedTitle &&
+    Object.hasOwn(publicPatch, "displayName") &&
+    publicPatch.displayName !== persistedEntry.displayName
+      ? { ...persistedEntry, displayName: publicPatch.displayName }
+      : persistedEntry;
+  const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
+  const editTitle = editScopedTitle || (writesTitle && publicPatch.topicName !== topicName);
+  const nextDelivery = editTitle
+    ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })
+    : delivery;
+  const patch: Partial<InternalSessionEntry> = {
+    ...publicPatch,
+    ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
+    persistedEntry.lifecycleRevision !== undefined
+      ? { lifecycleRevision: persistedEntry.lifecycleRevision }
+      : {}),
+    ...sameSessionPrivateFields(persistedEntry),
+    ...(keepTitle
+      ? { topicName, topicNameRoute, topicNameSource, displayName: presentation.displayName }
+      : {}),
+  };
+  if (editScopedTitle) {
+    return {
+      ...patch,
+      ...(nextDelivery !== delivery ? { delivery: nextDelivery } : {}),
+      ...projectThreadTitle(
+        presentation,
+        sessionThreadTitleRoute(persistedEntry),
+        route,
+        publicPatch.topicName
+          ? {
+              topicName: publicPatch.topicName,
+              topicNameSource: publicPatch.topicNameSource ?? "explicit",
+            }
+          : undefined,
+      ),
+    };
+  }
+  if (writesDelivery || nextDelivery !== delivery) {
+    Object.assign(patch, projectSessionDeliveryChange(presentation, nextDelivery));
+  }
+  if (!editTitle) {
+    return patch;
+  }
+  return {
+    ...patch,
+    topicNameSource: publicPatch.topicName ? publicPatch.topicNameSource : undefined,
+    topicNameRoute: publicPatch.topicName
+      ? topicName
+        ? topicNameRoute
+        : publicPatch.topicNameRoute
+      : undefined,
+    ...(topicName && presentation.displayName === topicName
+      ? { displayName: publicPatch.topicName }
+      : {}),
+  };
 }

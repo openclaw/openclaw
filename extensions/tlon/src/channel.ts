@@ -60,7 +60,7 @@ function resolveTlonOutboundSessionRoute(params: ChannelOutboundSessionRoutePara
     chatType: isGroup ? "group" : "direct",
     from: parsed.kind === "group" ? `tlon:group:${peerId}` : `tlon:${peerId}`,
     to: `tlon:${peerId}`,
-    threadId: resolveTlonThreadRoot(parsed,params.threadId,params.replyToId),
+    threadId: resolveTlonThreadRoot(parsed, params.threadId, params.replyToId),
   });
 }
 
@@ -152,23 +152,25 @@ export const tlonPlugin = createChatChannelPlugin<
         }),
     },
     doctor: tlonDoctor,
-    threading:{
-      threadAddressing:"message",
-      operations:{
-        reply:{
-          action:"send",
-          resolveTarget:({target,threadId,replyTo})=>{
-            const peer=parseTlonTarget(target);
-            const root=peer && resolveTlonThreadRoot(peer,threadId,replyTo);
-            if (!peer || peer.kind!=="group" || !root) {
-              throw new Error("Use --target chat/~host/channel and --thread-id with the root post ID.");
+    threading: {
+      threadAddressing: "message",
+      operations: {
+        reply: {
+          action: "send",
+          resolveTarget: ({ target, threadId, replyTo }) => {
+            const peer = parseTlonTarget(target);
+            const root = peer && resolveTlonThreadRoot(peer, threadId, replyTo);
+            if (!peer || peer.kind !== "group" || !root) {
+              throw new Error(
+                "Use --target chat/~host/channel and --thread-id with the root post ID.",
+              );
             }
-            return {target:peer.nest,threadId:root};
+            return { target: peer.nest, threadId: root };
           },
         },
       },
-      resolveReplyTransport:({threadId,replyToIsExplicit})=>threadId && !replyToIsExplicit ?
-        {threadId,replyToId:String(threadId)} : null,
+      resolveReplyTransport: ({ threadId, replyToIsExplicit }) =>
+        threadId && !replyToIsExplicit ? { threadId, replyToId: String(threadId) } : null,
     },
     messaging: {
       targetPrefixes: ["tlon"],
