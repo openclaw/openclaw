@@ -95,9 +95,9 @@ it("retains the measured attachment menu height after the hidden resize", async 
   await userEvent.keyboard("{Escape}");
   await expect.poll(() => surface.dataset.phase).toBe("hidden");
   // Allow the hidden ResizeObserver delivery and its scheduled layout pass.
-  await new Promise<void>((resolve) =>
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-  );
+  await new Promise<void>((resolve) => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  });
   expect(surface.style.height).toBe(measured);
   await userEvent.click(trigger);
   await expect.poll(() => surface.dataset.phase).toBe("open");

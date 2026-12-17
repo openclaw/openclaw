@@ -275,7 +275,7 @@ suite.define(() => {
               const first = {
                 paired: pairedFacts(paired),
                 meta: await readText(row.locator(":scope > summary .device-entry__meta")),
-                connect: connects[0],
+                connect: expectDefined(connects[0], "initial signed device connection"),
                 presence: [...presence],
               };
               if (captureUiProof) {
