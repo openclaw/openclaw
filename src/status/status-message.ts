@@ -10,7 +10,6 @@ import {
   summarizeDecisionReason,
 } from "../../packages/media-understanding-common/src/format.js";
 import type { MediaUnderstandingDecision } from "../../packages/media-understanding-common/src/types.js";
-import { resolveSessionAgentIds } from "../agents/agent-scope.js";
 import { resolveAuthoredModelContextTokens } from "../agents/context-resolution.js";
 import { resolveContextTokensForModel } from "../agents/context.js";
 import { resolveCronStyleNow } from "../agents/current-time.js";
@@ -18,17 +17,10 @@ import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { resolveModelContextWindowProfile } from "../agents/model-context-window.js";
-import { resolveModelCandidateChain } from "../agents/model-fallback-candidates.js";
-import type { ModelFallbackAvailability } from "../agents/model-fallback.types.js";
-import type { ModelRef } from "../agents/model-ref-shared.js";
 import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
-import {
-  modelFallbackOverrideFromAvailability,
-  resolveSessionModelFallbackAvailability,
-} from "../agents/model-selection-config.js";
 import { buildModelAliasIndex, resolveModelRefFromString } from "../agents/model-selection.js";
 import type { OpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
 import { resolveSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
@@ -40,6 +32,7 @@ import type {
   VerboseLevel,
 } from "../auto-reply/thinking.js";
 import { resolveChannelModelOverride } from "../channels/model-overrides.js";
+import { resolveAgentModelFallbackValues } from "../config/model-input.js";
 import {
   resolveProjectedSessionContextTokens,
   resolveProjectedSessionContextBudgetStatus,
@@ -103,8 +96,7 @@ type StatusArgs = StatusMessageUsageArgs & {
   preparedTtsPreferences?: PreparedTtsPreferences;
   agent: AgentConfig;
   agentId?: string;
-  modelSelectionContext?: "chat";
-  preparedFallbackSelection?: { model: ModelRef; availability: ModelFallbackAvailability };
+  preparedFallbacks?: string[];
   configuredDefaultModelLabel?: string;
   selectedContextWindow?: number;
   selectedContextTokens?: number;
@@ -640,36 +632,11 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const selectedEndpoint = args.selectedUnavailableReason
     ? "selected unavailable"
     : formatStatusEndpoint(args.selectedEndpoint, args.selectedCacheKey);
-  const fallbackAgentId =
-    args.agentId ??
-    resolveSessionAgentIds({
-      config: args.config,
-      sessionKey: args.sessionKey,
-    }).sessionAgentId;
-  const fallbackSelection = args.preparedFallbackSelection ?? {
-    model: modelRefs.selected,
-    availability: resolveSessionModelFallbackAvailability(
-      args.config,
-      fallbackAgentId,
-      args.sessionKey,
-      entry,
-      modelRefs.selected,
-      args.modelSelectionContext,
-    ),
-  };
-  const configuredFallbacks = resolveModelCandidateChain({
-    cfg: args.config,
-    agentId: fallbackAgentId,
-    ...fallbackSelection.model,
-    requestedRouteResolution: "resolved",
-    allowPluginNormalization: false,
-    fallbacksOverride: modelFallbackOverrideFromAvailability(fallbackSelection.availability),
-  })
-    .slice(1)
-    .map(({ provider, model, configuredFallbackProfileId }) => {
-      const ref = buildModelCatalogRef(provider, model);
-      return configuredFallbackProfileId ? `${ref}@${configuredFallbackProfileId}` : ref;
-    });
+  const configuredFallbacks =
+    args.preparedFallbacks ??
+    (sessionHasPersistedModelSelection
+      ? undefined
+      : resolveAgentModelFallbackValues(args.agent.model));
   const configuredFallbacksLine = configuredFallbacks?.length
     ? `🔄 Fallback chain: ${configuredFallbacks.join(", ")}`
     : null;

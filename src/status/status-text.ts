@@ -1,5 +1,6 @@
 import os from "node:os";
 import { isOpenAIResponsesApi } from "@openclaw/ai/transports";
+import { buildModelCatalogRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import {
   resolveAgentConfig,
@@ -19,6 +20,7 @@ import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
 import { listRegisteredAgentHarnesses } from "../agents/harness/registry.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { createModelCatalogView } from "../agents/model-catalog-view.js";
+import { resolveModelCandidateChain } from "../agents/model-fallback-candidates.js";
 import {
   resolveModelProfileSelection,
   prepareCandidateModelProfile,
@@ -31,7 +33,10 @@ import {
   areRuntimeModelRefsEquivalent,
   shouldPreferActiveRuntimeAliasAuthLabel,
 } from "../agents/model-runtime-aliases.js";
-import { resolveSessionModelFallbackAvailability } from "../agents/model-selection-config.js";
+import {
+  modelFallbackOverrideFromAvailability,
+  resolveSessionModelFallbackAvailability,
+} from "../agents/model-selection-config.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection.js";
 import { resolveConfiguredThinkingDefault } from "../agents/model-thinking-default.js";
 import { resolveOpenAITextVerbosity } from "../agents/openai-text-verbosity.js";
@@ -798,7 +803,21 @@ export async function buildStatusReplyParts(
     },
     agentId: statusAgentId,
     configuredDefaultModelLabel,
-    preparedFallbackSelection,
+    preparedFallbacks: resolveModelCandidateChain({
+      cfg,
+      agentId: statusAgentId,
+      ...preparedFallbackSelection.model,
+      requestedRouteResolution: "resolved",
+      allowPluginNormalization: false,
+      fallbacksOverride: modelFallbackOverrideFromAvailability(
+        preparedFallbackSelection.availability,
+      ),
+    })
+      .slice(1)
+      .map(({ provider, model, configuredFallbackProfileId }) => {
+        const ref = buildModelCatalogRef(provider, model);
+        return configuredFallbackProfileId ? `${ref}@${configuredFallbackProfileId}` : ref;
+      }),
     modelRefs,
     activeModel,
     selectedContextWindow: selectedCatalogEntry?.contextWindow,
