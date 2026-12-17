@@ -191,7 +191,7 @@ it("admits Discord messages by current role after browser linking without granti
   const check = (changes: Partial<typeof input> = {}) =>
     ingress.resolveStable({ ...input, ...changes });
   const policy = (roles: string[], currentRole = "maintainer"): OpenClawConfig => ({
-    channels: { discord: { accounts: { default: { dmAllowRoles: roles } } } },
+    channels: { discord: { accounts: { Default: { dmAllowRoles: roles } } } },
     gateway: {
       roles: {
         default: currentRole,
@@ -214,7 +214,7 @@ it("admits Discord messages by current role after browser linking without granti
   expect((await check()).senderAccess.decision).toBe("pairing");
   config = {};
   const flow = await start();
-  callback(flow, cookie);
+  expect(callback(flow, cookie)).toBe(200);
   expect((await terminal(flow)).status).toBe("linked");
   expect((await check()).senderAccess.decision).toBe("pairing");
   config = policy(["maintainer"]);

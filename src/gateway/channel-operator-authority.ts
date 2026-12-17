@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveAccountEntry } from "../routing/account-lookup.js";
 import { intersectOperatorScopes, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import type { OpenClawStateDatabaseOptions } from "../state/openclaw-state-db-contract.js";
 import { parseUserChannelAuthorizationReference } from "../state/user-channel-authorization-reference.js";
@@ -40,7 +41,7 @@ export async function resolveLinkedRoleDmAccess(
     return undefined;
   }
   const channel = cfg.channels?.discord;
-  const account = channel?.accounts?.[identity.accountId];
+  const account = resolveAccountEntry(channel?.accounts, identity.accountId);
   const roles = account?.dmAllowRoles;
   if (!account || !roles?.length) {
     return undefined;
