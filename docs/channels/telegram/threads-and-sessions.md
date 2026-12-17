@@ -19,7 +19,7 @@ openclaw message thread list --channel telegram --account work --target=-1001 --
 openclaw message thread list --channel telegram --account work --target=456 --json
 ```
 
-The Gateway checks the selected account and agent before returning a page. It combines explicit configuration, active bindings, saved conversations and topics the bot has observed. A title or status learned by one bot stays with that account. Older group cache entries without an account cannot supply a title. A saved address can still appear with no title. Use the returned target to reply.
+The Gateway checks the selected account and agent before returning a page. It combines explicit topic settings, account-specific peer bindings, active bindings, saved conversations and topics the bot has observed. A wildcard binding does not add topic addresses. A title or status learned by one bot stays with that account. Older group cache entries without an account cannot supply a title. A saved address can still appear with no title. Use the returned target to reply.
 
 Telegram's [Bot API](https://core.telegram.org/bots/api#forumtopic) does not provide a full list of old topics. If a topic is missing, send a command there, [import its ID or link](#import-missing-topics), or add its ID under the chat's `topics` configuration.
 
