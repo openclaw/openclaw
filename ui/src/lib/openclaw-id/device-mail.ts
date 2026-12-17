@@ -15,7 +15,7 @@ import { openClawIdAccount } from "./account.ts";
 import { loadMailboxPeerSigner, loadOwnerDeviceSigner } from "./device-key.ts";
 import type { OpenClawIdPeopleLink } from "./types.ts";
 
-export type OwnerApprovalContext = {
+type OwnerApprovalContext = {
   link: OpenClawIdPeopleLink;
   binding: SignedStatement<"ServerBinding">;
 };

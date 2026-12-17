@@ -185,9 +185,13 @@ async function requestOpenAISpeech(
   if (!apiKey) {
     throw new Error("OpenAI API key missing");
   }
-  const responseFormat =
+  const responseFormat: OpenAiSpeechResponseFormat =
     config.responseFormat ??
-    (isGroqSpeechBaseUrl(config.baseUrl) ? "wav" : req.target === "voice-note" ? "opus" : "mp3");
+    (isGroqSpeechBaseUrl(config.baseUrl)
+      ? "wav"
+      : req.target === "voice-note"
+        ? "opus"
+        : OPENAI_SPEECH_DEFAULTS.outputFormat);
   const { resolveGeneratedMediaMaxBytes } =
     await import("openclaw/plugin-sdk/media-generation-runtime");
   const { text, timeoutMs } = req;

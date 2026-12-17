@@ -1784,6 +1784,13 @@ describe("keep-warm eligibility", () => {
       automation: true,
       slot: "none",
     },
+    ...[true, false].map((idle) => ({
+      name: `explicit compaction with idle ${idle ? "on" : "off"}`,
+      promptTokens: 160_000,
+      pings: 2,
+      explicitCompaction: { enabled: true, idle },
+      slot: idle ? ("summary" as const) : ("ping" as const),
+    })),
     { name: "compaction off", promptTokens: 160_000, pings: 2, compactionOff: true, slot: "ping" },
     {
       name: "a direct chat with a native memory provider",
@@ -2165,6 +2172,7 @@ describe("keep-warm eligibility", () => {
               },
               compaction: {
                 keepRecentTokens: 100,
+                ...("explicitCompaction" in row ? row.explicitCompaction : {}),
                 ...("idleOff" in row ? { idle: false } : {}),
                 ...("compactionOff" in row ? { enabled: false } : {}),
                 ...("maxBytes" in row ? { maxActiveTranscriptBytes: row.maxBytes } : {}),

@@ -39,6 +39,13 @@ export type FsSafeStoreOperation = { rootDir: string } & (
 export type FsSafeStoreCommand = (
   | FsSafeStoreOperation
   | {
+      type: "create-host-file-exclusive";
+      filePath: string;
+      content: string;
+      mode: number;
+      decision: SharedArrayBuffer;
+    }
+  | {
       type: "publish-guarded-media-buffer";
       dir: string;
       id: string;
@@ -157,6 +164,7 @@ export type FsSafeCopyReply =
       message: string;
       code?: string;
       fsSafeCode?: FsSafeErrorCode;
+      details?: Readonly<Record<string, unknown>>;
       cause?: NativeWorkerFailure;
       copyDetails?: ProvisionCopyDetails;
     };

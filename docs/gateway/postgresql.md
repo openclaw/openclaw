@@ -1085,7 +1085,7 @@ Never edit version/fingerprint metadata. Historical migrations include:
 
 The ordering migrations rebuild only changed indexes; agent 36 creates only its
 three new indexes. SQLite advances version metadata without changing its indexes
-for these migrations. See the [ordering migration contract](/reference/database-schemas/storage-changes#postgresql-index-ordering-migrations)
+for these migrations. See the [ordering migration contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#postgresql-index-ordering-migrations)
 and [agent schema 36](/reference/database-schemas/agent-schema-history#agent-schema-36).
 Older binaries require the verified pre-upgrade backup and matching build.
 
@@ -1102,7 +1102,7 @@ After a PostgreSQL major-version upgrade, `REINDEX` the
 Unicode tables.
 
 For manual readiness checks of generated DDL, see
-[applying the generated state DDL](/reference/database-schemas/storage-changes#shared-state-postgresql-schema-generation).
+[applying the generated state DDL](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#shared-state-postgresql-schema-generation).
 
 ### Server recovery captures
 

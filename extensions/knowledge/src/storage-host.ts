@@ -137,7 +137,11 @@ export const operations = {
     await s.initialize(a);
     return s.history(a, input);
   },
-  search: (s: Storage, a: Access, input: In<Storage["search"]>) => s.search(input, a),
+  search: (
+    s: Storage,
+    a: Access,
+    { minScore, ...input }: In<Storage["search"]> & { minScore?: number },
+  ) => s.search(input, a, minScore),
   lookup: (s: Storage, a: Access, input: In<Storage["lookup"]>) => s.lookup(input, a),
   evidenceRead: (
     s: Storage,

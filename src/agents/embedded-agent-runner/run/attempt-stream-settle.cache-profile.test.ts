@@ -34,6 +34,8 @@ describe("attempt prepared cache preference", () => {
     async ({ route, retention }) => {
       vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
       await withOpenClawTestState({ label: "attempt-cache-preference" }, async (testState) => {
+        const thinkingExplicit = retention === "long";
+        let wrapperOptions: StreamOptions | undefined;
         let observed: StreamOptions | undefined;
         let request: ReturnType<typeof buildOpenAIResponsesParams> | undefined;
         const providerStream = vi.fn<StreamFn>((model, context, options) => {
@@ -48,6 +50,12 @@ describe("attempt prepared cache preference", () => {
             label: "Cache fixture",
             auth: [],
             createStreamFn: () => providerStream,
+            wrapStreamFn:
+              ({ streamFn }) =>
+              (model, context, options) => {
+                wrapperOptions = options;
+                return streamFn!(model, context, options);
+              },
           },
         };
         const selected = attachModelProviderRuntimePluginHandle(
@@ -119,6 +127,7 @@ describe("attempt prepared cache preference", () => {
           modelId: route === "retargeted" ? model.id : canonicalModelId,
           provider: model.provider,
           resolvedApiKey: "fixture-key",
+          thinkingExplicit,
           workspaceDir: testState.workspaceDir,
           runtimePlan: plan,
         });
@@ -144,6 +153,9 @@ describe("attempt prepared cache preference", () => {
           await session.agent.streamFn!(model, { messages: [] }, { sessionId: "cache-session" })
         ).result();
         expect(providerStream).toHaveBeenCalledOnce();
+        expect(wrapperOptions).toHaveProperty("openclawThinkingExplicit", thinkingExplicit);
+        expect(observed).toHaveProperty("openclawThinkingExplicit", thinkingExplicit);
+        expect(request).not.toHaveProperty("openclawThinkingExplicit");
         expect(transport.effectivePromptCacheRetention).toBeUndefined();
         expect(observed?.cacheRetention).toBeUndefined();
         expect(observed?.cacheRetentionDefault).toBe(
