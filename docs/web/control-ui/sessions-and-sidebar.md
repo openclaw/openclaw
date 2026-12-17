@@ -72,8 +72,9 @@ release is ready; the `dev` channel never shows update notifications.
 child session runs, otherwise an unread dot. For roles with
 `sessions.others: "none"`, an unavailable Home offers **New session**.
 
-**Rail shortcuts.** The rail starts empty; older sidebar order and pins are not
-carried over. Drag a page, dashboard, session, or person into the rail to add it,
+**Rail shortcuts.** The default shortcuts are **Automations**, **Customize**, and
+**Usage**. Your saved list replaces them, even if you unpin every shortcut. Older
+sidebar order and pins are not carried over. Drag a page, dashboard, session, or person into the rail to add it,
 and drag shortcuts to reorder them. To move or unpin without dragging, right-click,
 touch and hold for half a second, or focus the shortcut and press Shift+F10 or the
 Context Menu key, then choose **Move up**, **Move down**, or **Unpin**. Unpinning
@@ -308,7 +309,8 @@ appear only when more than one human is identified.
 selection. The menu then offers **Mark N as unread/read**, **Move N to group**,
 **Archive N**, and **Delete N**. Press Escape to clear.
 
-**Paging.** The sidebar loads at most 300 sessions across agents. **Show more**
+**Paging.** The sidebar loads at most 300 sessions across agents. Working
+indicators and reply previews also cover older visible, non-archived chats. **Show more**
 reveals loaded rows in a group; **Load more sessions** fetches older sessions.
 
 **Show all.** Choose **Show all** in the agent switcher to group sessions by agent,

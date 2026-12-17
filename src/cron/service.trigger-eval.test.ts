@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { operatorRecoverySnapshotFixture } from "../gateway/server/client-fixtures.test-support.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import {
@@ -1202,6 +1202,10 @@ describe("cron trigger save checks", () => {
     const { wake } = await captureCronSchedulerWakeForTest(() => cron.start());
     return {
       cron,
+      waitForRun: async (outcome: Promise<void>, signal: AbortSignal) => {
+        await withinTest(outcome, signal);
+        await waitForCronRunQueue(state);
+      },
       tick: async () => {
         await wake(state);
         await waitForCronRunQueue(state);
@@ -1213,14 +1217,17 @@ describe("cron trigger save checks", () => {
     };
   }
 
-  it("evaluates a new every trigger right after the save and sends its failure to the owner", async () => {
+  it("evaluates a new every trigger right after the save and sends its failure to the owner", async ({
+    signal,
+  }) => {
     const evaluateCronTrigger = vi.fn<Evaluator>(async () => ({
       kind: "error",
       code: "internal_error",
       error: "Cannot read properties of undefined (reading 'trim')",
     }));
+    const repaired = createDeferred();
     const runCronFailureRepair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(
-      async () => undefined,
+      async () => repaired.resolve(),
     );
     const sendCronFailureAlert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(
       async () => undefined,
@@ -1237,9 +1244,9 @@ describe("cron trigger save checks", () => {
       );
       expect(job.state.nextRunAtMs).toBe(savedAt);
 
-      await s.tick();
+      await s.waitForRun(repaired.promise, signal);
       expect(evaluateCronTrigger).toHaveBeenCalledOnce();
-      await vi.waitFor(() => expect(runCronFailureRepair).toHaveBeenCalledOnce());
+      expect(runCronFailureRepair).toHaveBeenCalledOnce();
       expect(runCronFailureRepair.mock.calls[0]?.[0]).toMatchObject({
         sessionKey: ownedWatcher.owner.sessionKey,
         message: expect.stringContaining("reading 'trim'"),
@@ -1257,9 +1264,15 @@ describe("cron trigger save checks", () => {
     }
   });
 
-  it("checks an edited interval watcher before its obsolete busy retry", async () => {
+  it("checks an edited interval watcher before its obsolete busy retry", async ({ signal }) => {
+    const deferred = createDeferred();
     const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
     const s = await startWatchers({
+      onEvent: (event) => {
+        if (event.action === "scheduled" && event.job?.state.admissionDeferred) {
+          deferred.resolve();
+        }
+      },
       isExecutionIdle: () => false,
       evaluateCronTrigger: async () => evaluated(true),
       runIsolatedAgentJob,
@@ -1268,7 +1281,7 @@ describe("cron trigger save checks", () => {
       const job = await s.cron.add(
         watcher({ schedule: { kind: "every", everyMs: 30_000 }, idleOnly: true }),
       );
-      await s.tick();
+      await s.waitForRun(deferred.promise, signal);
       const retryAt = s.cron.getJob(job.id)?.state.admissionDeferred?.retryAtMs;
       expect(retryAt).toBeGreaterThan(Date.now());
 
