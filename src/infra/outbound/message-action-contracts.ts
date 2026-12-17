@@ -135,8 +135,12 @@ export type MessageActionInput = Pick<
   inboundAudio?: boolean;
 };
 
-export function isDirectMessageOperator(input:MessageActionInput):boolean {
-  return input.conversationReadOrigin === "direct-operator" && !input.toolContext && !input.messageActionAuthorization;
+export function isDirectMessageOperator(input: MessageActionInput): boolean {
+  return (
+    input.conversationReadOrigin === "direct-operator" &&
+    !input.toolContext &&
+    !input.messageActionAuthorization
+  );
 }
 
 export function messageActionRequesterMediaContext(input: MessageActionInput) {

@@ -8,7 +8,11 @@ import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { channelDisabledReason } from "../../channels/account-config-enabled.js";
 import { listExplicitlyDisabledChannelIdsForConfig } from "../../channels/config-presence.js";
 import { getChannelPlugin } from "../../channels/plugins/index.js";
-import { isCliThreadAction, resolveCliThreadAction, type CliThreadAction } from "../../channels/plugins/thread-actions.js";
+import {
+  isCliThreadAction,
+  resolveCliThreadAction,
+  type CliThreadAction,
+} from "../../channels/plugins/thread-actions.js";
 import { CHANNEL_MESSAGE_ACTION_NAMES } from "../../channels/plugins/types.public.js";
 import { parseAccountSelector } from "../../commands/channels/account-selector.js";
 import { parseChannelSelector } from "../../commands/channels/channel-selector.js";

@@ -92,21 +92,23 @@ describe("discordMessageActions", () => {
     });
   });
 
-  it("only requests the direct operator role for thread controls",()=>{
-    const asOwner=discordMessageActions.requiresDirectOperatorOwner!;
+  it("only requests the direct operator role for thread controls", () => {
+    const asOwner = discordMessageActions.requiresDirectOperatorOwner!;
     expect(asOwner("thread-archive")).toBe(true);
     expect(asOwner("thread-reopen")).toBe(true);
     expect(asOwner("thread-reply")).toBe(false);
     expect(asOwner("channel-delete")).toBe(false);
   });
 
-  it("requires both thread and channel management in a single Discord account",()=>{
-    const cfg=discordCfg({accounts:{
-      a:{token:"Bot token-a",actions:{threads:false}},
-      b:{token:"Bot token-b",actions:{channels:false}},
-    }});
-    for (const accountId of [undefined,"a","b"]) {
-      const actions=discordMessageActions.describeMessageTool?.({cfg,accountId})?.actions;
+  it("requires both thread and channel management in a single Discord account", () => {
+    const cfg = discordCfg({
+      accounts: {
+        a: { token: "Bot token-a", actions: { threads: false } },
+        b: { token: "Bot token-b", actions: { channels: false } },
+      },
+    });
+    for (const accountId of [undefined, "a", "b"]) {
+      const actions = discordMessageActions.describeMessageTool?.({ cfg, accountId })?.actions;
       expect(actions).not.toContain("thread-archive");
       expect(actions).not.toContain("thread-reopen");
     }
@@ -122,7 +124,7 @@ describe("discordMessageActions", () => {
 
     expect(discovery?.capabilities).toEqual(["presentation"]);
     expect(discovery?.actions).toEqual(expectedDiscordActions());
-    const fields=schemaForAction(discovery,"thread-create")?.properties;
+    const fields = schemaForAction(discovery, "thread-create")?.properties;
     expect(fields).toHaveProperty("autoArchiveMin");
     expect(fields).toHaveProperty("appliedTags");
   });
@@ -135,7 +137,14 @@ describe("discordMessageActions", () => {
       action: TrustedInput["action"],
       toolContext?: TrustedInput["toolContext"],
     ) => discordMessageActions.requiresTrustedRequesterSender?.({ action, toolContext });
-    for (const action of ["channel-delete", "thread-archive","thread-reopen","timeout", "kick", "ban"] as const) {
+    for (const action of [
+      "channel-delete",
+      "thread-archive",
+      "thread-reopen",
+      "timeout",
+      "kick",
+      "ban",
+    ] as const) {
       expect(requiresTrusted(action, { currentChannelProvider: "discord" })).toBe(true);
       expect(requiresTrusted(action)).toBe(false);
     }

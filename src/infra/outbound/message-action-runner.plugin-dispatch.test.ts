@@ -192,90 +192,136 @@ describe("runMessageAction plugin dispatch", () => {
 
   it("checks thread availability on the selected account before reporting a dry run", async () => {
     const channel = "threadchat";
-    const handleAction = vi.fn(async () => jsonResult({ ok:true }));
-    const plugin = createActionPlugin(channel,{
-      actions: ["thread-create", "thread-close","thread-delete", "reply"],
-      threading: {operations:{reply:{action:"reply",resolveTarget:({target,threadId})=>({target,messageId:threadId})}}},
+    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+    const plugin = createActionPlugin(channel, {
+      actions: ["thread-create", "thread-close", "thread-delete", "reply"],
+      threading: {
+        operations: {
+          reply: {
+            action: "reply",
+            resolveTarget: ({ target, threadId }) => ({ target, messageId: threadId }),
+          },
+        },
+      },
       messaging: { targetResolver: { looksLikeId: () => true } },
       handleAction,
     });
-    const describe = vi.fn<NonNullable<typeof plugin.actions.describeMessageToolAsync>>(async ({accountId}) => ({
-      actions: accountId === "default" ? ["thread-create"] : [],
-    }));
+    const describe = vi.fn<NonNullable<typeof plugin.actions.describeMessageToolAsync>>(
+      async ({ accountId }) => ({
+        actions: accountId === "default" ? ["thread-create"] : [],
+      }),
+    );
     plugin.actions.describeMessageToolAsync = describe;
     plugin.actions.describeOperatorThreadActions = () => ["thread-delete"];
     setTestPlugin(plugin, channel);
-    const run = (action:ActionInput["action"], origin:ActionInput["conversationReadOrigin"] = "direct-operator") =>
-      runMessageAction({cfg:createEnabledMessageActionConfig(channel), action,
-        params:{channel,target:"chat", name:"Build"},defaultAccountId:"default", dryRun:true,
-        conversationReadOrigin:origin,
+    const run = (
+      action: ActionInput["action"],
+      origin: ActionInput["conversationReadOrigin"] = "direct-operator",
+    ) =>
+      runMessageAction({
+        cfg: createEnabledMessageActionConfig(channel),
+        action,
+        params: { channel, target: "chat", name: "Build" },
+        defaultAccountId: "default",
+        dryRun: true,
+        conversationReadOrigin: origin,
       });
-    await expect(run("thread-create")).resolves.toMatchObject({dryRun:true});
-    expect(describe).toHaveBeenCalledWith(expect.objectContaining({accountId:"default"}));
+    await expect(run("thread-create")).resolves.toMatchObject({ dryRun: true });
+    expect(describe).toHaveBeenCalledWith(expect.objectContaining({ accountId: "default" }));
     await expect(run("thread-close")).rejects.toThrow(/unavailable/);
     await expect(run("reply")).rejects.toThrow(/unavailable/);
-    await expect(run("thread-delete","delegated")).rejects.toThrow(/unavailable/);
-    await expect(run("thread-delete")).resolves.toMatchObject({dryRun:true});
-    setTestPlugin({...plugin,actions:undefined},channel);
+    await expect(run("thread-delete", "delegated")).rejects.toThrow(/unavailable/);
+    await expect(run("thread-delete")).resolves.toMatchObject({ dryRun: true });
+    setTestPlugin({ ...plugin, actions: undefined }, channel);
     await expect(run("thread-create")).rejects.toThrow(/not supported/);
     expect(handleAction).not.toHaveBeenCalled();
     expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
   });
 
-  it.each([true,false])("rejects imports on channels without a thread directory (dryRun=%s)", async (dryRun)=>{
-    const channel = "threadchat";
-    const handleAction = vi.fn(async () => jsonResult({ok:true}));
-    setTestPlugin(createActionPlugin(channel, {
-      actions:["thread-list"],
-      messaging:{ targetResolver:{ looksLikeId:()=>true } },
-      handleAction,
-    }),channel);
-    await expect(runMessageAction({
-      cfg:createEnabledMessageActionConfig(channel),
-      action:"thread-list",params:{channel,target:"chat"},dryRun,
-      gateway:{clientName:"cli",mode:"cli"},
-      conversationReadOrigin:"direct-operator",
-      threadImport:{apply:false,entries:[{id:"12"}]},
-    })).rejects.toThrow(/supported thread directory/);
-    expect(handleAction).not.toHaveBeenCalled();
-    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
-  });
+  it.each([true, false])(
+    "rejects imports on channels without a thread directory (dryRun=%s)",
+    async (dryRun) => {
+      const channel = "threadchat";
+      const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+      setTestPlugin(
+        createActionPlugin(channel, {
+          actions: ["thread-list"],
+          messaging: { targetResolver: { looksLikeId: () => true } },
+          handleAction,
+        }),
+        channel,
+      );
+      await expect(
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig(channel),
+          action: "thread-list",
+          params: { channel, target: "chat" },
+          dryRun,
+          gateway: { clientName: "cli", mode: "cli" },
+          conversationReadOrigin: "direct-operator",
+          threadImport: { apply: false, entries: [{ id: "12" }] },
+        }),
+      ).rejects.toThrow(/supported thread directory/);
+      expect(handleAction).not.toHaveBeenCalled();
+      expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
-    ["direct-operator",true,true,"cli",true],
-    ["direct-operator",false,true,"cli",false],
-    ["direct-operator",true,false,"cli",false],
-    ["delegated",true,true,"cli",false],
-    ["direct-operator",true,true,"agent",false],
-    ["direct-operator",true,true,"tool",false],
-    ["direct-operator",true,true,"authorized",false],
-  ] as const)("requests owner authority only for an admitted direct action (%s, owner %s, required %s, %s)",async(conversationReadOrigin,senderIsOwner,required,caller,ownerCall)=>{
-    const channel="gatewaychat";
-    const plugin=createActionPlugin(channel,{
-      actions:["thread-archive"],
-      messaging:{targetResolver:{looksLikeId:(value)=>value==="chat"}},
-      handleAction:vi.fn(async()=>jsonResult({ok:true})),
-    });
-    plugin.actions.requiresDirectOperatorOwner=()=>required;
-    setTestPlugin(plugin,channel);
-    mocks.callGateway.mockResolvedValue({ok:true});
-    mocks.callGatewayLeastPrivilege.mockResolvedValue({ok:true});
-    await runMessageAction({
-      cfg:createEnabledMessageActionConfig(channel),
-      action:"thread-archive",
-      agentId:"main", defaultAccountId:"default",
-      senderIsOwner,conversationReadOrigin,
-      messageActionAuthorization:caller==="authorized"?{requesterAccountId:"default"}:undefined,
-      toolContext:caller==="tool"?{currentChannelProvider:channel,currentChannelId:"chat",currentChatType:"group"}:undefined,
-      gateway:{clientName:"cli",mode:"cli",resolveAgentRuntimeIdentityToken:caller==="agent"?async()=>"test-agent":undefined},
-      params:{channel,target:"chat"},
-    });
-    expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(ownerCall ? 0:1);
-    expect(mocks.callGateway).toHaveBeenCalledTimes(ownerCall ? 1:0);
-    if (ownerCall) {
-      expect(mocks.callGateway).toHaveBeenCalledWith(expect.objectContaining({method:"message.action",scopes:["operator.admin"]}));
-    }
-  });
+    ["direct-operator", true, true, "cli", true],
+    ["direct-operator", false, true, "cli", false],
+    ["direct-operator", true, false, "cli", false],
+    ["delegated", true, true, "cli", false],
+    ["direct-operator", true, true, "agent", false],
+    ["direct-operator", true, true, "tool", false],
+    ["direct-operator", true, true, "authorized", false],
+  ] as const)(
+    "requests owner authority only for an admitted direct action (%s, owner %s, required %s, %s)",
+    async (conversationReadOrigin, senderIsOwner, required, caller, ownerCall) => {
+      const channel = "gatewaychat";
+      const plugin = createActionPlugin(channel, {
+        actions: ["thread-archive"],
+        messaging: { targetResolver: { looksLikeId: (value) => value === "chat" } },
+        handleAction: vi.fn(async () => jsonResult({ ok: true })),
+      });
+      plugin.actions.requiresDirectOperatorOwner = () => required;
+      setTestPlugin(plugin, channel);
+      mocks.callGateway.mockResolvedValue({ ok: true });
+      mocks.callGatewayLeastPrivilege.mockResolvedValue({ ok: true });
+      await runMessageAction({
+        cfg: createEnabledMessageActionConfig(channel),
+        action: "thread-archive",
+        agentId: "main",
+        defaultAccountId: "default",
+        senderIsOwner,
+        conversationReadOrigin,
+        messageActionAuthorization:
+          caller === "authorized" ? { requesterAccountId: "default" } : undefined,
+        toolContext:
+          caller === "tool"
+            ? {
+                currentChannelProvider: channel,
+                currentChannelId: "chat",
+                currentChatType: "group",
+              }
+            : undefined,
+        gateway: {
+          clientName: "cli",
+          mode: "cli",
+          resolveAgentRuntimeIdentityToken:
+            caller === "agent" ? async () => "test-agent" : undefined,
+        },
+        params: { channel, target: "chat" },
+      });
+      expect(mocks.callGatewayLeastPrivilege).toHaveBeenCalledTimes(ownerCall ? 0 : 1);
+      expect(mocks.callGateway).toHaveBeenCalledTimes(ownerCall ? 1 : 0);
+      if (ownerCall) {
+        expect(mocks.callGateway).toHaveBeenCalledWith(
+          expect.objectContaining({ method: "message.action", scopes: ["operator.admin"] }),
+        );
+      }
+    },
+  );
 
   it("keeps the current thread for edits and requires the selected target for creation and controls", async () => {
     const handleAction = vi.fn<PluginOptions["handleAction"]>(async () => jsonResult({ ok: true }));

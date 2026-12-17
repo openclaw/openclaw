@@ -146,9 +146,14 @@ async function resolveGuildIdForGuildAdminAction(
   return "guild_id" in channel ? channel.guild_id : undefined;
 }
 
-async function resolveGuildActionTarget(params: GuildActionParams & { guard: GuildAdminActionGuard }) {
+async function resolveGuildActionTarget(
+  params: GuildActionParams & { guard: GuildAdminActionGuard },
+) {
   if (params.action !== "channelEdit") {
-    return { guildId: await resolveGuildIdForGuildAdminAction(params), permissions: params.guard.permissions };
+    return {
+      guildId: await resolveGuildIdForGuildAdminAction(params),
+      permissions: params.guard.permissions,
+    };
   }
 
   const edit = readDiscordChannelEditParams(params.values);
@@ -161,7 +166,7 @@ async function resolveGuildActionTarget(params: GuildActionParams & { guard: Gui
     if (params.values.requireThread === true) {
       throw new Error("Choose a Discord thread ID instead of the parent channel.");
     }
-    return {guildId, permissions:params.guard.permissions};
+    return { guildId, permissions: params.guard.permissions };
   }
 
   const onlyReopen =
@@ -185,7 +190,10 @@ async function verifySenderGuildAdminPermission(params: GuildActionParams) {
   if (!guard?.permissions.length || (!senderUserId && !requireThread)) {
     return;
   }
-  const {permissions:requiredPermissions, guildId} = await resolveGuildActionTarget({ ...params, guard });
+  const { permissions: requiredPermissions, guildId } = await resolveGuildActionTarget({
+    ...params,
+    guard,
+  });
   if (!senderUserId) {
     return;
   }

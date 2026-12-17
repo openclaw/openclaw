@@ -23,7 +23,7 @@ import { normalizeAccountId } from "../../routing/account-id.js";
 import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { resolveMessageChannelSelection } from "./channel-selection.js";
 import { validateExplicitMessageAccountSelection } from "./message-account-selection.js";
-import {isDirectMessageOperator,type MessageActionInput} from "./message-action-contracts.js";
+import { isDirectMessageOperator, type MessageActionInput } from "./message-action-contracts.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import {
   normalizeMessageActionInput,
@@ -203,10 +203,17 @@ export async function prepareMessageRoute(params: {
   const delegatesActionToGateway =
     Boolean(input.gateway) &&
     channelPlugin.actions?.resolveExecutionMode?.({ action, args: actionParams }) === "gateway";
-  if (input.threadImport && (!delegatesActionToGateway ||
-      action !== "thread-list" || !channelPlugin.directory?.prepareThreadListing ||
-      !channelPlugin.actions?.handleAction || !isDirectMessageOperator(input))) {
-    throw new Error("Import requires a Gateway, a supported thread directory and a direct operator request.");
+  if (
+    input.threadImport &&
+    (!delegatesActionToGateway ||
+      action !== "thread-list" ||
+      !channelPlugin.directory?.prepareThreadListing ||
+      !channelPlugin.actions?.handleAction ||
+      !isDirectMessageOperator(input))
+  ) {
+    throw new Error(
+      "Import requires a Gateway, a supported thread directory and a direct operator request.",
+    );
   }
   if (
     !accountId &&
@@ -232,22 +239,37 @@ export async function prepareMessageRoute(params: {
     actionParams.accountId = accountId;
   }
   const dryRun = Boolean(input.dryRun ?? readBooleanParam(actionParams, "dryRun"));
-  if (dryRun && (isCliThreadAction(action) || action === "topic-create" ||
-    (action === "reply" && channelPlugin.threading?.operations?.reply?.action === "reply"))) {
+  if (
+    dryRun &&
+    (isCliThreadAction(action) ||
+      action === "topic-create" ||
+      (action === "reply" && channelPlugin.threading?.operations?.reply?.action === "reply"))
+  ) {
     if (!channelPlugin.actions?.handleAction) {
       throw new Error(`Message action ${action} not supported for channel ${channel}.`);
     }
-    const available = await listAccountMessageActions(channelPlugin, {
-      cfg, accountId, channel, agentId,
-      currentChannelId: input.toolContext?.currentChannelId,
-      currentThreadTs: input.toolContext?.currentThreadTs,
-      chatType: input.toolContext?.currentChatType,
-      currentMessageId: input.toolContext?.currentMessageId,
-      sessionKey: input.sessionKey, sessionId: input.sessionId, requesterSenderId:input.requesterSenderId,
-      senderIsOwner: input.senderIsOwner,
-    }, directOperator);
+    const available = await listAccountMessageActions(
+      channelPlugin,
+      {
+        cfg,
+        accountId,
+        channel,
+        agentId,
+        currentChannelId: input.toolContext?.currentChannelId,
+        currentThreadTs: input.toolContext?.currentThreadTs,
+        chatType: input.toolContext?.currentChatType,
+        currentMessageId: input.toolContext?.currentMessageId,
+        sessionKey: input.sessionKey,
+        sessionId: input.sessionId,
+        requesterSenderId: input.requesterSenderId,
+        senderIsOwner: input.senderIsOwner,
+      },
+      directOperator,
+    );
     if (!available.includes(action)) {
-      throw new Error(`Message action ${action} is unavailable on this ${channel} account. Check channels capabilities.`);
+      throw new Error(
+        `Message action ${action} is unavailable on this ${channel} account. Check channels capabilities.`,
+      );
     }
   }
   const currentProvider = input.toolContext?.currentChannelProvider;

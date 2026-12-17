@@ -82,7 +82,10 @@ const actionFields = (
   actions: readonly ChannelMessageActionName[],
   properties: Record<string, TSchema>,
 ): ChannelMessageToolSchemaContribution => ({ actions, properties, visibility: "all-configured" });
-const threadManagementActions:readonly ChannelMessageActionName[]=["thread-archive","thread-reopen"];
+const threadManagementActions: readonly ChannelMessageActionName[] = [
+  "thread-archive",
+  "thread-reopen",
+];
 const channelLayoutActions: readonly ChannelMessageActionName[] = [
   "channel-create",
   "channel-edit",
@@ -95,8 +98,12 @@ const moderationActions: readonly ChannelMessageActionName[] = ["timeout", "kick
 
 const discordActionFieldSchemas: readonly ChannelMessageToolSchemaContribution[] = [
   actionFields(["thread-create"], {
-    autoArchiveMin: optionalPositiveIntegerSchema({description:"Discord inactivity period in minutes. Choose 60, 1440, 4320 or 10080."}),
-    appliedTags: Type.Optional(Type.Array(Type.String(), {description:"Discord forum tag IDs."})),
+    autoArchiveMin: optionalPositiveIntegerSchema({
+      description: "Discord inactivity period in minutes. Choose 60, 1440, 4320 or 10080.",
+    }),
+    appliedTags: Type.Optional(
+      Type.Array(Type.String(), { description: "Discord forum tag IDs." }),
+    ),
   }),
   actionFields(
     [
@@ -171,7 +178,14 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
     "voice-status",
     "event-list",
   ],
-  writeAuthorityActions: ["channel-edit", ...threadManagementActions, "delete", "edit", "pin", "unpin"],
+  writeAuthorityActions: [
+    "channel-edit",
+    ...threadManagementActions,
+    "delete",
+    "edit",
+    "pin",
+    "unpin",
+  ],
   resolveExecutionMode: ({ action }) => (localExecutionActions.has(action) ? "local" : "gateway"),
   describeMessageTool: ({ cfg, accountId }) => {
     const accounts = (accountId ? [accountId] : listDiscordAccountIds(cfg))
@@ -189,14 +203,16 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
     );
     const actions = new Set<ChannelMessageActionName>(["send"]);
     for (const group of discordActionGroups) {
-      if (gates.some((gate)=>gate(group.gate,group.defaultEnabled ?? true))) {
+      if (gates.some((gate) => gate(group.gate, group.defaultEnabled ?? true))) {
         for (const action of group.actions) {
           actions.add(action);
         }
       }
     }
-    if (gates.some((gate)=>gate("threads") && gate("channels"))) {
-      for(const action of threadManagementActions){actions.add(action);}
+    if (gates.some((gate) => gate("threads") && gate("channels"))) {
+      for (const action of threadManagementActions) {
+        actions.add(action);
+      }
     }
     const schema: ChannelMessageToolSchemaContribution[] = [];
     if (actions.has("react")) {
@@ -283,7 +299,7 @@ export const discordMessageActions: ChannelMessageActionAdapter = {
       },
     },
   },
-  requiresDirectOperatorOwner: (action)=>threadManagementActions.includes(action),
+  requiresDirectOperatorOwner: (action) => threadManagementActions.includes(action),
   requiresTrustedRequesterSender: ({ action, toolContext }) =>
     Boolean(toolContext) && isTrustedRequesterGuildAdminAction(action),
   extractToolSend: ({ args }) => {

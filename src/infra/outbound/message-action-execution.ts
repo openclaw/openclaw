@@ -248,10 +248,13 @@ export async function executeGatewayAction(
     };
     const runtime = await loadMessageGatewayRuntime();
     const gateway = resolveOutboundMessageGatewayOptions(messageGateway);
-    const asOwner = isDirectMessageOperator(ctx.input) &&
-      gateway.mode === "cli" && gateway.clientName === "cli" &&
+    const asOwner =
+      isDirectMessageOperator(ctx.input) &&
+      gateway.mode === "cli" &&
+      gateway.clientName === "cli" &&
       !agentRuntimeIdentityToken &&
-      ctx.input.senderIsOwner === true && channelPlugin.actions?.requiresDirectOperatorOwner?.(params.action);
+      ctx.input.senderIsOwner === true &&
+      channelPlugin.actions?.requiresDirectOperatorOwner?.(params.action);
     const timeoutMs =
       actionParams.action === "send"
         ? Math.min(gateway.timeoutMs, MESSAGE_ACTION_INITIAL_SEND_TIMEOUT_MAX_MS)
@@ -269,7 +272,9 @@ export async function executeGatewayAction(
     ) =>
       messageGateway?.request
         ? messageGateway.request<R>(options, requestContext)
-        : asOwner ? runtime.callGateway<R>({...options,scopes:[ADMIN_SCOPE]}) : runtime.callGatewayLeastPrivilege<R>(options);
+        : asOwner
+          ? runtime.callGateway<R>({ ...options, scopes: [ADMIN_SCOPE] })
+          : runtime.callGatewayLeastPrivilege<R>(options);
     try {
       payload = await runWithSessionSourceScope(
         assertDirectAdapterHandoff,
