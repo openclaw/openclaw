@@ -1,7 +1,10 @@
 import type { EngineConnection } from "openclaw/plugin-sdk/database-engine-worker-runtime";
 import {
+  ensureMemoryEntryOriginsSchema,
   isPostgresSqlConnection,
   loadSqliteVecExtensionFromPath,
+  readMemoryEntryOriginsInDatabase,
+  recordMemoryEntryOriginsInDatabase,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import {
   bindSqliteWorkerDatabase,
@@ -60,9 +63,50 @@ export function bindSqliteWorkerBackend(
     ) {
       withSqlitePostCommitPublications(db, () => transact(() => ensureMemorySessionTombstones(db)));
     }
+  } else if (
+    input.kind === "origin" &&
+    !isPostgresSqlConnection(db) &&
+    !tableExists(db, "memory_entry_origins")
+  ) {
+    withSqlitePostCommitPublications(db, () => transact(() => ensureMemoryEntryOriginsSchema(db)));
   }
   return bindSqliteWorkerDatabase<MemoryEntryOriginOperations>(db, {
     execute(command) {
+      if (command.type === "record") {
+        return transact(() => recordMemoryEntryOriginsInDatabase(db, command.input));
+      }
+      if (command.type === "reserve") {
+        if (!tableExists(db, "memory_entry_origins")) {
+          return [];
+        }
+        return transact(() => {
+          const { agentId, operations } = command.input;
+          const origins = readMemoryEntryOriginsInDatabase(db, {
+            agentId,
+            entryKeys: [...new Set(operations.flatMap((operation) => operation.parentKeys))],
+          });
+          return operations.flatMap(({ entryKey, parentKeys }) => {
+            const parents = new Set(parentKeys);
+            const selected = origins.filter((origin) => parents.has(origin.entryKey));
+            const added = selected.length
+              ? recordMemoryEntryOriginsInDatabase(db, {
+                  agentId,
+                  entryKey,
+                  origins: selected,
+                })
+              : [];
+            return added.length
+              ? [
+                  {
+                    agentId,
+                    entryKeys: [entryKey],
+                    sessionIds: added.map((origin) => origin.sessionId),
+                  },
+                ]
+              : [];
+          });
+        });
+      }
       if (command.type === "prune") {
         if (!tableExists(db, "memory_entry_origins")) {
           return 0;
