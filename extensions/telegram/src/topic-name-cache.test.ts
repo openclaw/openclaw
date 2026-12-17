@@ -68,6 +68,7 @@ describe("topic-name-cache", () => {
           date: 3,
           chat,
           reply_to_message: {
+            reply_to_message: undefined,
             message_id: 7,
             date: 1,
             chat,
@@ -108,6 +109,7 @@ describe("topic-name-cache", () => {
           chat,
           text: "Continue",
           reply_to_message: {
+            reply_to_message: undefined,
             message_id: messageId,
             message_thread_id: replyThreadId,
             date: 1,
@@ -149,6 +151,7 @@ describe("topic-name-cache", () => {
           chat,
           text: "follow up",
           reply_to_message: {
+            reply_to_message: undefined,
             ...service,
             date: 1,
             chat,
@@ -173,6 +176,7 @@ describe("topic-name-cache", () => {
         chat,
         forum_topic_edited: { icon_custom_emoji_id: "" },
         reply_to_message: {
+          reply_to_message: undefined,
           message_id: 7,
           date: 1,
           chat,

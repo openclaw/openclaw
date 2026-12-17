@@ -206,6 +206,7 @@ describeTelegramDispatch("DM topic label recovery", () => {
           ...(quote
             ? {
                 reply_to_message: {
+                  reply_to_message: undefined,
                   message_id: 777,
                   date: 121,
                   chat,
