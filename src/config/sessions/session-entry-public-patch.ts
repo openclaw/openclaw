@@ -1,7 +1,7 @@
 import { projectSessionDeliveryChange } from "./metadata-projection.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
-import { deliveryWithoutMirroredTitle } from "./thread-title.js";
+import { deliveryWithoutMirroredTitle, sessionThreadTitleRoute } from "./thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 function sameSessionPrivateFields(
@@ -64,7 +64,9 @@ export function preserveGenerationPrivateFields(
   const { topicName, topicNameRoute, topicNameSource, otherThreadTitles } = persistedEntry;
   const writesDelivery = Object.hasOwn(publicPatch, "delivery");
   const scopedSnapshot = Boolean(
-    (writesDelivery && (topicNameRoute !== undefined || otherThreadTitles)) ||
+    (publicPatch.sessionId !== undefined &&
+      publicPatch.updatedAt !== undefined &&
+      (topicNameRoute !== undefined || otherThreadTitles)) ||
     (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute] !== undefined),
   );
   const copiedTitle =
@@ -78,8 +80,11 @@ export function preserveGenerationPrivateFields(
   const writesTitle = Object.hasOwn(publicPatch, "topicName");
   const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
   const editTitle = !keepTitle && writesTitle && publicPatch.topicName !== topicName;
-  const editedRoute = topicName ? topicNameRoute : publicPatch.topicNameRoute;
   const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
+  const editedRoute =
+    editTitle && !topicName
+      ? (sessionThreadTitleRoute({ delivery }) ?? publicPatch.topicNameRoute)
+      : topicNameRoute;
   const nextDelivery =
     scopedSnapshot && writesDelivery
       ? deliveryWithoutMirroredTitle(publicPatch)
