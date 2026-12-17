@@ -170,7 +170,11 @@ export function MessageActions(props: {
         <CopyButton
           text={props.details!.markdown!}
           idleLabel={props.details?.submittedText ? t("chat.messages.copyMessageText") : undefined}
-          class="chat-footer-btn"
+          class={
+            props.details?.submittedText
+              ? "chat-footer-btn chat-copy-submitted-text"
+              : "chat-footer-btn"
+          }
           bare
           ref={(element) => {
             elements.copy = element;

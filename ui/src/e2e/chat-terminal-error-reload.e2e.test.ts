@@ -46,9 +46,9 @@ suite.define(() => {
       suppressed: undefined,
       reloadActive: true,
       nativeGuidance:
-        "Codex couldn't confirm that the previous turn had closed. To review what you sent, use Copy message text on your original message. Files aren’t copied.",
+        "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.",
     },
-  ])("preserves $name", async ({ name, suppressed, reloadActive, nativeGuidance }) => {
+  ])("preserves $name", async ({ suppressed, reloadActive, nativeGuidance }) => {
     await suite.withPage({ viewport: { width: 1160, height: 850 } }, async ({ page }) => {
       const runId = reloadActive ? "reloaded-run" : "followup-run";
       const now = Date.now();
@@ -121,10 +121,6 @@ suite.define(() => {
         await attachment.waitFor();
         await stop.waitFor();
       }
-      const plainSummary =
-        name === "a pre-write handoff timeout after active-run reload"
-          ? "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat."
-          : summary;
       const noticePolicy = suppressed === undefined ? {} : { suppressErrorNotice: suppressed };
       const failed = {
         ...active,
@@ -132,7 +128,7 @@ suite.define(() => {
         hasActiveRun: false,
         activeRunIds: [],
         lastRunId: runId,
-        lastRunError: plainSummary,
+        lastRunError: summary,
         endedAt: now + 1,
         updatedAt: now + 1,
         ...noticePolicy,
@@ -140,19 +136,18 @@ suite.define(() => {
       const notice = {
         role: "custom",
         customType: "run-failed-before-reply",
-        content: plainSummary,
+        content: summary,
         ...(reloadActive
           ? { timestamp: now + 1 }
           : { display: !suppressed, excludeFromContext: true }),
-        details: { runId, error: plainSummary },
+        details: { runId, error: summary },
         ...(!suppressed
           ? {
               openclawRunError: {
                 runId,
-                summary: plainSummary,
-                ...(nativeGuidance ? { desktopSummary: nativeGuidance } : {}),
+                summary,
                 ...(nativeGuidance
-                  ? { summaryAsTitle: true, presentation: { title: plainSummary } }
+                  ? { summaryAsTitle: true, presentation: { title: summary } }
                   : {}),
               },
             }

@@ -387,8 +387,6 @@ describe("startCodexAttemptThread", () => {
           expect(error).toMatchObject({
             userMessage:
               "Codex couldn't confirm that the previous turn had closed. Wait a moment, then continue in this chat.",
-            desktopMessage:
-              "Codex couldn't confirm that the previous turn had closed. To review what you sent, use Copy message text on your original message. Files aren’t copied.",
             summaryAsTitle: true,
           });
         } else {

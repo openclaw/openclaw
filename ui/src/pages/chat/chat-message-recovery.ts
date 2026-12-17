@@ -87,6 +87,9 @@ export function resolveFailedInputId(
 ): string | undefined {
   let found: string | undefined;
   for (const message of messages) {
+    if (found && isRealUserInput(message)) {
+      return undefined;
+    }
     const identity = readChatThreadMessageIdentity(message);
     if (identity?.role !== "user" || (identity.runId !== runId && identity.sendId !== runId)) {
       continue;

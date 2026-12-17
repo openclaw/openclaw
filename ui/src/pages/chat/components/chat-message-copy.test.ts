@@ -64,6 +64,13 @@ it("copies only the submitted text of the explicitly selected own message", () =
       senderIdentity: { type: "profile", id: "riley" },
     },
   };
+  // A newer user turn can arrive before the older failure receipt.
+  const newer = {
+    ...message,
+    idempotencyKey: "run-later:user",
+    __openclaw: { ...message.__openclaw, id: "later", seq: 3 },
+  };
+  expect(resolveFailedInputId([message, newer], "run-notes", "riley")).toBeUndefined();
   expect(resolveFailedInputId([message, message], "run-notes", "riley")).toBeUndefined();
   expect(resolveFailedInputId([message], "stale-run", "riley")).toBeUndefined();
   mountSolid(

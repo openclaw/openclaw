@@ -195,6 +195,13 @@
   }
 }
 
+/* The copy control is named in place only while its exact input is available. */
+.chat-copy-submitted-text::after {
+  content: attr(aria-label);
+  margin-inline-start: 4px;
+  white-space: nowrap;
+}
+
 .chat-group.chat-group--recoverable-input > .chat-group-footer {
   --chat-footer-disclosure-opacity: 1;
   --chat-footer-disclosure-pointer-events: auto;
