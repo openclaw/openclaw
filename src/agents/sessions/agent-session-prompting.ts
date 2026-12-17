@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
+import { setInternalSteeringPreparation } from "../../../packages/agent-core/src/internal-hooks.js";
 import {
   enqueueMessageInjection,
   MessageInjectionAcceptedUnconfirmedError,
   MessageInjectionClosedError,
   withMessageInjectionAdmission,
 } from "../../auto-reply/reply/message-injection-authority.js";
+import type { QueuedSteeringContext } from "../../auto-reply/reply/queue/types.js";
 import { throwCollectedErrors } from "../../infra/error-graph-internal.js";
 import type { ImageContent, TextContent } from "../../llm/types.js";
 import { attachRuntimePromptMediaFacts, type MediaFact } from "../../media/media-facts.js";
@@ -468,6 +470,37 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
           if (canInject && !canInject()) {
             throw new MessageInjectionClosedError();
           }
+          const prepareQueuedMessage = userTurnTranscriptRecorder?.prepareQueuedMessage;
+          if (prepareQueuedMessage) {
+            setInternalSteeringPreparation(message, async (signal, batchStartedAt) => {
+              const refresh = await prepareQueuedMessage(signal, batchStartedAt);
+              if (!refresh?.edited) {
+                return refresh?.finish;
+              }
+              try {
+                const original = message.content;
+                const prepared = await userTurnTranscriptRecorder?.resolveMessage();
+                message.content = this.createUserMessage(
+                  annotateInterSessionPromptText(refresh.edited.prompt, prepared?.provenance),
+                  images,
+                ).content;
+                return (accepted: boolean) => {
+                  refresh.finish(accepted);
+                  if (!accepted) {
+                    message.content = original;
+                  } else if (prepared && userTurnTranscriptRecorder) {
+                    attachRuntimeUserTurnTranscriptContext(message, {
+                      message: prepared,
+                      recorder: userTurnTranscriptRecorder,
+                    });
+                  }
+                };
+              } catch (error) {
+                refresh.finish(false);
+                throw error;
+              }
+            });
+          }
           notify = this.queueSteer(message, expandedText);
           onAccepted?.();
         });
@@ -510,8 +543,8 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     media?: MediaFact[],
     imageOrder?: PromptImageOrderEntry[],
     queueIdentity?: string,
-    currentInboundContext?: CurrentInboundPromptContext,
-  ): AgentMessage {
+    currentInboundContext?: QueuedSteeringContext,
+  ): PersistedUserTurnMessage {
     const runtimeMessage = this.createUserMessage(
       annotateInterSessionPromptText(text, transcriptContext?.message.provenance),
       images,
@@ -520,6 +553,18 @@ export abstract class AgentSessionPrompting extends AgentSessionBase {
     const promptMessage = media?.length
       ? attachRuntimePromptMediaFacts(runtimeMessage, media, imageOrder)
       : runtimeMessage;
+    const refresh = currentInboundContext?.refreshQueuedMessage;
+    if (refresh && transcriptContext) {
+      setInternalSteeringPreparation(promptMessage, async () => {
+        const edit = await refresh(text);
+        if (edit) {
+          transcriptContext.message = edit.message;
+          promptMessage.content = [{ type: "text", text: edit.prompt }, ...(images ?? [])];
+          attachSteeringRuntimeContext(promptMessage, currentInboundContext);
+        }
+        return undefined;
+      });
+    }
     attachSteeringRuntimeContext(promptMessage, currentInboundContext);
     setSteeringMessageIdentity(promptMessage, queueIdentity);
     return transcriptContext

@@ -1,6 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 
-export type WidgetInspection =
+type WidgetInspection =
   | { kind: "hover"; rect?: DOMRect }
   | { kind: "pick"; rect: DOMRect; label: string; frame: HTMLIFrameElement }
   | { kind: "cancel" };

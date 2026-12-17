@@ -225,7 +225,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
                 });
               }
               if (turn === 1 && (kind === "pending" || kind === "placed" || rewritePrefix)) {
-                message("pending", {
+                message("pending-result", {
                   role: "assistant",
                   provider: "openclaw",
                   model: "automation-result",
@@ -298,7 +298,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
               add("placement", {
                 type: "custom",
                 customType: BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
-                data: { afterEntryId: parentId, resultEntryIds: ["pending"] },
+                data: { afterEntryId: parentId, resultEntryIds: ["pending-result"] },
               });
             }
             message("latest", { role: "user", content: "Continue", timestamp: 100 });
@@ -383,6 +383,13 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
     }
     if (kind === "compaction" || kind === "prefix-rewrite") {
       expect(actual[0]!.temporaryActiveGroupSorts).toBe(0);
+    }
+    if (kind === "compaction") {
+      expect(actual[0]!.dependencyChecks).toBe(0);
+    }
+    if (kind === "pending") {
+      expect(actual[0]!.json).toContain("Accepted background result");
+      expect(actual[0]!.dependencyChecks).toBe(1);
     }
     if (kind === "prefix-rewrite") {
       expect(actual[0]!.navigationRows).toBeLessThan(20);

@@ -5,7 +5,8 @@ import { ClaimInput, requestId, Receipt } from "./mutation-contract.js";
 export const REMEMBER_EXCERPT_MAX_BYTES = 16 * 1024;
 const REMEMBER_ITEMS_MAX = 20;
 
-const excerptGuidance = "Use one continuous passage from the source.";
+const excerptGuidance =
+  "Copy one continuous passage directly from the source, preserving capitalization.";
 const userQuoteSource =
   "Quote the current user message, including steering, or a user message in the prepared flush.";
 const claimGrouping =

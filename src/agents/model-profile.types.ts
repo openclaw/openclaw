@@ -5,6 +5,7 @@ import type {
   AgentProfileV2Task,
   ResolvedAgentProfileV2Common,
 } from "agentprofiles";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
 
 export type ModelProfileContext<Task extends AgentProfileV2Task = AgentProfileV2Task> =
   AgentProfileV2Context & Readonly<{ runtime: string; task: Task }>;
@@ -19,15 +20,19 @@ export type ModelProfileToolSearchDefaults = {
   maxSearchLimit: number;
 };
 
-export type ToolSearchProjection = Readonly<{
-  defaults: Readonly<Partial<ModelProfileToolSearchDefaults>>;
-  origins: Readonly<Partial<Record<keyof ModelProfileToolSearchDefaults, AgentProfileV2Origin>>>;
+export type ToolDefaultsProjection<T> = Readonly<{
+  defaults: Readonly<Partial<T>>;
+  origins: Readonly<Partial<Record<keyof T, AgentProfileV2Origin>>>;
 }>;
 
 export type PreparedModelProfile = Readonly<{
   resolved: AgentProfileV2Resolved;
-  toolSearch?: ToolSearchProjection;
+  toolSearch?: ToolDefaultsProjection<ModelProfileToolSearchDefaults>;
+  codeMode?: ToolDefaultsProjection<CodeModeConfig>;
 }>;
+
+export type EmbeddedModelProfile = PreparedModelProfile &
+  Required<Pick<PreparedModelProfile, "toolSearch" | "codeMode">>;
 
 type ResolvedBehaviors = NonNullable<ResolvedAgentProfileV2Common["behavior"]>;
 type TaskBehaviors = ResolvedBehaviors & { "speech-synthesis": ResolvedBehaviors["synthesis"] };

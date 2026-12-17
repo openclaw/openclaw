@@ -158,6 +158,7 @@ beforeEach(async () => {
     vi.stubEnv(name, value);
   }
   for (const key of [
+    "XDG_CONFIG_HOME",
     "OPENCLAW_NODE_UPDATE_RESPAWNED",
     "OPENCLAW_PROFILE",
     "OPENCLAW_LAUNCHD_LABEL",
@@ -673,16 +674,18 @@ describe("runtime recovery discovery", () => {
   );
 
   it.each([
-    [0, "cached OpenClaw runtime", undefined],
-    [1, "managed Gateway service", undefined],
-    [7, "Homebrew node@24", undefined],
+    [0, "cached OpenClaw runtime", undefined, undefined],
+    [1, "managed Gateway service", undefined, undefined],
+    [1, "managed Gateway service", undefined, "relative"],
+    [7, "Homebrew node@24", undefined, undefined],
     ...(hostPlatform === "win32"
       ? []
       : ([
-          [1, "managed Gateway service", "/"],
-          [7, "Homebrew node@24", "/"],
+          [1, "managed Gateway service", "/", undefined],
+          [1, "managed Gateway service", "/", "absolute"],
+          [7, "Homebrew node@24", "/", undefined],
         ] as const)),
-  ] as const)("selects runtime %s: %s (cwd=%s)", async (index, source, cwd) => {
+  ] as const)("selects runtime %s: %s (cwd=%s, config=%s)", async (index, source, cwd, config) => {
     const candidates = await Promise.all(
       [
         ".openclaw/tools/cli-node/tools/node/bin/node",
@@ -695,8 +698,15 @@ describe("runtime recovery discovery", () => {
         "brew24/bin/node",
       ].map((relative) => writeFixture(relative)),
     );
+    const configDir = config === "absolute" ? "custom-config" : ".config";
+    if (config) {
+      vi.stubEnv(
+        "XDG_CONFIG_HOME",
+        config === "absolute" ? path.join(home, configDir) : "relative-config",
+      );
+    }
     await writeFixture(
-      ".config/systemd/user/openclaw-gateway.service",
+      `${configDir}/systemd/user/openclaw-gateway.service`,
       `[Service]\nExecStart="${expectDefined(candidates[1], "service candidate").replaceAll("\\", "\\\\")}" /fixture/dist/index.js gateway run\n`,
     );
     await writeFixture(".nvm/alias/default", "lts/test\n");

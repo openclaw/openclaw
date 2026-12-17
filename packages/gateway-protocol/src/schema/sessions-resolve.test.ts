@@ -1,4 +1,3 @@
-import { Value } from "typebox/value";
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   SessionsResolveCandidateSchema as PublicSessionsResolveCandidateSchema,
@@ -10,6 +9,7 @@ import {
 } from "../index.js";
 import type * as PublicSchema from "../schema.js";
 import { ProtocolSchemas } from "./protocol-schemas.js";
+import { accepts, rejects } from "./schema.test-support.js";
 import {
   SessionsResolveCandidateSchema,
   SessionsResolveParamsSchema,
@@ -42,22 +42,18 @@ describe("sessions.resolve presentation contract", () => {
   });
 
   it("accepts optional bounded presentation facts on unique and ambiguous results", () => {
-    expect(Value.Check(SessionsResolveCandidateSchema, candidate)).toBe(true);
-    expect(Value.Check(SessionsResolveResultSchema, { ok: true, ...candidate })).toBe(true);
-    expect(
-      Value.Check(SessionsResolveResultSchema, {
-        ok: true,
-        key: candidate.key,
-        agentId: candidate.agentId,
-      }),
-    ).toBe(true);
-    expect(Value.Check(SessionsResolveResultSchema, { ok: false })).toBe(true);
-    expect(
-      Value.Check(SessionsResolveResultSchema, {
-        ok: false,
-        candidates: Array.from({ length: 10 }, () => candidate),
-      }),
-    ).toBe(true);
+    accepts(SessionsResolveCandidateSchema, candidate);
+    accepts(SessionsResolveResultSchema, { ok: true, ...candidate });
+    accepts(SessionsResolveResultSchema, {
+      ok: true,
+      key: candidate.key,
+      agentId: candidate.agentId,
+    });
+    accepts(SessionsResolveResultSchema, { ok: false });
+    accepts(SessionsResolveResultSchema, {
+      ok: false,
+      candidates: Array.from({ length: 10 }, () => candidate),
+    });
   });
 
   it("accepts a closed named reference selector", () => {
@@ -65,7 +61,7 @@ describe("sessions.resolve presentation contract", () => {
       { key: candidate.key },
       { key: candidate.key, slug: "deploy-monitor" },
     ]) {
-      expect(Value.Check(SessionsResolveParamsSchema, { reference, agentId: "main" })).toBe(true);
+      accepts(SessionsResolveParamsSchema, { reference, agentId: "main" });
     }
     for (const reference of [
       {},
@@ -73,27 +69,19 @@ describe("sessions.resolve presentation contract", () => {
       { key: candidate.key, slug: "" },
       { key: candidate.key, extra: true },
     ]) {
-      expect(Value.Check(SessionsResolveParamsSchema, { reference })).toBe(false);
+      rejects(SessionsResolveParamsSchema, { reference });
     }
   });
 
   it("rejects invalid faces, unexpected facts, and more than ten candidates", () => {
     for (const boardPresentation of ["fullscreen", null, true]) {
-      expect(Value.Check(SessionsResolveCandidateSchema, { ...candidate, boardPresentation })).toBe(
-        false,
-      );
+      rejects(SessionsResolveCandidateSchema, { ...candidate, boardPresentation });
     }
-    expect(Value.Check(SessionsResolveCandidateSchema, { ...candidate, boardFace: "grid" })).toBe(
-      false,
-    );
-    expect(Value.Check(SessionsResolveCandidateSchema, { ...candidate, sessionId: "opaque" })).toBe(
-      false,
-    );
-    expect(
-      Value.Check(SessionsResolveResultSchema, {
-        ok: false,
-        candidates: Array.from({ length: 11 }, () => candidate),
-      }),
-    ).toBe(false);
+    rejects(SessionsResolveCandidateSchema, { ...candidate, boardFace: "grid" });
+    rejects(SessionsResolveCandidateSchema, { ...candidate, sessionId: "opaque" });
+    rejects(SessionsResolveResultSchema, {
+      ok: false,
+      candidates: Array.from({ length: 11 }, () => candidate),
+    });
   });
 });

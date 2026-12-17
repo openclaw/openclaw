@@ -39,6 +39,9 @@ export function buildCommonCommandRunParams(
     modelHasVision: params.modelHasVision,
     model: params.modelOverride,
     modelRoutingProvenance: params.modelRoutingProvenance,
+    ...(Object.hasOwn(params, "preparedModelProfile")
+      ? { preparedModelProfile: params.preparedModelProfile }
+      : {}),
     thinkLevel: params.resolvedThinkLevel,
     thinkingExplicit: params.thinkingExplicit,
     fastMode: params.fastMode,
@@ -48,7 +51,10 @@ export function buildCommonCommandRunParams(
     runTimeoutOverrideMs: params.runTimeoutOverrideMs,
     runId: params.runId,
     lifecycleGeneration: params.lifecycleGeneration,
-    onExecutionPhase: (info) => emitAgentAttemptRuntimeStart(info, params.onAgentEvent),
+    onExecutionPhase: (info) => {
+      params.observeMeteredPhase?.(info.phase);
+      emitAgentAttemptRuntimeStart(info, params.onAgentEvent);
+    },
     lane: params.opts.lane,
     swarmExecutionLane: params.opts.swarmExecutionLane,
     extraSystemPrompt: params.opts.extraSystemPrompt,

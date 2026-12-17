@@ -57,6 +57,7 @@ const RUN_HEADERS = new Set([
   "x-openclaw-turn-attempt",
   "x-openclaw-session-id",
   "x-client-request-id",
+  "x-request-id",
 ]);
 
 export type ResponsesContinuationRequest = Record<string, unknown> &
@@ -967,9 +968,20 @@ export function claimOpenAIResponsesHttpContinuation(
     deleteHttpContinuationIfOwned(key, previous);
   }
   const request = previous ? params.request : (params.restoreRequest?.() ?? params.request);
-  const resolved = resolveResponsesContinuationRequest(previous?.state, request);
-  const fullRequest = resolved.fullRequest ?? request;
-  const continuationRequest = params.request.store === false ? fullRequest : resolved.request;
+  const previousState = previous?.state;
+  const stateless = params.request.store === false;
+  const resolved =
+    previousState &&
+    (!stateless ||
+      replayResponsesReasoningUpdates(
+        previousState.lastRequest,
+        request,
+        previousState.lastResponseItems.length,
+      ) !== request)
+      ? resolveResponsesContinuationRequest(previousState, request)
+      : undefined;
+  const fullRequest = resolved?.fullRequest ?? request;
+  const continuationRequest = stateless ? fullRequest : (resolved?.request ?? request);
   const claimed = { kind: "claimed", sessionId, owner } as const;
   httpContinuationEntries.set(key, claimed);
   return {

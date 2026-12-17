@@ -3,11 +3,8 @@ import { getAgentToolExecutionContext } from "../../packages/agent-core/src/tool
 import type { AgentRunApprovalWait } from "./agent-run-approval-wait.js";
 import { raceWithAbortSignal } from "./agent-tools.abort.js";
 import type { CodeModeCatalogProjection } from "./code-mode-catalog.js";
-import {
-  CODE_MODE_RESUME_MARGIN_MS,
-  type CodeModeConfig,
-  type CodeModeSettlementMode,
-} from "./code-mode-runtime.js";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
+import { CODE_MODE_RESUME_MARGIN_MS, type CodeModeSettlementMode } from "./code-mode-runtime.js";
 import {
   pendingBridgeStatesForSettlement,
   waitForPendingBridgeSettlement,

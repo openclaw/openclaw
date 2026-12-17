@@ -337,7 +337,8 @@ export async function waitForPairingPromptSent(sock: MockSock, jid: string, send
   const sendCall = sock.sendMessage.mock.calls.at(0);
   expect(sendCall?.[0]).toBe(jid);
   const text = (sendCall?.[1] as { text?: string } | undefined)?.text ?? "";
-  expect(text).toContain("OpenClaw: access not configured.");
+  expect(text).toContain("OpenClaw: You need approval to continue.");
+  expect(text).toContain("Share this pairing code privately with the bot owner.");
   expect(text).toContain(`Your WhatsApp phone number: ${senderE164}`);
   expect(text).toContain("Pairing code:");
   expect(text).toContain("\n```\nPAIRCODE\n```\n");

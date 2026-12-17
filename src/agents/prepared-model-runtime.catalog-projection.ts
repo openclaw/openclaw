@@ -33,6 +33,12 @@ export function createPreparedModelCatalogProjection(params: {
     inventory: Pick<PreparedModelCatalogInventory, "catalog"> &
       Partial<Pick<PreparedModelCatalogInventory, "discoveryOrigins" | "providers">>,
     configuredRuntimeModels = params.catalogFacts.configuredRuntimeModels,
+    configured = prepareConfiguredRuntimeFacts({
+      agentFacts: params.agentFacts,
+      workspaceFacts: params.pluginGeneration,
+      templateModelRegistry: params.catalogFacts.templateModelRegistry,
+      configuredRuntimeModels,
+    }).modelCatalog,
   ) => {
     const { catalog, discoveryOrigins = [], providers: acquiredProviders } = inventory;
     let sourceCatalog = catalog;
@@ -53,12 +59,6 @@ export function createPreparedModelCatalogProjection(params: {
         ],
       };
     }
-    const configured = prepareConfiguredRuntimeFacts({
-      agentFacts: params.agentFacts,
-      workspaceFacts: params.pluginGeneration,
-      templateModelRegistry: params.catalogFacts.templateModelRegistry,
-      configuredRuntimeModels,
-    }).modelCatalog;
     const current = materializePreparedModelCatalog(
       configured,
       params.agentFacts.runtimeCapabilityModels,

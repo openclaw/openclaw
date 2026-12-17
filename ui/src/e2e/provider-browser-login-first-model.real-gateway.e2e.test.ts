@@ -4,12 +4,12 @@ import { expect, it } from "vitest";
 import type { OpenClawConfig } from "../../../src/config/types.openclaw.ts";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
-import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
 import {
   localModelName,
   loginOrigin,
   loginProvider,
+  connectPairedGateway,
   startProviderBrowserLoginFixture,
 } from "./provider-browser-login.test-support.ts";
 
@@ -70,18 +70,7 @@ suite.define(() => {
       },
       async ({ page, context }) => {
         await page.goto(`${loginOrigin}/settings/model-providers`);
-        const secret = page.getByLabel("Gateway secret", { exact: true });
-        await secret.waitFor();
-        await secret.fill(fixture.instance.gatewayToken);
-        await page.locator(".login-gate__connect").click();
-        await page.locator('[data-kind="pairing-required"]').waitFor();
-        const devices = await fixture.instance.cli(["devices", "list", "--json"]);
-        expect(devices.code, devices.stderr).toBe(0);
-        const pending = JSON.parse(devices.stdout).pending;
-        expect(pending).toHaveLength(1);
-        const approved = await fixture.instance.cli(["devices", "approve", pending[0].requestId]);
-        expect(approved.code, approved.stderr).toBe(0);
-        await waitForControlUiGatewayReady(page);
+        await connectPairedGateway(page, fixture.instance);
 
         const listed = await fixture.instance.cli([
           "gateway",

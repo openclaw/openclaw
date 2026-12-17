@@ -28,6 +28,7 @@ private actor ChatSendHydrationGateway {
     private var healthReleased = false
     private var heldHealth: (GatewayTestWebSocketTask, String)?
     private var healthEntered: CheckedContinuation<Void, Never>?
+    private var nextHealth: XCTestExpectation?
     private var messages: [SentMessage] = []
     private let acknowledgesStartedRun: Bool
     private var runCompleted = false
@@ -52,6 +53,20 @@ private actor ChatSendHydrationGateway {
         self.acknowledgesStartedRun = acknowledgesStartedRun
         self.initialHistory = initialHistory
         self.reportsHistoryIdentity = reportsHistoryIdentity
+    }
+
+    private var receiptStarted: XCTestExpectation?
+    private var followUpSent: XCTestExpectation?
+
+    func holdReceipt(_ started: XCTestExpectation, followUp: XCTestExpectation) {
+        self.receiptStarted = started
+        self.followUpSent = followUp
+    }
+
+    func resumeReceipt() throws {
+        let (socket, id, payload) = try XCTUnwrap(self.heldHistory)
+        self.heldHistory = nil
+        try self.respond(socket: socket, id: id, payload: payload)
     }
 
     func refuseHistoryReads(_ count: Int) {
@@ -110,11 +125,12 @@ private actor ChatSendHydrationGateway {
         await withCheckedContinuation { self.healthEntered = $0 }
     }
 
-    func releaseHealth() throws {
+    func releaseHealth(ok: Bool = true, nextHealth: XCTestExpectation? = nil) throws {
         self.healthReleased = true
         guard let (socket, id) = self.heldHealth else { return }
         self.heldHealth = nil
-        try self.respond(socket: socket, id: id, payload: ["ok": true])
+        self.nextHealth = nextHealth
+        try self.respond(socket: socket, id: id, payload: ["ok": ok])
     }
 
     func sentTexts() -> [String] {
@@ -149,6 +165,8 @@ private actor ChatSendHydrationGateway {
         var payload: [String: Any]
         switch method {
         case "health":
+            self.nextHealth?.fulfill()
+            self.nextHealth = nil
             if self.holdNextHealth {
                 self.holdNextHealth = false
                 self.heldHealth = (socket, id)
@@ -177,6 +195,7 @@ private actor ChatSendHydrationGateway {
                 runID: runID,
                 sessionKey: Self.sessionKey(params),
                 timestamp: Date().timeIntervalSince1970 * 1000))
+            if self.messages.count == 2 { self.followUpSent?.fulfill() }
             payload = ["runId": runID, "status": self.acknowledgesStartedRun ? "started" : "ok"]
         case "agent.wait":
             if !self.runCompleted {
@@ -273,6 +292,12 @@ private actor ChatSendHydrationGateway {
                 payload["inFlightRun"] = ["runId": message.runID, "text": ""]
             }
         }
+        if let receiptStarted, let first = self.messages.first, params["inputRunIds"] as? [String] == [first.runID] {
+            self.receiptStarted = nil
+            self.heldHistory = (socket, id, payload)
+            receiptStarted.fulfill()
+            return
+        }
         if self.holdNextHistory {
             self.holdNextHistory = false
             self.heldHistory = (socket, id, payload)
@@ -363,20 +388,72 @@ final class ChatSendHydrationTests: XCTestCase {
         await gateway.disconnect()
     }
 
+    func testFollowUpDoesNotWaitForReconnectReceiptHistory() async throws {
+        let fixture = ChatSendHydrationGateway()
+        let gatewayID = "chat-receipt-\(UUID().uuidString)"
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(gatewayID, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let databases = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? databases.close() }
+        let store = databases.store(gatewayID: gatewayID)
+        let gateway = try await self.connectOpeningChat(fixture, approvals: false, outboxID: gatewayID)
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: IOSGatewayChatTransport(gateway: gateway, globalAgentId: "main", outboxGatewayID: gatewayID),
+            activeAgentId: "main",
+            sessionRoutingContract: "per-sender|main|main",
+            transcriptCache: store,
+            outbox: store)
+        defer { model.detachTransport() }
+        model.load()
+        await model.bootstrapTask?.value
+        model.input = "First"
+        await model.send()?.value
+        let queued = await store.loadCommands()
+        XCTAssertEqual(queued.map(\.status), [.queued])
+        let receipt = expectation(description: "First send acknowledged; receipt read pending")
+        let followUp = expectation(description: "Second send arrives before history is released")
+        await fixture.holdReceipt(receipt, followUp: followUp)
+        try await fixture.releaseHealth()
+        await model.pollHealthIfNeeded(force: true)
+        await self.fulfillment(of: [receipt], timeout: 3)
+        model.input = "Second"
+        await model.send()?.value
+        await self.fulfillment(of: [followUp], timeout: 3)
+        let early = await fixture.sentTexts()
+        XCTAssertEqual(early, ["First", "Second"])
+        try await fixture.resumeReceipt()
+        while let flush = model.outboxFlushTask {
+            await flush.value
+        }
+        let delivered = await fixture.sentTexts()
+        let remaining = await store.loadCommands()
+        XCTAssertEqual(delivered, ["First", "Second"])
+        XCTAssertEqual(model.messages.map(\.rawText), ["First", "Second"])
+        XCTAssertTrue(remaining.isEmpty)
+        await gateway.disconnect()
+    }
+
     private func connectOpeningChat(
-        _ fixture: ChatSendHydrationGateway, approvals: Bool) async throws -> GatewayNodeSession
+        _ fixture: ChatSendHydrationGateway,
+        approvals: Bool,
+        outboxID: String? = nil) async throws -> GatewayNodeSession
     {
+        let scopes = approvals ? ["operator.approvals"] : []
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
             try await fixture.receive(socket: socket, message: message)
         }, receiveHook: { socket, index in
             if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
             return .data(GatewayWebSocketTestSupport.connectOkData(
                 id: socket.snapshotConnectRequestID() ?? "connect",
-                scopes: approvals ? ["operator.approvals"] : []))
+                methods: outboxID == nil ? [] : ["agents.list", "sessions.list", "chat.history", "chat.send", "health"],
+                capabilities: outboxID == nil ? [] : ["chat-send-routing-contract", "session-settings-cas-v1"],
+                scopes: outboxID == nil ? scopes : ["operator.read", "operator.write"]))
         })
         let gateway = GatewayNodeSession()
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.allowStoredDeviceAuth = false
+        if let outboxID { options.deviceAuthGatewayID = outboxID }
         try await gateway.connect(
             url: XCTUnwrap(URL(string: "ws://127.0.0.1:29474")),
             credentials: .init(),
@@ -675,8 +752,7 @@ final class ChatSendHydrationTests: XCTestCase {
         }
     }
 
-    func testRetiredHealthCheckCannotRefreshChatRoutingForANewActivation() async throws {
-        let app = NodeAppModel()
+    private func holdForegroundHealth(_ app: NodeAppModel) async throws -> ChatSendHydrationGateway {
         let fixture = ChatSendHydrationGateway()
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
             try await fixture.receive(socket: socket, message: message)
@@ -694,9 +770,11 @@ final class ChatSendHydrationTests: XCTestCase {
             bootstrapToken: nil,
             password: nil,
             nodeOptions: options)
-        defer {
-            app.suspendGatewayForTargetReview()
-            app.voiceWake.stop()
+        self.addTeardownBlock {
+            await MainActor.run {
+                app.suspendGatewayForTargetReview()
+                app.voiceWake.stop()
+            }
         }
         await app.prepareClientDatabases()
         try await app.operatorSession.connect(
@@ -713,6 +791,44 @@ final class ChatSendHydrationTests: XCTestCase {
         await fixture.armHealth()
         app.setScenePhase(.active)
         await fixture.waitForHeldHealth()
+        return fixture
+    }
+
+    private func nodeLoop(stopped: XCTestExpectation) -> Task<Void, Never> {
+        let cleanup = AsyncTestGate()
+        return Task {
+            await cleanup.wait()
+            stopped.fulfill()
+        }
+    }
+
+    func testDroppedOperatorDuringForegroundHealthAlsoRetiresTheNodeLoop() async throws {
+        let app = NodeAppModel()
+        let fixture = try await self.holdForegroundHealth(app)
+        let stopped = self.expectation(description: "Foreground recovery cancels the stale node loop")
+        app._test_setGatewayLoopTasks(node: self.nodeLoop(stopped: stopped))
+
+        app.invalidateOperatorTalkRoute()
+        await app.operatorSession.disconnect()
+        try await fixture.releaseHealth()
+        await self.fulfillment(of: [stopped], timeout: 3)
+    }
+
+    func testSameInputConnectStillRestartsTheRetainedRouteOnForegroundTimeout() async throws {
+        let app = NodeAppModel()
+        let fixture = try await self.holdForegroundHealth(app)
+        let stopped = self.expectation(description: "A foreground timeout cancels the retained node loop")
+        app._test_setGatewayLoopTasks(node: self.nodeLoop(stopped: stopped), operator: Task {})
+        app.applyGatewayConnectConfig(try XCTUnwrap(app.activeGatewayConnectConfig))
+        XCTAssertTrue(app.isOperatorGatewayConnected)
+
+        await self.fulfillment(of: [stopped], timeout: 3)
+        try await fixture.releaseHealth()
+    }
+
+    func testRetiredHealthCheckCannotRefreshChatRoutingForANewActivation() async throws {
+        let app = NodeAppModel()
+        let fixture = try await self.holdForegroundHealth(app)
         let retire = Task {
             app.setScenePhase(.inactive)
             try await fixture.releaseHealth()
@@ -722,7 +838,23 @@ final class ChatSendHydrationTests: XCTestCase {
         XCTAssertNil(app.chatSessionRoutingContract)
         XCTAssertTrue(app.isOperatorGatewayConnected)
 
+        await fixture.armHealth()
         app.setScenePhase(.active)
+        await fixture.waitForHeldHealth()
+        app.setScenePhase(.inactive)
+        app.setScenePhase(.background)
+        try await fixture.releaseHealth()
+
+        await fixture.armHealth()
+        app.setScenePhase(.active)
+        await fixture.waitForHeldHealth()
+        app._test_setGatewayLoopTasks(node: Task {}, operator: Task {})
+        app.applyGatewayConnectConfig(try XCTUnwrap(app.activeGatewayConnectConfig))
+        XCTAssertTrue(app.isOperatorGatewayConnected)
+        let monitor = expectation(description: "An unhealthy foreground reply starts the monitor without a retry wait")
+        try await fixture.releaseHealth(ok: false, nextHealth: monitor)
+        await self.fulfillment(of: [monitor], timeout: 3)
+
         let pending = expectation(description: "The first activation is waiting for its agent list")
         await fixture.holdNextAgents(pending)
         let earlier = Task { await app.refreshGatewayOverviewIfConnected() }

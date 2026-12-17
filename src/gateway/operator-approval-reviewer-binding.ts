@@ -23,11 +23,11 @@ export type OperatorApprovalExecSelection = Readonly<{
 }>;
 
 export function matchesOperatorApprovalSelection(
-  record: { id: string; kind: string; reviewerDeviceIds?: readonly string[] | null },
+  record: { id: string; reviewerDeviceIds?: readonly string[] | null },
   reviewerDeviceId: string | undefined,
   selection: OperatorApprovalExecSelection | undefined,
 ): boolean {
-  if (record.kind === "exec" && selection) {
+  if (selection) {
     if (selection.exclude.includes(record.id)) {
       return false;
     }
