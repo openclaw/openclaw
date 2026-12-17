@@ -843,8 +843,7 @@ describe("session pull request snapshot store", () => {
   });
 
   it("flushes immediately on foreground switch, mixed passive refresh, reconnect, and scope loss", async () => {
-    const fg = {};
-    const sb = {};
+    const [fg, sb] = [{}, {}];
     const signals: Array<AbortSignal | undefined> = [];
     const hold = () => {
       const deferred = createDeferred<{ subscribed: boolean }>();
@@ -856,6 +855,10 @@ describe("session pull request snapshot store", () => {
     };
     const setPassive = async (p: string) => {
       store.watch(sb, [p], { passive: true });
+      await flushSync();
+    };
+    const setScopes = async (scopes: string[]) => {
+      harness.setSnapshot({ ...harness.gateway.snapshot, hello: createHello(scopes) });
       await flushSync();
     };
     hold();
@@ -879,13 +882,8 @@ describe("session pull request snapshot store", () => {
 
     await setPassive("agent:main:p-4");
     hold();
-    const setScopes = async (scopes: string[]) => {
-      harness.setSnapshot({ ...harness.gateway.snapshot, hello: createHello(scopes) });
-      await flushSync();
-    };
     await setScopes(["operator.read"]);
     expectSubscription(harness, ["agent:main:fg-2"], ["agent:main:fg-2"], ["agent:main:p-4"]);
-
     const last = hold();
     await setScopes(["operator.sessions.read"]);
     expectSubscription(harness, ["agent:main:fg-2"], ["agent:main:fg-2"]);

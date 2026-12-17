@@ -111,17 +111,17 @@ describe("pull request subscription acknowledgment lifetime", () => {
       store.watch(sidebar, [row], { passive: true });
       await vi.advanceTimersByTimeAsync(1);
     };
-    const ready = (number: number) => ({
-      pullRequests: [{ number, state: "open" }],
-      rateLimited: false,
-      status: "ready",
-    });
+    const emitPr = (row: string, number: number) =>
+      harness.emit({
+        sessions: {
+          [row]: { pullRequests: [{ number, state: "open" }], rateLimited: false, status: "ready" },
+        },
+      });
     store.watch(owner, [key], { foreground: true });
     await watchPassive("agent:main:p-1");
-    harness.emit({ sessions: { "agent:main:p-1": ready(1) } });
-    for (const row of ["agent:main:p-2", "agent:main:p-last"]) {
-      await watchPassive(row);
-    }
+    emitPr("agent:main:p-1", 1);
+    await watchPassive("agent:main:p-2");
+    await watchPassive("agent:main:p-last");
     expect(harness.request).toHaveBeenCalledOnce();
     expect(retired).toEqual([]);
     expect(store.get("agent:main:p-1")).toBeUndefined();
@@ -132,16 +132,27 @@ describe("pull request subscription acknowledgment lifetime", () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(harness.request).toHaveBeenCalledTimes(2);
 
+    const seen: (number | undefined)[] = [];
+    const unsub = store.subscribe(() =>
+      seen.push(store.get("agent:main:p-a")?.pullRequests[0]?.number),
+    );
     await watchPassive("agent:main:p-a");
-    harness.emit({ sessions: { "agent:main:p-a": ready(10) } });
+    emitPr("agent:main:p-a", 10);
     await watchPassive("agent:main:p-b");
-    expect(store.get("agent:main:p-a")).toBeUndefined();
-    harness.emit({ sessions: { "agent:main:p-a": ready(11) } });
+    emitPr("agent:main:p-a", 11);
     await watchPassive("agent:main:p-a");
-    expect(store.get("agent:main:p-a")?.pullRequests[0]?.number).toBe(11);
+    expect(seen).toEqual([10, undefined, 11]);
     acknowledge(2);
     await vi.advanceTimersByTimeAsync(60_000);
     expect(harness.request).toHaveBeenCalledTimes(3);
+
+    await watchPassive("agent:main:p-c");
+    emitPr("agent:main:p-c", 20);
+    await watchPassive("agent:main:p-d");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await watchPassive("agent:main:p-c");
+    expect(store.get("agent:main:p-c")?.pullRequests[0]?.number).toBe(20);
+    unsub();
     store.unwatch(sidebar);
   });
 

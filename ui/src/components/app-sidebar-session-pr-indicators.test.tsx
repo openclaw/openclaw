@@ -536,24 +536,13 @@ it("keeps sidebar watches passive across disconnect and reconnect", async () => 
   expectWatch();
 });
 
-it("coalesces rapid passive sidebar row churn into one trailing replacement after ACK", async () => {
+it("coalesces passive sidebar churn and restores returning hydrated badges before ACK", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const harness = createGatewayHarness();
-  let resolveFirst!: (value: { subscribed: boolean }) => void;
-  let firstSignal: AbortSignal | undefined;
-  harness.request.mockImplementationOnce((_m, _p, o) => {
-    firstSignal = o?.signal;
-    return new Promise((resolve) => {
-      resolveFirst = resolve;
-    });
-  });
+  const [rowA, rowX, rowY] = ["p-a", "p-x", "p-y"].map((id) => sessionRow(`agent:main:${id}`, id));
   const store = sessionPullRequestsForGateway(harness.gateway);
   const fg = {};
-  const makeRows = (start: number) =>
-    Array.from({ length: 49 }, (_v, i) =>
-      sessionRow(`agent:main:passive-${String(start + i).padStart(3, "0")}`, `wt-${start + i}`),
-    );
-  let rows = makeRows(0);
+  let rows = [rowA];
   store.watch(fg, ["agent:main:foreground"], { foreground: true });
   const host = mountLifecycleHost(harness.gateway, () => rows);
   onTestFinished(() => {
@@ -561,20 +550,35 @@ it("coalesces rapid passive sidebar row churn into one trailing replacement afte
     host.remove();
   });
   await settle(host);
-  for (let step = 1; step < 20; step++) {
-    rows = makeRows(step);
+  harness.publish(rowA.key, { pullRequests: [{ number: 7, state: "open" }] });
+  await host.updateComplete;
+  expect(host.textContent).toBe("7");
+
+  let resolvePending!: (value: { subscribed: boolean }) => void;
+  let pendingSignal: AbortSignal | undefined;
+  harness.request.mockImplementationOnce((_m, _p, o) => {
+    pendingSignal = o?.signal;
+    return new Promise((resolve) => {
+      resolvePending = resolve;
+    });
+  });
+  const setRows = async (next: typeof rows) => {
+    rows = next;
     host.setInputs({});
     await settle(host);
-  }
-  expect(harness.request).toHaveBeenCalledTimes(1);
-  expect(firstSignal?.aborted).toBe(false);
-  resolveFirst({ subscribed: true });
-  await settle(host);
-  await settle(host);
+  };
+  await setRows([rowA, rowX]);
+  await setRows([rowX]);
+  expect(host.textContent).toBe("");
+  harness.publish(rowA.key, { pullRequests: [{ number: 8, state: "open" }] });
+  await setRows([rowA, rowY]);
+  expect(host.textContent).toBe("8");
   expect(harness.request).toHaveBeenCalledTimes(2);
-  expectSubscription(
-    harness,
-    makeRows(19).map((r) => r.key),
-    ["agent:main:foreground"],
-  );
+  expect(pendingSignal?.aborted).toBe(false);
+
+  resolvePending({ subscribed: true });
+  await settle(host);
+  await settle(host);
+  expect(harness.request).toHaveBeenCalledTimes(3);
+  expectSubscription(harness, [rowA.key, rowY.key], ["agent:main:foreground"]);
 });
