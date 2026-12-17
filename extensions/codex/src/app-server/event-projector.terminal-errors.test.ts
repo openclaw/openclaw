@@ -309,6 +309,8 @@ describe("CodexAppServerEventProjector terminal errors", () => {
         getServerVersion: () => "0.177.3",
       } as unknown as CodexAppServerClient;
       recordCodexLocalAuthorizationRefusal(recordedClient, {
+        reason: "owner",
+        transport: "http",
         threadId: THREAD_ID,
         turnId: TURN_ID,
         message: action,
