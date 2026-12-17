@@ -23,6 +23,8 @@ const PROBE_MODEL_ID = "contract-probe-chat-1";
 const STATIC_LISTING_REASONS: Record<string, string> = {
   abliteration:
     "Static manifest by design (#182248): each row carries its own reasoning-effort ladder; live listing needs the vendor /models shape checked with a real key.",
+  upstage:
+    "Upstage documents no account model-list API; the catalog lists the documented Solar chat aliases.",
 };
 
 type HostedProvider = {

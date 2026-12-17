@@ -2459,6 +2459,7 @@
                       "providers/telnyx",
                       "providers/tencent",
                       "providers/together",
+                      "providers/upstage",
                       "providers/venice",
                       "providers/volcengine",
                       "providers/xai",

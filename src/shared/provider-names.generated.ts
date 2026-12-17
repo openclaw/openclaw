@@ -93,6 +93,7 @@ export default {
   "tencent-tokenplan": "Tencent TokenPlan",
   together: "Together AI",
   typesafe: "TypeSafe AI",
+  upstage: "Upstage",
   venice: "Venice",
   "vercel-ai-gateway": "Vercel AI Gateway",
   vllm: "vLLM",

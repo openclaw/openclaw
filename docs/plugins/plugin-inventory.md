@@ -216,7 +216,7 @@ Each entry lists the package, distribution route, and description.
 
 ## Official external packages
 
-104 plugins
+105 plugins
 
 - **[abliteration](/plugins/reference/abliteration)** (`@openclaw/abliteration-provider`) - npm or ClawHub: `@openclaw/abliteration-provider`. OpenClaw Abliteration provider plugin.
 
@@ -401,6 +401,8 @@ Each entry lists the package, distribution route, and description.
 - **[twitch](/plugins/reference/twitch)** (`@openclaw/twitch`) - npm or ClawHub: `@openclaw/twitch`. OpenClaw Twitch channel plugin for chat and moderation workflows.
 
 - **[typesafe](/plugins/reference/typesafe)** (`@openclaw/typesafe`) - npm or ClawHub: `@openclaw/typesafe`. Typed decision provider for hosted Jev and local System One models.
+
+- **[upstage](/plugins/reference/upstage)** (`@openclaw/upstage-provider`) - npm or ClawHub: `@openclaw/upstage-provider`. OpenClaw Upstage provider plugin.
 
 - **[venice](/plugins/reference/venice)** (`@openclaw/venice-provider`) - npm or ClawHub: `@openclaw/venice-provider`. Adds Venice model provider support to OpenClaw.
 
