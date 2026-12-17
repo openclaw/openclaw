@@ -503,6 +503,40 @@ describe("scripts/test-docker-all scheduler", () => {
     ).toThrow("conflicting plan/prep options");
   });
 
+  it("describes a supplied package whose images the run builds and rejects other bytes", () => {
+    const fixture = candidateFixture();
+    const manifestPath = path.join(tempDirs.make("openclaw-docker-supplied-"), "manifest.json");
+    const runManifest = (env: NodeJS.ProcessEnv) =>
+      spawnSync(
+        process.execPath,
+        ["scripts/test-docker-all.mjs", `--candidate-manifest=${manifestPath}`],
+        {
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            ...fixture.env,
+            OPENCLAW_DOCKER_ALL_BUILD: "1",
+            OPENCLAW_DOCKER_ALL_LANES: "gateway-network",
+            OPENCLAW_DOCKER_E2E_REPO_ROOT: fixture.root,
+            ...env,
+          },
+        },
+      );
+    const rejected = runManifest({ OPENCLAW_CURRENT_PACKAGE_SHA256: "0".repeat(64) });
+    expect(rejected.status).not.toBe(0);
+    expect(rejected.stderr).toContain("differs from the immutable tuple");
+    expect(existsSync(manifestPath)).toBe(false);
+
+    const described = runManifest({});
+    expect(described.status, described.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(manifestPath, "utf8"))).toMatchObject({
+      sourceSha: fixture.sourceSha,
+      candidate: { package: { sha256: fixture.env.OPENCLAW_CURRENT_PACKAGE_SHA256 } },
+      images: null,
+      execution: { lanes: ["gateway-network"] },
+    });
+  });
+
   it("pins supplied images without losing registry reuse in rerun commands", () => {
     const Id = `sha256:${"a".repeat(64)}`;
     const pinned = `ghcr.io/openclaw/openclaw-docker-e2e-bare@sha256:${"b".repeat(64)}`;

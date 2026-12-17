@@ -1112,6 +1112,7 @@ async function runUnifiedQaSuite(params: {
                   env: { OPENCLAW_E2E_USE_PREBUILT_DIST: "1" },
                 }),
             preparedDockerEvidence: kind === "script" ? preparedDockerEvidence : undefined,
+            concurrency: params.runParams?.concurrency,
             ...(params.runParams?.failFast ? { failFast: true } : {}),
             ...(shouldLogQaSuiteProgress()
               ? { progress: (message: string) => writeQaSuiteProgress(true, message) }

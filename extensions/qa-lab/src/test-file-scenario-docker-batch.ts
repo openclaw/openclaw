@@ -324,6 +324,7 @@ export function splitDockerE2eScenarioBatches(scenarios: readonly QaDockerScenar
 export async function runDockerE2eBatch(params: {
   candidate?: Pick<QaPreparedDockerEvidence, "imagesSupplied" | "lanes">;
   commandTimeoutMs: number;
+  concurrency?: number;
   env: NodeJS.ProcessEnv;
   onCommandOutput?: QaScenarioCommandExecution["onOutput"];
   outputDir: string;
@@ -358,6 +359,9 @@ export async function runDockerE2eBatch(params: {
         OPENCLAW_DOCKER_ALL_LANES: laneNames.join(","),
         OPENCLAW_DOCKER_ALL_LANE_TIMEOUT_MS: String(params.commandTimeoutMs),
         OPENCLAW_DOCKER_ALL_LOG_DIR: dockerOutputDir,
+        ...(params.concurrency === undefined
+          ? {}
+          : { OPENCLAW_DOCKER_ALL_PARALLELISM: String(params.concurrency) }),
         OPENCLAW_DOCKER_ALL_PROFILE: "all",
         OPENCLAW_DOCKER_ALL_TIMINGS_FILE: path.join(dockerOutputDir, "lane-timings.json"),
       },

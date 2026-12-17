@@ -164,12 +164,13 @@ const IS_MAIN = (() => {
 
 function dockerAllUsage() {
   return [
-    "Usage: node scripts/test-docker-all.mjs [--lanes=<names>] [--plan-json | --prepare-only=<manifest> | --prepare-plugin-registry]",
+    "Usage: node scripts/test-docker-all.mjs [--lanes=<names>] [--plan-json | --prepare-only=<manifest> | --candidate-manifest=<manifest> | --prepare-plugin-registry]",
     "",
     "Options:",
     "  --lanes=<names>          Select comma-separated lanes instead of the lane-selection env vars.",
     "  --plan-json              Print the resolved Docker E2E plan as JSON and exit.",
     "  --prepare-only=<manifest> Prepare one immutable candidate manifest and exit.",
+    "  --candidate-manifest=<manifest> Describe the supplied candidate and exit; OPENCLAW_DOCKER_ALL_BUILD=1 leaves its images to the run.",
     "  --prepare-plugin-registry Prepare only the selected lanes' plugin registry.",
     "  -h, --help               Show this help.",
     "",
@@ -1464,13 +1465,15 @@ function describeSuppliedCandidate(
   writeCandidateManifest(manifestPath, {
     sourceSha,
     candidate,
-    images: {
-      bare: imageReference(plan.needs.bareImage, baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE),
-      functional: imageReference(
-        plan.needs.functionalImage,
-        baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
-      ),
-    },
+    images: parseBool(process.env.OPENCLAW_DOCKER_ALL_BUILD, false)
+      ? null
+      : {
+          bare: imageReference(plan.needs.bareImage, baseEnv.OPENCLAW_DOCKER_E2E_BARE_IMAGE),
+          functional: imageReference(
+            plan.needs.functionalImage,
+            baseEnv.OPENCLAW_DOCKER_E2E_FUNCTIONAL_IMAGE,
+          ),
+        },
     execution: {
       lanes,
       allowUnsupportedLanes,

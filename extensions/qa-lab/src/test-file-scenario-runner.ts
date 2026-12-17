@@ -48,6 +48,7 @@ import { readNativeVitestExecutionFailure } from "./test-file-scenario-vitest-re
 
 type QaTestFileScenarioRunParams = {
   commandTimeoutMs?: number;
+  concurrency?: number;
   evidenceMode?: QaScorecardEvidenceMode;
   evidenceAnchors?: readonly QaEvidenceOccurrence[];
   evidenceContinuation?: QaEvidenceSummaryV3Json;
@@ -526,6 +527,7 @@ export async function runQaTestFileScenarios(params: QaTestFileScenarioRunParams
       const batchResults = await runDockerE2eBatch({
         candidate: params.preparedDockerEvidence,
         commandTimeoutMs: unit.timeoutMs,
+        concurrency: params.concurrency,
         env,
         onCommandOutput: params.onCommandOutput,
         outputDir: batchDir,

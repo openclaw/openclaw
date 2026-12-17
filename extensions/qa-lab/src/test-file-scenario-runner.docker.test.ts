@@ -303,6 +303,7 @@ it("runs a supplied release candidate from its own checkout without repacking or
     envMode: "replace",
     preparedDockerEvidence: captured[0],
     evidenceAnchors: owner.anchors,
+    concurrency: 3,
     scenarios: [scenario],
     runCommand,
   });
@@ -310,6 +311,7 @@ it("runs a supplied release candidate from its own checkout without repacking or
     cwd: repoRoot,
     env: {
       OPENCLAW_DOCKER_ALL_BUILD: "0",
+      OPENCLAW_DOCKER_ALL_PARALLELISM: "3",
       OPENCLAW_DOCKER_E2E_REPO_ROOT: candidateRoot,
       OPENCLAW_DOCKER_E2E_SELECTED_SHA: "a".repeat(40),
       OPENCLAW_CURRENT_PACKAGE_TGZ: path.join(candidateRoot, "candidate.tgz"),
