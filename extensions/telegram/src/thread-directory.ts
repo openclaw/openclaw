@@ -55,7 +55,9 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   const direct = !chatId.startsWith("-");
   const config = resolveTelegramDirectoryConfig(cfg, accountId);
   if (resolveTelegramScopedGroupConfig(config, chatId).groupConfig?.enabled === false) {
-    throw new Error("This Telegram conversation is disabled for the selected account.");
+    throw new Error(
+      "This Telegram chat is disabled for the selected account. Check the account or choose an enabled chat.",
+    );
   }
   const ownerAgentId = resolveTelegramAccountOwnerAgentId({
     cfg,

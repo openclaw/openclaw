@@ -858,6 +858,20 @@ describe("Telegram registered action authority and input contracts", () => {
     });
   });
 
+  it("guides the operator to an enabled chat before probing a disabled Telegram directory", async () => {
+    cfg.channels!.telegram!.groups = { "-1001": { enabled: false } };
+    await expect(
+      prepareTelegramThreadListing({
+        cfg,
+        agentId: "main",
+        accountId: "default",
+        parent: "-1001",
+        assertCurrent: () => {},
+      }),
+    ).rejects.toThrow(/Check the account or choose an enabled chat/);
+    expect(requests).toEqual([]);
+  });
+
   it("uses account-attributed forum evidence, skips disabled topics, and does not touch the cache when listing", async () => {
     const scope = resolveTelegramAccountTopicCacheScope(
       resolveStorePath(cfg.session?.store, { agentId: "main" }),
