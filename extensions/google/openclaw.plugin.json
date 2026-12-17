@@ -1094,6 +1094,11 @@
       },
       {
         "provider": "google",
+        "model": "gemini-nano-banana-3",
+        "reason": "Gemini image models are for image generation, not chat."
+      },
+      {
+        "provider": "google",
         "model": "gemini-nano-banana-2.1",
         "reason": "Gemini image models are for image generation, not chat."
       }

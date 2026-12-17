@@ -354,10 +354,10 @@ remain omitted.
 The bundled `google` image-generation provider defaults to
 `google/gemini-nano-banana-2.1`.
 
-- Also supports `google/gemini-3.1-flash-image` and `google/gemini-3-pro-image`
+- Also supports `google/gemini-nano-banana-3`, `google/gemini-3.1-flash-image` and `google/gemini-3-pro-image`
 - Generate: up to 4 images per request
-- Edit mode: enabled, up to 5 input images (up to 14 reference images on `google/gemini-nano-banana-2.1`)
-- Geometry controls: `size`, `aspectRatio` (including `1:4`, `4:1`, `1:8`, and `8:1` on `google/gemini-nano-banana-2.1`), and `resolution` (`1K`, `2K`, `4K`)
+- Edit mode: enabled, up to 5 input images (up to 14 reference images on Nano Banana 2.1 and 3)
+- Geometry controls: `size`, `aspectRatio` (including `1:4`, `4:1`, `1:8`, and `8:1` on Nano Banana 2.1 and 3), and `resolution` (`1K`, `2K`, `4K`)
 
 To use Google as the default image provider:
 
@@ -415,10 +415,10 @@ The bundled `google` plugin also registers music generation through the shared
 `music_generate` tool.
 
 - Default music model: `google/lyria-3-clip-preview`
-- Also supports `google/lyria-3-pro-preview`
+- Also supports `google/lyria-3-pro-preview` and `google/lyria-4`
 - Prompt controls: `lyrics` and `instrumental`
 - Output format: `mp3` by default, plus `wav` on `google/lyria-3-pro-preview`
-- Reference inputs: up to 10 images
+- Reference inputs: up to 10 images for Lyria 3. Use a text prompt for Lyria 4.
 - Session-backed runs detach through the shared task/status flow, including `action: "status"`
 
 To use Google as the default music provider:
