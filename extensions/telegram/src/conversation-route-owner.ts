@@ -41,8 +41,11 @@ export async function prepareTelegramConversationRouteOwnersAsync(
   const prepared = inputs.map((params) => {
     const conversation = params.conversation;
     const accountId = normalizeAccountId(params.accountId);
-    const address = telegramTargetForAccount(conversation.target?.trim() || conversation.peerId,accountId);
-    const peerId = telegramTargetForAccount(conversation.peerId,accountId);
+    const address = telegramTargetForAccount(
+      conversation.target?.trim() || conversation.peerId,
+      accountId,
+    );
+    const peerId = telegramTargetForAccount(conversation.peerId, accountId);
     if (!address || peerId === undefined) {
       return null;
     }
@@ -52,8 +55,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       return null;
     }
     const threadSpec = resolveTelegramTargetThread(target, conversation.threadId);
-    const peer =
-      conversation.kind === "direct" ? parseTelegramTarget(peerId) : undefined;
+    const peer = conversation.kind === "direct" ? parseTelegramTarget(peerId) : undefined;
     if (
       peer?.messageThreadId !== undefined &&
       (peer.chatId !== chatId ||
@@ -137,7 +139,7 @@ export const captureTelegramBoundConversationPermissions: NonNullable<
   const chats = new Map<string, { scope: string; topics: Set<string> }>();
   const wildcardKinds = new Set<"group" | "direct">();
   const include = (target: string) => {
-    const address=telegramTargetForAccount(target,accountId);
+    const address = telegramTargetForAccount(target, accountId);
     const parsed = address ? parseTelegramTarget(address) : undefined;
     if (!parsed || !isNumericTelegramChatId(parsed.chatId)) {
       return;

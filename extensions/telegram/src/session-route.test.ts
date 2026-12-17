@@ -348,13 +348,26 @@ describe("inspectTelegramConversationRouteOwner", () => {
     expect(await inspect("987:topic:77")).toBeNull();
   });
 
-  it("uses the account-qualified Telegram topic for route ownership", async()=>{
-    const cfg=config({accounts:{staff:{...tokenConfig}},groups:{"-100123":{topics:{"7":{agentId:"invoices"}}}}},{agents:{list:[{id:"main"},{id:"invoices"}]}});
-    const inspect=(target:string)=>inspectTelegramConversationRouteOwner({
-      cfg,accountId:"staff",conversation:{kind:"group",peerId:"-100123",threadId:"7",target},
-    });
-    expect.soft(await inspect("telegram:staff:-100123:topic:7")).toEqual({kind:"agent",agentId:"invoices"});
-    expect.soft(await inspect("tg:staff:group:-100123:7")).toEqual({kind:"agent",agentId:"invoices"});
+  it("uses the account-qualified Telegram topic for route ownership", async () => {
+    const cfg = config(
+      {
+        accounts: { staff: { ...tokenConfig } },
+        groups: { "-100123": { topics: { "7": { agentId: "invoices" } } } },
+      },
+      { agents: { list: [{ id: "main" }, { id: "invoices" }] } },
+    );
+    const inspect = (target: string) =>
+      inspectTelegramConversationRouteOwner({
+        cfg,
+        accountId: "staff",
+        conversation: { kind: "group", peerId: "-100123", threadId: "7", target },
+      });
+    expect
+      .soft(await inspect("telegram:staff:-100123:topic:7"))
+      .toEqual({ kind: "agent", agentId: "invoices" });
+    expect
+      .soft(await inspect("tg:staff:group:-100123:7"))
+      .toEqual({ kind: "agent", agentId: "invoices" });
     expect(await inspect("telegram:other:-100123:topic:7")).toBeNull();
   });
 

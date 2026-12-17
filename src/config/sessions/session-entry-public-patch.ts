@@ -67,9 +67,17 @@ export function preserveGenerationPrivateFields(
     (writesDelivery && (topicNameRoute !== undefined || otherThreadTitles)) ||
     (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute] !== undefined),
   );
-  const keepTitle =
-    scopedSnapshot ||
-    (!Object.hasOwn(publicPatch, "topicName") && (topicName || topicNameRoute !== undefined));
+  const writesTitle = Object.hasOwn(publicPatch, "topicName");
+  const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
+  const editTitle = !keepTitle && writesTitle && publicPatch.topicName !== topicName;
+  const editedRoute = topicName ? topicNameRoute : publicPatch.topicNameRoute;
+  const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
+  const nextDelivery =
+    scopedSnapshot && writesDelivery
+      ? deliveryWithoutMirroredTitle(publicPatch)
+      : editTitle
+        ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })
+        : delivery;
   return {
     ...publicPatch,
     ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
@@ -78,14 +86,20 @@ export function preserveGenerationPrivateFields(
       : {}),
     ...sameSessionPrivateFields(persistedEntry),
     ...(keepTitle ? { topicName, topicNameRoute, topicNameSource } : {}),
+    ...(editTitle
+      ? {
+          topicNameSource: publicPatch.topicName ? publicPatch.topicNameSource : undefined,
+          topicNameRoute: publicPatch.topicName ? editedRoute : undefined,
+          ...(topicName && (publicPatch.displayName ?? persistedEntry.displayName) === topicName
+            ? { displayName: publicPatch.topicName }
+            : {}),
+        }
+      : {}),
     ...(scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName
       ? { displayName: persistedEntry.displayName }
       : {}),
-    ...(writesDelivery
-      ? projectSessionDeliveryChange(
-          persistedEntry,
-          scopedSnapshot ? deliveryWithoutMirroredTitle(publicPatch) : publicPatch.delivery,
-        )
+    ...(writesDelivery || nextDelivery !== delivery
+      ? projectSessionDeliveryChange(persistedEntry, nextDelivery)
       : {}),
   };
 }
