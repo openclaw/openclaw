@@ -338,7 +338,7 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
               },
             },
           });
-          await rpc(reduced, "cron.update", {
+          await rpc(writer, "cron.update", {
             id: condition.id,
             patch: {
               payload: {
@@ -348,6 +348,9 @@ it.each(["control-ui", "cli", "historical", "historical-channel"] as const)(
               },
               trigger: { script: "return {fire:false}" },
             },
+          });
+          expect((await cron.readJob(condition.id))?.payload).toMatchObject({
+            toolsAllowExact: true,
           });
           await cron.run(ordinary.id, "force");
           expect((await cron.readJob(ordinary.id))?.state.lastRunStatus).toBe("ok");
