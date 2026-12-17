@@ -677,7 +677,7 @@ describe("buildCodexMigrationProvider", () => {
       expect(plan.items.some((item) => item.id === "plugin:readwise")).toBe(false);
       expect(plan.items.some((item) => item.id === "config:codex-plugins")).toBe(false);
       const manualItem = findItemByReason(plan.items, reason);
-      expectRecordFields(manualItem, { reason, status: "skipped" });
+      expectRecordFields(manualItem, { status: "skipped" });
       expectRecordFields(manualItem.details, {
         pluginName: "readwise",
         marketplaceName: CODEX_PLUGINS_MARKETPLACE_NAME,
@@ -748,7 +748,7 @@ describe("buildCodexMigrationProvider", () => {
     expect(plan.items.some((item) => item.id === "plugin:gmail")).toBe(false);
     expect(plan.items.some((item) => item.id === "config:codex-plugins")).toBe(false);
     const item = findItemByReason(plan.items, reason);
-    expectRecordFields(item, { kind: "manual", action: "manual", status: "skipped", reason });
+    expectRecordFields(item, { kind: "manual", action: "manual", status: "skipped" });
     if (reason === "codex_account_unavailable") {
       expectRecordFields(item.details, {
         error:
