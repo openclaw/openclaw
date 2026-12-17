@@ -234,7 +234,7 @@ function projectGroupSessionPatch(
   return patch;
 }
 
-function projectThreadTitle(
+export function projectThreadTitle(
   existing: SessionMetaSource | undefined,
   owner: string | undefined,
   route: string | undefined,
