@@ -123,6 +123,7 @@ it.each([
   "default",
   "gradle-bootstrap-failure",
   "build-failure",
+  "metadata-build-failure",
   "phone-review-v2026.12.9-build-failure",
   "phone-review-v2026.12.10-build-failure",
   "wear-long-reply-stale",
@@ -254,7 +255,7 @@ it.each([
         if (args.includes("--version")) {
           if (scenario === "gradle-bootstrap-failure") {
             child.stderr.write(
-              "Could not download https://services.gradle.org/distributions/private-version",
+              "java.io.IOException: Server returned HTTP response code: 408 for URL: https://services.gradle.org/distributions/private-version.zip",
             );
             return 1;
           }
@@ -264,6 +265,12 @@ it.each([
         helpersAtBuild.push(readFileSync(path.join(options.cwd, uiHelper), "utf8"));
         phoneTestsAtBuild.push(readFileSync(path.join(options.cwd, phoneTest), "utf8"));
         wearTestsAtBuild.push(readFileSync(path.join(options.cwd, wearTest), "utf8"));
+        if (scenario === "metadata-build-failure") {
+          child.stderr.write(
+            "Could not GET 'https://dl.google.com/private/secret.pom?token=private'.\n   > Received status code 408 from server: Request Timeout",
+          );
+          return 1;
+        }
         if (scenario.endsWith("build-failure")) {
           child.stderr.write(
             "Gradle Core Plugins\nPlugin Repositories (could not resolve plugin artifact 'com.android.application:com.android.application.gradle.plugin:private-version')\nSearched in the following repositories: Google, private-repo",
@@ -466,6 +473,21 @@ it.each([
       });
       expect(JSON.stringify(proof)).not.toContain("private-version");
       expect(launchedFrom).toEqual([]);
+      expect(mocks.gateway).not.toHaveBeenCalled();
+    } else if (scenario === "metadata-build-failure") {
+      expect(proof).toMatchObject({ status: "failed", failure: "build", cleanupConfirmed: true });
+      expect(proof.diagnostics).toContainEqual({
+        stage: "build",
+        kind: "command",
+        details: expect.objectContaining({
+          buildFailure: "dependency-resolution",
+          buildResolutionStage: "metadata",
+          buildHttpStatus: "408",
+          buildRepositories: ["google"],
+        }),
+      });
+      expect(JSON.stringify(proof)).not.toContain("secret.pom");
+      expect(launchedFrom).toEqual([client]);
       expect(mocks.gateway).not.toHaveBeenCalled();
     } else if (scenario.endsWith("build-failure")) {
       expect(proof).toMatchObject({ status: "failed", failure: "build", cleanupConfirmed: true });
