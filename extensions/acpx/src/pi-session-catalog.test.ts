@@ -110,6 +110,9 @@ describe("Pi session catalog", () => {
     expect(sourceHomeId).toMatch(/^[0-9a-f]{64}$/);
     const request = { ...localRequest, sourceHomeId, allowProcessHomeFallback: false, limit: 2 };
     const latest = await provider.read(request);
+    await expect(
+      provider.read({ ...localRequest, allowProcessHomeFallback: false, limit: 2 }),
+    ).resolves.toEqual(latest);
     expect(latest.threadId).toBe(localRequest.threadId);
     expect(latest.items).toEqual(transcript.items.slice(0, 2));
     expect(latest.nextCursor).toBeTruthy();
