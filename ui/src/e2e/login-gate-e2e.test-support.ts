@@ -28,7 +28,7 @@ type InstalledArtifactObservation = {
   theme: ObservedAssetLink;
 };
 
-export type ServiceWorkerObservation = {
+type ServiceWorkerObservation = {
   controlled: boolean;
   controllerScriptUrl: string | null;
   controllerState: string | null;

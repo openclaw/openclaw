@@ -71,6 +71,7 @@ export interface StreamOptions {
   apiKey?: string;
   transport?: Transport;
   cacheRetention?: CacheRetention;
+  cacheRetentionDefault?: CacheRetention;
   promptCacheTtl?: "30m" | "12h";
   cachePrewarm?: true;
   sessionId?: string;
@@ -189,6 +190,8 @@ export interface Usage {
   cacheRead: number;
   cacheWrite: number;
   cacheTelemetry?: { state: "available" | "unavailable" };
+  /** Input and writes without a read measurement in a mixed set of calls. */
+  cacheUnmeasuredInput?: number;
   cacheWrite1h?: number;
   cacheWrite5m?: number;
   usageReport?: { state: "available" | "unavailable" };
@@ -239,13 +242,14 @@ export interface UserMessage {
     retained?: boolean;
   };
   /**
-   * @deprecated Shipped through v2026.9.7. Use `runtimeContext`; remove after
-   * the minimum supported plugin API no longer includes that release.
+   * @deprecated Use `runtimeContext` for text. Workers through v2026.9.35 still
+   * need this marker. Remove only after the minimum supported plugin API
+   * no longer includes v2026.9.7.
    */
   runtimeContextCarrier?: boolean;
   /**
-   * @deprecated Shipped through v2026.9.7. Use `runtimeContext.retained`;
-   * remove with `runtimeContextCarrier`.
+   * @deprecated Use `runtimeContext.retained`. Keep this flag for legacy
+   * readers and remove it with `runtimeContextCarrier`.
    */
   runtimeContextCarrierRetained?: boolean;
   operatorMessage?: { turnScoped: boolean };
@@ -487,6 +491,8 @@ export interface AssistantMessageEventStreamLike extends AsyncIterable<Assistant
 }
 
 export interface OpenAICompletionsCompat {
+  /** Explicit false disables tool schemas, controls and native replay on this model. */
+  supportsTools?: boolean;
   supportsStore?: boolean;
   supportsDeveloperRole?: boolean;
   supportsReasoningEffort?: boolean;
@@ -535,6 +541,8 @@ export interface OpenAIResponsesCompat {
 }
 
 export interface AnthropicMessagesCompat {
+  /** Explicit false disables tool schemas, controls and native replay on this model. */
+  supportsTools?: boolean;
   supportsEagerToolInputStreaming?: boolean;
   supportsLongCacheRetention?: boolean;
   sendSessionAffinityHeaders?: boolean;
@@ -573,6 +581,7 @@ export interface Model<TApi extends Api = Api> {
   remote?: true;
   reasoning: boolean;
   thinkingLevelMap?: ThinkingLevelMap;
+  catalogReasoningEfforts?: boolean;
   input: ("text" | "image")[];
   cost: RawModelCostConfig;
   contextWindow?: number;

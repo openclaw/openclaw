@@ -31,11 +31,9 @@ const log = createSubsystemLogger("music-generation");
 type MusicGenerationRuntimeDeps = {
   getProvider?: typeof getMusicGenerationProvider;
   listProviders?: typeof listMusicGenerationProviders;
-  /** The requester's admitted authority for tool and Gateway callers. */
   operatorAuthority?: AdmittedRunOperatorAuthority;
 };
 
-/** Generate music with provider fallback and capability-aware request normalization. */
 export async function generateMusic(
   params: GenerateMusicParams,
   deps: MusicGenerationRuntimeDeps = {},
@@ -75,10 +73,12 @@ async function runMusicGeneration(
       );
     },
     prepareCandidate(candidate, provider) {
+      const edit = provider.capabilities.edit;
+      const maxInputImages = edit?.maxInputImagesByModel?.[candidate.model];
       const referenceImageError = resolveReferenceImageCapabilityError({
         candidateRef: `${candidate.provider}/${candidate.model}`,
         inputImageCount: params.inputImages?.length ?? 0,
-        edit: provider.capabilities.edit,
+        edit: edit && maxInputImages !== undefined ? { ...edit, maxInputImages } : edit,
       });
       if (referenceImageError) {
         log.debug(`music-generation candidate skipped: ${referenceImageError}`);
@@ -138,7 +138,6 @@ async function runMusicGeneration(
           if (format) {
             const supportedFormats =
               caps.supportedFormatsByModel?.[candidate.model] ?? caps.supportedFormats ?? [];
-            // An empty list means the provider validates formats internally.
             if (
               !caps.supportsFormat ||
               (supportedFormats.length > 0 && !supportedFormats.includes(format))

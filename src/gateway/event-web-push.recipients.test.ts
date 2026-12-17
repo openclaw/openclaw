@@ -3,12 +3,15 @@ import { createDeferred } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { BoundWebPushSubscription } from "../infra/push-web.js";
 import { createWebPushNotificationDestination } from "./event-web-push.js";
+import { makeSubscription, pairedOperator } from "./event-web-push.recipients.test-support.js";
 import { createNotificationDelivery } from "./notification-delivery.js";
+import { startPeerApprovalForNotification } from "./session-communication-approval.test-support.js";
 
 const mocks = vi.hoisted(() => ({
   subscriptions: vi.fn(),
   paired: vi.fn(),
   send: vi.fn(),
+  publicationFinished: vi.fn(),
   target: null as null | Record<string, unknown>,
 }));
 
@@ -25,26 +28,21 @@ vi.mock("../infra/push-web.js", () => ({
         if (prepare) {
           await prepare();
         }
-        return start(subscriptions);
+        const result = await start(subscriptions);
+        mocks.publicationFinished();
+        return result;
       },
     };
   }) satisfies typeof import("../infra/push-web.js").getWebPushEventBindings,
   prepareWebPushNotificationSender: async () => mocks.send,
 }));
-vi.mock("../infra/device-pairing-worker.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../infra/device-pairing-worker.js")>()),
-  withCurrentDevicePairingSnapshot: (async (
-    _stateDir,
-    prepare,
-    preparePublication,
-    withPublication,
-  ) => {
-    await preparePublication?.();
-    const paired = mocks.paired();
-    const start = () => ({ value: prepare(paired)?.start() });
-    return (withPublication ? await withPublication(start) : start()).value;
-  }) satisfies typeof import("../infra/device-pairing-worker.js").withCurrentDevicePairingSnapshot,
-}));
+vi.mock("../infra/device-pairing-worker.js", async (importOriginal) => {
+  const { pairingSnapshot } = await import("./event-web-push.recipients.test-support.js");
+  return {
+    ...(await importOriginal<typeof import("../infra/device-pairing-worker.js")>()),
+    withCurrentDevicePairingSnapshot: pairingSnapshot(mocks.paired),
+  };
+});
 vi.mock("./session-sharing-preparation.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./session-sharing-preparation.js")>()),
   prepareSessionMutationFacts: async () => ({
@@ -75,33 +73,25 @@ function browser(
   userProfileId = "member-1",
   sessionScope: "involving-me" | "all" = "all",
 ): BoundWebPushSubscription {
-  return {
-    subscriptionId: `subscription-${deviceId}`,
-    endpoint: `https://push.example.test/${deviceId}`,
-    keys: { p256dh: "synthetic-key", auth: "synthetic-auth" },
-    createdAtMs: 1,
-    updatedAtMs: 1,
-    deviceId,
-    userProfileId,
-    devicePreferences: {
-      enabled: true,
-      label: "",
-      detailLevel,
-      sessionScope,
-      categories: { agentFinished: true, scheduledTaskFailed: true },
-    },
-  };
+  return makeSubscription(deviceId, userProfileId, {
+    enabled: true,
+    label: "",
+    detailLevel,
+    sessionScope,
+    categories: { agentFinished: true, scheduledTaskFailed: true },
+  });
 }
 
 function setBrowsers(...subscriptions: BoundWebPushSubscription[]) {
   mocks.subscriptions.mockReturnValue(subscriptions);
   mocks.paired.mockReturnValue(
-    subscriptions.map(({ deviceId }) => ({
-      deviceId,
-      roles: ["operator"],
-      approvedScopes: ["operator.read"],
-      tokens: { operator: { role: "operator", scopes: ["operator.read"] } },
-    })),
+    subscriptions.map(({ deviceId, devicePreferences }) => {
+      const scopes = ["operator.read"];
+      if (devicePreferences.categories?.agentQuestion) {
+        scopes.push("operator.questions");
+      }
+      return pairedOperator(deviceId, scopes);
+    }),
   );
 }
 
@@ -146,6 +136,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.target = null;
   mocks.send.mockResolvedValue([]);
+  mocks.publicationFinished.mockReset();
 });
 
 it("uses one summary for detailed browsers and the identified copy for others", async () => {
@@ -167,6 +158,41 @@ it("uses one summary for detailed browsers and the identified copy for others", 
         devices: ["phone", "tablet"],
       },
     ]),
+  );
+});
+
+it.each([
+  { state: "pending", send: true },
+  { state: "answered", send: false },
+])("only sends the detailed peer approval if it is still pending ($state)", async ({ send }) => {
+  const laptop = browser("laptop", "detailed");
+  laptop.devicePreferences.categories = { agentQuestion: true };
+  setBrowsers(laptop);
+  const preparing = createDeferred();
+  const summary = createDeferred<string>();
+  const published = createDeferred();
+  const delivery = createNotificationDelivery(
+    [createWebPushNotificationDestination(() => ({}))],
+    () => {
+      preparing.resolve();
+      return summary.promise;
+    },
+  );
+  const { question, answer } = startPeerApprovalForNotification((event, payload, opts) =>
+    delivery.handleEvent(event, payload, opts),
+  );
+  await preparing.promise;
+  expect(mocks.send).not.toHaveBeenCalled();
+  // Summary starts after the first publication; wait for the retry to reach handoff.
+  mocks.publicationFinished.mockImplementationOnce(() => published.resolve());
+  if (!send) {
+    await answer();
+  }
+  summary.resolve("Pick a drink.");
+  await published.promise;
+
+  expect(mocks.send.mock.calls.map(([params]) => params.payload)).toEqual(
+    send ? [expect.objectContaining({ body: "Pick a drink.", url: `ask/${question.id}` })] : [],
   );
 });
 
@@ -248,7 +274,7 @@ it("escapes display labels but preserves the raw agent filter", async () => {
   await vi.waitFor(() => expect(mocks.send).toHaveBeenCalled());
   expect(mocks.send.mock.calls[0]?.[0].payload).toMatchObject({
     title: "agent\\u{A}\\u{202E}",
-    body: "Nightly failed and needs attention.",
+    body: "Nightly failed. Check Automations in OpenClaw.",
   });
 });
 
@@ -268,7 +294,7 @@ it("sends only failed cron terminal events", async () => {
   await vi.waitFor(() => expect(mocks.send).toHaveBeenCalledOnce());
   expect(mocks.send.mock.calls[0]?.[0].payload).toMatchObject({
     title: "Nightly\\u{2028}run",
-    body: "Failed and needs attention.",
+    body: "An automation run failed. Check Automations in OpenClaw.",
   });
 });
 

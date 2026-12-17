@@ -16,6 +16,12 @@ export function renderGatewayServiceCleanupHints(
             ? "system"
             : "gui/$UID";
         const launchctlCommand = domain === "system" ? "sudo launchctl" : "launchctl";
+        if (service.marker === "clawdbot" && !service.legacy) {
+          hints.push(
+            terminalText`${launchctlCommand} print ${domain}/${quoteCliArg(service.label)}`,
+          );
+          break;
+        }
         hints.push(
           terminalText`${launchctlCommand} bootout ${domain}/${quoteCliArg(service.label)}`,
         );

@@ -279,7 +279,7 @@ describe("scheduled session prompts", () => {
           sessionKey: prepared.sessionKey,
           notices: await prepareAutomationSystemEvents(
             prepared.sessionKey,
-            prepared.job.id,
+            prepared.job,
             prepared.job.state.runningAtMs,
           ),
           scratch: {
@@ -497,7 +497,7 @@ describe("scheduled session execution custody", () => {
       expect(triggerTimeout).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(triggerTimeout).toHaveBeenCalledExactlyOnceWith(
-        "cron: isolated agent setup timed out before runner start",
+        "cron: agent setup timed out before runner start — check this automation's run history for a later attempt before retrying.",
       );
     } finally {
       terminal.resolve({ status: "cancelled", executionStarted: false, delivered: false });

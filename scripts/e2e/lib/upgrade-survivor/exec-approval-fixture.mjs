@@ -47,8 +47,6 @@ function expectedPolicy() {
 
 function legacyPolicy() {
   const policy = expectedPolicy();
-  // v2026.7.1-2's JSON owner preserves null usage metadata. Doctor's landed
-  // importer removes only these null fields before canonical policy validation.
   Object.assign(policy.agents.main.allowlist[0], { lastUsedAt: null, lastUsedCommand: null });
   return policy;
 }
@@ -75,8 +73,6 @@ export function assertExecApprovalPolicySurvived(stateDir, stage) {
   if (stage === "baseline") {
     policy = parsePolicy(fs.readFileSync(path.join(stateDir, "exec-approvals.json"), "utf8"));
   } else {
-    // Observe the canonical owner directly. Runtime readers or an approvals CLI
-    // could create default state and conceal an import missed by the first update.
     const dbPath = path.join(stateDir, "state", "openclaw.sqlite");
     assert(fs.existsSync(dbPath), "exec approval canonical database missing after update");
     policy = readDatabase(dbPath, (db) => {
@@ -88,8 +84,6 @@ export function assertExecApprovalPolicySurvived(stateDir, stage) {
     });
   }
   const expected = stage === "baseline" ? legacyPolicy() : expectedPolicy();
-  // Socket credentials are runtime-owned; compare the complete authored policy
-  // without printing command text or any other state values on failure.
   for (const field of ["version", "defaults", "agents"]) {
     assert(isDeepStrictEqual(policy?.[field], expected[field]), `exec approval ${field} changed`);
   }

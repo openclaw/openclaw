@@ -158,7 +158,6 @@ describe("plugin-state-store.authority", () => {
         cache: false,
         runtimeOptions: {
           gateway,
-          // Service node setup probes this host binding even when the service never invokes nodes.
           subagent: {
             complete: unexpectedRuntimeCall,
             forkSession: unexpectedRuntimeCall,
@@ -236,7 +235,6 @@ describe("plugin-state-store.authority", () => {
         const admission = probe.admission(mutationAdmission, (request, grant, admit) => {
           if (request.stage === "commit" && !heldCommit && submittedRenewals.length > 0) {
             heldCommit = true;
-            // The native transaction already wrote its candidate; only its real commit guard remains.
             vi.setSystemTime(previous.expiresAt + 1);
           }
           admit(request, grant);
@@ -325,7 +323,6 @@ describe("plugin-state-store.authority", () => {
         const postMessageSpy = vi.spyOn(Worker.prototype, "postMessage");
         postMessageSpy.mockImplementationOnce(function (this: Worker, message, transferList) {
           if (workerCommand(message)?.type === "pluginState.register") {
-            // The caller passed its pre-dispatch check; the write is now queued for SQLite.
             current = false;
           }
           postMessageSpy.mockRestore();

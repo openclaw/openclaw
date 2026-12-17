@@ -87,6 +87,8 @@ export function buildSessionListParams(options: SessionListOptions = {}): Sessio
     "includeDerivedTitles",
     "includeLastMessage",
     "includeOwnerSessionCounts",
+    "unreadAgentsOnly",
+    "includeAgentActivity",
     "ownerFirst",
     "involvingMe",
     "searchTitlesOnly",
@@ -156,14 +158,6 @@ export function sessionListQueryKey(options: SessionListOptions): string {
   return options.backgroundOnly ? `background:${key}` : key;
 }
 
-export async function requestSessionList(
-  client: SessionRequestClient,
-  options: SessionListOptions,
-  isCurrent: () => boolean,
-): Promise<SessionsListResult | null> {
-  return requestSessionListParams(client, buildSessionListParams(options), isCurrent);
-}
-
 const sessionWireRows = new WeakMap<
   SessionRequestClient,
   Map<string, { revision: string; sessions: SessionsListResult["sessions"] }>
@@ -193,9 +187,8 @@ export async function requestSessionListWindow(
     };
   const read = async (request: SessionsListParams) => {
     const key = sessionListRequestKey(request);
-    const cache = sessionWireRows.get(client);
     const conditional = request.rowMode !== undefined;
-    const previous = conditional ? cache?.get(key) : undefined;
+    const previous = conditional ? sessionWireRows.get(client)?.get(key) : undefined;
     const result = await client.request<SessionsListResult | undefined>(
       "sessions.list",
       {
@@ -232,7 +225,7 @@ export async function requestSessionListWindow(
       });
     }
     if (conditional && result.rowsRevision) {
-      const retained = cache ?? new Map();
+      const retained = sessionWireRows.get(client) ?? new Map();
       retained.delete(key);
       retained.set(key, { revision: result.rowsRevision, sessions });
       if (retained.size > 16) {
@@ -260,6 +253,10 @@ export async function requestSessionListWindow(
     }
     const page = await read({
       ...params,
+      ...(params.includeAgentActivity &&
+      (remaining > pageSize || (!params.offset && (result?.totalCount ?? Infinity) <= params.limit))
+        ? { includeAgentActivity: undefined }
+        : {}),
       limit: Math.min(remaining, pageSize),
       ...(offset > 0 ? { offset } : {}),
     });

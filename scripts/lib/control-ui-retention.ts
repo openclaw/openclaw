@@ -2,7 +2,6 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import type { CDPSession, Page } from "playwright";
 
-/** Count active timer IDs without retaining their callbacks or target elements. */
 export async function installRetentionTimers(page: Page) {
   await page.addInitScript(() => {
     const browserWindow: Window = window;
@@ -122,8 +121,6 @@ export function summarizeRetentionHeap(heap: HeapSnapshot) {
     edgeOffsets.set(node, numericEdge);
     const end = numericEdge + heap.nodes[node + edgesAt]! * edgeFields.length;
     if (typeNames[heap.nodes[node + typeAt]!] === "number") {
-      // captureNumericValue represents SMIs by an internal `value` edge to
-      // their decimal string, not by the number node's `smi number` name.
       for (let edge = numericEdge; edge < end; edge += edgeFields.length) {
         if (heap.strings[heap.edges[edge + edgeNameAt]!] === "value") {
           const target = heap.edges[edge + edgeTargetAt]!;
@@ -157,8 +154,6 @@ export function summarizeRetentionHeap(heap: HeapSnapshot) {
       entry.bytes += bytes;
     }
     const end = edge + heap.nodes[node + edgesAt]! * edgeFields.length;
-    // Solid rc.18's production owner literals share these slots. Count roots,
-    // memos and effects; exclude transaction/reveal objects that also have _parent.
     let parent = false;
     let children = false;
     let disposal = false;
@@ -220,8 +215,6 @@ export function summarizeRetentionHeap(heap: HeapSnapshot) {
       }
     }
     if (parent && children && disposal) {
-      // V8 AllocationSite.transition_info retains a literal template with
-      // uninitialized (Hole) slots. It is code metadata, not a runtime owner.
       if (allocationTemplate) {
         solidAllocationTemplates++;
         continue;
@@ -284,7 +277,6 @@ export async function captureRetention(
   if (globals.exceptionDetails) {
     throw new Error(globals.exceptionDetails.text);
   }
-  // Keep one uninterrupted profiler session so heap node IDs remain comparable.
   const fd = openSync(file, "wx");
   const onChunk = ({ chunk }: { chunk: string }) => writeSync(fd, chunk);
   cdp.on("HeapProfiler.addHeapSnapshotChunk", onChunk);

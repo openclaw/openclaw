@@ -300,8 +300,6 @@ describe("embedded attempt harness pinning", () => {
       agentHarnessId: "codex",
       agentHarnessRuntimeOverride: "codex",
       modelSelectionLocked: true,
-      permissionMode: "guarded",
-      sessionRoot: tmpDir,
       blindPrompt: true,
       toolsAllow: ["read", "web_search"],
       codeModeOverride: false,

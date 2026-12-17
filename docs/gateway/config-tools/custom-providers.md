@@ -105,7 +105,12 @@ are bounded by a five-second timeout and the same byte limit; the browser never
 fetches the configured remote URL directly.
 
 The UI tries the configured icon first, then the provider's built-in brand, then
-an initial from the effective display name. Missing, unreadable, invalid, or
+an initial from the effective display name. Model-specific Chat surfaces (the
+model picker's options and trigger, and the model-change divider) add one step
+before the initial: the model maker's icon, from the model's `family`, or a
+guess from a well-known model id prefix such as `claude-` or `gpt-`. The guess
+only picks an icon and never changes model metadata. Provider-only views keep
+the initial. Missing, unreadable, invalid, or
 unavailable artwork does not prevent model selection. Local files are served
 through a provider-scoped Gateway asset route; that route accepts a provider ID,
 not an arbitrary filesystem path or remote URL.

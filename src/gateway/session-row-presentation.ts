@@ -9,6 +9,7 @@ import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-status.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
+import { isSessionWorking } from "../shared/session-run-state.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { serializedJsonArrayBytes } from "./serialized-json.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -20,10 +21,11 @@ import {
   projectSessionProfileInvolvements,
 } from "./session-identity-projection.js";
 import { retainSessionListBaseMiss } from "./session-list-diagnostics.js";
-import type { SessionEntrySelection, SessionListFilteredEntries } from "./session-list-filters.js";
+import type { SessionEntrySelection } from "./session-list-filters.js";
 import {
   shareSessionRowFacts,
   sessionRowFactEncodingBytes,
+  type SessionListPartitionStore,
   type SessionListView,
 } from "./session-list-view-cache.js";
 import { presentSessionPin, usesLegacySessionPins } from "./session-pin-compatibility.js";
@@ -63,7 +65,11 @@ import {
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
 import { isTitlePending } from "./session-title-state.js";
-import { matchesSessionArchiveFilter, resolveSessionChildOwners } from "./session-utils-core.js";
+import {
+  matchesSessionArchiveFilter,
+  prepareGatewaySessionBackgroundProcessScope,
+  resolveSessionChildOwners,
+} from "./session-utils-core.js";
 import {
   applyGatewaySessionRowMode,
   projectGatewaySessionActiveRun,
@@ -96,6 +102,14 @@ const sharedLists = new WeakMap<
   ReturnType<typeof shareSessionRowFacts> & { rowsRevision: string }
 >();
 
+function sharedSessionListBytes(rows: GatewaySessionRow[]) {
+  const shared = sharedLists.get(rows);
+  return shared
+    ? shared.sessions.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0) +
+        serializedJsonArrayBytes(shared.sessions)
+    : 0;
+}
+
 export function shareSidebarSessionRows(
   rows: GatewaySessionRow[],
   ifRowsRevision?: string,
@@ -104,18 +118,13 @@ export function shareSidebarSessionRows(
   SessionsListResult,
   "sessions" | "sharedFacts" | "rowsRevision" | "rowsUnchanged" | "rowsDelta"
 > {
-  let shared = sharedLists.get(rows);
-  if (!shared) {
-    shared = { ...shareSessionRowFacts(rows), rowsRevision: sessionRowsRevision(rows) };
-    registerSerializedSessionRowArray(shared.sessions);
-    sharedLists.set(rows, shared);
-  }
+  const rowsRevision = sessionRowsRevision(rows);
   const baseRevision = ifRowsRevision?.startsWith(SESSION_ROWS_DELTA_PREFIX)
     ? ifRowsRevision.slice(SESSION_ROWS_DELTA_PREFIX.length)
     : undefined;
   const revision = baseRevision ?? ifRowsRevision;
-  if (revision === shared.rowsRevision) {
-    return { sessions: [], rowsRevision: shared.rowsRevision, rowsUnchanged: true };
+  if (revision === rowsRevision) {
+    return { sessions: [], rowsRevision, rowsUnchanged: true };
   }
   const previousGeneration =
     baseRevision === undefined
@@ -134,10 +143,16 @@ export function shareSidebarSessionRows(
       registerSerializedSessionRowArray(delta.sessions);
       return {
         ...delta,
-        rowsRevision: shared.rowsRevision,
+        rowsRevision,
         rowsDelta: { baseRevision, order },
       };
     }
+  }
+  let shared = sharedLists.get(rows);
+  if (!shared) {
+    shared = { ...shareSessionRowFacts(rows), rowsRevision };
+    registerSerializedSessionRowArray(shared.sessions);
+    sharedLists.set(rows, shared);
   }
   if (ifRowsRevision !== undefined) {
     const result = { ...shared };
@@ -393,26 +408,41 @@ export function prepareProjectedSessionPresentation(
       ),
     };
   };
-  const listView = (
+  const listViewKey = (
     opts: SessionsListParams,
-    selection = false,
+    kind: "rows" | "selection" | "partitions" | "activity-facets",
     personalPins?: PersonalPinOrder,
-  ): SessionListView => {
+  ) => {
     const { source: _source, ifRowsRevision: _ifRowsRevision, ...query } = opts;
-    if (selection) {
+    if (kind !== "rows") {
       delete query.rowMode;
       delete query.includeDerivedTitles;
       delete query.includeLastMessage;
       delete query.includeActivitySummary;
     }
-    const key = JSON.stringify([
+    if (kind === "partitions") {
+      delete query.limit;
+      delete query.offset;
+    }
+    if (kind === "activity-facets") {
+      delete query.involvingProfileId;
+    }
+    return JSON.stringify([
       client === undefined,
       sharing.getCacheKey(),
       personalPins === null ? false : personalPins && [...personalPins.keys()],
       presentFastMode("ultrafast"),
       // oxlint-disable-next-line unicorn/no-array-sort -- Object.entries creates a private array.
       Object.entries(query).sort(([left], [right]) => left.localeCompare(right)),
+      ...(kind === "activity-facets" ? [kind] : []),
     ]);
+  };
+  const listView = (
+    opts: SessionsListParams,
+    kind: "rows" | "selection" | "activity-facets",
+    personalPins?: PersonalPinOrder,
+  ): SessionListView => {
+    const key = listViewKey(opts, kind, personalPins);
     return publicationState?.lists.get(key) ?? { key, refs: 0, bytes: 0, historyRefs: 0 };
   };
   const viewerFacts: Partial<GatewaySessionRow> = {};
@@ -756,6 +786,19 @@ export function prepareProjectedSessionPresentation(
     rowContext: preparedRowContext,
     subagentDescendants,
     active,
+    working(record: Parameters<typeof active>[0]) {
+      return isSessionWorking({
+        hasActiveRun: active(record)?.active,
+        waitingForBackgroundProcess: readBackgroundActivity(
+          prepareGatewaySessionBackgroundProcessScope({ cfg, ...record }),
+        ).waiting,
+      });
+    },
+    workingCandidateSessionIdsOrKeys() {
+      const candidates = executionCandidates();
+      const waiting = readBackgroundActivity.candidateSessionIdsOrKeys();
+      return candidates && (waiting.size ? new Set([...candidates, ...waiting]) : candidates);
+    },
     activeCandidate(record: Parameters<typeof active>[0]) {
       return isExecutionCandidate(record) ? active(record) : INACTIVE_RUN;
     },
@@ -775,74 +818,130 @@ export function prepareProjectedSessionPresentation(
     },
     select(
       opts: SessionsListParams,
-      select: (
-        retained?: Map<object, SessionListFilteredEntries>,
-        invited?: boolean,
-      ) => SessionEntrySelection,
+      select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
+      activityFacetRevision?: object,
+      partitionsAvailable?: boolean,
     ) {
-      if (opts.search || opts.spawnedBy || opts.activeOnly || opts.activityPulseBoundaries) {
+      if (
+        (opts.search && !opts.searchTitlesOnly) ||
+        opts.spawnedBy ||
+        opts.activeOnly ||
+        opts.activityPulseBoundaries
+      ) {
         return select();
       }
-      const view = listView(opts, true, personalPins);
+      const view = listView(opts, "selection", personalPins);
       if (
         view.selectedAt !== undefined &&
         (now < view.selectedAt || now > (view.activityExpiresAt ?? Infinity))
       ) {
         view.selection = undefined;
-        view.partitions = undefined;
       }
-      if (!view.selection) {
+      const rosterFactsRevision = opts.includeAgentActivity
+        ? publicationState?.factsRevision
+        : undefined;
+      if (
+        !view.selection ||
+        view.activityFacetRevision !== activityFacetRevision ||
+        view.rosterFactsRevision !== rosterFactsRevision
+      ) {
+        view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
-        const { entries, ownerSessionProfiles, ...facets } = select(
-          publicationState?.lists.partitions(view),
-          view.invited,
-        );
-        Object.freeze(entries);
-        view.selection = Object.freeze({
-          ...freezeTrustedJsonSnapshot(facets),
-          ownerSessionProfiles,
-          entries,
-        });
+        const sharedPartitions =
+          partitionsAvailable &&
+          !opts.search &&
+          !activityFacetRevision &&
+          !opts.includeOwnerSessionCounts &&
+          publicationState !== undefined;
+        const partitionView = sharedPartitions
+          ? publicationState.lists.partitionOwner(
+              view,
+              listViewKey(opts, "partitions", personalPins),
+            )
+          : activityFacetRevision
+            ? listView(opts, "activity-facets", personalPins)
+            : view;
+        const partitionsAt = sharedPartitions
+          ? partitionView.partitionsAt
+          : partitionView.selectedAt;
+        if (partitionsAt !== undefined && now < partitionsAt) {
+          partitionView.partitions = undefined;
+        }
+        if (sharedPartitions) {
+          partitionView.partitionsAt = now;
+        } else {
+          partitionView.selectedAt = now;
+        }
         view.selectedAt = now;
-        view.activityExpiresAt = view.selection.activityExpiresAt;
-        publicationState?.lists.update(view);
+        try {
+          const { entries, ownerSessionProfiles, ...facets } = select(
+            publicationState?.lists.partitions(partitionView),
+            view.invited,
+          );
+          Object.freeze(entries);
+          view.selection = Object.freeze({
+            ...freezeTrustedJsonSnapshot(facets),
+            ownerSessionProfiles,
+            entries,
+          });
+          view.rosterFactsRevision = rosterFactsRevision;
+          view.activityFacetRevision = activityFacetRevision;
+          view.activityExpiresAt = view.selection.activityExpiresAt;
+        } finally {
+          if (partitionView !== view) {
+            publicationState?.lists.update(partitionView);
+          }
+          publicationState?.lists.update(view);
+        }
       }
       return view.selection;
     },
     list(rows: GatewaySessionRow[], opts: SessionsListParams, personalPins?: PersonalPinOrder) {
-      const view = listView(opts, false, personalPins);
-      const conditional =
-        view.conditional === true ||
-        opts.rowMode === "sidebar" ||
-        opts.ifRowsRevision !== undefined;
+      const view = listView(opts, "rows", personalPins);
+      const conditional = opts.rowMode === "sidebar" || opts.ifRowsRevision !== undefined;
       const previous = view.rows;
       const unchanged =
         previous?.length === rows.length && rows.every((row, index) => row === previous[index])
           ? previous
           : undefined;
-      if (unchanged && (!conditional || view.conditional)) {
-        return { sessions: unchanged, rowHistory: view.rowHistory };
-      }
       const current = unchanged ?? rows;
-      Object.freeze(current);
-      let sharedBytes = 0;
-      if (conditional) {
-        const shared = shareSidebarSessionRows(current);
-        sharedBytes =
-          shared.sessions.reduce((bytes, row) => bytes + sessionRowEncodingBytes(row), 0) +
-          serializedJsonArrayBytes(shared.sessions);
-      } else {
+      const bootstrap = opts.rowMode === "sidebar" && opts.ifRowsRevision === undefined;
+      const full = bootstrap ? shareSidebarSessionRows(current) : undefined;
+      const encodePlain = !conditional && serializedJsonArrayBytes(current) === 0;
+      if (encodePlain) {
         registerSerializedSessionRowArray(current);
       }
-      publicationState?.lists.setRows(
-        view,
-        current,
-        conditional,
-        sharedBytes,
-        sessionRowFactEncodingBytes,
-      );
-      return { sessions: current, rowHistory: view.rowHistory };
+      const replace = !unchanged || encodePlain || (conditional && !view.conditional);
+      if (replace) {
+        Object.freeze(current);
+        publicationState?.lists.setRows(
+          view,
+          current,
+          conditional,
+          sharedSessionListBytes(current),
+          sessionRowFactEncodingBytes,
+        );
+      }
+      const wireRows: ReturnType<typeof shareSidebarSessionRows> =
+        full ??
+        (conditional
+          ? shareSidebarSessionRows(current, opts.ifRowsRevision, view.rowHistory)
+          : { sessions: current });
+      if (
+        conditional &&
+        wireRows.sessions.length > 0 &&
+        publicationState &&
+        (!view.sharedEncodingBytes || (!full && wireRows.rowsDelta))
+      ) {
+        publicationState.lists.accountSharedRows(
+          view,
+          current,
+          sessionRowFactEncodingBytes,
+          sharedSessionListBytes(current),
+        );
+      }
+      return { sessions: current, rowHistory: view.rowHistory, wireRows };
     },
     snapshot(query: records.Lookup, options = DEFAULT_PRESENTATION_OPTIONS) {
       const record = projection.describe(query);

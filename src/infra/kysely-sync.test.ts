@@ -406,7 +406,8 @@ describe("kysely sync helpers", () => {
       { id: 2, name: "Grace" },
       { id: 3, name: "Lin" },
     ]);
-    expect(prepares()).toBe(4);
+    // Outer reuses the cached statement from the two warmup reads; overlapping inner prepares one.
+    expect(prepares()).toBe(3);
     database.exec("drop table items");
   });
 

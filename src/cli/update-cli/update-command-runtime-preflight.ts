@@ -1,6 +1,5 @@
 import path from "node:path";
 import { coerceErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { err as resultError, ok, type Result } from "@openclaw/normalization-core/result";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { validRange, valid } from "semver";
@@ -15,12 +14,12 @@ import {
 } from "../../daemon/runtime-paths.js";
 import { isContainerEnvironment } from "../../infra/container-environment.js";
 import { resolveExecutableFromPathEnv } from "../../infra/executable-path.js";
-import { tryReadJson } from "../../infra/json-files.js";
 import { capturePackageActivationRuntime } from "../../infra/package-update-activation-paths.js";
 import type { PackageActivationRuntime } from "../../infra/package-update-activation-runtime.types.js";
 import { resolveEnvironmentValue } from "../../infra/process-env.js";
 import { nodeVersionSatisfiesEngine } from "../../infra/runtime-guard.js";
 import type { UpdateChannel } from "../../infra/update-channels.js";
+import { readInstalledPackageTarget } from "../../infra/update-check-package-target.js";
 import {
   createUpdatePreflightDiagnostics,
   type UpdateFailureFact,
@@ -89,21 +88,12 @@ export async function resolvePackageRuntimePreflight(params: {
     });
     let target = params.target;
     if (!target && params.installedRoot) {
-      const manifest = asNullableRecord(
-        await tryReadJson<unknown>(path.join(params.installedRoot, "package.json"), {
-          maxBytes: 1024 * 1024,
-        }),
-      );
-      const version = normalizeOptionalString(manifest?.version);
-      if (!version) {
+      target = await readInstalledPackageTarget(params.installedRoot, { maxBytes: 1024 * 1024 });
+      if (!target) {
         return resultError(
           "Cannot inspect the installed OpenClaw runtime requirement; repair its package.json before retrying openclaw update.",
         );
       }
-      target = {
-        version,
-        nodeEngine: normalizeOptionalString(asNullableRecord(manifest?.engines)?.node) ?? null,
-      };
     }
     if (!target) {
       return ok(unchanged());

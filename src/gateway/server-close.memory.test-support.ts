@@ -18,11 +18,11 @@ import {
 } from "../test-utils/bundled-plugin-public-surface.js";
 import { deleteTestEnvValue, setTestEnvValue } from "../test-utils/env.js";
 
-const { createMemoryRuntime, configureMemoryCoreDreamingState } = await vi.importActual<{
+const { createMemoryRuntime, configureMemoryCoreState } = await vi.importActual<{
   createMemoryRuntime: (host: {
     runInBackgroundContext: <T>(run: () => T) => T;
   }) => MemoryPluginRuntime;
-  configureMemoryCoreDreamingState: (
+  configureMemoryCoreState: (
     open: <T>(options: OpenKeyedStoreOptions) => PluginStateKeyedStore<T>,
   ) => void;
 }>(
@@ -60,7 +60,7 @@ export function createGatewayMemoryCloseRegistryFactory(config: OpenClawConfig) 
     const api = builder.createApi(memory, { config });
     assert(api.lifecycle.runInBackgroundContext);
     api.lifecycle.runInBackgroundContext(() =>
-      configureMemoryCoreDreamingState(<T>(options: OpenKeyedStoreOptions) =>
+      configureMemoryCoreState(<T>(options: OpenKeyedStoreOptions) =>
         createPluginStateKeyedStore<T>("memory-core", { ...options, env }),
       ),
     );

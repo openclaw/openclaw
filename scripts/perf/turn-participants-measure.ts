@@ -1,15 +1,10 @@
-// Run: node --import ./scripts/tsx.mjs scripts/perf/turn-participants-measure.ts
-// Add --allocation for a separate sampled-allocation pass. To compare a saved owner
-// revision, add --owner-file /absolute/path/session-controller.tool-authority.ts.
-// Measures 100,000 create/resolve/close operations after 10,000 warmup operations;
-// host-issued authority checks and the shared command-target freeze stay enabled.
 import assert from "node:assert/strict";
-import { Session, type HeapProfiler } from "node:inspector/promises";
+import { Session } from "node:inspector/promises";
 import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: { allocation: { type: "boolean" }, "owner-file": { type: "string" } },
@@ -62,9 +57,7 @@ const cpu = process.cpuUsage(cpuStart);
 let sampledBytes: number | undefined;
 if (values.allocation) {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
-  const bytes = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((sum, child) => sum + bytes(child), 0);
-  sampledBytes = bytes(profile.head);
+  sampledBytes = sumSampledHeapBytes(profile.head);
   inspector.disconnect();
 }
 assert.equal(last?.profileId, "synthetic-profile");

@@ -53,6 +53,7 @@ type AgentHarnessToolSurfaceBindingOptions = Readonly<{
 export type AgentHarnessHostCapabilities = Readonly<{
   kind: "agent-harness-host-capability";
   version: 1;
+  readOnly?: boolean;
   assertActive: () => void;
   prepareBoundedSeed?: (
     request: Readonly<{

@@ -25,7 +25,7 @@ export function isActiveLeafChangedError(err: unknown): err is GatewayRequestErr
   );
 }
 
-export function normalizeChatSendAckStatus(status: unknown): ChatSendAckStatus {
+function normalizeChatSendAckStatus(status: unknown): ChatSendAckStatus {
   return status === "in_flight" || status === "ok" || status === "timeout" || status === "error"
     ? status
     : "started";
@@ -46,7 +46,7 @@ export function normalizeChatSendAck(payload: unknown, fallbackRunId: string): C
   };
 }
 
-export type TerminalFailureChatSendAck = ChatSendAck & { status: "timeout" | "error" };
+type TerminalFailureChatSendAck = ChatSendAck & { status: "timeout" | "error" };
 
 export function isTerminalFailureChatSendAck(
   ack: ChatSendAck | null,

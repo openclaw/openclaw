@@ -51,7 +51,7 @@ The built-in OpenClaw runtime compacts in three cases:
 
 The persisted `contextBudgetStatus` is a pre-prompt pressure estimate, not an execution command. Completed direct commands, normal replies, and queued follow-up replies record it when the runtime supplies one. `/status` can show this estimate, marked with `~` and `est`, when fresh token usage is unavailable. Compaction and session resets invalidate old estimates; a completed run without a diagnostic clears the previous one unless that run preserves the session's model state (for example, a heartbeat). Its `route` and `shouldCompact` fields can report pressure while the provider attempt is still admitted. Use completed compaction counts and transcript entries to verify that compaction actually happened.
 
-`agents.defaults.compaction.maxActiveTranscriptBytes` (positive bytes or a size string such as `"20mb"`; unset or `0` disables it) only bounds [fresh-thread seeds for Codex app-server](/plugins/codex-harness-runtime/compaction).
+`agents.defaults.compaction.maxActiveTranscriptBytes` (positive bytes or a size string such as `"20mb"`; unset or `0` disables it) bounds [fresh-thread seeds for Codex app-server](/plugins/codex-harness-runtime/compaction) and, when set lower than the default, the history a direct API model receives after a [model switch or fallback](/concepts/model-failover).
 
 OpenAI-compatible Chat Completions output caps also reuse matching measurements within a tool continuation, after provider-specific tool-call ID normalization. A new user turn, missing usage, or changed request prefix keeps the conservative estimate; the previous turn's token count does not automatically replace that estimate.
 
@@ -72,7 +72,11 @@ window together with the requested output; otherwise the cold request serves the
 checkpoint. The cold request uses the latest context measurement to scale its
 history budget only when the provider, model, and API match the summarizer.
 This leaves room for summary output even with dense content such as JSON or
-source code.
+source code. If the provider rejects a cold request for exceeding the context
+window without reporting an input token count, the next cold attempt applies
+the safety margin to the history it actually sent. This can shorten older tool
+results or omit earlier messages from the summary request. The stored transcript
+stays intact.
 
 ## Compaction settings
 

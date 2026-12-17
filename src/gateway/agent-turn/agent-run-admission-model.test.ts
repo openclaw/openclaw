@@ -1,5 +1,11 @@
+import type { AcpRuntime } from "@openclaw/acp-core/runtime/types";
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  registerAcpRuntimeBackend,
+  unregisterAcpRuntimeBackend,
+} from "../../acp/runtime/registry.js";
 import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
+import { AGENT_LANE_SUBAGENT } from "../../agents/lanes.js";
 import { createSubagentRunRecord } from "../../agents/subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "../../agents/subagents/registry/subagent-registry-memory.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -91,6 +97,149 @@ it("admits a request naming provider and model without reading the parent sessio
     provider: "clawrouter",
     model: "openai/gpt-6-astra",
   });
+});
+
+it("admits a runnable configured ACP agent without a native model; others still need one", async () => {
+  state = await createOpenClawTestState({ label: "agent-admission-acp-agent" });
+  const cfg: OpenClawConfig = {
+    acp: { allowedAgents: ["codex"] },
+    agents: {
+      ownership: "explicit",
+      defaults: { workspace: state.workspaceDir },
+      entries: {
+        main: {},
+        coder: { runtime: { type: "acp", acp: { agent: "codex" } } },
+        denied: { runtime: { type: "acp", acp: { agent: "claude" } } },
+      },
+    },
+    plugins: { enabled: false },
+  };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  registerAcpRuntimeBackend({ id: "acp-admission-test", runtime: {} as AcpRuntime });
+  const admitAgent = async (
+    agentId: string,
+    lane?: string,
+    sessionKey = `agent:${agentId}:main`,
+    providerOverride?: string,
+  ) => {
+    const emitAcceptance = vi.fn();
+    const admission = await resolveAgentRunAdmissionModel({
+      cfg,
+      providerOverride,
+      allowModelOverride: providerOverride !== undefined,
+      request: { lane },
+      sessionEntry: { sessionId: `${agentId}-session`, updatedAt: 1 },
+      resolvedSessionKey: sessionKey,
+      activeSessionAgentId: agentId,
+      lifecycleStorePath: "",
+      io: { emitAcceptance },
+    });
+    return { admission, emitAcceptance };
+  };
+  try {
+    const acp = await admitAgent("coder");
+    expect(acp.emitAcceptance).not.toHaveBeenCalled();
+    expect(acp.admission).toMatchObject({ resolvedRuntime: undefined, providerFacts: {} });
+
+    const nativeChildKey = "agent:coder:subagent:child";
+    const refusals: Array<{
+      agentId: string;
+      lane?: string;
+      sessionKey?: string;
+      providerOverride?: string;
+    }> = [
+      { agentId: "main" },
+      { agentId: "denied" },
+      { agentId: "coder", lane: AGENT_LANE_SUBAGENT },
+      { agentId: "coder", lane: `nested:${nativeChildKey}`, sessionKey: nativeChildKey },
+      { agentId: "coder", providerOverride: "openai" },
+    ];
+    for (const { agentId, lane, sessionKey, providerOverride } of refusals) {
+      const refused = await admitAgent(agentId, lane, sessionKey, providerOverride);
+      expect(refused.admission).toBeUndefined();
+      expect(refused.emitAcceptance).toHaveBeenCalledWith([
+        false,
+        undefined,
+        expect.objectContaining({ message: expect.stringContaining("No model is configured") }),
+      ]);
+    }
+  } finally {
+    unregisterAcpRuntimeBackend("acp-admission-test");
+  }
+});
+
+it("places only a configured ACP agent's session that still follows the configured default", async () => {
+  state = await createOpenClawTestState({ label: "agent-admission-acp-native-state" });
+  const cfg: OpenClawConfig = {
+    acp: { allowedAgents: ["codex"] },
+    agents: {
+      ownership: "explicit",
+      defaults: { workspace: state.workspaceDir, model: "openai/gpt-5.5" },
+      entries: { coder: { runtime: { type: "acp", acp: { agent: "codex" } } } },
+    },
+    plugins: { enabled: false },
+  };
+  await state.writeConfig(cfg);
+  setRuntimeConfigSnapshot(cfg);
+  registerAcpRuntimeBackend({ id: "acp-native-state-test", runtime: {} as AcpRuntime });
+  const nativeParentKey = "agent:coder:dashboard:native-parent";
+  await replaceSessionEntry(
+    { agentId: "coder", sessionKey: nativeParentKey, env: state.env },
+    {
+      sessionId: "native-parent",
+      updatedAt: 1,
+      providerOverride: "anthropic",
+      modelOverride: "claude-opus-5-5",
+      modelOverrideSource: "user",
+      modelOverrideRouteResolution: "resolved",
+    },
+  );
+  const admitSession = async (
+    name: string,
+    entry: Partial<SessionEntry> = {},
+    request: { model?: string; provider?: string } = {},
+  ) => {
+    const sessionKey = `agent:coder:dashboard:${name}`;
+    const sessionEntry: SessionEntry = { sessionId: name, updatedAt: 1, ...entry };
+    await replaceSessionEntry({ agentId: "coder", sessionKey, env: state!.env }, sessionEntry);
+    const emitAcceptance = vi.fn();
+    const admission = await resolveAgentRunAdmissionModel({
+      cfg,
+      request: {},
+      sessionEntry,
+      resolvedSessionKey: sessionKey,
+      activeSessionAgentId: "coder",
+      providerOverride: request.provider,
+      modelOverride: request.model,
+      allowModelOverride: Boolean(request.model ?? request.provider),
+      lifecycleStorePath: "",
+      inputProvenance: { kind: "inter_session", sourceTool: "subagent_settle" },
+      io: { emitAcceptance },
+    });
+    expect(emitAcceptance).not.toHaveBeenCalled();
+    return admission?.modelSelection.configuredAcpTarget;
+  };
+  try {
+    expect(await admitSession("fresh")).toMatchObject({ agentId: "coder", acpAgentId: "codex" });
+    expect(await admitSession("inherited", { parentSessionKey: nativeParentKey })).toBeUndefined();
+    expect(
+      await admitSession("saved", {
+        providerOverride: "anthropic",
+        modelOverride: "claude-opus-5-5",
+        modelOverrideSource: "user",
+      }),
+    ).toBeUndefined();
+    expect(
+      await admitSession("woken-native-parent", { agentHarnessId: "openclaw" }),
+    ).toBeUndefined();
+    expect(await admitSession("explicit", {}, { model: "gpt-5.4" })).toBeUndefined();
+    expect(await admitSession("provider-only", {}, { provider: "openai" })).toBeUndefined();
+    expect(await admitSession("read-only", { permissionMode: "read-only" })).toBeUndefined();
+    expect(await admitSession("guarded", { permissionMode: "guarded" })).toBeUndefined();
+  } finally {
+    unregisterAcpRuntimeBackend("acp-native-state-test");
+  }
 });
 
 it("admits a subagent settle turn on its spawning run's model when none is configured", async () => {
