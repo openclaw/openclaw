@@ -71,7 +71,8 @@ export async function recordOutboundMessageForPromptContext(params: {
       providerObservedThread?.id != null &&
       (providerObservedThread.scope === "forum" ||
         (providerObservedThread.scope === "dm" &&
-          (params.message.is_topic_message === true || params.successfulSendThread?.scope === "dm"))) &&
+          (params.message.is_topic_message === true ||
+            params.successfulSendThread?.scope === "dm"))) &&
       String(chat.id) === String(params.chatId)
     ) {
       await observeTelegramTopic({

@@ -53,10 +53,7 @@ import {
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
 import { resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
-import {
-  resolveTelegramAccountTopicCacheScope,
-  updateTopicMetadata,
-} from "./topic-name-cache.js";
+import { resolveTelegramAccountTopicCacheScope, updateTopicMetadata } from "./topic-name-cache.js";
 
 let cfg: OpenClawConfig;
 let storePath: string;

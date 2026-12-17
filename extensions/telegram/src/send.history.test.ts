@@ -37,7 +37,10 @@ import {
 import { useTelegramHttpFixture } from "./send.telegram-http.test-support.js";
 import { recordSentMessage, wasSentByBot } from "./sent-message-cache.js";
 import type * as SentMessageCache from "./sent-message-cache.js";
-import { readTelegramTopicSnapshot, resolveTelegramTopicNameCacheScope } from "./topic-name-cache.js";
+import {
+  readTelegramTopicSnapshot,
+  resolveTelegramTopicNameCacheScope,
+} from "./topic-name-cache.js";
 
 describe("Telegram outbound history over HTTP and SQLite", () => {
   const fixture = useTelegramHttpFixture();
