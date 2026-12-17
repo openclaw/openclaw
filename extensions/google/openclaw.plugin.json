@@ -21,6 +21,7 @@
   ],
   "activation": {
     "onStartup": false,
+    "onCapabilities": ["hook"],
     "onConfigPaths": ["plugins.entries.google.config.research"]
   },
   "enabledByDefault": true,
@@ -1090,6 +1091,11 @@
       {
         "provider": "google",
         "model": "gemini-3.1-flash-lite-image",
+        "reason": "Gemini image models are for image generation, not chat."
+      },
+      {
+        "provider": "google",
+        "model": "gemini-nano-banana-3",
         "reason": "Gemini image models are for image generation, not chat."
       },
       {

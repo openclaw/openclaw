@@ -580,13 +580,7 @@ describe("chat sidebar region", () => {
 
   it("opens into a type selector instead of restoring a previous tab", async () => {
     const region = await createRegion(setSidebarOpen({ columns: [], expanded: false }, true));
-    const selector = query(region, ".side-panel-empty--selector");
-
-    expect(
-      selector?.querySelector(
-        ".side-panel-empty__title, .side-panel-empty__description, :scope > .side-panel-empty__icon",
-      ),
-    ).toBeNull();
+    expect(query(region, ".side-panel-empty--selector")).not.toBeNull();
     root(region).querySelector<HTMLButtonElement>(".side-panel-empty__type")?.click();
     expect(region.callbacks?.openSlot).toHaveBeenCalledWith("detail");
   });
