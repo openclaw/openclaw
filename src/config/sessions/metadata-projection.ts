@@ -248,13 +248,15 @@ function projectThreadTitle(
     topicNameRoute: next ? (route ?? null) : undefined,
     topicNameSource: next?.topicNameSource,
   };
-  if (owner !== route && (existing?.otherThreadTitles || existing?.topicName)) {
+  if (owner !== route && (owner || existing?.otherThreadTitles || existing?.topicName)) {
     const other = { ...existing?.otherThreadTitles };
     if (existing?.topicName) {
       other[owner ?? "unattributed"] = {
         topicName: existing.topicName,
         topicNameSource: existing.topicNameSource,
       };
+    } else if (owner) {
+      other[owner] ??= null;
     }
     if (route) {
       delete other[route];
@@ -269,7 +271,7 @@ export function projectSessionDeliveryChange(
   delivery: SessionEntry["delivery"],
   freshLabel?: string,
 ): Partial<InternalSessionEntry> & Pick<SessionEntry, "delivery"> {
-  if (!existing?.topicName && !existing?.otherThreadTitles) {
+  if (!existing) {
     return { delivery };
   }
   const kind = existing.chatType ?? sessionDeliveryOrigin(existing)?.chatType;
@@ -277,6 +279,9 @@ export function projectSessionDeliveryChange(
     return { delivery };
   }
   const owner = sessionThreadTitleRoute(existing);
+  if (!owner && !existing.topicName && !existing.otherThreadTitles) {
+    return { delivery };
+  }
   const route = deliveryThreadTitleRoute(delivery);
   if (owner === route) {
     return { delivery };
@@ -328,7 +333,7 @@ export function projectSessionMetaPatch(params: {
     const existing = params.existing;
     const activeRoute = sessionThreadTitleRoute(existing);
     const stored = title.route ? existing?.otherThreadTitles?.[title.route] : undefined;
-    const matches = !stored && activeRoute === title.route;
+    const matches = stored === undefined && activeRoute === title.route;
     const prior = matches ? existing : stored;
     const replacement =
       title.name &&
@@ -345,14 +350,14 @@ export function projectSessionMetaPatch(params: {
           }
         : undefined;
     if (title.matchExisting && (!title.route || !matches)) {
-      return title.route && stored && replacement
+      return title.route && stored !== undefined && replacement
         ? {
             ...clientPatch,
             otherThreadTitles: { ...existing?.otherThreadTitles, [title.route]: replacement },
           }
         : clientPatch;
     }
-    if (replacement || stored || (!matches && existing?.topicName)) {
+    if (replacement || stored !== undefined || (!matches && existing?.topicName)) {
       sourceDelivery = deliveryWithoutMirroredTitle(existing);
       metadataPatch = {
         ...clientPatch,
