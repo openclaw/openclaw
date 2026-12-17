@@ -416,6 +416,8 @@ type SessionEntryCore = SessionEntryProvenance &
     estimatedCostUsd?: number;
     cacheRead?: number;
     cacheWrite?: number;
+    /** Input and cache writes from calls without a cache read measurement. */
+    cacheUnmeasuredInput?: number;
     modelProvider?: string;
     model?: string;
     modelSelectionLocked?: boolean;

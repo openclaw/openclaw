@@ -181,6 +181,25 @@ struct OpenClawIDMemberJoinTests {
         }
     }
 
+    @Test func `a renewal outage is not reported as an ended sign in`() async throws {
+        let vectors = try Vectors()
+        let trust = TrustStore()
+        try await trust.observe(hostname: vectors.text("hostname"), state: .init(
+            clawID: vectors.text("claw_id"), rootFingerprint: vectors.text("invite", "root_fp"), bindingSequence: 1,
+            snapshotSequence: 1, snapshotIssuedAt: vectors.now, snapshotBindingSequence: 1))
+        let refresh = { (session: @escaping () async throws -> OpenClawIDDiscoverySession?) in
+            try await OpenClawIDDeviceRoute.refresh(
+                hostname: vectors.text("hostname"),
+                discoveryOrigin: #require(URL(string: "https://discovery.example")),
+                peer: vectors.identity("peer_seed_hex"), admission: .member, node: nil, session: session,
+                store: trust, http: Hidden(), now: { (try? vectors.now) ?? 0 })
+        }
+        await #expect(throws: OpenClawIDDeviceRouteError.renewalUnavailable) {
+            _ = try await refresh { throw OpenClawIDDeviceRouteError.renewalUnavailable }
+        }
+        await #expect(throws: OpenClawIDDeviceRouteError.signInRequired) { _ = try await refresh { nil } }
+    }
+
     private struct Hidden: OpenClawIDNodeEnrollmentHTTP {
         func send(_: URLRequest) async throws -> OpenClawIDNodeEnrollmentHTTPResponse {
             .init(status: 404, body: Data(#"{"error":{"code":"not_found","message":"hidden"}}"#.utf8))

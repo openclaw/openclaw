@@ -69,7 +69,7 @@ async function withNativeAttempt(
     native: Awaited<ReturnType<typeof registerNative>>;
     attempt: Awaited<ReturnType<typeof attemptFor>>;
   }) => Promise<void>,
-  overrides: OpenClawConfig = {},
+  overrides: OpenClawConfig,
   peer: Parameters<typeof registerNative>[3] = {},
   agent = "opencode",
 ) {
@@ -418,7 +418,11 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
       const stages: string[] = [];
       let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
       const prepare = (input: typeof attempt.input, provider: string, modelId: string) => {
-        const model = { ...input.model, provider, id: modelId };
+        const compat: ModelCompatConfig = {
+          thinkingLevels: ["low", "high"],
+          defaultThinkingLevel: provider === backup ? "low" : "high",
+        };
+        const model = { ...input.model, provider, id: modelId, reasoning: true, compat };
         const selected = prepareCandidateModelProfile({
           config,
           agentId: input.agentId,
@@ -526,6 +530,13 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
       });
       const peers = await peerStates(native.peerDirectory);
       expect(peers).toHaveLength(2);
+      expect(peers).toContainEqual(
+        expect.objectContaining({
+          argv: expect.arrayContaining(["--antigravity"]),
+          currentModelId: "selected",
+          effort: "high",
+        }),
+      );
       for (const peer of peers) {
         expect(peer.history).toHaveLength(1);
         expect(peer.history[0]?.split("<persona_latch>")).toHaveLength(2);
@@ -538,6 +549,11 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
         first.assistantTexts.join(""),
       );
       expect(reply.sessionId).toEqual(expect.any(String));
+      expect(reply).toMatchObject({
+        argv: expect.arrayContaining(["--offer-compact"]),
+        currentModelId: "selected",
+        effort: "low",
+      });
       expect(reply.history).toHaveLength(1);
 
       // Restart only the fixture service so restored state must come from the same native session.
@@ -553,7 +569,9 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
         expect(loaded).toMatchObject({
           sessionId: reply.sessionId,
           currentModelId: "selected",
-          controlsAfterLoad: expect.arrayContaining(["model:selected"]),
+          effort: "low",
+          controlsAfterLoad: expect.arrayContaining(["model:selected", "thinking_level:low"]),
+          compactSettings: { model: "selected", effort: "low" },
           loadedMcpServers: expect.any(Array),
           history: [reply.history[0], "/compact", expect.stringContaining(next.input.prompt)],
         });
@@ -580,6 +598,120 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
       },
     },
     "antigravity",
+  );
+}, 60000);
+
+it("switches ACP profile guidance across automatic compaction, cold resume and warm reuse", async () => {
+  await withNativeAttempt(
+    async ({ state, config, native, attempt }) => {
+      const automatic: OpenClawConfig = {
+        ...config,
+        agents: { ...config.agents, entries: { main: { modelProfile: "auto" } } },
+      };
+      const history: string[] = [];
+      const transcriptKeys: string[] = [];
+      let session: string | undefined;
+      let previous: ReturnType<typeof prepareCandidateModelProfile> | undefined;
+      // The first peer reports context pressure. Its replacement must compact the same history,
+      // then use fresh instructions on the resumed turn and both warm turns.
+      for (const [index, cfg] of [config, automatic, automatic, config].entries()) {
+        if (index === 1) {
+          assert(native.service.stop);
+          await native.service.stop(native.context);
+          history.push("/compact");
+        }
+        const turn = index === 0 ? attempt : await attemptFor(state, cfg, "opencode", "full");
+        try {
+          const { agentId, provider, modelId, model, workspaceDir } = turn.input;
+          const selected = prepareCandidateModelProfile({
+            config: cfg,
+            agentId,
+            provider,
+            modelId,
+            wireModelId: model.id,
+            runtime: provider,
+            previous,
+          });
+          expect(selected.modelProfile.resolved.profileId).toBe(
+            cfg === config ? "openclaw/gpt-5" : "openclaw/base",
+          );
+          if (previous) {
+            expect(previous === selected).toBe(index === 2);
+          }
+          previous = selected;
+          const events: Array<string | { stream: string; data: Record<string, unknown> }> = [];
+          const rule = `Caller rule ${index}`;
+          const result = await runAgentHarnessAttempt({
+            ...turn.input,
+            contextTokenBudget: 100_000,
+            extraSystemPrompt: rule,
+            runtimePlan: buildAgentRuntimePlan({
+              config: cfg,
+              agentId,
+              provider,
+              modelId,
+              model,
+              workspaceDir,
+              harnessRuntime: provider,
+              preparedModelProfile: selected,
+            }),
+            onExecutionStarted: () => {
+              events.push("start");
+            },
+            onAssistantMessageStart: () => {
+              events.push("message");
+            },
+            onAgentEvent: ({ stream, data }) => {
+              if (stream === "assistant" || stream === "compaction") {
+                events.push({ stream, data });
+              }
+            },
+          });
+          expect(result.terminal.kind).toBe("ok");
+          const text = result.assistantTexts.join("");
+          const key = result.assistantTranscriptIdempotencyKey;
+          assert(key);
+          transcriptKeys.push(key);
+          expect(events).toEqual([
+            "start",
+            "message",
+            {
+              stream: "assistant",
+              data: expect.objectContaining({ text, delta: text, itemId: key }),
+            },
+          ]);
+          const peer: { sessionId: string; history: string[]; loadedMcpServers?: unknown } =
+            JSON.parse(text);
+          assert(peer.sessionId);
+          session ??= peer.sessionId;
+          expect(peer.sessionId).toBe(session);
+          if (index === 0) {
+            expect(result.attemptUsage).toMatchObject({ cacheRead: 12, cacheWrite: 3 });
+          } else {
+            expect(peer.loadedMcpServers).toEqual(expect.any(Array));
+            expect(result.attemptUsage ?? {}).not.toHaveProperty("cacheRead");
+            expect(result.attemptUsage ?? {}).not.toHaveProperty("cacheWrite");
+          }
+          const current = peer.history.at(-1);
+          assert(current);
+          expect(current.match(/Caller rule \d/gu)).toEqual([rule]);
+          expect(current.split("<persona_latch>")).toHaveLength(cfg === config ? 2 : 1);
+          expect(current.split(turn.input.prompt)).toHaveLength(2);
+          history.push(current);
+          expect(peer.history).toEqual(history);
+        } finally {
+          if (turn !== attempt) {
+            turn.close();
+          }
+        }
+      }
+      const transcript = await readVisibleSessionTranscriptMessageEntries(attempt.target);
+      expect(
+        transcript.filter((row) => row.role === "assistant").map((row) => row.idempotencyKey),
+      ).toEqual(transcriptKeys);
+    },
+    { agents: { defaults: { modelProfile: "openclaw/gpt-5" } }, tools: { profile: "full" } },
+    { agentArgs: { opencode: ["--offer-compact", "--forget-config-on-load"] } },
   );
 }, 60000);
 

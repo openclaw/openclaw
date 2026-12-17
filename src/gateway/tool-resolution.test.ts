@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
 import { isAgentToolExecutionAvailable } from "../agents/agent-tool-availability.js";
+import { createAdmittedHostCapabilityTestFixture } from "../agents/harness/host-capability.test-support.js";
+import { removeSpillFiles } from "../agents/sessions/tools/private-temp-file.js";
 import { resolveSpawnRequesterConversationTarget } from "../agents/spawn-requester-origin.js";
 import { createAgentToolsSandboxContext } from "../agents/test-helpers/agent-tools-sandbox-context.js";
 import { createHostSandboxFsBridge } from "../agents/test-helpers/host-sandbox-fs-bridge.js";
@@ -48,6 +51,12 @@ import {
 } from "./mcp-http.runtime.js";
 import { registerGatewayToolFinalEffectTests } from "./tool-resolution.effects.test-support.js";
 import { resolveGatewayScopedTools } from "./tool-resolution.js";
+
+const { guardedFetch } = vi.hoisted(() => ({ guardedFetch: vi.fn() }));
+vi.mock("../agents/tools/web-guarded-fetch.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../agents/tools/web-guarded-fetch.js")>()),
+  fetchWithWebToolsNetworkGuard: guardedFetch,
+}));
 
 async function resolveTools(overrides: Partial<Parameters<typeof resolveGatewayScopedTools>[0]>) {
   return await resolveGatewayScopedTools({
@@ -481,3 +490,111 @@ it("bounds an owner's loopback file tools to the session root of a mode-set sess
 });
 
 registerGatewayToolFinalEffectTests();
+
+it.runIf(process.platform !== "win32").each(["loopback", "harness"])(
+  "recovers a native session's exec output through its rebuilt %s read tool",
+  async (surface) => {
+    const root = tempDirs.make("openclaw-loopback-output-");
+    const sessionId = randomUUID();
+    const context = {
+      sessionKey: "agent:main:" + sessionId,
+      sessionId,
+      workspaceDir: root,
+      senderIsOwner: true,
+    };
+    const cfg: OpenClawConfig = {
+      plugins: { enabled: false },
+      tools: {
+        fs: { workspaceOnly: true },
+        exec: { host: "gateway", security: "full", ask: "off" },
+      },
+    };
+    const resolve = async (session = context) => {
+      if (surface === "harness") {
+        const host = await createAdmittedHostCapabilityTestFixture({
+          ...session,
+          agentId: "main",
+          runId: randomUUID(),
+          config: cfg,
+        });
+        onTestFinished(() => {
+          host.closeHost();
+          host.closeAdmission();
+        });
+        return {
+          tools: await host.hostCapabilities.createToolSurfaceAsync!({
+            ...session,
+            agentId: "main",
+            config: cfg,
+          }),
+        };
+      }
+      return resolveMcpLoopbackScopedTools({
+        cfg,
+        context: session,
+        defaultMediatedToolNames: ["exec", "read", "write"],
+      });
+    };
+    onTestFinished(() => removeSpillFiles({ agentId: "main", sessionId }));
+    const exec = (await resolve()).tools.find((tool) => tool.name === "exec");
+    assert(exec);
+    const output = await exec.execute("large-output", {
+      command: "seq 1 50000",
+      yieldMs: 10000,
+    });
+    const text = output.content
+      .flatMap((block) => (block.type === "text" ? [block.text] : []))
+      .join("\n");
+    const file = /Full output: (\S+)/.exec(text)?.[1];
+    assert(file, "large exec output advertises its full output file");
+    onTestFinished(() => fs.rm(file, { force: true }));
+    const tools = (await resolve()).tools;
+    const read = tools.find((tool) => tool.name === "read");
+    const write = tools.find((tool) => tool.name === "write");
+    assert(read);
+    assert(write);
+    const page = await read.execute("recover-output", { path: file, offset: 25000, limit: 2 });
+    expect(JSON.stringify(page.content)).toContain("25000\\n25001");
+    const peer = (
+      await resolve({ ...context, sessionKey: "agent:main:other", sessionId: randomUUID() })
+    ).tools.find((tool) => tool.name === "read");
+    assert(peer);
+    await expect(peer.execute("other-session", { path: file })).rejects.toThrow(/escapes/);
+    await expect(
+      write.execute("mutate-output", { path: file, content: "changed" }),
+    ).rejects.toThrow(/escapes/);
+  },
+);
+
+it.runIf(process.platform !== "win32")(
+  "recovers a native session's web_fetch output through its loopback read tool",
+  async () => {
+    const root = tempDirs.make("openclaw-loopback-fetch-");
+    const sessionId = randomUUID();
+    onTestFinished(() => removeSpillFiles({ agentId: "main", sessionId }));
+    guardedFetch.mockImplementation(async () => ({
+      response: new Response(`${"fetched line\n".repeat(2_000)}FETCH_TAIL\n`, {
+        headers: { "content-type": "text/plain" },
+      }),
+      finalUrl: "https://example.com/large",
+      release: async () => {},
+    }));
+    const { tools } = await resolveMcpLoopbackScopedTools({
+      cfg: {
+        plugins: { enabled: false },
+        tools: { fs: { workspaceOnly: true }, web: { fetch: { maxChars: 1_000 } } },
+      },
+      context: { sessionKey: `agent:main:${sessionId}`, sessionId, workspaceDir: root },
+      defaultMediatedToolNames: ["read"],
+    });
+    const fetched = await tools
+      .find((tool) => tool.name === "web_fetch")!
+      .execute("fetch", { url: "https://example.com/large" });
+    const file = (fetched.details as { spill?: { path: string } }).spill?.path;
+    assert(file);
+    const page = await tools
+      .find((tool) => tool.name === "read")!
+      .execute("read", { path: file, offset: 1_990, limit: 50 });
+    expect(JSON.stringify(page.content)).toContain("FETCH_TAIL");
+  },
+);

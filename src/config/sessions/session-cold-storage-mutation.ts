@@ -124,6 +124,24 @@ export async function runColdMutation(
           assertRequestCurrent();
           assertCurrent?.(operation);
         };
+        const reclaimFreePages = () =>
+          withSqliteSessionPageReclamation(
+            plan.databaseOptions,
+            (reclaimPages) =>
+              reclaimSqliteFreePages(plan.databaseOptions, undefined, {
+                reclaimPages,
+                maxPages: 64 * 512,
+                maxElapsedMs: 1_000,
+                assertCurrent: assertAllowed,
+              }),
+            assertAllowed,
+            source,
+            signal,
+          );
+        if (plan.kind === "cold-maintain" && !("cleanupMarks" in plan)) {
+          await reclaimFreePages();
+          return { archivedTranscripts: 0, externalizedTranscripts: 0, restored: false };
+        }
         const diagnostics: SqliteSessionReclamationDiagnostics = { kind: plan.kind };
         const [completed] = await withSqliteReclamationAuthorization(
           commitGate,
@@ -194,7 +212,7 @@ export async function runColdMutation(
                   },
                   "session.reclamation.worker-commit",
                   { ...diagnostics, reclamationAdmission },
-                  "worker",
+                  plan.kind === "cold-batch" ? "background-worker" : "worker",
                   signal,
                 ),
               workerData: {
@@ -221,18 +239,7 @@ export async function runColdMutation(
           );
         }
         if (plan.kind === "cold-maintain") {
-          await withSqliteSessionPageReclamation(
-            plan.databaseOptions,
-            (reclaimPages) =>
-              reclaimSqliteFreePages(plan.databaseOptions, undefined, {
-                reclaimPages,
-                maxPages: 64 * 512,
-                assertCurrent: assertAllowed,
-              }),
-            assertAllowed,
-            source,
-            signal,
-          );
+          await reclaimFreePages();
         } else if (
           completed.result.restored &&
           completed.result.sessionKey !== undefined &&

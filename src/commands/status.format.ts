@@ -20,7 +20,13 @@ export const formatStatusConfigDiagnosticEntries = (
 export const formatTokensCompact = (
   sess: Pick<
     SessionStatus,
-    "inputTokens" | "totalTokens" | "contextTokens" | "percentUsed" | "cacheRead" | "cacheWrite"
+    | "inputTokens"
+    | "totalTokens"
+    | "contextTokens"
+    | "percentUsed"
+    | "cacheRead"
+    | "cacheWrite"
+    | "cacheUnmeasuredInput"
   >,
 ) => {
   const used = sess.totalTokens;
@@ -45,7 +51,10 @@ export const formatTokensCompact = (
 };
 
 export const formatPromptCacheCompact = (
-  sess: Pick<SessionStatus, "inputTokens" | "totalTokens" | "cacheRead" | "cacheWrite">,
+  sess: Pick<
+    SessionStatus,
+    "inputTokens" | "totalTokens" | "cacheRead" | "cacheWrite" | "cacheUnmeasuredInput"
+  >,
 ) => {
   const cacheStats = resolvePromptCacheStats(sess);
   if (!cacheStats || (cacheStats.cacheRead === 0 && cacheStats.cacheWrite === 0)) {

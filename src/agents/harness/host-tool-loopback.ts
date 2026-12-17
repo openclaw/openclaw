@@ -20,6 +20,12 @@ import { createMcpLoopbackToolSearchSurface } from "../../gateway/mcp-http.tool-
 import { registerTurnObject } from "../../infra/turn-object-census.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
+import {
+  exactToolGrant,
+  isExactToolGrant,
+  readToolGrant,
+  toolGrantNames,
+} from "../../shared/tool-grant.js";
 import { resolveUserPath } from "../../utils.js";
 import {
   normalizeAcceptedSessionSpawnResult,
@@ -49,9 +55,10 @@ import {
   extractMessagingToolSourceReplyPayload,
 } from "../embedded-agent-messaging-extraction.js";
 import { isMessagingTool, isMessagingToolDeliveryAction } from "../embedded-agent-messaging.js";
-import { applyEmbeddedAttemptToolsAllow } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { readMcpConnectAction, type McpConnectAction } from "../mcp-connect-action.js";
-import { isToolExecutionAllowed } from "../tool-policy-shared.js";
+import { intersectRuntimeToolGrants } from "../tool-policy-match.js";
+import { copyToolGrant, isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName } from "../tool-policy.js";
 import { prepareAgentToolSurfacePresentation } from "../tool-surface-model-plan.js";
 import { isAutomationsToolName } from "../tools/automations-tool-name.js";
@@ -149,6 +156,7 @@ export async function openHarnessToolLoopback(params: {
   assertActive();
   const run = {
     ...attempt,
+    toolsAllow: copyToolGrant(readToolGrant(attempt)),
     model: attempt.modelId,
     elevatedLevel: attempt.bashElevated?.defaultLevel,
     runtimePolicySessionKey: attempt.sandboxSessionKey,
@@ -158,7 +166,7 @@ export async function openHarnessToolLoopback(params: {
     abortSignal: params.signal,
     assertCurrent: assertActive,
   } as RunCliAgentParams; // SAFETY: the grant helpers never read the CLI-only fields.
-  const runtimeToolsAllowPolicy = attempt.toolsAllow ? [...attempt.toolsAllow] : undefined;
+  const runtimeToolsAllowPolicy = run.toolsAllow;
   const policySessionKey = run.runtimePolicySessionKey ?? attempt.sessionKey;
   const policyAgentId =
     attempt.sandboxAgentId ??
@@ -196,7 +204,7 @@ export async function openHarnessToolLoopback(params: {
     agentId,
     runtimePolicyAgentId:
       attempt.sandboxAgentId ?? (run.runtimePolicySessionKey ? policyAgentId : undefined),
-    explicitToolsAllow: attempt.toolsAllow,
+    explicitToolsAllow: runtimeToolsAllowPolicy,
     forceMessageTool: messageToolOwnsVisibleReply(attempt),
     modelProvider: attempt.provider ?? "",
     modelId: attempt.modelId ?? "",
@@ -215,14 +223,14 @@ export async function openHarnessToolLoopback(params: {
     codeModeOverride: false,
     toolsEnabled: true,
     isRawModelRun: false,
-    toolsAllow: attempt.toolsAllow,
+    toolsAllow: toolGrantNames(runtimeToolsAllowPolicy),
     trigger: attempt.trigger,
   });
   if (toolSurfacePresentation.toolSearch.enabled) {
     context.toolSurfacePresentation = toolSurfacePresentation;
   }
   if (hostOwnedTools === undefined && params.nativeTools) {
-    context.nativeSpawnToolAllowlist = applyEmbeddedAttemptToolsAllow(
+    context.nativeSpawnToolAllowlist = applyEmbeddedToolGrant(
       params.nativeTools
         .filter(
           (name) =>
@@ -231,7 +239,7 @@ export async function openHarnessToolLoopback(params: {
               isToolExecutionAllowed(attempt.toolExecutionAllow, name)),
         )
         .map((name) => ({ name })),
-      attempt.toolsAllow ? [...attempt.toolsAllow] : undefined,
+      runtimeToolsAllowPolicy,
     ).map((tool) => tool.name);
   }
   const hostOwned = new Set(hostOwnedTools?.map(normalizeToolPolicyName));
@@ -321,9 +329,16 @@ export async function openHarnessToolLoopback(params: {
     }
     const minted = await mintCliMcpClientGrant(projection.params, agentId, {
       ...mcpGrant,
-      ...(runtimeToolsAllowPolicy !== undefined
-        ? { sessionEventSourcePolicy: { toolsAllow: runtimeToolsAllowPolicy } }
-        : {}),
+      ...(runtimeToolsAllowPolicy !== undefined && {
+        sessionEventSourcePolicy: {
+          toolsAllow: isExactToolGrant(runtimeToolsAllowPolicy)
+            ? intersectRuntimeToolGrants(
+                runtimeToolsAllowPolicy,
+                exactToolGrant(mcpGrant.context.toolsAllow ?? []),
+              )
+            : runtimeToolsAllowPolicy,
+        },
+      }),
       runtimeOwnerToken: runtime.ownerToken,
       turnAudience: projection.grantAudience,
       preparedSandbox: projection.preparedSandbox,

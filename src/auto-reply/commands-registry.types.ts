@@ -17,6 +17,7 @@ export type CommandCategory =
 
 export type CommandArgChoiceContext = {
   cfg?: OpenClawConfig;
+  fastAutoOnSeconds?: number;
   provider?: string;
   model?: string;
   agentRuntime?: string;

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { brotliCompressSync, brotliDecompressSync, constants } from "node:zlib";
 import { sql, type RawBuilder } from "kysely";
@@ -5,8 +6,15 @@ import { getNodeSqliteKysely } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection, type EngineConnection } from "../infra/sql-connection.js";
 import { getAdmittedSqliteSchemaFacts } from "../infra/sqlite-schema-facts.js";
 
-const MAX_COMPRESSED_TRAJECTORY_EVENT_BYTES = 256 * 1024;
-const MIN_COMPRESS_BYTES = 1024;
+export const MAX_COMPRESSED_TRAJECTORY_EVENT_BYTES = 256 * 1024;
+export const trajectoryCompressionOptions = {
+  params: {
+    [constants.BROTLI_PARAM_QUALITY]: 3,
+    [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
+    [constants.BROTLI_PARAM_LGWIN]: 18,
+  },
+};
+export const MIN_COMPRESS_BYTES = 1024;
 const BROTLI_CODEC = "br";
 const DECODE_FUNCTION = "openclaw_trajectory_payload_decode";
 const registeredDecoders = new WeakSet<DatabaseSync>();
@@ -19,6 +27,23 @@ export type TrajectoryPayloadRecord = {
   event_utf8_bytes: number | null;
 };
 
+export function createTrajectoryImportDigest() {
+  const digest = createHash("sha256");
+  let populated = false;
+  return {
+    add(row: TrajectoryPayloadRecord & { seq: number; run_id: string | null; created_at: number }) {
+      const line = readTrajectoryPayload(row);
+      digest
+        .update(JSON.stringify([row.seq, row.run_id, row.created_at]))
+        .update(line)
+        .update("\n");
+      populated = true;
+      return line;
+    },
+    finish: () => (populated ? digest.digest("hex") : undefined),
+  };
+}
+
 export function readTrajectoryStorageEncoding(database: EngineConnection): string {
   if (isPostgresSqlConnection(database)) {
     return "UTF-8";
@@ -28,6 +53,10 @@ export function readTrajectoryStorageEncoding(database: EngineConnection): strin
     throw new Error("Trajectory payload preparation requires admitted SQLite schema facts");
   }
   return facts.textEncoding;
+}
+
+export function shouldStoreCompressedTrajectory(rawBytes: number, compressedBytes: number) {
+  return compressedBytes <= rawBytes - Math.max(64, Math.ceil(rawBytes / 10));
 }
 
 export function prepareTrajectoryPayload(
@@ -52,14 +81,8 @@ export function prepareTrajectoryPayload(
   ) {
     return raw;
   }
-  const payload = brotliCompressSync(eventJson, {
-    params: {
-      [constants.BROTLI_PARAM_QUALITY]: 3,
-      [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
-      [constants.BROTLI_PARAM_LGWIN]: 18,
-    },
-  });
-  if (payload.byteLength > rawBytes - Math.max(64, Math.ceil(rawBytes / 10))) {
+  const payload = brotliCompressSync(eventJson, trajectoryCompressionOptions);
+  if (!shouldStoreCompressedTrajectory(rawBytes, payload.byteLength)) {
     return raw;
   }
   return { ...raw, event_json: "", event_payload: payload, event_codec: BROTLI_CODEC };

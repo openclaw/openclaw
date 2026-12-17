@@ -459,6 +459,11 @@ Provider speed observations are tracked separately for each requested tier. Repe
 
 Metadata refreshes wait for an in-progress model-runtime replacement to publish. An agent whose model runtime is unavailable does not interrupt commands or model choices for healthy agents; its metadata becomes available when its owner publishes.
 
+In chat, Mistral Vibe, GitHub Copilot CLI, OpenCode ACP, and Qwen Code share a tab
+with their corresponding provider when both are available. Each keeps its own
+model list and settings. For models with multiple runtimes, use **Runs on** to
+choose the runtime. Opening a tab does not switch runtimes.
+
 The model picker searches across the full catalog, including models under collapsed
 providers and **All models**. Use the Up and Down arrow keys in the search field to
 move through results and Enter to select one. Large catalogs keep the same search
@@ -946,20 +951,20 @@ Running the Gateway in Docker? See [Using the Control UI browser](/install/docke
 
 Every section heading from the previous single-page version keeps its anchor here, so an existing link such as `/web/control-ui#chat-behavior` still resolves. Each entry points at the page that now holds the content.
 
-- <a id="session-rail-and-side-chat" />[Session rail and side chat](/web/control-ui/chat#session-rail-and-side-chat)
+- <a id="session-rail-and-side-chat" />[Session rail and side chat](/web/control-ui/chat#side-chat)
 - <a id="session-links-in-messages" />[Session links in messages](/web/control-ui/chat#session-links-in-messages)
 - <a id="composer-capability-menu" />[Composer capability menu](/web/control-ui/chat#composer-capability-menu)
-- <a id="chat-behavior" />[Chat behavior](/web/control-ui/chat#chat-behavior)
-- <a id="source-previews-and-copying-code" />[Source previews and copying code](/web/control-ui/chat#source-previews-and-copying-code)
+- <a id="chat-behavior" />[Chat behavior](/web/control-ui/chat#transcript)
+- <a id="source-previews-and-copying-code" />[Source previews and copying code](/web/control-ui/chat#code-links-and-sources)
 - <a id="markdown-tables" />[Markdown tables](/web/control-ui/chat#markdown-tables)
 - <a id="mermaid-diagrams" />[Mermaid diagrams](/web/control-ui/chat#mermaid-diagrams)
 - <a id="hosted-embeds" />[Hosted embeds](/web/control-ui/chat#hosted-embeds)
 - <a id="chat-transcript-layout" />[Chat transcript layout](/web/control-ui/chat#chat-transcript-layout)
 - <a id="chat-message-width" />[Chat message width](/web/control-ui/chat#chat-message-width)
-- <a id="send-and-history-semantics" />[send and history semantics](/web/control-ui/chat#send-and-history-semantics)
-- <a id="talk-mode-browser-realtime" />[talk mode browser realtime](/web/control-ui/chat#talk-mode-browser-realtime)
+- <a id="send-and-history-semantics" />[send and history semantics](/web/control-ui/chat#delivery-and-gateway-api)
+- <a id="talk-mode-browser-realtime" />[talk mode browser realtime](/web/control-ui/chat#talk-mode)
 - <a id="stop-and-abort" />[stop and abort](/web/control-ui/chat#stop-and-abort)
-- <a id="abort-partial-retention" />[abort partial retention](/web/control-ui/chat#abort-partial-retention)
+- <a id="abort-partial-retention" />[abort partial retention](/web/control-ui/chat#failures-and-recovery)
 - <a id="strict" />[strict](/web/control-ui/chat#strict)
 - <a id="scripts-default" />[scripts default](/web/control-ui/chat#scripts-default)
 - <a id="trusted" />[trusted](/web/control-ui/chat#trusted)
