@@ -218,9 +218,26 @@ private func makeRuntimeTestRealtimeSession(
 
 private func makeRuntimeTestConfigSnapshot(
     sessionKey: String = "main",
-    realtimeModel: String = "gpt-realtime-2") -> ConfigSnapshot
+    realtimeModel: String = "gpt-realtime-2",
+    resolvedSpeech: [String: AnyCodable]? = nil) -> ConfigSnapshot
 {
-    ConfigSnapshot(
+    var talk: [String: AnyCodable] = [
+        "realtime": AnyCodable([
+            "provider": AnyCodable("openai"),
+            "providers": AnyCodable([
+                "openai": AnyCodable([
+                    "model": AnyCodable(realtimeModel),
+                ]),
+            ]),
+            "mode": AnyCodable("realtime"),
+            "transport": AnyCodable("gateway-relay"),
+            "brain": AnyCodable("agent-consult"),
+        ]),
+    ]
+    if let resolvedSpeech {
+        talk["resolved"] = AnyCodable(resolvedSpeech)
+    }
+    return ConfigSnapshot(
         path: nil,
         exists: true,
         raw: nil,
@@ -229,19 +246,7 @@ private func makeRuntimeTestConfigSnapshot(
         valid: true,
         config: [
             "session": AnyCodable(["mainKey": AnyCodable(sessionKey)]),
-            "talk": AnyCodable([
-                "realtime": AnyCodable([
-                    "provider": AnyCodable("openai"),
-                    "providers": AnyCodable([
-                        "openai": AnyCodable([
-                            "model": AnyCodable(realtimeModel),
-                        ]),
-                    ]),
-                    "mode": AnyCodable("realtime"),
-                    "transport": AnyCodable("gateway-relay"),
-                    "brain": AnyCodable("agent-consult"),
-                ]),
-            ]),
+            "talk": AnyCodable(talk),
         ],
         issues: nil)
 }
@@ -838,9 +843,10 @@ struct TalkModeRuntimeSpeechTests {
     }
 
     @Test func `failed realtime bootstrap clears prior Gateway selection`() async throws {
+        let state = await AppState(preview: true)
         let runtime = TalkModeRuntime(realtimeTalkBootstrapProvider: {
             throw RuntimeRelayStartError.failed
-        }, dependencies: .init(
+        }, state: { state }, controller: { nil }, dependencies: .init(
             permissions: .init(granted: { true }, ensure: { _ in true }),
             audioCapture: { RuntimeTestAudioCapture() },
             pcmPlayer: { RuntimeTestPCMPlayer() },
@@ -851,8 +857,19 @@ struct TalkModeRuntimeSpeechTests {
             stopSystem: {},
             stopMLX: {}))
         let staleConfig = await runtime.parseTalkConfig(
-            makeRuntimeTestConfigSnapshot(realtimeModel: "stale-model"))
+            makeRuntimeTestConfigSnapshot(
+                realtimeModel: "stale-model",
+                resolvedSpeech: [
+                    "provider": AnyCodable("openai"),
+                    "config": AnyCodable([
+                        "voiceId": "alloy",
+                        "modelId": "gpt-4o-mini-tts",
+                        "outputFormat": "mp3",
+                        "baseUrl": "https://api.openai.com/v1",
+                    ]),
+                ]))
         await runtime.applyTalkConfig(staleConfig)
+        try #require(await runtime.config?.snapshot.activeProvider == "openai")
         let lifecycleGeneration = await runtime._test_prepareEnabledLifecycle()
         await runtime._test_enableRealtimeRelaySelection()
 
@@ -861,6 +878,12 @@ struct TalkModeRuntimeSpeechTests {
             Issue.record("expected bootstrap failure")
         } catch {}
 
+        let nativeConfig = try #require(await runtime.config)
+        #expect(nativeConfig.snapshot.activeProvider == "openai")
+        #expect(nativeConfig.voiceId == "alloy")
+        #expect(nativeConfig.modelId == "gpt-4o-mini-tts")
+        #expect(nativeConfig.outputFormat == "mp3")
+        #expect(nativeConfig.snapshot.providerConfig?["baseUrl"]?.stringValue == "https://api.openai.com/v1")
         #expect(await runtime.config?.snapshot.realtime.provider == nil)
         #expect(await runtime.config?.snapshot.realtime.modelId == nil)
         #expect(await !runtime.hasGatewayRealtimeRelayTuple)

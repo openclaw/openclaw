@@ -48,6 +48,7 @@ export const profileToolSearchDefaultsSchema = toolSearchDefaultsSchema.partial(
 export const profileCodeModeDefaultsSchema = codeModeDefaultsSchema.partial();
 const ownerToolsSchema = z.strictObject({
   toolSearch: profileToolSearchDefaultsSchema.optional(),
+  compactToolSearch: toolSearchDefaultsSchema.optional(),
   codeMode: profileCodeModeDefaultsSchema.optional(),
 });
 
@@ -118,7 +119,11 @@ export function prepareOpenClawModelProfiles(
       continue;
     }
     const settings = ownerSettingsSchema.safeParse(section);
-    if (!settings.success) {
+    if (
+      !settings.success ||
+      (settings.data.embedded.chat.defaults.tools.compactToolSearch &&
+        profileId !== fallbackProfileId)
+    ) {
       throw new Error(
         "Invalid " + PROFILE_OWNER_NAMESPACE + " settings in model profile " + profileId + ".",
       );

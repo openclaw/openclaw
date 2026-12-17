@@ -57,6 +57,7 @@ const commitExecAuthorizationMock = vi.hoisted(() =>
   vi.fn<typeof import("../infra/exec-approvals.js").commitExecAuthorizationLocked>(),
 );
 const approvalDecisionMock = vi.hoisted(() => vi.fn<() => Promise<string | undefined>>());
+const allowlistSegment = vi.hoisted(() => ({ argv: ["echo", "ok"] }));
 const callGatewayToolMock = vi.hoisted(() =>
   vi.fn(async (method: string) => {
     if (method === "exec.approval.request") {
@@ -79,7 +80,7 @@ vi.mock("../infra/exec-approvals.js", async (importOriginal) => ({
     allowlistMatches: [],
     analysisOk: true,
     allowlistSatisfied: true,
-    segments: [{ resolution: null, argv: ["echo", "ok"] }],
+    segments: [{ resolution: null, argv: allowlistSegment.argv }],
     segmentAllowlistEntries: [{ pattern: "/usr/bin/echo", source: "allow-always" }],
     segmentSatisfiedBy: [],
   }),
@@ -139,6 +140,7 @@ beforeEach(() => {
   commitExecAuthorizationMock.mockReset();
   approvalDecisionMock.mockReset();
   callGatewayToolMock.mockClear();
+  allowlistSegment.argv = ["echo", "ok"];
 });
 
 const grantTempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -198,12 +200,13 @@ async function mintStandingGrant(
   revision: string,
   expiresAtMs: number | null,
   env?: Record<string, string>,
+  command = grantCommand,
 ): Promise<void> {
   await insertOperatorApproval({
     approval: {
       id: "cron-approval-1",
       kind: "exec",
-      presentation: createExecApprovalPresentation(grantCommand),
+      presentation: createExecApprovalPresentation(command),
       source: {
         agentId: "main",
         sessionKey: "agent:main:cron:job-1",
@@ -228,7 +231,7 @@ async function mintStandingGrant(
       cronJobId: "job-1",
       jobConfigRevision: revision,
       operationBinding: buildCronExecOperationBinding({
-        command: grantCommand,
+        command,
         cwd: workdir,
         env,
       }),
@@ -245,6 +248,7 @@ async function prepareCronRun(
   mintGrant = true,
   expiresAtMs: number | null = null,
   env?: Record<string, string>,
+  command = grantCommand,
 ) {
   const job = seedCronJobRow();
   const revision = resolveCronJobConfigRevision(job);
@@ -280,7 +284,7 @@ async function prepareCronRun(
     controller.signal,
   );
   if (mintGrant) {
-    await mintStandingGrant(revision, expiresAtMs, env);
+    await mintStandingGrant(revision, expiresAtMs, env, command);
   }
   unregisterCronSource = registerCronRunExecSource("cron-run-1", {
     agentId: "main",
@@ -292,7 +296,7 @@ async function prepareCronRun(
   return { job, receipt };
 }
 
-async function runCron() {
+async function runCron(command = grantCommand) {
   const result = await processGatewayAllowlist({
     env: process.env as Record<string, string>,
     pty: false,
@@ -304,7 +308,7 @@ async function runCron() {
     approvalRunningNoticeMs: 0,
     maxOutput: 1000,
     pendingMaxOutput: 1000,
-    command: grantCommand,
+    command,
     workdir,
     agentId: "main",
     runId: "cron-run-1",
@@ -397,6 +401,23 @@ it("executes a cron occurrence via a standing grant without prompting", async ()
   expect(JSON.stringify(security.events)).toContain("standing-grant");
   expect(await readGrantUseCounts()).toEqual([1]);
 });
+
+it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
+  "keeps a standing grant for a login-shell script running without a prompt",
+  async () => {
+    const command = "/bin/bash -lc ./report.sh";
+    fs.writeFileSync(path.join(workdir, "report.sh"), "#!/bin/sh\necho report\n", {
+      mode: 0o755,
+    });
+    allowlistSegment.argv = ["/bin/bash", "-lc", "./report.sh"];
+    await prepareCronRun(true, null, undefined, command);
+    const result = await runCron(command);
+    expectApproved(result);
+    expect(callGatewayToolMock).not.toHaveBeenCalled();
+    await expect(result.revalidateBeforeExecution?.()).resolves.toBeUndefined();
+    expect(await readGrantUseCounts()).toEqual([1]);
+  },
+);
 
 it.each(["pre-scratch", "11.10 scratch", "11.10 explicit env"] as const)(
   "uses a %s standing grant through the exec tool without prompting",

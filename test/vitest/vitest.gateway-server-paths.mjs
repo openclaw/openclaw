@@ -658,7 +658,7 @@ export const gatewayServerSerialTestFiles = [
   "src/gateway/server.plugin-reload-send-revocation.product.test.ts",
 ];
 
-export const gatewayServerBackedHttpTestFiles = [
+const gatewayServerBackedHttpTestFiles = [
   "src/gateway/embeddings-http.test.ts",
   "src/gateway/models-http.test.ts",
   "src/gateway/openai-http.test.ts",

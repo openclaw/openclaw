@@ -2,9 +2,52 @@ import { describe, expect, it, vi } from "vitest";
 import { compileConfigRegex } from "../security/config-regex.js";
 import { parseRedactPatternSource } from "./redact-pattern-runtime.js";
 import { AWS_SECRET_ACCESS_KEY_MATCHER, DEFAULT_REDACT_PATTERNS } from "./redact-patterns.js";
-import { redactSensitiveFieldValue, redactSensitiveText, resolveRedactOptions } from "./redact.js";
+import {
+  redactDiagnosticSupportBundleFile,
+  redactSensitiveFieldValue,
+  redactSensitiveText,
+  resolveRedactOptions,
+} from "./redact.js";
 
 describe("default pattern table", () => {
+  it("preserves spaced equality comparisons while masking credential assignments", () => {
+    for (const input of ["token == self.unk_token", "token === other"]) {
+      expect(redactSensitiveText(input, { mode: "tools" })).toBe(input);
+    }
+    for (const input of [
+      "token = opaque-secret-1234567890",
+      "token = =opaque-secret-1234567890",
+      "token ==opaque-secret-1234567890",
+      "token ===opaque-secret-1234567890",
+      "token\t=opaque-secret-1234567890",
+      "token==opaque-secret-1234567890",
+    ]) {
+      expect(redactSensitiveText(input, { mode: "tools" })).not.toContain(
+        "opaque-secret-1234567890",
+      );
+    }
+  });
+
+  it.each([
+    { mediaType: "application/json", indent: undefined },
+    { mediaType: "application/json", indent: 2 },
+    { mediaType: "application/x-ndjson", indent: undefined },
+  ])("preserves prose in support $mediaType (indent=$indent)", ({ mediaType, indent }) => {
+    const message = "The checks now pass: all outputs match.";
+    const secret = "opaque-credential-1234567890";
+    const payload = { message, detail: `user=bot pass: ${secret}`, password: secret };
+    const content = JSON.stringify(payload, null, indent);
+    const exported = redactDiagnosticSupportBundleFile({
+      path: "fixture.json",
+      mediaType,
+      content,
+    });
+    const parsed = JSON.parse(exported.content);
+    expect(parsed.message).toBe(message);
+    expect(parsed.detail).toBe("user=bot pass: opaque…7890");
+    expect(parsed.password).not.toContain(secret);
+  });
+
   it.each(["--token", "--password", "--api-key", "--security-code"])(
     "masks a standalone spaced %s argument without another field delimiter",
     (flag) => {

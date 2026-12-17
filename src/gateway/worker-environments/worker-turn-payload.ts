@@ -531,9 +531,12 @@ export async function finalizeWorkerTurnResult(
         ...(parsedReply.replyToCurrent ? { replyToCurrent: true } : {}),
         ...(parsedReply.replyToTag ? { replyToTag: true } : {}),
       });
-  if (!workerFailure && parsedReply.mediaUrls?.length) {
+  if (!workerTurnFailed) {
     setReplyPayloadMetadata(reply, {
-      assistantTranscriptSource: { committedMessageId: terminal.id },
+      assistantTranscriptOwned: true,
+      ...(parsedReply.mediaUrls?.length
+        ? { assistantTranscriptSource: { committedMessageId: terminal.id } }
+        : {}),
     });
   }
   const aborted = params.signal.aborted;

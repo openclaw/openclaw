@@ -371,6 +371,7 @@ struct ChatMarkdownTableView: View {
             .font(font)
             .foregroundStyle(OpenClawChatTheme.assistantText)
             #if os(iOS)
+            .textRenderer(ChatInlineCodeRenderer())
             .lineSpacing(2 * self.typography.bodyScale)
             #endif
             .textSelection(.enabled)

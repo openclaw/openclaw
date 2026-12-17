@@ -8,7 +8,7 @@ const native = vi.hoisted(() => ({
   spawn: vi.fn(),
   bindingAvailable: true,
   launcherAvailable: true,
-  create: vi.fn(() => 1n),
+  create: vi.fn(),
   inspect: vi.fn<() => number[]>(),
   terminate: vi.fn(),
   close: vi.fn(() => true),
@@ -141,7 +141,7 @@ beforeEach(async () => {
   native.launcherAvailable = true;
   Object.defineProperty(process, "platform", { value: "win32" });
   stub = createStubChild();
-  native.create.mockReset().mockReturnValue(1n);
+  native.create.mockReset();
   native.inspect.mockReset().mockReturnValue([1234]);
   native.close.mockReset().mockReturnValue(true);
   native.terminate.mockReset().mockImplementation(() => {
@@ -294,6 +294,25 @@ it.each<[JobPhase, boolean]>([
     expect(native.terminate).not.toHaveBeenCalled();
     expect(native.close).not.toHaveBeenCalled();
   }
+});
+
+it("hands off argv only after the Job launcher is ready and before sending the command", async () => {
+  const handoff = vi.fn();
+  const supervisor = createProcessSupervisor();
+  const run = await supervisor.spawn({
+    mode: "child",
+    ...fixture,
+    input: "",
+    prepareInput: handoff,
+    onInputSubmitted: vi.fn(),
+  });
+  observeJob();
+  finishRoot();
+  await run.wait();
+  await supervisor.shutdown();
+  expect(native.spawn).toHaveBeenCalledBefore(handoff);
+  expect(handoff).toHaveBeenCalledBefore(stub.sendMock);
+  expect(stub.sendMock.mock.calls[0]?.[0]).toMatchObject({ args: ["fixture"] });
 });
 
 it.each([

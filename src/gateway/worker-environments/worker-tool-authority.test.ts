@@ -42,7 +42,7 @@ vi.mock("../../agents/tools/gateway.js", () => ({
   callGatewayTool: gatewayMocks.callGatewayTool,
 }));
 
-function turn(overrides: TurnOverrides = {}): SessionPlacementTurnParams {
+function turn(overrides: TurnOverrides): SessionPlacementTurnParams {
   return {
     ...placement,
     ...modelRef,
@@ -57,7 +57,7 @@ function turn(overrides: TurnOverrides = {}): SessionPlacementTurnParams {
 }
 
 function resolvedAuthority(
-  overrides: TurnOverrides = {},
+  overrides: TurnOverrides,
   computerAvailable = false,
   assertCurrent = () => {},
 ) {
@@ -70,7 +70,7 @@ function resolvedAuthority(
   });
 }
 
-async function authority(overrides: TurnOverrides = {}, computerAvailable = false) {
+async function authority(overrides: TurnOverrides, computerAvailable = false) {
   const input = turn(overrides);
   const resolved = await resolvedAuthority(input, computerAvailable);
   const { policy, capabilityProfile, exec, execUnavailable } = resolved;
@@ -120,14 +120,52 @@ afterEach(() => {
 });
 
 describe("resolveWorkerToolAuthority", () => {
-  it.each([
+  it.each<{
+    name: string;
+    earlier: Partial<Parameters<typeof prepareCandidateModelProfile>[0]>;
+    parameterCount?: number;
+    reused: boolean;
+  }>([
     { name: "matching turn", earlier: {}, reused: true },
+    { name: "different provider", earlier: { provider: "previous" }, reused: false },
     { name: "different model", earlier: { modelId: "previous" }, reused: false },
+    { name: "different runtime", earlier: { runtime: "codex" }, reused: false },
     { name: "different wire model", earlier: { wireModelId: "previous" }, reused: false },
     { name: "different catalog identity", earlier: { modelParams: {} }, reused: false },
     { name: "different agent selection", earlier: { config: {} }, reused: false },
     { name: "different provider policy", earlier: { policy: undefined }, reused: false },
-  ])("exports only validated tool settings for a $name", async ({ earlier, reused }) => {
+    { name: "matching counted model", earlier: {}, parameterCount: 25_000_000_000, reused: true },
+    {
+      name: "different count in the same size class",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      parameterCount: 26_000_000_000,
+      reused: true,
+    },
+    {
+      name: "different size class",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      parameterCount: 70_000_000_000,
+      reused: false,
+    },
+    {
+      name: "newly known count",
+      earlier: { selectedModel: undefined },
+      parameterCount: 25_000_000_000,
+      reused: false,
+    },
+    {
+      name: "removed count",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      reused: false,
+    },
+    {
+      name: "invalid count",
+      earlier: { selectedModel: { parameterCount: 25_000_000_000 } },
+      parameterCount: 0,
+      reused: false,
+    },
+  ])("exports only validated tool settings for a $name", async (fixture) => {
+    const { earlier, parameterCount, reused } = fixture;
     const config = { agents: { entries: { main: { modelProfile: "auto" } } } };
     const plugin = {
       id: modelRef.provider,
@@ -136,7 +174,7 @@ describe("resolveWorkerToolAuthority", () => {
       resolveModelProfileClasses: vi.fn(() => ["openclaw:openai"]),
     };
     const model = attachModelProviderRuntimePluginHandle(
-      { id: "wire-model", params: { canonicalModelId: "catalog-model" } },
+      { id: "wire-model", parameterCount, params: { canonicalModelId: "catalog-model" } },
       { provider: modelRef.provider, plugin },
     );
     const candidate = prepareCandidateModelProfile({
@@ -145,6 +183,7 @@ describe("resolveWorkerToolAuthority", () => {
       provider: modelRef.provider,
       modelId: modelRef.model,
       wireModelId: model.id,
+      selectedModel: model,
       modelParams: model.params,
       runtime: "openclaw",
       policy: plugin,
@@ -156,7 +195,7 @@ describe("resolveWorkerToolAuthority", () => {
       modelProfile: { ...candidate.modelProfile, codeMode },
     };
     plugin.resolveModelProfileClasses.mockClear();
-    const { presentation } = await resolveWorkerToolAuthority({
+    const { presentation, modelProfile } = await resolveWorkerToolAuthority({
       modelRef,
       model,
       placement,
@@ -164,6 +203,22 @@ describe("resolveWorkerToolAuthority", () => {
       assertCurrent: () => {},
     });
     expect(plugin.resolveModelProfileClasses).toHaveBeenCalledTimes(reused ? 0 : 1);
+    if (reused) {
+      expect(modelProfile).toBe(preparedModelProfile.modelProfile);
+    } else {
+      expect(modelProfile).not.toBe(preparedModelProfile.modelProfile);
+    }
+    expect(modelProfile.resolved).toMatchObject({
+      profileId: "openclaw/openai",
+      context: {
+        providerId: modelRef.provider,
+        canonicalModelId: modelRef.model,
+        wireModelId: model.id,
+        runtime: "embedded",
+        task: "chat",
+      },
+    });
+    expect(presentation).not.toHaveProperty("modelProfile");
     expect(presentation.codeMode).toMatchObject({
       enabled: reused,
       maxSearchLimit: reused ? 2 : 50,

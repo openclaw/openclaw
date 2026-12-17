@@ -137,6 +137,25 @@ describe("chat pane catalog", () => {
     expect(pane.chatProps?.disabledReason).toBeNull();
   });
 
+  it("shows provider-neutral English for an external source handoff", () => {
+    const { pane, state } = createRefreshChatPane(createGatewayBrowserClientFixture());
+    Object.defineProperty(pane, "isConnected", { configurable: true, value: false });
+    const key = { catalogId: "fictional-notebook", hostId: "fixture-gateway", threadId: "fixture" };
+    pane.sessionKey = state.sessionKey = buildCatalogSessionKey(key, "main");
+    pane.history.catalogSession = {
+      ...catalogSession,
+      threadId: key.threadId,
+      canContinue: false,
+      canArchive: false,
+      continuationUnavailableReasonCode: "source-handoff-required",
+      continuationUnavailableReason: "This fictional source has its own explanation.",
+    };
+
+    pane.render();
+
+    expect(pane.chatProps?.disabledReason).toBe("Read-only until the source hands off this chat.");
+  });
+
   it("preserves provider explanations without a known localization code", () => {
     const { pane, state } = createRefreshChatPane(createGatewayBrowserClientFixture());
     Object.defineProperty(pane, "isConnected", { configurable: true, value: false });

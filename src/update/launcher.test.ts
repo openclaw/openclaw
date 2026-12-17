@@ -491,6 +491,34 @@ describe("resident update launcher", () => {
   });
 
   it.skipIf(process.platform === "win32")(
+    "reloads a rewritten launcher in the same process and keeps the trial's downtime",
+    async () => {
+      const { prefix, launcher } = await fixture(
+        "console.log('ARGV ' + JSON.stringify(process.argv.slice(2))); setTimeout(ready, 200);",
+        `
+        import fs from 'node:fs';
+        console.log('OLD');
+        process.stdin.once('data', () => {
+          const file = new URL('../../../../openclaw-launcher.mjs', import.meta.url);
+          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('\\n', "\\nconsole.log('RELOADED ' + process.pid); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);\\n"));
+          process.exit(1); // 1 s crash backoff before the reload: counted only if the exit age survives execve.
+        });
+      `,
+      );
+      const run = start(launcher);
+      await output(run.child, "OLD", run.stdout);
+      await pending(prefix);
+      run.child.stdin.write("restart\n");
+      await output(run.child, '"phase":"committed"', run.stdout);
+      expect(run.stdout()).toContain(`RELOADED ${run.child.pid}`);
+      expect(run.stdout()).toContain('ARGV ["gateway","run"]');
+      const { outcome } = await readTrial(prefix);
+      expect(outcome?.downtimeMs).toBeGreaterThanOrEqual(1450);
+      expect(outcome?.downtimeMs).toBeLessThan(60_000);
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
     "lets a stopping Gateway finish cleanup within the service stop deadline",
     async () => {
       const { launcher, clock } = await fixture(

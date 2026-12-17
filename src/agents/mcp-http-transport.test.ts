@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
-import { Client, SdkErrorCode } from "@modelcontextprotocol/client";
+import { Client, SdkErrorCode, SdkHttpError } from "@modelcontextprotocol/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeStallingStream } from "../infra/http-body.test-support.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -98,6 +98,56 @@ async function expectSseSessionReplaced(fixture: SseReconnectFixture): Promise<v
 }
 
 describe("OpenClaw MCP HTTP lifecycle adapters", () => {
+  it.each(["sse", "streamable-http"] as const)(
+    "preserves %s catalog retry timing without retaining response content",
+    async (kind) => {
+      let posts = 0;
+      const fetchFixture = async (_input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method === "POST") {
+          posts += 1;
+          return new Response("private upstream response", {
+            status: 429,
+            headers: { "retry-after": "30" },
+          });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("event: endpoint\ndata: /messages\n\n"));
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        );
+      };
+      const url = new URL("https://mcp.invalid/mcp");
+      const transport =
+        kind === "sse"
+          ? new OpenClawSSEClientTransport(url, {
+              fetch: fetchFixture,
+              eventSourceInit: { fetch: fetchFixture },
+            })
+          : new OpenClawStreamableHTTPClientTransport(url, { fetch: fetchFixture });
+      try {
+        await transport.start();
+        const before = performance.now();
+        const error: unknown = await transport
+          .send({ jsonrpc: "2.0", id: 1, method: "tools/list" })
+          .catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(SdkHttpError);
+        if (!(error instanceof SdkHttpError)) {
+          throw new Error("Expected a typed catalog rate limit");
+        }
+        expect(error.data).toMatchObject({ status: 429, mcpMethod: "tools/list" });
+        expect(error.data.retryAfterMs).toBeGreaterThanOrEqual(before + 30_000);
+        expect(error.data.retryAfterMs).toBeLessThanOrEqual(performance.now() + 30_000);
+        expect(JSON.stringify(error)).not.toContain("private upstream response");
+        expect(posts).toBe(1);
+      } finally {
+        await transport.close();
+      }
+    },
+  );
+
   describe("Streamable HTTP initialization rate limits", () => {
     beforeEach(() => {
       vi.useFakeTimers();

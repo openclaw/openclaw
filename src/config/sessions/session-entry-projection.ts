@@ -44,6 +44,7 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "profileInvolvement",
   "cliHistoryBoundary",
   "publicShare",
+  "participantToolGrants",
   "activeWriterRunId",
   "lastRunId",
   "lifecycleRunId",
@@ -60,6 +61,19 @@ const PRIVATE_SESSION_ENTRY_KEYS = [
   "sessionDiffBaselineCapture",
   "transcriptByteCompactionLatch",
 ] as const satisfies readonly (keyof SessionEntryWithForkRequesterInput)[];
+
+/** Fork lineage for readers outside the Gateway; the recorded room stays internal. */
+export function projectPublicForkSource(
+  forkSource: InternalSessionEntry["forkSource"],
+): InternalSessionEntry["forkSource"] {
+  return (
+    forkSource && {
+      sessionKey: forkSource.sessionKey,
+      sessionId: forkSource.sessionId,
+      ...(forkSource.entryId ? { entryId: forkSource.entryId } : {}),
+    }
+  );
+}
 
 function stripPrivateSessionEntryFields(
   entry: InternalSessionEntry,
@@ -91,6 +105,9 @@ function stripPrivateSessionEntryFields(
     // Conversation content for the next request, not session metadata.
     delete projected.idleSummary;
     delete projected.inheritedTelegramPostingRestrictions;
+    if (projected.forkSource) {
+      projected.forkSource = projectPublicForkSource(projected.forkSource);
+    }
     if (projected.createdActor) {
       projected.createdActor = resolveSessionCreatorActor(projected.createdActor);
     }
