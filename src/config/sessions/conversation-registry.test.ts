@@ -15,6 +15,7 @@ import {
 } from "../../state/openclaw-agent-db.js";
 import * as executionOwner from "../../state/openclaw-agent-execution.js";
 import { runOpenClawAgentWorkerWrite } from "../../state/openclaw-agent-write-admission.js";
+import { importedForumThread } from "./conversation-delivery-store.test-support.js";
 import { buildConversationIdentity } from "./conversation-identity.js";
 import {
   listConversations,
@@ -28,6 +29,7 @@ import {
   commitReplySessionInitialization,
   deleteSessionEntryLifecycle,
   loadReplySessionInitializationSnapshot,
+  updateSessionLastRouteInScope,
   upsertSessionEntryCore as upsertSessionEntry,
 } from "./session-accessor.js";
 import {
@@ -273,6 +275,25 @@ describe("conversation registry", () => {
     expect(await read(ownedThread("first").conversationRef)).toMatchObject({
       label: "Invoices",
       firstSeenAt: 100,
+    });
+  });
+
+  it("retains an imported title on the first outbound forum session across a database restart", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread();
+    await registerConversationAddresses(registryScope(), [identity], 100, undefined, { preserveExisting: true });
+    const session = sessionScope(key);
+    const entry = await updateSessionLastRouteInScope(session, route);
+    expect(entry?.displayName).toBeTruthy();
+    expect(entry?.topicName).toBeUndefined();
+    await updateSessionLastRouteInScope(session, route);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(await read(identity.conversationRef)).toMatchObject({
+      sessionKey: key,
+      role: "primary",
+      label: "Build history",
+      threadSource: "imported",
+      accountId: "work",
+      observedFromSession: true,
     });
   });
 

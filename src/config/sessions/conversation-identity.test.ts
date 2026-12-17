@@ -145,6 +145,22 @@ it("captures a cron turn's external Telegram forum destination as a group", () =
   );
 });
 
+it("keeps chosen thread labels separate from an address-only session display", () => {
+  const group = {
+    chatType: "group" as const,
+    groupId: "ops-room",
+    displayName: "discord:g-ops-room",
+    deliveryContext: route("discord", channelTarget, threadId),
+  };
+  expect(stored(group)?.label).toBeUndefined();
+  expect(stored({ ...group, label: "Release plan" })?.label).toBe("Release plan");
+  expect(stored({ ...group, displayName: "On call" })?.label).toBe("On call");
+  expect(stored({ ...group, topicName: "Ops room" })?.label).toBe(group.displayName);
+  expect(stored({ ...group, deliveryContext: route("discord", channelTarget) })?.label).toBe(
+    group.displayName,
+  );
+});
+
 it("matches live and persisted thread addresses", () => {
   const persisted = stored({
     chatType: "channel",

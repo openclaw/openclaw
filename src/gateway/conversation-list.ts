@@ -40,21 +40,15 @@ function matchesThreadOwner(row: ConversationRecord, listing: ThreadListing) {
   return row.threadOwnerId === listing.threadOwnerId;
 }
 
+type ThreadImportTargets = Map<string, { threadId: string; identity: ConversationIdentity }>;
+
 async function planThreadImport(
   scope: PreparedConversationRegistryScope,
   listing: ThreadListing,
-  addresses: readonly ConversationIdentity[],
+  wanted: ThreadImportTargets,
   channel: string,
   accountId: string,
 ) {
-  const wanted = new Map<string, { threadId: string; identity: ConversationIdentity }>();
-  for (const identity of addresses) {
-    const entry = listing.resolve({ target: identity.deliveryTarget, threadId: identity.threadId });
-    if (!entry || wanted.has(entry.target)) {
-      throw new Error("The requested thread changed during import. Preview it again.");
-    }
-    wanted.set(entry.target, { threadId: entry.threadId, identity });
-  }
   // Sessions can carry the thread separately from the parent. Match the channel's
   // resolved address so importing the embedded form preserves the original ref and label.
   const known = new Set<string>();
@@ -68,17 +62,24 @@ async function planThreadImport(
   }
   // A channel may encode a thread in the peer, the target, or a separate ID.
   // Narrow the storage read before loading session details, then verify the parent below.
+  const routed = [...wanted.values()];
   const candidates = await listConversations(scope, {
     channel,
     threadAddresses: {
       accountId,
-      threadIds: [...wanted.values()].map(({ threadId }) => threadId),
+      threadIds: routed.map(({ threadId }) => threadId),
       targets: [
         ...new Set([
           ...wanted.keys(),
-          ...addresses.flatMap(({ deliveryTarget }) =>
-            listing.resolve({ target: deliveryTarget }) ? [deliveryTarget] : [],
-          ),
+          ...routed.flatMap(({ identity }) => {
+            const { deliveryTarget, peerId, threadId } = identity;
+            if (listing.resolve({ target: deliveryTarget })) {
+              return [deliveryTarget];
+            }
+            // An adapter can carry the only thread address in the peer.
+            // Never expand that lookup to all sessions on the parent.
+            return threadId ? [] : [peerId];
+          }),
         ]),
       ],
     },
@@ -237,6 +238,7 @@ export async function runGatewayConversationList(params: {
     discoveryChannel = plugin?.directory ? plugin.id : params.channel.trim().toLowerCase();
     if (plugin?.directory) {
       const identities = new Map<string, ConversationIdentity>();
+      const wanted: ThreadImportTargets | undefined = batch ? new Map() : undefined;
       for (const accountId of new Set(
         plugin.config.listAccountIds(params.config).filter(Boolean),
       )) {
@@ -399,6 +401,12 @@ export async function runGatewayConversationList(params: {
               discovery.routesComplete = false;
               continue;
             }
+            if (wanted) {
+              if (wanted.has(resolved.target)) {
+                throw new Error("The requested thread changed during import. Preview it again.");
+              }
+              wanted.set(resolved.target, { threadId: resolved.threadId, identity });
+            }
           }
           identities.set(identity.conversationRef, identity);
         }
@@ -411,11 +419,11 @@ export async function runGatewayConversationList(params: {
         assertScopeCurrent();
       }
       const plan =
-        threads && batch && listing
+        threads && wanted && listing
           ? await planThreadImport(
               scope,
               listing,
-              discoveredIdentities,
+              wanted,
               discoveryChannel,
               threads.accountId,
             )

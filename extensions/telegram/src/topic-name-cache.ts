@@ -424,6 +424,14 @@ export async function readTelegramTopicSnapshot(
     }
     const topicId = Number(key.slice(prefix.length));
     if (Number.isSafeInteger(topicId) && topicId > 0 && key === prefix + topicId) {
+      if (kind === "dm" && typeof scope === "object" && entry.botUserId !== scope.botUserId) {
+        // A new message proves activity, not the title or state of a pre-upgrade
+        // record. Keep the historical row intact without claiming its details.
+        if (entry.observedByBotId === scope.botUserId && entry.observedAt) {
+          entries.set(topicId, { updatedAt: entry.updatedAt, observedAt: entry.observedAt });
+        }
+        continue;
+      }
       entries.set(topicId, { ...entry });
     }
   }

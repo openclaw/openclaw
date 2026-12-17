@@ -377,6 +377,48 @@ describe("runGatewayConversationList", () => {
     ]);
   });
 
+  it("keeps the validated peer when a thread import routes to its parent", async () => {
+    const fixture = directoryFixture(
+      "reef",
+      {
+        prepareThreadListing: async ({ parent }) => ({
+          parent,
+          entries: [],
+          resolveImport: async (entries) =>
+            entries.map(({ id, name }) => ({ kind: "user", id: parent + "/" + id, name })),
+          resolve: ({ target, peerId }) => {
+            const id = target === parent ? peerId?.split("/")[1] : target.split("/")[1];
+            return id ? { target: parent + "/" + id, threadId: id } : undefined;
+          },
+        }),
+      },
+      async ({ target }) => outboundRoute("reef", target.replace("chat/", "topic/"), "direct", "chat"),
+      "project",
+    );
+    const run = (apply: boolean) =>
+      fixture.run({
+        threads: {
+          accountId: "default",
+          parent: "chat",
+          import: { entries: [{ id: "77", name: "Orders" }], apply },
+        },
+      });
+    for (const apply of [false, true]) {
+      expect(await run(apply)).toMatchObject({
+        threads: { import: { targets: ["chat/77"], alreadyKnown: 0, applied: apply } },
+      });
+    }
+    expect(fixture.discovered).toMatchObject([
+      { deliveryTarget: "chat", peerId: "topic/77", label: "Orders" },
+    ]);
+    expect(await run(false)).toMatchObject({ threads: { import: { alreadyKnown: 1 } } });
+    expect(listConversations).toHaveBeenLastCalledWith(expect.anything(), {
+      channel: "reef",
+      threadAddresses: { accountId: "default", threadIds: ["77"], targets: ["chat/77", "topic/77"] },
+    });
+    expect(conversationRegistry.registerConversationAddresses).toHaveBeenCalledTimes(1);
+  });
+
   it("counts prepared topics before ordinary discovery without importing their labels", async () => {
     const fixture = directoryFixture(
       "reef",

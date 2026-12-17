@@ -2,10 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveIncognitoOpenClawAgentSqlitePath } from "../../state/openclaw-agent-db.paths.js";
 import { assertConversationAuthority } from "./conversation-authority.js";
 import * as deliveryStore from "./conversation-delivery-store.js";
-import { conversationEntry, conversationRef } from "./conversation-delivery-store.test-support.js";
+import { conversationEntry, conversationRef, importedForumThread } from "./conversation-delivery-store.test-support.js";
 import { buildConversationIdentity } from "./conversation-identity.js";
 import * as registry from "./conversation-registry.js";
 import { resolveConversationRouteFingerprint } from "./conversation-route-fingerprint.js";
+import { updateSessionLastRouteInScope } from "./session-accessor.sqlite-entry.js";
 import type { SessionActor, SessionActorAuthority } from "./session-actor-contract.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import {
@@ -219,6 +220,24 @@ describe("memory conversation registry", () => {
     expect(await read(ownedThread("first").conversationRef)).toMatchObject({
       label: "Invoices",
       firstSeenAt: 100,
+    });
+  });
+
+  it("retains an imported title on the first outbound forum session in memory", async () => {
+    const { identity, route, sessionKey: key } = importedForumThread();
+    await register([identity], 100, undefined, { preserveExisting: true });
+    const session = { ...scope, sessionKey: key };
+    const entry = await updateSessionLastRouteInScope(session, route);
+    expect(entry?.displayName).toBeTruthy();
+    expect(entry?.topicName).toBeUndefined();
+    await updateSessionLastRouteInScope(session, route);
+    expect(await read(identity.conversationRef)).toMatchObject({
+      sessionKey: key,
+      role: "primary",
+      label: "Build history",
+      threadSource: "imported",
+      accountId: "work",
+      observedFromSession: true,
     });
   });
 

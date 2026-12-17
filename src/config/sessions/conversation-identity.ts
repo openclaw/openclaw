@@ -14,6 +14,7 @@ import {
 } from "../../utils/delivery-context.read.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { ConversationRouteContext } from "./conversation-route-context.js";
+import { buildGroupDisplayName } from "./group-display.js";
 import {
   canonicalTelegramGeneralTopicAddress,
   isTelegramGroupDeliveryAddress,
@@ -201,18 +202,27 @@ export function conversationIdentityFromSessionEntry(
         kind,
       })
     : undefined;
+  const threadId = routeOwnsTarget ? deliveryContext?.threadId : origin?.threadId;
+  // A first outbound send can generate a session name from the group address.
+  // That placeholder must not replace an imported topic title in the directory.
+  const addressOnly =
+    kind !== "direct" &&
+    threadId != null &&
+    entry.groupId &&
+    !entry.topicName &&
+    entry.displayName === buildGroupDisplayName({ provider: channel, key: entry.groupId });
   return buildConversationIdentity({
     channel,
     accountId: routeOwnsTarget ? deliveryContext?.accountId : origin?.accountId,
     kind,
     peerId: routeContext?.peerId ?? pairedOriginPeerId ?? deliveryTarget,
     deliveryTarget,
-    threadId: routeOwnsTarget ? deliveryContext?.threadId : origin?.threadId,
+    threadId,
     ...(routeContext?.threadOwnerId
       ? { metadata: { threadOwnerId: routeContext.threadOwnerId } }
       : {}),
     nativeChannelId: origin?.nativeChannelId,
     nativeDirectUserId: origin?.nativeDirectUserId,
-    label: entry.displayName ?? entry.label,
+    label: addressOnly ? entry.label : (entry.displayName ?? entry.label),
   });
 }

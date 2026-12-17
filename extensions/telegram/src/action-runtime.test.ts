@@ -983,7 +983,9 @@ describe("Telegram registered action authority and input contracts", () => {
       await getTopicMetadata("456", 77, scope, "observe");
       resetTelegramTopicNameCacheForTest();
       const current = await read("123456:rotated");
-      expect(current).toMatchObject({ name: "Earlier", observedAt: expect.any(Number) });
+      expect(current).toMatchObject({ observedAt: expect.any(Number) });
+      expect(current?.name).toBeUndefined();
+      expect(await cache.lookup("456:77")).toMatchObject({ name: "Earlier", observedByBotId: 123456 });
       expect(current?.botUserId).toBeUndefined();
       expect.soft(await read("654321:new")).toBeUndefined();
       const other = scopeFor("654321:new");
@@ -1969,10 +1971,7 @@ describe("Telegram registered action authority and input contracts", () => {
       const { accountId, agentId } = configureExplicitTopicOwner(systemOwner);
       fixture.responseFor = (method) =>
         method === "getChat" ? { id: -100123, type: "supergroup", is_forum: true } : undefined;
-      const scope = resolveTelegramAccountTopicCacheScope(
-        resolveStorePath(cfg.session?.store, { agentId }),
-        accountId,
-      );
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId: agentId });
       await updateTopicMetadata(
         parent,
         7,
@@ -2041,10 +2040,7 @@ describe("Telegram registered action authority and input contracts", () => {
     cfg.bindings = [{ agentId: "main", match: { channel: "telegram", accountId: "default" } }];
     cfg.channels!.telegram!.direct = { "456": { topics: { "7": { agentId: "invoices" } } } };
     for (const agentId of ["main", "invoices"]) {
-      const scope = resolveTelegramAccountTopicCacheScope(
-        resolveStorePath(cfg.session?.store, { agentId }),
-        "default",
-      );
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default", ownerAgentId: agentId });
       await updateTopicMetadata("456", 7, { name: agentId }, scope, "edit", "observe");
     }
     const page = await prepareTelegramThreadListing({
@@ -2241,6 +2237,39 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests).toEqual([]);
   });
 
+  it.each([false, true])("keeps an unowned cache row out of imports after checkpoint %s", async (registered) => {
+    cfg.channels!.telegram!.botToken = "654321:replacement";
+    const accountId = "default";
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId });
+    const cache = getTelegramRuntime().state.openKeyedStoreV2({
+      namespace: `telegram.topic-name-cache.${scope.cacheId}`,
+      maxEntries: 2048,
+    });
+    const prior = { name: "Earlier", closed: true, updatedAt: 17 };
+    await cache.register("456:77", prior);
+    const input = { cfg, agentId: "main", accountId, parent: "456", ...directoryContext };
+    if (registered) {
+      const store = resolveStorePath(cfg.session?.store, { agentId: input.agentId });
+      await openTelegramTopicProgress().register(
+        sha256Hex(`backfill.v1\0${scope.accountScope}\0${input.parent}\0${input.agentId}\0${store}`),
+        true,
+      );
+    }
+    fixture.responseFor = (method) => method === "getChat" ? { id: 456, type: "private" } : undefined;
+    resetTelegramTopicNameCacheForTest();
+    const listing = await prepareTelegramThreadListing(input);
+    expect.soft(listing.entries).toEqual([]);
+    expect(listing.threadOwnerId).toBe("654321");
+    expect(await listing.resolveImport?.([{ id: "77", name: "Orders" }])).toEqual([
+      { kind: "user", id: "456:topic:77", name: "Orders" },
+    ]);
+    const entry = listing.resolve({ target: "456:topic:77" });
+    expect(entry).toMatchObject({ target: "456:topic:77", threadId: "77" });
+    expect.soft(entry?.name).toBeUndefined();
+    expect.soft(entry?.closed).toBeUndefined();
+    expect(await cache.lookup("456:77")).toEqual(prior);
+  });
+
   it("binds private import names to the bot ID across rotation and replacement", async () => {
     const telegram = cfg.channels!.telegram!;
     const owner = async (botToken: string) => {
@@ -2299,10 +2328,7 @@ describe("Telegram registered action authority and input contracts", () => {
     });
     const stores = [storeConfig("first"), storeConfig("second")];
     for (const [index, config] of stores.entries()) {
-      const scope = resolveTelegramAccountTopicCacheScope(
-        resolveStorePath(config.session.store, { agentId: input.agentId }),
-        input.accountId,
-      );
+      const scope = resolveTelegramTopicNameCacheScope({ cfg: config, accountId: input.accountId, ownerAgentId: input.agentId });
       await updateTopicMetadata("456", 77 + index, { name: "Prior DM" }, scope);
     }
     for (const [index, config] of stores.entries()) {
@@ -2333,14 +2359,14 @@ describe("Telegram registered action authority and input contracts", () => {
     const input = { cfg, agentId: "main", parent: "456", ...directoryContext };
     const store = resolveStorePath(cfg.session?.store, { agentId: input.agentId });
     for (const accountId of ["work", "personal"]) {
-      const scope = resolveTelegramAccountTopicCacheScope(store, accountId);
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId: input.agentId });
       await updateTopicMetadata("456", 77, { name: accountId }, scope);
       const request = { ...input, accountId };
       const page = await prepareTelegramThreadListing(request);
       expect(page.entries.map(({ name }) => name)).toEqual([accountId]);
       await page.onRegistered?.();
       // The pre-upgrade key must still describe this account's completed backfill.
-      const key = sha256Hex(`backfill.v1\0${scope}\0${input.parent}\0${input.agentId}\0${store}`);
+      const key = sha256Hex(`backfill.v1\0${scope.accountScope}\0${input.parent}\0${input.agentId}\0${store}`);
       expect.soft(await openTelegramTopicProgress().lookup(key)).toBe(true);
       resetTelegramTopicNameCacheForTest();
       expect((await prepareTelegramThreadListing(request)).entries).toEqual([]);
@@ -2356,10 +2382,7 @@ describe("Telegram registered action authority and input contracts", () => {
       parent: "456",
       ...directoryContext,
     };
-    const scope = resolveTelegramAccountTopicCacheScope(
-      resolveStorePath(cfg.session?.store, { agentId: input.agentId }),
-      input.accountId,
-    );
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: input.accountId, ownerAgentId: input.agentId });
     await updateTopicMetadata("456", 77, { name: "Deleted" }, scope);
     await updateTopicMetadata("456", 78, { name: "Live" }, scope);
     await openTelegramTopicProgress().register(
@@ -2374,10 +2397,7 @@ describe("Telegram registered action authority and input contracts", () => {
   });
 
   it("retains skipped private topics until they are eligible for backfill", async () => {
-    const scope = resolveTelegramAccountTopicCacheScope(
-      resolveStorePath(cfg.session?.store, { agentId: "main" }),
-      "default",
-    );
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default", ownerAgentId: "main" });
     await updateTopicMetadata("456", 77, { name: "Paused" }, scope);
     await updateTopicMetadata("456", 78, { name: "Open" }, scope);
     cfg.channels!.telegram!.direct = { "456": { topics: { "77": { enabled: false } } } };
@@ -2409,10 +2429,7 @@ describe("Telegram registered action authority and input contracts", () => {
   it.each([false, true])(
     "keeps private topics available after a checkpoint read fails unless cancelled (%s)",
     async (cancel) => {
-      const cache = resolveTelegramAccountTopicCacheScope(
-        resolveStorePath(cfg.session?.store, { agentId: "main" }),
-        "default",
-      );
+      const cache = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default", ownerAgentId: "main" });
       await updateTopicMetadata("456", 77, { name: "Prior DM" }, cache);
       cfg.channels!.telegram!.direct = { "456": { topics: { "78": {} } } };
       let current = true;
@@ -2462,10 +2479,7 @@ describe("Telegram registered action authority and input contracts", () => {
   );
 
   it("keeps the prepared notice store and checks request authority outside the plugin call", async () => {
-    const scope = resolveTelegramAccountTopicCacheScope(
-      resolveStorePath(cfg.session?.store, { agentId: "main" }),
-      "default",
-    );
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default", ownerAgentId: "main" });
     await updateTopicMetadata("456", 77, { name: "Prior DM" }, scope);
     let current = true;
     const assertCurrent = () => {
@@ -2506,10 +2520,7 @@ describe("Telegram registered action authority and input contracts", () => {
   });
 
   it("acknowledges the operator notice independently of backfill, by account, user and chat", async () => {
-    const scope = resolveTelegramAccountTopicCacheScope(
-      resolveStorePath(cfg.session?.store, { agentId: "main" }),
-      "default",
-    );
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default", ownerAgentId: "main" });
     await updateTopicMetadata("456", 77, { name: "Prior DM" }, scope);
     const input = {
       cfg,
