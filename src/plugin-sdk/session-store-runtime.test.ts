@@ -27,6 +27,7 @@ import {
   getSessionEntryAsync,
   listSessionEntries,
   patchSessionEntry,
+  prepareSessionEntryPatch,
   readSessionUpdatedAt,
   recordSessionMetaFromInbound,
   resolveSessionStoreBackupPaths,
@@ -639,6 +640,19 @@ describe("session-store-runtime", () => {
       expect(entry?.topicName).toBeUndefined();
       expect(entry?.displayName).toBeUndefined();
     }
+    const work = { ...scope, threadTitleFor: { ...threadTitleFor, accountId: "work" } };
+    const delivery = normalizeSessionDeliveryState({
+      origin: {
+        provider: "telegram",
+        chatType: "direct",
+        to: "telegram:456",
+        accountId: "work",
+        threadId: 77,
+      },
+    });
+    await prepareSessionEntryPatch({ ...scope, prepare: () => ({ delivery }) });
+    expect.soft((await getSessionEntryAsync(work))?.topicName).toBeUndefined();
+    expect.soft((await getSessionEntryAsync(scope))?.topicName).toBe("Saved");
     await seedSessionEntry(sessionKey, {
       sessionId: "unknown-owner",
       updatedAt: Date.now(),
@@ -651,6 +665,19 @@ describe("session-store-runtime", () => {
     const unattributed = await getSessionEntryAsync(scope);
     expect(unattributed?.topicName).toBeUndefined();
     expect(unattributed?.displayName).toBe("Local label");
+    if (!unattributed) throw new Error("Missing saved session");
+    await upsertSessionEntry({
+      sessionKey,
+      storePath,
+      entry: { ...unattributed, label: "Personal" },
+    });
+    const canonical = () =>
+      getSessionEntryAsync({ sessionKey, storePath, readConsistency: "latest" });
+    expect.soft(await canonical()).toMatchObject({ label: "Personal", topicName: "Unassigned" });
+    await prepareSessionEntryPatch({ ...scope, prepare: () => ({ delivery }) });
+    expect.soft(await canonical()).toMatchObject({ topicName: "Unassigned", topicNameRoute: null });
+    expect((await getSessionEntryAsync(work))?.topicName).toBeUndefined();
+    expect((await getSessionEntryAsync(scope))?.topicName).toBeUndefined();
   });
 
   it.each([

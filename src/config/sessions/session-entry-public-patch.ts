@@ -1,6 +1,6 @@
+import { projectSessionDeliveryChange } from "./metadata-projection.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
-import { sessionThreadTitleRoute } from "./thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 function generationValidPrivateFieldsForSameSession(
@@ -20,9 +20,9 @@ function generationValidPrivateFieldsForSameSession(
       ? { forkRequesterUserEntryId: existingEntry.forkRequesterUserEntryId }
       : {}),
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
-    ...(existingEntry.topicNameRoute !== undefined ||
-    existingEntry.otherThreadTitles ||
-    (existingEntry.topicName && sessionThreadTitleRoute(existingEntry))
+    ...(existingEntry.topicName ||
+    existingEntry.topicNameRoute !== undefined ||
+    existingEntry.otherThreadTitles
       ? {
           topicName: existingEntry.topicName,
           topicNameSource: existingEntry.topicNameSource,
@@ -103,6 +103,9 @@ export function preserveGenerationPrivateFields(
           ? { lifecycleRevision: persistedEntry.lifecycleRevision }
           : {}),
         ...privateFields,
+        ...(Object.hasOwn(publicPatch, "delivery")
+          ? projectSessionDeliveryChange(persistedEntry, publicPatch.delivery)
+          : {}),
       }
     : clearGenerationPrivateFieldsForRotatedSessionPatch(persistedEntry, publicPatch);
 }
