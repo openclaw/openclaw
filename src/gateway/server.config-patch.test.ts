@@ -65,8 +65,8 @@ const CONFIG_SECRETREF_RPC_TIMEOUT_MS = 20_000;
 describe("gateway config methods", () => {
   installConfigWriteGatewayHooks();
 
-  it("reloads owners independently and reports a changed unresolved owner as cold", async () => {
-    const original = await getCurrentConfigObject({ warmConfigRead: true });
+  it("reloads owners independently and reports a changed unresolved owner as cold", async (ctx) => {
+    const original = await getCurrentConfigObject({ warmConfigRead: true, signal: ctx.signal });
     const secretFile = path.join(await resetTempDir("owner-reload"), "secrets.json");
     await writeJsonFile(secretFile, { first: "first-old", second: "second-old" });
     await fs.chmod(secretFile, 0o600);
@@ -122,7 +122,7 @@ describe("gateway config methods", () => {
         { ownerKind: "provider", ownerId: "reload-first", degradationState: "stale" },
       ]);
 
-      const beforeCold = await getCurrentConfigObject({ warmConfigRead: true });
+      const beforeCold = await getCurrentConfigObject({ warmConfigRead: true, signal: ctx.signal });
       const cold = await rpcReq<{
         degradedSecretOwners?: Array<{ ownerId?: string; state?: string }>;
       }>(

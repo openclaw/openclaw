@@ -44,14 +44,18 @@ export async function rpcReq<T extends Record<string, unknown>>(
   gatewayClient: GatewayClient,
   method: string,
   params?: unknown,
-  timeoutMs = 10_000,
+  requestLimit: number | { signal: AbortSignal } = 10_000,
 ): Promise<{
   ok: boolean;
   payload?: T;
   error?: { message?: string; code?: string; details?: unknown };
 }> {
+  const options =
+    typeof requestLimit === "number"
+      ? { timeoutMs: requestLimit }
+      : { timeoutMs: null, signal: requestLimit.signal };
   try {
-    return { ok: true, payload: await gatewayClient.request<T>(method, params, { timeoutMs }) };
+    return { ok: true, payload: await gatewayClient.request<T>(method, params, options) };
   } catch (error) {
     if (!(error instanceof GatewayClientRequestError)) {
       throw error;
@@ -262,7 +266,10 @@ export async function sendConfigSet(
   return await rpcReq(requireClient(), "config.set", params, timeoutMs);
 }
 
-export async function getCurrentConfigObject(options?: { warmConfigRead?: boolean }) {
+export async function getCurrentConfigObject(options?: {
+  warmConfigRead?: boolean;
+  signal?: AbortSignal;
+}) {
   if (options?.warmConfigRead) {
     // Prepare the lazy handler family and this revision's schema before timing the RPC.
     const [{ loadGatewayConfigRedactionHints }] = await Promise.all([
@@ -278,7 +285,7 @@ export async function getCurrentConfigObject(options?: { warmConfigRead?: boolea
     path?: string;
     config?: Record<string, unknown>;
     sourceConfig?: Record<string, unknown>;
-  }>(requireClient(), "config.get", {});
+  }>(requireClient(), "config.get", {}, options?.signal && { signal: options.signal });
   expect(current.ok).toBe(true);
   expect(typeof current.payload?.hash).toBe("string");
   expect(typeof current.payload?.path).toBe("string");
