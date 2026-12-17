@@ -370,8 +370,7 @@ async function prepareHistoryRead(
         await import("./session-accessor.sqlite-model-context.js");
       const forkRead = request.forkRead;
       const prepare = forkRead
-        ? (await import("../../agents/sessions/session-manager.js")).SessionManager
-            .prepareSelectedModelContext
+        ? (await import("../../agents/sessions/session-fork-context.js")).prepareSessionForkContext
         : undefined;
       return () => {
         const context = runWithSessionTranscriptReadFence(request.admission, () =>

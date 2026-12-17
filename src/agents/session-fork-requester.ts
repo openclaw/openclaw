@@ -1,7 +1,6 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { isTranscriptArtifactProvider } from "../../packages/agent-core/src/harness/session/transcript-model.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
-import type { EmbeddedForegroundPromptContext } from "./embedded-agent-runner/run/params.js";
 import type { SessionEntry } from "./sessions/session-manager-types.js";
 
 const REQUESTER_FIELDS = [
@@ -19,10 +18,9 @@ const REQUESTER_FIELDS = [
   "senderIsOwner",
 ] as const;
 
-export type SessionForkRequester = Pick<
-  EmbeddedForegroundPromptContext,
-  (typeof REQUESTER_FIELDS)[number]
->;
+export type SessionForkRequester = Partial<
+  Record<Exclude<(typeof REQUESTER_FIELDS)[number], "senderIsOwner">, string>
+> & { senderIsOwner?: boolean };
 
 export type SessionForkTurn = {
   requester?: SessionForkRequester;
