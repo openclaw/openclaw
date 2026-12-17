@@ -282,6 +282,46 @@ it("keeps a requester model from hiding a change to inherited child retries", ()
   expect(prepareReload(config(true, true), config(false, true)).refreshContextWindows).toBe(false);
 });
 
+it.each(["overridden", "providerless"] as const)(
+  "refreshes changed retries with a %s image primary",
+  (mode) => {
+    const config = (changed: boolean): OpenClawConfig =>
+      mode === "overridden"
+        ? {
+            agents: {
+              defaults: {
+                imageModel: { primary: "audit/main", fallbacks: ["audit/one", "audit/quick"] },
+                models: {
+                  "audit/main": { alias: changed ? "old" : "quick" },
+                  "audit/one": { alias: changed ? "quick" : "other" },
+                },
+              },
+            },
+          }
+        : {
+            models: {
+              providers: {
+                fixture: providerEntry("https://fixture.example/v1", {
+                  models: [modelDefinition("vision", { input: ["image"] })],
+                }),
+              },
+            },
+            agents: {
+              defaults: {
+                imageModel: { primary: "vision", fallbacks: ["fixture/quick"] },
+                models: { backup: { alias: changed ? "other" : "quick" } },
+              },
+            },
+          };
+    const before = config(false);
+    const after = config(true);
+    for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
+      expect(reload.refreshContextWindows).toBe(true);
+      expect(reload.scope.preservePluginGenerations).not.toBe(true);
+    }
+  },
+);
+
 it("checks a child retry separately from the combined prepared model list", () => {
   const config = (aliasOnOne: boolean, active = true): OpenClawConfig => ({
     agents: {

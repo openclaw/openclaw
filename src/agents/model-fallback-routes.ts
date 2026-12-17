@@ -73,11 +73,14 @@ function createModelCandidateCollector() {
   };
 }
 
-export function resolveImageFallbackCandidates(
-  params: {
-    cfg: OpenClawConfig | undefined;
-    modelOverride?: string;
-  } & ModelManifestNormalizationContext,
+type ImageRouteParams = {
+  cfg: OpenClawConfig | undefined;
+  modelOverride?: string;
+} & ModelManifestNormalizationContext;
+
+function collectImageCandidates(
+  params: ImageRouteParams,
+  includePrimary: boolean,
 ): ModelFallbackCandidate[] {
   const { primary, defaultProvider, aliasIndex } = resolveImageModelSelection(params);
   const { candidates, addCandidate } = createModelCandidateCollector();
@@ -101,7 +104,7 @@ export function resolveImageFallbackCandidates(
 
   if (params.modelOverride?.trim()) {
     addRaw(params.modelOverride, "requested");
-  } else if (primary?.trim()) {
+  } else if (includePrimary && primary?.trim()) {
     addRaw(primary, "configured-primary");
   }
 
@@ -110,6 +113,14 @@ export function resolveImageFallbackCandidates(
     addRaw(raw, "configured-fallback");
   }
   return candidates;
+}
+
+export function resolveImageFallbackCandidates(params: ImageRouteParams) {
+  return collectImageCandidates(params, true);
+}
+
+export function resolveIndependentImageRetries(params: Omit<ImageRouteParams, "modelOverride">) {
+  return collectImageCandidates(params, false);
 }
 
 export function resolveFallbackCandidatesUncached(

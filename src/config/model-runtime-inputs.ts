@@ -7,10 +7,12 @@ import {
 } from "../agents/agent-scope-config.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { resolveConfiguredImageModelRefs } from "../agents/image-model-config.js";
 import {
   resolveFallbackCandidatesUncached,
   resolveIndependentFallbackRoutes,
   resolveImageFallbackCandidates,
+  resolveIndependentImageRetries,
 } from "../agents/model-fallback-routes.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
@@ -70,6 +72,31 @@ function catalogInputs(config: OpenClawConfig) {
 }
 
 function modelTargets(cfg: OpenClawConfig, agentId?: string) {
+  const imageModel = !agentId && cfg.agents?.defaults?.imageModel;
+  let image:
+    | {
+        configured: ReturnType<typeof resolveImageFallbackCandidates>;
+        retries: ReturnType<typeof resolveIndependentImageRetries>;
+      }
+    | undefined;
+  if (imageModel) {
+    try {
+      const qualified = resolveConfiguredImageModelRefs({
+        cfg,
+        imageModelConfig: typeof imageModel === "string" ? { primary: imageModel } : imageModel,
+      });
+      const effective = {
+        ...cfg,
+        agents: { ...cfg.agents, defaults: { ...cfg.agents?.defaults, imageModel: qualified } },
+      };
+      image = {
+        configured: resolveImageFallbackCandidates({ cfg: effective }),
+        retries: resolveIndependentImageRetries({ cfg: effective }),
+      };
+    } catch {
+      return undefined;
+    }
+  }
   const params = { cfg, agentId, defaultProvider: DEFAULT_PROVIDER };
   const primary = resolveConfiguredModelRef(params);
   const native = agentId
@@ -154,10 +181,7 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
     utilityFallbacks: utilityRefs.length
       ? resolveFallbackCandidatesUncached({ ...route, fallbacksOverride: utilityRefs })
       : undefined,
-    image:
-      !agentId && cfg.agents?.defaults?.imageModel
-        ? resolveImageFallbackCandidates({ cfg })
-        : undefined,
+    image,
   };
 }
 
