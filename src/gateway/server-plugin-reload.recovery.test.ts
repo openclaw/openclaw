@@ -34,6 +34,7 @@ import { TranscriptsStore } from "../transcripts/store.js";
 import { createChannelManager } from "./server-channels.js";
 import { startGatewayDiscovery } from "./server-discovery-runtime.js";
 import {
+  registerPluginReloadHealthTests,
   verifyIndependentPostCommitActivation,
   verifyLifecycleHookSettlement,
   verifyIndependentRollbackRestoration,
@@ -336,6 +337,8 @@ it.each([
   verifyIndependentPostCommitActivation(createRecoveryFixture, boundary),
 );
 
+registerPluginReloadHealthTests(createRecoveryFixture);
+
 it.each(["start", "stop"] as const)(
   "joins lifecycle %s hook completion before dependent work",
   (phase) => verifyLifecycleHookSettlement(createRecoveryFixture, phase),
@@ -482,7 +485,6 @@ it("refreshes only native command channels when an unrelated plugin reloads", as
   await manager.startChannel("native");
   await fixture.reload();
   await Promise.all([manager.stopChannel("native"), manager.stopChannel("plain")]);
-  // Only the native command channel restarts, and its new handler runs the retained command.
   expect(starts).toEqual(["plain", "native", "native"]);
   await expect(runRetained()).resolves.toEqual({ text: "ok" });
 });
@@ -814,7 +816,6 @@ it.for([
           }
           const reload = observeSettlement(fixture.reload(acceptedConfig));
           pendingReload = reload.result;
-          // Observe early failure too, so a stale owner cannot deadlock this wait.
           await Promise.race([
             stopEntered.promise,
             pendingReload.then(() => expect(first.stop).toHaveBeenCalledOnce()),
@@ -827,7 +828,6 @@ it.for([
               details: { phase: "drain", committed: false },
             });
           } else {
-            // Acquired capture cleanup has no startup deadline; publication still waits for it.
             expect(reload.state.settled).toBe(false);
           }
           expectPendingCleanup();
@@ -837,7 +837,6 @@ it.for([
             expect(await manualStop).toMatchObject({
               details: { sessionId: oldCapture.session.sessionId },
             });
-            // A competing manual stop must settle before a new reload can own capture cleanup.
             result = await fixture.reload(acceptedConfig);
           } else {
             result = await pendingReload;
@@ -853,8 +852,6 @@ it.for([
           expect(first.captures).toHaveLength(1);
           expect(sibling.watches).toHaveLength(1);
           expect(sibling.unwatch).not.toHaveBeenCalled();
-          // A new operator request can publish only after this same provider
-          // confirms that the previously refused capture cleanup completed.
           first.stop.mockImplementation(async ({ sessionId }) => ({ ok: true, sessionId }));
           result = await fixture.reload(acceptedConfig);
         }
@@ -866,7 +863,6 @@ it.for([
             cause: failure,
           });
         }
-        // Quiescence must not prevent the real PluginInstance's watcher cleanup.
         expect(first.unwatch).toHaveBeenCalledOnce();
         expect(first.unwatch.mock.invocationCallOrder[0]).toBeLessThan(
           fixture.firstStop.mock.invocationCallOrder[0]!,
@@ -921,7 +917,6 @@ it.for([
         vi.useRealTimers();
         await manualStop;
         await pendingReload;
-        // afterEach closes registry/SQLite even when a stale handle rejects stop.
         await sidecars.stop().catch(() => {});
       }
     });
@@ -930,7 +925,7 @@ it.for([
 
 registerPluginServiceRecoveryTests(createRecoveryFixture);
 
-it("starts the first configured transcript capture after plugin reload", async ({ signal }) => {
+it("starts the first configured capture and resumes it on re-enable", async ({ signal }) => {
   const stateDir = makeTrackedTempDir("gateway-transcript-first-start-", tempDirs);
   await withEnvAsync({ OPENCLAW_STATE_DIR: stateDir }, async () => {
     const {
@@ -948,19 +943,69 @@ it("starts the first configured transcript capture after plugin reload", async (
       const config: OpenClawConfig = {
         ...fixture.getConfig(),
         transcripts: {
-          autoStart: [transcriptSource("sibling-capture", "room")],
+          autoStart: [{ ...transcriptSource("sibling-capture", "room"), title: "Weekly sync" }],
         },
       };
       await fixture.reload(config, [], ["transcripts.autoStart"]);
-      await vi.waitFor(() => expect(provider.watches).toHaveLength(1));
-      await provider.waitForCapture(1, signal);
+      const original = await provider.waitForActiveCapture(1, signal);
+      expect(provider.watches).toHaveLength(1);
       expect(provider.watches[0]?.cfg).toEqual(config);
+      const store = new TranscriptsStore(path.join(stateDir, "transcripts"), {
+        env: { ...process.env, OPENCLAW_STATE_DIR: stateDir },
+      });
+      const disabled = { ...config, transcripts: { ...config.transcripts, enabled: false } };
+      const owner = activeSessions.get(original.session.sessionId);
+      assert(owner);
+      using persist = vi.spyOn(TranscriptsStore.prototype, "writeSession");
+      const appended = vi.fn();
+      const release = createDeferredCore();
+      const hold = owner.appends.run(() => release.promise);
+      const speech = Promise.resolve(
+        original.onUtterance({ text: "Before disable", final: true }),
+      ).then(appended);
+      const disabling = fixture.reload(disabled, [], ["transcripts.enabled"]);
+      const reload = observeSettlement(disabling);
+      try {
+        await vi.waitFor(() => expect(owner.phase).toBe("terminal"));
+        expect(reload.state.settled).toBe(false);
+      } finally {
+        release.resolve();
+        await Promise.all([hold, speech, disabling]);
+      }
+      expect(persist.mock.calls[0]?.[0]).toMatchObject({
+        sessionId: original.session.sessionId,
+        stoppedAt: expect.any(String),
+      });
+      expect(appended).toHaveBeenCalledBefore(persist);
+      expect(provider.unwatch).toHaveBeenCalledOnce();
+      expect(provider.stop).toHaveBeenCalledOnce();
+      expect(provider.watches).toHaveLength(1);
+      expect(provider.captures).toHaveLength(1);
+      await original.onUtterance({ text: "While disabled", final: true });
+      expect((await store.readSummary(original.session)).summary?.transcript).toEqual([
+        "Before disable",
+      ]);
+
+      await fixture.reload(config, [], ["transcripts.enabled"]);
+      const resumed = await provider.waitForActiveCapture(2, signal);
+      expect(provider.watches).toHaveLength(2);
+      expect(resumed.session).toMatchObject({
+        sessionId: original.session.sessionId,
+        startedAt: original.session.startedAt,
+        title: "Weekly sync",
+      });
+      await original.onUtterance({ text: "Retired callback", final: true });
+      assert(original.onStatus);
+      await original.onStatus({ active: false, sessionId: original.session.sessionId });
+      await resumed.onUtterance({ text: "After re-enable", final: true });
+      const lines = await store.readUtterancesForSession(resumed.session);
+      expect(lines.map((line) => line.text)).toEqual(["Before disable", "After re-enable"]);
       expectSiblingRetained(fixture);
     } finally {
       await sidecars.stop();
     }
-    expect(provider.unwatch).toHaveBeenCalledOnce();
-    expect(provider.stop).toHaveBeenCalledOnce();
+    expect(provider.unwatch).toHaveBeenCalledTimes(2);
+    expect(provider.stop).toHaveBeenCalledTimes(2);
   });
 });
 

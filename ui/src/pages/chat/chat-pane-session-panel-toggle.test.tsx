@@ -93,7 +93,6 @@ function fixture() {
     pending,
     updateSidebarLayout,
   });
-  // The region reports a committed lazy recipient through its readiness callback.
   void definitions.promise.then(() => {
     recipientMounted = true;
     flush();
@@ -131,7 +130,6 @@ afterEach(() => {
 
 it("opens the terminal while the sidebar region bridge awaits upgrade", () => {
   const f = fixture();
-  // The pane creates the host before the lazy sidebar renderer registers its bridge.
   Object.defineProperty(f.region, "activateTerminalHost", { value: undefined });
   window.dispatchEvent(new Event(TERMINAL_PANEL_TOGGLE_EVENT));
   expect(isSidebarSlotVisible(f.state.sidebarLayout, "terminal")).toBe(true);

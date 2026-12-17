@@ -14,8 +14,6 @@ it.each([
   expect(manager.t("chat.detailPanel.reloadBlocked")).toBe("chat.detailPanel.reloadBlocked");
 
   await manager.setLocale("de");
-  // Cold module imports rerun registrations, but jsdom keeps its element registry.
-  // This suite checks catalog loading without mounting those elements.
   const define = customElements.define.bind(customElements);
   const registration = vi
     .spyOn(customElements, "define")
@@ -35,7 +33,7 @@ it.each([
   expect(manager.t("filePreview.listLabel")).toBe("Files");
   expect(manager.t("filePreview.fileCount", { count: "2" })).toBe("2 files");
   expect(manager.t("chat.detailPanel.reloadBlocked")).toBe(
-    "Save or discard your file edits before reloading.",
+    "This page can’t reload while you have unsaved file edits. Select Review file drafts.",
   );
   expect(manager.t("chat.detailPanel.copyContents")).toBe("Copy file contents");
 });

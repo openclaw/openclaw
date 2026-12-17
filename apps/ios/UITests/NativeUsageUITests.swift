@@ -80,6 +80,47 @@ final class NativeUsageUITests: XCTestCase {
         }
     }
 
+    /// A tapped day replaces the totals until the same day is tapped again. It must not last only as long as the
+    /// finger stays down, or every scroll that starts on the chart flashes one day's numbers.
+    func testTappedDayStaysUntilTappedAgain() {
+        self.continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--openclaw-screenshot-mode",
+            "--openclaw-usage-fixture",
+            "--openclaw-initial-destination",
+            "usage",
+            "--openclaw-sidebar-visibility",
+            "hidden",
+            "-AppleLanguages",
+            "(en)",
+        ]
+        app.launch()
+        let summary = app.descendants(matching: .any)["Usage.Headline"].firstMatch
+        XCTAssertTrue(summary.waitForExistence(timeout: 12))
+        let total = summary.label
+        let metric = app.segmentedControls["Usage.Metric"]
+        XCTAssertTrue(metric.waitForExistence(timeout: 5))
+        let day = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: app.frame.midX, dy: metric.frame.maxY + 100))
+
+        day.tap()
+        let picked = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label != %@", total),
+            object: summary)
+        XCTAssertEqual(XCTWaiter.wait(for: [picked], timeout: 4), .completed)
+        let dayLabel = summary.label
+        // Still that day after the touch has ended.
+        Thread.sleep(forTimeInterval: 1)
+        XCTAssertEqual(summary.label, dayLabel)
+
+        day.tap()
+        let released = XCTNSPredicateExpectation(
+            predicate: NSPredicate(format: "label == %@", total),
+            object: summary)
+        XCTAssertEqual(XCTWaiter.wait(for: [released], timeout: 4), .completed)
+    }
+
     private func capture(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name

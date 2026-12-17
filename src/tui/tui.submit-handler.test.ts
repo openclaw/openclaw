@@ -59,7 +59,11 @@ describe("submit admission and ownership", () => {
       pendingSubmit: { phase: "accepted", runId: "run-accepted", draftText: null },
       historyLoaded: true,
     });
-    expect(h.resolveMessageAdmission("please stop")).toEqual({ status: "allowed" });
+    expect(h.resolveMessageAdmission("please stop")).toEqual({
+      status: "blocked",
+      reason: "pending",
+    });
+    expect(h.resolveMessageAdmission("/stop")).toEqual({ status: "allowed" });
   });
 
   it.each([
@@ -175,7 +179,10 @@ describe("createEditorSubmitHandler", () => {
       createSubmitHarness({ admitMessage: () => ({ status: "blocked", reason: "pending" }) });
     onSubmit("/abort");
     expect(editor.setText).toHaveBeenCalledWith("");
-    expect(handleCommand).toHaveBeenCalledWith("/abort", expect.any(Function));
+    expect(handleCommand).toHaveBeenCalledWith(
+      "/abort",
+      expect.objectContaining({ restoreDraft: expect.any(Function) }),
+    );
     expectUnused(sendMessage, onBlockedMessageSubmit);
   });
 

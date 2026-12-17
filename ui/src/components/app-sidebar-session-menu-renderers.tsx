@@ -8,7 +8,6 @@ import { t } from "../lib/reactive/i18n.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { CatalogProjectGrouping } from "../lib/sessions/catalog-project-grouping.ts";
-import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import { showToast } from "../lib/toast.ts";
 import { SETTINGS_ROUTE_TARGETS } from "../pages/config/route-data.ts";
 import { SidebarDropdown } from "./app-sidebar-dropdown.tsx";
@@ -55,6 +54,13 @@ type SidebarSessionGroupMenuAction =
   | "new-group"
   | "archive-group"
   | "delete-group";
+
+const GROUPING_OPTIONS = [
+  { mode: "category", labelKey: "sessionsView.groupByCategory" },
+  { mode: "project", labelKey: "chat.sidebar.catalogGroupByProject" },
+  { mode: "person", labelKey: "sessionsView.groupByPerson" },
+  { mode: "none", labelKey: "sessionsView.groupByNone" },
+] as const;
 
 const EMPTY_GROUPS_OPTIONS = [
   { mode: "filtering", labelKey: "sessionsView.emptyGroupsWhenFiltering" },
@@ -194,15 +200,9 @@ function hidePersonalSidebarCatalog(host: SidebarMenusOwner, catalogId: string):
     host.sessionData.sessionCatalogs.find((catalog) => catalog.id === catalogId)?.label ??
     catalogId;
   setStoredSessionCatalogHidden(catalogId, true);
-  // Reuse the settings-search destination for the Sidebar preferences block so the
-  // toast opens the same place the rest of the app calls "Appearance > Sidebar".
   const recovery = SETTINGS_ROUTE_TARGETS.appearanceSidebar;
   const recoveryHref =
     pathForRoute(recovery.routeId, host.basePath) + recovery.search + recovery.hash;
-  // The section disappears instantly and its only standing recovery lives on another
-  // page, so the outcome is announced where the action happened: undo here, plus a
-  // link that opens the re-enable block for after the toast is gone. Longer than the
-  // 6s default because that text is a recovery instruction, not an acknowledgement.
   const message = host.ownerDocument.createDocumentFragment();
   const recoveryLink = host.ownerDocument.createElement("a");
   recoveryLink.className = "session-link";
@@ -333,7 +333,6 @@ export function renderSidebarSessionSortMenuForMenus(
   const rosterMode = () => host.sidebarAgentsMode === "roster";
   const grouping = () => host.effectiveSessionsGrouping();
   const peopleSortAvailable = () => host.sessionPeopleSortAvailable();
-  // Reset covers the panel; the toolbar dot counts only Status.
   const settingsChanged = createMemo(
     () =>
       countSidebarSessionFilters(host) > 0 ||
@@ -344,8 +343,36 @@ export function renderSidebarSessionSortMenuForMenus(
       (!rosterMode() &&
         (grouping() !== "category" || host.sessionsEmptyGroupsMode !== "filtering")),
   );
-  // The mobile sheet has no hover or room for flyouts: choices open as sheet pages.
   const sheet = () => isMobileNavLayout();
+  function modePicker<Mode extends string>(
+    id: string,
+    titleKey: string,
+    current: () => Mode,
+    choices: readonly { mode: Mode; labelKey: string }[],
+    select: (mode: Mode) => void,
+    visible?: (mode: Mode) => boolean,
+  ) {
+    return (
+      <Picker
+        focusRef={(handle) => pickers.set(id, handle)}
+        id={`sidebar-sessions-${id}`}
+        label={t(titleKey)}
+        value={current()}
+        variant="submenu"
+        sheet={sheet()}
+        showOptionTooltips={false}
+        options={(visible ? choices.filter(({ mode }) => visible(mode)) : choices).map(
+          ({ mode, labelKey }) => ({ value: mode, label: t(labelKey) }),
+        )}
+        onChange={(value) => {
+          const choice = choices.find(({ mode }) => mode === value);
+          if (choice) {
+            select(choice.mode);
+          }
+        }}
+      />
+    );
+  }
   const switchItem = (
     id: string,
     label: () => string,
@@ -402,6 +429,9 @@ export function renderSidebarSessionSortMenuForMenus(
                       setSessionsShowPreview(host.sessionOrganizer, false);
                       host.setSessionSortMode(DEFAULT_SIDEBAR_SESSION_SORT_MODE);
                       if (!rosterMode()) {
+                        if (grouping() === "project") {
+                          host.setSessionsNestProjectGroups(false);
+                        }
                         if (grouping() !== "category") {
                           setSessionsGrouping(host.sessionOrganizer, "category");
                         }
@@ -463,66 +493,40 @@ export function renderSidebarSessionSortMenuForMenus(
               id="sidebar-sessions-display-label"
               label={t("chat.sidebar.menuDisplay")}
             />
-            {rosterMode() ? undefined : (
-              <Picker
-                focusRef={(handle) => pickers.set("group", handle)}
-                id="sidebar-sessions-group"
-                label={t("sessionsView.groupBy")}
-                value={grouping()}
-                variant="submenu"
-                sheet={sheet()}
-                showOptionTooltips={false}
-                options={[
-                  { value: "category", label: t("sessionsView.groupByCategory") },
-                  { value: "project", label: t("chat.sidebar.catalogGroupByProject") },
-                  { value: "person", label: t("sessionsView.groupByPerson") },
-                  { value: "none", label: t("sessionsView.groupByNone") },
-                ]}
-                onChange={(value) => {
-                  // SAFETY: This picker emits only the category, project, person, and none options above.
-                  setSessionsGrouping(host.sessionOrganizer, value as SidebarSessionsGrouping);
-                }}
-              />
+            {rosterMode()
+              ? undefined
+              : modePicker("group", "sessionsView.groupBy", grouping, GROUPING_OPTIONS, (mode) =>
+                  setSessionsGrouping(host.sessionOrganizer, mode),
+                )}
+            {!rosterMode() && grouping() === "project"
+              ? switchItem(
+                  "sidebar-sessions-project-groups",
+                  () => t("sessionsView.nestCustomGroups"),
+                  () => host.sessionsNestProjectGroups,
+                  (enabled) => host.setSessionsNestProjectGroups(enabled),
+                )
+              : undefined}
+            {modePicker(
+              "sort",
+              "chat.sidebar.sortBy",
+              () => host.effectiveSessionSortMode(),
+              SIDEBAR_SESSION_SORT_OPTIONS,
+              (mode) => host.setSessionSortMode(mode),
+              (mode) => mode !== "people" || peopleSortAvailable(),
             )}
-            <Picker
-              focusRef={(handle) => pickers.set("sort", handle)}
-              id="sidebar-sessions-sort"
-              label={t("chat.sidebar.sortBy")}
-              value={host.effectiveSessionSortMode()}
-              variant="submenu"
-              sheet={sheet()}
-              showOptionTooltips={false}
-              options={SIDEBAR_SESSION_SORT_OPTIONS.filter(
-                (option) => option.mode !== "people" || peopleSortAvailable(),
-              ).map((option) => ({ value: option.mode, label: t(option.labelKey) }))}
-              onChange={(value) => {
-                const option = SIDEBAR_SESSION_SORT_OPTIONS.find((entry) => entry.mode === value);
-                if (option) {
-                  host.setSessionSortMode(option.mode);
-                }
-              }}
-            />
-            {rosterMode() ? undefined : (
-              <Picker
-                focusRef={(handle) => pickers.set("empty", handle)}
-                id="sidebar-sessions-empty"
-                label={t("sessionsView.hideEmptyGroups")}
-                value={host.sessionsEmptyGroupsMode}
-                variant="submenu"
-                sheet={sheet()}
-                showOptionTooltips={false}
-                options={EMPTY_GROUPS_OPTIONS.map((option) => ({
-                  value: option.mode,
-                  label: t(option.labelKey),
-                }))}
-                onChange={(value) => {
-                  const option = EMPTY_GROUPS_OPTIONS.find((entry) => entry.mode === value);
-                  if (option && menus.sessionSortMenuPosition === position) {
-                    host.setSessionsEmptyGroupsMode(option.mode);
-                  }
-                }}
-              />
-            )}
+            {rosterMode()
+              ? undefined
+              : modePicker(
+                  "empty",
+                  "sessionsView.hideEmptyGroups",
+                  () => host.sessionsEmptyGroupsMode,
+                  EMPTY_GROUPS_OPTIONS,
+                  (mode) => {
+                    if (menus.sessionSortMenuPosition === position) {
+                      host.setSessionsEmptyGroupsMode(mode);
+                    }
+                  },
+                )}
             {switchItem(
               "sidebar-sessions-preview",
               () => t("sessionsView.showSessionPreview"),

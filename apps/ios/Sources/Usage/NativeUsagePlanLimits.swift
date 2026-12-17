@@ -41,7 +41,7 @@ struct NativeUsagePlanLimits: View {
                         NativeUsageProviderMark(provider: provider.provider ?? provider.displayName, size: 15)
                             .foregroundStyle(Color(uiColor: .label))
                             .frame(width: 28, height: 28)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground), in: Circle())
+                            .background(OpenClawBrand.pageRow, in: Circle())
                             .overlay { Circle().strokeBorder(Color(uiColor: .separator), lineWidth: 0.5) }
                         Text(verbatim: provider.displayName).font(OpenClawType.headline)
                             .foregroundStyle(Color(uiColor: .label))

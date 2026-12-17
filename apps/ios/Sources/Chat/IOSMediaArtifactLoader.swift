@@ -1,7 +1,9 @@
 import Foundation
+import ImageIO
 import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
+import UniformTypeIdentifiers
 
 struct IOSMediaArtifactLoader: Sendable {
     struct Connection: Sendable {
@@ -34,11 +36,14 @@ struct IOSMediaArtifactLoader: Sendable {
         self.requestFactory = requestFactory
     }
 
-    // The Gateway's smallest rendition is a 480 px WebP capped at 96 KiB. A miss never requests the original.
     static let tilePreviewWidth = 480
     private static let tilePreviewBytes = 96 * 1024
 
-    func tileThumbnail(from response: ArtifactsDownloadResult, expectedGatewayID: String) async throws -> Data {
+    func tileThumbnail(
+        from response: ArtifactsDownloadResult,
+        expectedGatewayID: String,
+        ifNoneMatch: String? = nil) async throws -> OpenClawChatMediaData
+    {
         guard response.artifact.type == "image" else { throw LoadError.unsupportedMediaType }
         let preview: ArtifactsDownloadResult
         if let data = response.data {
@@ -48,23 +53,93 @@ struct IOSMediaArtifactLoader: Sendable {
             guard data.utf8.count <= Self.tilePreviewBytes / 3 * 4 else { throw LoadError.payloadTooLarge }
             preview = response
         } else {
-            // A managed ticket covers both representations of the same artifact. Preserve its encoded scope and grant.
-            guard let path = response.url, var parts = URLComponents(string: path),
-                  parts.percentEncodedPath.hasPrefix("/api/chat/media/outgoing/"),
-                  parts.percentEncodedPath.hasSuffix("/full") else { throw LoadError.invalidSource }
-            parts.percentEncodedPath = String(parts.percentEncodedPath.dropLast(4)) + "thumbnail"
-            var query = (parts.queryItems ?? []).filter { $0.name != "width" }
-            query.append(URLQueryItem(name: "width", value: String(Self.tilePreviewWidth)))
-            parts.queryItems = query
-            preview = ArtifactsDownloadResult(artifact: response.artifact, url: parts.string)
+            preview = try Self.thumbnailResponse(response, width: Self.tilePreviewWidth)
         }
         guard case let .data(media) = try await self.load(
-            response: preview, kind: .image, expectedGatewayID: expectedGatewayID, maximumBytes: Self.tilePreviewBytes),
-            media.mimeType == "image/webp", media.data.count <= Self.tilePreviewBytes
-        else {
-            throw LoadError.invalidResponse
+            response: preview,
+            kind: .image,
+            expectedGatewayID: expectedGatewayID,
+            maximumBytes: Self.tilePreviewBytes,
+            ifNoneMatch: ifNoneMatch,
+            identifyBufferedMedia: { data in
+                guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+                      CGImageSourceGetCount(source) > 0,
+                      let identifier = CGImageSourceGetType(source) else { return nil }
+                return UTType(identifier as String)?.preferredMIMEType ?? "application/octet-stream"
+            }) else { throw LoadError.invalidResponse }
+        guard media.data.count <= Self.tilePreviewBytes else { throw LoadError.payloadTooLarge }
+        return media
+    }
+
+    static func thumbnailResponse(
+        _ response: ArtifactsDownloadResult,
+        width: Int) throws -> ArtifactsDownloadResult
+    {
+        // A managed ticket covers both representations of the same artifact. Preserve its encoded scope and grant.
+        guard let path = response.url, var parts = URLComponents(string: path),
+              parts.percentEncodedPath.hasPrefix("/api/chat/media/outgoing/"),
+              parts.percentEncodedPath.hasSuffix("/full") else { throw LoadError.invalidSource }
+        parts.percentEncodedPath = String(parts.percentEncodedPath.dropLast(4)) + "thumbnail"
+        var query = (parts.queryItems ?? []).filter { $0.name != "width" }
+        query.append(URLQueryItem(name: "width", value: String(width)))
+        parts.queryItems = query
+        return ArtifactsDownloadResult(artifact: response.artifact, url: parts.string)
+    }
+
+    /// A single transcript picture spans about 300 pt on iPhone; the 480 px gallery tile is too small at 3×.
+    func transcriptImage(
+        from response: ArtifactsDownloadResult,
+        expectedGatewayID: String) async throws -> OpenClawChatLoadedMedia
+    {
+        let (media, _) = try await self.imageRepresentation(
+            response,
+            variant: .intermediate,
+            cachedVariant: .intermediate,
+            etag: nil,
+            gatewayID: expectedGatewayID)
+        return .data(media)
+    }
+
+    func imageRepresentation(
+        _ response: ArtifactsDownloadResult,
+        variant: OpenClawChatImageVariant,
+        cachedVariant: OpenClawChatImageVariant,
+        etag: String?,
+        gatewayID: String) async throws -> (OpenClawChatMediaData, OpenClawChatImageVariant)
+    {
+        if variant == .thumbnail {
+            do {
+                return try await (
+                    self.tileThumbnail(
+                        from: response,
+                        expectedGatewayID: gatewayID,
+                        ifNoneMatch: cachedVariant == .thumbnail ? etag : nil),
+                    .thumbnail)
+            } catch LoadError.requestFailed(statusCode: 404) {
+                throw LoadError.invalidResponse
+            }
         }
-        return media.data
+        if variant == .intermediate, response.url != nil, response.data == nil,
+           response.artifact.mimetype != "image/gif"
+        {
+            let preview = try Self.thumbnailResponse(response, width: 960)
+            do {
+                guard case let .data(media) = try await self.load(
+                    response: preview,
+                    kind: .image,
+                    expectedGatewayID: gatewayID,
+                    maximumBytes: 256 * 1024,
+                    ifNoneMatch: cachedVariant == .intermediate ? etag : nil)
+                else { throw LoadError.invalidResponse }
+                return (media, .intermediate)
+            } catch LoadError.requestFailed(statusCode: 404) { try Task.checkCancellation() }
+        }
+        guard case let .data(media) = try await self.load(
+            response: response,
+            kind: .image,
+            expectedGatewayID: gatewayID,
+            ifNoneMatch: cachedVariant == .original ? etag : nil) else { throw LoadError.invalidResponse }
+        return (media, .original)
     }
 
     func load(
@@ -72,9 +147,17 @@ struct IOSMediaArtifactLoader: Sendable {
         kind: OpenClawChatMediaKind,
         playback: OpenClawChatPlaybackMode? = nil,
         expectedGatewayID: String,
-        maximumBytes: Int? = nil) async throws -> OpenClawChatLoadedMedia
+        maximumBytes: Int? = nil,
+        ifNoneMatch: String? = nil,
+        identifyBufferedMedia: (@Sendable (Data) -> String?)? = nil) async throws -> OpenClawChatLoadedMedia
     {
-        try await OpenClawChatMediaArtifactLoader.load(response: response, kind: kind, playback: playback) { path in
+        try await OpenClawChatMediaArtifactLoader.load(
+            response: response,
+            kind: kind,
+            playback: playback,
+            ifNoneMatch: ifNoneMatch,
+            identifyBufferedMedia: identifyBufferedMedia)
+        { path in
             guard let connection = await self.connectionProvider(),
                   connection.gatewayID == expectedGatewayID,
                   let url = OpenClawChatMediaURL.resolve(

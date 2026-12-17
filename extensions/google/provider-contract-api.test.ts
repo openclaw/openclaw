@@ -17,7 +17,7 @@ describe("google provider contract", () => {
         label: "Gemini API key",
         wizard: expect.objectContaining({
           choiceLabel: "Gemini API key",
-          groupLabel: "Google (Google AI Ultra plan or Gemini API key)",
+          groupLabel: "Google",
         }),
       }),
     ]);

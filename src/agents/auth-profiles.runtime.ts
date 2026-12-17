@@ -1,4 +1,3 @@
-/** Runtime auth-profile facade for lazy model selection and fallback paths. */
 export { resolveAuthProfileEligibility, resolveAuthProfileOrder } from "./auth-profiles/order.js";
 export {
   ensureAuthProfileStore,
@@ -7,7 +6,6 @@ export {
   loadAuthProfileStoreForRuntimeAsync,
   prepareAuthProfileProvider,
 } from "./auth-profiles/store-runtime.js";
-export { getStoredRateLimitResetAt } from "./auth-profiles/usage-state.js";
 export {
   getSoonestCooldownExpiry,
   isProfileInCooldown,

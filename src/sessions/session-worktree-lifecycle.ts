@@ -45,7 +45,6 @@ function belongsToSession(record: ManagedWorktreeRecord, sessionKey: string) {
   return record.ownerKind === "session" && record.ownerId === sessionKey;
 }
 
-/** Settle the detached checkout before the session fence admits same-key successors. */
 export async function finalizeDetachedSessionWorktree(params: {
   id: string;
   env: NodeJS.ProcessEnv;
@@ -65,7 +64,6 @@ export async function finalizeDetachedSessionWorktree(params: {
   }
 }
 
-/** The session lifecycle fence remains held until this exact bound checkout finishes cleanup. */
 export async function removeSessionWorktree(params: {
   id?: string;
   sessionKey: string;
@@ -119,7 +117,6 @@ export async function removeSessionWorktree(params: {
       return { id: record.id, branch: record.branch, path: record.path, reason: "cleanup-failed" };
     }
   } catch (error) {
-    // Authorization loss is a failed lifecycle action, not successful best-effort cleanup.
     params.commitGuard?.();
     const current = await readRegistryWorktree(context, record.id);
     params.commitGuard?.();
@@ -128,7 +125,6 @@ export async function removeSessionWorktree(params: {
         error instanceof SessionWorktreeLifecycleError && error.reason === "owner-mismatch"
           ? error.reason
           : classifyWorktreeRemovalError(error);
-      // A competing remover owns its outcome; foreign or restored lifecycles are not ours.
       if (
         !hasWorktreeUnknownOutcome(error) &&
         reason !== "busy" &&
@@ -171,7 +167,6 @@ export async function removeSessionWorktree(params: {
   return undefined;
 }
 
-/** Restore preparation preserves conversation metadata until its caller commits unarchive. */
 export async function restoreSessionWorktree(params: {
   entry: SessionEntry;
   scope: SessionAccessScope;
@@ -235,7 +230,6 @@ export async function restoreSessionWorktree(params: {
   };
   const source = captureSessionEntrySourceAssertion({
     ...sourceParams,
-    // The destination's patch snapshot owns archivedAt; successful unarchive changes it.
     fields: ["sessionId", "lifecycleRevision", "worktree"],
   });
   const assertCurrent = composeSessionSourceAssertion(

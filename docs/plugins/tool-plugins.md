@@ -20,7 +20,9 @@ or [Provider Plugins](/plugins/sdk-provider-plugins) instead.
 
 ## Requirements
 
-- Node 24.22.1+ or Node 26.12.1+.
+- [Node 24.16.0+ on 24.x or Node 26.1.0+](/install/node) with a WAL-reset-safe
+  linked SQLite library. Node 26 is recommended. For security, Node 24.22.1+
+  on 24.x or Node 26.12.1+ is strongly recommended.
 - TypeScript ESM package output.
 - `typebox` in `dependencies` (not just `devDependencies` - the generated
   plugin imports it at runtime).
@@ -231,7 +233,10 @@ Factories can use `toolContext.delivery?.send({ text, mediaUrl })` for outbound
 messages in the active conversation. The host chooses the destination,
 account, thread, and local-media policy; plugins cannot retarget this helper,
 and retained copies stop working after the turn closes. The helper is unavailable
-for channels whose delivery is owned by a Gateway transport.
+for channels whose delivery is owned by a Gateway transport. Local media is read
+under the requesting room and sender tool policy of the tool call that sends it,
+so a room whose `tools` deny `read` cannot send workspace files through this
+helper, even in a session whose key names no group.
 
 For an admitted session turn, the optional
 `memoryAudience?: MemoryAudience` field carries the same host-resolved memory
@@ -270,9 +275,17 @@ take reviewer IDs from model-authored arguments.
 
 `toolContext.runId` is the host run id of the agent turn that built the tool.
 `toolContext.inputProvenance` is the host-stamped origin of that turn's input,
-when its producer supplied one. On a direct Control UI turn, a Codex tool factory
-receives the same `external_user` origin the Gateway recorded for that input.
-An absent origin is not evidence of a direct user request.
+when its producer supplied one. On a direct Control UI turn, Codex and Claude
+CLI tool factories receive the `external_user` origin the Gateway recorded for
+that input. Telegram also records this origin for a single directly authored
+text request; a forwarded message is not proof of such a request. Origin does
+not grant owner permissions, and a missing origin does not prove human input.
+
+On Claude CLI, another participant can steer an owner’s active turn without
+changing its execution permissions. Once the turn accepts input it cannot
+attribute directly to that same owner, its tool factories no longer report a
+direct user origin and its `before_tool_call` hooks no longer attest owner
+authorship. A run ID alone is not proof that the owner asked for a later action.
 
 A background exec completion wake carries
 `{ kind: "internal_system", sourceTool: "exec", runId }`, where `runId` names

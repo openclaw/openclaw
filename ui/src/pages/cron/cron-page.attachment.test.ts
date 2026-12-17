@@ -1,30 +1,21 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import {
   createContext,
   createGateway,
   createPage,
-  createRequest,
-  operatorHello,
   waitForCronPage,
 } from "./cron-page.test-support.tsx";
-
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+import { cronRpc } from "./cron-rpc.test-support.ts";
 
 describe("CronPage lifecycle", () => {
   it("loads catalog choices after a detached route mount is attached", async () => {
-    const fallback = createRequest();
-    const request = vi.fn(async (method: string) =>
-      method === "models.list"
-        ? { models: [{ id: "catalog-choice", provider: "fixture", name: "Catalog choice" }] }
-        : fallback(method),
-    );
+    const request = cronRpc({
+      "models.list": () => ({
+        models: [{ id: "catalog-choice", provider: "fixture", name: "Catalog choice" }],
+      }),
+    });
     const gateway = createGateway(createTestGatewayClient(request), true);
-    gateway.emitSnapshot({ hello: operatorHello(["operator.admin"]) });
     const page = createPage(createContext(gateway), { render: true, attach: false });
     try {
       expect(request).not.toHaveBeenCalled();

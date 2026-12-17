@@ -38,6 +38,8 @@ Shape:
 ```ts
 type MessagePresentation = {
   title?: string;
+  /** Link the title opens. */
+  titleUrl?: string;
   tone?: "neutral" | "info" | "success" | "warning" | "danger";
   blocks: MessagePresentationBlock[];
 };
@@ -141,6 +143,10 @@ Button semantics:
 
 - `action.type: "command"` runs a native slash command through core's command
   path. Use this for built-in command buttons and menus.
+- A tap sends a control's command or value as the tapper's own input, so the
+  `message` action refuses a control (presentation, legacy `interactive`, or
+  Discord `components`) whose text carries an `/exec` directive that sets
+  `security=full` or `ask=off`. Directives that tighten exec settings still send.
 - `action.type: "callback"` carries opaque data through the channel's
   interaction path. Channel plugins must not reinterpret callback data as slash
   commands. When the agent or an operator authors the control through a
@@ -576,6 +582,7 @@ authored text ships verbatim instead of the generic flatten below.
 Fallback text includes:
 
 - `title` as the first line
+- `titleUrl` as the last line
 - `text` blocks as normal paragraphs
 - `context` blocks as compact context lines
 - `divider` blocks as a visual separator
@@ -617,6 +624,9 @@ Examples:
 - A channel without native chart support lists the chart data as text.
 - A channel without native table support lists every table row as text.
 - A URL-only button becomes either a native link button or a fallback URL line.
+- A `titleUrl` becomes a linked title on channels whose capabilities declare
+  `titleLinks` (Slack, Telegram, Discord); elsewhere the URL follows the blocks
+  as a text block.
 - Optional pin failures do not fail the delivered message.
 
 The main exception is `delivery.pin.required: true`; if pinning is requested as

@@ -30,7 +30,15 @@ type TalkWindow = Window & {
 suite.define(() => {
   it("presents provider setup before a realtime provider is selected", async () => {
     await suite.withPage({}, async ({ page }) => {
+      const catalog = {
+        realtime: {
+          ready: false,
+          activeProvider: null,
+          providers: [{ id: "xai", label: "xAI Grok Voice", configured: false }],
+        },
+      };
       const gateway = await installMockGateway(page, {
+        methodDelays: { "talk.catalog": "forever" },
         methodResponses: {
           "config.get": {
             exists: true,
@@ -41,32 +49,48 @@ suite.define(() => {
             properties: { talk: { type: "object", additionalProperties: true } },
           }),
           "voicewake.get": { triggers: [] },
-          "talk.catalog": {
-            realtime: {
-              ready: false,
-              activeProvider: null,
-              providers: [{ id: "xai", label: "xAI Grok Voice", configured: false }],
-            },
-          },
+          "talk.catalog": catalog,
         },
       });
       await page.goto(`${suite.server.baseUrl}settings/talk`);
-      await page.getByText("No realtime voice provider is configured yet.").waitFor();
-      const proofStage = process.env.OSS_PROOF_STAGE;
-      const proofDir = process.env.OSS_TASK_CACHE;
-      if (proofStage && proofDir) {
-        const surface = page.locator(".talk-page");
-        const frame = await takeControlUiScreenshotFrame(page, surface, [], {
+      const liveVoice = page
+        .locator(".settings-section")
+        .filter({ has: page.getByRole("heading", { name: "Live voice", exact: true }) });
+      const setup = liveVoice.getByRole("button", { name: "Set up", exact: true });
+      const setupRow = liveVoice
+        .locator(".settings-row")
+        .filter({ has: page.getByRole("button", { name: "Set up", exact: true }) });
+      const provider = liveVoice.getByRole("button", { name: /^Provider(?::|$)/u });
+      const capture = async (stage: string) => {
+        const proofStage = process.env.OSS_PROOF_STAGE;
+        const proofDir = process.env.OSS_TASK_CACHE;
+        if (!proofStage || !proofDir) {
+          return;
+        }
+        const frame = await takeControlUiScreenshotFrame(page, page.locator(".talk-page"), [], {
           animations: "disabled",
         });
         const target = path.join(proofDir, "pr-evidence");
         await mkdir(target, { recursive: true });
-        await writeFile(path.join(target, `${proofStage}.png`), frame.png);
-      }
-      await expect.poll(() => page.getByRole("radiogroup", { name: "Provider" }).count()).toBe(0);
-      expect(await page.getByText("Provider default").count()).toBe(0);
-      await page.getByRole("button", { name: "Set up", exact: true }).click();
-      const xai = page.getByRole("radio", { name: "xAI Grok Voice" });
+        await writeFile(path.join(target, `${stage}.png`), frame.png);
+      };
+      await liveVoice.locator(".talk-provider-setup:disabled").waitFor();
+      const loadingBounds = await setupRow.boundingBox();
+      const loadingSection = await liveVoice.boundingBox();
+      await capture("loading");
+      await gateway.setMethodDelay("talk.catalog", null);
+      await liveVoice.locator(".talk-provider-setup:enabled").waitFor();
+      const settledBounds = await setupRow.boundingBox();
+      expect(loadingBounds).not.toBeNull();
+      expect(settledBounds?.height).toBe(loadingBounds?.height);
+      expect(settledBounds?.y).toBe(loadingBounds?.y);
+      expect((await liveVoice.boundingBox())?.height).toBe(loadingSection?.height);
+      await capture("settled");
+      expect(await provider.count()).toBe(0);
+      expect(await liveVoice.getByText("Provider default").count()).toBe(0);
+      await setup.click();
+      await provider.click();
+      const xai = page.getByRole("option", { name: /xAI Grok Voice/u });
       await xai.waitFor();
       await xai.click();
       const save = await gateway.waitForRequest("config.set");
@@ -94,7 +118,7 @@ suite.define(() => {
       await installOpenAiTalkFixture(page);
       await page.goto(`${suite.server.baseUrl}chat`);
       await waitForTalkReady(page);
-      await page.getByRole("button", { name: "Start voice input" }).click();
+      await page.getByRole("button", { name: "Tap to talk" }).click();
       const stopVoice = page.getByRole("button", { name: "Stop voice input" });
       const openAudio = () =>
         page.waitForFunction(() => {
@@ -183,7 +207,7 @@ suite.define(() => {
     });
   });
 
-  it("keeps a long retained Talk provider inside its selected segment on a phone", async () => {
+  it("keeps a long retained Talk provider editable on a phone", async () => {
     await suite.withPage(
       { viewport: { width: 390, height: 844 }, hasTouch: true },
       async ({ page }) => {
@@ -207,35 +231,29 @@ suite.define(() => {
           },
         });
         await page.goto(suite.server.baseUrl + "settings/talk");
-        const group = page.getByRole("radiogroup", { name: "Provider", exact: true });
-        const retained = group.getByRole("radio", { name: provider, exact: true });
-        await retained.waitFor({ state: "attached" });
-        expect(await retained.isChecked()).toBe(true);
+        const liveVoice = page.locator("section.settings-section", {
+          has: page.getByRole("heading", { name: "Live voice", exact: true }),
+        });
+        const trigger = liveVoice.locator("openclaw-select-picker .picker-select__trigger").first();
+        const customProvider = liveVoice.getByRole("textbox", { name: "Provider", exact: true });
+        await expect.poll(() => trigger.textContent()).toContain("Custom…");
+        await expect.poll(() => customProvider.inputValue()).toBe(provider);
         await page.evaluate(() => document.fonts.ready.then(() => {}));
-        const fits = await retained.evaluate((input: HTMLInputElement) => {
-          const label = input.labels![0]!;
-          const text = [...label.childNodes].find(
-            (node) => node.nodeType === Node.TEXT_NODE && node.textContent?.trim(),
-          );
-          if (!text) {
-            throw new Error("Missing visible provider label");
-          }
-          const range = document.createRange();
-          range.selectNodeContents(text);
-          const bounds = label.getBoundingClientRect(),
-            style = getComputedStyle(label);
-          return [...range.getClientRects()].every(
-            (line) =>
-              line.left >= bounds.left + Number.parseFloat(style.paddingLeft) - 1 &&
-              line.right <= bounds.right - Number.parseFloat(style.paddingRight) + 1,
+        const fits = await customProvider.evaluate((input) => {
+          const bounds = input.getBoundingClientRect();
+          return (
+            bounds.width > 0 &&
+            bounds.left >= 0 &&
+            bounds.right <= window.innerWidth &&
+            document.documentElement.scrollWidth <= window.innerWidth
           );
         });
-        expect(fits, "every line stays inside the selected provider's padding").toBe(true);
-        await retained.focus();
-        await page.keyboard.press("ArrowRight");
-        await expect
-          .poll(() => group.getByRole("radio", { name: "Auto", exact: true }).isChecked())
-          .toBe(true);
+        expect(fits, "the retained provider does not widen the phone page").toBe(true);
+        await trigger.click();
+        const auto = page.getByRole("option", { name: /^Auto(?: \(|$)/ });
+        await auto.click();
+        await expect.poll(() => trigger.textContent()).toMatch(/Auto/);
+        await expect.poll(() => customProvider.count()).toBe(0);
       },
     );
   });

@@ -241,6 +241,15 @@ host calls carry their own tool name and call ID, including on worker turns.
 Automation run history appends these pending-tool details to its recovery cause;
 provider rate-limit text keeps precedence.
 
+Each stop request, cleanup expiry and hung (`blocked`) stop also writes a
+`reply watchdog:` warning with `action`, `reason`, `step` (the step after the
+answer that the run last entered, such as `drain-events`, `stream-settle` or
+`transcript-drain`, else `none`), `stepMs` (how long ago it entered that step),
+`lastProgress` and `sinceProgressMs`. It contains only step names and durations.
+
+A `chat.send` refused with "Chat input is being admitted" also logs the
+`sessionKey` that the send targeted.
+
 ### Operator authority failures
 
 The existing `lane task error` record carries three additional fields when a
@@ -1525,8 +1534,9 @@ metadata, and recovery outcomes without copying assistant replies from transcrip
 `logging.redactPatterns` replaces the default regex string list for logs and
 diagnostics. Built-in structural protections for form bodies, structured
 authorization headers, and bare AWS secret access keys always apply, including
-when this list is customized. Redaction is best-effort; review diagnostic
-exports before sharing them.
+when this list is customized. Text and JSON console output also keep built-in
+masking for credential headers, URL credentials, token flags, and Telegram bot
+tokens. Review diagnostic exports before sharing them.
 
 If the list contains malformed or rejected patterns, OpenClaw skips those entries,
 keeps valid patterns, and adds the default protections. It warns once per process

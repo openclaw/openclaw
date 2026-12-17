@@ -1,38 +1,39 @@
-import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
-import { readScheduledToolTargets } from "../../../cron/execution-context-registry.js";
-import {
-  ConversationScribeWork,
-  isKnowledgeConversationScribe,
-} from "../../knowledge-conversation-scribe.js";
+import { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
 import { resolveReplyExpectation } from "../../reply-completion.js";
+import { resolveModelCallUrgency } from "../../run-trigger.js";
 import type { PrepareEmbeddedAttemptStreamInput } from "./attempt-stream-prepare.types.js";
+import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
 
 type CompletionAction =
   | { failure: string }
   | { message: { customType: string; display: false; content: string } };
 
+export function resolveUncheckedFileChanges(
+  attempt: Parameters<typeof resolveModelCallUrgency>[0] & {
+    oneShotCliRun?: boolean;
+    completionCheck?: EmbeddedRunCompletionCheck;
+  },
+) {
+  return attempt.oneShotCliRun || resolveModelCallUrgency(attempt) !== "foreground"
+    ? attempt.completionCheck?.uncheckedFileChanges
+    : undefined;
+}
+
 export function prepareAttemptCompletionCheck(
   attempt: PrepareEmbeddedAttemptStreamInput["attempt"],
   canRevise: boolean,
 ) {
-  const state =
-    canRevise && !attempt.silentExpected && resolveReplyExpectation(attempt) !== "optional"
-      ? attempt.completionCheck
-      : undefined;
+  const state = canRevise && !attempt.silentExpected ? attempt.completionCheck : undefined;
   if (!state) {
     return undefined;
   }
+  const scribeCheck = resolveReplyExpectation(attempt) !== "optional";
   if (
+    scribeCheck &&
     !state.conversationScribe &&
     attempt.sessionKey &&
     attempt.prompt?.includes("knowledge_plan_conversations") &&
-    isKnowledgeConversationScribe(
-      attempt.runId,
-      attempt.sessionKey,
-      attempt.jobId
-        ? readScheduledToolTargets(attempt.admittedRunContext)?.sessionReadAgentOnly === true
-        : false,
-    )
+    attempt.toolBindings?.knowledge_scribe === "conversations"
   ) {
     state.conversationScribe = ConversationScribeWork.fromPrompt(
       attempt.sessionKey,
@@ -40,42 +41,47 @@ export function prepareAttemptCompletionCheck(
       attempt.config?.agents?.defaults?.userTimezone,
     );
   }
-  const scribe = state.conversationScribe;
-  const onAgentToolResult: typeof attempt.onAgentToolResult = scribe
-    ? (event) => {
-        scribe.observe(event.toolName, event.result, event.isError);
-        attempt.onAgentToolResult?.(event);
-      }
-    : attempt.onAgentToolResult;
+  const scribe = scribeCheck ? state.conversationScribe : undefined;
+  const memory = scribeCheck ? state.memoryScribe : undefined;
+  const fileChanges = resolveUncheckedFileChanges(attempt);
+  if (!scribe && !memory?.sources && !fileChanges) {
+    return undefined;
+  }
+  const onAgentToolResult: typeof attempt.onAgentToolResult = (event) => {
+    scribe?.observe(event.toolName, event.result, event.isError);
+    attempt.onAgentToolResult?.(event);
+  };
 
   return {
-    deferTerminalDelivery: scribe !== undefined,
+    deferTerminalDelivery: Boolean(scribe || memory?.sources),
     onAgentToolResult,
     next(finalText: string): CompletionAction | undefined {
-      const finalStatus =
-        scribe && finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
-      const remaining =
-        scribe && !/^Scribe status:\s*(?:failed|needs[ -]attention)\b/i.test(finalStatus ?? "")
-          ? scribe.check()
-          : undefined;
-      if (remaining && scribe?.failure) {
-        return { failure: scribe.failure };
-      }
+      const finalStatus = finalText.trim().split("\n").at(-1)?.replace(/[*`>]/g, "").trim();
+      const remaining = memory
+        ? memory.continueIncomplete(finalText)
+        : /^Scribe status:\s*failed\b/i.test(finalStatus ?? "")
+          ? undefined
+          : scribe?.check(/^Scribe status:\s*needs[ -]attention\b/i.test(finalStatus ?? ""));
       if (!remaining) {
-        if (state.checked || !state.unfinishedPlan) {
-          return undefined;
-        }
-        state.checked = true;
+        const notice = fileChanges?.takeNotice();
+        return notice
+          ? {
+              message: {
+                customType: "openclaw.unchecked-file-changes",
+                display: false,
+                content: notice,
+              },
+            }
+          : undefined;
+      }
+      if (scribe?.failure) {
+        return { failure: scribe.failure };
       }
       return {
         message: {
-          customType: remaining
-            ? "openclaw.scribe-remainder-check"
-            : "openclaw.plan-completion-check",
+          customType: "openclaw.scribe-remainder-check",
           display: false,
-          content:
-            remaining ??
-            `This run’s latest successfully saved plan still has unfinished steps. Before ending, check whether those steps remain required and authorized under the latest user instructions. Continue feasible work from the current transcript; do not repeat completed actions, and reconcile uncertain effects before retrying. If work is complete, reconcile the plan. If user input, approval, an external dependency, or an explicit pause prevents further work, report that concrete limitation; if your previous reply already reported it, end with only ${SILENT_REPLY_TOKEN}. Do not invent completion or new authority.`,
+          content: remaining,
         },
       };
     },

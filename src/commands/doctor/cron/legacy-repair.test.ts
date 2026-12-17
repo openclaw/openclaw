@@ -227,7 +227,6 @@ it(
 
     expect(repaired.warnings).toEqual([]);
     expect(repaired.changes).not.toEqual([]);
-    // Adding the missing anchor forces a real write even when the target is canonical.
     expect(reloaded).toMatchObject({
       ...current,
       schedule: { ...current.schedule, anchorMs: current.createdAtMs },

@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, statSync } from "node:fs";
 import module, { createRequire } from "node:module";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -47,8 +47,6 @@ function qualifiedPackage(manifest, root, specifier, consumer, owner = root) {
   const name = packageName(specifier);
   const required = declaredVersion(manifest, name);
   const modules = realpathSync(join(root, "node_modules"));
-  // A workspace link would execute another checkout's source. Only installed
-  // third-party packages can fill missing dependencies in this checkout.
   const directory = contained(modules, join(owner, "node_modules", name));
   const installed = JSON.parse(readFileSync(join(directory, "package.json"), "utf8"));
   if (!required || installed.name !== name || installed.version !== required) {
@@ -59,7 +57,6 @@ function qualifiedPackage(manifest, root, specifier, consumer, owner = root) {
   return directory;
 }
 
-// Keep repository identity aligned with scripts/pr's tooling-root bootstrap.
 function repository(url, root) {
   if (/^(?:\.?\.?\/|\/)/.test(url)) {
     return realpathSync(resolve(root, url));
@@ -75,7 +72,6 @@ function repository(url, root) {
 }
 
 export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {}) {
-  // A configured pnpm modules directory keeps the shim's existing link contract.
   if (
     statSync(join(checkout, "node_modules"), { throwIfNoEntry: false })?.isDirectory() ||
     resolveConfiguredModulesDir(checkout)
@@ -84,7 +80,6 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
   }
   let root = checkout;
   try {
-    // Hook-local Git context must not redirect probes for another checkout.
     const gitEnv = { ...process.env };
     for (const key of [
       "GIT_DIR",
@@ -97,11 +92,11 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
     ]) {
       delete gitEnv[key];
     }
-    const git = (cwd, args) =>
+    const git = (cwd, args, timeout = 10_000) =>
       spawnSync(process.env.OPENCLAW_PR_GIT || "git", ["-C", cwd, ...args], {
         env: gitEnv,
         encoding: "utf8",
-        timeout: 10_000,
+        timeout,
         stdio: ["ignore", "pipe", "pipe"],
       });
     const common = git(checkout, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
@@ -149,6 +144,61 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
         throw new Error("Different repository.");
       }
     }
+    const lockPath = join(checkout, "pnpm-lock.yaml");
+    if (
+      requested &&
+      process.platform !== "win32" &&
+      statSync(lockPath, { throwIfNoEntry: false })
+    ) {
+      const { pnpmLockfileDocuments } = createRequire(import.meta.url)(
+        "./pnpm-lockfile-documents.mjs",
+      );
+      const lock = readFileSync(lockPath, "utf8");
+      const matches = (directory) => {
+        const installed = join(directory, "node_modules/.pnpm/lock.yaml");
+        return (
+          statSync(installed, { throwIfNoEntry: false })?.isFile() &&
+          pnpmLockfileDocuments(readFileSync(installed, "utf8")).dependencies ===
+            pnpmLockfileDocuments(lock).dependencies
+        );
+      };
+      if (!matches(root)) {
+        const base = git(checkout, ["merge-base", "HEAD", "refs/remotes/origin/main"]);
+        const revision = base.stdout.trim();
+        const sourceLock = git(canonical, ["show", `${revision}:pnpm-lock.yaml`]);
+        if (base.status !== 0 || sourceLock.status !== 0 || sourceLock.stdout !== lock) {
+          throw new Error("Changed lockfile requires an independently installed checkout.");
+        }
+        const replacement = mkdtempSync(join(dirname(canonical), "shared-pr-tooling-"));
+        const created = git(
+          canonical,
+          ["worktree", "add", "--detach", replacement, revision],
+          120_000,
+        );
+        if (created.status !== 0) {
+          throw new Error(`Cannot prepare shared tooling at ${replacement}: ${created.stderr}`);
+        }
+        console.error(`[${consumer}] installing matching shared tooling at ${replacement}`);
+        const installed = spawnSync("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], {
+          cwd: replacement,
+          env: gitEnv,
+          stdio: ["ignore", 2, 2],
+          timeout: 600_000,
+        });
+        if (installed.status !== 0 || !matches(replacement)) {
+          throw new Error(`Shared tooling installation failed; retained at ${replacement}.`);
+        }
+        root = replacement;
+        if (!process.env.OPENCLAW_PR_TOOLING_ROOT) {
+          const selected = git(canonical, ["config", "openclaw.pr.toolingRoot", root]);
+          if (selected.status !== 0) {
+            console.error(
+              `Warning: matching tooling is ready, but its selection was not saved: ${selected.stderr}`,
+            );
+          }
+        }
+      }
+    }
     if (!statSync(join(root, "node_modules"), { throwIfNoEntry: false })?.isDirectory()) {
       throw new Error("Missing node_modules.");
     }
@@ -169,7 +219,6 @@ export function toolingDependencyOptions(checkout, consumer, { tsx = false } = {
     tsxImport = pathToFileURL(contained(directory, require.resolve("tsx/esm"))).href;
   }
   console.error(`[${consumer}] resolving missing packages from scripts/pr tooling root ${root}`);
-  // A node_modules link would change scripts/pr's wrapper selection in this checkout.
   return { execArgv: ["--import", hook.href], ...(tsxImport ? { tsxImport } : {}) };
 }
 
@@ -206,7 +255,6 @@ if (root) {
         return nextResolve(specifier, context);
       }
       const owner = sourceOwner(context);
-      // Dependency-owned imports retain their own private versions and failures.
       if (!owner) {
         return nextResolve(specifier, context);
       }
@@ -230,16 +278,12 @@ if (root) {
           throw new Error("Tooling package escapes its installed dependency owner.");
         }
       }
-      // A workspace package owns its pins and its donor resolution context.
-      // Its pnpm links may land in the root store, never in foreign source.
       const donor =
         owner.directory === checkout
           ? root
           : contained(root, join(root, relative(checkout, owner.directory)));
       const directory = qualifiedPackage(owner.manifest, root, specifier, consumer, donor);
       const donorParent = join(donor, "package.json");
-      // CJS nextResolve retains its original parent. Resolve exports from the
-      // qualified donor before passing its absolute entry through the hook chain.
       const request = context.conditions.includes("require")
         ? createRequire(donorParent).resolve(specifier)
         : specifier;

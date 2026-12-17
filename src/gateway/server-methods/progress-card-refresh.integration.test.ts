@@ -25,6 +25,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setUserProfileRole } from "../../state/user-profile-writes.worker.js";
 import { ensureGatewayOwnerProfile } from "../../state/user-profiles.js";
 import { useUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
+import { waitForAgentJob } from "../agent-turn/agent-job.js";
 import { projectChatDisplayMessages } from "../chat-display-projection.js";
 import { prepareGatewayRecipientProfile } from "../expected-profile.js";
 import { invalidateOperatorRolePolicy } from "../operator-role-policy.js";
@@ -136,14 +137,13 @@ async function refreshBurst(f: Fixture, intents: string[]) {
   const responses = await Promise.all(intents.map((intent) => refreshCard(f, intent)));
   return Promise.all(
     responses.map(async (response, index) => {
-      if (response.mock.calls[0]?.[0]) {
+      if (response.mock.calls[0]?.[2]?.retryable !== true) {
         return response;
       }
       expect(response.mock.calls[0]).toMatchObject({
         0: false,
         2: { code: "UNAVAILABLE", retryable: true },
       });
-      // Admission has now settled; retry the unaccepted duplicate with its original key.
       return refreshCard(f, intents[index]!);
     }),
   );
@@ -189,7 +189,6 @@ describe("registered progress refresh admission", () => {
               assertCurrent();
               if (readingTerminalCard) {
                 readingTerminalCard = false;
-                // Revoke after the reader's check, before its caller resumes to publish.
                 queueMicrotask(() => {
                   const { profileId } = caller.authenticatedUserProfile!;
                   setUserProfileRole(profileId, "view");
@@ -215,6 +214,7 @@ describe("registered progress refresh admission", () => {
         );
         expect(receipt).toBeDefined();
         const readCard = progressCardStore.get.bind(progressCardStore);
+        let dispatchSettled = false;
         const get = vi
           .spyOn(progressCardStore, "get")
           .mockImplementationOnce(async (...args) => {
@@ -223,9 +223,9 @@ describe("registered progress refresh admission", () => {
             await releaseRead.promise;
             return card;
           })
-          .mockImplementationOnce(async (...args) => {
+          .mockImplementation(async (...args) => {
             const card = await readCard(...args);
-            readingTerminalCard = revoke;
+            readingTerminalCard = revoke && dispatchSettled;
             return card;
           });
         const retry = vi.fn<RespondFn>();
@@ -234,6 +234,7 @@ describe("registered progress refresh admission", () => {
           await cardRead.promise;
           await putCard(f, "Fresh status");
           await f.finishDispatch();
+          dispatchSettled = true;
           releaseRead.resolve();
           await pending;
           if (revoke) {
@@ -258,6 +259,30 @@ describe("registered progress refresh admission", () => {
       } finally {
         await f.cleanup();
       }
+    },
+  );
+  it.each(["unchanged", "cleared", "replaced"] as const)(
+    "settles the refresh from the saved revision when the model returns prose (%s)",
+    async (result) => {
+      await using f = await createFixture({ active: false, preserveContent: true });
+      await putCard(f, "Previous status");
+      const accepted = await refreshCard(f, "prose-click");
+      const runId = acceptedRunId(accepted);
+      await (await f.dispatchedRecorder).persistApproved();
+      if (result !== "unchanged") {
+        await putCard(f, "Fresh status");
+      }
+      if (result === "cleared") {
+        await progressCardStore.put(f.scope.sessionKey, {}, f.scope.agentId);
+      }
+      const { dispatcher } = dispatchInboundMessageMock.mock.calls[0]![0] as Dispatch;
+      dispatcher.sendFinalReply({ text: "The progress card has been refreshed." });
+      await f.finishDispatch();
+      const status = result === "replaced" ? "ok" : "error";
+      expect(await waitForAgentJob({ runId, source: "chat", timeoutMs: 0 })).toMatchObject({
+        status,
+      });
+      expectNoChat(f);
     },
   );
   it("deduplicates concurrent refresh bursts with distinct intents through completion", async () => {
@@ -300,7 +325,9 @@ describe("registered progress refresh admission", () => {
       expect(response).toHaveBeenCalledExactlyOnceWith(...terminalResponse());
     }
     await putCard(f, "Current status");
-    expectAccepted(await burst());
+    for (const response of await burst()) {
+      expect(response).toHaveBeenCalledExactlyOnceWith(...terminalResponse());
+    }
     expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(intentCount);
     const messages = transcriptMessages(loadTranscriptEventsSync(f.scope));
     expect(messages.filter((message) => message.display === false)).toHaveLength(intentCount);
@@ -379,6 +406,7 @@ describe("registered progress refresh admission", () => {
         hasAvatar: false,
         updatedAt: profile.updatedAt,
       };
+      f.client.connect.caps = ["tool-events", "session-scoped-events"];
       const captured = await prepareGatewayOperatorRunAuthority({
         client: { ...f.client, connId: "original-owner-connection" },
         context: f.context,
@@ -393,6 +421,7 @@ describe("registered progress refresh admission", () => {
         sessionKey: f.scope.sessionKey,
         messageProvider: "webchat",
         chatType: "direct",
+        clientCaps: ["tool-events"],
         gatewayUiCommandTarget: { connId: "original-owner-connection", profileId: profile.id },
         traceAuthorized: true,
         senderIsOwner: true,
@@ -446,12 +475,10 @@ describe("registered progress refresh admission", () => {
           expect(response).toHaveBeenCalledExactlyOnceWith(...acceptedResponse());
         }
         const runId = acceptedRunId(responses[0]!);
-        // The ACK precedes native steering; keep its incumbent alive until source settlement.
+        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
         await rpcSourceTesting.get(runId)?.input.settlement.promise;
         expect(claim).not.toHaveBeenCalled();
-        expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
         expect(getAgentRunContext("original-work")).toMatchObject(visibleProjection);
-        // The ACK owns input custody; detached steering must reach the active run before it ends.
         await steeringAccepted.promise;
         await f.finishDispatch();
         const retry = await refreshCard(f, "active-refresh", undefined, { id: "retry-steer" });

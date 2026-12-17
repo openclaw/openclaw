@@ -2,6 +2,7 @@ import type { SessionMoveTarget } from "../../../packages/gateway-protocol/src/i
 import { assertRequiredWorkerMove } from "../../../src/config/required-worker-profile.js";
 import type { AgentsListResult, GatewaySessionRow } from "../api/types.ts";
 import type { ApplicationContext, ApplicationGatewaySnapshot } from "../app/context.ts";
+import { retryControlUiImport } from "../app/stale-chunk-reload.ts";
 import { t } from "../i18n/index.ts";
 import { registerSessionPlacementEnglish } from "../i18n/locales/en-session-placement.ts";
 import { formatUiError } from "../lib/format-error.ts";
@@ -14,7 +15,6 @@ export function repositorySessionNeedsWorker(row: GatewaySessionRow | undefined)
   return Boolean(row?.repositoryWorkspaceId && (!row.placement || row.placement.state === "local"));
 }
 
-/** Draining failures can retry the Gateway's exact durable intent; other states retain their recovery owner. */
 export function sessionPlacementRetry(row: GatewaySessionRow | undefined) {
   return row?.sessionId &&
     !row.archived &&
@@ -24,7 +24,6 @@ export function sessionPlacementRetry(row: GatewaySessionRow | undefined) {
     : undefined;
 }
 
-/** Presentation eligibility; the Gateway remains the authority at dispatch/move admission. */
 export function sessionPlacementAction(
   row: GatewaySessionRow | undefined,
 ): "move" | "dispatch" | "retry" | undefined {
@@ -48,7 +47,6 @@ export function sessionMenuPlacementAction(
     : action;
 }
 
-/** Translate the shared required-profile contract into a UI reason. */
 export function sessionPlacementTargetReason(
   requiredProfile: string | undefined,
   target: SessionMoveTarget,
@@ -112,7 +110,6 @@ export function sessionPlacementActionReason(
   return undefined;
 }
 
-/** Menu hosts supply their live row owner, never the stale menu projection. */
 export async function moveSessionFromMenu(params: {
   context: ApplicationContext;
   row: GatewaySessionRow;
@@ -137,7 +134,9 @@ export async function moveSessionFromMenu(params: {
     params.publishError ??
     ((error) => showToast({ severity: "error", message: formatUiError(error) }));
   try {
-    const { changeSessionPlacement } = await import("./session-placement.runtime.ts");
+    const { changeSessionPlacement } = await retryControlUiImport(
+      () => import("./session-placement.runtime.ts"),
+    );
     await changeSessionPlacement({
       client,
       gatewaySnapshot: context.gateway.snapshot,

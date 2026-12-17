@@ -66,6 +66,30 @@ Other flags: `--output <path>` (directory name inside
 `.openclaw/trajectory-exports`), `--store <path>` (session store override),
 `--agent <id>` (agent id for store resolution), `--json` (structured output).
 
+## Bulk archives
+
+For an agent with its own local SQLite database, enable `session.maintenance.trajectoryArchiveGuard` on the Gateway before starting the archive. Check `--status` until `backfillComplete` is true; each call advances a bounded slice of legacy data. Large existing stores may need many calls. Continue checking while `more` is true. Run eligibility requires a recorded terminal event and two hours without later events. Then export the ready runs:
+
+```bash
+openclaw sessions export-trajectories --agent main --status --json
+openclaw sessions export-trajectories --agent main --output-dir ./trace-archive --raw --json
+```
+
+`--raw` exports runtime events as stored, not the redacted support bundle or the full transcript. Files can contain prompts, tool results, and other private data. Use a private output directory and restrict access to any copies. The command writes a Zstandard-compressed JSONL file and checksum manifest for each run. It does not upload files or save your upload checkpoint.
+
+Pass the returned cursor to `--after` to resume. `--limit-runs` and `--max-logical-bytes` bound each invocation. Keep the last acknowledged cursor if export or upload fails, and retry the same range. Only advance past a contiguous prefix of runs whose uploads and checksums you have verified.
+
+```bash
+openclaw sessions export-trajectories --agent main --ack "<cursor>" --json
+openclaw sessions export-trajectories --agent main --status --json
+```
+
+With `session.maintenance.trajectoryArchiveGuard` enabled, age eviction, byte-budget eviction, and the per-session rolling window in dedicated per-agent SQLite stores preserve unacknowledged runs. Shared SQLite and PostgreSQL stores do not support the archive guard and keep their ordinary trajectory behavior. The guard and trajectory byte budget are read from the live configuration on subsequent writes and sweeps, including for existing recorders. If exports stop, the database can grow beyond the configured limits. Monitor archive lag and free disk space. Runs without a recorded terminal event remain protected but do not enter the completed-run archive. The guard does not protect explicit session deletion, incognito runs, or events already lost to the capture limit of a single oversized run.
+
+Trajectory writes trigger the hourly retention scan. When an acknowledgement advances the archive cursor or the retention policy changes, the next write can trigger an earlier scan. Backfill continues between scans. The Gateway logs `backfill only` when a pass advances the archive without scanning for retention.
+
+Before enabling cleanup on a host with a backlog you need to retain, pause bulk session deletion and export and verify the backlog. If the Gateway must start on the new build first, enable the guard before it serves traffic and leave the watermark unset until the uploads are verified. Re-enable automatic updates only after the archive job and guard have been verified.
+
 ## Access
 
 Trajectory export is an owner command. The sender must pass the normal command

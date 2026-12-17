@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { definePluginEntry, type OpenClawPluginService } from "openclaw/plugin-sdk/plugin-entry";
+import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { registerSandboxBackend } from "openclaw/plugin-sdk/sandbox";
 import {
   CRABBOX_SANDBOX_BACKEND_ID,
@@ -86,8 +86,6 @@ export default definePluginEntry({
       );
     }
     api.registerWorkerProvider(provider);
-    // Tool-call isolation: the agent loop stays on the Gateway host and only
-    // exec/file tools run on a Crabbox-leased box through the ssh backend.
     const sandboxConfig = resolveCrabboxSandboxConfig(api.pluginConfig);
     if (sandboxConfig && api.registrationMode === "full") {
       const backendDependencies = {
@@ -112,13 +110,17 @@ export default definePluginEntry({
         },
       });
     }
-    // Worker sidecars stop first; plugin services own generation-wide heartbeat cleanup.
-    api.registerService({
+    api.lifecycle.registerRuntimeLifecycle({
       id: "crabbox-worker-cleanup",
-      start() {},
-      stop() {
-        return provider.dispose();
+      async cleanup({ reason, sessionKey, runId }) {
+        if (
+          sessionKey === undefined &&
+          runId === undefined &&
+          (reason === "disable" || reason === "restart")
+        ) {
+          await provider.dispose();
+        }
       },
-    } satisfies OpenClawPluginService);
+    });
   },
 });

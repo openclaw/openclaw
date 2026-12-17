@@ -58,7 +58,6 @@ export async function fetchOllamaUsage(params: {
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     if (response.status === 401 || response.status === 404) {
-      // Reuse the shared quiet auth outcome for unsigned-in or pre-balance daemons.
       return buildUsageErrorSnapshot("ollama", "No auth");
     }
     return buildUsageHttpErrorSnapshot({

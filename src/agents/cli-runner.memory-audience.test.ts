@@ -38,6 +38,25 @@ function hookRunnerFor(...hookNames: string[]) {
   };
 }
 
+it.each(["read-only", "full"] as const)(
+  "carries %s CLI authority to the completed-turn review hook",
+  async (permissionMode) => {
+    const hookRunner = hookRunnerFor("agent_end");
+    getGlobalHookRunnerMock.mockReturnValue(hookRunner as never);
+    executePreparedCliRunMock.mockResolvedValue({ text: "done", rawText: "done" });
+    await runPreparedCliAgent(
+      buildPreparedCliRunContext({
+        sessionKey: AUDIENCE_CHILD_KEY,
+        sessionEntry: { sessionId: "s1", updatedAt: 1, permissionMode },
+      }),
+    );
+    expect(hookRunner.runAgentEnd).toHaveBeenCalledOnce();
+    expect(hookRunner.runAgentEnd.mock.calls[0]?.[1]).toMatchObject({
+      readOnly: permissionMode === "read-only",
+    });
+  },
+);
+
 type HookCtx = {
   memoryAudience?: unknown;
   assertMemoryAudienceCurrent?: () => void;
@@ -67,7 +86,6 @@ describe("runPreparedCliAgent memory audience", () => {
         expect(ctx.memoryAudience).toBe(audience);
         expect(() => ctx.assertMemoryAudienceCurrent?.()).not.toThrow();
       }
-      // The guard revalidates the lineage at call time, as on embedded turns.
       write(AUDIENCE_ROOT_KEY, { ...root, lifecycleRevision: randomUUID(), updatedAt: 2 });
       for (const ctx of contexts) {
         expect(() => ctx.assertMemoryAudienceCurrent?.()).toThrow(

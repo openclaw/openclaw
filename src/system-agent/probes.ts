@@ -1,16 +1,11 @@
 import { resolveTimerTimeoutMs } from "@openclaw/normalization-core/number-coercion";
 import { runCommandWithTimeout } from "../process/exec.js";
 
-/**
- * Probes are bounded by output and timeout limits so setup/status commands do
- * not hang or retain unbounded child output.
- */
 export type LocalCommandProbe = {
   command: string;
   found: boolean;
   version?: string;
   error?: string;
-  /** Missing executables are absence; failed probes must not hide installed backends. */
   failure?: "not-found" | "error";
   timedOut?: boolean;
 };
@@ -37,7 +32,6 @@ export async function probeLocalCommand(
         timedOut: true,
       };
     }
-    // Version output can arrive on stdout or stderr depending on the CLI.
     const text = `${result.stdout}\n${result.stderr}`.trim().split(/\r?\n/)[0]?.trim();
     return {
       command,

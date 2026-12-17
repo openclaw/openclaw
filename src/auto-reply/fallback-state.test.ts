@@ -39,7 +39,7 @@ function activeState(
 ) {
   return resolveActiveFallbackState({ selectedModelRef, activeModelRef, state, config: {} });
 }
-function transition(overrides: Partial<Parameters<typeof resolveFallbackTransition>[0]> = {}) {
+function transition(overrides: Partial<Parameters<typeof resolveFallbackTransition>[0]>) {
   return resolveFallbackTransition({
     ...pair("primary", "a", "fallback", "b"),
     attempts: [attempt],
@@ -180,4 +180,41 @@ it.each([
     fallbackActive: true,
     nextState: { selectedModel: selected, activeModel: activeModelRef },
   });
+});
+
+it.each(["PROVIDER_REFUSAL", "OPENAI_CYBER_POLICY_REFUSAL"])(
+  "says the selected model's safety filter declined for %s instead of an unknown reason",
+  (code) => {
+    expect(
+      buildFallbackNotice({
+        ...pair("primary", "a", "fallback", "b"),
+        attempts: [
+          {
+            provider: "primary",
+            model: "a",
+            error: "primary/a was refused by the provider safety filter",
+            reason: "unknown",
+            code,
+          },
+        ],
+      }),
+    ).toBe("↪️ Model Fallback: fallback/b (selected primary/a; provider safety filter declined)");
+  },
+);
+
+it("keeps the safety filter reason on a later turn that starts on the fallback", () => {
+  expect(
+    buildFallbackNotice({
+      ...pair("primary", "a", "fallback", "b"),
+      attempts: [
+        {
+          provider: "primary",
+          model: "a",
+          error: "Trying fallback/b first after the provider safety filter declined this session",
+          reason: "unknown",
+          code: "MODEL_FALLBACK_SKIPPED",
+        },
+      ],
+    }),
+  ).toBe("↪️ Model Fallback: fallback/b (selected primary/a; provider safety filter declined)");
 });

@@ -1,3 +1,4 @@
+import OpenClawChatUI
 import OpenClawKit
 import SwiftUI
 
@@ -31,7 +32,7 @@ struct NativeUsageScreen: View {
     @State private var loadedPeriod: Period
     @State private var previous: NativeUsageReport.Totals?
     @State private var plans: NativeUsagePlans?
-    @State private var modelNames: [String: String] = [:]
+    @State private var modelNames: [String: String]?
     @State private var tab: Tab = .usage
     @State private var reportError: String?
     @State private var plansFailed = false
@@ -82,8 +83,16 @@ struct NativeUsageScreen: View {
     }
 
     var body: some View {
-        List {
+        OpenClawPageList {
             if self.connected {
+                // The tabs are the list's first row, so they move with the large title: when it collapses,
+                // when the list is pulled to refresh, and when the list scrolls them away.
+                if self.agentID == nil {
+                    Section { self.tabs }
+                        .listRowInsets(EdgeInsets())
+                        .listRowBackground(Color.clear)
+                        .listSectionSpacing(0)
+                }
                 if self.tab == .limits, self.agentID == nil {
                     NativeUsagePlanLimits(
                         plans: self.plans,
@@ -94,25 +103,15 @@ struct NativeUsageScreen: View {
                     self.usage
                 }
             } else {
-                ContentUnavailableView {
-                    Label { Text("Gateway disconnected").font(OpenClawType.title3) }
-                        icon: { Image(systemName: "wifi.slash") }
-                } description: { Text("Connect to OpenClaw to see usage.").font(OpenClawType.body) }
+                GatewayUnavailableView(
+                    systemImage: "gauge.with.dots.needle.33percent",
+                    purpose: String(localized: "Usage shows tokens and cost for each model."),
+                    reload: { self.refresh += 1 })
+                    .listRowBackground(Color.clear)
             }
         }
-        .listStyle(.insetGrouped)
         .tint(Color.primary)
         .navigationTitle(self.agentID.map { self.names.agent($0) } ?? String(localized: "Usage"))
-        .safeAreaBar(edge: .top) {
-            if self.connected, self.agentID == nil {
-                Picker(selection: self.$tab) {
-                    Text("Usage").font(OpenClawType.subhead).tag(Tab.usage)
-                    Text("Plan limits").font(OpenClawType.subhead).tag(Tab.limits)
-                } label: { Text("Usage view").font(OpenClawType.subhead) }
-                    .pickerStyle(.segmented).padding(.horizontal, 16).padding(.bottom, 8)
-                    .accessibilityIdentifier("Usage.Tab")
-            }
-        }
         .toolbar {
             if let headerSidebarAction {
                 OpenClawSidebarToolbarItem(action: headerSidebarAction, placement: .topBarLeading)
@@ -130,7 +129,7 @@ struct NativeUsageScreen: View {
         }
         .task(id: PlanKey(connected: self.connected, refresh: self.refresh)) {
             async let plans: Void = self.loadPlans()
-            async let names: Void = self.loadModelNames()
+            async let names: Void = self.trackModelNames()
             _ = await (plans, names)
         }
         .refreshable {
@@ -170,6 +169,15 @@ struct NativeUsageScreen: View {
                 title: String(localized: "Usage"),
                 onClose: { self.showDashboard = false })
         }
+    }
+
+    private var tabs: some View {
+        Picker(selection: self.$tab) {
+            Text("Usage").font(OpenClawType.subhead).tag(Tab.usage)
+            Text("Plan limits").font(OpenClawType.subhead).tag(Tab.limits)
+        } label: { Text("Usage view").font(OpenClawType.subhead) }
+            .pickerStyle(.segmented)
+            .accessibilityIdentifier("Usage.Tab")
     }
 
     @ViewBuilder private var usage: some View {
@@ -218,7 +226,7 @@ struct NativeUsageScreen: View {
     /// Names the report does not carry, resolved from what the app already knows.
     private var names: NativeUsageNames {
         var names = self.knownNames
-        names.models.merge(self.modelNames) { _, new in new }
+        names.models = names.models ?? self.modelNames
         for agent in self.appModel.gatewayAgents {
             names.agents[agent.id] = AgentIdentityPresentation.displayName(for: agent)
         }
@@ -328,6 +336,32 @@ struct NativeUsageScreen: View {
         self.previous = result.totals
     }
 
+    private func trackModelNames() async {
+        guard self.connected else { return }
+        if self.agentID != nil {
+            if self.knownNames.models == nil {
+                await self.loadModelNames()
+            }
+            return
+        }
+        let subscription = await appModel.operatorSession.makeServerEventSubscription(matching: { frame in
+            switch frame.event {
+            case "chat.metadata.changed", "config.changed", "seqGap": true
+            default: false
+            }
+        })
+        defer { subscription.cancel() }
+        await self.loadModelNames()
+        for await frame in subscription.events {
+            guard !Task.isCancelled else { return }
+            if frame.event == "seqGap" || OpenClawChatGatewayPayloadCodec.event(from: frame)?
+                .refreshesModelCatalog(forAgentID: nil) == true
+            {
+                await self.loadModelNames()
+            }
+        }
+    }
+
     /// Catalog names for the Models list. Without them the list shows model IDs.
     private func loadModelNames() async {
         guard self.connected else { return }
@@ -337,7 +371,8 @@ struct NativeUsageScreen: View {
             try Task.checkCancellation()
             self.modelNames = catalog.names
         } catch {
-            // The IDs remain readable; a missing catalog is not worth an error on this screen.
+            guard !Task.isCancelled else { return }
+            self.modelNames = nil
         }
     }
 

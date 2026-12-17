@@ -36,20 +36,15 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
   const progress = "Original task is working.";
   const runId = await start("Start the original task.", progress);
   await page.locator(".chat-bubble").getByText(progress, { exact: true }).waitFor();
-  const abortMethod = scenario === "command" ? "sessions.abort" : "chat.abort";
-  await gateway.deferNext(abortMethod);
+  await gateway.deferNext("sessions.abort");
   if (scenario === "command") {
     await composer.fill("/stop");
     await composer.press("Enter");
   } else {
     await stop.click();
   }
-  const abort = await gateway.waitForRequest(abortMethod);
-  expect(abort.params).toEqual(
-    scenario === "command"
-      ? { key: sessionKey, clearQueued: true, userInitiated: true }
-      : { sessionKey, runId, userInitiated: true },
-  );
+  const abort = await gateway.waitForRequest("sessions.abort");
+  expect(abort.params).toEqual({ key: sessionKey, userInitiated: true });
 
   if (scenario !== "current") {
     await emitReply(runId, "aborted", progress);
@@ -67,13 +62,7 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
     ? "Stopped, but a reply could not be saved to history. Copy any visible text before leaving this chat."
     : "The original Stop acknowledgement failed.";
   if (saveWarning) {
-    await gateway.resolveDeferred(
-      abortMethod,
-      scenario === "command"
-        ? { status: "aborted", abortedRunId: runId }
-        : { aborted: true, runIds: [runId] },
-    );
-    // The stopped run's producer reports a failed partial save as a chat error event.
+    await gateway.resolveDeferred("sessions.abort", { status: "aborted", abortedRunId: runId });
     await gateway.emitGatewayEvent("chat", {
       sessionKey,
       runId,
@@ -82,9 +71,8 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
       stopReason: "aborted-partial-persistence-failed",
     });
   } else {
-    await gateway.rejectDeferred(abortMethod, { code: "UNAVAILABLE", message: notice });
+    await gateway.rejectDeferred("sessions.abort", { code: "UNAVAILABLE", message: notice });
   }
-  // A replacement must remain unchanged after the old response's promise handlers.
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {
@@ -100,7 +88,7 @@ async function verifyStopResponse(page: Page, scenario: (typeof scenarios)[numbe
   expect(await composer.inputValue()).toBe("Keep this next-message draft.");
   await composer.fill("");
   await stop.waitFor({ state: saveWarning ? "detached" : "visible" });
-  expect(await gateway.getRequests(abortMethod)).toEqual([abort]);
+  expect(await gateway.getRequests("sessions.abort")).toEqual([abort]);
   expect(await gateway.getRequests("chat.send")).toHaveLength(scenario === "replacement" ? 2 : 1);
 }
 

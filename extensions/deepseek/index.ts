@@ -21,7 +21,6 @@ export default defineSingleProviderPluginEntry({
   description: "Bundled DeepSeek provider plugin",
   manifest,
   register(api) {
-    // Search reads the prepared credential from each request, not registration config.
     api.registerReload({ hotPrefixes: ["plugins.entries.deepseek.config.webSearch.apiKey"] });
     api.registerWebSearchProvider(createDeepSeekWebSearchProvider());
   },
@@ -30,10 +29,18 @@ export default defineSingleProviderPluginEntry({
     docsPath: "/providers/deepseek",
     manifestAuth: { applyConfig: applyDeepSeekConfig },
     catalog: {
-      discoveryMode: "strict",
-      buildProvider: buildDeepSeekProvider,
-      buildStaticProvider: buildDeepSeekProvider,
-      liveModelDiscovery: true,
+      run: async (ctx) => {
+        const { buildOpenAICompatibleProviderCatalog } =
+          await import("openclaw/plugin-sdk/provider-catalog-live-runtime");
+        return buildOpenAICompatibleProviderCatalog({
+          ctx,
+          providerId: PROVIDER_ID,
+          discoveryMode: "strict",
+          buildProvider: buildDeepSeekProvider,
+          manifestModelDefaults: ctx.manifestModelDefaults,
+        });
+      },
+      staticRun: async (ctx) => ({ provider: buildDeepSeekProvider(ctx.manifestModelDefaults) }),
     },
     augmentModelCatalog: ({ config }) =>
       readConfiguredProviderCatalogEntries({
@@ -47,6 +54,7 @@ export default defineSingleProviderPluginEntry({
       dropReasoningFromHistory: false,
     }),
     ...buildProviderToolCompatFamilyHooks("deepseek"),
+    resolveRequestOutputTokens: (_model, _options, transportLimit) => transportLimit,
     wrapStreamFn: (ctx) => createDeepSeekV4ThinkingWrapper(ctx.streamFn, ctx.thinkingLevel),
     isModernModelRef: ({ modelId }) => isDeepSeekV4ModelId(modelId),
     resolveUsageAuth: (ctx) => resolveProviderUsageApiKeyAuth(ctx, [ctx.env.DEEPSEEK_API_KEY]),

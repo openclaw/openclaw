@@ -1,5 +1,3 @@
-// QA Lab proof: models the ChatGPT account lists run on the default Codex harness, exactly as the
-// picker offers them. Catalog rows come only from fixture HTTP and app-server responses.
 import { once } from "node:events";
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
@@ -16,11 +14,8 @@ import {
   createCodexReceiptClient,
 } from "./codex-product.test-support.js";
 
-/** Listed by the account only; absent from every static OpenAI route list. */
 const ACCOUNT_ONLY_MODEL = "gpt-account-only-fixture";
-/** The manifest names only its Platform row; the account lists the ChatGPT row. */
 const DAYBREAK_MODEL = "gpt-daybreak-blue-latest";
-/** Known dual-route control. */
 const DUAL_ROUTE_MODEL = "gpt-6-sol";
 const ACCOUNT_MODELS = [ACCOUNT_ONLY_MODEL, DAYBREAK_MODEL, DUAL_ROUTE_MODEL];
 const PLATFORM_MODELS = [DAYBREAK_MODEL, DUAL_ROUTE_MODEL];
@@ -63,7 +58,6 @@ afterEach(async () => {
   instance = undefined;
 });
 
-/** Serves the ChatGPT and Platform model lists the preload routes to this loopback origin. */
 async function startModelListFixture() {
   const server = createServer((request, response) => {
     const requestPath = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
@@ -113,7 +107,6 @@ async function startRouteGateway(credentials: Credentials) {
   const root = tempDirs.make("codex-route-");
   const clockFile = path.join(root, "clock-offset");
   await fs.writeFile(clockFile, "0");
-  // Routes the real openai catalog hook, including inside the catalog worker, to the fixture.
   const preload = new URL("./quota-reset-preload.mjs", import.meta.url);
   preload.searchParams.set("fixture", modelLists.baseUrl);
   preload.searchParams.set("clock", clockFile);
@@ -152,7 +145,6 @@ async function startRouteGateway(credentials: Credentials) {
   if (credentials !== "chatgpt") {
     profiles[API_KEY_PROFILE_ID] = { type: "api_key", provider: "openai", key: API_KEY };
   }
-  // Like a fresh sign-in: stored profiles, no explicit auth order.
   await gateway.state.writeAuthProfiles({ version: 1, profiles });
   await gateway.startGateway();
   return {
@@ -170,7 +162,6 @@ async function runRouteTurns(params: {
   const { gateway, appServerLog } = await startRouteGateway(params.credentials);
   const client = await connectGatewayStatusClient(gateway);
   try {
-    // The picker path publishes the account catalog; turns admit against what it showed.
     const listed = await client.request<{
       models?: Array<{ id?: string; provider?: string; available?: boolean }>;
     }>("models.list", { agentId: "main", refresh: true }, { timeoutMs: REQUEST_TIMEOUT_MS });

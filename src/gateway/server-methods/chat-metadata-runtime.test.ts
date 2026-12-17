@@ -206,7 +206,6 @@ describe("gateway chat metadata runtime", () => {
     try {
       await harness.refresh();
       onChanged.mockClear();
-      // Materialization publications can retain both the runtime and catalog objects.
       harness.runtime.invalidate();
       await harness.refresh();
       expect(onChanged).toHaveBeenCalledExactlyOnceWith({
@@ -493,7 +492,6 @@ describe("gateway chat metadata runtime", () => {
       skills: { allowBundled: ["fixture"] },
       browser: { enabled: false },
     });
-    // The config reload owner always publishes completed skill eligibility.
     harness.setSkillsVersion(2);
     await harness.refresh();
     expect(onChanged).toHaveBeenCalledExactlyOnceWith({

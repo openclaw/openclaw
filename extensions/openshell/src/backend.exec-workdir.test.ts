@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { expectDefined } from "@openclaw/normalization-core";
+import * as workspaceRuntime from "openclaw/plugin-sdk/agent-workspace-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { SandboxBackendHandle } from "openclaw/plugin-sdk/sandbox";
 import * as securityRuntime from "openclaw/plugin-sdk/security-runtime";
@@ -23,7 +24,10 @@ import {
   expectFiles,
   writeFiles,
 } from "./openshell-fs.test-support.js";
-import { createOpenShellBackendSandboxConfig } from "./openshell.test-support.js";
+import {
+  createOpenShellBackendSandboxConfig,
+  trustedOpenShellRuntimeOutput,
+} from "./openshell.test-support.js";
 
 beforeAll(installOpenShellBackendMocks);
 afterAll(uninstallOpenShellBackendMocks);
@@ -51,6 +55,7 @@ async function createBackend(
     ...config
   } = params;
   const factory = createFactory({
+    config: {},
     pluginConfig: resolveOpenShellPluginConfig(config),
   });
   const backend = await factory({
@@ -103,7 +108,6 @@ async function withExec(
 
 function startExec(backend: SandboxBackendHandle, command = "true") {
   const pending = prepare(backend, command);
-  // Observe failures immediately, including when an earlier assertion starts cleanup.
   void pending.catch(() => {});
   let finalization: Promise<void> | undefined;
   const finish = () =>
@@ -150,7 +154,6 @@ function createBridge(
 async function createAdoptedRemoteBackend(probeStdout = "1\n", skillsWorkspaceDir?: string) {
   const workspaceDir = await createWorkspace("remote-seed");
   await writeFiles(workspaceDir, { "seed.txt": "seed" });
-  // A successful get adopts the sandbox left by the previous gateway process.
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
     sshResult(String(remoteCommand).includes("ls -A") ? probeStdout : ""),
   );
@@ -160,7 +163,11 @@ async function createAdoptedRemoteBackend(probeStdout = "1\n", skillsWorkspaceDi
   });
 }
 
-const cliResult = (stdout = "", stderr = "", code = 0) => ({ stdout, stderr, code });
+const cliResult = (stdout = trustedOpenShellRuntimeOutput(), stderr = "", code = 0) => ({
+  stdout,
+  stderr,
+  code,
+});
 const sshResult = (stdout = "") => ({
   stdout: Buffer.from(stdout),
   stderr: Buffer.alloc(0),
@@ -320,6 +327,22 @@ it.each([
     expectNoRemoteWork();
   },
 );
+
+it("validates a Unicode workdir against the host's actual lookup", async () => {
+  const { workspaceDir, backend } = await createRoots("agent:validation:unicode");
+  for (const name of ["hooks", "hookſ"]) {
+    await fs.mkdir(path.join(workspaceDir, name, "nested"), { recursive: true });
+  }
+  const [protectedEntry, candidate] = await Promise.all([
+    fs.lstat(path.join(workspaceDir, "hooks")),
+    fs.lstat(path.join(workspaceDir, "hookſ")),
+  ]);
+  const aliases = protectedEntry.dev === candidate.dev && protectedEntry.ino === candidate.ino;
+  await expect(backend.validateWorkdir?.("/sandbox/hookſ/nested")).resolves.toBe(
+    aliases ? null : "/sandbox/hookſ/nested",
+  );
+  expectNoRemoteWork();
+});
 
 it.runIf(process.platform !== "win32")(
   "rejects a workdir omitted from the authoritative overlapping root",
@@ -509,7 +532,6 @@ it("reserves both workspace keys while waiting without blocking independent work
       const canonicalPath = await canonicalize(...args);
       const admitted = admissions.get(args[0]);
       if (admitted) {
-        // Resume the test after the real caller's path continuation reserves its keys.
         queueMicrotask(() => admitted.resolve());
       }
       return canonicalPath;
@@ -539,14 +561,12 @@ it("reserves both workspace keys while waiting without blocking independent work
     await unrelated.finish();
     await held.finish();
     await waiting.pending;
-    // Repeated completed-token cleanup must not release the successor's lease.
     await finalize(first, firstExec.finalizeToken);
     expectRuntimeLookups(first, independent, second);
     await waiting.finish();
     await later.pending;
     expectRuntimeLookups(first, independent, second, third);
   } finally {
-    // Start every finalizer together: either historical admission order can otherwise deadlock.
     cleanupResults = await Promise.allSettled(cleanups.map((finish) => finish()));
     pathSpy.mockRestore();
   }
@@ -617,6 +637,37 @@ it("refreshes materialized skills once per handle, not between remote operations
   });
 });
 
+it("does not replay a completed seed after provenance settlement fails", async () => {
+  const workspaceDir = await createWorkspace("settled-seed");
+  await writeFiles(workspaceDir, { "seed.txt": "initial seed" });
+  let seeded = false;
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
+    sshResult(String(remoteCommand).includes("ls -A") ? (seeded ? "1\n" : "0\n") : ""),
+  );
+  cliMocks.runOpenShellCli.mockImplementation(async (params) => {
+    if (params.args[1] === "upload") {
+      seeded = true;
+    }
+    return cliResult();
+  });
+  const backend = await createBackend("agent:seed-settlement", workspaceDir, { mode: "remote" });
+  const settlement = vi
+    .spyOn(workspaceRuntime, "withAgentWorkspaceMemoryCopy")
+    .mockImplementationOnce(async ({ publish }) => {
+      await publish();
+      throw new Error("copy settlement unavailable");
+    });
+  try {
+    await expect(prepare(backend)).rejects.toThrow("copy settlement unavailable");
+    const uploads = seedUploadCalls().length;
+    expect(uploads).toBeGreaterThan(0);
+    await withExec(backend);
+    expect(seedUploadCalls()).toHaveLength(uploads);
+  } finally {
+    settlement.mockRestore();
+  }
+});
+
 it("serializes initial seed publication across handles without serializing later commands", async () => {
   const first = await createAdoptedRemoteBackend("0\n");
   const second = await createAdoptedRemoteBackend();
@@ -660,7 +711,6 @@ it("serializes initial seed publication across handles without serializing later
       args: expect.arrayContaining([expect.stringMatching(/\/seed\.txt$/), "/sandbox/"]),
     });
   } finally {
-    // An assertion or preparation failure must not leave work using a deleted workspace.
     releaseSeed.resolve();
     try {
       await held.finish();

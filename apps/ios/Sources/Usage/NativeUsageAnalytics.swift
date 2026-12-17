@@ -261,7 +261,7 @@ struct NativeUsageAnalytics: View {
             avatar
                 .foregroundStyle(.primary)
                 .frame(width: 30, height: 30)
-                .background(Color(uiColor: .systemBackground), in: Circle())
+                .background(OpenClawBrand.canvas, in: Circle())
                 .overlay { Circle().strokeBorder(Color(uiColor: .separator), lineWidth: 0.5) }
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
@@ -421,7 +421,7 @@ private struct NativeUsageShareFill: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Color(uiColor: .secondarySystemGroupedBackground)
+        OpenClawBrand.pageRow
             .overlay(alignment: .leading) {
                 GeometryReader { proxy in
                     Color(uiColor: .tertiarySystemFill)

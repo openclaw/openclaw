@@ -16,17 +16,11 @@ const SOURCE_FENCE_REVOKED = 3;
 
 export type SqliteSourceFenceOwner = {
   identity: SqliteSourceFenceIdentity;
-  /** Must abort synchronously on owner/config/caller revocation, including during preparation. */
   signal: AbortSignal;
   assertCurrent(): void;
-  /** Enroll native settlement in this physical owner's drain before any reservation. */
   retain(operation: RetainedWorkerTransactionAdmission): void;
 };
 
-/**
- * Each dispatch gets one revocable acceptance decision. Once accepted, the broker
- * retains native settlement; cancellation cannot release SQLite reservations.
- */
 export function createSqliteSourceFenceAdmission(options: {
   destination: SqliteSourceFenceOwner;
   sources: readonly SqliteSourceFenceOwner[];
@@ -106,8 +100,6 @@ export function createSqliteSourceFenceAdmission(options: {
           );
         }
         assertCurrent();
-        // Publish the final duration through shared memory before the READY decision.
-        // The worker already holds its cloned attachment by this point.
         Atomics.store(
           new BigInt64Array(attachment.remainingNs),
           0,

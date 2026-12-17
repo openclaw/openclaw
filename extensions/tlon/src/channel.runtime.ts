@@ -1,4 +1,3 @@
-import crypto from "node:crypto";
 import type {
   ChannelAccountSnapshot,
   ChannelGatewayContextV2,
@@ -10,11 +9,7 @@ import { monitorTlonProvider } from "./monitor/index.js";
 import { formatTargetHint, normalizeShip, parseTlonTarget } from "./targets.js";
 import { resolveTlonAccount } from "./types.js";
 import { authenticate } from "./urbit/auth.js";
-import { pokeUrbitChannel } from "./urbit/channel-ops.js";
-import {
-  normalizeUrbitCookie,
-  ssrfPolicyFromDangerouslyAllowPrivateNetwork,
-} from "./urbit/context.js";
+import { ssrfPolicyFromDangerouslyAllowPrivateNetwork } from "./urbit/context.js";
 import { urbitFetch } from "./urbit/fetch.js";
 import {
   buildMediaStory,
@@ -22,6 +17,7 @@ import {
   sendDmWithStory,
   sendGroupMessageWithStory,
 } from "./urbit/send.js";
+import { UrbitSSEClient } from "./urbit/sse-client.js";
 import { markdownToStory } from "./urbit/story.js";
 import { uploadImageFromUrl } from "./urbit/upload.js";
 export { tlonSetupWizard } from "./setup-surface.js";
@@ -90,26 +86,16 @@ async function sendTlonOutbound(params: ChannelOutboundContext, kind: "text" | "
     ssrfPolicy,
     beforeRequest: assertDirectAdapterHandoff,
   });
-  const channelId = `${Math.floor(Date.now() / 1000)}-${crypto.randomUUID()}`;
   const shipName = ship.replace(/^~/, "");
+  const client = new UrbitSSEClient(url, cookie, { ship: shipName, ssrfPolicy });
   const api = {
     poke: async (pokeParams: { app: string; mark: string; json: unknown }) => {
       assertDirectAdapterHandoff?.();
       await onPlatformSendDispatch?.();
-      return await pokeUrbitChannel(
-        {
-          baseUrl: url,
-          channelId,
-          ship: shipName,
-          cookie: normalizeUrbitCookie(cookie),
-          ssrfPolicy,
-        },
-        {
-          ...pokeParams,
-          auditContext: "tlon-poke",
-          beforeRequest: assertDirectAdapterHandoff,
-        },
-      );
+      return await client.poke({
+        ...pokeParams,
+        beforeRequest: assertDirectAdapterHandoff,
+      });
     },
   };
   const fromShip = normalizeShip(account.ship);

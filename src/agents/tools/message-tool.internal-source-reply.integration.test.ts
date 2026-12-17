@@ -1,5 +1,3 @@
-// Integration coverage for real cron message authority and targetless WebChat
-// replies through the internal source-reply sink and embedded-run payload projection.
 import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
@@ -48,7 +46,6 @@ import { createSandboxTestContext } from "../sandbox/test-fixtures.js";
 import { createMessageTool } from "./message-tool-execution.js";
 import { withCronMessageRun } from "./message-tool.cron.test-support.js";
 
-// Internal WebChat sends have no external channels to discover.
 const INTERNAL_SOURCE_CATALOG = {
   version: 0,
   channels: [],
@@ -492,6 +489,54 @@ describe("WebChat message tool internal source reply", () => {
     );
   });
 
+  it("delivers a PDF explicitly addressed to the current WebChat session", async () => {
+    await withOpenClawTestState({ layout: "state-only", prefix: "webchat-pdf-" }, async (state) => {
+      const { stateDir, workspaceDir } = state;
+      const sessionKey = "agent:main:telegram:direct:123";
+      const sessionId = "print-proof-session";
+      const storePath = state.statePath("agents", "main", "sessions", "sessions.json");
+      const scope = { agentId: "main", sessionKey, sessionId, storePath };
+      await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+      await fs.mkdir(workspaceDir, { recursive: true });
+      const media = path.join(workspaceDir, "print-proof.pdf");
+      await fs.writeFile(media, "%PDF-1.4\n%%EOF\n");
+      const tool = createCurrentSourceMessageTool({
+        workspaceDir,
+        agentSessionKey: sessionKey,
+        currentChannelId: sessionKey,
+        sessionId,
+      });
+      const send = { action: "send", media, target: sessionKey };
+      for (const [id, route] of Object.entries({
+        "other-session": { target: "agent:main:dashboard:other" },
+        "explicit-thread": { thread_id: "other-thread" },
+        "explicit-reply": { reply_to: "other-message" },
+      })) {
+        await expect(tool.execute(id, { ...send, channel: "webchat", ...route })).rejects.toThrow(
+          'Unknown channel "webchat"',
+        );
+      }
+      await tool.execute("target-only", send);
+      await tool.execute("with-channel", { ...send, channel: "webchat" });
+      const attachments = (await loadTranscriptEvents(scope))
+        .map(readTranscriptEventMessage)
+        .flatMap(readAssistantDisplayContent)
+        .filter((block) => block.type === "attachment")
+        .map((block) => asOptionalRecord(block.attachment));
+      expect(attachments).toHaveLength(2);
+      for (const attachment of attachments) {
+        expect(attachment).toMatchObject({ label: "print-proof.pdf", mimeType: "application/pdf" });
+        await expect(
+          resolveManagedOutgoingMediaArtifactDownload({
+            ...scope,
+            artifactId: String(attachment?.artifactId),
+            stateDir,
+          }),
+        ).resolves.toMatchObject({ type: "file", title: "print-proof.pdf" });
+      }
+    });
+  });
+
   it("publishes the final workspace HTML as a durable attachment without granting automatic publication", async () => {
     await withOpenClawTestState(
       { layout: "state-only", prefix: "message-tool-source-html-" },
@@ -538,7 +583,6 @@ describe("WebChat message tool internal source reply", () => {
           message: "Implementation plan attached.",
           media: report,
         });
-        // Reload the persisted display record after the mutable source has disappeared.
         await fs.rm(report);
         const assistants = (await loadTranscriptEvents(scope))
           .map(readTranscriptEventMessage)
@@ -890,7 +934,6 @@ describe("WebChat message tool internal source reply", () => {
                 );
               }
               if (outcome === "conflicting-writer") {
-                // Another writer wins after the source-reply owner's initial lookup.
                 await append({
                   ...params,
                   eventId: "winning-message",
@@ -924,7 +967,6 @@ describe("WebChat message tool internal source reply", () => {
                       withTranscriptWrite: (run) =>
                         lifecycle.withTranscriptWrite(async () => {
                           const result = await run();
-                          // This is an actual nested lifecycle failure after the transcript commits.
                           void lifecycle
                             .withTranscriptWrite(() => {
                               throw new Error("nested drain failed");

@@ -11,16 +11,19 @@ waived by success on another surface.
 packaging or publish gate: npm preflight, prepack, `release-check`, and
 `release:prep` never consult live npm dist-tags, so another release moving
 `latest` or `beta` cannot invalidate a validated candidate. Refresh it on
-`main` (stable closeout or a normal PR) from every release in the supported
+`main` (stable closeout or a normal PR) by appending missing releases in the supported
 upgrade window with `pnpm update:compat:gen --registry-release <version>`,
-repeating `--registry-release` for every supported version. This mode downloads
+repeating `--registry-release` only for missing versions. Keep recorded rows intact:
+regeneration can restore deliberately pruned aliases. The generator downloads
 the exact registry tarball URL, verifies its published `dist.integrity`, and
 unpacks it without npm installation or freshness policy. For an already
 downloaded and verified artifact, use
 `--release '<unpacked-dir>=<verified-integrity>'`; both input modes may be mixed.
-Generation replaces the recorded set:
-keep empty entries, drop expired versions and their historical corrections, and
-never hand-edit recorded origins. Build the candidate with `pnpm build`, then run
+Generation appends; omission never retires a release. Keep empty entries. When a
+version leaves the supported window, separately run `pnpm update:compat:gen
+--expire-release <version>` (repeat the flag for each expired version) and remove
+its obsolete recorder corrections. Never hand-edit surviving origins.
+Build the candidate with `pnpm build`, then run
 `pnpm update:compat:check`: it validates every recorded bridge against that
 checkout's `dist` without modifying build output, then reports npm
 `latest`/`beta`/`extended-stable` coverage. Repeat the generation arguments with
@@ -67,6 +70,9 @@ same commit when it contains final notes; the same successful full parent
 qualifies that source and its exact publication bytes. Only a later
 CHANGELOG-only descendant may reuse earlier product evidence through the
 changelog-only policy, while qualifying its changed package bytes.
+
+Core npm preflight blocks packaging if the full public Plugin SDK declaration
+graph exceeds its size budget. It reports the measured size, budget, and overage.
 
 `release:fast-pretag-check` protects package-root README, plugin-local runtime,
 and npm/ClawHub metadata contracts. Fix real packaging defects before tagging.
@@ -115,7 +121,7 @@ Anthropic keys; missing either blocks those lanes, never print their values.
 The bundled Chrome MCP artifact checker selects a trusted, exact patch-byte
 contract from the candidate's declared dependency pin and requires the bundled
 manifest to match it. The supported contracts are `1.8.0` (shipped in
-`v2026.9.6` at `eb377ac59e6c9fd6c7705028034812becf00271b`) and `1.9.0`.
+`v2026.9.6`) and `1.9.0`.
 Both retain their original runtime hashes, required assets, ESM manifest, and
 bundled CLI resolution checks. Ranges, unknown versions, mixed contracts, and
 artifact-supplied hash tables cannot authorize a payload. Retain the `1.8.0`
@@ -142,8 +148,8 @@ FRV `normalCi` Windows Node shards and all other unwaived hard-gate failures
 block. Only the exact checked-in operator grants may accept a failed job;
 preserve their explicit scope. Default new approved job waivers to the exact
 release version, child role, and job for all future FRV runs, attempts, and
-candidates of that release. Do not bind ordinary waivers to the diagnostic run
-or candidate. Attempt-specific waivers are only for exceptionally high-risk
+candidates of that release. Do not bind ordinary waivers to the run that surfaced
+the failure or to one candidate. Attempt-specific waivers are only for exceptionally high-risk
 cases with an explicitly limited approval; document the risk and honor any
 operator-requested narrower scope. Decide blocker or flake for every failure,
 rerun flakes on the same Release SHA at most twice, and file a fix-in-parallel
@@ -235,9 +241,6 @@ On targets with staged checks, rerun `lint-extensions` with its worker settings.
 CI=true OPENCLAW_LOCAL_CHECK=0 OPENCLAW_OXLINT_SHARD_CONCURRENCY=1 \
   node --import tsx scripts/run-oxlint-shards.mts --only=extensions
 ```
-
-That stage [caught an invalid Promise aggregation](https://github.com/openclaw/openclaw/actions/runs/45346835361/job/138283524117)
-in a [release test](https://github.com/openclaw/openclaw/commit/9e93dae531c8c114520a6343c70422c81771fec7).
 
 The `types` stage runs `pnpm check --include-test-types --include-architecture --stage typecheck`.
 On targets without `--stage` or `--only`, `guards` runs the complete

@@ -430,8 +430,6 @@ function formatGeneratedTypeScript(repoRoot: string, root: string): void {
   }
 }
 
-// Sort typed-object arrays for schema keywords whose item order does not affect
-// payload validity; preserve order everywhere else, especially prefixItems.
 const typeSortedSchemaArrayKeys = new Set(["anyOf", "enum", "oneOf", "required"]);
 
 export function canonicalizeCodexAppServerProtocolJson(
@@ -487,8 +485,6 @@ export function formatCodexAppServerProtocolJsonText(text: string): string {
       continue;
     }
 
-    // Keep definition changes line-local while avoiding pretty-printing the
-    // same nested schema scaffolding across thousands of generated lines.
     lines.push(`  ${label}: {`);
     const definitions = Object.entries(value);
     for (const [definitionIndex, [name, definition]] of definitions.entries()) {
@@ -501,11 +497,6 @@ export function formatCodexAppServerProtocolJsonText(text: string): string {
   return lines.join("\n");
 }
 
-/**
- * Factors definitions shared by the selected Codex schemas into one generated
- * document. Each compact schema remains standard JSON Schema by referencing
- * that sibling document; consumers can expand it back to the upstream shape.
- */
 export function compactCodexAppServerProtocolJsonSchemas(
   schemas: ReadonlyMap<string, unknown>,
 ): Map<string, unknown> {
@@ -559,7 +550,6 @@ export function compactCodexAppServerProtocolJsonSchemas(
   return compacted;
 }
 
-/** Reconstructs one compact schema exactly as emitted by the pinned exporter. */
 export function expandCodexAppServerProtocolJsonSchema(params: {
   schema: unknown;
   schemaPath: string;

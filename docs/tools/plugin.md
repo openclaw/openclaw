@@ -126,13 +126,13 @@ bundled, official external, and source-only plugins, see
 | local path  | You are developing or testing a plugin on the same machine                     | `openclaw plugins install --link ./my-plugin`                  |
 | marketplace | You are installing a Claude-compatible marketplace plugin                      | `openclaw plugins install <plugin> --marketplace <source>`     |
 
-Bare plugin ids without a version or tag are shortcuts: an id that matches a
-bundled plugin uses that bundled source, and an official external plugin id uses
-the official package catalog. All package names, including `@openclaw/*`, and
-versioned or tagged specs install through ClawHub, with no automatic npm fallback.
+An unscoped bare name uses the local path if it exists. Otherwise, a bare
+bundled plugin id selects the bundled copy, and an official external plugin id
+uses the official package catalog. Other package specs, including scoped names
+like `@openclaw/discord`, install through ClawHub with no automatic npm fallback.
 Use `npm:@openclaw/<plugin>@<version>` to install directly from npm. Use `clawhub:`, `npm:`,
 `git:`, or `npm-pack:` to select the source explicitly. See
-[`openclaw plugins`](/cli/plugins#install) for the full command contract.
+[Sources and locators](/cli/plugins/install#sources-and-locators) for scoped package and local path examples.
 
 For npm installs, unpinned specs and `@latest` choose the newest stable
 package that advertises compatibility with this OpenClaw build. If npm's
@@ -236,14 +236,18 @@ Key policy rules:
 When `plugins.allow` is unset and non-bundled plugins are auto-discovered from
 the workspace or global plugin roots, startup logs
 `plugins.allow is empty; discovered non-bundled plugins may auto-load: ...`
-with the discovered plugin ids and, for short lists, a minimal `plugins.allow`
-snippet. Run [`openclaw plugins list --enabled --verbose`](/cli/plugins#list)
+with the discovered plugin ids. For short lists, it includes an example setting
+`plugins.entries.<id>.enabled` to `true` without restricting bundled plugins.
+Truncated lists omit the example. The warning also explains that a non-empty
+`plugins.allow` restricts bundled plugins, so include the bundled ids you want to
+keep enabled when using an allowlist.
+
+Run [`openclaw plugins list --enabled --verbose`](/cli/plugins#list)
 or [`openclaw plugins inspect <id>`](/cli/plugins#inspect) on the listed
-plugin id before copying trusted plugins into `openclaw.json`. The same
-trust-pinning applies when diagnostics say a plugin loaded
-`without install/load-path provenance`: inspect that plugin id, then pin it in
-`plugins.allow` or reinstall from a trusted source so OpenClaw records install
-provenance.
+plugin id before explicitly enabling trusted plugins in `openclaw.json`.
+When diagnostics say a plugin loaded `without install/load-path provenance`,
+inspect that plugin id, then pin it in `plugins.allow` or reinstall from a trusted
+source so OpenClaw records install provenance.
 
 Run `openclaw doctor` or `openclaw doctor --fix` when config validation
 reports stale plugin ids, allowlist/tool mismatches, or legacy bundled plugin

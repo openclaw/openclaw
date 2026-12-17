@@ -76,7 +76,7 @@ describe("users model-account connection lifecycle", () => {
       expect(invalid).toHaveBeenCalledWith(true, {
         status: "pending",
         step: pending.step,
-        error: expect.any(String),
+        error: "That answer is not valid. Check the sign-in instructions and try again.",
       });
       expect(JSON.stringify(invalid.mock.calls)).not.toContain("secret-invalid");
       expect(registerSecretValueForRedaction).toHaveBeenCalledWith("secret-invalid");
@@ -179,29 +179,52 @@ describe("users model-account connection lifecycle", () => {
     expect(writes).toEqual([credential]);
   });
 
-  it("observes the next provider step after a manual prompt is retired", async () => {
+  it("gives stale answers guidance only when the current step has instructions", async () => {
     const manual = new AbortController();
+    const showNext = createDeferredCore();
     runAuth.mockImplementationOnce(async (ctx) => {
       await ctx.prompter
         .text({ message: "Manual input", sensitive: true, signal: manual.signal })
         .catch(() => undefined);
+      await showNext.promise;
       await ctx.prompter.note("Browser authorization received", "Continue sign-in");
       return authorized;
     });
     const flow = await startFlow();
     const first = await status(flow);
+    const staleAnswer = { stepId: first.step.id, value: "stale" };
     manual.abort(new Error("Browser callback won"));
+    try {
+      const loading = await flowRpc("answer", flow, staleAnswer);
+      const prompter = runAuth.mock.calls[0]![0].prompter;
+      prompter.progress("Checking provider status…");
+      const progress = await status(flow);
+      const waiting = await flowRpc("answer", flow, staleAnswer);
+      expect(loading).toHaveBeenCalledWith(true, {
+        status: "pending",
+        error: "This step has changed.",
+      });
+      expect(progress.step).toMatchObject({
+        type: "progress",
+        message: "Checking provider status…",
+      });
+      expect(waiting).toHaveBeenCalledWith(true, {
+        status: "pending",
+        step: progress.step,
+        error: "This step has changed.",
+      });
+    } finally {
+      showNext.resolve();
+    }
     await vi.waitFor(async () =>
       expect(await status(flow)).toMatchObject({ status: "pending", step: { type: "note" } }),
     );
     const next = await status(flow);
     expect(next.step.id).not.toBe(first.step.id);
-    expect(
-      await flowRpc("answer", flow, { stepId: first.step.id, value: "stale" }),
-    ).toHaveBeenCalledWith(true, {
+    expect(await flowRpc("answer", flow, staleAnswer)).toHaveBeenCalledWith(true, {
       status: "pending",
       step: next.step,
-      error: expect.any(String),
+      error: "This step has changed. Follow the current sign-in instructions.",
     });
     expect(writes).toEqual([]);
     expect(await status(flow)).toEqual(next);
@@ -219,8 +242,6 @@ describe("users model-account connection lifecycle", () => {
           sensitive: true,
           signal: manual.signal,
           validate: () => {
-            // Browser completion retires the prompt before the service resumes
-            // from the Promise returned by the synchronous validator's answer.
             queueMicrotask(() => manual.abort(new Error("Browser callback won")));
             return "Rejected answer";
           },
@@ -327,7 +348,6 @@ describe("users model-account connection lifecycle", () => {
     } else {
       expect(exchange).toHaveResolved();
     }
-    // A merged-away owner cannot authorize even an observation of its old operation.
     const observer = createClient("profile-admin", ["operator.admin"]);
     if (change === "merge") {
       expect(await flowRpc("status", flow, {}, "profile-1", observer)).toHaveBeenCalledWith(
