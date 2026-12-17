@@ -17,7 +17,7 @@ const PACKAGE_PATTERN = /^@openclaw\/[a-z0-9][a-z0-9._-]*$/u;
 const VERSION_PATTERN = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
 const RECOVERY_CONFLICT = Symbol("recoveryConflict");
 
-export function formatClawHubRecoveryCommand({ attemptId, clawhubSource, reason, registry }) {
+function formatClawHubRecoveryCommand({ attemptId, clawhubSource, reason, registry }) {
   if (!isClawHubPublishAttemptId(attemptId)) {
     throw new Error("Invalid ClawHub publish attempt.");
   }
