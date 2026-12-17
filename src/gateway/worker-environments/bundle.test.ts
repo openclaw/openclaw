@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import path from "node:path";
+import { zstdCompressSync } from "node:zlib";
 import * as tar from "tar/raw";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -261,13 +264,35 @@ describe("worker bundle producer", () => {
       expect(path.basename(archive)).toBe(`${source.bundleHash}.tar.zst`);
       await fs.rm(path.join(packageRoot, "dist/worker"), { recursive: true });
       const prepare = () => producer(packageRoot, cacheDir).prepare();
-      const restored = await prepare();
-      expect(restored).toEqual({
-        ...source,
-        tarballPath: path.join(cacheDir, `${source.bundleHash}.tgz`),
-      });
-      await fs.copyFile(archive, restored.tarballPath);
-      expect(await prepare()).toEqual(restored);
+      const reads = vi.spyOn(fsSync, "createReadStream");
+      syncBuiltinESMExports();
+      const counts: number[] = [];
+      async function prepareAndCount() {
+        reads.mockClear();
+        const result = await prepare();
+        counts.push(reads.mock.calls.filter(([file]) => file === archive).length);
+        return result;
+      }
+      try {
+        const restored = await prepareAndCount();
+        expect(restored).toEqual({
+          ...source,
+          tarballPath: path.join(cacheDir, `${source.bundleHash}.tgz`),
+        });
+        expect(await prepareAndCount()).toEqual(restored);
+        await fs.copyFile(archive, restored.tarballPath);
+        expect(await prepareAndCount()).toEqual(restored);
+        expect(counts).toEqual([1, 1, 1]);
+      } finally {
+        reads.mockRestore();
+        syncBuiltinESMExports();
+      }
+      const wrongName = path.join(path.dirname(archive), `${"0".repeat(64)}.tar.zst`);
+      await fs.rename(archive, wrongName);
+      await expect(prepare()).rejects.toThrow(/manifest hash/);
+      await fs.writeFile(wrongName, zstdCompressSync(Buffer.alloc(1024 * 1024)));
+      await expect(prepare()).rejects.toThrow(/decompression ratio limit/);
+      await fs.rename(wrongName, archive);
       await fs.truncate(archive, 16);
       await expect(prepare()).rejects.toThrow();
       expect(await fs.readdir(cacheDir)).toEqual([`${source.bundleHash}.tgz`]);
