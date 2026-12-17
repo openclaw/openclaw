@@ -273,8 +273,12 @@ export async function assertLegacySharedWorkspaceRetired(
   const overlaps = (left: string, right: string) =>
     isPathInside(left, right) || isPathInside(right, left);
   const replacementRoot = (migration: SharedWorkspaceMigration) =>
-    resolveSandboxHostPathViaExistingAncestor(migration.rootDir) === canonicalRoot
-      ? migration.rootDir
+    resolveSandboxHostPathViaExistingAncestor(migration.rootDir) === canonicalRoot ||
+    (migration.runtime?.entry.sessionKey === "shared" &&
+      migration.runtime.entry.workspaceDir &&
+      resolveSandboxHostPathViaExistingAncestor(migration.runtime.entry.workspaceDir) ===
+        canonicalRoot)
+      ? params.rootDir
       : undefined;
   const relevant = (runtime: SharedWorkspaceRuntime, receipt?: SharedWorkspaceMigration) => {
     const recorded = [runtime.entry.workspaceDir, receipt?.rootDir].filter(

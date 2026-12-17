@@ -93,6 +93,7 @@ beforeEach(() => {
 async function retain(params: {
   index: number;
   rootDir: string;
+  recordedWorkspaceDir?: string;
   mountSources: string[];
   olderReceipt?: boolean;
   running?: boolean;
@@ -112,7 +113,7 @@ async function retain(params: {
       createdAtMs: params.index,
       lastUsedAtMs: params.index,
       image: "sandbox",
-      workspaceDir: params.rootDir,
+      workspaceDir: params.recordedWorkspaceDir ?? params.rootDir,
     },
   };
   await updateRegistry(runtime.entry);
@@ -333,4 +334,19 @@ it("inspects an older receipt's bind sources once per housekeeping inventory", a
   await admit(path.join(state.root, "a"), owner.assertCurrent, inventory);
   await admit(path.join(state.root, "b"), owner.assertCurrent, inventory);
   expect(inspections(id)).toHaveLength(4);
+});
+
+it("schedules settlement when the recorded shared parent is prepared after private-first retirement", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const parent = path.join(state.root, "managed");
+  const descendant = path.join(parent, "private-agent");
+  await retain({
+    index: 1,
+    rootDir: descendant,
+    recordedWorkspaceDir: parent,
+    mountSources: [parent],
+  });
+  const inventory = createSharedWorkspaceMigrationInventory();
+  await admit(parent, owner.assertCurrent, inventory);
+  expect(inventory.retainedRoots()).toEqual([parent]);
 });

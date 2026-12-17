@@ -627,6 +627,7 @@ function isSharedWorkspaceMigration(value: unknown): value is SharedWorkspaceMig
         !value.engineTarget.globalArgs.every((arg: unknown) => typeof arg === "string"))) ||
     (value.engineStore !== undefined && typeof value.engineStore !== "string") ||
     (value.pausedByMigration !== undefined && typeof value.pausedByMigration !== "boolean") ||
+    (value.archiveRecovery !== undefined && typeof value.archiveRecovery !== "boolean") ||
     (value.retainedName !== undefined && typeof value.retainedName !== "string") ||
     (value.retainedAtMs !== undefined && typeof value.retainedAtMs !== "number") ||
     (value.replacementReadyAtMs !== undefined && typeof value.replacementReadyAtMs !== "number") ||
@@ -680,6 +681,9 @@ export function writeSharedWorkspaceMigrationInDatabase(
   }
   if (prior?.phase === "completed") {
     return prior;
+  }
+  if (prior?.archiveRecovery) {
+    migration = { ...migration, archiveRecovery: true };
   }
   if (
     prior?.phase === "retained" &&

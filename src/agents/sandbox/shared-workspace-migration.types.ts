@@ -19,6 +19,7 @@ export type SharedWorkspaceMigration = {
   recoveryDirectory: string;
   files: SharedWorkspaceRecoveryFile[];
   pausedByMigration?: boolean;
+  archiveRecovery?: boolean;
   retainedName?: string;
   retainedAtMs?: number;
   replacementReadyAtMs?: number;

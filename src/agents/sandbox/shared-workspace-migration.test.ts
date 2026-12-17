@@ -1640,6 +1640,32 @@ it.each(["docker", "podman"] as const)(
   },
 );
 
+it.each(["docker", "podman"] as const)(
+  "keeps explicit %s archive recovery after an interrupted pending reset",
+  async (backend) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    owner.assertCurrent();
+    await registerLegacy("shared", backend);
+    vi.mocked(preserveSharedWorkspaceRuntime).mockImplementationOnce(
+      async ({ migration, recovered }) => {
+        expect(migration.archiveRecovery).toBe(true);
+        await recovered({ ...migration, phase: "pending", pausedByMigration: false, files: [] });
+        throw new Error("interrupted before archive pause");
+      },
+    );
+    await expect(confirmRecreation()).rejects.toThrow("interrupted before archive pause");
+    expect((await readSharedWorkspaceMigrations(root))[0]).toMatchObject({
+      phase: "pending",
+      pausedByMigration: false,
+      archiveRecovery: true,
+    });
+    vi.mocked(retainSharedWorkspaceRuntime).mockClear();
+    expect((await prepare())?.workspaceDir).toBe(generatedDirectory());
+    expect(vi.mocked(retainSharedWorkspaceRuntime)).not.toHaveBeenCalled();
+    expect(await readSharedWorkspaceMigrations(root)).toEqual([]);
+  },
+);
+
 it("resumes a removed generation after the configured workspace root changes", async () => {
   using owner = acquireSandboxGatewayOwner(state.root);
   owner.assertCurrent();
