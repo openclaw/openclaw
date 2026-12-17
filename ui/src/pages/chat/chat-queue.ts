@@ -13,7 +13,10 @@ import type { ChatComposerScope } from "../../lib/chat/outbox-store.ts";
 import type { SenderIdentity } from "../../lib/chat/sender-label.ts";
 import type { SessionScopeHost } from "../../lib/sessions/index.ts";
 import { scopedAgentIdForSession } from "../../lib/sessions/navigation.ts";
-import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import {
+  resolveStoredUiConversationIdentity,
+  resolveUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { releaseChatAttachmentPayloads } from "./attachment-payload-store.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
@@ -84,6 +87,7 @@ export function enqueueChatMessage(
     localCommandArgs: localCommand?.args,
     localCommandName: localCommand?.name,
     sessionKey: host.sessionKey,
+    routingSessionKey: resolveUiConversationIdentity(host, host.sessionKey).sessionKey,
     agentId: scopedAgentIdForSession(host, host.sessionKey),
     ...(sender ? { sender } : {}),
   };

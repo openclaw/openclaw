@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { expect, it, onTestFinished, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
+import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
 const pendingImport = vi.hoisted(() => {
   const { promise: held, resolve: release } = Promise.withResolvers<void>();
@@ -425,4 +426,86 @@ it("keeps suppressed failures out of terminal history recovery", async () => {
   expect(pane.state.chatRunError).toBeNull();
   expect(pane.state.chatRunId).toBeNull();
   expect(request.mock.calls.filter(([method]) => method === "chat.history")).toHaveLength(0);
+});
+
+describe("terminal queued-turn ownership", () => {
+  useChatSendBrowserFixture();
+
+  it("retires a terminal event into its own opaque cache while its sibling is selected", async () => {
+    pendingImport.release();
+    const [
+      { makeChatHost },
+      { admitHostQueueItems },
+      { chatOutboxOwner },
+      { queued },
+      { readChatMessagesFromCache, cacheChatSessionSnapshot },
+      { handleChatLiveEvent },
+    ] = await Promise.all([
+      import("./chat-host.test-support.ts"),
+      import("./chat-outbox-recovery.test-support.ts"),
+      import("./chat-outbox-owner.ts"),
+      import("./chat-thread-fixtures.test-support.ts"),
+      import("./session-message-cache.ts"),
+      import("./chat-live-events.runtime.ts"),
+    ]);
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const host = makeChatHost({
+      sessionKey: first,
+      chatQueue: [
+        queued("terminal-first", "First-thread terminal input", 1, "sending", {
+          sendRunId: "terminal-first-run",
+          sendAttempts: 1,
+        }),
+      ],
+      requestHandlers: {},
+    });
+    host.currentSessionId = "matrix-first";
+    cacheChatSessionSnapshot(
+      host.chatMessagesBySession!,
+      host,
+      { sessionKey: first },
+      {
+        messages: [],
+        sessionId: "matrix-first",
+        pagination: { hasMore: false, completeSnapshot: true },
+      },
+    );
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    host.sessionKey = second;
+    host.currentSessionId = null;
+    host.chatMessages = [{ role: "assistant", content: "Sibling transcript" }];
+    const sibling = structuredClone(host.chatMessages);
+    const state = Object.assign(host, {
+      knownAgentRunIds: new Set(),
+      waitingApprovalStatuses: new Map(),
+      waitingApprovalResolvedIds: new Set(),
+      guardianNotices: [],
+      compactionStatus: null,
+    }) as unknown as ChatPageHost;
+    handleChatLiveEvent(state, {
+      type: "event",
+      event: "chat",
+      payload: {
+        sessionKey: first,
+        runId: "terminal-first-run",
+        state: "final",
+        message: { role: "assistant", content: "First-thread terminal reply" },
+      },
+    });
+    await vi.waitFor(() =>
+      expect(
+        JSON.stringify(
+          readChatMessagesFromCache(host.chatMessagesBySession!, host, { sessionKey: first }),
+        ),
+      ).toContain("First-thread terminal input"),
+    );
+    expect(host.chatMessages).toEqual(sibling);
+    const cached = JSON.stringify(
+      readChatMessagesFromCache(host.chatMessagesBySession!, host, { sessionKey: first }),
+    );
+    expect(cached).toContain("First-thread terminal input");
+    expect(cached).toContain("First-thread terminal reply");
+  });
 });

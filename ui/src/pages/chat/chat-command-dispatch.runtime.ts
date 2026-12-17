@@ -209,6 +209,7 @@ export async function dispatchCapturedChatSlashCommand(
         requestOrder,
         owner: target.client,
         ...scope,
+        sessionKey: target.sessionKey,
         sessionId: host.currentSessionId ?? undefined,
         pendingRunId,
         message,

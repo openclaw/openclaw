@@ -8,9 +8,13 @@ import {
   reorderChatQueueItems,
 } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { hasValidQueuedRoutingSessionKey } from "../../lib/chat/outbox-store-codec.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
-import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
+import {
+  visibleSessionMatches,
+  visibleStoredSessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
 import {
@@ -228,6 +232,20 @@ export async function retryQueuedChatMessage(
   if (!located) {
     return;
   }
+  if (!hasValidQueuedRoutingSessionKey(item, located.scope)) {
+    updateQueuedMessage(host, id, (entry) => ({
+      ...entry,
+      sendState: "held",
+      sendError: t("chat.queue.destinationMismatch"),
+    }));
+    return;
+  }
+  if (
+    item.routingSessionKey !== undefined &&
+    !visibleSessionMatches(host, item.routingSessionKey, located.scope.agentId)
+  ) {
+    return;
+  }
   if (!userInitiated && parkedChatQueueRows(host, located.scope)?.has(id)) {
     return;
   }
@@ -269,7 +287,7 @@ export async function retryQueuedChatMessage(
           resumeParkedChatQueueItem(host, located.scope, id);
         }
         await deliverChatQueueItem(host, retry, {
-          routingSessionKey: retry.sessionKey ?? host.sessionKey,
+          routingSessionKey: host.sessionKey,
           storageMode: "memory",
           canDispatch,
         });

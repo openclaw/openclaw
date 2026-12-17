@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import {
@@ -510,6 +510,36 @@ describe.each(["steer", "redirect"] as const)("handleSendChat /%s recovery", (co
       expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
     });
   }
+  it("keeps an opaque sibling out of rejected command recovery", async () => {
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const acknowledgement = createDeferred<{ runId: string; status: "timeout" }>();
+    const attachment = createStagedAttachment(`matrix-${command}`);
+    const host = commandHost(() => acknowledgement.promise, {
+      sessionKey: first,
+      chatAttachments: [attachment],
+    });
+    const captured = storedChatOutboxScopeKey(captureChatOutboxAdmission(host, first).scope);
+    const send = handleSendChat(host);
+    onTestFinished(async () => {
+      acknowledgement.resolve({ runId: "matrix-command", status: "timeout" });
+      await send;
+    });
+    await vi.waitFor(() => expect(findChatSendPayload(host)).toBeDefined());
+    host.sessionKey = second;
+    host.chatMessage = "";
+    host.chatAttachments = [];
+    host.chatError = "Sibling error";
+    acknowledgement.resolve({ runId: "matrix-command", status: "timeout" });
+    await send;
+    expect(host).toMatchObject({
+      chatMessage: "",
+      chatAttachments: [],
+      chatError: "Sibling error",
+    });
+    expect(Object.keys(host.chatComposerFallbackByScope)).toEqual([captured]);
+    expect(host.chatComposerFallbackByScope[captured]?.message).toBe(draft);
+  });
 });
 
 it("keeps a run command's captured recovery scope when defaults change during its reply", async () => {

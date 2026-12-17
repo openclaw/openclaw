@@ -272,6 +272,7 @@ function applyPageGatewayEvent(
     const ownerIsCurrent = captureOutboxPayloadOwner(state);
     const retirement = retireDeliveredQueuedUserTurn(state, terminalPayload.runId, scope, {
       retainUntilConsumed: Boolean(queued && requiresChatInputConsumption(queued)),
+      routingSessionKey: terminalPayload.sessionKey,
     });
     const finish = (outcome: Awaited<typeof retirement>) => {
       if (outcome !== "stale" && state.connectionEpoch === connectionEpoch && ownerIsCurrent()) {

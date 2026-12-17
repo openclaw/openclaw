@@ -6,7 +6,10 @@ import type {
   HumanMention,
 } from "../../lib/chat/chat-types.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
-import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
+import {
+  visibleSessionMatches,
+  visibleDeliverySessionMatches,
+} from "../../lib/sessions/navigation.ts";
 import {
   getChatAttachmentDataUrl,
   releaseChatAttachmentPayloads,
@@ -149,6 +152,7 @@ export function captureChatCommandComposerRecovery(
         }
       : {}),
     connectionEpoch: host.connectionEpoch,
+    sessionKey: host.sessionKey,
     scope,
   };
 }
@@ -170,7 +174,7 @@ export function submittedCommandScopeIsVisible(
 ): boolean {
   return (
     submittedCommandConnectionIsCurrent(host, recovery) &&
-    visibleStoredSessionMatches(host, recovery.scope.sessionKey, recovery.scope.agentId)
+    visibleSessionMatches(host, recovery.sessionKey, recovery.scope.agentId)
   );
 }
 
@@ -251,7 +255,7 @@ function restoreFailedCommandComposer(
   const fallbackHost = chatCommandRecoveryHost(owner);
   if (
     owner.canRestoreComposer?.() === false ||
-    !visibleStoredSessionMatches(owner, recovery.scope.sessionKey, recovery.scope.agentId)
+    !visibleSessionMatches(owner, recovery.sessionKey, recovery.scope.agentId)
   ) {
     if (!fallbackHost) {
       return composer.previousAttachments.length === 0;
@@ -379,12 +383,17 @@ export function cancelChatDelivery(
 export function restoreRejectedChatDelivery(
   host: ChatHost,
   item: ChatQueueItem,
-  snapshot: PendingComposerSnapshot = {},
+  snapshot: PendingComposerSnapshot & { routingSessionKey?: string } = {},
 ): boolean {
   const plan = strictComposerRestore(host, snapshot);
   return (
     host.canRestoreComposer?.() === true &&
-    visibleStoredSessionMatches(host, item.sessionKey ?? host.sessionKey, item.agentId) &&
+    visibleDeliverySessionMatches(
+      host,
+      { sessionKey: item.sessionKey ?? host.sessionKey, agentId: item.agentId },
+      item.routingSessionKey,
+      snapshot.routingSessionKey,
+    ) &&
     (snapshot.previousDraft !== undefined || snapshot.previousAttachments !== undefined) &&
     plan.complete &&
     cancelChatDelivery(host, item, snapshot)

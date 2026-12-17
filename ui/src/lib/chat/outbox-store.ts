@@ -12,6 +12,7 @@ import {
   parseAgentSessionKey,
   hasUiSessionDefaults,
   resolveStoredUiConversationIdentity,
+  resolveUiConversationIdentity,
 } from "../sessions/session-key.ts";
 import type { ChatQueueItem } from "./chat-types.ts";
 import {
@@ -232,6 +233,22 @@ export function resolvePendingComposerSessions(
     }
     const resolved = resolveStoredUiConversationIdentity(state, source.sessionKey, source.agentId);
     const nextKey = storedChatOutboxScopeKey(resolved);
+    const bindItem = (item: ChatQueueItem) =>
+      applyStoredChatOutboxScope(
+        {
+          ...item,
+          ...(item.routingSessionKey !== undefined
+            ? {
+                routingSessionKey: resolveUiConversationIdentity(
+                  state,
+                  item.routingSessionKey,
+                  resolved.agentId,
+                ).sessionKey,
+              }
+            : {}),
+        },
+        resolved,
+      );
     const { awaitingDefaults: _, ...session } = pending;
     const destination = store.sessions[nextKey];
     if (nextKey !== key && destination) {
@@ -244,19 +261,14 @@ export function resolvePendingComposerSessions(
         const draftOwner = sourceNewer ? session : destination;
         store.sessions[nextKey] = {
           ...draftOwner,
-          queue: [
-            ...(destination.queue ?? []),
-            ...(session.queue ?? []).map((item) => applyStoredChatOutboxScope(item, resolved)),
-          ],
+          queue: [...(destination.queue ?? []), ...(session.queue ?? []).map(bindItem)],
           updatedAt: Math.max(session.updatedAt, destination.updatedAt),
         };
       }
     } else {
       store.sessions[nextKey] = {
         ...session,
-        ...(session.queue
-          ? { queue: session.queue.map((item) => applyStoredChatOutboxScope(item, resolved)) }
-          : {}),
+        ...(session.queue ? { queue: session.queue.map(bindItem) } : {}),
       };
     }
     if (nextKey !== key) {
@@ -389,7 +401,7 @@ export function readStoredOutboxStore(
       throw new Error("Chat outbox owner or version mismatch");
     }
     for (const [key, value] of Object.entries(store.sessions)) {
-      const session = normalizeStoredSession(value);
+      const session = normalizeStoredSession(value, parseStoredChatOutboxScope(key) ?? undefined);
       if (!session) {
         throw new Error("Invalid chat outbox record");
       }
@@ -445,7 +457,10 @@ export function readStoredOutboxStore(
     const previousRecovery = { ...store.recovery };
     let retiredLegacyDrafts = false;
     for (const [sourceScopeKey, value] of Object.entries(legacy.sessions)) {
-      const session = normalizeStoredSession(value);
+      const session = normalizeStoredSession(
+        value,
+        parseStoredChatOutboxScope(sourceScopeKey) ?? undefined,
+      );
       const removed =
         isRecord(value) && Array.isArray(value.removedQueueItemIds)
           ? value.removedQueueItemIds

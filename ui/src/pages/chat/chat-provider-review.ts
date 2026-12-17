@@ -3,6 +3,7 @@ import { t } from "../../i18n/index.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import {
   isUiGlobalSessionKey,
+  uiConversationMatches,
   normalizeDefaultMainSessionAliasForUi,
   normalizeStoredUiSessionKey,
   resolveUiSelectedSessionAgentId,
@@ -83,7 +84,11 @@ export function holdProviderReviewQueuedInputs(
   const updates = readChatQueueForScope(host, sessionKey, agentId)
     .filter(
       (item) =>
-        !item.pendingRunId && item.sendState !== "held" && item.sendState !== "executing-command",
+        !item.pendingRunId &&
+        item.sendState !== "held" &&
+        item.sendState !== "executing-command" &&
+        (item.routingSessionKey === undefined ||
+          uiConversationMatches(host, sessionKey, item.routingSessionKey, item.agentId, agentId)),
     )
     .map((item) => ({
       id: item.id,

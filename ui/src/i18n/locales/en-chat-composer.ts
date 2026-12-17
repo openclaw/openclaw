@@ -208,6 +208,8 @@ const catalog = {
       memoryOnlyUnavailable:
         "Couldn’t open the pending input. It’s saved in this tab. Try Review pending input again.",
       connectionPending: "Finishing connection recovery. Try sending again when it is ready.",
+      destinationMismatch:
+        "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
       editSourceChanged:
         "The queued message changed. Your edit is still here. Copy it, cancel editing, then review the queue and try again.",
       editStorageFailed:

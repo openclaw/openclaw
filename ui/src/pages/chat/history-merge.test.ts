@@ -551,3 +551,29 @@ it.each(["page", "receipt", "custody-first"] as const)(
     expect(admitChatSubmission(owner, undefined, delivered)).toBe(false);
   },
 );
+
+it("reads a retained global submission using the explicit projection agent", () => {
+  const fixture = initialFixture(false);
+  const owner = { ...fixture.owner, sessionKey: "global", assistantAgentId: "other" };
+  const delivered = expectDefined(
+    owner.chatSubmissions.retain({
+      kind: "delivered",
+      owner: owner.client,
+      sessionKey: "global",
+      agentId: "main",
+      sessionId: owner.currentSessionId,
+      deliveryKey: chatOutboxDeliveryKey(
+        owner,
+        { sessionKey: "global", agentId: "main" },
+        "initial-run",
+      ),
+      pendingRunId: "initial-run",
+      message: fixture.initial.message,
+    }),
+    "retained global input",
+  );
+  snapshot(owner, [authoritativeMessage()], {
+    scope: { sessionKey: "global", agentId: "main", sessionId: owner.currentSessionId },
+  });
+  expect(delivered.pending).toBe(false);
+});

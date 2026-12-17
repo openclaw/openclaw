@@ -599,6 +599,11 @@ export async function handleSendChat(
       ...(intent && expectedLeafEntryId !== undefined ? { expectedLeafEntryId } : {}),
       sendSubmittedAtMs: submittedAtMs,
       ...admission.scope,
+      routingSessionKey: resolveUiConversationIdentity(
+        host,
+        submittedSessionKey,
+        admission.scope.agentId,
+      ).sessionKey,
       ...(sender ? { sender } : {}),
       ...(replyToId ? { replyToId } : {}),
       asyncQuestionItemId: inlineEdit?.source.asyncQuestionItemId ?? opts.asyncQuestionItemId,

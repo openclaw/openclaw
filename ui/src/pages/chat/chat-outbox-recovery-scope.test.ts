@@ -3,10 +3,11 @@ import { GatewayProtocolRequestTimeoutError } from "@openclaw/gateway-client/bro
 import { expect, it, onTestFinished, vi } from "vitest";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { markQueuedChatSendsWaitingForReconnect } from "./chat-queue-reconnect.ts";
-import { resumeStoredChatOutboxes } from "./chat-send-actions.ts";
+import { resumeStoredChatOutboxes, retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 
@@ -140,3 +141,108 @@ it.each(["acknowledged", "rejected"] as const)(
     }
   },
 );
+
+it("replays a recorded Matrix destination after reopening its sibling", async () => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  let attempts = 0;
+  const host = makeChatHost({
+    sessionKey: first,
+    currentSessionId: "matrix-first",
+    chatMessage: "Retain the original destination",
+    requestHandlers: {
+      "chat.send": (params: unknown) => {
+        if (++attempts === 1) {
+          host.connected = false;
+          throw new GatewayProtocolRequestTimeoutError({
+            method: "chat.send",
+            timeoutMs: 30_000,
+            requestSent: true,
+          });
+        }
+        return {
+          runId: requireRecord(params, "replay").idempotencyKey,
+          status: "ok",
+          messageSeq: 1,
+        };
+      },
+    },
+  });
+  const unsubscribe = chatOutboxOwner(host).subscribe(host);
+  onTestFinished(unsubscribe);
+  await handleSendChat(host);
+  markQueuedChatSendsWaitingForReconnect(host);
+  const original = requestCalls(host.request, "chat.send")[0]?.[1];
+  expect(original).toMatchObject({ sessionKey: first, sessionId: "matrix-first" });
+  expect(listStoredChatOutboxes(host)[0]).toMatchObject({
+    sessionKey: second,
+    queue: [{ routingSessionKey: first }],
+  });
+  unsubscribe();
+  const reloaded = createStorageMock();
+  for (let index = 0; index < sessionStorage.length; index += 1) {
+    const key = sessionStorage.key(index)!;
+    reloaded.setItem(key, sessionStorage.getItem(key)!);
+  }
+  vi.stubGlobal("sessionStorage", reloaded);
+  const sibling = makeChatHost({
+    connected: true,
+    sessionKey: second,
+    currentSessionId: "matrix-second",
+    requestHandlers: {
+      "chat.send": (params: unknown) => ({
+        runId: requireRecord(params, "reloaded replay").idempotencyKey,
+        status: "ok",
+        messageSeq: 1,
+      }),
+    },
+  });
+  expect(sibling.client).not.toBe(host.client);
+  onTestFinished(chatOutboxOwner(sibling).subscribe(sibling));
+  await resumeStoredChatOutboxes(sibling);
+  const sends = requestCalls(sibling.request, "chat.send");
+  expect(sends).toHaveLength(1);
+  expect(sends[0]?.[1]).toEqual(original);
+  expect(listStoredChatOutboxes(sibling)).toEqual([]);
+  expect(sibling.chatRunId).toBeNull();
+});
+
+it("retries a volatile recorded target using its live owner hint", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  let attempts = 0;
+  vi.spyOn(sessionStorage, "setItem").mockImplementation(() => {
+    throw new Error("quota");
+  });
+  const host = makeChatHost({
+    sessionKey: first,
+    currentSessionId: "first-physical",
+    chatMessage: "Volatile first input",
+    requestHandlers: {
+      "chat.send": (params: unknown) => {
+        if (++attempts === 1) {
+          throw new GatewayRequestError({
+            code: "INVALID_REQUEST",
+            message: "First attempt rejected",
+          });
+        }
+        return {
+          status: "ok",
+          messageSeq: 1,
+          runId: requireRecord(params, "volatile retry").idempotencyKey,
+        };
+      },
+    },
+  });
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  await handleSendChat(host);
+  const item = host.chatQueue[0]!;
+  expect(item).toMatchObject({ routingSessionKey: first, sendState: "failed" });
+  await retryQueuedChatMessage(host, item.id, { source: "user" });
+  const calls = requestCalls(host.request, "chat.send");
+  expect(calls).toHaveLength(2);
+  expect(calls[1]?.[1]).toMatchObject({ sessionKey: first, sessionId: "first-physical" });
+});

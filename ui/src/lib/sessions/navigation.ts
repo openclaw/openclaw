@@ -153,6 +153,23 @@ export function visibleStoredSessionMatches(
   return storedUiConversationMatches(host, host.sessionKey, sessionKey, agentId);
 }
 
+// A legacy stored address may match several live routes; a captured UI hint
+// fences presentation only and never supplies a new wire destination.
+export function visibleDeliverySessionMatches(
+  host: SessionScopeHostWithKey,
+  scope: SessionRefreshTarget,
+  routingSessionKey?: string,
+  requestingSessionKey?: string,
+): boolean {
+  const matches =
+    routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
+  return (
+    matches(host, routingSessionKey ?? scope.sessionKey, scope.agentId) &&
+    (requestingSessionKey === undefined ||
+      visibleSessionMatches(host, requestingSessionKey, scope.agentId))
+  );
+}
+
 export function filterSessionRows(
   result: SessionsListResult,
   options: {

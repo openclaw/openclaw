@@ -2,7 +2,9 @@ import { setImmediate as afterMicrotasks } from "node:timers/promises";
 import { afterEach, assert, expect, it, onTestFinished, vi } from "vitest";
 // @vitest-environment node
 import { createDeferred } from "../../../../test/helpers/promise.js";
-import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { outboxStorageScope, storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -15,7 +17,11 @@ import { queued } from "./chat-thread-fixtures.test-support.ts";
 import { admitInitialTurnHandoff } from "./initial-turn-handoff-admission.ts";
 import { prepareInitialTurnHandoff } from "./initial-turn-handoff.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
-import { applyChatCacheSnapshot } from "./session-message-cache.ts";
+import {
+  applyChatCacheSnapshot,
+  cacheChatSessionSnapshot,
+  readChatMessagesFromCache,
+} from "./session-message-cache.ts";
 
 useChatSendBrowserFixture();
 afterEach(() => vi.useRealTimers());
@@ -241,3 +247,153 @@ it.each([false, true])("retries only confirmed versions (edited: %s)", async (ed
     expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1);
   }
 });
+
+it.each([
+  ["agent:main:main:thread:$Ab", false],
+  ["agent:main:main:thread:$Ab", true],
+  ["agent:main:matrix:direct:@alice:example.org:thread:$Ab", false],
+  ["agent:main:matrix:direct:@alice:example.org:thread:$Ab", true],
+] as const)("sends a fresh opaque route %s with sibling hold %s", async (first, held) => {
+  const second = first.slice(0, -2) + "ab";
+  const host = chat.makeChatHost({
+    sessionKey: first,
+    currentSessionId: "matrix-first",
+    chatMessage: "Fresh first-thread input",
+    sessionsResult: sessionsResult([
+      { key: first, sessionId: "matrix-first", kind: "direct", updatedAt: 2 },
+      {
+        key: second,
+        sessionId: "matrix-second",
+        kind: "direct",
+        updatedAt: 1,
+        providerReview: held
+          ? {
+              id: "sibling-review",
+              runId: "sibling-run",
+              explanation: "Review the sibling only.",
+              continuationMessage: "Continue the sibling.",
+              canContinue: true,
+            }
+          : undefined,
+      },
+    ]),
+    requestHandlers: { "chat.send": { status: "started", runId: "first-run" } },
+  });
+  await handleSendChat(host);
+  expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1);
+  expect(chat.findChatSendPayload(host)).toMatchObject({
+    sessionKey: first,
+    sessionId: "matrix-first",
+    message: "Fresh first-thread input",
+  });
+  expect(host.chatError).toBeNull();
+});
+
+it.each(["started", "ok", "error", "rejection"] as const)(
+  "keeps delayed %s settlement in its original opaque thread",
+  async (status) => {
+    const first = "agent:main:main:thread:$Ab";
+    const second = "agent:main:main:thread:$ab";
+    const acknowledgement = createDeferred<{ status: string; runId: string; error?: string }>();
+    const siblingMessage = {
+      role: "assistant",
+      content: [{ type: "text", text: "Sibling transcript" }],
+    };
+    const host = chat.makeChatHost({
+      sessionKey: first,
+      currentSessionId: "matrix-first",
+      chatMessage: "First-thread input",
+      requestHandlers: { "chat.send": () => acknowledgement.promise },
+    });
+    cacheChatSessionSnapshot(
+      host.chatMessagesBySession!,
+      host,
+      { sessionKey: first },
+      {
+        messages: [],
+        sessionId: "matrix-first",
+        pagination: { hasMore: false, completeSnapshot: true },
+      },
+    );
+    const sending = handleSendChat(host);
+    onTestFinished(async () => {
+      acknowledgement.resolve({ status: "started", runId: "first-run" });
+      await sending;
+    });
+    await vi.waitFor(() => expect(chat.requestCalls(host.request, "chat.send")).toHaveLength(1));
+    host.sessionKey = second;
+    host.currentSessionId = status === "ok" ? null : "matrix-second";
+    host.chatMessage = "Sibling draft";
+    host.chatMessages = [siblingMessage];
+    host.chatRunId = null;
+    host.chatSending = true;
+    host.chatSendingScopeKey = storedChatOutboxScopeKey({ sessionKey: second, agentId: "main" });
+    host.chatError = "Sibling error";
+    host.lastError = "Sibling last error";
+    const sibling = structuredClone({
+      chatMessage: host.chatMessage,
+      chatMessages: host.chatMessages,
+      chatRunId: host.chatRunId,
+      chatSending: host.chatSending,
+      chatSendingScopeKey: host.chatSendingScopeKey,
+      chatError: host.chatError,
+      lastError: host.lastError,
+    });
+    if (status === "rejection") {
+      acknowledgement.reject(new Error("First-thread transport failure"));
+    } else {
+      acknowledgement.resolve({
+        status,
+        runId: "first-run",
+        error: "First-thread terminal failure",
+      });
+    }
+    await sending;
+    expect(host).toMatchObject(sibling);
+    expect(chat.requestCalls(host.request, "chat.history")).toEqual([]);
+    expect(chat.requestCalls(host.request, "chat.startup")).toEqual([]);
+    if (status === "ok" || status === "started") {
+      expect(
+        JSON.stringify(
+          readChatMessagesFromCache(host.chatMessagesBySession!, host, {
+            sessionKey: first,
+            agentId: "main",
+          }),
+        ),
+      ).toContain("First-thread input");
+      expect(host.chatQueue).toEqual([]);
+    } else {
+      expect(listStoredChatOutboxes(host).flatMap((outbox) => outbox.queue)).toEqual([
+        expect.objectContaining({
+          text: "First-thread input",
+          sendState: "failed",
+          sendError: expect.any(String),
+        }),
+      ]);
+    }
+  },
+);
+
+it.each(["main", "global"] as const)(
+  "records the canonical %s destination before defaults change",
+  async (sessionKey) => {
+    const host = chat.makeChatHost({
+      sessionKey,
+      connected: false,
+      assistantAgentId: "main",
+      chatMessage: "Retain canonical target",
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+      requestHandlers: {},
+    });
+    await handleSendChat(host);
+    const before = listStoredChatOutboxes(host)[0]?.queue[0];
+    expect(before).toMatchObject({
+      routingSessionKey: sessionKey === "main" ? "agent:main:main" : "global",
+      agentId: "main",
+    });
+    host.assistantAgentId = "other";
+    host.agentsList = { defaultId: "other", mainKey: "workspace", scope: "per-sender", agents: [] };
+    expect(listStoredChatOutboxes(host)[0]?.queue[0]).toEqual(before);
+    expect(chat.requestCalls(host.request, "chat.send")).toEqual([]);
+  },
+);

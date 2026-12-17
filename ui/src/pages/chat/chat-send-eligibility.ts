@@ -1,8 +1,5 @@
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import {
-  visibleSessionMatches,
-  visibleStoredSessionMatches,
-} from "../../lib/sessions/navigation.ts";
+import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
 import {
   isExpiredIncognitoSession,
   isInitialChatHistoryUnavailable,
@@ -27,9 +24,7 @@ export function canSendVolatileQueueItem(
   item: ChatQueueItem,
   routingSessionKey?: string,
 ): boolean {
-  const route = routingSessionKey ?? item.sessionKey ?? host.sessionKey;
-  const routeMatches =
-    routingSessionKey === undefined ? visibleStoredSessionMatches : visibleSessionMatches;
+  const route = item.routingSessionKey ?? item.sessionKey ?? host.sessionKey;
   return (
     host.connected &&
     !host.gatewayWorkPaused &&
@@ -39,9 +34,16 @@ export function canSendVolatileQueueItem(
     !isExpiredIncognitoSession(host, route) &&
     !isChatBusy(host) &&
     !(
-      routingSessionKey === undefined ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch
+      item.routingSessionKey === undefined
+        ? getPendingStoredChatPickerPatch
+        : getPendingChatPickerPatch
     )(host, route, item.agentId) &&
-    routeMatches(host, route, item.agentId) &&
+    visibleDeliverySessionMatches(
+      host,
+      { sessionKey: item.sessionKey ?? host.sessionKey, agentId: item.agentId },
+      item.routingSessionKey,
+      routingSessionKey,
+    ) &&
     host.chatQueue[0]?.id === item.id
   );
 }

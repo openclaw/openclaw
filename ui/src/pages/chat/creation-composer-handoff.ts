@@ -6,7 +6,10 @@ import { resolveCurrentUserIdentity } from "../../lib/chat/current-user-identity
 import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import { captureChatOutboxAdmission } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import {
+  areUiSessionKeysEquivalent,
+  resolveUiConversationIdentity,
+} from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import type { CreationComposerTransfer } from "../new-session/creation-composer.ts";
 import { setChatError } from "./chat-history-state.ts";
@@ -117,6 +120,8 @@ async function performCreatedComposerAdmission(
         {
           ...input,
           ...captured.scope,
+          routingSessionKey: resolveUiConversationIdentity(host, sessionKey, captured.scope.agentId)
+            .sessionKey,
           ...(firstOrder !== undefined ? { orderKey: firstOrder + index } : {}),
           sessionId: transfer.sessionId,
           sendRunId: generateUUID(),

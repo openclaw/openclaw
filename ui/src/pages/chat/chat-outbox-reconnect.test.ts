@@ -8,14 +8,20 @@ import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-supp
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { admitHostQueueItems, idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
-import { keepVolatileQueuedMessage } from "./chat-queue.ts";
+import { keepVolatileQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
 import {
   flushChatQueueForEvent,
   resumeStoredChatOutboxes,
   retryQueuedChatMessage,
 } from "./chat-send-actions.ts";
 import { deliverChatQueueItem } from "./chat-send-delivery.ts";
-import { finishChatDeliveryAdmission, settleDeliverySettings } from "./chat-send-queue-state.ts";
+import {
+  finishChatDeliveryAdmission,
+  settleDeliverySettings,
+  waitForQueuedChatHistory,
+  resolveQueuedChatLeaf,
+} from "./chat-send-queue-state.ts";
+import { handleSendChat } from "./chat-send-submit.ts";
 import {
   getPendingChatPickerPatch,
   getPendingStoredChatPickerPatch,
@@ -389,4 +395,228 @@ it("keeps the latest stored picker when its raw predecessor settles", async () =
   next.resolve({ ok: true, path: "", key, entry: { sessionId: "next" } });
   await nextOperation;
   expect(getPendingStoredChatPickerPatch(host, key)).toBeUndefined();
+});
+
+it("delivers a fresh known route past a held sibling in the folded bucket", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const held = {
+    ...queued("held-sibling", "Keep sibling held", 1, "held"),
+    routingSessionKey: second,
+  };
+  const host = makeChatHost({
+    sessionKey: first,
+    chatMessage: "Send first now",
+    chatQueue: [held],
+    requestHandlers: { "chat.send": ack("ok") },
+  });
+  admitHostQueueItems(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  await handleSendChat(host);
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { sessionKey: first, message: "Send first now" },
+  ]);
+  expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+    { id: "held-sibling", sendState: "held", routingSessionKey: second },
+  ]);
+});
+
+it("keeps FIFO within one recorded route while another route is held", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const host = makeChatHost({
+    sessionKey: first,
+    chatQueue: [
+      { ...queued("held-b", "B stays held", 1, "held"), routingSessionKey: second },
+      { ...queued("first-a", "A one", 2, "waiting-idle"), routingSessionKey: first },
+      { ...queued("second-a", "A two", 3, "waiting-idle"), routingSessionKey: first },
+    ],
+    requestHandlers: { "chat.send": ack("ok"), "chat.history": idleChatHistory(first) },
+  });
+  admitHostQueueItems(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  await flushChatQueueForEvent(host);
+  expect(
+    requestCalls(host.request, "chat.send").map(
+      ([, params]) => requireRecord(params, "send").message,
+    ),
+  ).toEqual(["A one", "A two"]);
+  expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+    { id: "held-b", sendState: "held" },
+  ]);
+});
+
+it("does not use a sibling history or leaf for a recorded background destination", () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const host = makeChatHost({
+    sessionKey: second,
+    chatLoading: true,
+    chatDisplayedLeafEntryId: "sibling-leaf",
+    chatQueue: [
+      {
+        ...queued("background-first", "First background input", 1, "waiting-idle", {
+          queueMode: "steer",
+        }),
+        routingSessionKey: first,
+      },
+    ],
+    requestHandlers: { "chat.history": idleChatHistory(second) },
+  });
+  admitHostQueueItems(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  const item = host.chatQueue[0]!;
+  const waiting = waitForQueuedChatHistory(host, item, item.sessionKey!);
+  onTestFinished(async () => {
+    await waiting;
+  });
+  expect(waiting).toBeUndefined();
+  expect(resolveQueuedChatLeaf(host, item, { routingSessionKey: second })).toBeUndefined();
+  expect(requestCalls(host.request, "chat.history")).toEqual([]);
+});
+
+it("preserves a recorded target across rejected sibling retry and renewed own retry", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const host = makeChatHost({
+    sessionKey: first,
+    currentSessionId: "first-physical",
+    chatQueue: [
+      {
+        ...queued("retry-first", "Retry the original target", 1, "failed", {
+          sendRunId: "old-attempt",
+          sendAttempts: 1,
+          sessionId: "first-physical",
+          sendError: "Original failure",
+        }),
+        routingSessionKey: first,
+      },
+    ],
+    requestHandlers: { "chat.send": ack("ok"), "chat.history": idleChatHistory(first) },
+  });
+  admitHostQueueItems(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  const before = structuredClone(listStoredChatOutboxes(host)[0]?.queue[0]);
+  expect(before).toMatchObject({ routingSessionKey: first });
+  host.sessionKey = second;
+  host.currentSessionId = "second-physical";
+  await retryQueuedChatMessage(host, "retry-first", { source: "user" });
+  expect(requestCalls(host.request, "chat.send")).toEqual([]);
+  expect(listStoredChatOutboxes(host)[0]?.queue[0]).toEqual(before);
+  host.sessionKey = first;
+  host.currentSessionId = "first-physical";
+  await retryQueuedChatMessage(host, "retry-first", { source: "user" });
+  const sent = requireRecord(requestCalls(host.request, "chat.send")[0]?.[1], "renewed own retry");
+  expect(sent).toMatchObject({ sessionKey: first, sessionId: "first-physical" });
+  expect(sent.idempotencyKey).not.toBe("old-attempt");
+});
+
+it("does not dispatch a changed recorded destination after a settings wait", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const pending = createDeferred<boolean>();
+  const host = makeChatHost({
+    sessionKey: first,
+    chatQueue: [
+      {
+        ...queued("destination-race", "Keep target stable", 1, "waiting-idle"),
+        routingSessionKey: first,
+      },
+    ],
+    requestHandlers: {},
+  });
+  admitHostQueueItems(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  const item = host.chatQueue[0]!;
+  expect(item).toMatchObject({ routingSessionKey: first });
+  const deliver = vi.fn(() => "sent" as const);
+  const settled = settleDeliverySettings(
+    host,
+    item,
+    "durable",
+    item.sessionKey!,
+    { pendingSettings: pending.promise },
+    deliver,
+  );
+  onTestFinished(async () => {
+    pending.resolve(true);
+    await settled;
+  });
+  expect(
+    updateQueuedMessage(host, item.id, (current) => ({
+      ...current,
+      routingSessionKey: second,
+    })),
+  ).not.toBeNull();
+  pending.resolve(true);
+  expect(await settled).toBe("pending");
+  expect(deliver).not.toHaveBeenCalled();
+  expect(listStoredChatOutboxes(host)[0]?.queue[0]).toMatchObject({ routingSessionKey: second });
+});
+
+it("blocks a later input only in the held input's recorded route", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const host = makeChatHost({
+    sessionKey: second,
+    chatQueue: [
+      { ...queued("held-a", "A one stays held", 1, "held"), routingSessionKey: first },
+      { ...queued("later-a", "A two must wait", 2, "waiting-idle"), routingSessionKey: first },
+      { ...queued("ready-b", "B may send", 3, "waiting-idle"), routingSessionKey: second },
+    ],
+    requestHandlers: { "chat.send": ack("ok"), "chat.history": idleChatHistory(second) },
+  });
+  admitHostQueueItems(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  await flushChatQueueForEvent(host);
+  expect(
+    requestCalls(host.request, "chat.send").map(
+      ([, params]) => requireRecord(params, "send").message,
+    ),
+  ).toEqual(["B may send"]);
+  expect(listStoredChatOutboxes(host)[0]?.queue).toMatchObject([
+    { id: "held-a" },
+    { id: "later-a" },
+  ]);
+});
+
+it("retires an owned history wait when its recorded route leaves the pane", async () => {
+  const first = "agent:main:main:thread:$Ab";
+  const second = "agent:main:main:thread:$ab";
+  const history = createDeferred<ReturnType<typeof idleChatHistory>>();
+  const host = makeChatHost({
+    sessionKey: first,
+    chatLoading: true,
+    chatQueue: [
+      {
+        ...queued("waiting-first", "First input", 1, "waiting-idle", { queueMode: "steer" }),
+        routingSessionKey: first,
+      },
+    ],
+    requestHandlers: {
+      "chat.history": () => history.promise,
+      "chat.startup": () => history.promise,
+    },
+  });
+  admitHostQueueItems(host);
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  const item = host.chatQueue[0]!;
+  const waiting = waitForQueuedChatHistory(host, item, item.sessionKey!);
+  onTestFinished(async () => {
+    history.resolve(idleChatHistory(first));
+    await waiting;
+  });
+  expect(waiting).toBeDefined();
+  await vi.waitFor(() =>
+    expect(
+      requestCalls(host.request, "chat.history").length +
+        requestCalls(host.request, "chat.startup").length,
+    ).toBeGreaterThan(0),
+  );
+  host.sessionKey = second;
+  host.chatDisplayedLeafEntryId = "second-leaf";
+  history.resolve(idleChatHistory(first));
+  expect(await waiting).toBeNull();
+  expect(host.chatQueue[0]).toMatchObject({ queueMode: "steer", routingSessionKey: first });
+  expect(requestCalls(host.request, "chat.send")).toEqual([]);
 });

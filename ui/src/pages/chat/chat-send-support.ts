@@ -11,8 +11,12 @@ import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts
 import { chatOutboxDeliveryKey } from "../../lib/chat/outbox-store.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import {
+  visibleSessionMatches,
+  visibleDeliverySessionMatches,
+} from "../../lib/sessions/navigation.ts";
+import {
+  areUiSessionKeysEquivalent,
   areStoredUiSessionKeysEquivalent,
   isUiGlobalSessionKey,
   normalizeAgentId,
@@ -136,7 +140,9 @@ export function storedChatSendHoldReason(
   );
 }
 
-function chatConnectionPendingReason(host: Pick<ChatHost, "client" | "connected">): string | null {
+export function chatConnectionPendingReason(
+  host: Pick<ChatHost, "client" | "connected">,
+): string | null {
   return host.client &&
     !host.client.recoveryScopeReady &&
     (host.connected || !readOfflineStorageScope(host))
@@ -164,9 +170,9 @@ function preserveDeliveredUserTurn(
   if (submission?.kind !== "delivered" || !submission.pending) {
     return;
   }
-  // Delivered submissions retain their admitted outbox address, including command steers.
+  // Delivery keys retain stored custody; the submission targets the actual Gateway conversation.
   const { sessionKey, agentId, message } = submission;
-  if (visibleStoredSessionMatches(state, sessionKey, agentId)) {
+  if (visibleSessionMatches(state, sessionKey, agentId)) {
     if (
       !submission.sessionId ||
       !state.currentSessionId ||
@@ -196,13 +202,19 @@ export function retireDeliveredQueuedUserTurn(
   host: ChatHost,
   runId: string | undefined,
   scope: StoredChatOutboxScope,
-  options?: { retainUntilConsumed?: boolean; inputConsumed?: boolean },
+  options?: { retainUntilConsumed?: boolean; inputConsumed?: boolean; routingSessionKey?: string },
 ): DeliveredTurnRetirement | Promise<DeliveredTurnRetirement> {
   const client = host.client;
   const owner = client ?? host;
   const submissions = host.chatSubmissions;
   const deliveryKey = chatOutboxDeliveryKey(host, scope, runId);
   const stored = readDeliveredQueuedChatSendForRun(host, runId, scope);
+  const sessionKey =
+    options?.routingSessionKey ??
+    stored?.routingSessionKey ??
+    submissions.readDelivered(deliveryKey, owner)?.sessionKey ??
+    stored?.sessionKey ??
+    scope.sessionKey;
   if (options?.inputConsumed && runId) {
     const remembered = submissions.readDelivered(deliveryKey, owner);
     clearConsumedSendStatus(remembered);
@@ -210,7 +222,7 @@ export function retireDeliveredQueuedUserTurn(
       remembered.pending = false;
     }
     if (
-      visibleStoredSessionMatches(host, scope.sessionKey, scope.agentId) &&
+      visibleSessionMatches(host, sessionKey, scope.agentId) &&
       (!stored?.sessionId || stored.sessionId === host.currentSessionId)
     ) {
       retireChatSubmissionDisplay(host, new Set([runId]), { awaitTranscriptReceipt: true });
@@ -251,7 +263,7 @@ export function retireDeliveredQueuedUserTurn(
       deliveryKey,
       requestOrder: remembered?.kind === "delivered" ? remembered.requestOrder : undefined,
       owner,
-      sessionKey: stored.sessionKey ?? scope.sessionKey,
+      sessionKey,
       agentId: stored.agentId,
       sessionId: stored.sessionId,
       pendingRunId: stored.sendRunId,
@@ -324,7 +336,7 @@ export function retireDeliveredQueuedUserTurn(
 }
 
 export function surfaceChatDeliveryFailure(
-  host: Parameters<typeof visibleStoredSessionMatches>[0] & {
+  host: Parameters<typeof visibleDeliverySessionMatches>[0] & {
     lastError?: string | null;
     chatError?: string | null;
     sessionsResult?: SessionsListResult | null;
@@ -332,26 +344,38 @@ export function surfaceChatDeliveryFailure(
   sessionKey: string,
   agentId: string | undefined,
   error: string,
-  options: { inline?: boolean } = {},
+  options: { inline?: boolean; routingSessionKey?: string; presentationSessionKey?: string } = {},
 ): void {
   const message = formatUiError(error);
-  if (visibleStoredSessionMatches(host, sessionKey, agentId)) {
+  const route = options.routingSessionKey ?? sessionKey;
+  if (
+    visibleDeliverySessionMatches(
+      host,
+      { sessionKey, agentId },
+      options.routingSessionKey,
+      options.presentationSessionKey,
+    )
+  ) {
     host.lastError = options.inline ? null : message;
     host.chatError = options.inline ? null : message;
     return;
   }
   const scopedAgentId = agentId ? normalizeAgentId(agentId) : undefined;
+  const keysMatch =
+    options.routingSessionKey === undefined
+      ? areStoredUiSessionKeysEquivalent
+      : areUiSessionKeysEquivalent;
   const row = host.sessionsResult?.sessions.find(
     (session) =>
-      areStoredUiSessionKeysEquivalent(session.key, sessionKey) &&
-      (!isUiGlobalSessionKey(sessionKey) ||
+      keysMatch(session.key, route) &&
+      (!isUiGlobalSessionKey(route) ||
         !scopedAgentId ||
         (session.agentId !== undefined && normalizeAgentId(session.agentId) === scopedAgentId)),
   );
   showToast({
     placement: "top-right",
     severity: "error",
-    message: `${resolveSessionDisplayName(sessionKey, row)}: ${message}`,
+    message: `${resolveSessionDisplayName(route, row)}: ${message}`,
   });
 }
 

@@ -317,6 +317,105 @@ suite.define(() => {
       await expectReply("Original first-thread reply");
       expect(await pane.getByText("New second-thread reply", { exact: true }).count()).toBe(0);
       expect(await compactionStatus.filter({ hasText: /^Compacted context$/ }).count()).toBe(0);
+      const composer = pane.getByRole("textbox", { name: "Chat composer", exact: true });
+      const freshInput = "Fresh first-thread request";
+      const sentBefore = await gateway.deferNext("chat.send");
+      await composer.fill(freshInput);
+      await pane.getByRole("button", { name: "Send message", exact: true }).click();
+      const sent = await gateway.waitForRequest("chat.send", { after: sentBefore });
+      expect(sent.params).toMatchObject({
+        sessionKey: first.key,
+        sessionId: first.sessionId,
+        message: freshInput,
+      });
+      const runId = (sent.params as { idempotencyKey?: unknown }).idempotencyKey;
+      if (typeof runId !== "string") {
+        throw new Error("Fresh send did not carry its idempotency key");
+      }
+      let acknowledgementPending = true;
+      try {
+        await navigateToControlUiSession(page, second.key);
+        await expectReply("New second-thread reply");
+        await composer.fill("Keep the sibling draft");
+        await gateway.resolveDeferred("chat.send", { runId, status: "started" });
+        acknowledgementPending = false;
+        const acknowledgementBarrier = { ...operation, operationId: "after-send-ack" };
+        await gateway.emitGatewayEvent("session.operation", {
+          ...acknowledgementBarrier,
+          phase: "start",
+        });
+        await compactionStatus.filter({ hasText: /^Compacting$/ }).waitFor();
+        await browserExpect(composer).toHaveValue("Keep the sibling draft");
+        expect(await pane.getByRole("button", { name: "Stop", exact: true }).count()).toBe(0);
+        expect(await pane.getByText(freshInput, { exact: true }).count()).toBe(0);
+        const firstReply = message("Fresh first-thread answer", "first-fresh-answer", 3);
+        const firstInput = {
+          role: "user",
+          content: [{ type: "text", text: freshInput }],
+          __openclaw: { id: "first-fresh-input", seq: 2, idempotencyKey: runId, runId },
+        };
+        for (const method of ["chat.startup", "chat.history"]) {
+          await gateway.setMethodResponse(method, {
+            cases: [
+              {
+                match: { sessionKey: first.key },
+                response: {
+                  sessionId: first.sessionId,
+                  sessionInfo: first,
+                  thinkingLevel: null,
+                  messages: [
+                    message("Original first-thread reply", "first"),
+                    firstInput,
+                    firstReply,
+                  ],
+                },
+              },
+              {
+                match: { sessionKey: second.key },
+                response: {
+                  sessionId: second.sessionId,
+                  sessionInfo: second,
+                  thinkingLevel: null,
+                  messages: [message("Original second-thread reply", "second"), secondFinal],
+                },
+              },
+              {
+                match: { sessionKey: other.key },
+                response: {
+                  sessionId: other.sessionId,
+                  sessionInfo: other,
+                  thinkingLevel: null,
+                  messages: [message("Other conversation reply", "other"), otherFinal],
+                },
+              },
+            ],
+          });
+        }
+        await gateway.emitGatewayEvent("chat", {
+          sessionKey: first.key,
+          runId,
+          state: "final",
+          message: firstReply,
+        });
+        await gateway.emitGatewayEvent("session.operation", {
+          ...acknowledgementBarrier,
+          phase: "end",
+          completed: true,
+        });
+        await compactionStatus.filter({ hasText: /^Compacted context$/ }).waitFor();
+        await browserExpect(composer).toHaveValue("Keep the sibling draft");
+        expect(await pane.getByText("Fresh first-thread answer", { exact: true }).count()).toBe(0);
+        expect(await pane.getByText(freshInput, { exact: true }).count()).toBe(0);
+        await navigateToControlUiSession(page, first.key);
+        await expectReply("Fresh first-thread answer");
+        await browserExpect(
+          pane.locator(".chat-group.user .chat-text").filter({ hasText: freshInput }),
+        ).toHaveText(freshInput);
+      } finally {
+        if (acknowledgementPending) {
+          await gateway.resolveDeferred("chat.send", { runId, status: "started" });
+        }
+      }
       const requests = (await getInitialHistoryRequests(gateway)).map(({ params }) => params.key);
       expect(requests).toContain(first.key);
       expect(requests).toContain(second.key);
@@ -351,11 +450,90 @@ suite.define(() => {
             foregroundEventBarrier: "other-final",
             foreignFinalAbsent: true,
             foreignCompactionAbsent: true,
+            freshSend: { sessionKey: first.key, runId, delayedAckSiblingUnchanged: true },
           },
           null,
           2,
         ),
       );
+    });
+  });
+  it("holds an invalid saved destination without sending and explains the recovery", async () => {
+    await suite.withPage({ serviceWorkers: "block" }, async ({ page }) => {
+      const session = createControlUiSessionRow("agent:main:main:thread:$Ab", "Saved thread", 1);
+      const gateway = await installMockGateway(page, {
+        sessionKey: session.key,
+        sessions: [session],
+        historyMessages: [{ role: "assistant", content: "Review the saved message below." }],
+        authMethod: "trusted-proxy",
+        authMode: "trusted-proxy",
+      });
+      await page.addInitScript(
+        ({ key }) => {
+          const gatewayOwner = `ws://${location.host}`;
+          const recoveryScope = "e2e-recovery-scope";
+          const storageKey = `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}:account:${encodeURIComponent(recoveryScope)}`;
+          sessionStorage.setItem(
+            storageKey,
+            JSON.stringify({
+              version: 4,
+              gatewayOwner,
+              recovery: {},
+              sessions: {
+                [`${key.toLowerCase()}\u0000agent:main`]: {
+                  updatedAt: 1,
+                  queue: [
+                    {
+                      id: "invalid-saved-destination",
+                      text: "Review this saved message",
+                      createdAt: 1,
+                      sessionKey: key.toLowerCase(),
+                      agentId: "main",
+                      routingSessionKey: "agent:other:main:thread:$Ab",
+                      storageScope: JSON.stringify([gatewayOwner, recoveryScope]),
+                      sendState: "waiting-idle",
+                      sendRunId: "invalid-destination-run",
+                      sendAttempts: 0,
+                    },
+                  ],
+                },
+              },
+            }),
+          );
+        },
+        { key: session.key },
+      );
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, session.key));
+      const queue = page
+        .locator(".chat-pane-cache__pane--active .chat-queue__item")
+        .filter({ hasText: "Review this saved message" });
+      await queue
+        .getByText(
+          "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
+          { exact: true },
+        )
+        .waitFor();
+      await browserExpect(
+        queue.getByRole("button", { name: "Retry queued message", exact: true }),
+      ).toBeVisible();
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await queue.getByRole("button", { name: "Retry queued message", exact: true }).click();
+      // The invalid-destination retry settles before its first await. Cross the
+      // click task's microtask checkpoint before checking the recorded non-send.
+      await page.evaluate(
+        () =>
+          new Promise<void>((resolve) => {
+            queueMicrotask(resolve);
+          }),
+      );
+      await browserExpect(queue.locator(".chat-queue__error-text")).toHaveText(
+        "The saved destination doesn’t match this queued message. Nothing was sent. Review or discard it.",
+      );
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      await page.screenshot({
+        path: join(suite.artifactDir, "matrix-invalid-destination.png"),
+        fullPage: true,
+      });
     });
   });
 });

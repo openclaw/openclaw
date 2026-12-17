@@ -87,11 +87,11 @@ export function serializeQueueItemForScope(
     return null;
   }
   const serialized = normalizeStoredQueueItem({
-    ...item,
+    ...applyStoredChatOutboxScope(item, scope),
     attachments: attachments.length ? attachments : undefined,
     ...(item.sendState === "waiting-model" ? { sendError: INTERRUPTED_SETTINGS_WAIT_ERROR } : {}),
   });
-  return serialized ? applyStoredChatOutboxScope(serialized, scope) : null;
+  return serialized;
 }
 
 function queueItemVersionMatches(
