@@ -632,7 +632,6 @@ describe("config form renderer", () => {
       },
     });
 
-
     renderForm(rootAnalysis, {
       uiHints: {
         "gateway.auth.token": { tags: ["security", "advanced"] },

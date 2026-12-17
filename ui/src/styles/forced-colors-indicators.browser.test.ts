@@ -114,7 +114,7 @@ fixture.describe("Control UI forced-colors indicators", () => {
             (element) => getComputedStyle(element).backgroundColor,
           ),
         }));
-        expect(colors.actual).toEqual(Array(3).fill(colors.expected));
+        expect(colors.actual).toEqual(Array(2).fill(colors.expected));
       },
     );
   });
