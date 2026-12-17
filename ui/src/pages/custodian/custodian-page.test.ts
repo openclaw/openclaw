@@ -380,7 +380,7 @@ describe("custodian page", () => {
     });
     await page.updateComplete;
     expect(page.querySelector(".custodian__nudge")?.textContent).toContain(
-      "Configuration reload stopped",
+      "Automatic configuration reload is off. Ask what happened.",
     );
   });
 

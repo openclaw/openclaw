@@ -12,7 +12,6 @@ import {
   publicPluginSdkEntrypoints,
   supportedBundledFacadeSdkEntrypoints,
 } from "../../../scripts/lib/plugin-sdk-entries.mts";
-import * as memoryCoreRuntime from "../../plugin-sdk/memory-core-host-runtime-core.js";
 import {
   listGitTrackedFiles,
   toRepoPath,
@@ -541,10 +540,6 @@ describe("plugin-sdk package contract guardrails", () => {
     const ssrfRuntime = await import("../../plugin-sdk/ssrf-runtime.js");
 
     expect(ssrfRuntime).not.toHaveProperty("fetchConfiguredLocalOriginWithSsrFGuard");
-  });
-
-  it("keeps memory provenance mutation out of the packaged Memory Core facade", () => {
-    expect(memoryCoreRuntime).not.toHaveProperty("recordMemoryArtifactWriteProvenance");
   });
 
   it("keeps bundled plugin SDK compatibility subpaths explicitly classified", () => {

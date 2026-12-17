@@ -49,13 +49,13 @@ it("holds unbound attempted sends until review has a conversation identity", asy
     sendAttempts: 1,
   });
   host.currentSessionId = null;
-  await retryQueuedChatMessage(host, "unbound-attempt");
+  await retryQueuedChatMessage(host, "unbound-attempt", { source: "user" });
   expect(requestCalls(host.request, "chat.send")).toEqual([]);
   expect(listStoredChatOutboxes(host)[0]?.queue[0]?.sendState).toBe("held");
   host.currentSessionId = "reviewed-physical-session";
   chatOutboxOwner(host).syncHost(host);
 
-  await retryQueuedChatMessage(host, "unbound-attempt");
+  await retryQueuedChatMessage(host, "unbound-attempt", { source: "user" });
 
   const sends = requestCalls(host.request, "chat.send");
   expect(sends).toHaveLength(1);
@@ -96,10 +96,10 @@ it.each(["idle", "active"] as const)(
 
     await handleAbortChat(host, { scope: "session" });
     expect(parkedChatQueueRows(host)).toEqual(new Set(["sibling", "target"]));
-    await retryQueuedChatMessage(host, "target", { canDispatch: () => true });
+    await retryQueuedChatMessage(host, "target", { source: "automatic", canDispatch: () => true });
     expect(requestCalls(host.request, "chat.send")).toEqual([]);
     expect(host.chatQueue.find((row) => row.id === "target")?.sendState).toBe("held");
-    await retryQueuedChatMessage(host, "target");
+    await retryQueuedChatMessage(host, "target", { source: "user" });
     if (initialState === "active") {
       expect(requestCalls(host.request, "chat.send")).toEqual([]);
       host.chatRunId = null;

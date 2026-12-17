@@ -37,7 +37,7 @@ function mountPanel(properties: Partial<Panel> = {}) {
   const mounted = mountSolid(() => panel);
   return { panel, mounted };
 }
-function toggle(panel: Panel, detail: { open: boolean; newTab?: boolean }) {
+function toggle(panel: Panel, detail: { open: boolean; newTab?: boolean; url?: string }) {
   panel.handleToggleRequest(new CustomEvent("openclaw:browser-toggle", { detail }));
 }
 async function annotate(panel: Panel) {
@@ -387,6 +387,60 @@ describe("Browser panel", () => {
     await expect(pending).resolves.toBe(false);
   });
 
+  it.each([
+    [undefined, "about:blank"],
+    ["", "about:blank"],
+    ["   ", "about:blank"],
+    [" example.test ", "https://example.test/"],
+  ])("opens the requested new tab for URL %j", async (url, expected) => {
+    stubScreenshotMedia();
+    const { client, request } = createBrowserPageClient("target-1");
+    const { panel } = mountPanel({ client });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    toggle(panel, { open: true, newTab: true, url });
+    expect(request).toHaveBeenCalledWith(
+      "browser.request",
+      expect.objectContaining({
+        path: "/tabs/open",
+        body: { url: expected },
+      }),
+    );
+  });
+
+  it("keeps an explicitly reselected parent in front while a new tab opens", async () => {
+    stubScreenshotMedia();
+    const parent = createBrowserPanelTestTab("parent", "https://example.test/parent", "Parent");
+    const blank = createBrowserPanelTestTab("blank", "about:blank", "");
+    const opening = createDeferred<typeof blank>();
+    const tabs = [parent];
+    const { client } = createBrowserClient(async ({ path, body }) => {
+      if (path === "/tabs/open") {
+        const tab = await opening.promise;
+        tabs.push(tab);
+        return tab;
+      }
+      if (path === "/tabs") {
+        return { running: true, tabs: [...tabs] };
+      }
+      const tab = tabs.find((entry) => entry.tabId === body?.targetId) ?? parent;
+      if (path === "/screenshot") {
+        return { path: "/fresh.png", targetId: tab.targetId, url: tab.url };
+      }
+      if (path === "/act") {
+        return createBrowserPanelTestMetrics(tab.url, tab.title);
+      }
+      return { ok: true };
+    });
+    const { panel } = mountPanel({ client, tabsInHeader: false });
+    await waitForSolid(() => expect(panel.querySelector(".bp-shot")).not.toBeNull());
+    toggle(panel, { open: true, newTab: true });
+    panel.querySelector<HTMLButtonElement>('[data-tab-value="parent"]')!.click();
+    opening.resolve(blank);
+    await waitForSolid(() => expect(panel.hostedTabs).toHaveLength(2));
+    expect(panel.activeHostedTabId).toBe("parent");
+    expect(panel.querySelector<HTMLInputElement>(".bp-url")!.value).toBe(parent.url);
+  });
+
   it("starts a fresh browser tab draft when an embedded panel receives a new-tab request", async () => {
     const { panel } = mountPanel();
     await panel.updateComplete;
@@ -608,11 +662,26 @@ describe("Browser panel", () => {
     it.each([
       { outcome: "accepted", text: "  hello 🦞\n世界 <b>text</b>\t  " },
       { outcome: "failed", text: "synthetic password" },
+      { outcome: "fallback failed", text: "synthetic fallback password" },
+      { outcome: "fallback refused", text: "synthetic unsupported password" },
     ])("consumes paste and redacts $outcome errors", async ({ outcome, text }) => {
       const { panel, request } = await mountForm({ evaluateDisabled: true });
       expect((await action(panel, "Inspect element")).getAttribute("aria-disabled")).toBe("true");
-      if (outcome === "failed") {
-        request.mockRejectedValueOnce(new Error(`Request failed: ${text}`));
+      const fallback = outcome === "fallback failed" || outcome === "fallback refused";
+      if (fallback) {
+        request.mockRejectedValueOnce(unsupported());
+      }
+      if (outcome === "fallback refused") {
+        const message = `Unsupported insertText: ${text}`;
+        request.mockRejectedValueOnce(
+          new GatewayRequestError({
+            code: "UNAVAILABLE",
+            message,
+            details: { code: "ACT_EXISTING_SESSION_UNSUPPORTED", error: message },
+          }),
+        );
+      } else if (outcome !== "accepted") {
+        request.mockRejectedValueOnce(new Error(`ACT_EXISTING_SESSION_UNSUPPORTED: ${text}`));
       }
       const event = paste(text, ["text/plain", "text/html"]);
       const bubbled = vi.fn();
@@ -622,17 +691,43 @@ describe("Browser panel", () => {
 
       expect(event.defaultPrevented).toBe(true);
       expect(bubbled).not.toHaveBeenCalled();
-      expect(request).toHaveBeenCalledExactlyOnceWith("browser.request", {
+      const sent = {
         method: "POST",
         path: "/operator/input",
         target: "node",
         node: "browser-node",
         query: { operatorInput: true, profile: "work" },
         body: { targetId: "form-tab", inputs: [{ kind: "insertText", text }] },
-      });
-      if (outcome === "failed") {
-        await panel.updateComplete;
-        expect(panel.querySelector('[role="alert"]')?.textContent).toContain("Couldn’t paste");
+      };
+      expect(request).toHaveBeenNthCalledWith(1, "browser.request", sent);
+      if (fallback) {
+        expect(request).toHaveBeenNthCalledWith(2, "browser.request", {
+          ...sent,
+          path: "/act",
+          body: { targetId: "form-tab", kind: "insertText", text },
+        });
+      }
+      expect(request).toHaveBeenCalledTimes(fallback ? 2 : 1);
+      await panel.updateComplete;
+      if (outcome === "accepted") {
+        expect(panel.querySelector('[role="alert"]')).toBeNull();
+      } else {
+        const alert = await waitForSolid(() => {
+          const notice = panel.querySelector('[role="alert"]');
+          expect(notice).not.toBeNull();
+          return notice;
+        });
+        expect(alert?.firstElementChild?.textContent).toBe(
+          outcome === "fallback refused"
+            ? "This browser doesn’t support inserting text this way. Use a browser managed by OpenClaw instead."
+            : "OpenClaw couldn’t confirm the text reached the page. Check the field before entering it again.",
+        );
+        expect(alert?.querySelector("details")?.open).toBe(false);
+        expect(alert?.querySelector("details code")?.textContent).toBe(
+          outcome === "fallback refused"
+            ? "No text was inserted by this action."
+            : "The text may already be in the field, even if the preview looks empty.",
+        );
         expect(panel.textContent).not.toContain(text);
       }
     });

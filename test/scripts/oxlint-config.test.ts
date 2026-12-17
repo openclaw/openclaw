@@ -476,9 +476,20 @@ describe("oxlint config", () => {
         expect(result.stderr).toContain("::warning file=src/limited.ts,");
         expect(fs.readFileSync(summary, "utf8")).toContain("Oxlint eslint(max-statements)");
       }
+      const timings = result.stderr
+        .split("\n")
+        .filter((line) => line.startsWith("[oxlint:timing]"));
+      const expectTiming =
+        evidence &&
+        (process.platform !== "win32" || Boolean(process.env.OPENCLAW_BUN_PATH?.trim()));
+      expect(timings).toHaveLength(expectTiming ? 1 : 0);
+      if (expectTiming) {
+        expect(timings[0]).toMatch(/^\[oxlint:timing\] id=limits:0 native_ms=\d+ parity_ms=\d+$/u);
+      }
+      expect(result.stdout).not.toContain("[oxlint:timing]");
       if (evidence) {
         assert.ok(receipt !== undefined, "Missing lint evidence receipt");
-        expect(JSON.parse(receipt)).toMatchObject({
+        expect(JSON.parse(receipt)).toEqual({
           version: 1,
           id: "limits:0",
           config: ".oxlintrc.json",

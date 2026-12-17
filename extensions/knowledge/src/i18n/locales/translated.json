@@ -764,7 +764,11 @@
           "dailyHint": "memory/ 中的文件。",
           "dreams": "梦境日记",
           "dreamsHint": "DREAMS.md。主要是上述内容的摘要。",
-          "datedHint": "memory/ 中带日期的笔记，包括通过 /new 或 /reset 保存的笔记。"
+          "datedHint": "memory/ 中带日期的笔记，包括通过 /new 或 /reset 保存的笔记。",
+          "combined": "此智能体已保存的记忆和 MEMORY.md",
+          "saved": "即使没有此文件，你也可以复制已保存的记忆。",
+          "includeSaved": "包含此智能体已保存的记忆",
+          "includeSavedHint": "此智能体保存在其记忆存储中的记忆。"
         },
         "effect": {
           "once": "Knowledge 会将提示词发送到 {session}，并在需要时创建该会话。不会安排任何定时任务。",
@@ -1859,7 +1863,11 @@
           "dailyHint": "memory/ 中的檔案。",
           "dreams": "夢境日記",
           "dreamsHint": "DREAMS.md。主要是上述內容的摘要。",
-          "datedHint": "memory/ 中附有日期的筆記，包括透過 /new 或 /reset 儲存的筆記。"
+          "datedHint": "memory/ 中附有日期的筆記，包括透過 /new 或 /reset 儲存的筆記。",
+          "combined": "此代理程式儲存的記憶與 MEMORY.md",
+          "saved": "即使沒有此檔案，您仍可複製已儲存的記憶。",
+          "includeSaved": "包含此代理程式儲存的記憶",
+          "includeSavedHint": "此代理程式儲存在其記憶庫中的記憶。"
         },
         "effect": {
           "once": "知識庫會將提示傳送至 {session}，並在需要時建立該工作階段。不會設定任何排程。",
@@ -2954,7 +2962,11 @@
           "dailyHint": "Arquivos em memory/.",
           "dreams": "Diário de sonhos",
           "dreamsHint": "DREAMS.md. Principalmente resumos das notas acima.",
-          "datedHint": "Notas com data em memory/, incluindo notas salvas por /new ou /reset."
+          "datedHint": "Notas com data em memory/, incluindo notas salvas por /new ou /reset.",
+          "combined": "Memórias salvas deste agente e MEMORY.md",
+          "saved": "Você pode copiar as memórias salvas mesmo sem este arquivo.",
+          "includeSaved": "Incluir as memórias salvas deste agente",
+          "includeSavedHint": "Memórias que este agente salvou em seu armazenamento de memórias."
         },
         "effect": {
           "once": "O Knowledge envia o prompt para {session}, criando a sessão se necessário. Nada é agendado.",
@@ -4049,7 +4061,11 @@
           "dailyHint": "Dateien in memory/.",
           "dreams": "Traumtagebuch",
           "dreamsHint": "DREAMS.md. Hauptsächlich Zusammenfassungen der oben genannten Inhalte.",
-          "datedHint": "Datierte Notizen in memory/, einschließlich der mit /new oder /reset gespeicherten Notizen."
+          "datedHint": "Datierte Notizen in memory/, einschließlich der mit /new oder /reset gespeicherten Notizen.",
+          "combined": "Gespeicherte Erinnerungen dieses Agenten und MEMORY.md",
+          "saved": "Sie können gespeicherte Erinnerungen auch ohne diese Datei kopieren.",
+          "includeSaved": "Gespeicherte Erinnerungen dieses Agenten einbeziehen",
+          "includeSavedHint": "Erinnerungen, die dieser Agent in seinem Erinnerungsspeicher abgelegt hat."
         },
         "effect": {
           "once": "Knowledge sendet den Prompt an {session} und erstellt die Sitzung bei Bedarf. Es wird nichts geplant.",
@@ -5144,7 +5160,11 @@
           "dailyHint": "Archivos en memory/.",
           "dreams": "Diario de sueños",
           "dreamsHint": "DREAMS.md. Principalmente resúmenes de lo anterior.",
-          "datedHint": "Notas con fecha en memory/, incluidas las notas guardadas mediante /new o /reset."
+          "datedHint": "Notas con fecha en memory/, incluidas las notas guardadas mediante /new o /reset.",
+          "combined": "Recuerdos guardados de este agente y MEMORY.md",
+          "saved": "Puedes copiar los recuerdos guardados incluso sin este archivo.",
+          "includeSaved": "Incluir los recuerdos guardados de este agente",
+          "includeSavedHint": "Recuerdos que este agente guardó en su almacén de memoria."
         },
         "effect": {
           "once": "Knowledge envía la instrucción a {session} y crea la sesión si es necesario. No se programa nada.",
@@ -6239,7 +6259,11 @@
           "dailyHint": "memory/内のファイル。",
           "dreams": "夢日記",
           "dreamsHint": "DREAMS.md。主に上記の内容の要約です。",
-          "datedHint": "memory/ 内の日付付きメモ。/new または /reset で保存されたメモも含まれます。"
+          "datedHint": "memory/ 内の日付付きメモ。/new または /reset で保存されたメモも含まれます。",
+          "combined": "このエージェントの保存済みメモリと MEMORY.md",
+          "saved": "このファイルがなくても、保存済みメモリをコピーできます。",
+          "includeSaved": "このエージェントの保存済みメモリを含める",
+          "includeSavedHint": "このエージェントがメモリストアに保存したメモリです。"
         },
         "effect": {
           "once": "Knowledgeは{session}にプロンプトを送信します。必要に応じてセッションを作成します。スケジュールは設定されません。",
@@ -7334,7 +7358,11 @@
           "dailyHint": "memory/에 있는 파일입니다.",
           "dreams": "꿈 일기",
           "dreamsHint": "DREAMS.md. 주로 위 내용의 요약입니다.",
-          "datedHint": "memory/에 있는 날짜별 노트로, /new 또는 /reset으로 저장한 노트도 포함됩니다."
+          "datedHint": "memory/에 있는 날짜별 노트로, /new 또는 /reset으로 저장한 노트도 포함됩니다.",
+          "combined": "이 에이전트의 저장된 메모리 및 MEMORY.md",
+          "saved": "이 파일이 없어도 저장된 메모리를 복사할 수 있습니다.",
+          "includeSaved": "이 에이전트의 저장된 메모리 포함",
+          "includeSavedHint": "이 에이전트가 메모리 저장소에 저장한 메모리입니다."
         },
         "effect": {
           "once": "Knowledge가 {session}에 프롬프트를 보내며, 필요한 경우 세션을 생성합니다. 예약된 작업은 없습니다.",
@@ -8429,7 +8457,11 @@
           "dailyHint": "Fichiers dans memory/.",
           "dreams": "Journal des rêves",
           "dreamsHint": "DREAMS.md. Principalement des résumés des éléments ci-dessus.",
-          "datedHint": "Notes datées dans memory/, y compris celles enregistrées par /new ou /reset."
+          "datedHint": "Notes datées dans memory/, y compris celles enregistrées par /new ou /reset.",
+          "combined": "Les souvenirs enregistrés de cet agent et MEMORY.md",
+          "saved": "Vous pouvez copier les souvenirs enregistrés même sans ce fichier.",
+          "includeSaved": "Inclure les souvenirs enregistrés de cet agent",
+          "includeSavedHint": "Souvenirs que cet agent a enregistrés dans sa mémoire."
         },
         "effect": {
           "once": "Knowledge envoie l’invite à {session} et crée la session si nécessaire. Rien n’est planifié.",
@@ -9524,7 +9556,11 @@
           "dailyHint": "memory/ में मौजूद फ़ाइलें।",
           "dreams": "सपनों की डायरी",
           "dreamsHint": "DREAMS.md। मुख्य रूप से ऊपर दिए गए नोट्स के सारांश।",
-          "datedHint": "memory/ में तारीख वाले नोट्स, जिनमें /new या /reset से सहेजे गए नोट्स भी शामिल हैं।"
+          "datedHint": "memory/ में तारीख वाले नोट्स, जिनमें /new या /reset से सहेजे गए नोट्स भी शामिल हैं।",
+          "combined": "इस एजेंट की सहेजी गई यादें और MEMORY.md",
+          "saved": "आप इस फ़ाइल के बिना भी सहेजी गई यादें कॉपी कर सकते हैं।",
+          "includeSaved": "इस एजेंट की सहेजी गई यादें शामिल करें",
+          "includeSavedHint": "इस एजेंट ने अपने मेमोरी स्टोर में जो यादें सहेजी हैं।"
         },
         "effect": {
           "once": "Knowledge प्रॉम्प्ट को {session} में भेजता है और ज़रूरत होने पर सत्र बनाता है। कुछ भी शेड्यूल नहीं किया जाता।",
@@ -10619,7 +10655,11 @@
           "dailyHint": "الملفات في memory/.",
           "dreams": "يوميات الأحلام",
           "dreamsHint": "DREAMS.md. يحتوي في معظمه على ملخصات لما سبق.",
-          "datedHint": "ملاحظات مؤرخة في memory/، بما في ذلك الملاحظات المحفوظة بواسطة /new أو /reset."
+          "datedHint": "ملاحظات مؤرخة في memory/، بما في ذلك الملاحظات المحفوظة بواسطة /new أو /reset.",
+          "combined": "الذكريات المحفوظة لهذا الوكيل وملف MEMORY.md",
+          "saved": "يمكنك نسخ الذكريات المحفوظة حتى بدون هذا الملف.",
+          "includeSaved": "تضمين الذكريات المحفوظة لهذا الوكيل",
+          "includeSavedHint": "الذكريات التي حفظها هذا الوكيل في مخزن ذاكرته."
         },
         "effect": {
           "once": "ترسل المعرفة الموجّه إلى {session}، وتنشئ الجلسة عند الحاجة. لا تتم جدولة أي شيء.",
@@ -11714,7 +11754,11 @@
           "dailyHint": "File in memory/.",
           "dreams": "Diario dei sogni",
           "dreamsHint": "DREAMS.md. Principalmente riepiloghi delle note precedenti.",
-          "datedHint": "Note datate in memory/, incluse quelle salvate da /new o /reset."
+          "datedHint": "Note datate in memory/, incluse quelle salvate da /new o /reset.",
+          "combined": "Le memorie salvate di questo agente e MEMORY.md",
+          "saved": "Puoi copiare le memorie salvate anche senza questo file.",
+          "includeSaved": "Includi le memorie salvate di questo agente",
+          "includeSavedHint": "Memorie che questo agente ha salvato nel proprio archivio."
         },
         "effect": {
           "once": "Knowledge invia il prompt a {session}, creando la sessione se necessario. Non viene pianificata alcuna esecuzione.",
@@ -12809,7 +12853,11 @@
           "dailyHint": "memory/ içindeki dosyalar.",
           "dreams": "Rüya günlüğü",
           "dreamsHint": "DREAMS.md. Çoğunlukla yukarıdakilerin özetlerini içerir.",
-          "datedHint": "/new veya /reset ile kaydedilen notlar dahil, memory/ içindeki tarihli notlar."
+          "datedHint": "/new veya /reset ile kaydedilen notlar dahil, memory/ içindeki tarihli notlar.",
+          "combined": "Bu ajanın kayıtlı anıları ve MEMORY.md dosyası",
+          "saved": "Bu dosya olmadan da kayıtlı anıları kopyalayabilirsiniz.",
+          "includeSaved": "Bu ajanın kayıtlı anılarını dahil et",
+          "includeSavedHint": "Bu ajanın bellek deposuna kaydettiği anılar."
         },
         "effect": {
           "once": "Knowledge, istemi {session} oturumuna gönderir ve gerekirse oturumu oluşturur. Hiçbir işlem zamanlanmaz.",
@@ -13904,7 +13952,11 @@
           "dailyHint": "Файли в memory/.",
           "dreams": "Щоденник сновидінь",
           "dreamsHint": "DREAMS.md. Переважно підсумки зазначеного вище.",
-          "datedHint": "Нотатки з датами в memory/, зокрема нотатки, збережені за допомогою /new або /reset."
+          "datedHint": "Нотатки з датами в memory/, зокрема нотатки, збережені за допомогою /new або /reset.",
+          "combined": "Збережені спогади цього агента та MEMORY.md",
+          "saved": "Ви можете скопіювати збережені спогади навіть без цього файлу.",
+          "includeSaved": "Включити збережені спогади цього агента",
+          "includeSavedHint": "Спогади, які цей агент зберіг у своєму сховищі пам’яті."
         },
         "effect": {
           "once": "Knowledge надсилає запит до сеансу {session}, за потреби створюючи його. Нічого не заплановано.",
@@ -14999,7 +15051,11 @@
           "dailyHint": "File di memory/.",
           "dreams": "Buku harian mimpi",
           "dreamsHint": "DREAMS.md. Sebagian besar berisi ringkasan dari catatan di atas.",
-          "datedHint": "Catatan bertanggal di memory/, termasuk catatan yang disimpan melalui /new atau /reset."
+          "datedHint": "Catatan bertanggal di memory/, termasuk catatan yang disimpan melalui /new atau /reset.",
+          "combined": "Memori tersimpan agen ini dan MEMORY.md",
+          "saved": "Anda dapat menyalin memori tersimpan meskipun tanpa file ini.",
+          "includeSaved": "Sertakan memori tersimpan agen ini",
+          "includeSavedHint": "Memori yang disimpan agen ini di penyimpanan memorinya."
         },
         "effect": {
           "once": "Knowledge mengirimkan prompt ke {session} dan membuat sesi tersebut jika diperlukan. Tidak ada yang dijadwalkan.",
@@ -16094,7 +16150,11 @@
           "dailyHint": "Pliki w memory/.",
           "dreams": "Dziennik snów",
           "dreamsHint": "DREAMS.md. Głównie podsumowania powyższych notatek.",
-          "datedHint": "Notatki z datą w memory/, w tym notatki zapisane przez /new lub /reset."
+          "datedHint": "Notatki z datą w memory/, w tym notatki zapisane przez /new lub /reset.",
+          "combined": "Zapisane wspomnienia tego agenta i plik MEMORY.md",
+          "saved": "Możesz skopiować zapisane wspomnienia nawet bez tego pliku.",
+          "includeSaved": "Uwzględnij zapisane wspomnienia tego agenta",
+          "includeSavedHint": "Wspomnienia zapisane przez tego agenta w jego magazynie pamięci."
         },
         "effect": {
           "once": "Wiedza wysyła polecenie do sesji {session}, tworząc ją w razie potrzeby. Żadne zadanie nie jest planowane.",
@@ -17189,7 +17249,11 @@
           "dailyHint": "ไฟล์ใน memory/",
           "dreams": "บันทึกความฝัน",
           "dreamsHint": "DREAMS.md ส่วนใหญ่เป็นสรุปข้อมูลข้างต้น",
-          "datedHint": "บันทึกที่ระบุวันที่ใน memory/ รวมถึงบันทึกที่บันทึกโดย /new หรือ /reset"
+          "datedHint": "บันทึกที่ระบุวันที่ใน memory/ รวมถึงบันทึกที่บันทึกโดย /new หรือ /reset",
+          "combined": "ความทรงจำที่เอเจนต์นี้บันทึกไว้และ MEMORY.md",
+          "saved": "คุณสามารถคัดลอกความทรงจำที่บันทึกไว้ได้แม้ไม่มีไฟล์นี้",
+          "includeSaved": "รวมความทรงจำที่เอเจนต์นี้บันทึกไว้",
+          "includeSavedHint": "ความทรงจำที่เอเจนต์นี้บันทึกไว้ในคลังความทรงจำของตน"
         },
         "effect": {
           "once": "Knowledge จะส่งพรอมต์ไปยัง {session} โดยสร้างเซสชันหากจำเป็น ไม่มีการตั้งเวลาทำงาน",
@@ -18284,7 +18348,11 @@
           "dailyHint": "Các tệp trong memory/.",
           "dreams": "Nhật ký giấc mơ",
           "dreamsHint": "DREAMS.md. Chủ yếu là các bản tóm tắt nội dung ở trên.",
-          "datedHint": "Ghi chú có ngày tháng trong memory/, bao gồm ghi chú được lưu bằng /new hoặc /reset."
+          "datedHint": "Ghi chú có ngày tháng trong memory/, bao gồm ghi chú được lưu bằng /new hoặc /reset.",
+          "combined": "Các ký ức đã lưu của tác nhân này và MEMORY.md",
+          "saved": "Bạn có thể sao chép các ký ức đã lưu ngay cả khi không có tệp này.",
+          "includeSaved": "Bao gồm các ký ức đã lưu của tác nhân này",
+          "includeSavedHint": "Các ký ức mà tác nhân này đã lưu trong kho bộ nhớ của mình."
         },
         "effect": {
           "once": "Knowledge gửi lời nhắc đến {session} và tạo phiên nếu cần. Không có tác vụ nào được lên lịch.",
@@ -19379,7 +19447,11 @@
           "dailyHint": "Bestanden in memory/.",
           "dreams": "Droomdagboek",
           "dreamsHint": "DREAMS.md. Voornamelijk samenvattingen van het bovenstaande.",
-          "datedHint": "Gedateerde notities in memory/, inclusief notities die zijn opgeslagen via /new of /reset."
+          "datedHint": "Gedateerde notities in memory/, inclusief notities die zijn opgeslagen via /new of /reset.",
+          "combined": "De opgeslagen herinneringen en MEMORY.md van deze agent",
+          "saved": "Je kunt opgeslagen herinneringen ook zonder dit bestand kopiëren.",
+          "includeSaved": "De opgeslagen herinneringen van deze agent opnemen",
+          "includeSavedHint": "Herinneringen die deze agent in zijn geheugenopslag heeft opgeslagen."
         },
         "effect": {
           "once": "Knowledge stuurt de prompt naar {session} en maakt de sessie indien nodig aan. Er wordt niets ingepland.",
@@ -20474,7 +20546,11 @@
           "dailyHint": "فایل‌های موجود در memory/.",
           "dreams": "دفتر رؤیاها",
           "dreamsHint": "DREAMS.md. عمدتاً شامل خلاصه‌های موارد بالاست.",
-          "datedHint": "یادداشت‌های تاریخ‌دار در memory/، از جمله یادداشت‌هایی که با /new یا /reset ذخیره شده‌اند."
+          "datedHint": "یادداشت‌های تاریخ‌دار در memory/، از جمله یادداشت‌هایی که با /new یا /reset ذخیره شده‌اند.",
+          "combined": "حافظه‌های ذخیره‌شدهٔ این عامل و MEMORY.md",
+          "saved": "حتی بدون این فایل هم می‌توانید حافظه‌های ذخیره‌شده را کپی کنید.",
+          "includeSaved": "حافظه‌های ذخیره‌شدهٔ این عامل را هم شامل شود",
+          "includeSavedHint": "حافظه‌هایی که این عامل در مخزن حافظهٔ خود ذخیره کرده است."
         },
         "effect": {
           "once": "دانش پرامپت را به {session} می‌فرستد و در صورت نیاز، نشست را ایجاد می‌کند. هیچ کاری زمان‌بندی نمی‌شود.",
@@ -21569,7 +21645,11 @@
           "dailyHint": "Файлы в memory/.",
           "dreams": "Дневник сновидений",
           "dreamsHint": "DREAMS.md. В основном краткие сводки материалов выше.",
-          "datedHint": "Заметки с датами в memory/, включая заметки, сохранённые с помощью /new или /reset."
+          "datedHint": "Заметки с датами в memory/, включая заметки, сохранённые с помощью /new или /reset.",
+          "combined": "Сохранённые воспоминания этого агента и MEMORY.md",
+          "saved": "Вы можете скопировать сохранённые воспоминания даже без этого файла.",
+          "includeSaved": "Включить сохранённые воспоминания этого агента",
+          "includeSavedHint": "Воспоминания, которые этот агент сохранил в своём хранилище памяти."
         },
         "effect": {
           "once": "База знаний отправляет запрос в сеанс {session}, при необходимости создавая его. Запуски по расписанию не планируются.",
@@ -22664,7 +22744,11 @@
           "dailyHint": "Filer i memory/.",
           "dreams": "Drömdagbok",
           "dreamsHint": "DREAMS.md. Främst sammanfattningar av ovanstående.",
-          "datedHint": "Daterade anteckningar i memory/, inklusive anteckningar som sparats med /new eller /reset."
+          "datedHint": "Daterade anteckningar i memory/, inklusive anteckningar som sparats med /new eller /reset.",
+          "combined": "Den här agentens sparade minnen och MEMORY.md",
+          "saved": "Du kan kopiera sparade minnen även utan den här filen.",
+          "includeSaved": "Inkludera den här agentens sparade minnen",
+          "includeSavedHint": "Minnen som den här agenten har sparat i sitt minneslager."
         },
         "effect": {
           "once": "Knowledge skickar prompten till {session} och skapar sessionen vid behov. Inget schemaläggs.",
@@ -23759,7 +23843,11 @@
           "dailyHint": "Fitxers a memory/.",
           "dreams": "Diari de somnis",
           "dreamsHint": "DREAMS.md. Principalment resums del contingut anterior.",
-          "datedHint": "Notes amb data a memory/, incloses les notes desades amb /new o /reset."
+          "datedHint": "Notes amb data a memory/, incloses les notes desades amb /new o /reset.",
+          "combined": "Els records desats d’aquest agent i MEMORY.md",
+          "saved": "Podeu copiar els records desats fins i tot sense aquest fitxer.",
+          "includeSaved": "Inclou els records desats d’aquest agent",
+          "includeSavedHint": "Records que aquest agent ha desat al seu magatzem de memòria."
         },
         "effect": {
           "once": "Knowledge envia la instrucció a {session} i crea la sessió si cal. No es programa res.",

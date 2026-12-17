@@ -17,7 +17,9 @@ Keep `register(api)` synchronous and register handlers there. The handlers
 themselves may be asynchronous except for the two synchronous persistence hooks.
 
 Handlers default to priority `0`; higher priorities run first, with registration
-order breaking ties. Execution depends on the hook kind:
+order breaking ties. Positive infinity still runs before finite priorities and
+negative infinity after them. Registration warns on `NaN` and uses priority
+`0` instead. Execution depends on the hook kind:
 
 | Kind             | Execution contract                                                                                                                                  |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |

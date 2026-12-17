@@ -191,11 +191,8 @@ async function openTerminalSessionWithSource(
     return;
   }
   const manager = context.terminalSessions;
-  if (!manager) {
-    unavailable("terminal is not available");
-    return;
-  }
-  const localTerminalBlockReason = manager.gatewayLocalTerminalBlockReason;
+  const localTerminalBlockReason =
+    manager?.gatewayLocalTerminalBlockReason ?? context.gatewayLocalTerminalBlockReason;
   if (localTerminalBlockReason) {
     if (!request.catalogNodeId || !request.resolveCatalogPlan) {
       unavailable(localTerminalBlockReason);
@@ -222,6 +219,10 @@ async function openTerminalSessionWithSource(
   }
   if (!launch.ok) {
     respondLaunchBlocked(respond, launch.block, request.failureHint);
+    return;
+  }
+  if (!manager) {
+    unavailable("terminal is not available");
     return;
   }
   const deadline = createTerminalOpenDeadline();

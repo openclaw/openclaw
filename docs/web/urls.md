@@ -358,6 +358,44 @@ Cards preserve included text without secret masking and never fetch Git or GitHu
 data; missing facts are omitted. Unavailable sessions use the generic OpenClaw card.
 Preview images may remain cached by a recipient for five minutes after revocation.
 
+### Public session card appearance
+
+Public session previews show the agent’s name as text on a dark background.
+They never use the agent’s private avatar. To customize the background for one
+agent, set `agents.entries.<agentId>.publicCard`:
+
+- `backgroundColor` replaces the dark gradient with a solid `#RRGGBB` color.
+  The text switches between black and white for contrast.
+- `artwork` places a public PNG in the lower right and fits the text beside it.
+
+Both settings are optional. For example, to change only the color:
+
+```json5
+{
+  agents: {
+    entries: {
+      research: {
+        identity: { name: "Scout" },
+        publicCard: { backgroundColor: "#173452" },
+      },
+    },
+  },
+}
+```
+
+Only use artwork you want to make public. Supply a base64 PNG data URI up to
+256 KiB and 2048 pixels per side, not a path or URL. The illustration fits
+without cropping. If it cannot be displayed, the text uses the full width.
+To create the `artwork` value:
+
+```sh
+node -e 'console.log("data:image/png;base64," + require("node:fs").readFileSync("card.png", "base64"))'
+```
+
+These settings do not publish a session or change private links, generic
+preview links, or the work receipt shown for recorded code changes. Social
+platforms can cache an earlier image after you change the card.
+
 Public reads wait for current sharing facts when a session changes during the
 request. If the page changes while it is being prepared, the reader can return a
 temporary-unavailable response; retrying reads the current publication.
@@ -606,7 +644,7 @@ no route-specific URL parameters.
 | Approvals           | `/settings/approvals`                          | -                         | Shared settings parameters below                                                                    |
 | Automation settings | `/settings/automation`                         | `/automation`             | Shared settings parameters below                                                                    |
 | MCP                 | `/settings/mcp`                                | `/mcp`                    | Shared settings parameters below                                                                    |
-| Memory              | `/settings/memory`                             | -                         | `/settings/memory/memories\|dreams\|settings`                                                       |
+| Memory              | `/settings/memory`                             | -                         | `/settings/memory/memories\|settings`                                                               |
 | Infrastructure      | `/settings/infrastructure`                     | `/infrastructure`         | Shared settings parameters below                                                                    |
 | Labs                | `/settings/labs`                               | -                         | Shared settings parameters below                                                                    |
 | About               | `/settings/about`                              | -                         | Shared settings parameters below                                                                    |
@@ -672,8 +710,7 @@ agent's fallbacks.
 Settings that plugins draw use the IDs their manifests declare.
 `/settings/channels?channel=<channel-id>` opens that channel's detail, so
 `/settings/channels?channel=whatsapp#plugin.whatsapp.linkedPhone` opens WhatsApp and
-marks the linked phone, and `/settings/memory#plugin.memory-core.dreamingPhase.deep`
-marks the deep dreaming phase.
+marks the linked phone.
 
 Links to Settings sections that moved to another page replace the old URL with
 the current destination while keeping the setting anchor. Back returns to the
@@ -690,7 +727,7 @@ The retired General route and its `/config` alias are replaced once with
 `#settings-general-model` target instead lands on the Models behavior section.
 
 Memory tabs use the paths in the table instead of `?tab=`. Older Memory links
-with `?tab=memories|dreams|settings`, `?tab=dreaming`, `?tab=search`, or
+with `?tab=memories|settings`, `?tab=search`, or
 `?section=memory` are replaced once with the corresponding path while keeping
 any setting anchor and other query parameters. Memory settings search adds
 `?advanced=1` when a matching field is advanced, opening the advanced group without changing

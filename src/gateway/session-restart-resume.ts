@@ -91,6 +91,7 @@ import {
   selectLiveRestartResumeSessions,
   type SessionIdentity,
 } from "./session-restart-resume-selection.js";
+import { settleRestartStoreMetadata } from "./session-restart-resume-settlement.js";
 import { pauseInterruptedShellTurn } from "./session-restart-shell.js";
 import { prepareSessionSystemTurnAuthority } from "./session-sharing-authorization-async.js";
 
@@ -322,7 +323,7 @@ export async function prepareAgentRestartRecovery(
     assertCurrent: () => void;
   },
 ) {
-  const targets = (await discoverRestartSessionStores(params, params.env)).filter(
+  const targets = (await discoverRestartSessionStores(params, params.env, params.agentId)).filter(
     (target) => target.physicalAgentId === params.agentId,
   );
   params.assertCurrent();
@@ -445,12 +446,13 @@ export async function resumeMarkedSessions(
 
 async function resumeRestartStore(
   { context, signal, log }: RestartResumeParams,
-  { target, entries, orphaned, outOfScope, windows, sessions }: PreparedRestartStore,
+  store: PreparedRestartStore,
   deferred: Map<string, () => Promise<void>>,
   background: { turn: Promise<void>; drained: Deferred },
   predecessors: ReadonlyMap<string, PreparedRestartSession>,
   previousCustody: Map<string, () => Promise<RestartCompletionCustody>>,
 ): Promise<boolean> {
+  const { target, entries, orphaned, outOfScope, windows, sessions } = store;
   let completed = true;
   const summary = createRestartResumeSummary("startup");
   const entriesByKey = new Map(entries.map((row) => [row.sessionKey, row.entry]));
@@ -464,13 +466,19 @@ async function resumeRestartStore(
     );
   }
   try {
+    const metadataSettlement = settleRestartStoreMetadata(
+      { signal, log },
+      store,
+      predecessors,
+      (agentId, sessionKey, reason) => summary.record(agentId, sessionKey, reason),
+    );
     const custodies = new Map<string, Promise<RestartCompletionCustody>>();
     const prepareCustody = (sessionKey: string) => {
       let custody = custodies.get(sessionKey);
       if (!custody) {
         const previous = predecessors.get(sessionKey);
         previous?.requested.resolve();
-        custody = Promise.resolve(previous?.ready.promise).then(() => {
+        custody = Promise.all([metadataSettlement, previous?.ready.promise]).then(() => {
           const entry = entriesByKey.get(sessionKey);
           return prepareRestartCompletionCustody(
             { context, signal, log },
@@ -484,6 +492,10 @@ async function resumeRestartStore(
     const earlierCustody = new Map(previousCustody);
     for (const sessionKey of entriesByKey.keys()) {
       previousCustody.set(sessionKey, () => prepareCustody(sessionKey));
+    }
+    const settledMetadata = await metadataSettlement;
+    for (const key of settledMetadata) {
+      sessions.get(key)?.ready.resolve();
     }
     const resumeEntry = async (
       sessionKey: string,
@@ -652,6 +664,8 @@ async function resumeRestartStore(
             admissionStage = "target";
             const captured = await captureSessionEventTargetForHost(agentId, sessionKey, {
               operatorAuthority: authority?.authority,
+              // A run started by a restricted session resumes within that session's ceiling.
+              permissionCeiling: operatorSource.permissionCeiling,
               requiredQueuedStartScope,
               assertCurrent: () => signal.throwIfAborted(),
             });
@@ -890,6 +904,9 @@ async function resumeRestartStore(
       return work;
     };
     for (const [sessionKey, { requested }] of sessions) {
+      if (settledMetadata.has(sessionKey)) {
+        continue;
+      }
       void requested.promise
         .then(async () => {
           if (!acceptingRequests || signal.aborted || executing.has(sessionKey)) {
@@ -902,7 +919,7 @@ async function resumeRestartStore(
     try {
       await background.turn;
       for (const sessionKey of sessions.keys()) {
-        if (!executing.has(sessionKey)) {
+        if (!settledMetadata.has(sessionKey) && !executing.has(sessionKey)) {
           await startSession(sessionKey);
         }
       }

@@ -8,6 +8,7 @@ import { prepareModelCatalogAuthLabels } from "../../agents/model-catalog-auth-l
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
 import { preparePublishedModelRuntimeChoice } from "../../agents/model-runtime-choice.js";
 import { bindPreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
+import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
   ProviderDefaultThinkingPolicyContext,
@@ -1021,6 +1022,114 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
       expect(sessionStore[sessionKey]?.thinkingLevel).toBe(expected);
     },
   );
+
+  it.each([
+    ["/think off", "off"],
+    ["/think default", undefined],
+    ["/fast off", "low"],
+    ["/fast default", "low"],
+    ["/verbose off", "low"],
+  ] as const)(
+    "rolls back the model and its speed while preserving independent edits after %s",
+    async (command, thinking) => {
+      const { storePath, sessionEntry, sessionStore } = await persistedSession(
+        {
+          modelOverride: "pending",
+          providerOverride: "anthropic",
+          thinkingLevel: "high",
+          fastMode: true,
+          modelFallback: {
+            source: "agent-patch",
+            ts: 1,
+            prevModel: "working",
+            prevProvider: "anthropic",
+            prevThinkingLevel: "low",
+            prevFastMode: "ultrafast",
+          },
+        },
+        {},
+      );
+      const scope = { sessionKey, storePath };
+      const guard = await createAgentPatchedSessionModelRunGuard({
+        ...scope,
+        cfg: baseConfig(),
+        agentId: "main",
+      });
+      const result = await runHandleCommand(command, { sessionEntry, sessionStore, storePath });
+      expect(result?.isError).not.toBe(true);
+      expect(loadSessionEntry(scope)?.modelFallback?.ts).toBe(1);
+      await guard.fail(new Error("Model unavailable"), "model_not_found");
+      const restored = loadSessionEntry(scope);
+      expect(restored?.model).toBe("working");
+      expect(restored?.modelFallback).toBeUndefined();
+      expect(restored?.thinkingLevel).toBe(thinking);
+      expect(restored?.fastMode).toBe("ultrafast");
+    },
+  );
+
+  it.each(["/model openai/gpt-4o", "/model openai/gpt-4o /think off"])(
+    "keeps the user's selection after an older agent patch fails: %s",
+    async (body) => {
+      const { sessionEntry, storePath } = await persistedSession(
+        {
+          providerOverride: "anthropic",
+          modelOverride: "claude-opus-4-6",
+          modelFallback: {
+            source: "agent-patch",
+            ts: 1,
+            prevProvider: "openai",
+            prevModel: "gpt-5.4",
+          },
+        },
+        {},
+      );
+      const scope = { sessionKey, storePath };
+      const guard = await createAgentPatchedSessionModelRunGuard({
+        ...scope,
+        cfg: baseConfig(),
+        agentId: "main",
+      });
+      const result = await applyInlineDirectiveOverrides(
+        createInlineDirectiveParams({
+          ...scope,
+          body,
+          sessionEntry,
+          allowedModels: allowedModelCatalog,
+        }),
+      );
+      expect(result).toMatchObject({
+        kind: "reply",
+        reply: { text: expect.stringContaining("gpt-4o") },
+      });
+      await guard.fail(new Error("Model unavailable"), "model_not_found");
+      expect(loadSessionEntry(scope)).toMatchObject({
+        providerOverride: "openai",
+        modelOverride: "gpt-4o",
+      });
+    },
+  );
+
+  it("rejects stale preferences after a concurrent model change", async () => {
+    const marker = {
+      source: "agent-patch" as const,
+      ts: 1,
+      prevModel: "working",
+      prevProvider: "anthropic",
+      prevThinkingLevel: "low",
+    };
+    const { storePath, sessionEntry, sessionStore, persistedEntry } = await persistedSession(
+      {
+        modelOverride: "pending",
+        providerOverride: "anthropic",
+        thinkingLevel: "high",
+        modelFallback: marker,
+      },
+      { modelOverride: "newer", modelFallback: { ...marker, ts: 2 } },
+    );
+    const result = await runHandleCommand("/think off", { sessionEntry, sessionStore, storePath });
+    expect(result?.isError).toBe(true);
+    expect(loadSessionEntry({ sessionKey, storePath })).toEqual(persistedEntry);
+  });
 
   it("reports the effective thinking level for the pinned runtime", async () => {
     setOpenAiRuntimeScopedUltraProvider();

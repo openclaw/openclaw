@@ -173,6 +173,7 @@ export type JsonSchemaValidationError = {
   message: string;
   text: string;
   additionalProperty?: string;
+  additionalProperties?: string[];
   allowedValues?: string[];
   allowedValuesHiddenCount?: number;
 };
@@ -256,8 +257,7 @@ function resolveAdditionalProperties(error: TypeBoxValidationError): string[] {
   return typeof additionalProperty === "string" ? [additionalProperty] : [];
 }
 
-function formatAdditionalPropertiesMessage(error: TypeBoxValidationError): string | null {
-  const additionalProperties = resolveAdditionalProperties(error);
+function formatAdditionalPropertiesMessage(additionalProperties: string[]): string | null {
   if (additionalProperties.length === 0) {
     return null;
   }
@@ -289,6 +289,7 @@ function formatValidationErrors(
     const missingProperties = resolveMissingProperties(error);
     const allowedValuesSummary = getAllowedValuesSummary(error);
     const additionalProperty = resolveAdditionalProperty(error);
+    const additionalProperties = resolveAdditionalProperties(error);
     const baseValuePath = Pointer.Indices(error.instancePath ?? "");
     const basePath = normalizeErrorPath(baseValuePath);
     return (missingProperties.length ? missingProperties : [undefined]).map((missingProperty) => {
@@ -296,7 +297,7 @@ function formatValidationErrors(
         missingProperty === undefined ? basePath : appendPathSegment(basePath, missingProperty);
       const baseMessage =
         missingProperty === undefined
-          ? (formatAdditionalPropertiesMessage(error) ?? error.message ?? "invalid")
+          ? (formatAdditionalPropertiesMessage(additionalProperties) ?? error.message ?? "invalid")
           : `must have required property '${missingProperty}'`;
       const message = allowedValuesSummary
         ? appendAllowedValuesHint(baseMessage, allowedValuesSummary)
@@ -310,6 +311,9 @@ function formatValidationErrors(
         message,
         text: `${safePath}: ${safeMessage}`,
       };
+      if (additionalProperties.length) {
+        formattedError.additionalProperties = additionalProperties;
+      }
       if (additionalProperty) {
         formattedError.additionalProperty = additionalProperty;
       }

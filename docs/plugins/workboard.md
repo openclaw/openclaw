@@ -477,6 +477,11 @@ resulting run id and session key back onto the card. Each linked
 execution also records an attempt summary (engine, mode, model, run id,
 timestamps, status, rolling failure count) so repeated failures stay visible.
 
+If a worker starts but Workboard cannot immediately save its run and session
+link, the start action still opens the session that accepted the work. The
+card keeps its last recorded identity until Workboard reconciles it with
+worker activity. A pending link does not mean you need to start another worker.
+
 The Control UI reads lifecycle from the card's linked session. Card status changes are persisted by the Gateway-side Workboard
 plugin using the linked run and session lifecycle (see
 [Session lifecycle sync](#session-lifecycle-sync)).
@@ -555,6 +560,10 @@ notification subscriptions. Use a shorter ID if admission rejects it; IDs are ne
 truncated. Metadata trimming preserves the completion's new notification and proof,
 discarding older history as needed. If those records cannot fit, completion fails
 without saving the card.
+
+A `running` card already counts toward its assigned agent's [active card limit](#worker-selection).
+That agent can use `workboard_claim` to claim the card without taking another slot
+if it has no claim. Claiming new work still requires a free slot.
 
 Claimed cards reject agent-tool mutations from other agents unless the caller
 holds the claim token returned by `workboard_claim`. Every card returned by an

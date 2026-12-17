@@ -36,6 +36,7 @@ type PluginToolMeta = {
   replaySafe?: boolean;
   sideEffecting?: boolean;
   alwaysLoadedRank?: number;
+  alwaysLoadedPluginId?: string;
   trustedLocalMedia?: boolean;
   ownerUnverified?: true;
   mcp?: PluginToolMcpMeta;

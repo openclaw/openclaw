@@ -12,6 +12,7 @@ import { createCacheTrace } from "../../cache-trace.js";
 import { bindCodeModeSessionStore } from "../../code-mode-session-store.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { getOpenClawSystemUpdateKind } from "../../internal-runtime-context.js";
+import { MODEL_WITHOUT_TOOLS_SURFACE } from "../../model-tool-support.js";
 import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import {
@@ -47,7 +48,7 @@ import {
   resolveSessionSystemPromptSeries,
   retireSessionSystemPrompt,
 } from "../session-prompt-state.js";
-import { retireUserRowPromptUpdates } from "../session-prompt-update.js";
+import { retirePromptUpdates } from "../session-prompt-update.js";
 import { restoreCacheTtlToolResultProjections } from "../tool-result-truncation.js";
 import type { prepareEmbeddedAttemptBundleTools } from "./attempt-bundle-tools.js";
 import type { SystemPromptUpdatePreparation } from "./attempt-permission-prompt.js";
@@ -147,11 +148,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   };
   const usesSystemPromptSeries =
     !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
-  const toolSurface = codeModeControlsEnabledForRun
-    ? "code-mode"
-    : toolBase.toolSearchControlsEnabledForRun
-      ? toolSearchConfig.mode
-      : "direct";
+  // A model withdrawing tool support invalidates both the instructions and the
+  // saved tool schemas. Narrower execution permissions alone keep their pin.
+  const toolSurface = !toolBase.toolsEnabled
+    ? MODEL_WITHOUT_TOOLS_SURFACE
+    : codeModeControlsEnabledForRun
+      ? "code-mode"
+      : toolBase.toolSearchControlsEnabledForRun
+        ? toolSearchConfig.mode
+        : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
@@ -294,6 +299,9 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
         coveredToolNames: effectiveTools.map((tool) => tool.name),
       });
     },
+    toolBase.toolSearchControlsEnabledForRun
+      ? { codeModeControlsEnabled: false, toolSearchControlsEnabled: true, toolSearchConfig }
+      : attempt.runtimePlan?.modelProfile?.codeMode && toolBase.toolSurfaceRuntime.plan,
   );
   let snapshot: ReturnType<typeof readSessionToolSnapshot> | undefined;
   const toolScope = () => {
@@ -332,11 +340,10 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     getOpenClawSystemUpdateKind(message) === "prompt-update";
   const prepareSystemPromptUpdate: SystemPromptUpdatePreparation | undefined =
     usesSystemPromptSeries
-      ? async (nextPrompt: string, freshlyRendered = false) => {
+      ? async (nextPrompt: string, freshlyRendered = false, permissionNotice?: string) => {
           if (forkPin) {
             return {
               systemPrompt: forkPin.prefix,
-              update: undefined,
               restart: false,
               seriesStatus: "pinned" as const,
               commit: () => {},
@@ -363,6 +370,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           const prepared = prepareSessionSystemPrompt({
             ...series,
             systemPrompt: freshSystemPrompt,
+            permissionNotice: permissionNotice ?? systemPrompt.permissionNotice,
           });
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;
@@ -379,9 +387,8 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
               .filter(isPromptUpdate).length;
           }
           if (resources.session) {
-            resources.session.agent.state.messages = retireUserRowPromptUpdates(
+            resources.session.agent.state.messages = retirePromptUpdates(
               resources.session.agent.state.messages,
-              series.entries,
               prepared.restart,
             );
           }
@@ -461,6 +468,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
             },
             onSystemPromptChanged: (nextSystemPrompt) => {
               state.systemPromptText = nextSystemPrompt;
+              systemPrompt.recordPublishedSystemPrompt?.(nextSystemPrompt);
             },
             runAbortSignal,
             transcriptLifecycle: sessionLock.transcriptLifecycle,
@@ -705,6 +713,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
 
   return {
     systemPrompt,
+    ...(prepareSystemPromptUpdate && forkPin ? { pinnedSystemPrompt: forkPin.prefix } : {}),
     agentSession: preparedAgentSession,
     anthropicPayloadLogger,
     boundary,

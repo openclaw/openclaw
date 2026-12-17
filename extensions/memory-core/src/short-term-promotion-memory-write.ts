@@ -15,6 +15,7 @@ import {
   replaceFileAtomic,
   statRegularFile,
 } from "openclaw/plugin-sdk/security-runtime";
+import { captureMemoryMutationAuthority } from "./memory-mutation-authority.js";
 import { getMemoryWorkspaceMaintenance } from "./memory-workspace-files.js";
 import { resolveWorkspaceCreationMode } from "./workspace-file-mode.js";
 
@@ -216,7 +217,7 @@ export async function commitMemoryContent(
   if (files) {
     const { workspaceDir: _workspaceDir, ...request } = params;
     try {
-      return await files.commitContent(request);
+      return await files.commitContent(request, captureMemoryMutationAuthority());
     } catch (error) {
       if (error instanceof Error && error.name === "MemoryWriteConflictError") {
         throw new MemoryWriteConflictError(error.message);
@@ -258,6 +259,7 @@ export async function commitMemoryContent(
       syncParentDir: true,
       throwOnCleanupError: true,
       beforeRename: async () => {
+        captureMemoryMutationAuthority()?.();
         await assertMemoryFileEntry(params.filePath);
         if (
           params.expectedHash &&
