@@ -78,6 +78,37 @@ describe("session descriptor reads", () => {
     expect(reads).toBe(0);
   });
 
+  it("checks descriptor agents only for matching session keys", async () => {
+    const globalRow = { ...initial, key: "global", kind: "global" as const, agentId: "work" };
+    h.setRow(globalRow);
+    let agentReads = 0;
+    const params = {
+      key: globalRow.key,
+      get agentId() {
+        agentReads += 1;
+        return "work";
+      },
+    };
+    await h.sessions.describe(params);
+    agentReads = 0;
+    h.event("sessions.changed", {
+      reason: "activity-summary",
+      session: initial,
+      ancestorSessions: [],
+    });
+    expect(agentReads).toBe(0);
+
+    const next = { ...globalRow, updatedAt: 2, label: "Work" };
+    h.event("sessions.changed", {
+      reason: "activity-summary",
+      agentId: "main",
+      session: { ...globalRow, agentId: "main" },
+      ancestorSessions: [next],
+    });
+    expect(await h.sessions.describe(params)).toEqual({ session: next });
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
   it("keeps descriptors and roster reads warm across browser profile create and removal", async () => {
     await h.sessions.refresh({ agentId: "main" });
     const first = await h.sessions.describe({ key });
