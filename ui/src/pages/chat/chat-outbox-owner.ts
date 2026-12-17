@@ -27,6 +27,7 @@ import {
 } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { getChatAttachmentDataUrl } from "./attachment-payload-store.ts";
+import { retireChatFailureInMemory } from "./chat-failure-evidence.ts";
 import { ChatOutboxAdmissions } from "./chat-outbox-admissions.ts";
 import {
   projectChatOutboxItem,
@@ -59,7 +60,7 @@ import {
 } from "./outbox-payloads.ts";
 
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
-type LiveProjection = ChatOutboxLiveProjection<Host>;
+type LiveProjection = ChatOutboxLiveProjection<Host> & { onSubmissionReleased?: () => void };
 type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
 const LIVE_VERSION_KEYS = ["sendRunId", "sendAttempts", "sendState", "sendError"] as const;
 class ChatOutboxGatewayOwner {
@@ -560,12 +561,16 @@ class ChatOutboxGatewayOwner {
           located.scope.sessionKey,
           [{ expected: located.item, next: null }],
           located.scope.agentId,
+          options?.discard ? true : undefined,
         ))
     ) {
       this.syncHost(host);
       return null;
     }
     if (located) {
+      if (!durable && options?.discard && located.item.sendState === "failed") {
+        retireChatFailureInMemory(host, located.scope, located.item.supersededFailureRunId);
+      }
       this.admissions.release(id);
       this.projectLive(host, located.scope, id);
       this.change(host, id);
@@ -588,6 +593,14 @@ class ChatOutboxGatewayOwner {
   hasPendingSubmission(scope: Scope, item: ChatQueueItem): boolean {
     const live = this.readLive(storedChatOutboxScopeKey(scope), item.id, item);
     return Boolean(live?.submissionIsCurrent);
+  }
+  deferSubmissionWake(scope: Scope, item: ChatQueueItem, wake: () => void): boolean {
+    const live = this.readLive(storedChatOutboxScopeKey(scope), item.id, item);
+    if (!live?.submissionIsCurrent) {
+      return false;
+    }
+    live.onSubmissionReleased = wake;
+    return true;
   }
   needsReview(scope: Scope, item: ChatQueueItem): boolean {
     const key = storedChatOutboxScopeKey(scope);
@@ -630,6 +643,9 @@ class ChatOutboxGatewayOwner {
           return;
         }
         this.projectLive(host, located.scope, id);
+        if (projection.onSubmissionReleased && options.isCurrent()) {
+          projection.onSubmissionReleased();
+        }
       },
     };
   }
@@ -661,10 +677,8 @@ class ChatOutboxGatewayOwner {
   }
   private prune(host?: Host): void {
     const state = host ? this.hosts.get(host) : undefined;
-    if (host && state && !this.panes.has(host)) {
-      if (!hasActiveChatOutboxProjection(state) && !this.live.size) {
-        this.hosts.delete(host);
-      }
+    if (host && state && !this.panes.has(host) && !hasActiveChatOutboxProjection(state)) {
+      this.hosts.delete(host);
     }
     const empty = () =>
       !this.unsubscribe &&

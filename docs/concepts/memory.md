@@ -41,8 +41,8 @@ Your agent has four memory-related files:
   human review, including grounded historical backfill entries.
 
 <Tip>
-If you want your agent to remember something, just ask it: "Remember that I
-prefer TypeScript." It writes the note to the appropriate file.
+Ask your agent to remember a fact or correct one it already saved. It should
+confirm only after writing the note.
 </Tip>
 
 ## What goes where

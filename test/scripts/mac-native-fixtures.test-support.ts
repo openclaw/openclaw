@@ -80,8 +80,6 @@ function nativeFixturePreparation<T>(compile: (root: string, mac: MacScriptFixtu
     if (fixtures) {
       return fixtures;
     }
-    // The first case owns preparation; only complete in-memory bytes are shared.
-    // Failed borrowers reject together; a later lifetime can prepare independently.
     const preparation = mac.lifetime.run(() => compile(root, mac));
     fixtures = preparation;
     void preparation.catch(() => {
@@ -111,7 +109,6 @@ async function compileMacObjects(root: string, mac: MacScriptFixture) {
 }
 
 async function compileMacNativeFixtures(root: string, mac: MacScriptFixture) {
-  // Full-image and object borrowers must share the first preparation failure.
   const objects = await prepareMacObjects(root, mac);
   const tool = (command: string, args: string[]) => runMacFixtureTool(command, args, root, mac);
   const at = (name: string) => path.join(root, name);
@@ -155,7 +152,6 @@ async function compileMacNativeFixtures(root: string, mac: MacScriptFixture) {
     await tool("/usr/bin/xcrun", ["clang", "-target", target, "-c", source, "-o", at(output)]);
     expect(await tool("/usr/bin/file", ["-b", at(output)])).toContain(format);
   }
-  // Minimal inert PE32+ image: DOS header, NT/optional headers, one .text section.
   const pe = Buffer.alloc(1024);
   pe.write("MZ");
   pe.writeUInt32LE(128, 60);

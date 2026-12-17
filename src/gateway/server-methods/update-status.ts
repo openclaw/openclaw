@@ -86,11 +86,11 @@ export const updateStatusHandlers: GatewayRequestHandlers = {
       }
       mark("checkout");
       const config = context?.getRuntimeConfig?.();
-      if ((params.refreshCheckout === true || immutable) && context?.getRuntimeConfig) {
+      if (!manager && (params.refreshCheckout === true || immutable) && context?.getRuntimeConfig) {
         try {
           await refreshGatewayUpdateStatus(context.getRuntimeConfig);
         } catch (err) {
-          warn("checkout refresh", err);
+          warn("update discovery", err);
           if (params.refreshCheckout === true) {
             respond(false, undefined, {
               code: "UNAVAILABLE",

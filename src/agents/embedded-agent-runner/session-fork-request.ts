@@ -1,12 +1,23 @@
+import { isStringObject } from "node:util/types";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { SessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { Model } from "../../llm/types.js";
+import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { supportsModelTools } from "../model-tool-support.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
-import { sameToolParameters } from "./session-tool-definition.js";
+import {
+  indexSessionTools,
+  isLegacyNodeTool,
+  isUnverifiedMcpName,
+  sameToolParameters,
+  sessionToolMcpIdentity,
+  type SessionToolDefinition,
+} from "./session-tool-definition.js";
 
 const TOOL_CALL_ID_KEYS = new Set(["id", "call_id", "tool_use_id", "tool_call_id"]);
 const TOOL_CHOICE_NONE = new Map<Model["api"], "object" | "string">([
@@ -16,8 +27,15 @@ const TOOL_CHOICE_NONE = new Map<Model["api"], "object" | "string">([
   ["openai-completions", "string"],
 ]);
 const OUTPUT_LIMIT_KEYS = ["max_tokens", "max_output_tokens", "max_completion_tokens"] as const;
+const isRawJson =
+  "isRawJSON" in JSON && typeof JSON.isRawJSON === "function" ? JSON.isRawJSON : undefined;
 
-const serializeItem = (item: unknown, id: (value: string) => unknown, textBlocks = false) =>
+const serializeItem = (
+  item: unknown,
+  id: (value: string) => unknown,
+  textBlocks = false,
+  compareValue?: (value: unknown) => unknown,
+) =>
   JSON.stringify(item, (key, value: unknown) => {
     if (key === "cache_control") {
       return undefined;
@@ -25,21 +43,24 @@ const serializeItem = (item: unknown, id: (value: string) => unknown, textBlocks
     if (typeof value === "string" && TOOL_CALL_ID_KEYS.has(key)) {
       return id(value);
     }
-    return textBlocks && key === "content" && typeof value === "string"
-      ? [{ type: "text", text: value }]
-      : value;
+    if (textBlocks && key === "content" && typeof value === "string") {
+      return [{ type: "text", text: value }];
+    }
+    return compareValue ? compareValue(value) : value;
   });
 
-function compareItems(items: unknown[]) {
-  const ids: string[] = [];
-  const keys = items.map((item) =>
-    serializeItem(
-      item,
-      (value) => (ids.includes(value) ? ids.indexOf(value) : ids.push(value) - 1),
-      true,
-    ),
-  );
-  return { ids, keys };
+function compareItems(items: unknown[], compareValue: (value: unknown) => unknown) {
+  const ids = new Map<string, number>();
+  const id = (value: string) => {
+    const index = ids.get(value);
+    if (index !== undefined) {
+      return index;
+    }
+    ids.set(value, ids.size);
+    return ids.size - 1;
+  };
+  const keys = items.map((item) => serializeItem(item, id, true, compareValue));
+  return { ids: [...ids.keys()], keys };
 }
 
 const isPlainContainer = (value: unknown): value is Record<string, unknown> | unknown[] =>
@@ -95,8 +116,37 @@ function replayPreparedRequest(
   ) {
     return;
   }
-  const parent = compareItems(sentItems);
-  const own = compareItems(ownItems);
+  const largeStrings = new Map<string, string>();
+  const compareText = (value: string) => {
+    if (value.length < 256) {
+      return value.startsWith("\0") ? "\0" + value : value;
+    }
+    let token = largeStrings.get(value);
+    if (token === undefined) {
+      token = "\0" + largeStrings.size;
+      largeStrings.set(value, token);
+    }
+    return token;
+  };
+  const compareValue = (value: unknown) => {
+    if (typeof value === "string" || isStringObject(value)) {
+      return compareText(String(value));
+    }
+    if (
+      isRawJson?.(value) &&
+      isRecord(value) &&
+      typeof value.rawJSON === "string" &&
+      value.rawJSON.startsWith('"')
+    ) {
+      const decoded: unknown = JSON.parse(value.rawJSON);
+      return typeof decoded === "string" && JSON.stringify(decoded) === value.rawJSON
+        ? compareText(decoded)
+        : "\0raw" + value.rawJSON;
+    }
+    return value;
+  };
+  const parent = compareItems(sentItems, compareValue);
+  const own = compareItems(ownItems, compareValue);
   const unmatched = new Map<string, number>();
   for (const item of parent.keys) {
     unmatched.set(item, (unmatched.get(item) ?? 0) + 1);
@@ -167,8 +217,11 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
 }
 
 export type SessionForkPin = {
+  modelToolsEnabled?: boolean;
   prefix: string;
-  tools: Array<Pick<AnyAgentTool, "name" | "description" | "parameters">>;
+  tools: SessionToolDefinition[];
+  unresolvedToolNames?: string[];
+  reservedNodeNames?: string[];
   personalProfile?: string;
   sessionId?: string;
 };
@@ -176,41 +229,110 @@ export type SessionForkPin = {
 export type SessionForkRequest = {
   cliHistorySource?: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary">;
   preparedRequest?: Record<string, unknown>;
+  preparedModelToolsEnabled?: boolean;
   pin?: SessionForkPin;
   ownOutputLimit: boolean;
   cachePrewarm?: true;
+  sourceTarget?: SessionTranscriptTargetBinding;
   cachedReply?: true;
+  /** Appended to the refusal a fork model reads when it calls a tool outside its allowlist. */
+  toolRefusalNote?: string;
+  /** Allowed tools the fork may run but the parent request need not list for replay. */
+  optionalTools?: readonly string[];
 };
+
+/** Invalidate saved instructions and wire replay together before the fork builds its tools. */
+export function selectSessionForkToolSupport(
+  fork: SessionForkRequest,
+  model: { compat?: unknown },
+): SessionForkRequest {
+  const enabled = supportsModelTools(model);
+  const incompatible =
+    (fork.pin?.modelToolsEnabled !== undefined && fork.pin.modelToolsEnabled !== enabled) ||
+    (fork.preparedModelToolsEnabled !== undefined && fork.preparedModelToolsEnabled !== enabled) ||
+    (!enabled &&
+      (fork.pin?.tools.length ||
+        (fork.preparedRequest && requestTools(fork.preparedRequest).length)));
+  if (!incompatible) {
+    return fork;
+  }
+  if (fork.cachePrewarm || fork.cachedReply) {
+    throw new Error(
+      "Model tool support changed. Start a regular turn before reusing this session's cached prompt.",
+    );
+  }
+  const {
+    pin: _pin,
+    preparedRequest: _prepared,
+    preparedModelToolsEnabled: _enabled,
+    ...current
+  } = fork;
+  return current;
+}
 
 export function listSessionForkTools(
   pin: SessionForkPin,
   builtTools: AnyAgentTool[],
-  { cachePrewarm }: Pick<SessionForkRequest, "cachePrewarm"> = {},
+  {
+    cachePrewarm,
+    toolRefusalNote,
+  }: Pick<SessionForkRequest, "cachePrewarm" | "toolRefusalNote"> = {},
 ): AnyAgentTool[] {
   const tools = cachePrewarm ? [] : builtTools;
-  const built = new Map(tools.map((tool) => [tool.name, tool]));
+  const built = indexSessionTools(tools);
+  const unresolved = pin.unresolvedToolNames && normalizeReservedToolNames(pin.unresolvedToolNames);
+  const nodeNames = pin.reservedNodeNames && normalizeReservedToolNames(pin.reservedNodeNames);
+  const pinned = new Set(
+    pin.tools.flatMap(({ name, mcpIdentity }) => [
+      name.toLowerCase(),
+      mcpIdentity ?? name.toLowerCase(),
+    ]),
+  );
   return [
     ...pin.tools.map((definition) => {
-      const tool = built.get(definition.name);
-      if (!tool) {
+      const { name, description, parameters, mcpIdentity } = definition;
+      const tool = built.get(mcpIdentity ?? name);
+      if (
+        !tool ||
+        isLegacyNodeTool(definition) ||
+        isUnverifiedMcpName(name, mcpIdentity) ||
+        (mcpIdentity ?? null) !== sessionToolMcpIdentity(tool)
+      ) {
         return gateAgentToolExecution(
           {
-            ...definition,
-            label: definition.name,
+            name,
+            description,
+            parameters,
+            label: name,
             execute: async () => ({ content: [], details: {} }),
           },
-          `${definition.name} is not available in this background run. Do not retry ${definition.name}.`,
+          [
+            `${name} is not available in this background run. Do not retry ${name}.`,
+            ...(toolRefusalNote ? [toolRefusalNote] : []),
+          ].join(" "),
         );
       }
-      return sameToolParameters(definition.parameters, tool.parameters)
+      return !unresolved?.has(name.toLowerCase()) && sameToolParameters(parameters, tool.parameters)
         ? copyAgentToolMetadata(tool, {
             ...tool,
-            description: definition.description,
-            parameters: definition.parameters,
+            name,
+            description,
+            parameters,
           })
-        : tool;
+        : tool.name === name
+          ? tool
+          : copyAgentToolMetadata(tool, { ...tool, name });
     }),
-    ...tools.filter((tool) => !pin.tools.some((definition) => definition.name === tool.name)),
+    ...tools.filter((tool) => {
+      const name = tool.name.toLowerCase();
+      if (pinned.has(name)) {
+        return false;
+      }
+      const identity = sessionToolMcpIdentity(tool);
+      return identity === null
+        ? !unresolved?.has(name) || (!isUnverifiedMcpName(tool.name) && !nodeNames?.has(name))
+        : !pinned.has(identity) && !unresolved?.has(name);
+    }),
   ];
 }
 
@@ -223,7 +345,9 @@ export function applySessionForkRequest(
   const prepared = fork.preparedRequest;
   const toolFree = allowedTools.length === 0;
   const listed = prepared && !toolFree ? requestToolNames(prepared) : undefined;
-  if (prepared && (toolFree || allowedTools.every((name) => listed?.has(name)))) {
+  const optional = new Set(fork.optionalTools);
+  const required = allowedTools.filter((name) => !optional.has(name));
+  if (prepared && (toolFree || required.every((name) => listed?.has(name)))) {
     const own = OUTPUT_LIMIT_KEYS.map((key) => [key, payload[key]] as const);
     replayPreparedRequest(payload, prepared);
     if (fork.ownOutputLimit) {
@@ -291,7 +415,12 @@ export function applySettledTurnRequest(
 export function readLiveSessionForkRequest(params: {
   sessionKey: string;
   model: { provider: string; model: string };
-}): { promptCacheKey?: string; preparedRequest?: Record<string, unknown> } | undefined {
+}):
+  | ({ promptCacheKey?: string } & Pick<
+      SessionForkRequest,
+      "preparedRequest" | "preparedModelToolsEnabled"
+    >)
+  | undefined {
   const attachment = resolveActiveEmbeddedRunBySessionFile(params.sessionKey);
   const live =
     attachment && isCurrentEmbeddedRunAttachment(attachment)
@@ -305,6 +434,11 @@ export function readLiveSessionForkRequest(params: {
   const prepared = live.preparedRequest;
   return {
     ...(live.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
-    ...(prepared && sameRoute(prepared.model) ? { preparedRequest: prepared.body } : {}),
+    ...(prepared && sameRoute(prepared.model)
+      ? {
+          preparedRequest: prepared.body,
+          preparedModelToolsEnabled: supportsModelTools(prepared.model),
+        }
+      : {}),
   };
 }

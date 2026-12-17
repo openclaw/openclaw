@@ -126,12 +126,6 @@ const m = {
   })),
   scheduleGatewayRestart: vi.fn((_opts?: { delayMs?: number; reason?: string }) => ({
     ok: true,
-    pid: process.pid,
-    signal: "SIGUSR2" as const,
-    delayMs: 0,
-    mode: "emit" as const,
-    coalesced: false,
-    cooldownMsApplied: 0,
   })),
   advanceCronActiveJobGeneration: vi.fn(),
   resetCronActiveJobs: vi.fn(),
@@ -241,6 +235,8 @@ vi.mock("../../infra/process-respawn.js", async (original) => ({
 vi.mock("../../infra/restart-sentinel.js", () => ({
   markUpdateRestartSentinelFailure: forward(() => m.markUpdateRestartSentinelFailure),
 }));
+// mock-isolation: Update restart fences must not write the runner's update ledger.
+vi.mock("../../infra/update-run-trial.js", () => ({ recordUpdateRestartFence: async () => {} }));
 vi.mock("../../infra/restart-handoff.js", async (original) => ({
   ...(await original<typeof import("../../infra/restart-handoff.js")>()),
   writeGatewayRestartHandoff: forward(() => m.writeGatewayRestartHandoff),

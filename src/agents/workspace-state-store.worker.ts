@@ -82,7 +82,7 @@ function deleteWorkspace(
   database: WorkspaceStateDatabaseHandle,
   plan: WorkspaceStateDeletionPlan,
 ): WorkspaceStateDeletionReceipt {
-  const { lexicalAlias, currentCanonicalIdentity } = plan;
+  const { lexicalAlias } = plan;
   const kysely = getNodeSqliteKysely<WorkspaceStateDatabase>(database.db);
   const storedAlias = executeSqliteQueryTakeFirstSync(
     database.db,
@@ -100,11 +100,7 @@ function deleteWorkspace(
   if (storedIdentity && storedIdentity.workspaceKey !== storedAlias?.workspace_key) {
     throw new Error("workspace path alias target is invalid");
   }
-  if (
-    storedIdentity &&
-    plan.pathEntryExisted &&
-    storedIdentity.workspaceKey !== currentCanonicalIdentity.workspaceKey
-  ) {
+  const deleteAlias = () => {
     executeSqliteQuerySync(
       database.db,
       kysely
@@ -112,6 +108,25 @@ function deleteWorkspace(
         .where("alias_key", "=", lexicalAlias.workspaceKey),
     );
     workspaceStatePublication.stageDeletions(database.db, ["aliases"]);
+  };
+  if (plan.scope === "alias") {
+    // Unlinking a workspace name retires its registration, not the surviving
+    // target's setup state. Publish alias invalidation before that name is reused.
+    if (storedAlias) {
+      deleteAlias();
+    }
+    return {
+      kind: "workspace-alias-deleted",
+      aliasPath: lexicalAlias.workspacePath,
+    };
+  }
+  const { currentCanonicalIdentity } = plan;
+  if (
+    storedIdentity &&
+    plan.pathEntryExisted &&
+    storedIdentity.workspaceKey !== currentCanonicalIdentity.workspaceKey
+  ) {
+    deleteAlias();
     storedIdentity = undefined;
   }
   const identity =

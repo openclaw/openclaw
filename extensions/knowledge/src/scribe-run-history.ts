@@ -1,7 +1,9 @@
 import { t } from "./i18n/index.js";
 import { button, chip, clock, el } from "./page-dom.js";
 import {
-  statusFromText,
+  expectsReport,
+  runFailed,
+  schedulerFailed,
   type ScribeRun,
   type ScribeSnapshot,
   type ScribeStatus,
@@ -10,6 +12,9 @@ import {
 const STATUS_TONE: Record<ScribeStatus, string> = {
   available: "",
   starting: "",
+  importing: "scribe-chip-on",
+  waiting: "scribe-chip-warn",
+  stopped: "",
   on: "scribe-chip-on",
   attention: "scribe-chip-warn",
   paused: "",
@@ -32,10 +37,7 @@ export const when = (ms: number) => {
 export const plural = (key: string, n: number) =>
   t(`${key}.${n === 1 ? "one" : "other"}`, { count: n.toLocaleString() });
 
-const schedulerFailed = (run: ScribeRun) =>
-  run.status === "error" || run.completionStatus === "failed";
-const reportedFailed = (run: ScribeRun) => statusFromText(run.summary ?? "")?.state === "failed";
-const runFailed = (run: ScribeRun) => schedulerFailed(run) || reportedFailed(run);
+const unconfirmed = (run: ScribeRun) => !run.report && expectsReport(run) && !schedulerFailed(run);
 
 export function runsSummary(runs: ScribeRun[]) {
   if (!runs.length) {
@@ -48,6 +50,9 @@ export function runsSummary(runs: ScribeRun[]) {
       runs.length === 1 ? "knowledge.scribes.runs.failedOne" : "knowledge.scribes.runs.failed",
       { count: String(failed), total: runs.length.toLocaleString() },
     );
+  }
+  if (runs.some(unconfirmed)) {
+    return "";
   }
   return skipped
     ? t(
@@ -76,10 +81,9 @@ function runText(run: ScribeRun) {
   if (run.status === "skipped") {
     return t("knowledge.scribes.runs.skippedRun");
   }
-  return run.summary
-    ? t("knowledge.scribes.reported", {
-        summary: statusFromText(run.summary)?.summary || run.summary,
-      })
+  const summary = run.report?.summary ?? run.summary;
+  return summary
+    ? t("knowledge.scribes.reported", { summary })
     : t("knowledge.scribes.runs.finished");
 }
 
@@ -106,6 +110,8 @@ export function renderScribeRunHistory(
     const failed = runFailed(run);
     if (failed) {
       end.append(statusChip("failing"));
+    } else if (unconfirmed(run)) {
+      end.append(chip(t("knowledge.common.unavailable")));
     }
     let summary: string | HTMLElement = schedulerFailed(run) ? "" : runText(run);
     if (job && run.runId && run.sessionKey && run.sessionKey !== session?.key) {

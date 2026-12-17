@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { SKILL_RESOURCE_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
-import { WORKER_LOCAL_MCP_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
+import {
+  WORKER_LOCAL_MCP_PROTOCOL_FEATURE,
+  WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE,
+} from "../../../packages/gateway-protocol/src/schema/worker-admission.js";
 import { WORKER_MODEL_OBSERVATION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-model-observation.js";
 import { WORKER_TURN_ADMISSION_PROTOCOL_FEATURE } from "../../../packages/gateway-protocol/src/schema/worker-turn-admission.js";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
@@ -8,18 +11,22 @@ import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import { applyFinalEffectiveToolPolicy } from "../../agents/embedded-agent-runner/effective-tool-policy.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
+import { createModelProfileCacheResolver } from "../../agents/model-profile-selection.js";
 import { acquireAgentRunPreparedModelRuntime } from "../../agents/prepared-model-runtime.js";
+import { resolveReplyExpectation } from "../../agents/reply-completion.js";
 import { listsFixedToolSet } from "../../agents/tool-search-config.js";
 import type { AnyAgentTool } from "../../agents/tools/common.js";
 import { createSkillLibraryTool } from "../../agents/tools/skill-library-tool.js";
 import { registerAgentRunDelegatedAuthorityClosedHandler } from "../../infra/agent-run-registry.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { logWarn } from "../../logger.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { toolGrantNames, isExactToolGrant } from "../../shared/tool-grant.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
 import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
@@ -35,6 +42,7 @@ import {
   assertWorkerTurnInputAdmitted,
   getWorkerTurnToolSurface,
 } from "./placement-turn-claim-events.js";
+import { WorkerRunnerCapacityError } from "./tunnel-contract.js";
 import {
   loadWorkerConfiguredMcpTools,
   selectWorkerMcpAppGrant,
@@ -94,6 +102,7 @@ export async function executeWorkerTurn(
     assertRunCurrent: () => void;
     onTerminal: () => void;
     onReply: (result: EmbeddedAgentRunResult) => void;
+    bindToolAuthorityRoute?: (route: { provider: string; model: string }) => Promise<void>;
   },
 ) {
   const { placement, turn: input } = params;
@@ -195,6 +204,8 @@ export async function executeWorkerTurn(
       turn,
       assertCurrent: assertContextCurrent,
     });
+    assertContextCurrent();
+    await params.bindToolAuthorityRoute?.({ provider: modelRef.provider, model: modelRef.model });
 
     assertContextCurrent();
     const credential = await waitForTurnOperation({
@@ -217,9 +228,9 @@ export async function executeWorkerTurn(
     assertContextCurrent();
     await recoverWorkspaceBeforeTurn({ ...params, turn, tunnel, signal: turn.abortSignal });
     assertContextCurrent();
+    const nodeSupervisor = Boolean(environment.nodeDeviceId) && environment.sshEndpoint === null;
     const portalAvailable =
-      Boolean(environment.nodeDeviceId) &&
-      environment.sshEndpoint === null &&
+      nodeSupervisor &&
       (await params.environments.supportsNodePortal?.(
         placement.environmentId,
         placement.activeOwnerEpoch,
@@ -243,6 +254,7 @@ export async function executeWorkerTurn(
     });
     const { browser, computer, preparedComputer } = desktop;
     const {
+      modelProfile,
       capabilityProfile,
       policy: toolPolicy,
       exec,
@@ -264,6 +276,13 @@ export async function executeWorkerTurn(
       sessionKey: placement.sessionKey,
       sessionTarget: transcriptTarget,
       promptCacheContext: {
+        // Keep profile defaults on the gateway. The worker cannot pick a retention policy.
+        resolveCachePreference: inference
+          ? createModelProfileCacheResolver(
+              { provider: modelRef.provider, modelId: modelRef.model, model },
+              () => modelProfile,
+            )
+          : undefined,
         promptCacheKey: turn.promptCacheKey,
         providerStateScope: turn.providerStateScope,
         fastMode: turn.fastMode,
@@ -390,7 +409,8 @@ export async function executeWorkerTurn(
                     modelProvider: modelRef.provider,
                     modelId: modelRef.model,
                     modelContextWindowTokens: toolPolicy.modelContextWindowTokens,
-                    runtimeToolAllowlist: turn.toolsAllow,
+                    runtimeToolAllowlist: toolGrantNames(turn.toolsAllow),
+                    exactToolGrant: isExactToolGrant(turn.toolsAllow) ? turn.toolsAllow : undefined,
                     skillLibraryAuthoring,
                     computerTransport: null,
                     assertInvocationCurrent: assertToolSurfaceCurrent,
@@ -409,7 +429,7 @@ export async function executeWorkerTurn(
                 const fixedListing = listsFixedToolSet(sessionKey);
                 const listedCodingTools = fixedListing
                   ? gateEmbeddedAttemptToolsAllow(codingTools, turn.toolsAllow)
-                  : applyEmbeddedAttemptToolsAllow(codingTools, turn.toolsAllow);
+                  : applyEmbeddedToolGrant(codingTools, turn.toolsAllow);
                 const configuredMcp = await loadWorkerConfiguredMcpTools({
                   config: turn.config,
                   agentId: placement.agentId,
@@ -441,7 +461,7 @@ export async function executeWorkerTurn(
                     ? gateEmbeddedAttemptToolsAllow(configuredMcp.tools, turn.toolsAllow, {
                         toolMeta: getPluginToolMeta,
                       })
-                    : applyEmbeddedAttemptToolsAllow(configuredMcp.tools, turn.toolsAllow, {
+                    : applyEmbeddedToolGrant(configuredMcp.tools, turn.toolsAllow, {
                         toolMeta: getPluginToolMeta,
                       });
                   listedMcpTools = applyFinalEffectiveToolPolicy({
@@ -491,7 +511,7 @@ export async function executeWorkerTurn(
           return {
             policy: toolPolicy,
             presentation,
-            additionalInheritedToolNames: applyEmbeddedAttemptToolsAllow(
+            additionalInheritedToolNames: applyEmbeddedToolGrant(
               additionalInheritedToolNamesRef.map((name) => ({ name })),
               turn.toolsAllow,
             ).map((tool) => tool.name),
@@ -518,13 +538,18 @@ export async function executeWorkerTurn(
           : undefined;
       const assertInputAdmitted = bindWorkerTurnCapabilities(params.placements, params.turnClaim, {
         observeModel,
-        execApproval: prepareWorkerExecApproval({ exec, turn, manager, signal, placement }),
+        execApproval: prepareWorkerExecApproval({ exec, turn, signal, placement }),
         toolSurface: toolRuntime,
         prepareReplyMedia,
         inference: inference ? (...args) => runPrepared(() => inference(...args)) : undefined,
         admitTurn: workerAdmission
-          ? (request, assertCurrent, recordApproval) =>
-              admitTurn(request, assertCurrent, recordApproval)
+          ? async (request, assertCurrent, recordApproval) => {
+              const result = await admitTurn(request, assertCurrent, recordApproval);
+              return result.outcome === "allow" &&
+                protocolFeatures.includes(WORKER_TERMINAL_EVIDENCE_PROTOCOL_FEATURE)
+                ? { ...result, replyExpectation: resolveReplyExpectation(turn) }
+                : result;
+            }
           : undefined,
       });
       const connectionIdentity = {
@@ -542,6 +567,7 @@ export async function executeWorkerTurn(
         workspaceDir: placement.remoteWorkspaceDir,
         preparedModelRuntime: preparedRuntime.snapshot,
         model,
+        modelProfile,
         surface,
         toolRuntime,
         identity: connectionIdentity,
@@ -627,7 +653,7 @@ export async function executeWorkerTurn(
       if (!workerAdmission) {
         await persistInput();
       }
-      const promptMessages = promptContext.runtimeContext ? 2 : 1;
+      const promptMessages = promptContext.runtimeContextForHistory ? 2 : 1;
       const initialMessagePlan = windowInitialMessages(media.history, promptMessages);
       if (initialMessagePlan.kind === "provider-replay-unavailable") {
         const details = initialMessagePlan.details;
@@ -688,7 +714,7 @@ export async function executeWorkerTurn(
               ...(inferencePlacement === "worker" ? { inference: "runtime-local" } : {}),
               inferenceOptions: reasoning ? { reasoning } : {},
               systemPrompt: promptContext.systemPromptText,
-              runtimeContext: promptContext.runtimeContext,
+              runtimeContext: promptContext.runtimeContextForHistory?.(windowedMessages),
               initialMessages: windowedMessages,
               transcript: {
                 baseLeafId,
@@ -716,6 +742,11 @@ export async function executeWorkerTurn(
       if (!isAuthorized()) {
         throw new Error("Worker turn ended while preparing its launch. Start a new turn.");
       }
+      const beforePrompt = scheduledNoticePrompt(turn.runId);
+      if (beforePrompt) {
+        await beforePrompt();
+        assertActive();
+      }
       if (!workerAdmission) {
         recorder?.markSentToProvider?.();
       }
@@ -723,31 +754,6 @@ export async function executeWorkerTurn(
       const handoffAbort = new AbortController();
       let handoffPending: Promise<void> | undefined;
       let dispatchReady = false;
-      const onDispatchReady = () => {
-        if (dispatchReady) {
-          return;
-        }
-        dispatchReady = true;
-        params.onHandoff(
-          environment.nodeDeviceId && environment.sshEndpoint === null
-            ? { requiresTerminalReceipt: true }
-            : undefined,
-        );
-        turn.onExecutionPhase?.({ phase: "process_spawned", backend });
-        handoffPending = (async () => {
-          try {
-            if (!(await params.environments.acknowledgeCredentialDelivery(credential))) {
-              handoffAbort.abort(
-                new Error("Cloud worker credential owner changed during process handoff"),
-              );
-            }
-          } catch (error) {
-            handoffAbort.abort(
-              new Error("Cloud worker credential handoff failed", { cause: error }),
-            );
-          }
-        })();
-      };
       let processResult: Awaited<ReturnType<NonNullable<typeof tunnel.launchTurn>>>;
       try {
         processResult = await tunnel.launchTurn({
@@ -757,13 +763,36 @@ export async function executeWorkerTurn(
           timeoutMs: turn.timeoutMs,
           credentialExpiresAtMs: credential.expiresAtMs,
           signal: AbortSignal.any([githubGrant?.signal ?? signal, handoffAbort.signal]),
-          onDispatchReady,
+          onDispatchReady: () => {
+            if (dispatchReady) {
+              return;
+            }
+            dispatchReady = true;
+            params.onHandoff(nodeSupervisor ? { requiresTerminalReceipt: true } : undefined);
+            turn.onExecutionPhase?.({ phase: "process_spawned", backend });
+            handoffPending = (async () => {
+              try {
+                if (!(await params.environments.acknowledgeCredentialDelivery(credential))) {
+                  handoffAbort.abort(
+                    new Error("Cloud worker credential owner changed during process handoff"),
+                  );
+                }
+              } catch (cause) {
+                handoffAbort.abort(new Error("Cloud worker credential handoff failed", { cause }));
+              }
+            })();
+          },
         });
+      } catch (error) {
+        if (error instanceof WorkerRunnerCapacityError) {
+          turn.releaseUnstartedProbe?.();
+        }
+        throw error;
       } finally {
         mcpQuestions.dispose();
         await handoffPending;
       }
-      if (environment.nodeDeviceId && environment.sshEndpoint === null) {
+      if (nodeSupervisor) {
         params.onTerminal();
       }
       handoffAbort.signal.throwIfAborted();

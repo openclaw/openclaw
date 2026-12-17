@@ -2,6 +2,7 @@ import path from "node:path";
 import { ToolInputError } from "openclaw/plugin-sdk/code-mode-executor-runtime";
 import { pruneMapToMaxSize } from "openclaw/plugin-sdk/collection-runtime";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
+import { operatorRefusalText } from "openclaw/plugin-sdk/gateway-config-runtime";
 import { readStringParam } from "openclaw/plugin-sdk/param-readers";
 import type { AnyAgentTool } from "openclaw/plugin-sdk/plugin-entry";
 import { pathExists } from "openclaw/plugin-sdk/security-runtime";
@@ -65,6 +66,7 @@ export type SkillWorkshopToolOptions = {
   agentId: string;
   sessionKey?: string;
   runId?: string;
+  readOnly?: boolean;
   reviewOf?: string;
   assertInvocationCurrent?: () => void;
 };
@@ -114,7 +116,14 @@ export function createSkillWorkshopTool(options: SkillWorkshopToolOptions): AnyA
         }
       },
     };
-    const runMutation = <T>(run: () => Promise<T>) => run();
+    const runMutation = <T>(run: () => Promise<T>) => {
+      if (options.readOnly) {
+        throw new WorkshopWriteError(
+          operatorRefusalText("managed-skill-read-only", "change this skill"),
+        );
+      }
+      return run();
+    };
     if (action === "list") {
       const [skills, archive] = await Promise.all([
         listWorkshopSkills(options.config, options.agentId),

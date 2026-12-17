@@ -337,7 +337,7 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
       <button
         class={["chat-send-btn chat-send-btn--send", { "chat-send-btn--sending": props.sending }]}
         onClick={(event) => props.onSend(event)}
-        disabled={!hasSendableContent()}
+        disabled={props.recalling || !hasSendableContent()}
         aria-label={sendStatus() ?? description()}
         aria-busy={
           sendBusy() || (props.videoPreparationStatus?.busy ?? props.preparingAttachments)

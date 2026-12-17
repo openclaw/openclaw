@@ -6,7 +6,6 @@ import {
   type AdmittedRunOperatorAuthority,
   type PreparedAgentRunAdmission,
 } from "../agents/admitted-run-context.js";
-import { buildBtwCliPrompt } from "../agents/btw-prompts.js";
 import type { PreparedCliRunContext } from "../agents/cli-runner/types.js";
 import type { ModelRef } from "../agents/model-ref-shared.js";
 import { withSessionManagerWrite } from "../agents/sessions/session-manager-write-admission.js";
@@ -26,7 +25,10 @@ import {
   assertSessionCompanionImageInput,
   SESSION_COMPANION_TOOLS,
 } from "./session-companion-policy.js";
-import type { SessionCompanionPromptMessage } from "./session-companion-prompt.js";
+import {
+  buildSessionCompanionCliPrompt,
+  type SessionCompanionPromptMessage,
+} from "./session-companion-prompt.js";
 
 const companionLog = createSubsystemLogger("gateway/session-companion");
 
@@ -145,7 +147,7 @@ export async function runSessionCompanionModel(params: SessionCompanionRunParams
           trigger: "manual",
           workspaceDir: params.workspaceDir,
           config: params.cfg,
-          prompt: buildBtwCliPrompt({
+          prompt: buildSessionCompanionCliPrompt({
             messages: params.messages.slice(0, -1).map((message) =>
               toRunnerHistoryMessage(message, {
                 provider: cliRuntime,
@@ -153,7 +155,6 @@ export async function runSessionCompanionModel(params: SessionCompanionRunParams
               }),
             ),
             question: current.content,
-            imageCount: 0,
           }),
           extraSystemPrompt: params.systemPrompt,
           executionMode: "side-question",

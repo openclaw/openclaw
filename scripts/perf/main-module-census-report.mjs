@@ -1,13 +1,3 @@
-/**
- * node scripts/perf/main-module-census-report.mjs <module-census.json>
- *   [--edges module-edges.json] [--output report.json]
- * Join main-module-census-preload.mjs scripts to precise coverage by script ID.
- * Optional startupExecution is coverage taken/reset at the workload boundary.
- * Run coverage separately from timing: it changes optimization and residency.
- * Static declarations are verified against the parent's current on-disk source;
- * analyze before rebuilding. Other edges remain unclassified loader resolutions.
- * Importer groups overlap and do not establish exclusive retention ownership.
- */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,7 +53,6 @@ function classifyEdge(edge) {
           .filter((value) => typeof value === "string"),
       );
     } catch {
-      // Built JS can be missing or use syntax this parser does not understand.
       specifiers = new Set();
     }
     staticImports.set(edge.parent, specifiers);
@@ -99,7 +88,6 @@ function packageOrPath(url) {
 const scripts = census.scripts.map((script) => {
   const covered = execution.get(script.scriptId);
   const startup = startupExecution.get(script.scriptId);
-  // V8's unnamed, whole-script range is module evaluation, not a callable body.
   const callableFunctions = (entry) =>
     (entry?.functions ?? []).filter((fn, index) => {
       const range = fn.ranges[0];

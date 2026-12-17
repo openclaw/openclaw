@@ -208,6 +208,7 @@ import {
 import { resetActiveCronTaskRunsForTests } from "../cron/service/active-run-cancellation.test-support.js";
 import type { CronServiceState } from "../cron/service/state.js";
 import type { CronJobCreate } from "../cron/types.js";
+import { createLazyGatewayCronState } from "./server-cron-lazy.js";
 import { buildGatewayCronService as buildGatewayCronServiceRuntime } from "./server-cron.js";
 
 function buildGatewayCronService(
@@ -474,6 +475,74 @@ describe("buildGatewayCronService", () => {
   });
 
   afterEach(clearRuntimeConfigSnapshot);
+
+  it.each(["run", "enqueueRun"] as const)(
+    "admits a lazy manual %s from a startup catch-up script",
+    async (operation) => {
+      vi.useFakeTimers();
+      const now = Date.parse("2026-08-14T12:00:00.000Z");
+      vi.setSystemTime(now);
+      const cfg = createCronConfig("server-cron-startup-manual");
+      cfg.agents = { entries: { main: {} } };
+      const previous = loadCronService(cfg);
+      const inner = await addAgentTurnJob(previous, "inner", "run manually", {
+        enabled: false,
+        deleteAfterRun: false,
+        delivery: { mode: "none" },
+      });
+      const outer = await addScriptJob(previous, "outer", "return {};", {
+        schedule: { kind: "every", everyMs: 60_000, anchorMs: now },
+        delivery: { mode: "none" },
+      });
+      await previous.cron.stopAndDrain?.();
+      vi.setSystemTime(now + 120_000);
+      const lazy = createLazyGatewayCronState({
+        cfg,
+        deps: {} as CliDeps,
+        broadcast: () => {},
+        storePath: previous.storePath,
+        env: { ...process.env, OPENCLAW_SKIP_CRON: "0" },
+        scheduler: createTestGatewayScheduler(),
+      });
+      const entered = createDeferred();
+      const release = createDeferred();
+      let innerCompleted = false;
+      mocks.script.mockImplementationOnce(async () => {
+        entered.resolve();
+        await release.promise;
+        const result = await lazy.cron[operation](inner.id, "force");
+        if (operation === "enqueueRun") {
+          expect(result).toMatchObject({ ok: true, enqueued: true });
+          if (!("runId" in result) || typeof result.runId !== "string") {
+            throw new Error("Expected a manual run receipt");
+          }
+          expect(await lazy.cron.waitForManualRun(result.runId, 10_000)).toBe(true);
+        } else {
+          expect(result).toMatchObject({ ok: true, ran: true });
+        }
+        innerCompleted = true;
+        return { kind: "completed", stateChanged: false };
+      });
+      const starting = lazy.cron.start();
+      try {
+        await entered.promise;
+        release.resolve();
+        await vi.waitFor(() => expect(innerCompleted).toBe(true), { timeout: 10_000 });
+        await starting;
+        await vi.waitFor(async () =>
+          expect((await lazy.cron.readJob(outer.id))?.state.lastRunStatus).toBe("ok"),
+        );
+        expect(mocks.runAgent).toHaveBeenCalledOnce();
+        expect(mocks.script).toHaveBeenCalledOnce();
+      } finally {
+        release.resolve();
+        lazy.cron.stop();
+        await starting;
+        await lazy.cron.stopAndDrain?.();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   registerGatewayCronSystemJobTests({
     createCronConfig,

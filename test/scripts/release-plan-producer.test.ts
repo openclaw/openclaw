@@ -26,7 +26,6 @@ import {
   parseReleasePlanLockJson,
   validateReleasePlan,
   type ReleasePlan,
-  type ReleasePlanLock,
 } from "../../scripts/release-plan-contract.mjs";
 import {
   deriveReleasePlanPolicy,
@@ -34,7 +33,6 @@ import {
 } from "../../scripts/release-plan-producer-core.mts";
 import {
   produceReleasePlan as trustedCheckoutProduceReleasePlan,
-  produceVerifiedReleaseInventory as trustedCheckoutProduceVerifiedReleaseInventory,
   verifyReleasePlanLock as trustedCheckoutVerifyReleasePlanLock,
   type MainQualificationValidationIntent,
   type ReleasePlanIntent,
@@ -103,8 +101,6 @@ function createFixtureRepo(version = "2026.8.1-beta.2", options: FixtureOptions 
     version,
     options,
   ));
-  // Copy both commits before any case adds YAML, tags, or mutated tooling.
-  // Independent files keep those authority and loader faults local to each case.
   cpSync(template.root, root, { recursive: true, mode: fsConstants.COPYFILE_FICLONE });
   return { ...template, root };
 }
@@ -293,10 +289,6 @@ function produceReleasePlan(params: ReleasePlanSource) {
   return runCoreOperation({ operation: "produce", params }) as ReleasePlan;
 }
 
-function verifyReleasePlanLock(lockJson: string, params: ReleasePlanSource) {
-  return runCoreOperation({ operation: "verify-lock", lockJson, params }) as ReleasePlanLock;
-}
-
 type YamlPackageHarnessParams = {
   fixture: ReturnType<typeof createFixtureRepo>;
   packageRoot: string;
@@ -363,7 +355,6 @@ function runYamlPackageSubprocess(
       admissionResponses[endpoint] = admission.runGh(["api", endpoint]);
     }
     if (options.admission === "qualification") {
-      // The requested Q exists, but the sealed admission selected a different Q.
       const prefix =
         "repos/openclaw/openclaw/contents/scripts/lib/release-validation-waivers.json?ref=";
       admissionResponses[prefix + fixture.toolingSha] =
@@ -961,7 +952,6 @@ exit 1
         { cwd: fixture.root, encoding: "utf8", input },
       ).trim();
     const blob = git(["hash-object", "-w", "--stdin"], "");
-    // Git objects reproduce the >1 MiB listing without creating thousands of files.
     const runtimeTree = git(
       ["mktree"],
       Array.from(
@@ -1236,12 +1226,6 @@ exit 1
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("tooling bootstrap checkout HEAD must equal tooling SHA");
     expect(existsSync(sentinelPath)).toBe(false);
-  });
-
-  it("exports bootstrap operations for trusted-checkout callers", () => {
-    expect(trustedCheckoutProduceReleasePlan).toBeTypeOf("function");
-    expect(trustedCheckoutProduceVerifiedReleaseInventory).toBeTypeOf("function");
-    expect(trustedCheckoutVerifyReleasePlanLock).toBeTypeOf("function");
   });
 
   it("rejects a forged remote tooling SHA before executing ambient tooling", () => {
@@ -1660,19 +1644,21 @@ mutateModule.syncBuiltinESMExports();
 
   it("shares current sourced platforms across inventory, plans, and verified locks", () => {
     const fixture = createFixtureRepo();
-    for (const path of [
-      ".github/workflows/openclaw-release-publish.yml",
-      "scripts/lib/release-publish-children.sh",
-    ]) {
-      writeFixture(fixture.root, path, readFileSync(resolve(path), "utf8"));
-    }
-    const toolingSha = commit(fixture.root, "current publication source");
+    const toolingSha = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const objects = execFileSync(
+      "git",
+      ["rev-parse", "--path-format=absolute", "--git-path", "objects"],
+      { encoding: "utf8" },
+    ).trim();
+    // The public bootstrap must read its own immutable tooling commit while the
+    // candidate remains synthetic. Share objects only with this temporary fixture.
+    writeFixture(fixture.root, ".git/objects/info/alternates", `${objects}\n`);
     const params = sourceParams({
       ...fixture,
       toolingSha,
       toolingFullRef: `refs/tags/release-publish/${toolingSha.slice(0, 12)}-1`,
     });
-    const plan = produceReleasePlan(params);
+    const plan = trustedCheckoutProduceReleasePlan(params);
     const inventory = runCoreOperation({
       operation: "produce-inventory",
       params,
@@ -1686,13 +1672,19 @@ mutateModule.syncBuiltinESMExports();
       { id: "windows", source: ".github/workflows/windows-node-release.yml" },
     ]);
     expect(
-      verifyReleasePlanLock(canonicalReleasePlanLockJson(createReleasePlanLock(plan)), params).plan,
+      trustedCheckoutVerifyReleasePlanLock(
+        canonicalReleasePlanLockJson(createReleasePlanLock(plan)),
+        params,
+      ).plan,
     ).toEqual(plan);
     for (const omitted of ["android", "linux", "windows"]) {
       const partial = structuredClone(plan);
       partial.inventory.platforms = partial.inventory.platforms.filter(({ id }) => id !== omitted);
       expect(() =>
-        verifyReleasePlanLock(canonicalReleasePlanLockJson(createReleasePlanLock(partial)), params),
+        trustedCheckoutVerifyReleasePlanLock(
+          canonicalReleasePlanLockJson(createReleasePlanLock(partial)),
+          params,
+        ),
       ).toThrow("repository-derived authority");
     }
   });
@@ -1807,7 +1799,6 @@ mutateModule.syncBuiltinESMExports();
       `${packageDir}/package.json`,
       ...(readmeText === undefined ? [] : [`${packageDir}/README.md`]),
     ]);
-    // Preserve the exact candidate commit without materializing runtime trees for fixture cleanup.
     execFileSync("git", ["sparse-checkout", "set", "--no-cone", "--stdin"], {
       cwd: root,
       input: [
@@ -1826,7 +1817,6 @@ mutateModule.syncBuiltinESMExports();
     execFileSync("git", ["update-ref", "refs/heads/main", toolingSha], { cwd: root });
     expect(candidateSha).not.toBe(toolingSha);
     expect(existsSync(join(root, "src"))).toBe(false);
-    // Directory enumeration order is not part of the inventory contract.
     const byId = (left: { extensionId: string }, right: { extensionId: string }) =>
       left.extensionId < right.extensionId ? -1 : left.extensionId > right.extensionId ? 1 : 0;
     expect(collectExtensionPackageJsonCandidates(root).toSorted(byId)).toEqual(

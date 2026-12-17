@@ -50,6 +50,7 @@ export async function resolvePromptBuildHookResult(params: {
   hookCtx: PluginHookAgentContext;
   hookRunner?: PromptBuildHookRunner | null;
   refreshContinuation?: boolean;
+  beforePromptHooks?: () => Promise<void>;
   projectMemoryBudget?: ProjectMemoryBudget;
 }): Promise<ResolvedPromptBuildHookResult> {
   const turnContext = await resolvePluginTurnContext(params);

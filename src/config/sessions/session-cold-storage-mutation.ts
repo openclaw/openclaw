@@ -62,14 +62,17 @@ export async function runColdMutation(
             plan.databaseOptions,
             async () => {
               const sweep = await execution.runExisting(admitted, (worker) =>
-                worker.execute({
-                  type: "session.cold.sweep",
-                  input: {
-                    sessionId: plan.sessionId,
-                    afterSeq: plan.afterSeq,
-                    maxRows: plan.maxRows,
+                worker.execute(
+                  {
+                    type: "session.cold.sweep",
+                    input: {
+                      sessionId: plan.sessionId,
+                      afterSeq: plan.afterSeq,
+                      maxRows: plan.maxRows,
+                    },
                   },
-                }),
+                  { signal },
+                ),
               );
               if (!sweep) {
                 throw new Error("Cold transcript cleanup lost its database");
@@ -121,6 +124,24 @@ export async function runColdMutation(
           assertRequestCurrent();
           assertCurrent?.(operation);
         };
+        const reclaimFreePages = () =>
+          withSqliteSessionPageReclamation(
+            plan.databaseOptions,
+            (reclaimPages) =>
+              reclaimSqliteFreePages(plan.databaseOptions, undefined, {
+                reclaimPages,
+                maxPages: 64 * 512,
+                maxElapsedMs: 1_000,
+                assertCurrent: assertAllowed,
+              }),
+            assertAllowed,
+            source,
+            signal,
+          );
+        if (plan.kind === "cold-maintain" && !("cleanupMarks" in plan)) {
+          await reclaimFreePages();
+          return { archivedTranscripts: 0, externalizedTranscripts: 0, restored: false };
+        }
         const diagnostics: SqliteSessionReclamationDiagnostics = { kind: plan.kind };
         const [completed] = await withSqliteReclamationAuthorization(
           commitGate,
@@ -160,7 +181,6 @@ export async function runColdMutation(
           (authorize) =>
             runSqliteTranscriptArchiveWorkerOperation<{
               result: SessionColdMutationResult;
-              cleanupIncomplete?: boolean;
             }>({
               diagnostics,
               signal,
@@ -204,7 +224,7 @@ export async function runColdMutation(
               } satisfies SessionColdWorkerData,
             }),
         );
-        if (!completed || completed.cleanupIncomplete) {
+        if (!completed) {
           throw new Error(
             "Cold transcript worker cleanup is incomplete; restart OpenClaw before another maintenance operation",
           );
@@ -219,17 +239,7 @@ export async function runColdMutation(
           );
         }
         if (plan.kind === "cold-maintain") {
-          await withSqliteSessionPageReclamation(
-            plan.databaseOptions,
-            (reclaimPages) =>
-              reclaimSqliteFreePages(plan.databaseOptions, undefined, {
-                reclaimPages,
-                maxPages: 64 * 512,
-                assertCurrent: assertAllowed,
-              }),
-            assertAllowed,
-            source,
-          );
+          await reclaimFreePages();
         } else if (
           completed.result.restored &&
           completed.result.sessionKey !== undefined &&

@@ -28,7 +28,11 @@ private final class HealthGatewayFixture {
     private let previousMainKey = WorkActivityStore.shared.mainSessionKey
     private let previousMode = AppStateStore.shared.connectionMode
 
-    init(endpointGate: GatewayConnectionSuspensionGate? = nil) {
+    init(
+        endpointGate: GatewayConnectionSuspensionGate? = nil,
+        token: String? = nil,
+        receiveHook: GatewayTestWebSocketTask.ReceiveHook? = nil)
+    {
         // The synthetic transport owns no local process; dedicated recovery tests own that handoff.
         AppStateStore.shared.connectionMode = .unconfigured
         let revision = self.revision
@@ -68,14 +72,14 @@ private final class HealthGatewayFixture {
                 } else {
                     Self.respond(request)
                 }
-            })
+            }, receiveHook: receiveHook)
         })
         self.gateway = GatewayConnection(
             testEndpointProvider: {
                 await endpointGate?.suspend()
                 let current = revision.value
                 return GatewayConnection.EndpointSnapshot(
-                    config: (URL(string: "ws://127.0.0.1:\(49400 + current)")!, nil, nil),
+                    config: (URL(string: "ws://127.0.0.1:\(49400 + current)")!, token, nil),
                     routeAuthority: nil,
                     revision: current)
             },
@@ -137,6 +141,46 @@ private final class HealthGatewayFixture {
 @Suite(.serialized, .testWaitLimit)
 @MainActor
 struct GatewayHealthOwnershipTests {
+    @Test func `only Retry now reconnects after the Gateway corrects a rejected setting`() async {
+        await TestIsolation.withIsolatedState {
+            let attempts = LockIsolated(0)
+            enum Handshake: Sendable { case rejected, offline, accepted }
+            let response = LockIsolated(Handshake.rejected)
+            let fixture = HealthGatewayFixture(token: "fixture", receiveHook: { socket, index in
+                if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+                attempts.withValue { $0 += 1 }
+                let id = socket.snapshotConnectRequestID() ?? "connect"
+                switch response.value {
+                case .accepted:
+                    return .data(GatewayWebSocketTestSupport.connectOkData(id: id))
+                case .offline:
+                    throw URLError(.timedOut)
+                case .rejected:
+                    return .data(GatewayWebSocketTestSupport.connectAuthFailureData(
+                        id: id, detailCode: GatewayConnectAuthDetailCode.authTokenMismatch.rawValue))
+                }
+            })
+            let store = HealthStore(control: fixture.control)
+            await store.refresh()
+            #expect(store.lastError != nil)
+            await store.refresh(onDemand: true)
+            #expect(attempts.value == 1)
+            await store.refresh(.retryNow)
+            await store.refresh()
+            #expect(attempts.value == 2)
+            response.setValue(.offline)
+            await store.refresh(.retryNow)
+            await store.refresh(onDemand: true)
+            #expect(attempts.value == 3)
+            response.setValue(.accepted)
+            await store.refresh(.retryNow)
+            #expect(attempts.value == 4)
+            #expect(store.lastError == nil)
+            #expect(store.coreReady == true)
+            await fixture.stop()
+        }
+    }
+
     @Test(arguments: [false, true], [false, true])
     func `health replies cannot replace another Gateways state`(
         replaceGateway: Bool,

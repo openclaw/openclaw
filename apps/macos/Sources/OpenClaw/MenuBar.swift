@@ -392,7 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DeviceCredentialAccess.close()
                 guard !Task.isCancelled else { return }
                 self.credentialLogger
-                    .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
+                    .error("Credential startup failed: \(error.localizedDescription, privacy: .private)")
                 self.showCredentialStartupFailure(error, installedService: installedService)
             }
         }
@@ -403,10 +403,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installedService: GatewayLaunchAgentManager.InstalledServiceCLI?) -> (title: String, message: String)
     {
         if let update = error as? StaleGatewayServiceReplacement.Failure {
+            if update.helpURL != nil {
+                return (String(localized: "Update incomplete"), update.message)
+            }
             return (String(localized: "OpenClaw could not update its Gateway"), update.message)
         }
         if let mismatch = error as? NewerStateSchemaError {
             return (String(localized: "OpenClaw app update required"), mismatch.localizedDescription)
+        }
+        if let invalidConfig = error as? InvalidStartupConfigError {
+            return (
+                String(localized: "OpenClaw configuration could not be read"),
+                invalidConfig.localizedDescription)
         }
         if error is ClientCredentialStartup.GatewayServiceSchemaRefusal, let installedService,
            !installedService.usesAppManagedCLI
@@ -425,21 +433,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         _ error: Error, installedService: GatewayLaunchAgentManager.InstalledServiceCLI?)
     {
         let (title, message) = Self.credentialStartupAlert(for: error, installedService: installedService)
-        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
+        let helpURL = (error as? StaleGatewayServiceReplacement.Failure)?.helpURL
+        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .private)")
         if AppLaunchRuntimePlan.current.allowsActivation {
             let alert = NSAlert()
             alert.alertStyle = .critical
             alert.messageText = title
             alert.informativeText = message
-            if error is NewerStateSchemaError,
-               let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
-            {
+            let releases = URL(string: "https://github.com/openclaw/openclaw/releases")
+            let opensReleases = error is NewerStateSchemaError || error is InvalidStartupConfigError
+            if let url = helpURL ?? (opensReleases ? releases : nil) {
                 // This path cannot depend on Sparkle or Gateway credentials having started.
-                alert.addButton(withTitle: "Open Downloads")
+                alert.addButton(withTitle: helpURL == nil ? "Open Downloads" : String(localized: "Learn more"))
                 alert.addButton(withTitle: "Quit")
                 AppActivation.shared.presentAlert(alert) { response in
                     if response == .alertFirstButtonReturn {
-                        AppActivation.shared.open(releases)
+                        AppActivation.shared.open(url)
                     }
                 }
             } else {
@@ -447,6 +456,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } else {
             fputs("\(title). \(message)\n", stderr)
+            if let helpURL { fputs("\(helpURL.absoluteString)\n", stderr) }
         }
         Self.requestTermination()
     }

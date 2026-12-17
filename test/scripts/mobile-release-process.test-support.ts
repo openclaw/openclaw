@@ -75,7 +75,6 @@ async function withNativeBoundedFixture(
         candidate.spawnargs[0] === testNodeExecPath && candidate.spawnargs[1] === script,
     );
     if (!child) {
-      // Unknown process ownership cannot certify cleanup or release the root.
       return rejectAfterCleanup(new Error("Expected the exact native fixture child"), async () => {
         throw new Error("Native fixture child identity was not captured");
       });
@@ -112,7 +111,6 @@ async function withNativeBoundedFixture(
       finished.abort();
       fault = undefined;
       try {
-        // These fixtures never fork; exact-child close reaps their only process.
         if (!childClosed) {
           child.kill("SIGKILL");
         }
@@ -145,8 +143,6 @@ async function withNativeBoundedFixture(
         }
         const forward = () => {
           if (sig !== 0 && childExited && !groupRetired) {
-            // These fixtures never fork: a group surviving the sole child's exit
-            // is not fresh authority to signal that numeric PGID again.
             if (!groupAbsent(true)) {
               throw new Error("Native fixture group identity unavailable after child exit");
             }

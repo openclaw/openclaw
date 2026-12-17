@@ -10,11 +10,13 @@ import {
 import { GOOGLE_PREBUILT_VOICES } from "./voice-catalog.js";
 
 export const GOOGLE_REALTIME_DEFAULT_MODEL = "gemini-3.1-flash-live-preview";
+const LIVE_1 = "gemini-live-1";
 const LIVE_4 = "gemini-4-live";
 const LIVE_TRANSLATE = "gemini-4-live-translate";
 
-export function isGemini4LiveModel(model: string): boolean {
-  return model === LIVE_4 || model === `models/${LIVE_4}`;
+export function isGoogleLiveThinkingModel(model: string): boolean {
+  const id = model.replace(/^models\//, "");
+  return id === LIVE_1 || id === LIVE_4;
 }
 
 export function isGoogleLiveTranslateModel(model: string): boolean {
@@ -45,6 +47,7 @@ export const GOOGLE_REALTIME_VOICE_METADATA = {
     GOOGLE_REALTIME_DEFAULT_MODEL,
     "gemini-3.8-live",
     "gemini-3.8-live-extended-thinking",
+    LIVE_1,
     LIVE_4,
     LIVE_TRANSLATE,
   ],
@@ -66,6 +69,7 @@ export function withGoogleLiveCapabilities(
     return {
       ...capabilities,
       supportsAgentConsult: false,
+      supportsPromptedSpeech: false,
       supportsToolCalls: false,
       supportsVideoFrames: false,
       supportsBargeIn: false,

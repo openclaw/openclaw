@@ -65,7 +65,10 @@ function operator(run: FollowupRun, profileId: string) {
     profileId,
     scopes: ["operator.read", "operator.write"],
     gatewayAccessGrant: null,
-    modelPolicy: prepareOperatorModelPolicy({ cfg: run.run.config, policy: {} }),
+    modelPolicy: prepareOperatorModelPolicy({
+      cfg: run.run.config,
+      policy: { allow: ["openai/gpt-test", "test-provider/test-model"] },
+    }),
   });
 }
 

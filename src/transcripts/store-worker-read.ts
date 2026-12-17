@@ -30,7 +30,6 @@ import {
 } from "./store-sqlite.js";
 import type { TranscriptReadOperations, TranscriptReadRequests } from "./store-worker-contract.js";
 
-/** Expected reader refusals retain their domain type; native failures use the shared codec. */
 function readTranscript<Key extends keyof TranscriptReadRequests>(
   read: (
     database: EngineConnection,

@@ -322,7 +322,12 @@ async function executeLocale(
   );
   for (const match of baseSource.matchAll(/import\("(virtual:[^"]+)"\)/g)) {
     const specifier = match[1]!;
-    const source = await loadLocaleSource(load, `\0${specifier}`);
+    let source = await loadLocaleSource(load, `\0${specifier}`);
+    const shared = /from "(virtual:[^"]+)"/.exec(source)?.[1];
+    if (shared) {
+      const sharedSource = await loadLocaleSource(load, `\0${shared}`);
+      source = source.replace(JSON.stringify(shared), JSON.stringify(dataModuleUrl(sharedSource)));
+    }
     executableSource = executableSource.replace(
       JSON.stringify(specifier),
       JSON.stringify(dataModuleUrl(source)),
@@ -390,6 +395,9 @@ it("omits sidecars below 128 KiB for deferred scripts but keeps startup compress
     "gz",
   ]);
   await expectEncodings("sw.js", smallStartup, ["br", "gz"]);
+  const belowPluginCutoff = smallStartup.slice(1);
+  await expectEncodings("sw.js", belowPluginCutoff, ["br", "gz"]);
+  await expectEncodings("assets/plugins/example.js", belowPluginCutoff);
   await expectEncodings("assets/locale-namespace-es-configView-AbCd1234.js", small);
   const boundary = "é".repeat(64 * 1024);
   const variants = await expectEncodings(file, boundary, ["br", "gz"]);
@@ -473,6 +481,7 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
     throw new Error("Expected one fixture build");
   }
   const files = readdirSync(path.join(outDir, "assets"));
+  const lazy = readFileSync(path.join(outDir, "assets/gzip.list"), "utf8").split("\n");
   for (const [moduleId, compressed] of [
     [chatEntry, true],
     ["/optional.js", false],
@@ -484,6 +493,7 @@ it("precompresses small chat boot chunks without adding sidecars for optional ch
       throw new Error(`Expected fixture chunk for ${moduleId}`);
     }
     expect(Buffer.byteLength(chunk.code)).toBeLessThan(4096);
+    expect(lazy.includes(chunk.fileName)).toBe(compressed);
     for (const suffix of ["br", "gz"]) {
       expect(files.includes(`${path.basename(chunk.fileName)}.${suffix}`)).toBe(compressed);
     }
@@ -648,7 +658,7 @@ it("composes the complete source without registering runtime English", () => {
   expect(en).toEqual(before);
   expect(source).not.toBe(en);
   expect(source.configView).not.toBe(en.configView);
-  expect(flat.get("activity.currentWork.title")).toBe("Active sessions");
+  expect(flat.get("activity.runInspector.mode")).toBe("Run inspector");
   expect(flat.get("configView.sections.cron")).toBe("Automations");
 });
 
@@ -774,7 +784,7 @@ it("defers page and config-hint translations until their namespace loads", async
   const addWatchFile = vi.fn();
   const baseSource = await loadLocaleSource(load, resolvedBase as string, addWatchFile);
   const { catalog, loadNamespace } = await executeLocale(load, baseSource, true);
-  expect(flattenTranslations(catalog).has("activity.currentWork.title")).toBe(false);
+  expect(flattenTranslations(catalog).has("activity.runInspector.mode")).toBe(false);
   expect(catalog.configHints).toBeUndefined();
   const memoryPath = path.join(repoRoot, "ui/src/i18n/.i18n/fr.tm.jsonl");
   const loadingText = flattenTranslations(en).get("common.loading");
@@ -790,7 +800,7 @@ it("defers page and config-hint translations until their namespace loads", async
   expect(loadingEntry).toBeDefined();
   expect(flattenTranslations(catalog).get("common.loading")).toBe(loadingEntry?.translated);
   await loadNamespace("activity");
-  expect(flattenTranslations(catalog).get("activity.currentWork.title")).toBeTypeOf("string");
+  expect(flattenTranslations(catalog).get("activity.runInspector.mode")).toBeTypeOf("string");
   expect(catalog.configHints).toBeUndefined();
   expect(flattenTranslations(catalog).has("runtimeErrors.nativeTimeout")).toBe(false);
   expect(catalog.notificationErrors).toBeUndefined();
@@ -822,7 +832,7 @@ it("bootstraps only an absent locale memory from the English catalog", async () 
   await withoutMemory(async () => {
     const baseSource = await loadLocaleSource(load, baseId, addWatchFile);
     const { catalog, loadAll } = await executeLocale(load, baseSource, true);
-    expect(flattenTranslations(catalog).has("activity.currentWork.title")).toBe(false);
+    expect(flattenTranslations(catalog).has("activity.runInspector.mode")).toBe(false);
     expect(catalog.configHints).toBeUndefined();
     await loadAll();
     expect(flattenTranslations(catalog)).toEqual(flattenTranslations(loadControlUiSourceCatalog()));

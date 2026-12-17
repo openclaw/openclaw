@@ -1,8 +1,8 @@
 #!/bin/bash
-# Shared by both installer profiles; only function definitions belong here.
+
 
 can_refresh_stopped_gateway() {
-    # Check mode parses the private install option without running the service installer.
+
     if "$1" gateway install --stage-only --update-executor check </dev/null >/dev/null 2>&1; then
         return 0
     fi
@@ -17,8 +17,8 @@ validate_git_checkout() {
         installer_error "Git install dir exists but is not a git repo: ${repo_dir}. Choose the checkout root containing .git or a new empty directory, then retry."
         return 1
     fi
-    # Git accepts directories and linked-worktree gitfiles. Explicit metadata
-    # prevents an incomplete checkout from borrowing an enclosing repo's HEAD.
+
+
     if git --git-dir="$repo_dir/.git" --work-tree="$repo_dir" rev-parse --verify --quiet 'HEAD^{commit}' >/dev/null 2>&1; then
         return 0
     fi
@@ -55,7 +55,7 @@ download_file() {
                 -o "$output" "$url"
             return
         fi
-        # Bound connection and transfer stalls without a total download duration.
+
         curl -fsSL --proto '=https' --tlsv1.2 \
             --connect-timeout "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
             --speed-limit 1 --speed-time "$UPDATE_NETWORK_TIMEOUT_SECONDS" \
@@ -302,8 +302,8 @@ run_pnpm() (
         shift 2
     fi
     cd "$repo_dir" || return 1
-    # Pin nested commands and inherited roots only for this child. Corepack's
-    # cold-cache prompt would otherwise wait invisibly in the version probe.
+
+
     env COREPACK_ENABLE_DOWNLOAD_PROMPT=0 PATH="${PNPM_CMD[0]%/*}:$PATH" \
       NPM_CONFIG_WORKSPACE_DIR="$PWD" npm_config_workspace_dir="$PWD" \
       PNPM_CONFIG_LOCKFILE_DIR="$PWD" pnpm_config_lockfile_dir="$PWD" \
@@ -318,8 +318,8 @@ should_prefer_offline_pnpm_install() {
     [[ -z "$configured" || "$configured" == "undefined" || "$configured" == "null" ]]
 }
 
-# Use the configuration scope of the global install, including trusted user and
-# environment settings, without letting the caller's project select a registry.
+
+
 installer_npm_view() {
     installer_npm view "$@" --global --no-json
 }
@@ -327,7 +327,7 @@ installer_npm_view() {
 is_published_npm_version() {
     local value="${1:-}"
     [[ "$value" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?(\+[a-zA-Z0-9.-]+)?$ ]] || return 1
-    # npm parses these suffixes as local files even after "openclaw@".
+
     [[ ! "$(to_lowercase_ascii "$value")" =~ \.(tgz|tar|tar\.gz)$ ]]
 }
 
@@ -340,6 +340,9 @@ resolve_git_openclaw_ref() {
             resolved_version="$(installer_npm_view "openclaw" "dist-tags.${requested:-latest}" 2>/dev/null || true)"
             if is_published_npm_version "$resolved_version"; then
                 echo "v${resolved_version}"
+            elif [[ -n "${1:-}" ]]; then
+                installer_error "Could not find the requested OpenClaw release. Check your connection or specify a Git commit with --version." >&2
+                return 1
             elif [[ -z "$requested" || "$requested" == "latest" ]]; then
                 echo "main"
             else
@@ -383,9 +386,9 @@ probe_git_remote_ref() {
         else
             probe_status=$?
         fi
-        # Exit 2 means an absent ref, not a failed connection or authentication.
+
         (( probe_status != 2 )) || return 2
-        # Git errors can include credential-bearing URLs or HTTP trace headers.
+
         printf '%s\n' "$diagnostic" | sed -E \
             -e 's#[[:alpha:]][[:alnum:]+.-]*://[^[:space:]]+#[redacted-url]#g' \
             -e 's/([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Oo][Kk][Ii][Ee]):.*/\1: [redacted]/g' \
@@ -401,6 +404,17 @@ probe_git_remote_ref() {
     done
 }
 
+select_git_install_revision() {
+    local repo_dir="$1" ref="$2" revision="$3"
+    if [[ -n "${4:-}" ]]; then
+        revision="$(git -C "$repo_dir" rev-parse --verify "${revision}^{commit}")" || return 1
+        update_running_git_gateway "$4" "$5" "$revision" || return 1
+    fi
+    if [[ "$ref" != main ]]; then
+        installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "$revision"
+    fi
+}
+
 checkout_git_openclaw_ref() {
     local repo_dir="$1" ref="$2"
     local original_head="" original_status="" branch_worktree=""
@@ -410,8 +424,8 @@ checkout_git_openclaw_ref() {
 
     [[ -n "$ref" ]] || return 0
 
-    # Full commit IDs pin source bytes, even when a remote ref has the same name.
-    # Bundled/existing checkouts already have the object and need no remote lookup.
+
+
     if [[ "$ref" =~ ^[[:xdigit:]]{40}$ ]]; then
         if ! GIT_NO_LAZY_FETCH=1 git -C "$repo_dir" cat-file -e "$ref" 2>/dev/null; then
             if ! installer_step "Fetching requested commit" git -C "$repo_dir" fetch --no-tags origin "$ref"; then
@@ -423,7 +437,7 @@ checkout_git_openclaw_ref() {
             installer_error "Requested git version is not a commit: ${ref}"
             return 1
         fi
-        installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "$ref"
+        select_git_install_revision "$repo_dir" "$ref" "$ref" "${3:-}" "${4:-}" || return 1
         GIT_REF_KIND="immutable"
         return 0
     fi
@@ -434,10 +448,22 @@ checkout_git_openclaw_ref() {
         fi
         installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/main:refs/remotes/origin/main"
         local checkout_args=(main)
+        local main_ref=refs/heads/main
         if [[ -n "$branch_worktree" ]]; then
             checkout_args=(--detach refs/heads/main)
         elif ! git -C "$repo_dir" show-ref --verify --quiet refs/heads/main; then
             checkout_args=(-b main refs/remotes/origin/main)
+            main_ref=refs/remotes/origin/main
+        fi
+        if [[ "${gateway_before_install:-}" == verify-release ]]; then
+            if [[ "$GIT_UPDATE" == 1 ]] && ! git -C "$repo_dir" merge-base --is-ancestor origin/main "$main_ref"; then
+                if ! git -C "$repo_dir" merge-base --is-ancestor "$main_ref" origin/main; then
+                    installer_error "Local main has diverged. Retry with --version and the Git commit already running."
+                    return 1
+                fi
+                main_ref=refs/remotes/origin/main
+            fi
+            select_git_install_revision "$repo_dir" "$ref" "$main_ref" "${3:-}" "${4:-}" || return 1
         fi
         installer_step "Checking out main" git -C "$repo_dir" checkout "${checkout_args[@]}"
         if [[ "$GIT_UPDATE" == "1" ]]; then
@@ -455,12 +481,15 @@ checkout_git_openclaw_ref() {
                 return 1
             fi
         fi
+        if [[ "${gateway_before_install:-}" != verify-release ]]; then
+            select_git_install_revision "$repo_dir" "$ref" HEAD "${3:-}" "${4:-}" || return 1
+        fi
         GIT_REF_KIND="moving"
         return 0
     fi
 
-    # Normalized release selectors prefer immutable tags. A same-name branch
-    # remains a fallback for operator-supplied v-prefixed branch names.
+
+
     if [[ "$ref" == v[0-9]* ]]; then
         namespaces=(tags heads)
     fi
@@ -471,13 +500,13 @@ checkout_git_openclaw_ref() {
         if remote_refs="$(probe_git_remote_ref "$repo_dir" "refs/${namespace}/${ref}")"; then
             if [[ "$namespace" == "heads" ]]; then
                 installer_step "Fetching requested version" git -C "$repo_dir" fetch --no-tags origin "refs/heads/${ref}:refs/remotes/origin/${ref}"
-                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "refs/remotes/origin/$ref"
+                select_git_install_revision "$repo_dir" "$ref" "refs/remotes/origin/$ref" "${3:-}" "${4:-}" || return 1
                 GIT_REF_KIND="moving"
             else
                 local tag_depth="" tag_commit=""
                 tag_commit="$(printf '%s\n' "$remote_refs" | awk -v ref="refs/tags/${ref}" '$2 == ref { direct=$1 } $2 == ref"^{}" { peeled=$1 } END { print peeled ? peeled : direct }')"
-                # Depth can shorten existing history. Only bound new tag commits;
-                # the peeled advertisement also handles annotated tags we lack locally.
+
+
                 if [[ "$(git -C "$repo_dir" rev-parse --is-shallow-repository)" == true ]] &&
                     ! GIT_NO_LAZY_FETCH=1 git -C "$repo_dir" cat-file -e "${tag_commit}^{commit}" 2>/dev/null; then
                     tag_depth="--depth=1"
@@ -487,7 +516,7 @@ checkout_git_openclaw_ref() {
                     installer_error "Requested git version is not a commit: ${ref}"
                     return 1
                 fi
-                installer_step "Checking out ${ref}" git -C "$repo_dir" checkout --detach "refs/tags/${ref}"
+                select_git_install_revision "$repo_dir" "$ref" "refs/tags/${ref}" "${3:-}" "${4:-}" || return 1
                 GIT_REF_KIND="immutable"
             fi
             return 0
@@ -532,11 +561,18 @@ classify_git_install_checkout() {
 }
 
 activate_git_checkout_cli() {
-    local node_bin="$1" repo_dir="$2"
+    local node_bin="$1" repo_dir="$2" before_activation="${3:-}" wrapper="${4:-}"
+    if [[ -d "$wrapper" ]]; then
+        installer_error "Cannot install the OpenClaw command at $wrapper because it is a directory."
+        return 1
+    fi
     if ! OPENCLAW_RELEASE_LAUNCHER_FORWARDED=1 "$node_bin" "$repo_dir/dist/entry.js" --version >/dev/null 2>&1; then
         installer_error "Git replacement failed CLI verification"
         return 1
     fi
+    if [[ -n "$before_activation" ]]; then "$before_activation" "$node_bin" "$repo_dir" || return $?; fi
+    if [[ -n "$wrapper" ]]; then publish_executable_wrapper "$wrapper" "$node_bin" "$repo_dir/dist/entry.js" || return 1; fi
+    [[ "${5:-}" != forwarding ]] || return 0
     rm -f "$repo_dir/.openclaw-launcher" || return $?
     if [[ -d "$repo_dir/.git" ]]; then
         rm -f "$repo_dir/.git/openclaw-launcher" || return $?
@@ -575,7 +611,7 @@ publish_git_clone_staging() {
             entries+=("$name")
         fi
     done < <(find "$source" -mindepth 1 -maxdepth 1 -print)
-    # .git moves last, so an interrupted publish never looks like a complete checkout.
+
     [[ -n "$git_entry" ]] && entries+=("$git_entry")
     if (( ${#entries[@]} > 0 )); then
         for name in "${entries[@]}"; do
@@ -626,7 +662,7 @@ clone_git_checkout_transactionally() {
         return "$clone_status"
     fi
 
-    # Git installs provision Node after checkout, so publication must not need it.
+
     if ! publish_git_clone_staging "$staging_dir" "$repo_dir" "$preserve_repo_dir"; then
         installer_clone_error "$repo_dir"
     fi
@@ -644,7 +680,7 @@ repo_pnpm_spec() {
 }
 
 to_lowercase_ascii() {
-    # macOS still ships Bash 3.2, so avoid `${value,,}` here.
+
     printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]'
 }
 

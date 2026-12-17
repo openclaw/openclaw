@@ -13,7 +13,6 @@ export type ControlUiAllocationProfile = {
   samples: { size: number; nodeId: number; ordinal: number }[];
 };
 
-/** Reuse the CPU profiler's asset/source-map boundary for allocation stacks. */
 export async function mapControlUiAllocationProfile(
   profile: ControlUiAllocationProfile,
   options: Parameters<typeof mapColdLoadCpuProfile>[1],
@@ -41,7 +40,6 @@ export async function mapControlUiAllocationProfile(
   };
 }
 
-/** Count each sampled allocation once, not once per ancestor in its stack. */
 export function summarizeControlUiAllocations(profile: ControlUiAllocationProfile) {
   const frames = new Map<number, ColdLoadCpuFrame>();
   const sourceFrames = new Map<number, ColdLoadCpuFrame>();
@@ -67,8 +65,6 @@ export function summarizeControlUiAllocations(profile: ControlUiAllocationProfil
     if (!Number.isFinite(sample.size) || sample.size < 0) {
       throw new Error("Invalid allocation sample size");
     }
-    // V8 can return samples whose stack node is absent from the supplied tree.
-    // Preserve their bytes explicitly; no source attribution can be recovered.
     if (!frames.has(sample.nodeId)) {
       missingFrameBytes += sample.size;
     }

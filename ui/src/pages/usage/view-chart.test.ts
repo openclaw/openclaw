@@ -129,19 +129,16 @@ describe("DailyChartCompact", () => {
     );
     bar.focus();
 
-    bar.dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true }));
-    expect(onSelectDay).toHaveBeenCalledWith("2026-05-04", true, ["2026-05-04"]);
-    flush();
-    expect(container.querySelector(".daily-bar-wrapper")).toBe(bar);
-    expect(document.activeElement).toBe(bar);
-    expect(bar.getAttribute("aria-pressed")).toBe("true");
-
-    bar.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }));
-    expect(onSelectDay).toHaveBeenCalledWith("2026-05-04", false, ["2026-05-04"]);
-    flush();
-    expect(container.querySelector(".daily-bar-wrapper")).toBe(bar);
-    expect(document.activeElement).toBe(bar);
-    expect(bar.getAttribute("aria-pressed")).toBe("false");
+    function activate(event: Event, shiftKey: boolean, pressed: string) {
+      bar.dispatchEvent(event);
+      expect(onSelectDay).toHaveBeenCalledWith("2026-05-04", shiftKey, ["2026-05-04"]);
+      flush();
+      expect(container.querySelector(".daily-bar-wrapper")).toBe(bar);
+      expect(document.activeElement).toBe(bar);
+      expect(bar.getAttribute("aria-pressed")).toBe(pressed);
+    }
+    activate(new MouseEvent("click", { bubbles: true, shiftKey: true }), true, "true");
+    activate(new KeyboardEvent("keydown", { bubbles: true, key: "Enter" }), false, "false");
 
     const space = new KeyboardEvent("keydown", {
       bubbles: true,
