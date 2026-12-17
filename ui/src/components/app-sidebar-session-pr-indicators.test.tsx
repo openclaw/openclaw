@@ -539,7 +539,11 @@ it("keeps sidebar watches passive across disconnect and reconnect", async () => 
 it("coalesces passive sidebar churn and restores returning hydrated badges before ACK", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const harness = createGatewayHarness();
-  const [rowA, rowX, rowY] = ["p-a", "p-x", "p-y"].map((id) => sessionRow(`agent:main:${id}`, id));
+  const [rowA, rowX, rowY] = [
+    sessionRow("agent:main:p-a", "p-a"),
+    sessionRow("agent:main:p-x", "p-x"),
+    sessionRow("agent:main:p-y", "p-y"),
+  ] as const;
   const store = sessionPullRequestsForGateway(harness.gateway);
   const fg = {};
   let rows = [rowA];
