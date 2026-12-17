@@ -47,7 +47,10 @@ type TopicEntry = {
   updatedAt: number;
 };
 
-type TopicDetails = Omit<TopicEntry, "updatedAt" | "contentRevision" | "botUserId" | "observedByBotId">;
+type TopicDetails = Omit<
+  TopicEntry,
+  "updatedAt" | "contentRevision" | "botUserId" | "observedByBotId"
+>;
 type CachedTopic = TopicEntry & { retired?: true };
 type TopicNameStore = Map<string, CachedTopic>;
 

@@ -977,7 +977,11 @@ describe("Telegram registered action authority and input contracts", () => {
       resetTelegramTopicNameCacheForTest();
       expect.soft(await read("123456:again")).toEqual(current);
       if (deleted) {
-        await forgetTelegramTopic("456", 77, await observeTelegramTopicForDeletion("456", 77, scope));
+        await forgetTelegramTopic(
+          "456",
+          77,
+          await observeTelegramTopicForDeletion("456", 77, scope),
+        );
         resetTelegramTopicNameCacheForTest();
         expect(await read("123456:again")).toBeUndefined();
         expect(await cache.lookup("456:77")).toMatchObject({ name: "Earlier", retired: true });
