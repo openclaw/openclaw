@@ -112,13 +112,18 @@ const migratablePlacement =
           ),
           ...(providers && hasEnvironments
             ? [
-                eb(
-                  "environment_id",
-                  "in",
-                  eb
-                    .selectFrom("worker_environments")
-                    .select("worker_environments.environment_id")
-                    .where("worker_environments.provider_id", "in", providers),
+                eb.not(
+                  eb.exists(
+                    eb
+                      .selectFrom("worker_environments as held")
+                      .select((inner) => inner.lit(1).as("one"))
+                      .where(
+                        "held.environment_id",
+                        "=",
+                        eb.ref("worker_session_placements.environment_id"),
+                      )
+                      .where("held.provider_id", "not in", providers),
+                  ),
                 ),
               ]
             : []),
