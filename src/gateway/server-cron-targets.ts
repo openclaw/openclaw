@@ -359,9 +359,9 @@ export function createGatewayCronTargetResolver(
           if (pickup === undefined || pickup === entry.value.notBeforeRunAtMs) {
             continue;
           }
+          withdrawAutomationSystemEvents("durableKey", entry.key);
           const observed = await store.observe(entry.key);
           if (!observed.value) {
-            withdrawAutomationSystemEvents("durableKey", entry.key);
             saved.splice(index, 1);
             continue;
           }
@@ -375,7 +375,6 @@ export function createGatewayCronTargetResolver(
               value: notice,
             });
             if (result.status === "conflict") {
-              withdrawAutomationSystemEvents("durableKey", entry.key);
               if (result.current.value) {
                 throw new Error("Deferred notice changed while moving its deadline");
               }
@@ -384,7 +383,6 @@ export function createGatewayCronTargetResolver(
             }
             entry.value = notice;
           }
-          withdrawAutomationSystemEvents("durableKey", entry.key);
         }
       }
       if (paused) {

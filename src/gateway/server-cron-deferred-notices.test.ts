@@ -29,9 +29,11 @@ import { captureCronSchedulerWakeForTest } from "../cron/service/scheduler-actor
 import { markInterruptedStartupRun } from "../cron/service/startup-run-repair.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
+import * as cronJobRunner from "../cron/service/timer-job-runner.js";
 import { onTimer } from "../cron/service/timer.test-support.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
 import { scheduledNoticeBatches } from "../infra/scheduled-notice.js";
+import { SqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
@@ -1341,6 +1343,112 @@ it.each([
     cron.stop();
     await cron.waitForIdle();
     setRuntimeConfigSnapshot(config);
+  }
+});
+
+it("keeps the reserved turn's webhook when its active window is edited", async ({ signal }) => {
+  const at = (time: string) => Date.parse(`2027-01-04T${time}:00Z`);
+  let now = at("09:14");
+  const startedAt = now;
+  using _ = vi.spyOn(performance, "now").mockImplementation(() => now - startedAt);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const turns: string[][] = [];
+  const { cron, state } = openNoticeService(
+    () => now,
+    (notices) => {
+      turns.push(notices);
+    },
+  );
+  state.deps.resolveUserTimezone = () => "UTC";
+  let jobId: string | undefined;
+  let running: Promise<unknown> | undefined;
+  const execute = cronJobRunner.executeJobCoreWithTimeout;
+  const gate = vi
+    .spyOn(cronJobRunner, "executeJobCoreWithTimeout")
+    .mockImplementation(async (...args) => {
+      if (args[1].id === jobId) {
+        entered.resolve();
+        await release.promise;
+      }
+      return execute(...args);
+    });
+  try {
+    await cron.start();
+    const job = await cron.add(
+      cronTestInput({
+        ...receiver,
+        schedule: { kind: "cron", expr: "15 9,10 * * 1", tz: "UTC", staggerMs: 0 },
+        activeHours: { start: "09:00", end: "10:00", timezone: "user" },
+      }),
+    );
+    jobId = job.id;
+    expect(await sendWebhook(cron)).toMatchObject({ eventOutcome: "queued" });
+    now = at("09:15");
+    running = cron.run(job.id, "due");
+    await withinTest(
+      awaitGateBeforeSettlement(entered.promise, running, "Run was not reserved"),
+      signal,
+    );
+    await cron.update(job.id, { activeHours: { start: "10:00", end: "11:00", timezone: "user" } });
+    release.resolve();
+    await running;
+    expect(turns).toEqual([["Parcel arrived"]]);
+  } finally {
+    release.resolve();
+    gate.mockRestore();
+    cron.stop();
+    await Promise.allSettled([running, cron.waitForIdle()]);
+  }
+});
+
+it("keeps the live cutoff consistent after a lost deadline-write reply", async () => {
+  const at = (time: string) => Date.parse(`2027-01-04T${time}:00Z`);
+  const early = at("08:15");
+  const due = at("09:15");
+  const adapter = gateway();
+  const job = cronTestJob({
+    ...receiver,
+    id: randomUUID(),
+    schedule: { kind: "cron", expr: "15 8,9 * * 1", tz: "UTC", staggerMs: 0 },
+    state: { nextRunAtMs: due },
+  });
+  await adapter.deferSessionEvent("Parcel arrived", job, undefined, () => {}, early, {
+    revision: resolveCronJobConfigRevision(job),
+    assertCurrent() {},
+    onOutcome() {},
+  });
+  const namespace =
+    RETAINED_PLUGIN_STATE_NAMESPACE_PREFIX +
+    sha256Hex(JSON.stringify([resolveDefaultCronStorePath(process.env), job.id]));
+  const update = pluginStateWorker.comparePluginStateUpdateInWorker;
+  const unknown = new SqliteWorkerError("Synthetic lost deadline reply", "outcome-unknown");
+  let loseReply = true;
+  const write = vi
+    .spyOn(pluginStateWorker, "comparePluginStateUpdateInWorker")
+    .mockImplementation(async (params) => {
+      const result = await update(params);
+      if (params.namespace === namespace && loseReply) {
+        loseReply = false;
+        throw unknown;
+      }
+      return result;
+    });
+  try {
+    job.state.runningAtMs = at("09:05");
+    await expect(adapter.restoreDeferredSessionEvents(job, undefined, () => due)).rejects.toBe(
+      unknown,
+    );
+    expect(await noticeStore(job.id).entries()).toMatchObject([
+      { value: { notBeforeRunAtMs: due } },
+    ]);
+    job.state.runningAtMs = at("09:07");
+    await adapter.restoreDeferredSessionEvents(job, undefined, () => due);
+    expect(await occurrenceNotices(job, at("09:07"), false, adapter)).toEqual([]);
+    expect(await occurrenceNotices(job, due, true, adapter)).toEqual(["Parcel arrived"]);
+  } finally {
+    write.mockRestore();
+    await adapter.releaseDeferredSessionEvents();
   }
 });
 

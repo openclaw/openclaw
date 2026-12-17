@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isSubagentSessionKey, normalizeOptionalAgentId } from "../../routing/session-key.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
@@ -12,6 +13,7 @@ import {
 import { isCronJobActive } from "../active-jobs.js";
 import { CronAgentSelectionRequiredError } from "../agent-id.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
+import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
 import type { CronJob, CronStoredJob } from "../types.js";
@@ -202,7 +204,9 @@ export function resolveDeferredNoticePickupForRun(
     !canReceiveDeferredSessionEvents(job) ||
     !job.activeHours ||
     (job.activeHours.timezone ?? "user") !== "user" ||
-    !hasScheduledNextRunAtMs(job.state.nextRunAtMs)
+    !hasScheduledNextRunAtMs(job.state.nextRunAtMs) ||
+    !cronSchedulingInputsEqual(job, execution) ||
+    !isDeepStrictEqual(job.activeHours, execution.activeHours)
   ) {
     return undefined;
   }
