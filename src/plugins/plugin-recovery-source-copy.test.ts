@@ -56,6 +56,8 @@ it.runIf(process.platform !== "win32")(
       step = steps.next();
     }
     expect([...step.value.capturedIdentities.keys()]).toEqual(["kept.js"]);
+    // The broker reports every verification read, including the rejected copy's.
+    expect(step.value.hashReadBytes).toBe("original".length * 2);
     expect(step.value.capturedIdentities.get("kept.js")).toBe(
       pluginSourceStatIdentity(fs.lstatSync(path.join(destination, "kept.js"), { bigint: true })),
     );

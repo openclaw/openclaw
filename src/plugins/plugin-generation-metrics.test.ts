@@ -64,14 +64,14 @@ it.each(["host", "worker"] as const)(
               originalBytes: bytes,
               copiedBytes: bytes,
               receiptPasses: capturePasses,
-              // The broker verifies handoff copies, so the host admits them by identity: the
-              // host receipt read moves to the broker's hash and total hash reads stay unchanged.
+              // A direct worker transfer keeps the identities of the worker's own hashed copies,
+              // so the host admits them without its receipt read.
               ...(process.platform === "win32"
                 ? {}
                 : {
                     receiptFileReads: files.length,
                     receiptReadBytes: bytes,
-                    hashReadBytes: bytes * (capturePasses + 1),
+                    hashReadBytes: bytes * 2,
                   }),
             });
             if (location === "worker") {
