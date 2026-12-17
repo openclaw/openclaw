@@ -154,7 +154,6 @@ docs/platforms/linux.md	72
 docs/platforms/mac/bundled-gateway.md	37
 docs/platforms/mac/dev-setup.md	36
 docs/platforms/mac/remote.md	44
-docs/platforms/mac/webchat.md	73
 docs/platforms/macos.md	40
 docs/platforms/windows.md	47
 docs/plugins/agentsapi.md	32
@@ -268,7 +267,6 @@ docs/web/control-ui/chat.md	68
 docs/web/control-ui/connect-and-pair.md	38
 docs/web/control-ui/development.md	32
 docs/web/control-ui/feature-reference.md	76
-docs/web/control-ui/offline-and-reconnect.md	88
 docs/web/control-ui/panels.md	59
 docs/web/control-ui/sessions-and-sidebar.md	52
 docs/web/control-ui/settings.md	59
