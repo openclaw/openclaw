@@ -17,6 +17,7 @@ describe("default pattern table", () => {
       "token = lexicon.tokens[token_id]",
     ]) {
       const input = `${line}${newline}`.repeat(1_000);
+      // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the original string receiver below.
       const original = String.prototype.lastIndexOf;
       let scannedUnits = 0;
       const scan = vi.spyOn(String.prototype, "lastIndexOf").mockImplementation(function (
