@@ -79,7 +79,9 @@ it("reuses unchanged scoped commands and refreshes only changed catalogs", async
   let readerName = "reader_before";
   let metadataUnavailable = false;
   let metadataRejected = false;
+  let holdWriterCommands = false;
   const pendingReader = createDeferred<ReturnType<typeof commandResult>>();
+  const replacementCommands = createDeferred<ReturnType<typeof commandResult>>();
   const request = makeRequestMock({
     "chat.metadata": (params: unknown) => {
       if (metadataUnavailable) {
@@ -94,6 +96,9 @@ it("reuses unchanged scoped commands and refreshes only changed catalogs", async
       const scope = asNullableRecord(params);
       if (scope?.sessionKey === "agent:reader:pending") {
         return pendingReader.promise;
+      }
+      if (holdWriterCommands && scope?.sessionKey === "agent:writer:chat") {
+        return replacementCommands.promise;
       }
       return commandResult(
         !scope?.sessionKey ? "draft_skill" : scope.agentId === "writer" ? writerName : readerName,
@@ -116,6 +121,8 @@ it("reuses unchanged scoped commands and refreshes only changed catalogs", async
   host.chatMetadataIsPresented = () => true;
   onTestFinished(async () => {
     retireChatMetadataRequests(host);
+    pendingReader.resolve(commandResult("reader_pending"));
+    replacementCommands.resolve(commandResult("writer_surviving"));
     await refreshSlashCommands({ client: null });
   });
   const names = () => SLASH_COMMANDS.map((command) => command.name);
@@ -196,12 +203,22 @@ it("reuses unchanged scoped commands and refreshes only changed catalogs", async
   expect(readChatSessionCommands(host)).toBe(retained);
   await refreshChatMetadata(host);
   metadataUnavailable = true;
-  writerName = null;
+  writerName = "writer_surviving";
+  holdWriterCommands = true;
   changed({ agentId: "writer", modelCatalogChanged: false, authChanged: false });
   expect(readChatSessionCommands(host)).toBeUndefined();
   await refreshChatMetadata(host);
   expect(metadataRejected).toBe(true);
   expect(readChatSessionCommands(host)).toBeUndefined();
+  replacementCommands.resolve(commandResult("writer_surviving"));
+  await vi.waitFor(() =>
+    expect(readChatSessionCommands(host)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: "writer_surviving" })]),
+    ),
+  );
+  expect(readChatSessionCommands(host)).not.toContainEqual(
+    expect.objectContaining({ name: "writer_retiring" }),
+  );
 });
 
 it("keeps unrelated chat metadata when deletion also refreshes the roster", async () => {
