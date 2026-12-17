@@ -113,10 +113,14 @@ function resolveTelegramAgentRoute(
     ? conversationId
     : resolveTelegramDirectPeerId({ chatId: params.chatId, senderId: params.senderId });
   const dmTopic = !params.isGroup && params.threadSpec.scope === "dm" && resolvedThreadId != null;
+  // A configured topic can be the only owner in a multi-agent account.
+  // Supply it before routing asks for a channel-wide owner, preserving binding session scopes.
+  const rawTopicAgentId = params.topicAgentId?.trim();
+  const configuredAgentId = rawTopicAgentId ? sanitizeAgentId(rawTopicAgentId) : undefined;
   let route = resolveAgentRoute({
     cfg: telegramRouteConfig(params.cfg),
     channel: "telegram",
-    defaultAgentId,
+    defaultAgentId: configuredAgentId ?? defaultAgentId,
     accountId: params.accountId,
     peer: {
       kind: params.isGroup ? "group" : "direct",
@@ -131,9 +135,8 @@ function resolveTelegramAgentRoute(
         }),
   });
 
-  const rawTopicAgentId = params.topicAgentId?.trim();
-  if (rawTopicAgentId || dmTopic) {
-    const topicAgentId = rawTopicAgentId ? sanitizeAgentId(rawTopicAgentId) : route.agentId;
+  if (dmTopic || (configuredAgentId && configuredAgentId !== route.agentId)) {
+    const topicAgentId = configuredAgentId ?? route.agentId;
     const sessionKey = normalizeLowercaseStringOrEmpty(
       buildAgentSessionKey({
         agentId: topicAgentId,

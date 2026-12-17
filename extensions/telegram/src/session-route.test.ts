@@ -503,6 +503,20 @@ describe("inspectTelegramConversationRouteOwner", () => {
       .soft(await inspect("tg:staff:group:-100123:7"))
       .toEqual({ kind: "agent", agentId: "invoices" });
     expect(await inspect("telegram:other:-100123:topic:7")).toBeNull();
+    const inbound = (threadId: number, topicAgentId?: string) =>
+      resolveTelegramConversationRoute({
+        cfg,
+        accountId: "staff",
+        chatId: "-100123",
+        isGroup: true,
+        threadSpec: { scope: "forum", id: threadId },
+        topicAgentId,
+      });
+    expect((await inbound(7, "invoices")).route).toMatchObject({
+      agentId: "invoices",
+      sessionKey: "agent:invoices:telegram:group:-100123:topic:7",
+    });
+    await expect(inbound(8)).rejects.toThrow("no explicit owner");
   });
 
   const accountCases: [string, OpenClawConfig, Owner, string?, boolean?][] = [
