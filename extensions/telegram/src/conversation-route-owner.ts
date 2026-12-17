@@ -61,9 +61,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
       return null;
     }
     const { topicConfig } = resolveTelegramScopedGroupConfig(accountConfig, chatId, threadSpec.id);
-    let routeInspection;
-    try {
-      routeInspection = prepareTelegramConversationRouteInspection({
+    const routeInspection = prepareTelegramConversationRouteInspection({
         cfg: params.cfg,
         accountId,
         chatId,
@@ -73,18 +71,19 @@ export async function prepareTelegramConversationRouteOwnersAsync(
         senderId,
         topicAgentId: topicConfig?.agentId,
       });
-    } catch (error) {
-      // A multi-agent directory can mix owned and unassigned topics. Reject
-      // just the unassigned candidate before batching the binding inspections.
-      if (isAgentSelectionRequired(error)) {
-        return null;
-      }
-      throw error;
-    }
     return {
       conversation: routeInspection.conversation,
       resolve(inspection: ConversationBindingInspection) {
-        const result = routeInspection.resolve(inspection);
+        let result;
+        try {
+          result = routeInspection.resolve(inspection);
+        } catch (error) {
+          // An unassigned sibling must not hide a runtime-bound topic in the same batch.
+          if (isAgentSelectionRequired(error)) {
+            return null;
+          }
+          throw error;
+        }
         if (
           !result.bindingOwnerAvailable &&
           resolveThreadBindingSpawnPolicy({
@@ -99,7 +98,7 @@ export async function prepareTelegramConversationRouteOwnersAsync(
         if (
           scope === "explicit" &&
           result.bindingMode.kind !== "runtime-bound" &&
-          !routeInspection.explicitlyBound
+          !result.explicitlyBound
         ) {
           return null;
         }
