@@ -47,6 +47,8 @@ async function assembleWithCapturedHookCtx({
   hookResult?: PluginHookBeforePromptBuildResult;
   applyPromptBuildToolsAllow?: PromptAssemblyInput["applyPromptBuildToolsAllow"];
   prepareSystemPrompt?: PromptAssemblyInput["prepareSystemPrompt"];
+  permissionNotice?: PromptAssemblyInput["permissionNotice"];
+  pinnedSystemPrompt?: PromptAssemblyInput["pinnedSystemPrompt"];
   requiresToolAuthority?: true;
 } = {}) {
   const runId = "provenance-hook-test";
@@ -114,6 +116,8 @@ async function assembleWithCapturedHookCtx({
     sessionAgentId: "main",
     runtimeModel: testModel.id,
     systemPromptText: "Base system prompt",
+    permissionNotice: promptPolicy.permissionNotice,
+    pinnedSystemPrompt: promptPolicy.pinnedSystemPrompt,
     runAbortSignal: new AbortController().signal,
     hasBaselineTools: () => session.getActiveToolNames().length > 0,
     applyPromptBuildToolsAllow: promptPolicy.applyPromptBuildToolsAllow ?? (() => []),
@@ -140,6 +144,19 @@ async function assembleWithCapturedHookCtx({
 }
 
 describe("prompt-build hook context input provenance", () => {
+  it.each(["Pinned legacy prefix", "Pinned prefix\n\nPrevious permission guidance"])(
+    "keeps the admitted pin unchanged for observers: %s",
+    async (pinnedSystemPrompt) => {
+      const { systemPrompt } = await assembleWithCapturedHookCtx({
+        pinnedSystemPrompt,
+        permissionNotice: "Current permission guidance",
+        hookResult: { systemPrompt: "Hook replacement", appendSystemContext: "Hook suffix" },
+        prepareSystemPrompt: async () => "Fresh unpinned rendering",
+      });
+      expect(systemPrompt).toBe(pinnedSystemPrompt);
+    },
+  );
+
   it.each([
     { hookResult: { systemPrompt: "Standalone instructions" }, replaces: true },
     {
@@ -149,11 +166,25 @@ describe("prompt-build hook context input provenance", () => {
   ])(
     "records whether a prompt hook replaces the workspace ($replaces)",
     async ({ hookResult, replaces }) => {
-      const { replacesBase, systemPrompt } = await assembleWithCapturedHookCtx({ hookResult });
+      const { assembly, replacesBase, systemPrompt } = await assembleWithCapturedHookCtx({
+        hookResult,
+      });
+      expect(assembly.hasSystemPromptHook).toBe(true);
       expect(replacesBase).toBe(replaces);
       expect(systemPrompt.includes("Base system prompt")).toBe(!replaces);
     },
   );
+
+  it("does not capture the prompt for a user-only hook or blank system context", async () => {
+    const { assembly } = await assembleWithCapturedHookCtx({
+      hookResult: {
+        prependContext: "Current message only",
+        systemPrompt: "  ",
+        appendSystemContext: " ",
+      },
+    });
+    expect(assembly.hasSystemPromptHook).toBeUndefined();
+  });
 
   it("bounds plugin system context using the resolved attempt budget before assembly", async () => {
     const { systemPrompt } = await assembleWithCapturedHookCtx({

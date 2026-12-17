@@ -106,7 +106,15 @@ actor TalkModeRuntime {
     private var currentVoiceId: String?
     private var modelOverride: String?
     private var voiceOverrideActive = false
-    private(set) var config: TalkModeGatewayConfigState?
+    private(set) var config: TalkModeGatewayConfigState? {
+        didSet {
+            if oldValue?.snapshot.activeProvider != self.config?.snapshot.activeProvider {
+                self.voiceOverrideActive = false
+                self.modelOverride = nil
+            }
+        }
+    }
+
     var hasGatewayRealtimeRelayTuple: Bool {
         self.config?.hasGatewayRealtimeRelayTuple ?? false
     }
@@ -1425,7 +1433,7 @@ extension TalkModeRuntime {
                 timeoutMs: 8000)
             return self.parseTalkConfig(snap)
         } catch {
-            return self.fallbackTalkConfig()
+            return self.config ?? self.fallbackTalkConfig()
         }
     }
 

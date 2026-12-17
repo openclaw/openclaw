@@ -140,7 +140,7 @@ it("preserves a replacement during late release and stale readiness cleanup", as
   );
   try {
     await first.release();
-    await retireDeadUpdateLock(stale, dir);
+    await retireDeadUpdateLock({ ...stale, dead: true }, dir);
     expect(await readUpdateLock(dir)).toMatchObject({ runId: "replacement", dead: false });
   } finally {
     await first.release();
@@ -168,7 +168,7 @@ it.each(["runId", "pid", "startedAt", "deadlineMs", "starttime"] as const)(
     await fs.writeFile(file, bytes);
     expect(await readUpdateLock(dir)).toMatchObject({ dead: true });
 
-    await retireDeadUpdateLock(stale, dir);
+    await retireDeadUpdateLock({ ...stale, dead: true }, dir);
 
     expect(await fs.readFile(file, "utf8")).toBe(bytes);
   },
