@@ -493,6 +493,7 @@ describe("session-store-runtime", () => {
     { owner: "alerts", write: "patch", local: "Local title" },
     { owner: undefined, write: "prepare", local: undefined },
     { owner: undefined, write: "upsert", local: "Local title" },
+    { owner: undefined, write: "upsert", local: undefined },
   ])(
     "keeps ownership on a public $write from $owner with $local",
     async ({ owner, write, local }) => {
@@ -522,27 +523,29 @@ describe("session-store-runtime", () => {
       }
       const delivery = route("work", "Taylor");
       const entry = { ...prior, delivery };
-      if (write === "upsert") {
-        await upsertSessionEntry({ ...scope, entry });
-      } else if (write === "patch") {
-        await applySessionEntryPatch({ ...scope, patch: entry });
-      } else {
-        await prepareSessionEntryPatch({ ...scope, prepare: () => ({ delivery }) });
-      }
-      const current = await getSessionEntryAsync(latest);
-      expect.soft(current?.delivery).toEqual(delivery);
-      expect.soft(current?.displayName).toBe(local);
-      expect
-        .soft(resolveGatewaySessionDisplayName(scope.sessionKey, current))
-        .toBe(local ?? "Taylor");
-      expect.soft(current?.topicName).toBe(owner ? undefined : "Budget");
-      expect.soft(current?.topicNameRoute).toBe(owner ? undefined : null);
-      for (const accountId of ["work", "alerts"]) {
-        const scoped = await getSessionEntryAsync({
-          ...latest,
-          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
-        });
-        expect.soft(scoped?.topicName).toBe(accountId === owner ? "Budget" : undefined);
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (write === "upsert") {
+          await upsertSessionEntry({ ...scope, entry });
+        } else if (write === "patch") {
+          await applySessionEntryPatch({ ...scope, patch: entry });
+        } else {
+          await prepareSessionEntryPatch({ ...scope, prepare: () => ({ delivery }) });
+        }
+        const current = await getSessionEntryAsync(latest);
+        expect.soft(current?.delivery).toEqual(delivery);
+        expect.soft(current?.displayName).toBe(local);
+        expect
+          .soft(resolveGatewaySessionDisplayName(scope.sessionKey, current))
+          .toBe(local ?? "Taylor");
+        expect.soft(current?.topicName).toBe(owner ? undefined : "Budget");
+        expect.soft(current?.topicNameRoute).toBe(owner ? undefined : null);
+        for (const accountId of ["work", "alerts"]) {
+          const scoped = await getSessionEntryAsync({
+            ...latest,
+            threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+          });
+          expect.soft(scoped?.topicName).toBe(accountId === owner ? "Budget" : undefined);
+        }
       }
     },
   );
@@ -817,6 +820,26 @@ describe("session-store-runtime", () => {
     expect.soft(await canonical()).toMatchObject({ topicName: "Unassigned", topicNameRoute: null });
     expect((await getSessionEntryAsync(work))?.topicName).toBeUndefined();
     expect((await getSessionEntryAsync(scope))?.topicName).toBeUndefined();
+    const ctx = {
+      Provider: "telegram",
+      From: "telegram:direct:456",
+      To: "telegram:456",
+      AccountId: "work",
+      ChatType: "direct",
+      MessageThreadId: 77,
+    };
+    for (const ThreadLabel of [undefined, undefined, "Work topic"]) {
+      await recordSessionMetaFromInbound({ sessionKey, storePath, ctx: { ...ctx, ThreadLabel } });
+      const active = await canonical();
+      expect(active?.topicName).toBe(ThreadLabel);
+      expect(active?.label).toBe("Personal");
+      expect(active).not.toHaveProperty("otherThreadTitles");
+      expect((await getSessionEntryAsync(work))?.topicName).toBe(ThreadLabel);
+      expect((await getSessionEntryAsync(scope))?.topicName).toBeUndefined();
+      expect(loadInternalSessionEntry({ sessionKey, storePath })).toMatchObject({
+        otherThreadTitles: { unattributed: { topicName: "Unassigned" } },
+      });
+    }
   });
 
   it.each([

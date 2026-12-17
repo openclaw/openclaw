@@ -248,10 +248,10 @@ function projectThreadTitle(
     topicNameRoute: next ? (route ?? null) : undefined,
     topicNameSource: next?.topicNameSource,
   };
-  if (owner !== route && (existing?.otherThreadTitles || (owner && existing?.topicName))) {
+  if (owner !== route && (existing?.otherThreadTitles || existing?.topicName)) {
     const other = { ...existing?.otherThreadTitles };
-    if (owner && existing?.topicName) {
-      other[owner] = {
+    if (existing?.topicName) {
+      other[owner ?? "unattributed"] = {
         topicName: existing.topicName,
         topicNameSource: existing.topicNameSource,
       };

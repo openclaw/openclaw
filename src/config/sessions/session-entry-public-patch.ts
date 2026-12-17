@@ -1,11 +1,11 @@
 import { projectSessionDeliveryChange } from "./metadata-projection.js";
 import type { SessionEntryWithForkRequesterInput } from "./session-entry-lineage.js";
 import { SESSION_ENTRY_PRIVATE_CLEAR_PATCH } from "./session-entry-projection.js";
+import { deliveryWithoutMirroredTitle } from "./thread-title.js";
 import type { InternalSessionEntry, SessionEntry } from "./types.js";
 
 function sameSessionPrivateFields(
   existingEntry: SessionEntryWithForkRequesterInput,
-  publicPatch: Partial<SessionEntry>,
 ): Partial<InternalSessionEntry> {
   return {
     ...(existingEntry.forkRequesterUserEntryId
@@ -14,17 +14,6 @@ function sameSessionPrivateFields(
     ...(existingEntry.titleFallbackReady ? { titleFallbackReady: true } : {}),
     ...(existingEntry.otherThreadTitles
       ? { otherThreadTitles: existingEntry.otherThreadTitles }
-      : {}),
-    ...((existingEntry.topicName ||
-      existingEntry.topicNameRoute !== undefined ||
-      existingEntry.otherThreadTitles) &&
-    (!Object.hasOwn(publicPatch, "topicName") ||
-      (publicPatch.topicNameRoute && existingEntry.otherThreadTitles?.[publicPatch.topicNameRoute]))
-      ? {
-          topicName: existingEntry.topicName,
-          topicNameSource: existingEntry.topicNameSource,
-          topicNameRoute: existingEntry.topicNameRoute,
-        }
       : {}),
     ...(existingEntry.localWorkspaceHandoff
       ? { localWorkspaceHandoff: existingEntry.localWorkspaceHandoff }
@@ -72,15 +61,31 @@ export function preserveGenerationPrivateFields(
   ) {
     return { ...publicPatch, ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH };
   }
+  const { topicName, topicNameRoute, topicNameSource, otherThreadTitles } = persistedEntry;
+  const writesDelivery = Object.hasOwn(publicPatch, "delivery");
+  const scopedSnapshot = Boolean(
+    (writesDelivery && (topicNameRoute !== undefined || otherThreadTitles)) ||
+    (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute]),
+  );
+  const keepTitle =
+    scopedSnapshot ||
+    (!Object.hasOwn(publicPatch, "topicName") && (topicName || topicNameRoute !== undefined));
   return {
     ...publicPatch,
     ...(!Object.hasOwn(publicPatch, "lifecycleRevision") &&
     persistedEntry.lifecycleRevision !== undefined
       ? { lifecycleRevision: persistedEntry.lifecycleRevision }
       : {}),
-    ...sameSessionPrivateFields(persistedEntry, publicPatch),
-    ...(Object.hasOwn(publicPatch, "delivery")
-      ? projectSessionDeliveryChange(persistedEntry, publicPatch.delivery)
+    ...sameSessionPrivateFields(persistedEntry),
+    ...(keepTitle ? { topicName, topicNameRoute, topicNameSource } : {}),
+    ...(scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName
+      ? { displayName: persistedEntry.displayName }
+      : {}),
+    ...(writesDelivery
+      ? projectSessionDeliveryChange(
+          persistedEntry,
+          scopedSnapshot ? deliveryWithoutMirroredTitle(publicPatch) : publicPatch.delivery,
+        )
       : {}),
   };
 }
