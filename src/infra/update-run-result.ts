@@ -11,6 +11,8 @@ import type { UpdateRollbackOutcome } from "./update-run-schema.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
 export type UpdateRunResult = {
+  /** Verified explicit artifact retained before activation, independent of maintenance. */
+  coreDisposition?: "already-current";
   localOverrides?: LocalPackageOverridesResult;
   runId?: string;
   status: "ok" | "error" | "skipped";
