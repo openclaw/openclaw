@@ -13,10 +13,7 @@ import {
 import { formatDateTimeMs } from "../../lib/format.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { resolveSessionDisplayName } from "../../lib/session-display.ts";
-import {
-  resolveStoredUiConversationIdentity,
-  resolveUiConversationIdentity,
-} from "../../lib/sessions/session-key.ts";
+import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import type {
   RecoveryEntry,
   RecoveryHost,
@@ -84,10 +81,13 @@ function* executeRecoveryMutation(context: RecoveryMutationContext) {
     setError(t("chat.outboxRecoveryConflict"));
     return undefined;
   }
-  const scope = resolveUiConversationIdentity(host, host.sessionKey);
+  const scope = { sessionKey: host.sessionKey };
   const destination = captureChatOutboxRecoveryDestination(host, scope);
-  const storedScope = resolveStoredUiConversationIdentity(host, scope.sessionKey, scope.agentId);
-  const durableScope = { ...owner, scopeKey: `chat:v3:${storedChatOutboxScopeKey(storedScope)}` };
+  if (!destination) {
+    setError(t("chat.outboxRecoveryConflict"));
+    return undefined;
+  }
+  const durableScope = { ...owner, scopeKey: `chat:v3:${destination.storeSessionKey}` };
   const store: Awaited<ReturnType<typeof loadDraftStore>> = yield loadDraftStore();
   const before: Awaited<ReturnType<typeof store.readDurableComposerDraft>> =
     yield store.readDurableComposerDraft(durableScope);
@@ -95,7 +95,7 @@ function* executeRecoveryMutation(context: RecoveryMutationContext) {
     setError(t("chat.outboxRecoveryStorageFailed"));
     return undefined;
   }
-  if (!destination || before.status === "found" || !isCurrent()) {
+  if (before.status === "found" || !isCurrent()) {
     setError(t("chat.outboxRecoveryConflict"));
     return undefined;
   }
@@ -103,7 +103,9 @@ function* executeRecoveryMutation(context: RecoveryMutationContext) {
     isCurrent()
       ? showConfirmDialog({
           title: t("chat.outboxRecoveryReviewTitle"),
-          message: t("chat.outboxRecoveryConfirm", { chat: chatName(host, scope.sessionKey) }),
+          message: t("chat.outboxRecoveryConfirm", {
+            chat: chatName(host, destination.liveScope.sessionKey),
+          }),
           details: details(entry),
           confirmLabel: t("chat.outboxRecoveryRestore"),
         })

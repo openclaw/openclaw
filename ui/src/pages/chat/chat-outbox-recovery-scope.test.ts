@@ -531,3 +531,102 @@ it.each([
     expect(requestCalls(host.request, "sessions.compact")).toHaveLength(0);
   },
 );
+
+it("keeps a confirmed bare opaque recovery in its original stored address through Retry", async () => {
+  const destination = "MAIN:THREAD:$Ab";
+  const liveDestination = "main:thread:$Ab";
+  const makeTarget = () =>
+    makeChatHost({
+      settings: { gatewayUrl: "ws://bare-recovery.test" },
+      sessionKey: destination,
+      currentSessionId: "destination-physical",
+      agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+      requestHandlers: {
+        "chat.history": () => ({
+          sessionKey: liveDestination,
+          sessionId: "destination-physical",
+          messages: [],
+          hasMore: false,
+        }),
+        "chat.send": (params: unknown) => ({
+          status: "ok",
+          runId: requireRecord(params, "bare recovery send").idempotencyKey,
+          messageSeq: 1,
+        }),
+      },
+    });
+  const host = makeTarget();
+  const entry = seedRecordedRecovery(host, recoveryFirst, recoveryFirst);
+  const destinationOwner = captureChatOutboxRecoveryDestination(host, { sessionKey: destination });
+  expect(destinationOwner).not.toBeNull();
+  expect(restoreChatOutboxRecovery(host, entry, destinationOwner!)).toBe("restored");
+  const persistedBeforeRetry = structuredClone(
+    readStoredOutboxStore(sessionStorage, storageTargetForComposer(host)),
+  );
+  const saved = Object.values(persistedBeforeRetry.sessions)
+    .flatMap((session) => session.queue ?? [])
+    .find((item) => item.id === "confirmed-recovery");
+  expect(saved).toBeDefined();
+  const storage = createStorageMock();
+  for (let index = 0; index < sessionStorage.length; index += 1) {
+    const key = sessionStorage.key(index)!;
+    storage.setItem(key, sessionStorage.getItem(key)!);
+  }
+  vi.stubGlobal("sessionStorage", storage);
+  const reopened = makeTarget();
+  onTestFinished(chatOutboxOwner(reopened).subscribe(reopened));
+  const projectedIds = reopened.chatQueue.map((item) => item.id);
+  await resumeStoredChatOutboxes(reopened);
+  expect(requestCalls(reopened.request, "chat.send")).toHaveLength(0);
+  await retryQueuedChatMessage(reopened, saved!.id, { source: "user" });
+  expect(requestCalls(reopened.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    {
+      sessionKey: liveDestination,
+      sessionId: "destination-physical",
+      message: "Recovered ordinary message",
+    },
+  ]);
+  expect(projectedIds).toContain(saved!.id);
+  expect(persistedBeforeRetry.sessions[`${destination}\u0000agent:main`]?.queue?.[0]?.id).toBe(
+    saved!.id,
+  );
+  expect(persistedBeforeRetry.sessions[`${liveDestination}\u0000agent:main`]).toBeUndefined();
+  expect(listStoredChatOutboxes(reopened)).toEqual([]);
+});
+
+it("checks the original bare opaque draft before consuming confirmed recovery", () => {
+  const destination = "MAIN:THREAD:$Ab";
+  const host = makeChatHost({
+    requestHandlers: {},
+    settings: { gatewayUrl: "ws://bare-recovery.test" },
+    sessionKey: destination,
+    chatMessage: "Existing original-address draft",
+    agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+  });
+  expect(persistChatComposerState(host)).toBe(true);
+  const entry = seedRecordedRecovery(host, recoveryFirst, recoveryFirst);
+  const destinationOwner = captureChatOutboxRecoveryDestination(host, { sessionKey: destination });
+  expect(destinationOwner).not.toBeNull();
+  expect(restoreChatOutboxRecovery(host, entry, destinationOwner!)).toBe("conflict");
+  const stored = readStoredOutboxStore(sessionStorage, storageTargetForComposer(host));
+  expect(stored.sessions[`${destination}\u0000agent:main`]?.draft).toBe(
+    "Existing original-address draft",
+  );
+  expect(stored.sessions["main:thread:$Ab\u0000agent:main"]).toBeUndefined();
+  expect(readChatOutboxRecovery(host).entries.some((item) => item.id === entry.id)).toBe(true);
+});
+
+it("rejects an alias recovery capture after its configured destination changes", () => {
+  const host = makeChatHost({
+    requestHandlers: {},
+    settings: { gatewayUrl: "ws://bare-recovery.test" },
+    sessionKey: "main",
+    agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+  });
+  const entry = seedRecordedRecovery(host, recoveryFirst, recoveryFirst);
+  const destination = captureChatOutboxRecoveryDestination(host, { sessionKey: "main" });
+  expect(destination).not.toBeNull();
+  host.agentsList = { ...host.agentsList!, mainKey: "workspace" };
+  expect(restoreChatOutboxRecovery(host, entry, destination!)).toBe("conflict");
+  expect(readChatOutboxRecovery(host).entries.some((item) => item.id === entry.id)).toBe(true);
+});

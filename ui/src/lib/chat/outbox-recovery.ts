@@ -209,13 +209,15 @@ export function captureChatOutboxRecoveryDestination(
   const target = storageTargetForComposer(state);
   const store = readStoredOutboxStore(storage, target);
   resolvePendingComposerSessions(store, state);
+  // Bare stored addresses keep their original spelling even when live routing normalizes it.
   const liveScope = resolveUiConversationIdentity(state, scope.sessionKey, scope.agentId);
   const storeSessionKey = storedChatOutboxScopeKey(
-    resolveStoredUiConversationIdentity(state, liveScope.sessionKey, liveScope.agentId),
+    resolveStoredUiConversationIdentity(state, scope.sessionKey, scope.agentId),
   );
   const session = store.sessions[storeSessionKey] ?? null;
   return {
-    scope: liveScope,
+    scope,
+    liveScope,
     storeSessionKey,
     gatewayOwner: target.gatewayOwner,
     recoveryScope,
@@ -469,10 +471,10 @@ function consumeChatOutboxRecovery(
               (source &&
                 !uiConversationMatches(
                   state,
-                  destination.scope.sessionKey,
+                  destination.liveScope.sessionKey,
                   item.routingSessionKey ?? source.sessionKey,
                   source.agentId,
-                  destination.scope.agentId,
+                  destination.liveScope.agentId,
                 ))) &&
             !item.intent &&
             !item.localCommandName &&
@@ -481,7 +483,7 @@ function consumeChatOutboxRecovery(
             storageScope: JSON.stringify([destination.gatewayOwner, destination.recoveryScope]),
             ...(freshAdmission
               ? {
-                  routingSessionKey: destination.scope.sessionKey,
+                  routingSessionKey: destination.liveScope.sessionKey,
                   sessionId: undefined,
                   sendRunId: undefined,
                   sendAttempts: 0,

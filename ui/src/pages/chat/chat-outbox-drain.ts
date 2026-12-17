@@ -150,6 +150,7 @@ async function drainStoredChatOutbox(
 ): Promise<void> {
   // Destinations share legacy custody buckets, but only block their own effective FIFO.
   const blockedRoutes = new Set<string>();
+  const skippedItemIds = new Set<string>();
   let executeQueuedCommand:
     | (typeof import("./chat-command-dispatch.runtime.ts"))["executeQueuedChatCommand"]
     | undefined;
@@ -172,6 +173,7 @@ async function drainStoredChatOutbox(
     }
     const freshActiveRunItem = outbox.queue.find(
       (entry) =>
+        !skippedItemIds.has(entry.id) &&
         !blockedRoutes.has(entry.routingSessionKey ?? outbox.sessionKey) &&
         lane.freshAdmissions.has(entry.id) &&
         (entry.queueMode ||
@@ -182,6 +184,7 @@ async function drainStoredChatOutbox(
       freshActiveRunItem ??
       outbox.queue.find(
         (entry) =>
+          !skippedItemIds.has(entry.id) &&
           !blockedRoutes.has(entry.routingSessionKey ?? outbox.sessionKey) &&
           (lane.freshAdmissions.has(entry.id) ||
             (!parked?.has(entry.id) && (entry.sendState !== "failed" || entry.localCommandName))),
@@ -194,12 +197,20 @@ async function drainStoredChatOutbox(
       ? (readQueuedMessageById(host, storedItem.id) ?? storedItem)
       : storedItem;
     if (!hasValidQueuedRoutingSessionKey(item, outbox)) {
-      updateQueuedMessage(host, item.id, (entry) => ({
-        ...entry,
-        sendState: "held",
-        sendError: t("chat.queue.destinationMismatch"),
-      }));
-      return;
+      // Durable decoding already records the hold; preserve its existing visible reason.
+      if (
+        (item.sendState !== "held" || !item.sendError) &&
+        !updateQueuedMessage(host, item.id, (entry) => ({
+          ...entry,
+          sendState: "held",
+          sendError: t("chat.queue.destinationMismatch"),
+        }))
+      ) {
+        return;
+      }
+      // Invalid provenance owns no route; retain it and skip only this row for the pass.
+      skippedItemIds.add(item.id);
+      continue;
     }
     const routingSessionKey = item.routingSessionKey;
     const route = routingSessionKey ?? outbox.sessionKey;

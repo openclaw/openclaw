@@ -3,8 +3,15 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { outboxStorageScope } from "../../lib/chat/outbox-store-scope.ts";
+import {
+  captureChatOutboxAdmission,
+  storageTargetForComposer,
+  storedChatOutboxScopeKey,
+} from "../../lib/chat/outbox-store.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
+import { scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
   admitHostQueueItems,
@@ -18,7 +25,7 @@ import {
   resumeStoredChatOutboxes,
   retryQueuedChatMessage,
 } from "./chat-send-actions.ts";
-import { deliverChatQueueItem } from "./chat-send-delivery.ts";
+import { chatOutboxDrainDependencies, deliverChatQueueItem } from "./chat-send-delivery.ts";
 import {
   finishChatDeliveryAdmission,
   settleDeliverySettings,
@@ -880,4 +887,168 @@ describe("mixed recorded and legacy destination ownership", () => {
       }
     },
   );
+});
+
+const invalidSiblingRoute = "agent:main:main:thread:$Ab";
+const invalidQueueCases = [
+  { label: "conflicting route", routingSessionKey: "agent:other:main:thread:$Ab", agentId: "main" },
+  { label: "empty route", routingSessionKey: "", agentId: "main" },
+  { label: "non-string route", routingSessionKey: null, agentId: "main" },
+  { label: "agent mismatch", routingSessionKey: invalidSiblingRoute, agentId: "other" },
+];
+
+function invalidQueueFixture(metadata: { routingSessionKey: unknown; agentId: string }) {
+  const host = makeChatHost({
+    settings: { gatewayUrl: "ws://invalid-queue.test" },
+    sessionKey: invalidSiblingRoute,
+    agentsList: { defaultId: "main", mainKey: "main", scope: "per-sender", agents: [] },
+    requestHandlers: {
+      "chat.history": idleChatHistory(invalidSiblingRoute),
+      "chat.send": ack("ok"),
+    },
+  });
+  const bucket = invalidSiblingRoute.toLowerCase();
+  const target = storageTargetForComposer(host);
+  const fields = {
+    sessionKey: bucket,
+    agentId: "main",
+    storageScope: outboxStorageScope(host),
+    sendState: "waiting-idle",
+  };
+  sessionStorage.setItem(
+    target.key,
+    JSON.stringify({
+      version: 4,
+      gatewayOwner: target.gatewayOwner,
+      sessions: {
+        [storedChatOutboxScopeKey({ sessionKey: bucket, agentId: "main" })]: {
+          updatedAt: 1,
+          queue: [
+            {
+              ...fields,
+              id: "invalid-first",
+              text: "Invalid input stays held",
+              createdAt: 1,
+              ...metadata,
+            },
+            {
+              ...fields,
+              id: "valid-second",
+              text: "Valid sibling proceeds",
+              createdAt: 2,
+              routingSessionKey: invalidSiblingRoute,
+              sendRunId: "valid-sibling-run",
+            },
+          ],
+        },
+      },
+      recovery: {},
+    }),
+  );
+  const outbox = listStoredChatOutboxes(host)[0];
+  expect(outbox).toBeDefined();
+  const invalid = outbox!.queue[0];
+  expect(invalid).toBeDefined();
+  onTestFinished(chatOutboxOwner(host).subscribe(host));
+  return { host, outbox: outbox!, invalid: structuredClone(invalid!) };
+}
+
+it.each(
+  invalidQueueCases.flatMap((metadata) =>
+    ["reconnect", "fresh"].map((mode) => Object.assign({}, metadata, { mode })),
+  ),
+)(
+  "drains a valid sibling after an invalid $label row through $mode selection",
+  async ({ mode, ...metadata }) => {
+    const { host, outbox, invalid } = invalidQueueFixture(metadata);
+    expect(invalid).toMatchObject({
+      id: "invalid-first",
+      sendState: "held",
+      sendError: expect.any(String),
+    });
+    if (mode === "fresh") {
+      await scheduleStoredChatOutboxDrain(host, outbox, chatOutboxDrainDependencies, invalid.id, {
+        allowActiveRunSend: true,
+      });
+    } else {
+      await flushChatQueueForEvent(host);
+    }
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+      {
+        sessionKey: invalidSiblingRoute,
+        message: "Valid sibling proceeds",
+        idempotencyKey: "valid-sibling-run",
+      },
+    ]);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(
+      new Set(
+        requestCalls(host.request, "chat.history").map(
+          ([, params]) => requireRecord(params, "valid sibling history").sessionKey,
+        ),
+      ),
+    ).toEqual(new Set([invalidSiblingRoute]));
+    expect(listStoredChatOutboxes(host)[0]?.queue).toEqual([invalid]);
+  },
+);
+
+it("does not rewrite an already-normalized invalid hold", async () => {
+  const { host, invalid } = invalidQueueFixture(invalidQueueCases[1]!);
+  expect(chatOutboxOwner(host).remove(host, "valid-second")).not.toBeNull();
+  const before = sessionStorage.getItem(storageTargetForComposer(host).key);
+  const write = vi.spyOn(sessionStorage, "setItem");
+  await flushChatQueueForEvent(host);
+  expect(write).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem(storageTargetForComposer(host).key)).toBe(before);
+  expect(chatOutboxOwner(host).locate(host, invalid.id)?.item).toEqual(invalid);
+});
+
+it("records an invalid volatile hold before continuing a valid sibling", async () => {
+  const host = makeChatHost({
+    sessionKey: invalidSiblingRoute,
+    requestHandlers: {
+      "chat.history": idleChatHistory(invalidSiblingRoute),
+      "chat.send": ack("ok"),
+    },
+  });
+  keepVolatileQueuedMessage(
+    host,
+    host.sessionKey,
+    {
+      id: "invalid-volatile",
+      text: "Invalid volatile input",
+      createdAt: 1,
+      routingSessionKey: "",
+      sendState: "waiting-idle",
+    },
+    undefined,
+    { retryable: true },
+  );
+  const owner = chatOutboxOwner(host);
+  expect(
+    owner.admit(host, captureChatOutboxAdmission(host, host.sessionKey), {
+      id: "valid-after-volatile",
+      text: "Valid input after volatile",
+      createdAt: 2,
+      routingSessionKey: invalidSiblingRoute,
+      sendState: "waiting-idle",
+      sendRunId: "valid-after-volatile-run",
+    }),
+  ).toBe("admitted");
+  onTestFinished(owner.subscribe(host));
+  expect(owner.locate(host, "invalid-volatile")?.item.sendState).toBe("waiting-idle");
+  await flushChatQueueForEvent(host);
+  expect(owner.locate(host, "invalid-volatile")?.item).toMatchObject({
+    sendState: "held",
+    sendError: expect.any(String),
+    routingSessionKey: "",
+  });
+  expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    {
+      sessionKey: invalidSiblingRoute,
+      message: "Valid input after volatile",
+      idempotencyKey: "valid-after-volatile-run",
+    },
+  ]);
+  expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
 });
