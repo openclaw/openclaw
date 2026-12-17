@@ -27,6 +27,7 @@ import {
 import { isTransientNetworkError } from "../utils/retryable-network-errors.js";
 import { sanitizeSurrogates } from "../utils/sanitize-unicode.js";
 import { createZeroUsage } from "../utils/usage.js";
+import { isPromptCachePrewarmRefusal } from "./anthropic-prewarm.js";
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
 
 export function* decodeSseFrames<T>(
@@ -569,7 +570,13 @@ export function assignTransportErrorDetails(
 ): ProviderErrorProjection {
   try {
     const host = getAiTransportHost();
-    if (!signal?.aborted && host.isLogEnabled?.("provider-error", "warn") !== false) {
+    // A prewarm refusal was raised before the request was sent: no provider was contacted, so
+    // there is no provider failure to report.
+    if (
+      !signal?.aborted &&
+      !isPromptCachePrewarmRefusal(error) &&
+      host.isLogEnabled?.("provider-error", "warn") !== false
+    ) {
       const record = asOptionalRecord(error);
       const response = asOptionalRecord(record?.response);
       const cause = asOptionalRecord(record?.cause);

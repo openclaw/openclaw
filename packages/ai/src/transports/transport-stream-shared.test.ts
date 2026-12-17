@@ -2,6 +2,7 @@ import type { Model } from "@openclaw/llm-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureAiTransportHost, getAiTransportHost } from "../host.js";
 import { makeStallingStream } from "../providers/provider-stream.test-support.js";
+import { promptCachePrewarmRefusal } from "./anthropic-prewarm.js";
 import { createOpenAIResponsesAssistantOutput } from "./openai-responses-replay-internal.js";
 import {
   assignTransportErrorDetails,
@@ -80,6 +81,16 @@ it("does not collect log-only failure labels when warnings are disabled", () => 
   });
   expect(name).not.toHaveBeenCalled();
   expect(logWarn).not.toHaveBeenCalled();
+});
+
+it("does not log a provider failure for a prewarm refused before sending", () => {
+  const logWarn = vi.fn();
+  configureAiTransportHost({ ...initialHost, isLogEnabled: () => true, logWarn });
+  const output = createOpenAIResponsesAssistantOutput(model);
+  assignTransportErrorDetails(output, promptCachePrewarmRefusal("budget thinking"));
+  expect(logWarn).not.toHaveBeenCalled();
+  expect(output.stopReason).toBe("error");
+  expect(output.errorMessage).toContain("budget thinking");
 });
 
 it.each([
