@@ -207,6 +207,36 @@ it("retires submitted command suggestions before a delayed catalog refresh", asy
   await waitForSolid(() => expect(view.query('[role="listbox"]')).toBeNull());
 });
 
+it("submits typed Stop with a retained failed attachment", async () => {
+  const onSend = vi.fn();
+  const { owner, state, view, input, enter } = mountOwnedComposer({
+    onSend,
+    sendShortcut: "enter",
+  });
+  const props = owner.attachmentInputProps(state);
+  view.update(props);
+  const file = new File(["Retained recording"], "recording.webm", { type: "video/webm" });
+  const entry = owner.attachmentReads.begin(
+    [file],
+    state.chatAttachments,
+    props,
+    props.attachmentLimits,
+  )[0]!;
+  onTestFinished(() => owner.attachmentReads.abortReads());
+  owner.attachmentReads.failCompression(entry, "chat.attachments.readFailed", () => {});
+  input("/stop");
+  await waitForSolid(() => expect(findPrimaryButton(view.container).disabled).toBe(false));
+  view
+    .textarea()
+    .dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  enter();
+  await waitForSolid(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(owner.attachmentReads.hasFailedReads).toBe(true);
+  expect(entry.selection?.file).toBe(file);
+});
+
 it("publishes a restored persisted draft and queue after adopting their revision", () => {
   vi.stubGlobal("sessionStorage", createStorageMock());
   const { owner, state, view } = mountOwnedComposer();
@@ -430,12 +460,13 @@ it.each([
 
 it("restores a read completed during goal editing after Save", async () => {
   const goal = createSessionGoalFixture("goal", "Verify the deployment");
+  const onGoalSubmit = vi.fn(async () => true);
   const { owner, state, view } = mountOwnedComposer({
     draft: "Review these notes",
     currentSessionId: "session",
     selectedSession: { key: "agent:main:draft-source", kind: "direct", updatedAt: 1, goal },
     onGoalAction: vi.fn(),
-    onGoalSubmit: vi.fn(async () => true),
+    onGoalSubmit,
   });
   const attachments = owner.attachmentInputProps(state);
   view.update(attachments);
@@ -454,10 +485,25 @@ it("restores a read completed during goal editing after Save", async () => {
   expect(original).toContain("data:text/plain;base64,");
   findComposerButton(view.container, "Remove pending-original.txt").click();
   await waitForSolid(() => expect(state.chatAttachments).toHaveLength(0));
+  const failedFile = new File(["Retained recording"], "recording.webm", { type: "video/webm" });
+  const failed = owner.attachmentReads.begin(
+    [failedFile],
+    state.chatAttachments,
+    attachments,
+    attachments.attachmentLimits,
+  )[0]!;
+  onTestFinished(() => owner.attachmentReads.abortReads());
+  owner.attachmentReads.failCompression(failed, "chat.attachments.readFailed", () => {});
+  await waitForSolid(() =>
+    expect(findComposerButton(view.container, "Save goal").disabled).toBe(false),
+  );
   findComposerButton(view.container, "Save goal").click();
   await waitForSolid(() => expect(view.goal()).toBeNull());
+  expect(onGoalSubmit).toHaveBeenCalledOnce();
   expect(view.textarea().value).toBe("Review these notes");
   expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
+  expect(owner.attachmentReads.hasFailedReads).toBe(true);
+  expect(failed.selection?.file).toBe(failedFile);
 });
 
 it("restores the conversation draft when a restored goal edit is cancelled", async () => {
