@@ -615,7 +615,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
       });
       await inspectSavedAlertOffline(
         "saved-alert-baseline",
-        alertFixture.captureOriginalOffline,
+        () => alertFixture.captureOriginalOffline(),
         baselineServer,
       );
     }
@@ -878,13 +878,13 @@ process.exitCode = await runCancelableCommand(async (signal) => {
     if (alertFixture) {
       await inspectSavedAlertOffline(
         "saved-alert-roundtrip",
-        alertFixture.assertRetainedOffline,
+        () => alertFixture.assertRetainedOffline(),
         build,
       );
       await alertFixture.move();
       await inspectSavedAlertOffline(
         "saved-alert-moved",
-        alertFixture.captureMovedOffline,
+        () => alertFixture.captureMovedOffline(),
         build,
       );
       await alertFixture.afterRestart();

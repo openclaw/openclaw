@@ -1,13 +1,20 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createCronRegressionState } from "../../../test/helpers/cron/service-regression-fixtures.js";
-import { assertValidCronUpdatePatch } from "../../gateway/server-methods/cron-input-validation.js";
+import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
+import { updateSessionLastRoute } from "../../config/sessions/session-accessor.js";
+import {
+  assertValidCronUpdatePatch,
+  captureCronCreatorSession,
+} from "../../gateway/server-methods/cron-input-validation.js";
 import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
+import { resolveCronStoredDeliveryContext } from "../delivery-context.js";
 import { makeCronJob } from "../delivery.test-helpers.js";
+import { resolveCronDeliverySessionKey } from "../session-target.js";
 import type { CronJob } from "../types.js";
 import { resolveFailureAlert } from "./failure-alerts.js";
 import { resolveCronOperatorExecutionRevision } from "./jobs-tool-policy.js";
@@ -370,6 +377,78 @@ it("uses the remembered alert channel without guessing unknown routes", async ()
     }
   });
 });
+
+it.each(["session-only", "creator-bound"] as const)(
+  "clears carried primary accounts after a %s report move",
+  async (scenario) => {
+    await withCronGatewayState(async (fixture) => {
+      const creatorBound = scenario === "creator-bound";
+      const slackKey = "agent:main:slack-report";
+      const telegramKey = "agent:main:telegram-report";
+      const storePath = resolveSessionStorePathCore(fixture.cfg.session?.store, { agentId: "main" });
+      fixture.state.deps.resolveStoredDeliveryContext = (origin) =>
+        resolveCronStoredDeliveryContext({ cfg: fixture.cfg, ...origin });
+      const failureAlert = {
+        after: 1,
+        accountId: "slack-alerts",
+        ...(creatorBound ? { channel: "slack", to: "channel:C456" } : {}),
+      };
+      const input = makeCronJob({
+        agentId: "main",
+        sessionKey: slackKey,
+        delivery: { mode: "announce", channel: "last", accountId: "slack-reports" },
+        failureAlert,
+      });
+      const add = async () =>
+        fixture.cron.add(
+          input,
+          await captureCronCreatorSession(
+            input,
+            undefined,
+            { client: null, context: fixture.context },
+            fixture.cfg,
+          ),
+        );
+      const unboundJob = creatorBound ? undefined : await add();
+      for (const route of [
+        { sessionKey: slackKey, channel: "slack", to: "channel:C123", accountId: "slack-reports" },
+        { sessionKey: telegramKey, channel: "telegram", to: "42", accountId: "tg-reports" },
+      ]) {
+        await updateSessionLastRoute({ storePath, ...route });
+      }
+      const job = unboundJob ?? (await add());
+      if (creatorBound) {
+        await fixture.cron.update(job.id, { sessionKey: telegramKey });
+      }
+      const before = await readJob(fixture, job.id);
+      if (!before) {
+        throw new Error("Report was not persisted");
+      }
+      expect(before.sourceConversation?.sessionKey).toBe(creatorBound ? slackKey : undefined);
+      expect(before.delivery?.accountId).toBe("slack-reports");
+      expect(
+        await resolveCronStoredDeliveryContext({
+          cfg: fixture.cfg,
+          agentId: "main",
+          sessionKey: resolveCronDeliverySessionKey(before),
+        }),
+      ).toMatchObject({ channel: "slack", accountId: "slack-reports" });
+      expect(before.failureAlert).toEqual(failureAlert);
+
+      await fixture.cron.update(
+        job.id,
+        creatorBound ? { delivery: { channel: "telegram", to: "42" } } : { sessionKey: telegramKey },
+      );
+      const stored = await readJob(fixture, job.id);
+      expect(stored?.delivery).toEqual({
+        mode: "announce",
+        channel: creatorBound ? "telegram" : "last",
+        ...(creatorBound ? { to: "42" } : {}),
+      });
+      expect(stored?.failureAlert).toEqual(creatorBound ? failureAlert : { after: 1 });
+    });
+  },
+);
 
 it("allows an explicit agent to repair a report without an ambient owner", async () => {
   await withCronGatewayState(async (fixture) => {

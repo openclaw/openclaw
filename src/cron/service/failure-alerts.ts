@@ -35,6 +35,7 @@ import { cronRefusalHashInput } from "../operator-source-error.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
 import { formatCronScriptFailure } from "../script-failure.js";
+import { resolveCronDeliverySessionKey } from "../session-target.js";
 import { hasCanonicalCronDeliveryMode } from "../store/delivery-codec.js";
 import type {
   CronAuthRecovery,
@@ -306,6 +307,7 @@ type CronAccountRetargetState = {
 };
 
 type CronAccountOrigin = { agentId: string; sessionKey: string; channel?: CronMessageChannel };
+type CronAccountOriginKind = "primary" | "failure";
 
 function accountComparisonJob(job: CronStoredJob): CronStoredJob {
   return job.delivery?.mode === "none" && !cronDeliveryUsesDefaultDestination(job, "announce")
@@ -319,6 +321,22 @@ function primaryAccountRoute(job: CronStoredJob) {
     : null;
 }
 
+function accountOriginSessionKey(
+  kind: CronAccountOriginKind,
+  job: CronStoredJob,
+  agentId: string,
+  route: Partial<CronDelivery>,
+) {
+  if (kind === "primary") {
+    return resolveCronDeliverySessionKey(job);
+  }
+  return resolveCronFailureAlertSessionRoute(cronNotificationJob(job), agentId, {
+    ...route,
+    mode: "announce",
+    channel: "last",
+  }).sessionKey;
+}
+
 export async function prepareCronAccountRetargeting(
   state: CronAccountRetargetState,
   previousJob: CronStoredJob,
@@ -327,10 +345,9 @@ export async function prepareCronAccountRetargeting(
 ) {
   const origins: CronAccountOrigin[] = [];
   const carriesPrimaryAccount = Boolean(
-    patch.delivery &&
     previousJob.delivery?.accountId &&
     nextJob.delivery?.accountId &&
-    !("accountId" in patch.delivery),
+    !(patch.delivery && "accountId" in patch.delivery),
   );
   const carriesAlertAccount = Boolean(
     previousJob.failureAlert &&
@@ -347,13 +364,16 @@ export async function prepareCronAccountRetargeting(
   if (state.deps.resolveStoredDeliveryContext) {
     for (const candidate of [previousJob, nextJob]) {
       const routes = [
-        carriesPrimaryAccount ? primaryAccountRoute(candidate) : null,
-        carriesAlertAccount ? resolveFailureAlert(state, candidate) : null,
-        carriesDestinationAccount
-          ? resolveFailureAlert(state, { ...candidate, failureAlert: {} })
-          : null,
-      ];
-      for (const route of routes) {
+        ["primary", carriesPrimaryAccount ? primaryAccountRoute(candidate) : null],
+        ["failure", carriesAlertAccount ? resolveFailureAlert(state, candidate) : null],
+        [
+          "failure",
+          carriesDestinationAccount
+            ? resolveFailureAlert(state, { ...candidate, failureAlert: {} })
+            : null,
+        ],
+      ] as const;
+      for (const [kind, route] of routes) {
         if (route?.mode !== "announce" || route.channel !== "last") {
           continue;
         }
@@ -364,11 +384,7 @@ export async function prepareCronAccountRetargeting(
         if (!agentId) {
           continue;
         }
-        const { sessionKey } = resolveCronFailureAlertSessionRoute(
-          cronNotificationJob(candidate),
-          agentId,
-          { ...route, mode: "announce", channel: "last" },
-        );
+        const sessionKey = accountOriginSessionKey(kind, candidate, agentId, route);
         if (
           !sessionKey ||
           origins.some((origin) => origin.agentId === agentId && origin.sessionKey === sessionKey)
@@ -396,10 +412,11 @@ function clearRetargetedCronAccounts(
   patch: CronJobPatch,
   origins: readonly CronAccountOrigin[],
 ): CronJobPatch {
-  const withOrigin = <T extends Partial<CronDelivery>>(
+  const withOrigin = (
+    kind: CronAccountOriginKind,
     routeJob: CronStoredJob,
-    route: T | null,
-  ): T | null => {
+    route: Partial<CronDelivery> | null,
+  ): Pick<CronDelivery, "channel"> | null => {
     if (route?.mode !== "announce" || route.channel !== "last" || origins.length === 0) {
       return route;
     }
@@ -410,32 +427,27 @@ function clearRetargetedCronAccounts(
     if (!agentId) {
       return route;
     }
-    const { sessionKey } = resolveCronFailureAlertSessionRoute(
-      cronNotificationJob(routeJob),
-      agentId,
-      { ...route, mode: "announce", channel: "last" },
-    );
+    const sessionKey = accountOriginSessionKey(kind, routeJob, agentId, route);
     const origin = origins.find(
       (candidate) => candidate.agentId === agentId && candidate.sessionKey === sessionKey,
     );
-    return origin?.channel ? { ...route, channel: origin.channel } : route;
+    return origin?.channel ? { channel: origin.channel } : route;
   };
   const failureAccountRoute = (routeJob: CronStoredJob) => {
-    const route = withOrigin(routeJob, resolveFailureAlert(state, routeJob));
+    const route = withOrigin("failure", routeJob, resolveFailureAlert(state, routeJob));
     return route?.channel === "last" && routeJob.delivery?.mode === "none"
-      ? withOrigin(routeJob, resolveFailureAlert(state, accountComparisonJob(routeJob)))
+      ? withOrigin("failure", routeJob, resolveFailureAlert(state, accountComparisonJob(routeJob)))
       : route;
   };
   let preparedPatch = patch;
   let clearedFailureAccount = false;
   if (
-    patch.delivery &&
     job.delivery?.accountId &&
     clearRetargetedCronDeliveryAccount(
       job.delivery,
       patch.delivery,
-      withOrigin(previousJob, primaryAccountRoute(previousJob)),
-      withOrigin(job, primaryAccountRoute(job)),
+      withOrigin("primary", previousJob, primaryAccountRoute(previousJob)),
+      withOrigin("primary", job, primaryAccountRoute(job)),
     )
   ) {
     preparedPatch = { ...preparedPatch, delivery: { ...patch.delivery, accountId: null } };
