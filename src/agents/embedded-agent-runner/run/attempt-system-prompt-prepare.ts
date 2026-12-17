@@ -10,6 +10,7 @@ import {
 import { getReplyOperationSessionReader } from "../../../sessions/session-controller.session-reader.js";
 import { settleCurrentReadPreparations } from "../../../shared/current-read-authority.js";
 import { joinPresentTextSegments } from "../../../shared/text/join-segments.js";
+import { readToolGrant, toolGrantPolicy } from "../../../shared/tool-grant.js";
 import { prepareTtsPreferences } from "../../../tts/tts-preferences.js";
 import { isReasoningTagProvider } from "../../../utils/provider-utils.js";
 import {
@@ -275,7 +276,7 @@ export async function prepareEmbeddedAttemptSystemPrompt(params: {
     (params.isRawModelRun ? "none" : resolvePromptModeForSession(attempt.sessionKey));
   const promptSurface = resolveAgentPromptSurfaceForSessionKey(attempt.sessionKey);
   const toolPolicyRestricted =
-    !isHostSystemTurn(attempt) && toolPolicyRestrictsTools({ allow: attempt.toolsAllow });
+    !isHostSystemTurn(attempt) && toolPolicyRestrictsTools(toolGrantPolicy(readToolGrant(attempt)));
   const effectivePromptMode = toolPolicyRestricted ? ("minimal" as const) : promptMode;
   phases.mark("attempt.system-prompt.provider");
   const providerPromptContext = {

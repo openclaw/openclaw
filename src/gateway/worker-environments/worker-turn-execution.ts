@@ -11,7 +11,7 @@ import { resolveAgentDir } from "../../agents/agent-scope.js";
 import { isAgentToolExecutionAvailable } from "../../agents/agent-tool-availability.js";
 import { createOpenClawCodingToolsInternalAsync } from "../../agents/agent-tools.async.js";
 import { applyFinalEffectiveToolPolicy } from "../../agents/embedded-agent-runner/effective-tool-policy.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { gateEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tools-allow-gate.js";
 import { admitEmbeddedContextEngine } from "../../agents/embedded-agent-runner/run/context-engine-admission.js";
 import type { EmbeddedAgentRunResult } from "../../agents/embedded-agent-runner/types.js";
@@ -25,6 +25,7 @@ import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { logWarn } from "../../logger.js";
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { toolGrantNames, isExactToolGrant } from "../../shared/tool-grant.js";
 import { prepareSkillResourceDelivery } from "../../skills/runtime/resources.js";
 import { parseWorkerLaunchPlan } from "../../worker/launch-descriptor.js";
 import { WORKER_PROVIDER_REPLAY_LOCAL_RETRY_MESSAGE } from "../../worker/transcript-message.js";
@@ -400,7 +401,8 @@ export async function executeWorkerTurn(
                     modelProvider: modelRef.provider,
                     modelId: modelRef.model,
                     modelContextWindowTokens: toolPolicy.modelContextWindowTokens,
-                    runtimeToolAllowlist: turn.toolsAllow,
+                    runtimeToolAllowlist: toolGrantNames(turn.toolsAllow),
+                    exactToolGrant: isExactToolGrant(turn.toolsAllow) ? turn.toolsAllow : undefined,
                     skillLibraryAuthoring,
                     computerTransport: null,
                     assertInvocationCurrent: assertToolSurfaceCurrent,
@@ -419,7 +421,7 @@ export async function executeWorkerTurn(
                 const fixedListing = listsFixedToolSet(sessionKey);
                 const listedCodingTools = fixedListing
                   ? gateEmbeddedAttemptToolsAllow(codingTools, turn.toolsAllow)
-                  : applyEmbeddedAttemptToolsAllow(codingTools, turn.toolsAllow);
+                  : applyEmbeddedToolGrant(codingTools, turn.toolsAllow);
                 const configuredMcp = await loadWorkerConfiguredMcpTools({
                   config: turn.config,
                   agentId: placement.agentId,
@@ -451,7 +453,7 @@ export async function executeWorkerTurn(
                     ? gateEmbeddedAttemptToolsAllow(configuredMcp.tools, turn.toolsAllow, {
                         toolMeta: getPluginToolMeta,
                       })
-                    : applyEmbeddedAttemptToolsAllow(configuredMcp.tools, turn.toolsAllow, {
+                    : applyEmbeddedToolGrant(configuredMcp.tools, turn.toolsAllow, {
                         toolMeta: getPluginToolMeta,
                       });
                   listedMcpTools = applyFinalEffectiveToolPolicy({
@@ -501,7 +503,7 @@ export async function executeWorkerTurn(
           return {
             policy: toolPolicy,
             presentation,
-            additionalInheritedToolNames: applyEmbeddedAttemptToolsAllow(
+            additionalInheritedToolNames: applyEmbeddedToolGrant(
               additionalInheritedToolNamesRef.map((name) => ({ name })),
               turn.toolsAllow,
             ).map((tool) => tool.name),

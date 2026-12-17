@@ -182,20 +182,13 @@ export async function readUpdateLock(
   return lock ? { ...lock, dead: ownerDead(lock) } : null;
 }
 
-export async function acquireUpdateLock(
-  input: Pick<UpdateLock, "runId" | "deadlineMs">,
-  prefix = resolvePrefix(),
-): Promise<UpdateLockAcquisition> {
-  return takeUpdateLock(input, prefix);
-}
-
 type UpdateLockAcquisition =
   | { acquired: true; lock: UpdateLock; release: () => Promise<void>; reclaimedRunId?: string }
   | { acquired: false; lock: UpdateLock };
 
-async function takeUpdateLock(
+export async function acquireUpdateLock(
   input: Pick<UpdateLock, "runId" | "deadlineMs">,
-  prefix: string,
+  prefix = resolvePrefix(),
   expected?: UpdateLock,
 ): Promise<UpdateLockAcquisition> {
   const file = path.join(prefix, "releases", ".update.lock");
@@ -250,7 +243,7 @@ export async function retireDeadUpdateLock(
   prefix = resolvePrefix(),
 ) {
   const expected = { runId, pid, startedAt, deadlineMs, starttime };
-  const held = await takeUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
+  const held = await acquireUpdateLock({ runId, deadlineMs: 0 }, prefix, expected);
   if (held.acquired) {
     await held.release();
   }
