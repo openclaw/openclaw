@@ -197,29 +197,58 @@ it("honors the effective proxy prefix and an explicit x-api-key header", async (
   expect(new Headers(options.init?.headers).get("x-api-key")).toBe("synthetic-proxy-key");
 });
 
+it("uses the exact provider before a normalized match", async () => {
+  const exact = { baseUrl: "https://proxy.example.com/v1", models: [] };
+  const config = {
+    models: {
+      providers: {
+        Parallel: { ...exact, params: { temperature: 0 } },
+        parallel: exact,
+      },
+    },
+  };
+  await evaluate(batch, context({ config }));
+  expect(fetchMock.mock.calls[0]?.[0].url).toBe("https://proxy.example.com/v1/decisions");
+});
+
+it("uses normalized provider settings unless the model supplies an explicit URL", async () => {
+  const config = {
+    models: {
+      providers: { " PaRaLlEl ": { baseUrl: "https://proxy.example.com/v1", models: [] } },
+    },
+  };
+  await evaluate(batch, context({ config }));
+  expect(fetchMock.mock.calls[0]?.[0].url).toBe("https://proxy.example.com/v1/decisions");
+  const model = { ...context().model, baseUrl: "https://model.example.com/v1" };
+  await evaluate(batch, context({ config, model }));
+  expect(fetchMock.mock.calls[1]?.[0].url).toBe("https://model.example.com/v1/decisions");
+});
+
 it("does not ignore unsupported controls", async () => {
   expect(await evaluate(batch, context({ reasoning: "on" }))).toEqual({
     status: "unavailable",
     reason: "unsupported-input",
   });
-  expect(
-    await evaluate(
-      batch,
-      context({
-        config: {
-          models: {
-            providers: {
-              parallel: {
-                baseUrl: "https://api.parallel.ai/v1",
-                models: [],
-                params: { temperature: 0 },
+  for (const provider of ["parallel", "Parallel", " parallel "]) {
+    expect(
+      await evaluate(
+        batch,
+        context({
+          config: {
+            models: {
+              providers: {
+                [provider]: {
+                  baseUrl: "https://api.parallel.ai/v1",
+                  models: [],
+                  params: { temperature: 0 },
+                },
               },
             },
           },
-        },
-      }),
-    ),
-  ).toEqual({ status: "unavailable", reason: "unsupported-input" });
+        }),
+      ),
+    ).toEqual({ status: "unavailable", reason: "unsupported-input" });
+  }
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
