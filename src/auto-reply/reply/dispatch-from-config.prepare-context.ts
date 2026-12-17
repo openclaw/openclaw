@@ -371,6 +371,13 @@ export async function prepareDispatchOperationContext(state: PrepareDispatchDeli
   if (inboundDedupeClaim.status === "duplicate" || inboundDedupeClaim.status === "inflight") {
     return skipDuplicate();
   }
+  if (
+    durableSourceTurnId &&
+    inboundDedupeClaim.status === "claimed" &&
+    inboundDedupeClaim.retryAttempt > 0
+  ) {
+    setChannelSourceTurnId(ctx, `${durableSourceTurnId}:retry:${inboundDedupeClaim.retryAttempt}`);
+  }
   const hasObservedReplyDelivery = () =>
     state.getDispatchReplyOperation()?.sourceReplyDelivered ||
     state.getObservedReplyDelivery() ||
