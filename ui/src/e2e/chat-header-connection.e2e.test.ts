@@ -278,6 +278,15 @@ suite.define(() => {
         await header.locator(".chat-header-session-menu__trigger").waitFor();
         expect.soft(await boundary.textContent()).toBe(finalBoundary);
         expect(await gateway.getRequests("sessions.branches.list")).toHaveLength(0);
+        // Menu visibility can precede the title's Solid commit. Measure the
+        // header only after its owning pane has committed.
+        await header.evaluate(async (element) => {
+          const pane = element.closest("openclaw-chat-pane");
+          if (!pane) {
+            throw new Error("Header lost its owning pane");
+          }
+          await Reflect.get(pane, "updateComplete");
+        });
         expect.soft(await geometry()).toEqual(before);
         expect.soft(await footerGeometry()).toEqual(settledFooter);
         expect.soft(await geometry()).toEqual(before);
