@@ -1,10 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import {
-  convertMcpCallToolResult,
-  type Tool as SdkTool,
-  type ToolInvocation,
-  type ToolResultObject,
-} from "@github/copilot-sdk";
+import type { Tool as SdkTool, ToolInvocation, ToolResultObject } from "@microsoft/copilot-sdk";
 import type {
   AnyAgentTool,
   EmbeddedRunAttemptParamsV2,
@@ -33,6 +28,7 @@ import { toStringifiedError as toCopilotToolError } from "openclaw/plugin-sdk/er
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { textResult } from "openclaw/plugin-sdk/tool-results";
 import { isRawCopilotModelRun } from "./attempt-mode.js";
+import { loadCopilotSdk } from "./sdk-loader.js";
 
 type OpenClawCodingToolsOptions = Parameters<
   NonNullable<EmbeddedRunAttemptParamsV2["hostCapabilities"]["createToolSurfaceAsync"]>
@@ -441,6 +437,24 @@ function convertOpenClawToolToSdkTool(
     invocation: ToolInvocation,
   ): Promise<ToolResultObject> => {
     const startedAt = Date.now();
+    let sdk;
+    try {
+      sdk = await loadCopilotSdk();
+      if (typeof sdk.convertMcpCallToolResult !== "function") {
+        throw new Error(
+          "@microsoft/copilot-sdk is missing convertMcpCallToolResult. Reinstall @openclaw/copilot.",
+        );
+      }
+    } catch (error) {
+      return failureResult(
+        args,
+        invocation,
+        startedAt,
+        toCopilotToolError(error).message,
+        error,
+        false,
+      );
+    }
     if (input.attemptParams.abortSignal?.aborted) {
       const error = new Error("[copilot-tool-bridge] aborted before execution");
       return failureResult(args, invocation, startedAt, error.message, error, false);
@@ -486,7 +500,7 @@ function convertOpenClawToolToSdkTool(
     );
     const sanitizedResult = sanitizeToolResult(result);
     const resultIsError = isToolResultError(sanitizedResult);
-    const sdkResult = convertMcpCallToolResult({
+    const sdkResult = sdk.convertMcpCallToolResult({
       content: result.content,
       isError: resultIsError,
     });

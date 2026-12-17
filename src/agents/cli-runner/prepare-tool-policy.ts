@@ -184,14 +184,17 @@ export async function resolveCliRuntimeToolPolicy(input: {
       params.cliToolAvailability === undefined &&
       !senderRestricted &&
       !delegatedExecution &&
-      !workspaceOnly &&
       (!mediatedExecution || canKeepSandboxServerTools)
         ? (
             input.resolveManagedNativeTools?.({
               config: params.config,
               agentId: input.policyAgentId,
             }) ?? []
-          ).filter((name) => !mediatedExecution || isClaudeServerSideTool(input.backendId, name))
+          ).filter(
+            (name) =>
+              (!workspaceOnly && !mediatedExecution) ||
+              isClaudeServerSideTool(input.backendId, name),
+          )
         : [];
     const exactWorkspaceTools =
       (workspaceOnly || mediatedExecution) &&
@@ -217,9 +220,10 @@ export async function resolveCliRuntimeToolPolicy(input: {
     params,
     runtimeToolsAllowPolicy,
     managedNativeTools,
-    nativeExecutionTools: canKeepSandboxServerTools
-      ? params.cliToolAvailability?.native.filter((name) => !managedNativeTools.includes(name))
-      : params.cliToolAvailability?.native,
+    nativeExecutionTools:
+      workspaceOnly || canKeepSandboxServerTools
+        ? params.cliToolAvailability?.native.filter((name) => !managedNativeTools.includes(name))
+        : params.cliToolAvailability?.native,
   };
 }
 

@@ -290,7 +290,7 @@ it.each<[string, Overrides, string[], string?]>([
         },
       },
     },
-    [],
+    ["WebSearch"],
   ],
   [
     "required sandbox",

@@ -73,6 +73,7 @@ import {
   getSessionEventRuntimeConfig,
   hasSessionEventOriginatingCaller,
   readSessionEventTargetOperatorAuthority,
+  readSessionEventTargetPermissionCeiling,
   readSessionEventTargetScheduledOrigin,
   readSessionEventTargetProducingRunModel,
   readSessionEventTargetRequesterOrigin,
@@ -687,6 +688,7 @@ export function enqueueSessionEventForHost(
         ...resolveSessionEventReplyOptions(options),
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,
+        senderPermissionMode: readSessionEventTargetPermissionCeiling(target),
         ...projectToolGrant(toolsAllow),
         onDeliberateSilentTerminalReply: () => {
           deliverySuppressionReason = "silent";

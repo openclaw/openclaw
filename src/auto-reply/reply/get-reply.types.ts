@@ -87,6 +87,8 @@ type InternalReplySessionOptions = {
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   mediaNormalizationOwner?: "gateway";
   admittedSessionSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
+  /** Mode of the narrower session whose request this turn runs; see decideSessionExecutionGrant. */
+  senderPermissionMode?: SessionEntry["permissionMode"];
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;
   dashboardReadAdmission?: DashboardMessageReadAdmission;
   expectedExistingSessionId?: string;

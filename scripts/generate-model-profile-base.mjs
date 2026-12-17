@@ -294,6 +294,11 @@ const profileSources = /** @type {const} */ ([
     { selector: { classId: "openclaw:anthropic-fable-5" } },
   ],
   [
+    "ANTHROPIC_MYTHOS_5",
+    "extensions/anthropic/model-profiles/mythos-5.yml",
+    { selector: { classId: "openclaw:anthropic-mythos-5" } },
+  ],
+  [
     "VYDRA_SPEECH",
     "extensions/vydra/model-profiles/speech.yml",
     { provider: "vydra", task: "speech-synthesis" },
@@ -340,7 +345,12 @@ const profileSources = /** @type {const} */ ([
   [
     "MINIMAX_M31_FLASH",
     "extensions/minimax/model-profiles/m31-flash.yml",
-    { selector: { canonicalModelId: "MiniMax-M3.1-Flash" } },
+    {
+      provider: "minimax",
+      canonicalModelId: "MiniMax-M3.1-Flash",
+      defaultThinkingLevels: ["low", "medium", "high", "xhigh", "max"],
+      fallback: "defaultThinkingLevel",
+    },
   ],
   [
     "MICROSOFT_SPEECH",

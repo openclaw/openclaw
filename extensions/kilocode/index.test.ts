@@ -6,7 +6,9 @@ import { withServer } from "openclaw/plugin-sdk/test-env";
 import { describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 
-async function createPayloadRunner() {
+async function createPayloadRunner(
+  hook: "wrapStreamFn" | "wrapSimpleCompletionStreamFn" = "wrapStreamFn",
+) {
   const provider = await registerSingleProviderPlugin(plugin);
   return (
     modelId: string,
@@ -20,7 +22,7 @@ async function createPayloadRunner() {
       capturedPayload = payload;
       return {} as never;
     };
-    const wrapped = provider.wrapStreamFn?.({
+    const wrapped = provider[hook]?.({
       provider: "kilocode",
       modelId,
       thinkingLevel,
@@ -50,6 +52,45 @@ describe("kilocode provider plugin", () => {
     expect(run("kilo-auto/balanced", makePayload(), "high")).not.toHaveProperty("reasoning");
   });
 
+  it.each(["wrapStreamFn", "wrapSimpleCompletionStreamFn"] as const)(
+    "honors per-call effort, exclusions and final caller fields through %s",
+    async (hook) => {
+      const run = await createPayloadRunner(hook);
+      const supported = "openai/gpt-5.4";
+      const payload = () => ({ reasoning_effort: "high" });
+      for (const id of ["kilo-auto/balanced", "x-ai/grok-4"]) {
+        expect(run(id, payload(), "high", { reasoning: "low" })).toEqual({});
+      }
+      expect(run(supported, payload(), "high", { reasoning: "low" })).toEqual({
+        reasoning: { effort: "low" },
+      });
+      expect(run(supported, payload(), "high", { reasoning: "off" })).toEqual({});
+      expect(run(supported, { reasoning: { max_tokens: 128 } }, "high")).toEqual({
+        reasoning: { max_tokens: 128 },
+      });
+      expect(
+        run(supported, payload(), "high", {
+          onPayload: (request) => {
+            const body = asRecord(request);
+            body.reasoning_effort = "medium";
+            asRecord(body.reasoning).exclude = true;
+          },
+        }),
+      ).toEqual({ reasoning_effort: "medium", reasoning: { exclude: true } });
+      for (const fields of [
+        { reasoning_effort: "low" },
+        { reasoning: { effort: "low" } },
+        { reasoning_effort: "low", reasoning: { exclude: true } },
+      ]) {
+        expect(
+          run(supported, payload(), "high", {
+            onPayload: (request) => Object.assign(asRecord(request), fields),
+          }),
+        ).toEqual(fields);
+      }
+    },
+  );
+
   it("normalizes string stop after caller payload hooks", async () => {
     const run = await createPayloadRunner();
     const result = run("deepseek/deepseek-v4-flash", {}, undefined, {
@@ -60,9 +101,14 @@ describe("kilocode provider plugin", () => {
     expect(result?.stop).toEqual(["\n"]);
   });
 
-  it.each([false, true])(
-    "normalizes stop on the transmitted replacement payload (async=%s)",
-    async (asynchronous) => {
+  it.each([
+    ["wrapStreamFn", false],
+    ["wrapStreamFn", true],
+    ["wrapSimpleCompletionStreamFn", false],
+    ["wrapSimpleCompletionStreamFn", true],
+  ] as const)(
+    "normalizes stop on the transmitted %s replacement payload (async=%s)",
+    async (hook, asynchronous) => {
       vi.stubEnv("NO_PROXY", "127.0.0.1");
       vi.stubEnv("no_proxy", "127.0.0.1");
       const requests: Array<{ path?: string; body: Record<string, unknown> }> = [];
@@ -95,7 +141,7 @@ describe("kilocode provider plugin", () => {
               contextWindow: 8192,
               maxTokens: 128,
             };
-            const wrapped = provider.wrapStreamFn?.({
+            const wrapped = provider[hook]?.({
               provider: "kilocode",
               modelId: model.id,
               streamFn: streamSimple,

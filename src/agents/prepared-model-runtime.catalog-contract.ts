@@ -3,7 +3,7 @@ import type { Model } from "../llm/types.js";
 import type { ProviderCatalogOutcome } from "../plugins/provider-catalog.types.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
 import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
-import type { ProviderServingContextLimits } from "./model-serving-context.js";
+import type { ProviderModelObservations } from "./model-serving-context.js";
 import type { PersistedPluginModelCatalog } from "./plugin-model-catalog.js";
 import type {
   PreparedAccountCatalogAccess,
@@ -50,7 +50,7 @@ export type PreparedModelRuntimeCatalogFacts = {
 export type PreparedModelRuntimeCatalogSource = Readonly<{
   providerExpiries?: Map<string, number>;
   refreshedResponseKeys?: ReadonlySet<string>;
-  servingLimits?: ProviderServingContextLimits;
+  modelObservations?: ReadonlyMap<string, ProviderModelObservations>;
   modelsJsonContents: string | null;
   pluginCatalogs: readonly PersistedPluginModelCatalog[];
   providerOutcomes?: readonly ProviderCatalogOutcome[];

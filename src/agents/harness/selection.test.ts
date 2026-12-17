@@ -1882,6 +1882,25 @@ describe("runAgentHarnessAttempt", () => {
       });
     }
 
+    const restricted = prepareAgentRunAdmission({
+      cfg: {},
+      facts: {
+        runId: "restricted",
+        agentId: "main",
+        ingress: { kind: "system", boundary: "harness-selection-test", state: "present" },
+      },
+      operationalRunInstance: createOperationalRunInstanceRef("restricted"),
+      executionGrant: { permissionMode: "full", permissionCeiling: "guarded" },
+    });
+    try {
+      await runAgentHarnessAttempt({
+        ...createHarnessAttemptParams(await restricted.admit("plugin-harness")),
+        ...projectToolGrant(exactToolGrant(["read", "write"])),
+      });
+    } finally {
+      restricted.close();
+    }
+
     expect(runAttempt.mock.calls.map(([attempt]) => attempt)).toMatchObject([
       {
         conversationToolPolicy: { deny: ["exec"] },
@@ -1899,6 +1918,10 @@ describe("runAgentHarnessAttempt", () => {
         conversationToolPolicy: { deny: ["exec"] },
         pluginHarnessToolPolicyRestricted: true,
         pluginHarnessToolPolicyScope: "turn",
+        toolsAllow: [],
+        exactToolGrant: { mode: "exact", allow: ["read"] },
+      },
+      {
         toolsAllow: [],
         exactToolGrant: { mode: "exact", allow: ["read"] },
       },
