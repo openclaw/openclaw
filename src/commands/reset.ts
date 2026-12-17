@@ -82,22 +82,33 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
   const dryRun = Boolean(opts.dryRun);
   const previewPlan =
     dryRun && scope !== "config" ? await resolveCleanupPlanForDryRun(runtime) : undefined;
+  const agentDatabasePaths: string[] = [];
+  let registryAvailable = false;
   let skipped: IncompatibleOpenClawDatabase[] = [];
   if (scope === "config+creds+sessions") {
     const { preflightOpenClawDatabaseSchemas } =
       await import("../state/openclaw-database-preflight.js");
     const env = previewPlan?.env ?? process.env;
+    const configuredAgentDatabaseCandidatePaths = resolveConfiguredAgentDatabaseCandidatePaths(
+      previewPlan?.cfg ?? (await readSourceConfigBestEffort()),
+      { env },
+    );
+    agentDatabasePaths.push(...configuredAgentDatabaseCandidatePaths);
     const schemas = await preflightOpenClawDatabaseSchemas(
       {
         env,
         preserveSourceArtifacts: true,
-        configuredAgentDatabaseCandidatePaths: resolveConfiguredAgentDatabaseCandidatePaths(
-          previewPlan?.cfg ?? (await readSourceConfigBestEffort()),
-          { env },
-        ),
+        configuredAgentDatabaseCandidatePaths,
+        onRegisteredAgentDatabases: (targets) => {
+          registryAvailable = true;
+          agentDatabasePaths.push(...targets.map(({ path }) => path));
+        },
       },
       "runtime",
     );
+    for (const refusal of schemas.agentRefusals ?? []) {
+      agentDatabasePaths.push(...refusal.paths);
+    }
     skipped = schemas.incompatible;
   }
   const confirmPartial = skipped.length > 0 && !dryRun && !opts.allowPartial;
@@ -160,6 +171,8 @@ export async function resetCommand(runtime: RuntimeEnv, opts: ResetOptions) {
       failed = !(await removeConfigCredentialsAndSessions(cleanupPlan, runtime, {
         dryRun,
         skipped,
+        agentDatabasePaths,
+        registryAvailable,
       }));
     } catch (error) {
       runtime.error(error instanceof Error ? error.message : String(error));
