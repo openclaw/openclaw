@@ -269,6 +269,7 @@ export function normalizeMessageActionInput(params: {
     params.threading?.resolveCurrentChannelId &&
     (threadTarget === "delivery" || threadTarget === "explicit" || threadTarget === "parent")
       ? {
+          target,
           toolContext,
           selectAfterLookup: typeof selected === "function" ? selected : undefined,
           resolveAutoThreadId:

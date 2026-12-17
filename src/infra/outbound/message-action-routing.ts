@@ -189,17 +189,9 @@ export async function prepareMessageAgentBinding(params: {
 }) {
   const { cfg, agentId, channel, action, plugin, normalized } = params;
   const { args, threadRecipient } = normalized;
-  const binding = () =>
-    resolveMessageAgentBinding(
-      cfg,
-      agentId,
-      channel,
-      plugin,
-      resolveActionContextTarget({ action, args, channel, plugin }),
-    );
   let preparedThreadTarget: ResolvedMessagingTarget | undefined;
   if (threadRecipient && !params.deferTarget && !isFencedProviderReadAction(action)) {
-    const { toolContext } = threadRecipient;
+    const { target, toolContext } = threadRecipient;
     if (toolContext?.currentChannelProvider && toolContext.currentChannelProvider !== channel) {
       enforceCrossContextPolicy({ cfg, agentId, channel, action, args, plugin, toolContext });
     }
@@ -214,14 +206,23 @@ export async function prepareMessageAgentBinding(params: {
           args,
           plugin,
           toolContext,
-          directoryAccountId: binding(),
+          // A thread can be an independent address. Look up the requested
+          // recipient in its own directory before projecting the final sender.
+          directoryAccountId: resolveMessageAgentBinding(cfg, agentId, channel, plugin, { target }),
           lookupRestrictions: params.telegramPostingRestrictions,
           threadRecipient,
         }),
       params.signal,
     );
   }
-  return { accountId: binding(), preparedThreadTarget };
+  const accountId = resolveMessageAgentBinding(
+    cfg,
+    agentId,
+    channel,
+    plugin,
+    resolveActionContextTarget({ action, args, channel, plugin }),
+  );
+  return { accountId, preparedThreadTarget };
 }
 
 type PreparedMessageRoute = {
