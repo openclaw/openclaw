@@ -147,6 +147,42 @@ describe("session desktop connection", () => {
     },
   );
 
+  it.each([
+    { status: "starting", shown: "Starting your device" },
+    { status: "error", shown: "Worker failed to start" },
+  ] as const)("keeps an open $status worker's status without a sandbox browser", async (c) => {
+    const worker = {
+      ...desktopEnvironment,
+      status: c.status,
+      desktop: false,
+      ...(c.status === "error"
+        ? {
+            worker: {
+              providerId: "test-worker",
+              state: "failed",
+              ageMs: 0,
+              attachedSessionIds: ["current-session"],
+              tunnelStatus: "stopped",
+              error: c.shown,
+            },
+          }
+        : {}),
+    } satisfies EnvironmentSummary;
+    const request = requests({
+      "environments.session.status": () => ({
+        attachment: { sessionId: "current-session" },
+        closed: false,
+        environment: worker,
+      }),
+    });
+    const { panel, connect } = await mount(request, {
+      requestedSource: { sessionKey: "agent:main:preview", sessionId: "current-session" },
+    });
+    await waitForSolid(() => expect(panel.textContent).toContain(c.shown));
+    expect(rpcCalls(request, "environments.status")).toHaveLength(0);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
   it("keeps a stale closed attachment from opening Host Desktop", async () => {
     const request = requests({
       "environments.session.status": () => ({
