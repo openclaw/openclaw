@@ -299,8 +299,10 @@ export async function seedActivePlacement(
   );
 }
 
-export async function seedReclaimedPlacement() {
-  await seedActivePlacement();
+export async function seedReclaimedPlacement(
+  executionMode: "worker-turn" | "remote-exec" = "remote-exec",
+) {
+  await seedActivePlacement(executionMode);
   const active = placements.get(SESSION_ID);
   if (active?.state !== "active") {
     throw new Error("expected active placement to reclaim");

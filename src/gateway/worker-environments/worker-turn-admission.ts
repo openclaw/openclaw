@@ -476,6 +476,14 @@ export async function executeLocalTurn<T>(params: {
   }
 }
 
+export function assertMigratedPlacement(placement: { executionMode?: string | null }): void {
+  if (placement.executionMode !== "remote-exec") {
+    const message =
+      "This session's worker placement was created by an older OpenClaw version. Run `openclaw doctor --fix` to migrate it, then retry.";
+    throw new AgentHarnessPreflightError(message, { userMessage: message });
+  }
+}
+
 export async function claimWorkerTurn(params: {
   placements: WorkerSessionPlacementStore;
   environments: WorkerTurnAdmissionOptions["environments"];
@@ -485,11 +493,7 @@ export async function claimWorkerTurn(params: {
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }): Promise<{ placement: ActiveWorkerPlacement; turnClaim: WorkerSessionTurnClaim }> {
-  if (params.placement.executionMode !== "remote-exec") {
-    const message =
-      "This session's worker placement was created by an older OpenClaw version. Run `openclaw doctor --fix` to migrate it, then retry.";
-    throw new AgentHarnessPreflightError(message, { userMessage: message });
-  }
+  assertMigratedPlacement(params.placement);
   const claim = async () => {
     const environment = params.environments.get(params.placement.environmentId);
     const leaseId = isExactAttachedEnvironment(environment, params.placement)

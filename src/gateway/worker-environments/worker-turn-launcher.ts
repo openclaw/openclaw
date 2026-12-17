@@ -29,6 +29,7 @@ import {
   WorkerTunnelOwnerDisconnectedError,
 } from "./tunnel-contract.js";
 import {
+  assertMigratedPlacement,
   assertWorkerPlacementCompactionAllowed,
   admitWorkerTurn,
   claimWorkerTurn,
@@ -213,6 +214,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
               routablePlacement.state === "reclaimed" ||
               (routablePlacement.state === "failed" && routablePlacement.activeOwnerEpoch !== null)
             ) {
+              assertMigratedPlacement(routablePlacement);
               reportProvisioning();
               preparedResultPending = undefined;
               routablePlacement = await options.redispatchPlacement(routablePlacement, {
