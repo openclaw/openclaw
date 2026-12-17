@@ -149,6 +149,7 @@ export type SidebarRecentSession = Readonly<{
   kind?: string;
   pinned: boolean;
   pinnable: boolean;
+  hasSidebarParent?: boolean;
   offPageRoot?: boolean;
   /** Parents with links outside the Involving me roster; observed even while collapsed. */
   involvementParentKeys?: readonly string[];

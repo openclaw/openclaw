@@ -55,15 +55,16 @@ export function resolveSidebarSessionParentKey(
 }
 
 export function isSidebarSessionChild(row: GatewaySessionRow, context: ApplicationContext) {
+  const parent = resolveUiSessionPlacementParentKey(row);
+  if (!parent || !isImplicitHomeLinkedRoot(row)) {
+    return canPromoteSidebarSession(row, Boolean(parent));
+  }
   const main = resolveUiConversationIdentity(
     { agentsList: context.agents.state.agentsList, hello: context.gateway.snapshot.hello },
     "main",
     parseAgentSessionKey(row.key)?.agentId ?? row.agentId,
   );
-  return canPromoteSidebarSession(
-    row,
-    Boolean(resolveSidebarSessionParentKey(row, new Set([main.sessionKey]))),
-  );
+  return canPromoteSidebarSession(row, !areUiSessionKeysEquivalent(main.sessionKey, parent));
 }
 
 export function collectSidebarSessionChildKeys(

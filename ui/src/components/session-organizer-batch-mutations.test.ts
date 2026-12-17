@@ -117,7 +117,7 @@ describe("patchSessionRows", () => {
     async (action) => {
       const h = createHarness();
       const rows = [
-        makeRow(0, { pinnable: true, isChild: false }),
+        makeRow(0, { pinnable: false, isChild: false, hasSidebarParent: false }),
         makeRow(1, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:previous" }),
         makeRow(4, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:other" }),
         makeRow(2, { key: "agent:main:subagent:hidden", pinnable: false, isChild: false }),

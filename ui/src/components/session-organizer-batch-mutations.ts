@@ -46,7 +46,7 @@ export type SessionActionRow = Pick<
   hasActiveRun?: boolean;
   hasActiveSubagentRun?: boolean;
   isChild?: boolean;
-  pinnable?: boolean;
+  hasSidebarParent?: boolean;
   sidebarRoot?: boolean;
   hasArchiveDescendants?: boolean;
   hasAutomation?: boolean;

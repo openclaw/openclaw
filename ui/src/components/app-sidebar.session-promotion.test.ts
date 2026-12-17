@@ -17,7 +17,9 @@ import { createSessionGroup, runSessionAction } from "./session-organizer-menu.r
 import "../test-helpers/app-sidebar-suite.ts";
 import "./app-sidebar.tsx";
 
-async function mountFamily(options: { activeParent?: boolean; beforePatch?: Promise<void> } = {}) {
+async function mountFamily(
+  options: { customHome?: boolean; activeParent?: boolean; beforePatch?: Promise<void> } = {},
+) {
   const row = (id: string, updatedAt: number, extra: Partial<GatewaySessionRow>) => ({
     key: `agent:main:${id}`,
     sessionId: `${id}-id`,
@@ -37,6 +39,13 @@ async function mountFamily(options: { activeParent?: boolean; beforePatch?: Prom
       spawnedBy: "agent:main:parent",
     }),
   };
+  if (options.customHome) {
+    family.child = row("worktree", 2, {
+      createdVia: "operator",
+      spawnDepth: 0,
+      parentSessionKey: "agent:main:home",
+    });
+  }
   const patches: Record<string, unknown>[] = [];
   const request = createGatewayRequestMock(async (method, raw) => {
     const params = isRecord(raw) ? raw : {};
@@ -69,13 +78,34 @@ async function mountFamily(options: { activeParent?: boolean; beforePatch?: Prom
   const sessions = createTestSessionCapability(gateway.gateway);
   await sessions.refresh({ agentId: "main", force: true });
   await sessions.groupsLoad();
-  const { sidebar } = await mountSidebar(gateway.gateway, sessions);
+  const { sidebar } = await mountSidebar(
+    gateway.gateway,
+    sessions,
+    "panel",
+    options.customHome
+      ? {
+          defaultId: "main",
+          mainKey: "home",
+          scope: "per-sender",
+          agents: [{ id: "main" }],
+        }
+      : null,
+  );
   sidebar.connected = true;
   sidebar.activeRouteId = "chat";
   sidebar.sessionKey = sessionKey;
   await sidebar.updateComplete;
   return { sidebar, sessions, family, patches };
 }
+
+it("files a worktree linked to custom Home without promoting it", async () => {
+  const { sidebar, family, patches } = await mountFamily({ customHome: true });
+  const row = sidebar.findSidebarSessionByKey(family.child.key)!;
+  expect(row.isChild).toBe(false);
+  await sidebar.sessionOrganizer.assignSessionCategory(row, "Projects");
+  expect(patches[0]?.category).toBe("Projects");
+  expect(patches[0]).not.toHaveProperty("sidebarRoot");
+});
 
 it("moves only the held child before the receipt without enabling Pin, then restores it on refusal", async () => {
   const pending = Promise.withResolvers<void>();

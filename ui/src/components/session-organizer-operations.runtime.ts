@@ -209,7 +209,7 @@ function needsGroupPromotion(session: SessionActionRow): boolean {
   return (
     !isSubagentSessionKey(session.key) &&
     !session.sidebarRoot &&
-    (session.isChild === true || session.pinnable === false)
+    (session.isChild === true || session.hasSidebarParent === true)
   );
 }
 
