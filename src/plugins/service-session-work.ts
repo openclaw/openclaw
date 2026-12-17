@@ -36,10 +36,6 @@ type AcceptedWork = {
   target: PluginServiceSessionWorkContextV1["target"];
   toolName: string;
   tools: string[];
-  nativeToolDelegates?: Record<
-    string,
-    import("../agents/native-tool-delegation.js").NativeToolDelegateBinding
-  >;
   snapshot?: OperatorRunRecoverySnapshot;
 };
 class SessionWorkAuthorizationError extends Error {}
@@ -141,33 +137,13 @@ export function createPluginServiceSessionWork(params: {
         throw new Error("Session work tool request exceeds its bound");
       }
       let target: AcceptedWork["target"] | undefined;
-      const nativeToolDelegates: NonNullable<AcceptedWork["nativeToolDelegates"]> = {};
       for (const name of tools) {
         if (caller?.operationalRunInstance && !caller.assertToolAllowed) {
           throw new Error("Session work requires the original executable tool policy");
         }
-        const delegate =
-          name !== input.toolName ? caller?.captureNativeToolDelegate?.(name) : undefined;
-        if (delegate) {
-          const selection = delegate.modelSelection;
-          nativeToolDelegates[name] = {
-            executor: { ...delegate.executor },
-            modelSelection: {
-              provider: selection.provider,
-              model: selection.model,
-              ...(selection.authProfileId !== undefined
-                ? { authProfileId: selection.authProfileId }
-                : {}),
-              ...(selection.api !== undefined ? { api: selection.api } : {}),
-              ...(selection.baseUrl !== undefined ? { baseUrl: selection.baseUrl } : {}),
-            },
-          };
-        } else {
-          caller?.assertToolAllowed?.(name);
-        }
+        caller?.assertToolAllowed?.(name);
         const prepared = await prepareGatewaySessionAccessAuthority({
           policy: { mode: "write", requiredTool: name },
-          nativeToolDelegate: delegate,
           methodOwner: { kind: "plugin", pluginId: params.pluginId },
           pluginRegistry: params.registry,
           requestParams: input,
@@ -197,7 +173,6 @@ export function createPluginServiceSessionWork(params: {
         target: Object.freeze({ ...target }),
         toolName: input.toolName,
         tools,
-        ...(Object.keys(nativeToolDelegates).length ? { nativeToolDelegates } : {}),
         ...(captured.authority?.recoverySnapshot
           ? { snapshot: captured.authority.recoverySnapshot }
           : {}),
@@ -229,7 +204,6 @@ export function createPluginServiceSessionWork(params: {
             !isDeepStrictEqual(existing.target, record.target) ||
             existing.toolName !== record.toolName ||
             !isDeepStrictEqual(existing.tools, record.tools) ||
-            !isDeepStrictEqual(existing.nativeToolDelegates, record.nativeToolDelegates) ||
             !isDeepStrictEqual(existing.snapshot, record.snapshot)
           ) {
             throw new Error("Session work ID belongs to a different accepted operation");
@@ -332,7 +306,6 @@ export function createPluginServiceSessionWork(params: {
           ...current,
           pluginId: params.pluginId,
           context: owner,
-          nativeToolDelegates: accepted.nativeToolDelegates,
           assertToolAllowed: (name: string) => {
             assertCurrent();
             if (!accepted.tools.includes(name)) {

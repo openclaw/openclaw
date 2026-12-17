@@ -566,38 +566,6 @@ describe("plugin-owned CLI execution host boundary", () => {
     expect(mockCallGatewayTool).not.toHaveBeenCalled();
   });
 
-  it.each(["agent", "native-tool"] as const)(
-    "enforces the delegated native cap without opening ordinary capped runs (%s)",
-    async (executionMode) => {
-      const { context } = await createExecution({ nativeTools: ["WebSearch"] });
-      context.params.executionMode = executionMode;
-      context.params.toolExecutionAllow = ["web_search"];
-      context.params.nativeToolMaxTurns = 2;
-      context.backendResolved.projectNativeToolAuthority = (tools) =>
-        tools.includes("WebSearch") ? ["web_search"] : [];
-      const decisions = await runTurn(context, async (execution) => {
-        expect(execution.nativeToolMaxTurns).toBe(2);
-        const request = { toolName: "WebSearch", toolInput: { query: "news" } };
-        const untracked = await execution.requestToolPermission(request);
-        const parallel = await Promise.all(
-          ["first-search", "second-search"].map((toolCallId) =>
-            execution.requestToolPermission({ ...request, toolCallId }),
-          ),
-        );
-        const repeated = await execution.requestToolPermission({
-          ...request,
-          toolCallId: "first-search",
-        });
-        return [untracked, ...parallel, repeated].map((decision) => decision.behavior);
-      });
-      expect(decisions).toEqual(
-        executionMode === "native-tool"
-          ? ["deny", "allow", "deny", "allow"]
-          : ["deny", "deny", "deny", "deny"],
-      );
-    },
-  );
-
   it("fences a retained permission callback as soon as its turn finishes", async () => {
     const { context } = await createExecution();
     const requestToolPermission = await runTurn(

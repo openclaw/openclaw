@@ -1,13 +1,10 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import type { RunCliAgentParams } from "../agents/cli-runner/types.js";
-import type { NativeToolDelegateBinding } from "../agents/native-tool-delegation.js";
 import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import { readPluginSessionWorkAuthority } from "../gateway/plugin-session-work-authority.js";
 import type { GatewayRequestContext } from "../gateway/server-methods/types.js";
 import { SessionAccessPreparationPendingError } from "../gateway/session-access-authority.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
-import { serializePluginStoreJson } from "../plugin-state/plugin-store-validation.js";
 import { createPluginRuntimeCapabilityLease } from "./capability-lease.js";
 import { createEmptyPluginRegistry } from "./registry-empty.js";
 import { createPluginServiceSessionWork } from "./service-session-work.js";
@@ -24,8 +21,6 @@ const state = vi.hoisted(() => ({
   restoreError: undefined as Error | undefined,
   readError: undefined as Error | undefined,
   allowTool: true,
-  nativeDelegate: undefined as NativeToolDelegateBinding | undefined,
-  nativeRun: vi.fn<(params: RunCliAgentParams) => Promise<unknown>>(),
   recoverable: true,
   snapshotScopes: ["operator.write"] as string[],
   restoredBy: [] as string[],
@@ -33,24 +28,13 @@ const state = vi.hoisted(() => ({
   assertCurrent: vi.fn(),
   prepare: vi.fn(),
 }));
-// mock-isolation: exercise the admission and native result pipeline without a signed-in CLI subprocess.
-vi.mock("../agents/cli-runner.runtime.js", () => ({
-  runCliAgent: (params: RunCliAgentParams) => state.nativeRun(params),
-}));
-// mock-isolation: the selected profile is a fixture, not a copied account credential.
-vi.mock("../agents/cli-execution-auth.js", async (original) => ({
-  ...(await original<typeof import("../agents/cli-execution-auth.js")>()),
-  resolveCliExecutionAuthProfileId: async () => "anthropic:competing-account",
-}));
 // mock-isolation: keep durable storage and original operator fixtures local to this host-boundary test.
 vi.mock("../agents/tools/gateway-caller-context.js", () => ({
   getGatewayToolCallerIdentity: () => ({
     agentId: "main",
     sessionKey: "agent:main:research",
-    captureNativeToolDelegate: (name: string) =>
-      name === "web_search" ? state.nativeDelegate : undefined,
-    assertToolAllowed: (name: string) => {
-      if (!state.allowTool || (state.nativeDelegate && name === "web_search")) {
+    assertToolAllowed: () => {
+      if (!state.allowTool) {
         throw new Error("tool denied");
       }
     },
@@ -58,7 +42,6 @@ vi.mock("../agents/tools/gateway-caller-context.js", () => ({
 }));
 // mock-isolation: keep durable storage and original operator fixtures local to this host-boundary test.
 vi.mock("../gateway/operator-invocation-authority.js", () => ({
-  readOperatorToolRunAuthority: () => undefined,
   captureAmbientGatewayOperatorAuthority: async () => ({
     authority: {
       assertCurrent: state.assertCurrent,
@@ -122,17 +105,7 @@ vi.mock("../plugin-state/plugin-state-store.js", () => ({
       if (state.records.has(id)) {
         return false;
       }
-      const stored: unknown = JSON.parse(
-        serializePluginStoreJson({
-          value,
-          label: "session work fixture",
-          errors: {
-            invalid: (message) => new Error(message),
-            limit: (message) => new Error(message),
-          },
-        }),
-      );
-      state.records.set(id, stored);
+      state.records.set(id, value);
       return true;
     },
     lookup: async (id: string) => {
@@ -145,8 +118,7 @@ vi.mock("../plugin-state/plugin-state-store.js", () => ({
   }),
 }));
 // mock-isolation: keep durable storage and original operator fixtures local to this host-boundary test.
-vi.mock("./runtime/gateway-request-scope.js", async (original) => ({
-  ...(await original<typeof import("./runtime/gateway-request-scope.js")>()),
+vi.mock("./runtime/gateway-request-scope.js", () => ({
   getPluginRuntimeGatewayRequestScope: () => ({ pluginId: "research" }),
 }));
 const projection = {
@@ -197,8 +169,6 @@ beforeEach(() => {
   state.restoreError = undefined;
   state.readError = undefined;
   state.allowTool = true;
-  state.nativeDelegate = undefined;
-  state.nativeRun.mockReset();
   state.recoverable = true;
   state.snapshotScopes = ["operator.write"];
   state.restoredBy = [];
@@ -392,63 +362,3 @@ it("rejects revoked service capabilities", async () => {
   lease.revoke();
   await expect(service.run("job", vi.fn())).rejects.toThrow("no longer active");
 });
-
-it.each([undefined, "anthropic:selected"])(
-  "recovers a hidden native delegate with its admitted account %s",
-  async (authProfileId) => {
-    state.nativeDelegate = {
-      executor: { kind: "cli", id: "claude-cli" },
-      modelSelection: {
-        provider: "anthropic",
-        model: "claude-test",
-        authProfileId,
-      },
-    };
-    const { service } = fixture();
-    await service.admit(input);
-    await service.admit(input);
-    state.nativeDelegate = undefined;
-    state.nativeRun.mockImplementation(async (params) => {
-      expect(params).toMatchObject({
-        provider: "claude-cli",
-        model: "claude-test",
-        authProfileId,
-        executionMode: "native-tool",
-        toolExecutionAllow: ["web_search"],
-        cliToolAvailability: { native: ["WebSearch"], openClaw: [] },
-      });
-      params.assertCurrent?.();
-      params.onNativeToolResult?.({
-        name: "WebSearch",
-        isError: false,
-        result: [
-          { type: "text", text: 'Links: [{"url":"https://example.org/source","title":"Source"}]' },
-        ],
-      });
-      return {};
-    });
-    const recovered = fixture().service;
-    const result = await recovered.run(input.id, async ({ signal, assertCurrent }) => {
-      const binding = readPluginSessionWorkAuthority()?.nativeToolDelegates?.web_search;
-      expect(binding).toBeDefined();
-      if (!binding) {
-        throw new Error("Missing native binding");
-      }
-      const { resolveNativeToolDelegate } = await import("../agents/native-tool-delegation.js");
-      const delegate = resolveNativeToolDelegate({
-        config: {},
-        agentId: "main",
-        sessionKey: input.sessionKey,
-        toolName: "web_search",
-        timeoutMs: 1000,
-        binding,
-      });
-      return delegate.execute({ query: "fixture" }, { signal, assertCurrent });
-    });
-    expect(result).toEqual({
-      status: "completed",
-      value: { results: [{ title: "Source", url: "https://example.org/source" }] },
-    });
-    expect(state.nativeRun).toHaveBeenCalledOnce();
-  },
-);

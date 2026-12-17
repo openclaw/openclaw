@@ -95,10 +95,6 @@ export type McpLoopbackRequestContext = {
   /** Present only for native agent runs. Empty still opts into the agent's Lean policy. */
   localModelLeanPreserveToolNames?: string[];
   webSearchDisabled?: true;
-  nativeToolDelegates?: Readonly<
-    Record<string, import("../agents/native-tool-delegation.js").NativeToolDelegateBinding>
-  >;
-  nativeToolAuthority?: readonly string[] | null;
   excludedToolNames?: string[];
   toolSurfacePresentation?: AgentToolSurfacePresentation;
   toolBindings?: Readonly<Record<string, unknown>>;
@@ -407,7 +403,6 @@ export function activateMcpLoopbackClientGrantCapture(params: {
     admissionClosed: params.admissionClosed,
     context: {
       ...grant.context,
-      ...(grant.context.nativeToolDelegates ? { nativeToolAuthority: null } : {}),
       ...(grant.context.nativeCronCreatorToolAllowlist !== undefined
         ? { nativeCronCreatorToolAllowlist: null }
         : {}),
@@ -441,8 +436,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
         !authority ||
         !admission ||
         !isMcpLoopbackClientGrantCurrent(activeGrant, authority) ||
-        (activeGrant.context.nativeCronCreatorToolAllowlist === undefined &&
-          !activeGrant.context.nativeToolDelegates)
+        activeGrant.context.nativeCronCreatorToolAllowlist === undefined
       ) {
         return false;
       }
@@ -450,12 +444,7 @@ export function activateMcpLoopbackClientGrantCapture(params: {
         ...activeGrant,
         context: {
           ...activeGrant.context,
-          ...(activeGrant.context.nativeCronCreatorToolAllowlist !== undefined
-            ? { nativeCronCreatorToolAllowlist: toolNames === null ? null : [...toolNames] }
-            : {}),
-          ...(activeGrant.context.nativeToolDelegates
-            ? { nativeToolAuthority: toolNames === null ? null : [...toolNames] }
-            : {}),
+          nativeCronCreatorToolAllowlist: toolNames === null ? null : [...toolNames],
         },
       };
       replaceMcpLoopbackClientGrant(activeGrant);

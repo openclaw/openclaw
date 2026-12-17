@@ -437,30 +437,6 @@ export function resolveClaudeCliExecutionArgs(
         preserveSlashCommands: context.controlOperation === "compact",
       })
     : executionArgs;
-  if (context.executionMode === "native-tool") {
-    if (
-      !Number.isSafeInteger(context.nativeToolMaxTurns) ||
-      (context.nativeToolMaxTurns ?? 0) < 1 ||
-      !context.toolAvailability?.native.length ||
-      context.toolAvailability.openClaw.length
-    ) {
-      throw new Error("Native tool execution requires a bounded native-only tool selection");
-    }
-    return [
-      ...stripClaudeArgs(resolvedArgs, {
-        bare: CLAUDE_SIDE_QUESTION_BARE_ARGS,
-        value: CLAUDE_SIDE_QUESTION_VALUE_ARGS,
-      }),
-      CLAUDE_NO_SESSION_PERSISTENCE_ARG,
-      CLAUDE_STRICT_MCP_CONFIG_ARG,
-      CLAUDE_MAX_TURNS_ARG,
-      String(context.nativeToolMaxTurns),
-      CLAUDE_ALLOWED_TOOLS_ARG,
-      context.toolAvailability.native.join(","),
-      CLAUDE_PERMISSION_MODE_ARG,
-      "default",
-    ];
-  }
   return options.excludeDynamicSystemPromptSections && context.executionMode !== "side-question"
     ? [...resolvedArgs, CLAUDE_EXCLUDE_DYNAMIC_SYSTEM_PROMPT_SECTIONS_ARG]
     : resolvedArgs;

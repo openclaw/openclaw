@@ -27,7 +27,6 @@ import {
   getGatewayToolCallerIdentity,
 } from "../tools/gateway-caller-context.js";
 import { isClaudeCliBackend } from "./cli-run-settlement.js";
-import { isIsolatedCliExecution } from "./execution-target.js";
 import {
   runClaudeCliAgentTurnWithDiagnostics,
   type ClaudeCliRunDiagnosticLifecycle,
@@ -75,7 +74,7 @@ export async function runWithCliTurn(
           ? resolveSessionStorePathCore(params.config.session?.store, { agentId: sessionOwner })
           : undefined),
       detached: Boolean(
-        isIsolatedCliExecution(params) ||
+        params.isolatedCompletion ||
         (params.sessionManager && !params.sessionManager.getSessionTarget()),
       ),
     },

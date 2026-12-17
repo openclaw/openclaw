@@ -135,11 +135,6 @@ describe("Claude CLI adapter equivalence", () => {
     });
   });
 
-  it("uses controlled execution for delegated native tools", async () => {
-    const prepared = await prepare(backend, { executionMode: "native-tool" });
-    expect(prepared?.executeV2).toBeTypeOf("function");
-  });
-
   it("builds Claude Code's native manual compaction command", () => {
     const manualCompaction = backend.manualCompaction;
     const compactingStatus = { type: "system", subtype: "status", status: "compacting" };
@@ -528,34 +523,4 @@ describe("normalizeClaudeBackendConfig", () => {
     expect(prepared.env).not.toHaveProperty("ANTHROPIC_API_KEY");
     await expectSecretDestroyed(prepared);
   });
-});
-
-it("bounds native delegated execution without enabling MCP or weakening tool-free completions", () => {
-  const base = {
-    workspaceDir: "/tmp/native-search",
-    provider: "claude-cli",
-    modelId: "fixture-model",
-    useResume: false,
-    baseArgs: [...(backend.config.args ?? [])],
-  };
-  const args = resolveClaudeCliExecutionArgs({
-    ...base,
-    executionMode: "native-tool",
-    nativeToolMaxTurns: 2,
-    toolAvailability: { native: ["WebSearch"], openClaw: [] },
-  });
-  const value = (flag: string) => args[args.indexOf(flag) + 1];
-  expect(value("--tools")).toBe("WebSearch");
-  expect(value("--allowedTools")).toBe("WebSearch");
-  expect(value("--disallowedTools")).toContain("mcp__*");
-  expect(value("--max-turns")).toBe("2");
-  expect(value("--setting-sources")).toBe("");
-  expect(args).toContain("--no-session-persistence");
-  const completion = resolveClaudeCliExecutionArgs({
-    ...base,
-    executionMode: "side-question",
-    toolAvailability: { native: [], openClaw: [] },
-  });
-  expect(completion[completion.indexOf("--tools") + 1]).toBe("");
-  expect(completion[completion.indexOf("--max-turns") + 1]).toBe("1");
 });

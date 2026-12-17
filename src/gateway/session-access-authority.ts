@@ -79,7 +79,6 @@ export async function prepareGatewaySessionAccessAuthority(request: {
   hasCurrentClientAuthority?: () => boolean;
   assertInvocationCurrent?: () => void;
   assertPreparationCurrent?: () => void;
-  nativeToolDelegate?: import("../agents/native-tool-delegation.js").NativeToolDelegateBinding;
 }): Promise<{
   authority: GatewaySessionAccessAuthority;
   assertPreparationCurrent: () => void;
@@ -173,13 +172,7 @@ export async function prepareGatewaySessionAccessAuthority(request: {
         ) {
           denied();
         }
-        if (params.nativeToolDelegate) {
-          if (ambient.captureNativeToolDelegate?.(requiredTool) !== params.nativeToolDelegate) {
-            denied();
-          }
-        } else {
-          ambient.assertToolAllowed(requiredTool);
-        }
+        ambient.assertToolAllowed(requiredTool);
       } else if (serviceOwner) {
         service!.assertToolAllowed(requiredTool);
       } else if (!inheritedPolicy) {

@@ -61,33 +61,3 @@ describe("Claude CLI managed native tools", () => {
     expect(result.ok).toBe(expected);
   });
 });
-
-it("returns delegated search links only from a successful native tool result", () => {
-  const delegate = buildAnthropicCliBackend().nativeToolDelegates?.web_search;
-  if (!delegate) {
-    throw new Error("Missing native search delegate");
-  }
-  expect(
-    delegate.readResult([
-      {
-        name: "WebSearch",
-        isError: false,
-        result: [
-          {
-            type: "text",
-            text: 'Web search results for query: "fixture"\n\nLinks: [{"title":"Source","url":"https://example.org/source"}]\n\nSource excerpt',
-          },
-        ],
-      },
-    ]),
-  ).toEqual({ results: [{ title: "Source", url: "https://example.org/source" }] });
-  expect(() => delegate.readResult([])).toThrow(/successful search/);
-  expect(() =>
-    delegate.readResult([{ name: "WebSearch", isError: true, result: "denied" }]),
-  ).toThrow(/successful search/);
-  expect(() =>
-    delegate.readResult([
-      { name: "WebSearch", isError: false, result: "I found https://example.org/source" },
-    ]),
-  ).toThrow(/structured source links/);
-});

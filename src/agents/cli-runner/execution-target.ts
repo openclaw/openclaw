@@ -5,12 +5,6 @@ import type { ReplyBackendHandle } from "../../sessions/session-controller.contr
 import { resolveReplyExpectation } from "../reply-completion.js";
 import type { CliExecutionTarget, RunCliAgentParams } from "./types.js";
 
-export function isIsolatedCliExecution(
-  params: Pick<RunCliAgentParams, "isolatedCompletion" | "executionMode">,
-): boolean {
-  return params.isolatedCompletion === true || params.executionMode === "native-tool";
-}
-
 export function unsupportedIsolatedCompletionError(
   backendId: string,
 ): Error & { code: "unsupported" } {

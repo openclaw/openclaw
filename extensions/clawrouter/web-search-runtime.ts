@@ -6,9 +6,6 @@ import {
   readProviderJsonResponse,
 } from "openclaw/plugin-sdk/provider-http";
 import {
-  buildResponsesSearchRequest,
-  buildResponsesSearchPayload,
-  requireResponsesSearchTextAndCitations,
   externalContentStamp,
   nativeWebSearchCodecs,
   readPositiveIntegerParam,
@@ -48,16 +45,8 @@ export async function searchClawRouter(
   execution?.signal?.throwIfAborted();
   execution?.assertCurrent?.();
   const cfg = ctx.config ?? {};
-  const selected =
-    execution?.nativeSearch && execution.modelSelection?.provider === "clawrouter"
-      ? execution.modelSelection
-      : undefined;
   const auth = await resolveApiKeyForProvider({
     provider: "clawrouter",
-    profileId: selected?.authProfileId,
-    lockedProfile: Boolean(selected?.authProfileId),
-    allowAuthProfileFallback: !selected,
-    modelId: selected?.model,
     cfg,
     agentDir: ctx.agentDir,
     signal: execution?.signal,
@@ -72,25 +61,6 @@ export async function searchClawRouter(
     signal: execution?.signal,
   });
   const offer = offers.find((candidate) => {
-    if (selected) {
-      const native = asOptionalRecord(candidate.model?.nativeCapabilities);
-      const responses = asOptionalRecord(asOptionalRecord(native?.endpoints)?.responses);
-      return (
-        (!selected.api || selected.api === "openai-responses") &&
-        (!selected.baseUrl ||
-          candidate.url === `${selected.baseUrl.replace(/\/$/u, "")}/responses`) &&
-        candidate.requestFormat === "openai.responses" &&
-        candidate.responseFormat === "openai.responses" &&
-        candidate.methods.includes("POST") &&
-        (candidate.routeKind === "native" || candidate.routeKind === "manifest") &&
-        (candidate.model?.id === selected.model ||
-          `${candidate.providerId}/${String(candidate.model?.id)}` === selected.model) &&
-        typeof candidate.model?.upstream === "string" &&
-        Array.isArray(responses?.hostedTools) &&
-        responses.hostedTools.includes("web_search") &&
-        candidate.hostedToolAdmission?.web_search === "admitted"
-      );
-    }
     if (isClawRouterXaiSearchOffer(candidate)) {
       return true;
     }
@@ -117,20 +87,7 @@ export async function searchClawRouter(
     throw new Error("ClawRouter Perplexity search accepts at most 8192 UTF-8 query bytes");
   }
   const request = xaiSearch
-    ? selected
-      ? {
-          url: offer.url,
-          body: {
-            ...buildResponsesSearchRequest({
-              model: String(offer.model?.upstream),
-              inputText: query,
-              tools: [{ type: "web_search" }],
-            }),
-            tool_choice: { type: "web_search" },
-            max_tool_calls: 1,
-          },
-        }
-      : prepareClawRouterXaiSearch(offer, query)
+    ? prepareClawRouterXaiSearch(offer, query)
     : codec?.request(offer.url, query, count);
   if (!request) {
     throw new Error("ClawRouter search has no supported request codec");
@@ -181,29 +138,6 @@ export async function searchClawRouter(
     timeoutMs();
     execution?.signal?.throwIfAborted();
     execution?.assertCurrent?.();
-    if (xaiSearch && selected) {
-      if (
-        payload?.status !== "completed" ||
-        payload.model !== offer.model?.upstream ||
-        payload.error != null ||
-        payload.incomplete_details != null ||
-        !Array.isArray(payload.output) ||
-        !payload.output.some(
-          (item) =>
-            asOptionalRecord(item)?.type === "web_search_call" &&
-            asOptionalRecord(item)?.status === "completed",
-        )
-      ) {
-        throw new Error("ClawRouter native search did not complete on the selected model");
-      }
-      return buildResponsesSearchPayload({
-        query,
-        provider: "clawrouter",
-        model: selected.model,
-        tookMs: Date.now() - startedAt,
-        ...requireResponsesSearchTextAndCitations(payload, "ClawRouter web search", 20_000),
-      });
-    }
     if (xaiSearch) {
       return readClawRouterXaiSearch(payload, query, Date.now() - startedAt);
     }

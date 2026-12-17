@@ -39,14 +39,7 @@ type WebSearchProviderContext = {
 export type WebSearchProviderToolExecutionContext = {
   signal?: AbortSignal;
   assertCurrent?: () => void;
-  nativeSearch?: true;
-  modelSelection?: {
-    provider: string;
-    model: string;
-    authProfileId?: string;
-    api?: string;
-    baseUrl?: string;
-  };
+  modelSelection?: { provider: string; model: string; authProfileId?: string };
 };
 
 type WebFetchProviderContext = {

@@ -31,7 +31,6 @@ import {
   resolveClaudeCliThinkingEnv,
 } from "./cli-shared.js";
 import { appendClaudeCliToolNamingGuidance } from "./cli-tool-naming.js";
-import { claudeNativeToolDelegates } from "./native-tool-delegates.js";
 
 type ClaudeCliAuthCredential =
   | { type: "oauth"; access: string; expires: number }
@@ -211,7 +210,6 @@ export function buildAnthropicCliBackend(
     projectNativeToolAuthority: projectClaudeNativeToolAuthority,
     resolveManagedNativeTools: resolveClaudeManagedNativeTools,
     nativeToolSearch: "ToolSearch",
-    nativeToolDelegates: claudeNativeToolDelegates,
     sideQuestionToolMode: "disabled",
     ownsNativeCompaction: true,
     manualCompaction: {
@@ -277,8 +275,7 @@ export function buildAnthropicCliBackend(
         const authInput = resolveClaudeCliAuthInput(credentialContext.authCredential, isOAuthToken);
         const isolatedCompletion = credentialContext.isolatedCompletionPrompt !== undefined;
         const cliExecution =
-          !isolatedCompletion &&
-          (context.executionMode === "agent" || context.executionMode === "native-tool")
+          !isolatedCompletion && context.executionMode === "agent"
             ? {
                 async *executeV2(executionContext: CliBackendExecuteContextV2) {
                   const { executeClaudeCli } = await import("./cli.runtime.js");

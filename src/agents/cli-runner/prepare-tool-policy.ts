@@ -76,50 +76,23 @@ export async function resolveCliRuntimeToolPolicy(input: {
     };
   }
   const requesterSessionKey = params.sessionKey ?? input.policySessionKey;
-  const requesterCapabilities =
+  const requesterPolicy =
     params.disableTools === true || params.trustedInternalHandoff
       ? undefined
-      : await prepareConversationCapabilityProfile({
-          ...params,
-          agentId: input.policyAgentId,
-          sessionKey: input.policySessionKey,
-          sandboxSessionKey: requesterSessionKey,
-          preparedSessionEntry:
-            params.sessionEntry && requesterSessionKey
-              ? { sessionKey: requesterSessionKey, entry: params.sessionEntry }
-              : undefined,
-          modelProvider: params.modelProvider ?? params.provider,
-          modelId: params.model,
-        });
-  const requesterPolicy = requesterCapabilities?.policy;
-  if (params.executionMode === "native-tool") {
-    const native = params.cliToolAvailability?.native;
-    const names = native && input.projectNativeToolAuthority?.(native);
-    if (
-      !input.canEnforceExactToolAvailability ||
-      !native?.length ||
-      params.cliToolAvailability?.openClaw.length ||
-      params.disableTools ||
-      !requesterCapabilities ||
-      !names?.length ||
-      names.some(
-        (name) =>
-          !isConversationToolAllowed(requesterCapabilities, name) ||
-          (params.toolExecutionAllow !== undefined &&
-            applyEmbeddedAttemptToolsAllow([{ name }], copyToolAllowlist(params.toolExecutionAllow))
-              .length === 0) ||
-          (name === "web_search" && params.toolOverrides?.webSearch === false),
-      )
-    ) {
-      throw new Error("Native tool execution is not allowed by the admitted conversation policy");
-    }
-    return {
-      params,
-      runtimeToolsAllowPolicy: undefined,
-      managedNativeTools: [],
-      nativeExecutionTools: native.filter((name) => !isClaudeServerSideTool(input.backendId, name)),
-    };
-  }
+      : (
+          await prepareConversationCapabilityProfile({
+            ...params,
+            agentId: input.policyAgentId,
+            sessionKey: input.policySessionKey,
+            sandboxSessionKey: requesterSessionKey,
+            preparedSessionEntry:
+              params.sessionEntry && requesterSessionKey
+                ? { sessionKey: requesterSessionKey, entry: params.sessionEntry }
+                : undefined,
+            modelProvider: params.modelProvider ?? params.provider,
+            modelId: params.model,
+          })
+        ).policy;
   const senderRestricted = requesterPolicy?.inheritedToolPolicySource === "sender";
   const delegatedExecution = Boolean(requesterPolicy?.delegatedToolPolicy);
   const workspaceOnly =

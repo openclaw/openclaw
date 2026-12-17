@@ -46,7 +46,7 @@ import type { CliEventHandlers } from "./execute-events.js";
 import { createCliAbortError, executeNodeClaudeRun } from "./execute-node-claude.js";
 import { executePluginOwnedProcess } from "./execute-plugin.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
-import { attachCliReplyBackend, isIsolatedCliExecution } from "./execution-target.js";
+import { attachCliReplyBackend } from "./execution-target.js";
 import {
   createCliExitFailoverError,
   createCliFailoverError,
@@ -235,7 +235,7 @@ export async function executeCliProcess(params: {
     hasJsonlOutput &&
     runParams.publishContext &&
     !runParams.sessionManager &&
-    !isIsolatedCliExecution(runParams) &&
+    !runParams.isolatedCompletion &&
     runParams.executionMode !== "side-question"
       ? createCliContextPublisher(runParams.publishContext)
       : undefined;

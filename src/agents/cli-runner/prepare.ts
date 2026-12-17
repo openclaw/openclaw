@@ -137,7 +137,6 @@ import { getCliLiveSessionGeneration } from "./cli-live-session-registry.js";
 import { resolveCliSessionId } from "./cli-run-recovery.js";
 import { prepareCliContextEngine } from "./context-engine-turn.js";
 import {
-  isIsolatedCliExecution,
   resolveCliExecutionTarget,
   retainCliPluginExecutionConsumer,
   unsupportedIsolatedCompletionError,
@@ -259,13 +258,10 @@ async function prepareCliRunContextWithinReadFence(
   const { started, startedMonotonicMs } = captureCliRunStartTime();
   const executionMode = params.executionMode ?? "agent";
   const isSideQuestion = executionMode === "side-question";
-  const isNativeTool = executionMode === "native-tool";
   const isControlOperation = params.controlOperation !== undefined;
-  const skipsTurnPreparation = isSideQuestion || isNativeTool || isControlOperation;
+  const skipsTurnPreparation = isSideQuestion || isControlOperation;
   const skipsTurnPrefix =
-    isSideQuestion ||
-    isNativeTool ||
-    (isControlOperation && params.sessionEntry?.execHost === "node");
+    isSideQuestion || (isControlOperation && params.sessionEntry?.execHost === "node");
   const runtimeChatType = params.chatType ?? params.sessionEntry?.chatType;
   const workspaceResolution = resolveRunWorkspaceDir({
     workspaceDir: params.workspaceDir,
@@ -293,7 +289,7 @@ async function prepareCliRunContextWithinReadFence(
       }),
     };
   }
-  if (!isIsolatedCliExecution(params) && !isControlOperation && !params.sessionManager) {
+  if (!params.isolatedCompletion && !isControlOperation && !params.sessionManager) {
     await waitForSessionMaintenance(params.sessionKey ?? params.sessionId);
   }
   const policySessionKey = params.runtimePolicySessionKey ?? params.sessionKey;
@@ -982,9 +978,6 @@ async function prepareCliRunContextWithinReadFence(
     hostOwnedTools,
     nativeAuthorityAllowed: localTurnPrefix,
     projectNativeToolAuthority: backendResolved.projectNativeToolAuthority,
-    nativeToolDelegates: backendResolved.nativeToolDelegates,
-    backendId: backendResolved.id,
-    authProfileId: effectiveAuthProfileId,
   });
   if (params.cliToolAvailability && projectedTools.some((tool) => boundToolOperations(tool))) {
     params = {
@@ -1233,7 +1226,6 @@ async function prepareCliRunContextWithinReadFence(
       authProfileId: effectiveAuthProfileId,
       executionMode,
       toolAvailability: params.cliToolAvailability,
-      nativeToolMaxTurns: params.nativeToolMaxTurns,
       env: preparedBackend.env,
       ...(params.isolatedCompletion
         ? {
@@ -1278,11 +1270,6 @@ async function prepareCliRunContextWithinReadFence(
     params.assertCurrent?.();
     if (params.isolatedCompletion && preparedExecution?.isolatedCompletionEnforced !== true) {
       throw unsupportedIsolatedCompletionError(backendResolved.id);
-    }
-    if (isNativeTool && !preparedExecution?.executeV2) {
-      throw new AgentHarnessToolPolicyError(
-        `CLI backend ${backendResolved.id} cannot enforce delegated native tool calls`,
-      );
     }
     if (
       params.cliToolAvailability &&
@@ -1539,10 +1526,9 @@ async function prepareCliRunContextWithinReadFence(
     const historyIdentity = { credential: authCredential, preparedBackend: preparedBackendFinal };
     const forkSource =
       isClaudeCli && params.sessionManager ? params.cliForkHistorySource : undefined;
-    const cliHistoryAdmission =
-      !isSideQuestion && !isNativeTool
-        ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
-        : undefined;
+    const cliHistoryAdmission = !isSideQuestion
+      ? await admitCliHistoryAccount(historyParams, historyIdentity, forkSource)
+      : undefined;
     if (forkSource && !cliHistoryAdmission?.replaysHistory && params.controlOperation !== "fork") {
       throw new Error(CLI_FORK_HISTORY_REFUSAL);
     }
@@ -1671,7 +1657,7 @@ async function prepareCliRunContextWithinReadFence(
               buildCurrentTurnInstructions(extraPrompt.turn),
             ]
           : params.runtimeContextFragments,
-        sessionTarget: isIsolatedCliExecution(params) ? undefined : cliHistoryAdmission?.target,
+        sessionTarget: params.isolatedCompletion ? undefined : cliHistoryAdmission?.target,
         context: [promptBuildHookResult?.appendContext, authorizedPromptBuildResult?.appendContext],
       }));
       params.assertCurrent?.();

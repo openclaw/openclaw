@@ -14,8 +14,6 @@ describe("registered ClawRouter web search over HTTP", () => {
   let baseUrl: string;
   let releasePort: () => Promise<void>;
   let eligible = true;
-  let nativeSearch = false;
-  let nativeSearchStatus = "completed";
   let routeKind = "native";
   let format = "tavily.search";
   let responseFormat: string | undefined;
@@ -103,9 +101,7 @@ describe("registered ClawRouter web search over HTTP", () => {
         auth: request.headers.authorization,
         body: body.length ? JSON.parse(body.toString()) : undefined,
       });
-      const selected = nativeSearch
-        ? { id: "xai", path: "/responses", method: "POST", row: {} }
-        : fixture();
+      const selected = fixture();
       const results = [
         { title: "Synthetic result", url: "https://example.com/search", ...selected.row },
         { title: "Unsafe link", url: "javascript:alert(1)", ...selected.row },
@@ -122,36 +118,20 @@ describe("registered ClawRouter web search over HTTP", () => {
                     allowed: true,
                     executable: true,
                     nativeBaseUrl: `/v1/native/${selected.id}`,
-                    models: nativeSearch
-                      ? [
-                          {
-                            id: "grok-fixture",
-                            upstream: "grok-fixture",
-                            nativeCapabilities: {
-                              version: "clawrouter.native-capabilities.v1",
-                              endpoints: { responses: { hostedTools: ["web_search"] } },
-                            },
-                          },
-                        ]
-                      : [],
+                    models: [],
                     routes: [
                       {
-                        endpoint: nativeSearch ? "responses" : "search",
+                        endpoint: "search",
                         path: selected.path,
                         methods: methods ?? [selected.method],
-                        requestFormat: nativeSearch ? "openai.responses" : format,
-                        responseFormat: nativeSearch
-                          ? "openai.responses"
-                          : (responseFormat ?? format),
+                        requestFormat: format,
+                        responseFormat: responseFormat ?? format,
                       },
                     ],
                     offers: [
                       {
-                        endpoint: nativeSearch ? "responses" : "search",
-                        modelId: nativeSearch ? "grok-fixture" : null,
-                        ...(nativeSearch
-                          ? { hostedToolAdmission: { web_search: "admitted" } }
-                          : {}),
+                        endpoint: "search",
+                        modelId: null,
                         eligible,
                         affordability: "request-dependent",
                         transport: "http",
@@ -165,29 +145,9 @@ describe("registered ClawRouter web search over HTTP", () => {
                   },
                 ],
               }
-            : nativeSearch
-              ? {
-                  status: "completed",
-                  model: "grok-fixture",
-                  output: [
-                    { type: "web_search_call", status: nativeSearchStatus },
-                    {
-                      type: "message",
-                      content: [
-                        {
-                          type: "output_text",
-                          text: "Grounded fixture",
-                          annotations: [
-                            { type: "url_citation", url: "https://example.org/native" },
-                          ],
-                        },
-                      ],
-                    },
-                  ],
-                }
-              : format === "brave.search"
-                ? { web: { results } }
-                : { results },
+            : format === "brave.search"
+              ? { web: { results } }
+              : { results },
         ),
       );
     })().catch(() => {
@@ -211,8 +171,6 @@ describe("registered ClawRouter web search over HTTP", () => {
   beforeEach(() => {
     calls.length = 0;
     eligible = true;
-    nativeSearch = false;
-    nativeSearchStatus = "completed";
     routeKind = "native";
     format = "tavily.search";
     responseFormat = undefined;
@@ -249,16 +207,7 @@ describe("registered ClawRouter web search over HTTP", () => {
   )("executes $id through the advertised $kind model-less offer", async (entry) => {
     routeKind = entry.kind;
     format = `${entry.id}.search`;
-    const result = await tool().execute(
-      { query: "synthetic query", count: 2 },
-      {
-        modelSelection: {
-          provider: "clawrouter",
-          model: "chat-without-hosted-search",
-          authProfileId: "clawrouter:selected",
-        },
-      },
-    );
+    const result = await tool().execute({ query: "synthetic query", count: 2 });
     expect(result).toMatchObject({
       provider: "clawrouter",
       count: 1,
@@ -310,46 +259,6 @@ describe("registered ClawRouter web search over HTTP", () => {
     expect(authRuntime.resolveApiKeyForProvider).toHaveBeenCalledWith(
       expect.objectContaining({ provider: "clawrouter" }),
     );
-  });
-
-  it("keeps native delegated search on its selected router model and account", async () => {
-    nativeSearch = true;
-    const modelSelection = {
-      provider: "clawrouter",
-      model: "xai/grok-fixture",
-      authProfileId: "clawrouter:selected",
-    };
-    const result = await tool().execute(
-      { query: "fixture" },
-      { modelSelection, nativeSearch: true },
-    );
-    expect(result).toMatchObject({
-      provider: "clawrouter",
-      model: "xai/grok-fixture",
-      citations: ["https://example.org/native"],
-    });
-    expect(calls.at(-1)).toMatchObject({
-      path: "/v1/native/xai/responses",
-      body: { model: "grok-fixture", tools: [{ type: "web_search" }], max_tool_calls: 1 },
-    });
-    expect(authRuntime.resolveApiKeyForProvider).toHaveBeenCalledWith(
-      expect.objectContaining({
-        profileId: "clawrouter:selected",
-        lockedProfile: true,
-        allowAuthProfileFallback: false,
-      }),
-    );
-    await expect(
-      tool().execute(
-        { query: "fixture" },
-        { modelSelection: { ...modelSelection, model: "xai/another-model" }, nativeSearch: true },
-      ),
-    ).rejects.toThrow(/no eligible search offer/);
-    expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
-    nativeSearchStatus = "failed";
-    await expect(
-      tool().execute({ query: "fixture" }, { modelSelection, nativeSearch: true }),
-    ).rejects.toThrow("did not complete on the selected model");
   });
 
   it("rejects mismatched native formats and methods before dispatch", async () => {

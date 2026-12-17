@@ -289,12 +289,7 @@ execution environment needs a task admitted for that scope.
   kept, the turn's OpenClaw tools leave out the managed `web_search`, so a
   credential configured for something else (for example a Google key for Gemini
   models or voice) does not replace native search, and the agent sees one search
-  tool. Tools that delegate search, such as Deep Research, use a separate bounded
-  native search worker with the conversation's selected model and account. The
-  managed search tool stays hidden from the model and cannot be called directly
-  over its MCP bridge. Tool policy, search switches, cancellation, and delegated
-  operation limits still apply. Tool-free completions remain tool-free.
-  A pinned provider replaces `WebSearch` with OpenClaw's `web_search`. A
+  tool. A pinned provider replaces `WebSearch` with OpenClaw's `web_search`. A
   session that turns web search off drops it from its next turn.
   Verified child completions keep the definition but refuse `WebSearch` calls,
   because a completion's requester cap is checked per OpenClaw tool call and a

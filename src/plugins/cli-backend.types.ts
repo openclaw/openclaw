@@ -76,7 +76,6 @@ export type CliBackendPrepareExecutionContext = {
   authProfileId?: string;
   executionMode?: CliBackendExecutionMode;
   toolAvailability?: CliBackendToolAvailability;
-  nativeToolMaxTurns?: number;
   env?: Readonly<Record<string, string>>;
 };
 
@@ -93,16 +92,7 @@ export type CliBackendPreparedExecution = {
 
 export type CliBackendThinkingLevel = ModelThinkingLevel | "adaptive";
 
-export type CliBackendExecutionMode = "agent" | "side-question" | "native-tool";
-
-export type CliBackendNativeToolDelegate = {
-  nativeTools: readonly string[];
-  maxTurns: number;
-  prepare: (args: Record<string, unknown>) => { prompt: string; systemPrompt: string };
-  readResult: (
-    results: readonly { name: string; isError: boolean; result?: unknown }[],
-  ) => Record<string, unknown>;
-};
+export type CliBackendExecutionMode = "agent" | "side-question";
 
 export type CliBackendToolAvailability = {
   native: readonly string[];
@@ -218,7 +208,6 @@ export type CliBackendExecuteContext = {
   timeoutMs: number;
   executionMode?: CliBackendExecutionMode;
   toolAvailability?: CliBackendToolAvailability;
-  nativeToolMaxTurns?: number;
   liveSession?: CliBackendLiveSessionCapability;
   registerMessageInjection?: (injection: CliBackendMessageInjection) => void;
   registerTurnInterrupt?: (interrupt: CliBackendTurnInterrupt) => void;
@@ -440,7 +429,6 @@ type CliBackendPluginBase = {
   toolAvailabilityEnforcement?: CliBackendToolAvailabilityEnforcement;
   projectNativeToolAuthority?: (nativeTools: readonly string[]) => readonly string[];
   nativeToolSearch?: string;
-  nativeToolDelegates?: Readonly<Record<string, CliBackendNativeToolDelegate>>;
   resolveManagedNativeTools?: (ctx: {
     config?: OpenClawConfig;
     agentId: string;

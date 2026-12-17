@@ -39,7 +39,6 @@ export type ResolvedCliBackend = Pick<
   | "projectNativeToolAuthority"
   | "resolveManagedNativeTools"
   | "nativeToolSearch"
-  | "nativeToolDelegates"
   | "nativeToolMode"
   | "hostOwnedTools"
   | "sideQuestionToolMode"
@@ -312,7 +311,6 @@ export function resolveCliBackendConfig(
     projectNativeToolAuthority: backend.projectNativeToolAuthority,
     resolveManagedNativeTools: backend.resolveManagedNativeTools,
     nativeToolSearch: backend.nativeToolSearch,
-    nativeToolDelegates: backend.nativeToolDelegates,
     nativeToolMode: backend.nativeToolMode,
     hostOwnedTools: backend.hostOwnedTools,
     sideQuestionToolMode: backend.sideQuestionToolMode,

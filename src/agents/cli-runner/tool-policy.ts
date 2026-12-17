@@ -1,5 +1,4 @@
 import type { ResolvedCliBackend } from "../cli-backends.js";
-import { isToolExecutionAllowed } from "../tool-policy-shared.js";
 import { normalizeToolPolicyName, readToolAllowlistIntersection } from "../tool-policy.js";
 import type { RunCliAgentParams } from "./types.js";
 
@@ -23,27 +22,13 @@ export function resolveCliRuntimeToolsAllow(toolsAllow?: string[]): string[] | u
 export function isCliNativeToolCallable(
   run: Pick<
     RunCliAgentParams,
-    "cliToolAvailability" | "trustedInternalHandoff" | "toolExecutionAllow" | "executionMode"
+    "cliToolAvailability" | "trustedInternalHandoff" | "toolExecutionAllow"
   >,
   toolName: string,
   backend: Pick<ResolvedCliBackend, "projectNativeToolAuthority">,
 ): boolean {
   if (run.toolExecutionAllow) {
-    if (run.executionMode !== "native-tool") {
-      return false;
-    }
-    const capabilities = backend.projectNativeToolAuthority?.([toolName]);
-    const restrictions = readToolAllowlistIntersection(run.toolExecutionAllow) ?? [
-      run.toolExecutionAllow,
-    ];
-    if (
-      !capabilities?.length ||
-      !restrictions.every((allow) =>
-        capabilities.every((capability) => isToolExecutionAllowed(allow, capability)),
-      )
-    ) {
-      return false;
-    }
+    return false;
   }
   if (!run.cliToolAvailability) {
     return true;

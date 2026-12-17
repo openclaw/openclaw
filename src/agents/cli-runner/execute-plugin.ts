@@ -56,7 +56,6 @@ function createPluginToolPermissionHandler(params: {
   abortSignal: AbortSignal;
 }): (request: CliBackendToolPermissionRequest) => Promise<CliBackendToolPermissionResult> {
   const run = params.context.params;
-  let nativeToolCallId: string | undefined;
 
   return async (request) => {
     const signal = request.abortSignal
@@ -80,17 +79,6 @@ function createPluginToolPermissionHandler(params: {
     const canonicalToolName = normalizeCliToolName(toolName);
     if (params.context.hostOwnedTools?.includes(canonicalToolName)) {
       return denyTool(`Use OpenClaw ${canonicalToolName}; its native equivalent is unavailable.`);
-    }
-    if (run.executionMode === "native-tool") {
-      if (!request.toolCallId) {
-        return denyTool("OpenClaw denied an untracked delegated native tool call.");
-      }
-      if (nativeToolCallId && nativeToolCallId !== request.toolCallId) {
-        return denyTool(
-          "OpenClaw denied native tool use: this delegated operation already used its call.",
-        );
-      }
-      nativeToolCallId = request.toolCallId;
     }
     const nativeFileTool =
       ["read", "write", "edit"].includes(canonicalToolName) &&
@@ -497,9 +485,6 @@ export async function executePluginOwnedProcess(params: {
         : {}),
       timeoutMs: run.timeoutMs,
       ...(run.executionMode ? { executionMode: run.executionMode } : {}),
-      ...(run.nativeToolMaxTurns !== undefined
-        ? { nativeToolMaxTurns: run.nativeToolMaxTurns }
-        : {}),
       ...(run.cliToolAvailability ? { toolAvailability: run.cliToolAvailability } : {}),
       ...(liveSession ? { liveSession } : {}),
       registerTurnStatus: AsyncLocalStorage.bind((status: CliBackendTurnStatus) => {

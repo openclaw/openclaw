@@ -11,9 +11,7 @@ import {
   createDelegatedToolExecutionAssertion,
   isConversationToolAllowed,
 } from "./conversation-tool-policy-pipeline.js";
-import { applyEmbeddedAttemptToolsAllow } from "./embedded-agent-runner/run/attempt-tool-construction-plan.js";
 import { toolPolicyNames } from "./tool-operation-identity.js";
-import { copyToolAllowlist } from "./tool-policy-shared.js";
 import { normalizeToolPolicyName, toolPolicyRestrictsTools } from "./tool-policy.js";
 import {
   getGatewayToolCallerIdentity,
@@ -52,10 +50,6 @@ export function createCodingToolsGatewayCaller(params: {
     capabilityProfile.policy.requesterPolicySource === "completion-handoff"
       ? options?.trustedInternalHandoff?.settleBatch
       : undefined;
-  const executionAllowed = (name: string) =>
-    options?.toolExecutionAllow === undefined ||
-    applyEmbeddedAttemptToolsAllow([{ name }], copyToolAllowlist(options.toolExecutionAllow))
-      .length > 0;
   const identity =
     options && agentId && sessionKey?.trim()
       ? {
@@ -98,17 +92,8 @@ export function createCodingToolsGatewayCaller(params: {
           receiptAdmissions: settleBatch?.receiptAdmission
             ? [settleBatch.receiptAdmission]
             : undefined,
-          captureNativeToolDelegate: (toolName: string) => {
-            const binding = options.nativeToolDelegates?.[toolName];
-            return binding &&
-              executionAllowed(toolName) &&
-              isConversationToolAllowed(capabilityProfile, toolName)
-              ? binding
-              : undefined;
-          },
           assertToolAllowed: (toolName: string) => {
             if (
-              !executionAllowed(toolName) ||
               !isConversationToolAllowed(
                 capabilityProfile,
                 toolName,

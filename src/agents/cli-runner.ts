@@ -56,7 +56,6 @@ import {
   getCliMessagingDeliveryEvidence,
 } from "./cli-runner/delivery-evidence.js";
 import { resolveCliChildEnv } from "./cli-runner/execution-env.js";
-import { isIsolatedCliExecution } from "./cli-runner/execution-target.js";
 import {
   createCliFailoverError,
   readCliStreamRefusalOutput,
@@ -157,7 +156,7 @@ async function runCliAgentInternal(
   try {
     const target = params.sessionTarget;
     generation =
-      target && !params.sessionManager && !isIsolatedCliExecution(params)
+      target && !params.sessionManager && !params.isolatedCompletion
         ? await acquireCronRootTranscriptLease(
             chatRef({ ...target, sessionKey: params.sessionKey ?? target.sessionKey }),
             {
@@ -276,9 +275,9 @@ async function runPreparedCliAgentOwned(
         }
       : {};
   const resultContext = { context, preparedContextAgentMeta, sessionBindingDisabled };
-  const isolatedExecution = isIsolatedCliExecution(params);
+  const isolatedCompletion = params.isolatedCompletion === true;
   const controlOperation = params.controlOperation !== undefined;
-  const turnSideEffectsDisabled = isolatedExecution || controlOperation;
+  const turnSideEffectsDisabled = isolatedCompletion || controlOperation;
   const hookRunner = turnSideEffectsDisabled ? undefined : getGlobalHookRunner();
   const hasLlmInputHooks = hookRunner?.hasHooks("llm_input") === true;
   const hasLlmOutputHooks = hookRunner?.hasHooks("llm_output") === true;
@@ -507,7 +506,7 @@ async function runPreparedCliAgentOwned(
       !output.yielded &&
       ((replyExpectation === "result-required" &&
         !params.controlOperation &&
-        !(isolatedExecution && params.outputTextPolicy === "strict-visible") &&
+        !(isolatedCompletion && params.outputTextPolicy === "strict-visible") &&
         preparedReply.terminalReply.disposition !== "visible" &&
         !completedFinalSource) ||
         (isRequiredReplyExpectation(replyExpectation) &&
@@ -516,7 +515,7 @@ async function runPreparedCliAgentOwned(
           resolveSourceReplyDelivery(output) === "missing" &&
           !output.toolMediaUrls?.length &&
           !hasCompletionMessageSessionSpawn(output.acceptedSessionSpawns) &&
-          !(isolatedExecution && params.outputTextPolicy === "strict-visible")))
+          !(isolatedCompletion && params.outputTextPolicy === "strict-visible")))
     ) {
       const process = output.diagnostics?.process;
       if (process) {
@@ -589,10 +588,10 @@ async function runPreparedCliAgentOwned(
       historyMessages = await loadCliSessionHistoryMessages(params);
     }
     if (turnSideEffectsDisabled) {
-      const reusableCliSessionId = isolatedExecution
+      const reusableCliSessionId = isolatedCompletion
         ? undefined
         : resolveCliSessionId(context.reusableCliSession);
-      if (!isolatedExecution && !reusableCliSessionId) {
+      if (!isolatedCompletion && !reusableCliSessionId) {
         throw new Error(
           `CLI backend ${context.backendResolved.id} cannot ${params.controlOperation} without a reusable native session.`,
         );

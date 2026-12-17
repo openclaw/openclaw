@@ -41,7 +41,6 @@ import { stripOpenClawMcpToolPrefix } from "../tool-display-call.js";
 import { isToolResultError } from "../tool-result-error.js";
 import { cliAssistantItemId } from "./assistant-identity.js";
 import type { CliToolTracking } from "./execute-tool-tracking.js";
-import { isIsolatedCliExecution } from "./execution-target.js";
 import { normalizeCliToolName } from "./tool-policy.js";
 import { recordCliTrajectoryEvent } from "./trajectory.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -237,9 +236,6 @@ export function createCliEventHandlers(params: {
     const summary = recordToolSummary(event, event.isError);
     const firstTerminal = !summary.terminalObserved;
     summary.terminalObserved = true;
-    if (tracked && firstTerminal && stripOpenClawMcpToolPrefix(event.name) === event.name) {
-      runParams.onNativeToolResult?.(event);
-    }
     const loopbackOutcome = tracked
       ? params.toolTracking.resolveCliLoopbackTerminalOutcome(event.toolCallId)
       : undefined;
@@ -306,7 +302,7 @@ export function createCliEventHandlers(params: {
     if (
       event.name.trim() &&
       firstTerminal &&
-      !isIsolatedCliExecution(runParams) &&
+      !runParams.isolatedCompletion &&
       !loopbackOutcome &&
       stripOpenClawMcpToolPrefix(event.name) === event.name
     ) {

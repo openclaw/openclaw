@@ -496,7 +496,6 @@ export async function runWebSearch(params: RunWebSearchParams): Promise<RunWebSe
             continue;
           }
           const executed = await definition.execute(params.args, {
-            ...(params.nativeSearch ? { nativeSearch: true as const } : {}),
             signal: params.signal,
             ...(params.modelSelection ? { modelSelection: params.modelSelection } : {}),
             ...(assertRequestCurrent ? { assertCurrent: assertRequestCurrent } : {}),

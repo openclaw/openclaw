@@ -105,7 +105,6 @@ export type InternalCodingToolsOptions = OpenClawCodingToolsOptions & {
   assertInvocationCurrent?: () => void;
   prepareHostFileMutation?: HostFileMutationPreparer;
   nativeHarnessExecution?: true;
-  toolExecutionAllow?: readonly string[];
   unverifiedExecutionPolicy?: true;
   pluginExecutionAuthority?: import("./admitted-run-context.js").AdmittedRunOperatorAuthority;
   pluginExecutionSkillsSnapshot?: SkillSnapshot;

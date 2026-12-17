@@ -7,7 +7,6 @@ import type { EmbeddedAgentRunResult } from "../embedded-agent-runner.js";
 import { isFailoverError, isSignalTimeoutReason } from "../failover-error.js";
 import { runAgentCleanupStep } from "../run-cleanup-timeout.js";
 import { settlePreparedCliRun } from "./cli-run-settlement.js";
-import { isIsolatedCliExecution } from "./execution-target.js";
 import { cliBackendLog } from "./log.js";
 import type { ClaudeCliRunDiagnosticLifecycle } from "./run-diagnostics.js";
 import type { PreparedCliRunContext } from "./types.js";
@@ -51,7 +50,7 @@ async function prepareCliTrajectory(
 ): Promise<CliTrajectoryRecorder | null> {
   const { params } = context;
   if (
-    isIsolatedCliExecution(params) ||
+    params.isolatedCompletion ||
     params.controlOperation ||
     params.sessionManager ||
     params.disableTrajectory
