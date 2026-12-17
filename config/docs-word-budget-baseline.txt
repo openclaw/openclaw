@@ -222,14 +222,9 @@ docs/plugins/team-reports.md	39
 docs/plugins/tool-plugins.md	45
 docs/plugins/voice-call/realtime-and-streaming.md	40
 docs/plugins/workboard.md	91
-docs/providers/anthropic.md	73
-docs/providers/clawrouter.md	59
-docs/providers/google.md	47
-docs/providers/llmman.md	58
-docs/providers/openai/models.md	38
-docs/providers/openai/voice-and-speech.md	36
-docs/providers/openrouter.md	34
-docs/providers/xai.md	43
+docs/providers/anthropic.md	41
+docs/providers/llmman.md	37
+docs/providers/xai.md	31
 docs/reference/database-engines.md	98
 docs/reference/database-schemas.md	61
 docs/reference/database-schemas/agent-schema-history.md	75

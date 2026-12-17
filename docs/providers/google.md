@@ -226,14 +226,14 @@ range and accounts for rating spread in Score confidence.
 Both models stay out of chat model pickers and run only on the Gemini Developer
 API, not Vertex AI.
 
-| Rule          | Value                                                                         |
-| ------------- | ----------------------------------------------------------------------------- |
-| Input         | Text, JSON (sent as text), or one inline PNG, JPEG, or WebP image up to 4 MiB |
-| Questions     | Boolean, Choice, and Score with 2 to 255 options                              |
-| Question keys | `[A-Za-z0-9_-]`, up to 64 characters                                          |
+| Rule          | Value                                                                                                        |
+| ------------- | ------------------------------------------------------------------------------------------------------------ |
+| Input         | Text, JSON (sent as text), or one inline PNG, JPEG, or WebP image up to 4 MiB                                |
+| Questions     | Boolean, Choice, and Score with 2 to 255 options                                                             |
+| Question keys | `[A-Za-z0-9_-]`, up to 64 characters                                                                         |
 | Instructions  | Boolean needs instructions or true/false criteria; Choice and Score default to asking which option fits best |
-| Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`               |
-| Price         | $0.10 per million input tokens; no output charge                              |
+| Rejections    | HTTP 400 limit and safety rejections return `unsupported-input`                                              |
+| Price         | $0.10 per million input tokens; no output charge                                                             |
 
 ## Web search
 
@@ -262,12 +262,12 @@ Key precedence: `webSearch.apiKey`, then `GEMINI_API_KEY`, then
 
 ## Image generation
 
-| Setting  | Value                                                                                                                       |
-| -------- | --------------------------------------------------------------------------------------------------------------------------- |
-| Default  | `google/gemini-nano-banana-2.1`                                                                                             |
-| Also     | `google/gemini-nano-banana-3`, `google/gemini-3.1-flash-image`, `google/gemini-3-pro-image`                                 |
-| Generate | Up to 4 images per request                                                                                                  |
-| Edit     | Up to 5 input images (14 on Nano Banana 2.1 and 3)                                                                          |
+| Setting  | Value                                                                                                             |
+| -------- | ----------------------------------------------------------------------------------------------------------------- |
+| Default  | `google/gemini-nano-banana-2.1`                                                                                   |
+| Also     | `google/gemini-nano-banana-3`, `google/gemini-3.1-flash-image`, `google/gemini-3-pro-image`                       |
+| Generate | Up to 4 images per request                                                                                        |
+| Edit     | Up to 5 input images (14 on Nano Banana 2.1 and 3)                                                                |
 | Geometry | `size`, `aspectRatio` (plus `1:4`, `4:1`, `1:8`, `8:1` on Nano Banana 2.1 and 3), `resolution` (`1K`, `2K`, `4K`) |
 
 ```json5
