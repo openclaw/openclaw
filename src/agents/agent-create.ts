@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { applyFreshInstallKnowledge } from "../cli/fresh-install-config.js";
 import { applyAgentBindings, parseBindingSpecs } from "../commands/agents.bindings.js";
 import {
   applyAgentConfig,
@@ -521,7 +522,10 @@ export async function createAgent(params: CreateAgentParams): Promise<CreateAgen
           const bindingResult = bindingParse.bindings.length
             ? applyAgentBindings(nextConfig, bindingParse.bindings)
             : undefined;
-          nextConfig = bindingResult?.config ?? nextConfig;
+          nextConfig = await applyFreshInstallKnowledge(
+            context.snapshot,
+            bindingResult?.config ?? nextConfig,
+          );
 
           await assertRetainedPostgresAgentStores({
             config: nextConfig,

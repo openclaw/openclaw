@@ -6,7 +6,8 @@ records with retained source evidence, journaled writes, and local Git history.
 
 ## Get started
 
-Knowledge is bundled but off by default. Select it as the memory provider:
+Fresh local setup selects Knowledge when the bundled plugin is available.
+To use it on an existing installation, select it as the memory provider.
 
 ```json5
 {

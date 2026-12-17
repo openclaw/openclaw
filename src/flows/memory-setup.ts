@@ -1,3 +1,4 @@
+import { usesKnowledgeMemory } from "../cli/fresh-install-config.js";
 import type { SecretInputMode } from "../commands/onboard-types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretInput } from "../config/types.secrets.js";
@@ -29,8 +30,15 @@ async function closeProvider(provider: EmbeddingProvider): Promise<void> {
 export async function runMemorySetupFlow(
   config: OpenClawConfig,
   prompter: WizardPrompter,
-  opts: { agentDir?: string; secretInputMode?: SecretInputMode } = {},
+  opts: {
+    agentDir?: string;
+    secretInputMode?: SecretInputMode;
+    explicitlyRequested?: boolean;
+  } = {},
 ): Promise<OpenClawConfig> {
+  if (!opts.explicitlyRequested && (await usesKnowledgeMemory(config))) {
+    return config;
+  }
   await prompter.note(
     "Embeddings add semantic memory search. Choose a cloud provider or a running local Ollama/LM Studio server. This check sends only synthetic text, does not index memory or download models, and may load an already-downloaded model. Stored OAuth access depends on the account and model. Skipping keeps your current settings.",
     "Memory search",

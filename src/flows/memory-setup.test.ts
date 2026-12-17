@@ -494,3 +494,12 @@ it("pins the previous adapter default model and absence of a remote endpoint", a
     remote: { baseUrl: "", apiKey: "***", headers: {} },
   });
 });
+
+it("offers embeddings with Knowledge only when the user opens Memory", async () => {
+  const prompts = prompter({ confirms: [false] });
+  const config = { plugins: { slots: { memory: "knowledge" } } };
+  await runMemorySetupFlow(config, prompts);
+  expect(prompts.confirm).not.toHaveBeenCalled();
+  await runMemorySetupFlow(config, prompts, { explicitlyRequested: true });
+  expect(prompts.confirm).toHaveBeenCalledOnce();
+});

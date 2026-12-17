@@ -10,6 +10,7 @@ import { loadAuthProfileStoreWithoutExternalProfilesAsync } from "../agents/auth
 import { resolveCliRuntimeCanonicalProvider } from "../agents/cli-backends.js";
 import { findModelInCatalog } from "../agents/model-catalog-lookup.js";
 import { loadManifestModelCatalog } from "../agents/model-catalog.js";
+import { applyFreshInstallKnowledge } from "../cli/fresh-install-config.js";
 import {
   ANTHROPIC_API_DEFAULT_MODEL_REF,
   CLAUDE_CLI_DEFAULT_MODEL_REF,
@@ -361,7 +362,8 @@ async function verifyAndActivateCandidate(
           ? { requested: params.nativeSessionCatalogsEnabled }
           : {}),
       });
-  const prepared =
+  const prepared = await applyFreshInstallKnowledge(
+    snapshot,
     catalogPreference === undefined
       ? staged.config
       : applySetupNativeSessionCatalogPreference({
@@ -369,7 +371,8 @@ async function verifyAndActivateCandidate(
           enabled: catalogPreference,
           onlyUnset: params.automaticSetup === true,
           workspaceDir: ctx.workspace,
-        });
+        }),
+  );
   const patchOptions = {
     mergeObjectArraysById: Object.entries(prepared.models?.providers ?? {}).every(
       ([id, provider]) =>
