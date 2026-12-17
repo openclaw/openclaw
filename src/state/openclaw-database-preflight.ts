@@ -132,7 +132,7 @@ export async function assertOpenClawDatabasesReady(
     [
       ...(canary ? listAgentDatabaseAdmissionRefusals({ env: options.env }) : []),
       ...(schemas.agentRefusals ?? []),
-    ].map((refusal) => [refusal.agentId, refusal]),
+    ].map((refusal) => [[refusal.agentId, ...refusal.paths, refusal.reason].join("\0"), refusal]),
   );
   for (const refusal of refusals.values()) {
     if (refusal.code === "agent-database-held") {

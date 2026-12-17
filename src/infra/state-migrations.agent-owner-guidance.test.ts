@@ -1,8 +1,10 @@
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import {
   AgentDatabaseAdmissionError,
+  classifyAgentDatabaseFailure,
   createAgentDatabaseInspectionRefusal,
   failsAgentDatabaseReadiness,
   listAgentDatabaseAdmissionRefusals,
@@ -119,6 +121,29 @@ it("fails the update canary on a corrupt leftover agent store", async () => {
   await discoverDatabases(env.OPENCLAW_STATE_DIR, config, env);
   await expect(ready(true)).rejects.toThrow("--session-sqlite-agent ghost");
   await ready(false);
+});
+
+it("fails the update canary on every distinct refusal for one agent", async () => {
+  const env = { OPENCLAW_STATE_DIR: tempDirs.make("agent-database-canary-mixed-") };
+  const pathname = openOpenClawAgentDatabase({ agentId: "main", env }).path;
+  await closeOpenClawAgentDatabaseByPathAsync(pathname, "main");
+  closeOpenClawStateDatabaseForTest();
+  invalidateOpenClawAgentDatabaseIntegrityBeforeMutation(pathname);
+  const writer = new DatabaseSync(pathname);
+  writer.prepare("UPDATE schema_meta SET agent_id = ? WHERE meta_key = 'primary'").run("foreign");
+  writer.close();
+  const malformed = Object.assign(new Error("database disk image is malformed"), { errcode: 11 });
+  classifyAgentDatabaseFailure("main", `${env.OPENCLAW_STATE_DIR}/old/main.sqlite`, malformed, {
+    env,
+  });
+  const config = { agents: { entries: { main: {} } } };
+  const canary = withAgentDatabaseStartupAdmission(
+    () => assertOpenClawDatabasesReady({ env, operation: "gateway-startup", config }),
+    { deferInspections: false, updateCanary: true },
+  );
+  await expect(canary).rejects.toThrow(
+    /belongs to agent foreign[\s\S]*is corrupt|is corrupt[\s\S]*belongs to agent foreign/,
+  );
 });
 
 it.each([
