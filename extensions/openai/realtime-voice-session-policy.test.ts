@@ -17,6 +17,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => ({
   fetchWithSsrFGuard: mocks.fetchWithSsrFGuardMock,
 }));
 
+const profileAutoResponse = vi.hoisted(() => vi.fn<() => boolean | undefined>());
 vi.mock("./model-profiles/realtime-conversation.generated.js", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("./model-profiles/realtime-conversation.generated.js")>();
@@ -27,6 +28,12 @@ vi.mock("./model-profiles/realtime-conversation.generated.js", async (importOrig
       voice: "cedar",
       turnDetection: {
         ...actual.OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection,
+        get createResponse() {
+          return (
+            profileAutoResponse() ??
+            actual.OPENAI_REALTIME_CONVERSATION_DEFAULTS.turnDetection.createResponse
+          );
+        },
         threshold: 0.37,
         prefixPaddingMs: 180,
         silenceDurationMs: 720,
@@ -167,6 +174,85 @@ describe("OpenAI conversational turn detection", () => {
     } finally {
       await bridge.close();
     }
+  });
+
+  describe("manual-only profile", () => {
+    beforeEach(() => {
+      profileAutoResponse.mockReturnValue(false);
+    });
+    afterEach(() => {
+      profileAutoResponse.mockReset();
+    });
+
+    it.each([
+      ["OpenAI", {}, undefined, [false]],
+      ["explicit automatic", {}, true, [true, false, true]],
+      ["Azure GA", { azureEndpoint }, undefined, [false]],
+      [
+        "Azure preview",
+        { azureEndpoint, azureApiVersion: "2024-10-01-preview" },
+        undefined,
+        [false],
+      ],
+    ] as const)(
+      "preserves %s response creation after a greeting",
+      async (_, config, autoRespondToAudio, expected) => {
+        const bridge = createNativeBridge({
+          providerConfig: { ...providerConfig, ...config },
+          autoRespondToAudio,
+        });
+        try {
+          const socket = await connectReadyBridge(bridge);
+          bridge.triggerGreeting?.("Say hello.");
+          expect(hasSentEventType(socket, "response.create")).toBe(true);
+          emitServerEvent(socket, { type: "response.done" });
+          const updates = parseSent(socket)
+            .filter((event) => event.type === "session.update")
+            .map(({ session }) => session?.audio?.input?.turn_detection ?? session?.turn_detection);
+          expect(updates.map((vad) => vad?.create_response)).toEqual(expected);
+          for (const vad of updates) {
+            if ("azureEndpoint" in config) {
+              expect(vad).not.toHaveProperty("interrupt_response");
+            } else {
+              expect(vad).toHaveProperty("interrupt_response", true);
+            }
+          }
+        } finally {
+          await bridge.close();
+        }
+      },
+    );
+
+    it("keeps response creation separate from interruption in both browser sessions", async () => {
+      const { broker, createBrowserSession } = createQuicksilverBrowserBrokerFixture();
+      const provider = buildOpenAIRealtimeVoiceProvider({
+        quicksilverBrowserSessionBroker: broker,
+      });
+      mockRealtimeClientSecretResponse();
+      await provider.createBrowserSession?.({ providerConfig });
+      const direct = requireNestedRecord(requireFetchJsonBody(), ["session", "audio", "input"]);
+      expect(direct.turn_detection).toStrictEqual({
+        type: "server_vad",
+        create_response: false,
+        interrupt_response: true,
+      });
+
+      await provider.createBrowserSession?.({
+        providerConfig,
+        clientControl: { owner: "gateway" },
+        gatewayControl: { bindBridge: vi.fn(), bindControl: vi.fn() },
+      });
+      const routed = requireNestedRecord(createBrowserSession.mock.calls[0]?.[0], [
+        "gaSession",
+        "audio",
+        "input",
+      ]);
+      expect(routed.turn_detection).toStrictEqual({
+        ...generatedVad,
+        create_response: false,
+        interrupt_response: true,
+      });
+    });
   });
 
   it("applies request, provider and profile values independently on gateway calls", async () => {

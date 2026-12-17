@@ -25,6 +25,7 @@ import type { ImageContent } from "../llm/types.js";
 import type { MediaFact } from "../media/media-facts.js";
 import type { PromptImageOrderEntry } from "../media/prompt-image-order.js";
 import type { RuntimePluginToolGrant } from "../plugins/runtime/tool-grant.js";
+import type { ToolGrant } from "../shared/tool-grant.js";
 import type { InputProvenance } from "./input-provenance.js";
 import type { ReplyBackendTurnStatus } from "./session-controller.turn-status.types.js";
 import type {
@@ -81,6 +82,8 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   personalToolParticipant?: ReplyTurnParticipantInput;
   inputRequesterDeviceId?: string;
   assertCurrent?: () => void;
+  /** A supervised child's report to its completion owner joins the owner's turn even when narrowed. */
+  childReport?: true;
 };
 
 export type ReplyToolAuthorityRoute = Readonly<{
@@ -118,7 +121,7 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   trustedInternalHandoff?: TrustedSubagentCompletionHandoff;
   scheduledToolPolicy?: ScheduledToolPolicyContext;
   runtimePluginToolGrant?: RuntimePluginToolGrant;
-  toolsAllow?: string[];
+  toolsAllow?: ToolGrant;
   disableTools: boolean;
   traceAuthorized: boolean;
   approvalReviewerDeviceId?: string;

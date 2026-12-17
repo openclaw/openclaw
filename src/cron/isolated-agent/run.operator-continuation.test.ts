@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { readAdmittedRunOperatorAuthority } from "../../agents/admitted-run-context.js";
 import { createOpenClawCodingToolsAsync } from "../../agents/agent-tools.js";
 import { withPreparedEmbeddedGatewayTools } from "../../agents/embedded-agent-runner/run/attempt-gateway-tools.js";
-import { applyEmbeddedAttemptToolsAllow } from "../../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { createAgentRunRestartAbortError } from "../../agents/run-termination.js";
 import { AUTOMATIONS_TOOL_NAME } from "../../agents/tools/automations-tool-name.js";
@@ -45,6 +45,7 @@ import {
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createDeferredCore } from "../../shared/deferred.js";
+import { toolGrantNames } from "../../shared/tool-grant.js";
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { setCanonicalUserProfileRole } from "../../state/user-profile-writes.js";
@@ -608,7 +609,7 @@ it.each([
       },
       async () => {
         expectDefined(getGatewayToolCallerIdentity(), "scheduled caller");
-        const tools = applyEmbeddedAttemptToolsAllow(
+        const tools = applyEmbeddedToolGrant(
           await createOpenClawCodingToolsAsync({
             ...toolDefaults,
             toolConstructionPlan: { ...toolConstructionPlan },
@@ -620,7 +621,7 @@ it.each([
             workspaceDir: params.workspaceDir,
             cwd: params.cwd,
             abortSignal: params.abortSignal,
-            runtimeToolAllowlist: params.toolsAllow,
+            runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
             scheduledToolPolicy: params.scheduledToolPolicy,
             trigger: params.trigger,
             jobId: params.jobId,

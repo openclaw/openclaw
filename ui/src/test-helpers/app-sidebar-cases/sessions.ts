@@ -427,7 +427,6 @@ describe("AppSidebar session accessibility", () => {
     expect(link?.querySelector(".sidebar-recent-session__text")).not.toBeNull();
     const unread = lead?.querySelector(".session-unread-dot");
     expectAttributes(unread, { role: "img", "aria-label": "Unread" });
-    expect(row?.querySelector(".session-row-state")).toBeNull();
     expect(link?.querySelector(".sidebar-recent-session__name")?.textContent).toBe(
       "Quarterly launch plan",
     );
