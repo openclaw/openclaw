@@ -103,11 +103,11 @@ it.skipIf(process.platform === "win32")(
           owner: gatewayOwner,
           providerBaseUrl: "http://127.0.0.1:1",
           nativeWorkerDeviceId: identity.deviceId,
-          mutateConfig: (config) => ({
-            ...config,
+          mutateConfig: (gatewayConfig) => ({
+            ...gatewayConfig,
             models: {
-              ...config.models,
-              providers: { ...config.models?.providers, ...config.models?.providers },
+              ...gatewayConfig.models,
+              providers: { ...gatewayConfig.models?.providers, ...config.models?.providers },
             },
           }),
           command: {
