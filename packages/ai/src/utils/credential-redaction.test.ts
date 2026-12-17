@@ -5,6 +5,31 @@ import {
   redactDiagnosticText,
 } from "./credential-redaction.js";
 
+it("preserves compared string literals without hiding adjacent credentials", () => {
+  for (const policy of [{}, { unbounded: true }]) {
+    for (const input of [
+      'if mode == "mean_token": return score',
+      'elif mode != "mean_token": return score',
+      'if mode ==\t"mean_token": return score',
+      "  if mode == 'mean_token': return score",
+    ]) {
+      expect(project(input, policy)).toBe(input);
+    }
+    for (const input of [
+      'if mode == "mean_token": {"previous_token":"opaque-secret-123"}',
+      'if mode == "mean_token": token="opaque-secret-1234567890"',
+      'if mode == "mean_token": Authorization: Bearer opaque-secret-1234567890',
+      'payload=YWJjZA== "api_key":"opaque-secret-1234567890"',
+    ]) {
+      expect(project(input, policy)).not.toContain("opaque-secret");
+    }
+    expect(project('{"previous_token":"opaque-secret-123"}', policy)).not.toContain(
+      "opaque-secret",
+    );
+  }
+  expect(project("x == data:QUJDRA==")).toBe("[Malformed diagnostic JSON redacted]");
+});
+
 it("redacts parsed diagnostic JSON without probing its records as foreign objects", () => {
   const descriptors = vi.spyOn(Object, "getOwnPropertyDescriptor");
   const headers = vi.spyOn(Headers.prototype, "has");
