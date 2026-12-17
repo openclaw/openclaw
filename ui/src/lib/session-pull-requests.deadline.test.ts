@@ -105,6 +105,32 @@ describe("pull request subscription acknowledgment lifetime", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("coalesces passive updates behind an unsettled acknowledgment and sends only the latest set", async () => {
+    const sidebar = {};
+    store.watch(owner, [key], { foreground: true });
+    for (const row of ["agent:main:p-1", "agent:main:p-2", "agent:main:p-last"]) {
+      store.watch(sidebar, [row], { passive: true });
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(harness.request).toHaveBeenCalledOnce();
+    expect(retired).toEqual([]);
+    acknowledge(0);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(params(1)).toEqual({ sessionKeys: [key], passiveSessionKeys: ["agent:main:p-last"] });
+    acknowledge(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(harness.request).toHaveBeenCalledTimes(2);
+
+    for (const row of ["agent:main:p-a", "agent:main:p-b", "agent:main:p-a"]) {
+      store.watch(sidebar, [row], { passive: true });
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    acknowledge(2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(harness.request).toHaveBeenCalledTimes(3);
+    store.unwatch(sidebar);
+  });
+
   it("retires a lost refresh acknowledgment and retries retained coalesced intent once", async () => {
     await startRefresh();
     for (let hint = 0; hint < 3; hint += 1) {

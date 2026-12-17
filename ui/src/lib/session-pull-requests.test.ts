@@ -842,6 +842,87 @@ describe("session pull request snapshot store", () => {
     await flushSync();
   });
 
+  it("flushes immediately for foreground, visibility, reconnect, and permission changes while coalescing passive and refresh intent", async () => {
+    const fg = {};
+    const sb = {};
+    const holdNext = () => {
+      const deferred = createDeferred<{ subscribed: boolean }>();
+      let signal: AbortSignal | undefined;
+      harness.request.mockImplementationOnce((_m, _p, o) => {
+        signal = o?.signal;
+        return deferred.promise;
+      });
+      return { deferred, aborted: () => signal?.aborted === true };
+    };
+    const setPassive = async (p: string) => {
+      store.watch(sb, [p], { passive: true });
+      await flushSync();
+    };
+
+    const req1 = holdNext();
+    store.watch(fg, ["agent:main:fg-1"], { foreground: true });
+    await setPassive("agent:main:p-1");
+    await setPassive("agent:main:p-2");
+    expect(harness.request).toHaveBeenCalledTimes(1);
+
+    const req2 = holdNext();
+    store.watch(fg, ["agent:main:fg-2"], { foreground: true });
+    await flushSync();
+    expect(req1.aborted()).toBe(true);
+    expectSubscription(harness, ["agent:main:fg-2"], undefined, ["agent:main:p-2"]);
+    req1.deferred.resolve({ subscribed: true });
+
+    await setPassive("agent:main:p-3");
+    store.refresh("agent:main:fg-2");
+    await flushSync();
+    expect(harness.request).toHaveBeenCalledTimes(2);
+    const req3 = holdNext();
+    req2.deferred.resolve({ subscribed: true });
+    await flushSync();
+    await flushSync();
+    expectSubscription(harness, ["agent:main:fg-2"], ["agent:main:fg-2"], ["agent:main:p-3"]);
+
+    await setPassive("agent:main:p-4");
+    const req4 = holdNext();
+    harness.setSnapshot({ ...harness.gateway.snapshot, hello: createHello(["operator.read"]) });
+    await flushSync();
+    expectSubscription(harness, ["agent:main:fg-2"], ["agent:main:fg-2"], ["agent:main:p-4"]);
+    req3.deferred.resolve({ subscribed: true });
+
+    const req5 = holdNext();
+    harness.setSnapshot({
+      ...harness.gateway.snapshot,
+      hello: createHello(["operator.sessions.read"]),
+    });
+    await flushSync();
+    expectSubscription(harness, ["agent:main:fg-2"], ["agent:main:fg-2"]);
+    req4.deferred.resolve({ subscribed: true });
+    req5.deferred.resolve({ subscribed: true });
+    store.unwatch(fg);
+    store.unwatch(sb);
+    await flushSync();
+    harness.setSnapshot({ ...harness.gateway.snapshot, hello: createHello(["operator.read"]) });
+    await flushSync();
+    harness.request.mockClear();
+
+    const passiveOnly = holdNext();
+    await setPassive("agent:main:p-5");
+    const hiddenReq = holdNext();
+    await setVisibility("hidden");
+    expectSubscription(harness, []);
+    passiveOnly.deferred.resolve({ subscribed: true });
+    await setVisibility("visible");
+    expectSubscription(harness, [], undefined, ["agent:main:p-5"]);
+    hiddenReq.deferred.resolve({ subscribed: true });
+    const clearingReq = holdNext();
+    await setPassive("agent:main:p-6");
+    store.unwatch(sb);
+    await flushSync();
+    expect(harness.request).toHaveBeenCalledTimes(5);
+    expectSubscription(harness, []);
+    clearingReq.deferred.resolve({ subscribed: true });
+  });
+
   it("scopes global aliases without changing canonical keys", () => {
     expect(scopedSessionArtifactKey("global", "Work")).toBe("agent:work:global");
     expect(scopedSessionArtifactKey("agent:work:main", "main")).toBe("agent:work:main");

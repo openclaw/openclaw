@@ -104,7 +104,7 @@ export function sessionPullRequestsForGateway(
   const automaticRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const connection = createGatewayConnectionLifecycle(gateway.snapshot);
   let subscriptionMayExist = false;
-  let refreshing: readonly string[] | null = null;
+  let inFlight: { sessionKeys: string[]; refreshSessionKeys: string[] } | null = null;
 
   const canReadPullRequests = () =>
     canCallGatewayMethod(gateway.snapshot, SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD, "operator.read");
@@ -212,7 +212,7 @@ export function sessionPullRequestsForGateway(
   const isActive = () => watchedByOwner.size > 0 || listeners.size > 0 || waiters.size > 0;
 
   const retainRefreshIntent = (keys: readonly string[]) => {
-    for (const key of refreshing ?? []) {
+    for (const key of inFlight?.refreshSessionKeys ?? []) {
       if (keys.includes(key)) {
         pendingRefreshKeys.add(key);
       }
@@ -223,7 +223,7 @@ export function sessionPullRequestsForGateway(
     subscriptionMayExist = false;
     retainRefreshIntent(watchedKeys());
     lifecycle.clearRequest();
-    refreshing = null;
+    inFlight = null;
     clearSnapshotsAndWaiters();
   };
 
@@ -375,7 +375,7 @@ export function sessionPullRequestsForGateway(
       lifecycle.clearRequest();
     },
     onDetach: () => {
-      refreshing = null;
+      inFlight = null;
       snapshots.clear();
       for (const timer of automaticRefreshTimers.values()) {
         clearTimeout(timer);
@@ -390,6 +390,7 @@ export function sessionPullRequestsForGateway(
     if (!canReadPullRequests() || !client) {
       retainRefreshIntent(watchedKeys());
       lifecycle.clearRequest();
+      inFlight = null;
       clearSnapshotsAndWaiters();
       if (!isActive()) {
         lifecycle.detach();
@@ -400,33 +401,38 @@ export function sessionPullRequestsForGateway(
     const hidden = typeof document !== "undefined" && document.visibilityState === "hidden";
     const sessionKeys = hidden ? [] : desiredKeys;
     const passiveSessionKeys = hidden ? [] : orderedPassiveKeys;
-    const signature = JSON.stringify([sessionKeys.toSorted(), passiveSessionKeys.toSorted()]);
-    if (sessionKeys.length === 0 && passiveSessionKeys.length === 0 && !subscriptionMayExist) {
+    const hasKeys = sessionKeys.length > 0 || passiveSessionKeys.length > 0;
+    if (!hasKeys && !subscriptionMayExist) {
       if (!isActive()) {
         lifecycle.detach();
       }
       return;
-    }
-    const sameRequest = lifecycle.matchesRequest(signature);
-    if (refreshing !== null && !sameRequest) {
-      retainRefreshIntent(desiredKeys);
     }
     const sessionKeySet = new Set(sessionKeys);
+    if (inFlight) {
+      if (
+        hasKeys &&
+        lifecycle.requestHello === snapshot.hello &&
+        inFlight.sessionKeys.length === sessionKeys.length &&
+        inFlight.sessionKeys.every((key) => sessionKeySet.has(key))
+      ) {
+        return;
+      }
+      retainRefreshIntent(desiredKeys);
+    }
+    const signature = JSON.stringify([sessionKeys.toSorted(), passiveSessionKeys.toSorted()]);
     const refreshSessionKeys = [...pendingRefreshKeys].filter((key) => sessionKeySet.has(key));
-    if (sameRequest && refreshSessionKeys.length === 0) {
+    if (lifecycle.matchesRequest(signature) && refreshSessionKeys.length === 0) {
       if (!isActive()) {
         lifecycle.detach();
       }
       return;
     }
-    if (refreshing !== null && sameRequest) {
-      return;
-    }
-    refreshing = refreshSessionKeys;
+    inFlight = hasKeys ? { sessionKeys, refreshSessionKeys } : null;
     for (const key of refreshSessionKeys) {
       pendingRefreshKeys.delete(key);
     }
-    subscriptionMayExist ||= sessionKeys.length > 0 || passiveSessionKeys.length > 0;
+    subscriptionMayExist ||= hasKeys;
     lifecycle.send(
       client,
       SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
@@ -438,7 +444,7 @@ export function sessionPullRequestsForGateway(
       signature,
       {
         onSuccess: () => {
-          subscriptionMayExist = sessionKeys.length > 0 || passiveSessionKeys.length > 0;
+          subscriptionMayExist = hasKeys;
         },
         onError: () => {
           for (const key of refreshSessionKeys) {
@@ -454,8 +460,9 @@ export function sessionPullRequestsForGateway(
           }
         },
         onSettled: (acknowledged) => {
-          refreshing = null;
-          if (acknowledged && pendingRefreshKeys.size > 0) {
+          inFlight = null;
+          const passiveChanged = hasKeys && passiveSessionKeys !== orderedPassiveKeys;
+          if (acknowledged && (passiveChanged || pendingRefreshKeys.size > 0)) {
             lifecycle.schedule();
           }
         },

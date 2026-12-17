@@ -535,3 +535,46 @@ it("keeps sidebar watches passive across disconnect and reconnect", async () => 
 
   expectWatch();
 });
+
+it("coalesces rapid passive sidebar row churn into one trailing replacement after ACK", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const harness = createGatewayHarness();
+  let resolveFirst!: (value: { subscribed: boolean }) => void;
+  let firstSignal: AbortSignal | undefined;
+  harness.request.mockImplementationOnce((_m, _p, o) => {
+    firstSignal = o?.signal;
+    return new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+  });
+  const store = sessionPullRequestsForGateway(harness.gateway);
+  const fg = {};
+  const makeRows = (start: number) =>
+    Array.from({ length: 49 }, (_v, i) =>
+      sessionRow(`agent:main:passive-${String(start + i).padStart(3, "0")}`, `wt-${start + i}`),
+    );
+  let rows = makeRows(0);
+  store.watch(fg, ["agent:main:foreground"], { foreground: true });
+  const host = mountLifecycleHost(harness.gateway, () => rows);
+  onTestFinished(() => {
+    store.unwatch(fg);
+    host.remove();
+  });
+  await settle(host);
+  for (let step = 1; step < 20; step++) {
+    rows = makeRows(step);
+    host.setInputs({});
+    await settle(host);
+  }
+  expect(harness.request).toHaveBeenCalledTimes(1);
+  expect(firstSignal?.aborted).toBe(false);
+  resolveFirst({ subscribed: true });
+  await settle(host);
+  await settle(host);
+  expect(harness.request).toHaveBeenCalledTimes(2);
+  expectSubscription(
+    harness,
+    makeRows(19).map((r) => r.key),
+    ["agent:main:foreground"],
+  );
+});
