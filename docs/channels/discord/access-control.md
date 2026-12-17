@@ -241,7 +241,7 @@ Channel ID entries win; name or slug keys resolved at startup or on a policy rel
 
 When a thread or forum post matches a parent channel entry, that entry's configured tool policy, including sender overrides, carries into the agent. An explicit thread ID entry takes precedence over the parent. With `autoThread`, the message that opens the thread also keeps the tool policy of the channel it was posted in.
 
-Resolved guild-name entries also keep their tool policies bound to the guild ID. An explicit guild ID entry takes precedence over a resolved name, and each account replaces its bindings on policy reload.
+Guild names must resolve to a single server at policy load. If lookup fails or multiple servers match, the name grants no access. Explicit wildcard rules still apply. Resolved guild-name entries also keep their tool policies bound to the guild ID. An explicit guild ID entry takes precedence over a resolved name, and each account replaces its bindings on policy reload.
 
 ### Applying access-policy changes
 

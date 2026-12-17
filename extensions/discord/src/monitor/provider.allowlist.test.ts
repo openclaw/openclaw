@@ -9,6 +9,7 @@ import {
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import * as channels from "../resolve-channels.js";
 import * as users from "../resolve-users.js";
+import { resolveDiscordGuildEntry } from "./allow-list.js";
 import { resolveDiscordAllowlistConfig } from "./provider.allowlist.js";
 
 const denyExec = { deny: ["exec"] };
@@ -154,7 +155,10 @@ it.each(["general", "246", undefined])(
       );
       expect(getDiscordChannelPolicyBinding("work", "ops", channelKey)).toBeUndefined();
     }
-    const admittedGuild = resolved.guildEntries?.["145"];
+    const admit = (id: string) =>
+      resolveDiscordGuildEntry({ guild: { id, name: "Ops" }, guildEntries: resolved.guildEntries });
+    expect(admit("999")).toBeNull();
+    const admittedGuild = admit("145");
     expect(channelKey ? admittedGuild?.channels?.["246"]?.tools : admittedGuild?.tools).toEqual(
       denyExec,
     );

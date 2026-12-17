@@ -46,7 +46,10 @@ describe("authorizeDiscordVoiceIngress", () => {
 
   it("checks the account's paused guilds before admitting an otherwise allowed speaker", async () => {
     const discordConfig = {
-      guilds: { ops: { doctorPausedGuildIds: { work: ["11"] }, channels: { c1: ownerChannel } } },
+      guilds: {
+        "22": { channels: { c1: ownerChannel } },
+        ops: { doctorPausedGuildIds: { work: ["11"] }, channels: { c1: ownerChannel } },
+      },
     };
     const cfg: OpenClawConfig = { channels: { discord: { accounts: { Work: discordConfig } } } };
     const params = { cfg, discordConfig, guildName: "Ops" };
@@ -55,11 +58,11 @@ describe("authorizeDiscordVoiceIngress", () => {
       message: expect.stringContaining("paused"),
     });
     expect((await authorize({ ...params, guildId: "22" })).ok).toBe(true);
+    expect((await authorize({ ...params, guildId: "33" })).ok).toBe(false);
   });
 
   it.each([
     { name: "direct guild and channel", guildKey: "g1", channelKey: "c1", guildName: undefined },
-    { name: "slug-keyed guild", guildKey: "guild-one", channelKey: "*", guildName: "Guild One" },
     { name: "wildcard guild", guildKey: "*", channelKey: "*", guildName: undefined },
   ])(
     "allows matching speakers through $name configs",
