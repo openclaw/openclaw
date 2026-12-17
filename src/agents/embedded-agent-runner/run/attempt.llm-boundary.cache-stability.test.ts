@@ -159,7 +159,7 @@ describe("prompt-cache boundary regressions", () => {
   });
 
   for (const api of ["openai-responses", "openai-completions"] as const) {
-    it(`${api} replaces the MCP directory in the system prompt after a list_changed notification`, async ({
+    it(`${api} appends the changed MCP directory after a list_changed notification`, async ({
       signal,
     }) => {
       const tempDirs: string[] = [];
@@ -216,6 +216,9 @@ describe("prompt-cache boundary regressions", () => {
             entries: manager.getBranch(),
           });
           manager.appendMessage(user(`Turn ${turn}`, TS + turn * 60_000));
+          if (projection.update) {
+            manager.appendMessage(projection.update);
+          }
           const requestContext = {
             systemPrompt: projection.systemPrompt,
             tools: surface.tools,
@@ -253,20 +256,17 @@ describe("prompt-cache boundary regressions", () => {
         const [first, second] = requests;
         expect(first).toBeDefined();
         expect(second).toBeDefined();
-        const split = (request: Record<string, unknown>) =>
-          api === "openai-responses"
-            ? { system: request.instructions, history: request.input as unknown[] }
-            : {
-                system: (request.messages as unknown[])[0],
-                history: (request.messages as unknown[]).slice(1),
-              };
+        const promptKey = api === "openai-responses" ? "instructions" : "messages";
+        const historyKey = api === "openai-responses" ? "input" : "messages";
+        if (api === "openai-responses") {
+          expect(second![promptKey]).toEqual(first![promptKey]);
+        }
+        expect(second!.tools).toEqual(first!.tools);
         expect(JSON.stringify(second!.tools)).toBe(JSON.stringify(first!.tools));
-        const before = split(first!);
-        const after = split(second!);
-        expect(JSON.stringify(before.system)).not.toContain("changed__updated_probe");
-        expect(JSON.stringify(after.system)).toContain("changed__updated_probe");
-        expect(after.history.slice(0, before.history.length)).toEqual(before.history);
-        expect(JSON.stringify(after.history)).not.toContain("changed__updated_probe");
+        const before = first![historyKey] as unknown[];
+        const after = second![historyKey] as unknown[];
+        expect(after.slice(0, before.length)).toEqual(before);
+        expect(JSON.stringify(after.slice(before.length))).toContain("changed__updated_probe");
       } finally {
         await runtime.dispose();
         clearEmbeddedSessionPromptStates([sessionId]);
@@ -275,7 +275,7 @@ describe("prompt-cache boundary regressions", () => {
     });
   }
 
-  describe("session prompt series", () => {
+  describe("in-history prompt updates", () => {
     registerParityHostLifecycle();
 
     it("preserves signed thinking with common-framed saved runtime updates", async () => {
@@ -326,7 +326,7 @@ describe("prompt-cache boundary regressions", () => {
     });
 
     it.each(["anthropic-messages", "openai-responses"] as const)(
-      "%s keeps the request prefix across fresh attempts and replaces refreshed sections in place",
+      "%s preserves the request prefix across fresh attempts and refreshed prompt sections",
       async (api) => {
         const sessionId = `prompt-update-${api}`;
         const manager = SessionManager.inMemory();
@@ -342,27 +342,27 @@ describe("prompt-cache boundary regressions", () => {
         const dynamicSections = ["Conversation Context", "Subagent Context"];
         try {
           for (let turn = 0; turn < 3; turn++) {
-            const version = turn === 2 ? 1 : 0;
             const catalogRef = createToolSearchCatalogRef();
             const toolContext = { config: { tools: { codeMode: true } }, catalogRef };
             const surface = applyCodeModeCatalog({
               ...toolContext,
-              tools: [...createCodeModeTools(toolContext), createStubTool(`fixture_${version}`)],
+              tools: [...createCodeModeTools(toolContext), createStubTool(`fixture_${turn}`)],
             });
             using lease = retainEmbeddedSessionPromptState(sessionId);
             const projection = prepareSessionSystemPrompt({
               state: lease.state,
               routeKey: api,
               systemPrompt:
-                stableSections.map((section) => `## ${section}\n${section} ${version}`).join("\n") +
+                stableSections.map((section) => `## ${section}\n${section} ${turn}`).join("\n") +
                 SYSTEM_PROMPT_CACHE_BOUNDARY +
-                dynamicSections
-                  .map((section) => `## ${section}\n${section} ${version}`)
-                  .join("\n") +
+                dynamicSections.map((section) => `## ${section}\n${section} ${turn}`).join("\n") +
                 `\n## Code Mode Tools\n${buildCodeModeCatalogPrompt(toolContext, catalogRef.current!.entries)}`,
               entries: manager.getBranch(),
             });
             manager.appendMessage(user(`Turn ${turn}`, TS + turn * 60000));
+            if (projection.update) {
+              manager.appendMessage(projection.update);
+            }
             const context = {
               systemPrompt: projection.systemPrompt,
               tools: surface.tools,
@@ -412,6 +412,7 @@ describe("prompt-cache boundary regressions", () => {
           for (let turn = 1; turn < requests.length; turn++) {
             const previous = requests[turn - 1]!;
             const next = requests[turn]!;
+            expect(next[promptKey]).toEqual(first[promptKey]);
             expect(JSON.stringify(next.tools)).toBe(JSON.stringify(first.tools));
             const before = previous[historyKey];
             const after = next[historyKey];
@@ -419,20 +420,13 @@ describe("prompt-cache boundary regressions", () => {
               throw new Error("Expected request message arrays");
             }
             expect(JSON.stringify(after.slice(0, before.length))).toBe(JSON.stringify(before));
-            expect(after.map((item: { role?: unknown }) => item.role)).not.toContain(
-              api === "anthropic-messages" ? "system" : "developer",
-            );
-            if (turn === 1) {
-              expect(JSON.stringify(next[promptKey])).toBe(JSON.stringify(first[promptKey]));
-              continue;
-            }
-            const system = JSON.stringify(next[promptKey]);
+            expect(after.at(-1)).toMatchObject({
+              role: api === "anthropic-messages" ? "system" : "developer",
+            });
             for (const section of [...stableSections, ...dynamicSections]) {
-              expect(system).toContain(`${section} 1`);
-              expect(system).not.toContain(`${section} 0`);
+              expect(JSON.stringify(after.at(-1))).toContain(`${section} ${turn}`);
             }
-            expect(system).toContain("fixture_1");
-            expect(JSON.stringify(after)).not.toContain("fixture_1");
+            expect(JSON.stringify(after.at(-1))).toContain(`fixture_${turn}`);
           }
         } finally {
           clearEmbeddedSessionPromptStates([sessionId]);

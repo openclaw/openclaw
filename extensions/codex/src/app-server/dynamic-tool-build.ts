@@ -506,7 +506,7 @@ export async function buildDynamicTools(
     }
   }
 }
-export function isCodexHostExecutionRequired(
+function isCodexHostExecutionRequired(
   params: Pick<CodexRunAttemptParams, "hostCapabilities">,
 ): boolean {
   return params.hostCapabilities.preparedEnvironment?.().hostExecutionRequired === true;

@@ -35,7 +35,7 @@ Good fixes:
 
 Required workflow:
 
-1. Run `pnpm docs:list` if available, then read `contributing/reference/test.md` and `docs/help/testing.md` sections about test performance.
+1. Run `pnpm docs:list` if available, then read `contributing/reference/test.md` and `contributing/help/testing.md` sections about test performance.
 2. Inspect `.artifacts/test-perf/baseline-before.json`. If `failed` is true, inspect the failed config logs before looking at slow files.
 3. Pick at most a few low-risk files. When baseline failed, pick only files needed for the obvious failure fix; otherwise focus on the slowest files/configs. Explain the coverage-preserving reason in comments only if the code would otherwise be unclear.
 4. Run targeted tests for changed files where possible. Use `pnpm test <path>` and optionally `pnpm test:perf:imports <path>`.

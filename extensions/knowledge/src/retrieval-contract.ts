@@ -76,6 +76,10 @@ const hit = Type.Object({
   evidenceTruncated: Type.Boolean(),
 });
 export type FullHit = Static<typeof hit>;
+export type WorkerSearchHit = FullHit & {
+  compactMatchOffset?: number;
+  compactCommentContinues?: true;
+};
 const common = {
   hits: Type.Array(hit, { maxItems: 50 }),
   resultCount: Type.Integer(),

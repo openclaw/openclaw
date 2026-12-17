@@ -6,7 +6,7 @@ import { runLoadedScenarioFlow } from "./scenario-flow-runner.test-support.js";
 import { runQaSuiteScenarioSteps } from "./suite-runtime-flow.js";
 
 const report = [
-  "Worked: inspected repo/qa/scenarios/index.yaml, repo/extensions/qa-lab/src/suite.ts, and repo/docs/help/testing.md.",
+  "Worked: inspected repo/qa/scenarios/index.yaml, repo/extensions/qa-lab/src/suite.ts, and repo/contributing/help/testing.md.",
   "Failed: none.",
   "Blocked: none.",
   "Follow-up: exercise report edits and delivery recovery.",
