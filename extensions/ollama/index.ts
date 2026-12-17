@@ -250,7 +250,8 @@ async function discoverAppGuidedOllamaModel(
       },
       showInfo,
       configuredCloudModel,
-      configuredMaxTokens: configuredModel(candidateId)?.maxTokens,
+      configuredModel: configuredModel(candidateId),
+      providerApi: connection.existing?.api,
       providerMaxTokens: connection.existing?.maxTokens,
     });
     if (model) {
