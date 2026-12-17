@@ -68,6 +68,7 @@ import {
 const log = createSubsystemLogger("gateway/sessions-history-sse");
 
 const MAX_SESSION_HISTORY_LIMIT = 1000;
+const MAX_PENDING_HISTORY_STREAM_UPDATES = 32;
 type HistoryPresentation = ReturnType<typeof prepareOperatorModelPresentation>;
 
 function projectHistory(snapshot: PaginatedSessionHistory, presentation: HistoryPresentation) {
@@ -586,9 +587,7 @@ async function serveAuthorizedSessionHistory(
         }
         await work();
         if (streamWriteBlocked && pendingStreamWork.length > 0) {
-          pendingStreamWork.length = 0;
-          pendingRefresh = undefined;
-          queueStreamRefresh();
+          queueStreamRefresh(true);
         }
       }
     } catch (error) {
@@ -608,7 +607,11 @@ async function serveAuthorizedSessionHistory(
     }
   }
 
-  const queueStreamRefresh = () => {
+  const queueStreamRefresh = (replacePending = false) => {
+    if (replacePending) {
+      pendingStreamWork.length = 0;
+      pendingRefresh = undefined;
+    }
     if (pendingRefresh) {
       return;
     }
@@ -679,11 +682,11 @@ async function serveAuthorizedSessionHistory(
       queueStreamRefresh();
       return;
     }
-    if (streamWriteBlocked) {
-      queueStreamRefresh();
+    const saturated = pendingStreamWork.length >= MAX_PENDING_HISTORY_STREAM_UPDATES;
+    if (streamWriteBlocked || saturated || pendingRefresh) {
+      queueStreamRefresh(saturated);
       return;
     }
-    pendingRefresh = undefined;
     queueStreamWork(async () => {
       let refresh = false;
       const append = sseState.shouldRefreshForTranscriptPath(updatePath)
