@@ -2,8 +2,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { resolveAgentDir, resolveNativeModelPrimary } from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
-import { splitTrailingAuthProfile } from "./model-ref-profile.js";
-import { resolveModelRefWithConfiguredAliases } from "./model-selection-shared.js";
+import { resolveSimpleCompletionRef } from "./model-selection-shared.js";
 import { resolveDefaultModelForAgent } from "./model-selection.js";
 import type { AgentSimpleCompletionSelection } from "./simple-completion.types.js";
 import { resolveUtilityModelRefForAgent } from "./utility-model.js";
@@ -51,16 +50,15 @@ export function resolveSimpleCompletionSelectionRequest(
     (params.useUtilityModel === "required"
       ? undefined
       : resolveNativeModelPrimary(params.cfg, params.agentId));
-  const split = modelRef ? splitTrailingAuthProfile(modelRef) : null;
-  const resolved = split
-    ? resolveModelRefWithConfiguredAliases({
+  const { split, resolved } = modelRef
+    ? resolveSimpleCompletionRef({
         cfg: params.cfg,
         agentId: params.agentId,
-        raw: split.model,
+        raw: modelRef,
         defaultProvider: fallbackRef?.provider ?? DEFAULT_PROVIDER,
         manifestPlugins: params.manifestPlugins,
       })
-    : null;
+    : { split: null, resolved: null };
   if (params.useUtilityModel === "required" && !resolved) {
     return null;
   }

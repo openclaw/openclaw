@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { collectConfiguredModelRefs } from "@openclaw/model-catalog-core/configured-model-refs";
+import { resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
@@ -12,11 +13,11 @@ import {
 import {
   listModelAliasCandidates,
   resolveConfiguredModelRef,
-  resolveModelRefWithConfiguredAliases,
+  resolveSimpleCompletionRef,
 } from "../agents/model-selection-shared.js";
 import { resolveUtilityRefs } from "../agents/utility-model-selection.js";
 import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
-import { resolveAgentModelFallbackValues } from "./model-input.js";
+import { resolveAgentModelFallbackValues, resolveAgentModelPrimaryValue } from "./model-input.js";
 import type { AgentDefaultsConfig } from "./types.agent-defaults.js";
 import type { AgentEntryConfig } from "./types.agents.js";
 import type { OpenClawConfig } from "./types.openclaw.js";
@@ -87,36 +88,37 @@ function imageTargets(cfg: OpenClawConfig) {
 function modelTargets(cfg: OpenClawConfig, agentId?: string) {
   const params = { cfg, agentId, defaultProvider: DEFAULT_PROVIDER };
   const primary = resolveConfiguredModelRef(params);
+  const native = agentId
+    ? resolveNativeModelPrimary(cfg, agentId)
+    : resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model);
   const utility = readUtilityModelSetting(cfg, agentId);
   const fallbacks = resolvePreparedModelFallbackRefs(cfg, agentId);
-  if (utility.kind !== "disabled") {
-    fallbacks.push(...utility.fallbacks);
-  }
+  const utilityRefs = utility.kind === "disabled" ? [] : utility.fallbacks;
+  fallbacks.push(...utilityRefs);
+  const completion = (raw: string) =>
+    resolveSimpleCompletionRef({
+      cfg,
+      agentId,
+      raw,
+      defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
+    }).resolved?.ref;
   return {
     primary,
     acp:
       agentId && cfg.agents?.entries?.[agentId]?.runtime?.type === "acp"
         ? resolveConfiguredModelRef(params, "acp")
         : undefined,
-    utility:
-      utility.kind === "explicit"
-        ? resolveModelRefWithConfiguredAliases({
-            cfg,
-            agentId,
-            defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
-            raw: splitTrailingAuthProfile(utility.modelRef).model,
-          })?.ref
-        : undefined,
-    automaticUtility:
-      utility.kind === "auto" && utility.fallbacks.length
-        ? resolveUtilityRefs({
-            cfg,
-            agentId,
-            raws: utility.fallbacks,
-            plugins: undefined,
-            providerFallback: primary?.provider ?? DEFAULT_PROVIDER,
-          }).map(({ resolved }) => resolved?.ref)
-        : undefined,
+    completion: native ? completion(native) : undefined,
+    utility: utility.kind === "explicit" ? completion(utility.modelRef) : undefined,
+    utilityChoices: utilityRefs.length
+      ? resolveUtilityRefs({
+          cfg,
+          agentId,
+          raws: utilityRefs,
+          plugins: undefined,
+          providerFallback: primary?.provider ?? DEFAULT_PROVIDER,
+        }).map(({ resolved }) => resolved?.ref)
+      : undefined,
     fallbacks: fallbackTargets(cfg, agentId, fallbacks),
     image: !agentId && cfg.agents?.defaults?.imageModel ? imageTargets(cfg) : undefined,
   };

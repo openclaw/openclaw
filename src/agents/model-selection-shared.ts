@@ -549,6 +549,14 @@ export function resolveModelRefWithConfiguredAliases(
   return resolveModelRefWithAliasIndex(params, () => buildModelAliasIndex(params));
 }
 
+export function resolveSimpleCompletionRef(
+  params: ConfiguredModelSelectionParams & { raw: string },
+) {
+  const split = splitTrailingAuthProfile(params.raw);
+  const resolved = resolveModelRefWithConfiguredAliases({ ...params, raw: split.model });
+  return { split, resolved };
+}
+
 function resolveModelRefWithAliasIndex(
   params: ParseModelRefParams & { aliasIndex?: ModelAliasIndex },
   buildAliasIndex?: () => ModelAliasIndex,
