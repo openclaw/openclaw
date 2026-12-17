@@ -18,11 +18,7 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
-import {
-  composeSessionSourceAssertion,
-  runWithSessionSourceScope,
-  type SessionSourceAssertion,
-} from "../../config/sessions/session-source-authority.js";
+import { runWithSessionSourceScope } from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { normalizeMessagePresentation } from "../../interactive/payload.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
@@ -63,20 +59,6 @@ function assertMessageDeliveryCurrent(input: MessageActionInput): void {
   input.assertDirectAdapterHandoff?.();
   input.messageActionAuthorization?.scheduled?.assertCurrent();
   input.messageActionAuthorization?.deliveryAttempt?.assertCurrent();
-}
-
-export function captureMessageDeliveryAuthority(input: MessageActionInput): SessionSourceAssertion {
-  return composeSessionSourceAssertion(
-    [
-      input.assertDirectAdapterHandoff,
-      input.messageActionAuthorization?.scheduled?.assertCurrent,
-      input.messageActionAuthorization?.deliveryAttempt?.assertCurrent,
-    ],
-    (assertSources) => {
-      throwIfAborted(input.abortSignal);
-      assertSources();
-    },
-  );
 }
 
 export async function beforeMessageDeliveryAttempt(input: MessageActionInput): Promise<void> {

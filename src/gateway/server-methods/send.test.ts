@@ -42,6 +42,7 @@ import { registerMessageActionProvenanceTests } from "./send.message-action-prov
 import { registerSendSessionRoutingTests } from "./send.session-routing.test-support.js";
 import {
   agentRuntimeClientForTests as agentRuntimeClient,
+  createMessageActionTurnClientForTests,
   createTelegramSourceSendRequest,
   directCliClientForTests as directCliClient,
   firstRespondCall,
@@ -495,9 +496,9 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.appendAssistantMessageToSessionTranscript).not.toHaveBeenCalled();
   });
 
-  function topicRoutingContext(withMediaLimits = false) {
+  function topicRoutingContext(withMediaLimits = false, agentId = "qa") {
     const cfg: OpenClawConfig = {
-      agents: { entries: { qa: {} } },
+      agents: { entries: { [agentId]: {} } },
       channels: {
         telegram: {
           accounts: {
@@ -508,7 +509,7 @@ describe("gateway send conversation ownership", () => {
       },
       bindings: [
         {
-          agentId: "qa",
+          agentId,
           match: {
             channel: "telegram",
             accountId: "default",
@@ -516,7 +517,7 @@ describe("gateway send conversation ownership", () => {
           },
         },
         {
-          agentId: "qa",
+          agentId,
           match: {
             channel: "telegram",
             accountId: "builds",
@@ -524,7 +525,7 @@ describe("gateway send conversation ownership", () => {
           },
         },
         {
-          agentId: "qa",
+          agentId,
           match: {
             channel: "telegram",
             accountId: "builds",
@@ -587,6 +588,34 @@ describe("gateway send conversation ownership", () => {
       expect(rejected[0]).toBe(false);
       expect(rejected[2]?.message).toContain("Media too large: 6 bytes (limit: 5 bytes)");
       expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("reserves the inherited topic sender for a scheduled Gateway send", async () => {
+    const sessionKey = "agent:main:cron:scheduled-topic:run:fixture";
+    const turn = createMessageActionTurnClientForTests({
+      sessionKey,
+      runId: "scheduled-topic-send",
+      scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+    });
+    using _ = { [Symbol.dispose]: turn.close };
+    const resolveAutoThreadId = vi.fn(() => "77");
+    registerTopicSendPlugin({ resolveAutoThreadId });
+    const request = await runMessageActionRequest(
+      {
+        channel: "telegram",
+        sessionKey,
+        params: { target: "-1001", message: "scheduled update" },
+        idempotencyKey: "scheduled-topic",
+      },
+      turn.client,
+      { ...turn.context, getRuntimeConfig: topicRoutingContext(false, "main").getRuntimeConfig },
+    );
+    expect(firstRespondCall(request.respond)[0]).toBe(true);
+    expect(resolveAutoThreadId).toHaveBeenCalledOnce();
+    expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+      accountId: "builds",
+      params: { accountId: "builds", threadId: "77" },
     });
   });
 

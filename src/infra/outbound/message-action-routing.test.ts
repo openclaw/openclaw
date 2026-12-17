@@ -295,6 +295,11 @@ describe("runMessageAction plugin dispatch", () => {
         return route.accountId;
       };
       for (const action of ["send", "poll", "sticker"] as const) {
+        for (const target of ["-1001", "channel:-1001"]) {
+          expect.soft(await select(action, target, undefined, undefined, "77", true)).toBe("builds");
+          expect.soft(await select(action, target, { topLevel: true }, undefined, "77", true)).toBe("parent");
+          expect.soft(await select(action, target, undefined, "releases", "77", true)).toBe("releases");
+        }
         expect.soft(await select(action, "-1001", undefined, undefined, "77")).toBe("builds");
         expect
           .soft(await select(action, "-1001", { threadId: "  " }, undefined, "77"))
@@ -362,6 +367,24 @@ describe("runMessageAction plugin dispatch", () => {
           select(action, "-1001", { messageThreadId: 0, threadId: "-1001:topic:77" }),
         ).rejects.toThrow("messageThreadId must be a positive integer");
       }
+      const scheduled = (telegramPostingRestrictions: ActionInput["telegramPostingRestrictions"]) =>
+        prepareMessageRoute({
+          input: {
+            cfg, action: "send", params: {}, telegramPostingRestrictions,
+            messageActionAuthorization: {
+              scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
+            },
+            toolContext: { currentChannelId: "-1001:topic:77", currentChannelProvider: "telegram", currentThreadTs: "77" },
+          },
+          actionParams: { channel: "telegram", target: "-1001" },
+          agentId: "alpha",
+        });
+      await expect.soft(scheduled([{ accountId: "builds" }])).rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+      await expect.soft(scheduled([{ accountId: "builds", conversations: { "-1001:topic:77": false } }])).rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+      await expect.soft(scheduled([{ accountId: "builds", conversations: { "-1001:topic:77": true } }])).resolves.toMatchObject({
+        accountId: "builds",
+        params: { accountId: "builds", threadId: "77" },
+      });
       expect.soft(await select("topic-create", "-1001", undefined, undefined, "77")).toBe("parent");
       expect.soft(await select("send", "-1001:77", 77)).toBe("builds");
       expect.soft(await select("send", "-1001:topic:77")).toBe("builds");
@@ -423,6 +446,33 @@ describe("runMessageAction plugin dispatch", () => {
       ).rejects.toThrow("Select one Telegram forum topic");
     },
   );
+
+  it("rejects a restricted scheduled directory account before lookup", async ({ onTestFinished }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "channel-plugin-api.ts",
+    });
+    const listGroups = vi.fn(async () => [{ id: "-1001", name: "Builds", kind: "group" as const }]);
+    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+    setTestPlugin({
+      ...telegramPlugin,
+      directory: { listGroups },
+      actions: { describeMessageTool: () => ({ actions: ["send"] }), handleAction },
+    }, "telegram", "bundled");
+    onTestFinished(() => setActivePluginRegistry(createTestRegistry([])));
+    await expect(runPluginAction("telegram", {
+      agentId: "alpha",
+      cfg: {
+        channels: { telegram: { accounts: { foreign: { botToken: "123456:fixture" } } } },
+        bindings: [{ agentId: "alpha", match: { channel: "telegram", accountId: "foreign" } }],
+      },
+      action: "send",
+      params: { target: "channel:Builds", message: "scheduled" },
+      telegramPostingRestrictions: [{ accountId: "foreign" }],
+    })).rejects.toMatchObject({ reasonCode: "message_account_mismatch" });
+    expect(listGroups).not.toHaveBeenCalled();
+    expect(handleAction).not.toHaveBeenCalled();
+  });
 
   it("posts to an unnamed Telegram group through a wildcard binding and refuses more-specific foreign destinations", async ({
     onTestFinished,
@@ -818,6 +868,41 @@ describe("runMessageAction plugin dispatch", () => {
         expect(handleAction).not.toHaveBeenCalled();
       },
     );
+
+    it("admits a scheduled directory read before dispatching with the inherited topic account", async () => {
+      const listGroups = vi.fn(async () => [{ id: "parent", name: "Builds", kind: "group" as const }]);
+      const resolveAutoThreadId = vi.fn(({ to }: { to: string }) => to === "parent" ? "77" : undefined);
+      setTestPlugin({
+        ...accountPlugin, directory: { listGroups },
+        messaging: {
+          targetResolver: { looksLikeId: (raw) => raw === "parent" },
+          inferTargetChatType: () => "group",
+        },
+        threading: { resolveAutoThreadId, resolveCurrentChannelId: ({ to, threadId }) => `${to}:topic:${threadId}` },
+      }, "accountchat");
+      const send = (assertCurrent: () => void) => sendAccountAction(
+        { target: "channel:Builds" },
+        {
+          agentId: "agent-b",
+          messageActionAuthorization: { scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent } },
+          cfg: { bindings: [
+            { agentId: "agent-b", match: { channel: "accountchat", accountId: "default" } },
+            { agentId: "agent-b", match: { channel: "accountchat", accountId: "ops", peer: { kind: "group", id: "parent:topic:77" } } },
+          ] },
+        },
+      );
+      await expect.soft(send(() => { throw new Error("Scheduled turn ended"); })).rejects.toThrow("Scheduled turn ended");
+      expect.soft(listGroups).not.toHaveBeenCalled();
+      expect.soft(handleAction).not.toHaveBeenCalled();
+      await send(() => {});
+      expect(listGroups).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ accountId: "default", query: "Builds" }));
+      expect(resolveAutoThreadId).toHaveBeenCalledOnce();
+      expect(handleAction).toHaveBeenCalledOnce();
+      expect(readFirstPluginCall(handleAction)).toMatchObject({
+        accountId: "ops",
+        params: { accountId: "ops", target: "parent", to: "parent", threadId: "77" },
+      });
+    });
 
     it("resolves a direct directory recipient before selecting a local thread account", async () => {
       const listGroups = vi.fn(async () => [

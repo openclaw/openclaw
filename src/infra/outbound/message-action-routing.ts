@@ -7,6 +7,7 @@ import { normalizeConversationReadInvocationOrigin } from "../../channels/plugin
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
 import {
   isFencedProviderReadAction,
+  isScheduledMessageWriteAction,
   prepareExternalMessageActionTargetForResolution,
   shouldDeferExternalMessageActionTargetResolution,
 } from "../../channels/plugins/message-action-dispatch.js";
@@ -18,6 +19,10 @@ import type {
   ChannelMessageActionName,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
+import {
+  composeSessionSourceAssertion,
+  type SessionSourceAssertion,
+} from "../../config/sessions/session-source-authority.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
 import { normalizeAccountId } from "../../routing/account-id.js";
@@ -140,6 +145,20 @@ function applyImplicitSourceReplySendPolicy(
   params.bestEffort = true;
 }
 
+export function captureMessageDeliveryAuthority(input: MessageActionInput): SessionSourceAssertion {
+  return composeSessionSourceAssertion(
+    [
+      input.assertDirectAdapterHandoff,
+      input.messageActionAuthorization?.scheduled?.assertCurrent,
+      input.messageActionAuthorization?.deliveryAttempt?.assertCurrent,
+    ],
+    (assertSources) => {
+      throwIfAborted(input.abortSignal);
+      assertSources();
+    },
+  );
+}
+
 export function withMessageTargetPreparation<T>(
   assertCallerCurrent: (() => void) | undefined,
   prepare: () => Promise<T>,
@@ -165,6 +184,7 @@ export async function prepareMessageAgentBinding(params: {
   action: ChannelMessageActionName;
   plugin: ChannelPlugin;
   deferTarget?: boolean;
+  telegramPostingRestrictions?: PreparedMessageRoute["telegramPostingRestrictions"];
   assertCurrent?: () => void;
   signal?: AbortSignal;
 }) {
@@ -184,8 +204,15 @@ export async function prepareMessageAgentBinding(params: {
     if (toolContext?.currentChannelProvider && toolContext.currentChannelProvider !== channel) {
       enforceCrossContextPolicy({ cfg, agentId, channel, action, args, plugin, toolContext });
     }
-    // The original binding scopes directory reads. Only the resolved recipient
-    // and its selected thread can choose the account used for delivery.
+    // The first account scopes the directory read. Check its access before
+    // lookup, then apply the destination rules to the selected sender.
+    const directoryAccountId = binding();
+    if (params.telegramPostingRestrictions?.length) {
+      const sender = normalizeAccountId(directoryAccountId ?? resolveChannelDefaultAccountId({ plugin, cfg }));
+      if (params.telegramPostingRestrictions.some((rule) => rule.accountId === sender && !rule.conversations)) {
+        throw telegramPostingDenied(sender);
+      }
+    }
     preparedThreadTarget = await withMessageTargetPreparation(
       params.assertCurrent,
       () =>
@@ -197,7 +224,7 @@ export async function prepareMessageAgentBinding(params: {
           args,
           plugin,
           toolContext,
-          directoryAccountId: binding(),
+          directoryAccountId,
           threadRecipient,
         }),
       params.signal,
@@ -288,6 +315,10 @@ export async function prepareMessageRoute(params: {
     !dryRun &&
     input.conversationReadOrigin === "direct-operator" &&
     (action === "send" || isBoundThreadControl(action));
+  const postingRestrictions =
+    channel === "telegram" && (action === "send" || action === "poll" || action === "sticker")
+      ? input.telegramPostingRestrictions
+      : undefined;
   let preparedThreadTarget = input.preparedThreadTarget;
   if (preparedThreadTarget && actionParams.to !== preparedThreadTarget.to) {
     throw invalidMessageActionTargetError("The recipient changed after thread selection.");
@@ -300,11 +331,11 @@ export async function prepareMessageRoute(params: {
       action,
       normalized,
       plugin: channelPlugin,
-      // Scheduled access checks must precede any directory lookup.
-      deferTarget: Boolean(
-        input.messageActionAuthorization?.scheduled || input.telegramPostingRestrictions?.length,
-      ),
-      assertCurrent: input.assertDirectAdapterHandoff,
+      deferTarget: Boolean(input.messageActionAuthorization?.scheduled && isScheduledMessageWriteAction(action)),
+      telegramPostingRestrictions: postingRestrictions,
+      assertCurrent: input.messageActionAuthorization?.scheduled
+        ? captureMessageDeliveryAuthority(input)
+        : input.assertDirectAdapterHandoff,
       signal: input.abortSignal,
     });
     accountId = binding.accountId;
@@ -319,16 +350,19 @@ export async function prepareMessageRoute(params: {
     accountId = resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
   }
   let telegramPostingRestrictions: PreparedMessageRoute["telegramPostingRestrictions"];
-  if (
-    channel === "telegram" &&
-    input.telegramPostingRestrictions?.length &&
-    (action === "send" || action === "poll" || action === "sticker")
-  ) {
+  if (postingRestrictions?.length) {
     accountId ??= resolveChannelDefaultAccountId({ plugin: channelPlugin, cfg });
     const sender = normalizeAccountId(accountId);
-    telegramPostingRestrictions = input.telegramPostingRestrictions.filter(
-      (rule) => rule.accountId === sender,
-    );
+    telegramPostingRestrictions = postingRestrictions.filter((rule) => rule.accountId === sender);
+    if (preparedThreadTarget) {
+      assertTelegramPostingAllowed({
+        accountId,
+        args: actionParams,
+        plugin: channelPlugin,
+        toolContext: input.toolContext,
+        telegramPostingRestrictions,
+      }, preparedThreadTarget);
+    }
   }
   if (accountId) {
     actionParams.accountId = accountId;
@@ -415,6 +449,46 @@ export async function prepareMessageRoute(params: {
   };
 }
 
+function telegramPostingDenied(accountId?: string | null) {
+      return new MessageActionDeniedError(
+        `This scheduled run cannot post to this destination through Telegram account "${accountId}". Choose a chat or topic bound to this agent, its own bot, or a shared bot.`,
+        "message_account_mismatch",
+        "message-account:scheduled-telegram",
+      );
+}
+
+function assertTelegramPostingAllowed(
+  params: {
+    args: Record<string, unknown>;
+    accountId?: string | null;
+    toolContext?: ChannelThreadingToolContext;
+    plugin?: ChannelPlugin;
+    telegramPostingRestrictions?: PreparedMessageRoute["telegramPostingRestrictions"];
+  },
+  resolvedTarget?: ResolvedMessagingTarget,
+) {
+  const restrictions = params.telegramPostingRestrictions;
+  if (restrictions?.length) {
+    const keys =
+      resolvedTarget &&
+      params.plugin?.messaging?.prepareOutboundConversationPermissionKeys?.({
+        to: resolvedTarget.to,
+        params: params.args,
+        toolContext: params.toolContext,
+      });
+    if (
+      !resolvedTarget ||
+      !keys ||
+      !restrictions.every(({ conversations }) => {
+        const key = keys.find((id) => conversations && Object.hasOwn(conversations, id));
+        return key !== undefined && conversations?.[key] === true;
+      })
+    ) {
+      throw telegramPostingDenied(params.accountId);
+    }
+  }
+}
+
 export async function resolveMessageTarget(params: {
   cfg: OpenClawConfig;
   channel: ChannelId;
@@ -483,29 +557,7 @@ export async function resolveMessageTarget(params: {
     });
   }
 
-  if (restrictions?.length) {
-    const keys =
-      resolvedTarget &&
-      params.plugin?.messaging?.prepareOutboundConversationPermissionKeys?.({
-        to: resolvedTarget.to,
-        params: params.args,
-        toolContext: params.toolContext,
-      });
-    if (
-      !resolvedTarget ||
-      !keys ||
-      !restrictions.every(({ conversations }) => {
-        const key = keys.find((id) => conversations && Object.hasOwn(conversations, id));
-        return key !== undefined && conversations?.[key] === true;
-      })
-    ) {
-      throw new MessageActionDeniedError(
-        `This scheduled run cannot post to this destination through Telegram account "${params.accountId}". Choose a chat or topic bound to this agent, its own bot, or a shared bot.`,
-        "message_account_mismatch",
-        "message-account:scheduled-telegram",
-      );
-    }
-  }
+  assertTelegramPostingAllowed(params, resolvedTarget);
   enforceCrossContextPolicy({
     channel: params.channel,
     plugin: params.plugin,
