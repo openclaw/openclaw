@@ -218,6 +218,41 @@ it("saves exact event timing and clears its owner", async () => {
   expect(patch).not.toHaveProperty("deleteAfterRun");
 });
 
+it.each([undefined, "tg-alerts"])(
+  "moves a report without reselecting unchanged failure routes (replacement: %s)",
+  async (replacement) => {
+    const { state, submit } = editFields({
+      delivery: {
+        mode: "announce",
+        channel: "slack",
+        to: "C123",
+        accountId: "slack-reports",
+        failureDestination: { accountId: "slack-backup" },
+      },
+      failureAlert: { after: 1, cooldownMs: 0, accountId: "slack-alerts" },
+    });
+    Object.assign(state.cronForm, {
+      deliveryChannel: "telegram",
+      deliveryTo: "42",
+      deliveryAccountId: "tg-reports",
+      ...(replacement ? { failureAlertAccountId: replacement } : {}),
+    });
+    const patch = patchOf(await submit());
+    expect(patch.delivery).toMatchObject({
+      mode: "announce",
+      channel: "telegram",
+      to: "42",
+      accountId: "tg-reports",
+    });
+    expect(patch.delivery).not.toHaveProperty("failureDestination");
+    expect(patch.failureAlert).toEqual({
+      after: 1,
+      cooldownMs: 0,
+      ...(replacement ? { accountId: replacement } : {}),
+    });
+  },
+);
+
 it("clears persisted delivery routing", async () => {
   const { submit } = editFields(
     {
@@ -584,9 +619,19 @@ it("round-trips hidden delivery destinations through clone and edit", async () =
   state.cronForm.deliveryThreadId = "thread-42";
   const patch = patchOf(await submit());
   expect(patch).not.toHaveProperty("enabled");
-  expect(patch.delivery).toEqual({
+  expect(patch.delivery).not.toHaveProperty("failureDestination");
+  expect({ ...sourceJob.delivery, ...requireRecord(patch.delivery, "delivery patch") }).toEqual({
     ...sourceJob.delivery,
     threadId: "thread-42",
+  });
+
+  const replacement = editJob(sourceJob);
+  replacement.state.cronForm.deliveryFailureDestination = {
+    ...sourceJob.delivery?.failureDestination,
+    accountId: "ops-next",
+  };
+  expect(patchOf(await replacement.submit()).delivery).toHaveProperty("failureDestination", {
+    accountId: "ops-next",
   });
 });
 

@@ -8,6 +8,7 @@ import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/st
 import type { CronAddResult } from "../../../../packages/gateway-protocol/src/schema/cron.types.js";
 import type { CronReviewOffer } from "../../../../src/cron/review/review.js";
 import { buildCronScriptSwitchPayload } from "../../../../src/cron/script-payload.js";
+import type { CronFailureAlertPatch } from "../../../../src/cron/types.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { CronJob, CronRunResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
@@ -42,6 +43,7 @@ export { loadCronScopeStats } from "./scope.ts";
 export { loadCronJobsPage } from "./jobs-full.ts";
 
 const CRON_CHANNEL_LAST = "last";
+const FAILURE_ROUTE_FIELDS = ["channel", "to", "threadId", "accountId", "mode"] as const;
 
 export function isCronMutationBlocked(state: CronState, jobId: string | null): boolean {
   const pending = state.cronMutations;
@@ -187,7 +189,7 @@ function buildFailureAlert(
   const cooldownMs = parseFailureAlertCooldownMs(form.failureAlertCooldownSeconds);
   const accountId = form.failureAlertAccountId.trim();
   const to = form.failureAlertTo.trim();
-  return {
+  const alert: CronFailureAlertPatch = {
     ...sourceConfig,
     after: after > 0 ? Math.floor(after) : existingConfig?.after !== undefined ? null : undefined,
     channel: normalizePersistedDeliveryChannel(form.failureAlertChannel, {
@@ -200,6 +202,14 @@ function buildFailureAlert(
     threadId:
       form.failureAlertThreadId ?? (existingConfig?.threadId !== undefined ? null : undefined),
   };
+  if (existingConfig) {
+    for (const field of FAILURE_ROUTE_FIELDS) {
+      if (alert[field] === existingConfig[field]) {
+        delete alert[field];
+      }
+    }
+  }
+  return alert;
 }
 
 type CronSaveResult = { saved: false } | { saved: true; jobId: string };
@@ -257,6 +267,18 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
       selectedDeliveryMode === "announce"
         ? normalizedDeliveryAccountId || (editingJob?.delivery?.accountId ? null : undefined)
         : undefined;
+    let failureDestination = form.deliveryFailureDestination;
+    if (editingJob && failureDestination) {
+      failureDestination = { ...failureDestination };
+      for (const field of FAILURE_ROUTE_FIELDS) {
+        if (failureDestination[field] === editingJob.delivery?.failureDestination?.[field]) {
+          delete failureDestination[field];
+        }
+      }
+      if (Object.keys(failureDestination).length === 0) {
+        failureDestination = undefined;
+      }
+    }
     const ownerTarget = selectedDeliveryMode === "announce" && form.deliveryTarget === "owner";
     const previousDelivery =
       editingJob?.delivery?.mode === "webhook" ? undefined : editingJob?.delivery;
@@ -311,9 +333,7 @@ export async function addCronJob(state: CronState): Promise<CronSaveResult> {
           ...(selectedDeliveryMode === "announce" && form.deliveryCompletionDestination
             ? { completionDestination: form.deliveryCompletionDestination }
             : {}),
-          ...(form.deliveryFailureDestination
-            ? { failureDestination: form.deliveryFailureDestination }
-            : {}),
+          ...(failureDestination ? { failureDestination } : {}),
         }
       : undefined;
     const failureAlert = buildFailureAlert(form, sourceJob?.failureAlert, Boolean(editingJob));
