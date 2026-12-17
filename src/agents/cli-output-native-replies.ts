@@ -19,7 +19,10 @@ export function createClaudeNativeReplies(
   let rejectedAt: number | undefined;
   let hookEligible = false;
   const ids = new Set<string>();
-  const replies = new Map<string, { reply: CliNativeReply; sourceText: string }>();
+  const replies = new Map<
+    string,
+    { reply: CliNativeReply; sourceText: string; preToolAnswerStart?: number }
+  >();
   let segmentHasReplies = false;
   const startSegment = () => {
     hookEligible = false;
@@ -40,9 +43,13 @@ export function createClaudeNativeReplies(
       replies.clear();
       start(undefined);
     },
-    observeVisibleText() {
-      if (!segmentHasReplies && replies.size) {
+    observeVisibleText(externalId?: string) {
+      if (!segmentHasReplies) {
+        const current = externalId ? replies.get(externalId) : undefined;
         replies.clear();
+        if (externalId && current) {
+          replies.set(externalId, current);
+        }
       }
     },
     markCommentary(exceptExternalId?: string) {
@@ -140,6 +147,19 @@ export function createClaudeNativeReplies(
         matches ||= lengths.has(accepted.length);
       }
       if (!matches) {
+        const candidate = candidates.find(
+          ({ reply, preToolAnswerStart }) =>
+            preToolAnswerStart !== undefined &&
+            reply.text.slice(preToolAnswerStart).trim() === accepted,
+        );
+        if (candidate) {
+          candidate.reply = {
+            ...candidate.reply,
+            commentary: false,
+            answerStart: candidate.preToolAnswerStart || undefined,
+          };
+          callbacks.onNativeReply?.(candidate.reply);
+        }
         return;
       }
       for (const candidate of candidates) {
@@ -202,12 +222,14 @@ export function createClaudeNativeReplies(
       const { content, id } = record.message;
       let raw = "";
       let segmentText = "";
+      let preToolText = "";
       if (Array.isArray(content) && !isClaudeSyntheticNoResponse(record)) {
         for (const block of content) {
           if (!isRecord(block)) {
             continue;
           }
           if (isClaudeToolUseBlockType(block.type)) {
+            preToolText = segmentText || preToolText;
             segmentText = "";
           } else if (block.type === "text" && typeof block.text === "string") {
             raw += block.text;
@@ -224,6 +246,7 @@ export function createClaudeNativeReplies(
       const sourceText = text + raw.slice(raw.trimEnd().length);
       const answerText = claudeVisibleText(segmentText);
       const answerStart = text.length - answerText.length;
+      const preToolAnswer = answerText ? "" : claudeVisibleText(preToolText);
       const reply: CliNativeReply = {
         text,
         ...(answerText && answerStart > 0 && text.endsWith(answerText) ? { answerStart } : {}),
@@ -247,6 +270,9 @@ export function createClaudeNativeReplies(
         }
         replies.set(externalId, {
           reply,
+          ...(preToolAnswer && text.endsWith(preToolAnswer)
+            ? { preToolAnswerStart: text.length - preToolAnswer.length }
+            : {}),
           sourceText:
             claudeVisibleText(segmentText) + segmentText.slice(segmentText.trimEnd().length),
         });

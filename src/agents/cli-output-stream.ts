@@ -146,11 +146,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
     flushPendingClaudeText("commentary");
   };
 
-  const emitClaudeVisibleText = (delta: string) => {
+  const emitClaudeVisibleText = (delta: string, nativeId?: string) => {
     if (!delta) {
       return;
     }
-    nativeReplies.observeVisibleText();
+    nativeReplies.observeVisibleText(nativeId);
     if (classifyClaudeCommentary) {
       pendingClaudeText += delta;
       return;
@@ -171,13 +171,14 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
   const routeTaggedReasoningDeltas = (
     deltas: Parameters<typeof projectCliTaggedReasoning>[0]["deltas"],
     currentText = currentTaggedReasoningText,
+    nativeId?: string,
   ) => {
     currentTaggedReasoningText = projectCliTaggedReasoning({
       deltas,
       currentText,
       hasNativeThinking: Boolean(thinkingTracker.emittedText),
       onThinkingDelta: params.onThinkingDelta,
-      onVisibleText: emitClaudeVisibleText,
+      onVisibleText: (delta) => emitClaudeVisibleText(delta, nativeId),
     });
   };
 
@@ -590,7 +591,11 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         if (streamEvent) {
           pendingNativeText = pendingNativeText?.concat(delta);
         }
-        routeTaggedReasoningDeltas(taggedReasoningRouter.push(delta));
+        routeTaggedReasoningDeltas(
+          taggedReasoningRouter.push(delta),
+          undefined,
+          nativeSource ? nativeId : undefined,
+        );
         if (streamEvent) {
           return;
         }
