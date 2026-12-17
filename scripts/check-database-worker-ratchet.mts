@@ -89,7 +89,7 @@ export async function main(
             ),
           },
         ],
-        "Move SQL behind the owner's worker operation: docs/reference/database-schemas/worker-access.md\n" +
+        "Move SQL behind the owner's worker operation: contributing/reference/database-schemas/worker-access.md\n" +
           "If the file only executes inside a worker, name it *.worker.ts or add it to workerModules in scripts/database-worker-inventory.mjs with caller evidence.",
       )
     ) {

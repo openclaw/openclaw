@@ -16,6 +16,7 @@ import type { DashboardMessageReadAdmission } from "../../gateway/message-action
 import type { ExtractedFileImage } from "../../media-understanding/extracted-file-images.js";
 import type { PluginCommandReplyOptions } from "../../plugins/plugin-command-dispatch-contract.js";
 import type { ReplyOperation } from "../../sessions/session-controller.contracts.js";
+import type { ToolGrantOptions } from "../../shared/tool-grant.js";
 import type { AgentDatabaseRequestExecutionSource } from "../../state/openclaw-agent-execution-admission-contract.js";
 import type { PreparedTtsPreferences } from "../../tts/tts-preferences.js";
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
@@ -86,6 +87,8 @@ type InternalReplySessionOptions = {
   prepareAssistantTranscriptMessage?: PrepareAssistantTranscriptMessage;
   mediaNormalizationOwner?: "gateway";
   admittedSessionSettings?: Readonly<Pick<SessionEntry, "permissionMode" | "toolOverrides">>;
+  /** Mode of the narrower session whose request this turn runs; see decideSessionExecutionGrant. */
+  senderPermissionMode?: SessionEntry["permissionMode"];
   cronCreatorAuthorityCapability?: CronCreatorAuthorityCapability;
   dashboardReadAdmission?: DashboardMessageReadAdmission;
   expectedExistingSessionId?: string;
@@ -125,6 +128,7 @@ type InternalReplySessionOptions = {
 };
 
 export type InternalGetReplyOptions = GetReplyOptions &
+  ToolGrantOptions &
   PluginCommandReplyOptions &
   InternalReplySessionOptions &
   ReplyOptionsWithOperationRunState &

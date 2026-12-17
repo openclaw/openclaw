@@ -179,17 +179,8 @@ struct BrowserProfileImportBannerView: View {
 }
 
 extension BrowserProfileImportBannerView {
-    /// Wraps the dashboard web view in a pane that floats the shared import
-    /// banner on top; the banner renders empty (zero height) until the model
-    /// has an offer or outcome to show.
     @MainActor
-    static func makeDashboardPane(webView: NSView) -> NSView {
-        let container = NSView()
-        // WebKit resizes the inspected view directly when its inspector docks.
-        // Keep the dashboard frame flexible so layout preserves the docked split.
-        webView.frame = container.bounds
-        webView.autoresizingMask = [.width, .height]
-        container.addSubview(webView)
+    static func install(in container: NSView) {
         let banner = NSHostingView(rootView: BrowserProfileImportBannerView(model: .shared))
         banner.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(banner)
@@ -204,7 +195,6 @@ extension BrowserProfileImportBannerView {
             banner.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: 16),
             bannerWidth,
         ])
-        return container
     }
 }
 

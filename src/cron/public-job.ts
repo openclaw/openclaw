@@ -1,3 +1,4 @@
+import { clearNoticeRefusal } from "./notice-refusal.js";
 import type { CronJob, CronStoredJob } from "./types.js";
 
 export function toPublicCronJob(job: CronStoredJob): CronJob {
@@ -22,7 +23,9 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
     ...publicJob
   } = job;
   const state = { ...job.state };
-  if (state.admissionDeferred) {
+  if (state.admissionDeferred?.attempts === 0) {
+    delete state.admissionDeferred;
+  } else if (state.admissionDeferred) {
     state.admissionDeferred = { ...state.admissionDeferred };
     delete state.admissionDeferred.activeHoursEligibleAtMs;
   }
@@ -36,6 +39,7 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   delete state.extraRunSlotReceiptId;
   delete state.startupCatchupAtMs;
   delete state.restartRetryConsumed;
+  clearNoticeRefusal(state);
   delete state.pacedNextRunAtMs;
   delete state.forcePreservedNextRunAtMs;
   delete state.unreadNoticeThroughMs;

@@ -29,6 +29,11 @@ export function recordResponsesReasoningState(
   identity: ReplayIdentity | undefined,
   request: ResponsesContinuationRequest,
   output: readonly unknown[],
+  fingerprint?: (
+    request: ResponsesContinuationRequest,
+    input: readonly unknown[],
+    output: readonly unknown[],
+  ) => string,
 ): void {
   if (!isRecord(request.reasoning)) {
     return;
@@ -60,7 +65,9 @@ export function recordResponsesReasoningState(
     ),
     inputLength: request.input.length,
     outputLength: output.length,
-    prefixHash: responsesContinuationPrefixFingerprint(request.input, output),
+    prefixHash: fingerprint
+      ? fingerprint(request, request.input, output)
+      : responsesContinuationPrefixFingerprint(request.input, output),
     requestHash: responsesContinuationRequestFingerprint(request),
   };
   Object.assign(message, {
@@ -98,6 +105,7 @@ export function restoreResponsesReasoningState(
     outputLength < 0 ||
     !Array.isArray(controls) ||
     controls.length > inputLength ||
+    (controls.length === 0 && effort === request.reasoning.effort) ||
     inputLength + outputLength > request.input.length + controls.length
   ) {
     return request;

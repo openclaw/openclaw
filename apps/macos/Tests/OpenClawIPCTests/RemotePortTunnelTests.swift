@@ -18,13 +18,19 @@ struct RemotePortTunnelTests {
         #expect(options.contains("UpdateHostKeys=yes"))
     }
 
-    @Test func `widget sandbox forward runs in its own ssh process on the same loopback port`() throws {
+    @Test(.testWaitLimit)
+    func `widget sandbox forward runs in its own ssh process on the same loopback port`() async throws {
         let sandbox = try Self.bindPort(address: "127.0.0.1")
         Darwin.close(sandbox.fd)
         let remotePort = Int(sandbox.port) - 1
 
-        let forward = try #require(RemotePortTunnel.availableSandboxForwardPort(
-            localPort: 28789, remotePort: remotePort, reservedLocalPorts: []))
+        var available: UInt16?
+        try await TestWait.state("sandbox port to be released") {
+            available = RemotePortTunnel.availableSandboxForwardPort(
+                localPort: 28789, remotePort: remotePort, reservedLocalPorts: [])
+            return available != nil
+        }
+        let forward = try #require(available)
         let gatewayOptions = RemotePortTunnel.sshOptions(
             localPort: 28789,
             remotePort: remotePort,
@@ -100,15 +106,20 @@ struct RemotePortTunnelTests {
         #expect(gateway.contains("exitonforwardfailure yes"))
     }
 
-    @Test func `occupied local sandbox port is unavailable until it is released`() throws {
+    @Test(.testWaitLimit)
+    func `occupied local sandbox port is unavailable until it is released`() async throws {
         let sandbox = try Self.bindPort(address: "127.0.0.1")
         let remotePort = Int(sandbox.port) - 1
 
         let busy = RemotePortTunnel.availableSandboxForwardPort(
             localPort: 28789, remotePort: remotePort, reservedLocalPorts: [])
         Darwin.close(sandbox.fd)
-        let released = RemotePortTunnel.availableSandboxForwardPort(
-            localPort: 28789, remotePort: remotePort, reservedLocalPorts: [])
+        var released: UInt16?
+        try await TestWait.state("sandbox port to be released") {
+            released = RemotePortTunnel.availableSandboxForwardPort(
+                localPort: 28789, remotePort: remotePort, reservedLocalPorts: [])
+            return released != nil
+        }
 
         #expect(busy == nil)
         #expect(released == sandbox.port)
