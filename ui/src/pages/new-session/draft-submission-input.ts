@@ -78,15 +78,6 @@ export function prepareDraftSubmission(
     showToast({ severity: "error", message: t("chat.mentions.limit") });
     return null;
   }
-  if (
-    !startup &&
-    !pendingPlacement &&
-    body.mentions.length &&
-    body.text.trimStart().startsWith("/")
-  ) {
-    showToast({ severity: "error", message: t("chat.mentions.unsupported") });
-    return null;
-  }
   const message = startup?.params.message ?? (pendingPlacement ? pending.message : body.text);
   const mentions = (
     startup ? startup.params.mentions : pendingPlacement ? pending.mentions : body.mentions
