@@ -1,5 +1,8 @@
 import type { SessionAccessScope } from "../config/sessions/session-accessor.js";
-import { projectPublicSessionEntry, projectPublicSessionEntryPatch } from "../config/sessions/session-entry-projection.js";
+import {
+  projectPublicSessionEntry,
+  projectPublicSessionEntryPatch,
+} from "../config/sessions/session-entry-projection.js";
 import {
   readSessionEntryByIdReadOnlyInWorker,
   readSessionEntryReadOnlyInWorker,
@@ -151,12 +154,17 @@ export function copyMutableSessionEntry(entry: InternalSessionEntry | null): Ses
 
 export function projectPluginSessionEntryPatch(input: SessionEntry): SessionEntry;
 export function projectPluginSessionEntryPatch(input: Partial<SessionEntry>): Partial<SessionEntry>;
-export function projectPluginSessionEntryPatch(input: Partial<SessionEntry>): Partial<SessionEntry> {
+export function projectPluginSessionEntryPatch(
+  input: Partial<SessionEntry>,
+): Partial<SessionEntry> {
   const { topicNameSnapshot: snapshot, ...patch } = projectPublicSessionEntryPatch(input);
   if (!snapshot || !Object.hasOwn(patch, "topicName") || patch.topicName === snapshot.name) {
     return patch;
   }
-  if (snapshot.detached && patch.topicNameRoute !== sessionThreadTitleRoute({ delivery: patch.delivery })) {
+  if (
+    snapshot.detached &&
+    patch.topicNameRoute !== sessionThreadTitleRoute({ delivery: patch.delivery })
+  ) {
     throw new Error("Select the requested topic in delivery before editing its saved title.");
   }
   // A changed value (including an explicit clear) is a write. Drop copied

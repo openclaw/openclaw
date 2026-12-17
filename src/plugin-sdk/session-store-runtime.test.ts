@@ -537,11 +537,12 @@ describe("session-store-runtime", () => {
   it("keeps SDK title copies scoped when reading another bot on the same thread", async () => {
     const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
     await seedMirroredTopic(scope.sessionKey);
-    const read = (accountId: string) => getSessionEntryAsync({
-      ...scope,
-      readConsistency: "latest",
-      threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
-    });
+    const read = (accountId: string) =>
+      getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+      });
     expect(await read("work")).not.toHaveProperty("topicNameSnapshot");
     await applySessionEntryPatch({
       ...scope,
@@ -559,9 +560,14 @@ describe("session-store-runtime", () => {
       throw new Error("Missing private topics");
     }
     expect(parked.topicName).toBe("Budget");
-    await expect(upsertSessionEntry({ ...scope, entry: { ...parked, topicName: "Mistake" } })).rejects.toThrow("Select the requested topic");
+    await expect(
+      upsertSessionEntry({ ...scope, entry: { ...parked, topicName: "Mistake" } }),
+    ).rejects.toThrow("Select the requested topic");
     await upsertSessionEntry({ ...scope, entry: { ...current, topicName: "New Thread" } });
-    expect(await read("work")).toMatchObject({ topicName: "New Thread", topicNameSource: "explicit" });
+    expect(await read("work")).toMatchObject({
+      topicName: "New Thread",
+      topicNameSource: "explicit",
+    });
     expect((await read("alerts"))?.topicName).toBe("Budget");
   });
 
