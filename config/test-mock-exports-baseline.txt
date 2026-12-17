@@ -3347,7 +3347,6 @@
 ["src/commands/models/accounts.test.ts","../../infra/browser-open.js","2707e054cbc3bbf04c8f34ddf4a751d7ba67c1f1a8c68175e5cd832f75ba37b4",1]
 ["src/commands/models/aliases.test.ts","./model-selection.runtime.js","d4e97d7b8d131cc219e2a43577f0fb212ca314a38beaa294f7a59d43d149cb3d",1]
 ["src/commands/models/auth-activate.test.ts","../../gateway/call.js","4100c6124b85fef537dc8d5d1c1feea0a7f41f500e42812c84653d8d50ac587a",1]
-["src/commands/models/auth-activate.test.ts","../../system-agent/setup-inference.js","5f129589523e3d8fadf9e28fbeb472b3f474667f947ea447d9c33047b5eec2ba",1]
 ["src/commands/models/auth-activate.test.ts","./auth-refresh.js","4b181446f6e059e7959b338fcf871ddac6bcf3beadbb059276d45dda1246530e",1]
 ["src/commands/models/auth-list.test.ts","../../agents/agent-scope.js","340266583023b68d74dea9607deb5dd07c9420c5feb2b659e0a8a5986f566e09",1]
 ["src/commands/models/auth-logout.test.ts","../../gateway/model-auth-refresh.js","222bfcbdc04b8e11af92cd7fae723ce7943d0def82242ac6e6ec2571e57db963",1]
