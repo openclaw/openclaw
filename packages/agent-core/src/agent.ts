@@ -186,8 +186,12 @@ export class Agent {
     this.prepareNextTurnWithContext = options.prepareNextTurnWithContext;
     this.steeringQueue = new PendingMessageQueue(options.steeringMode ?? "one-at-a-time");
     this.followUpQueue = new PendingMessageQueue(options.followUpMode ?? "one-at-a-time");
-    this.steeringQueue.subscribe(() => {
-      if (this.hasInterruptingInput()) {
+    this.steeringQueue.subscribe((message) => {
+      if (
+        !this.afterTool.has(message) &&
+        !isOpenClawSystemUpdateMessage(message) &&
+        this.steeringQueue.hasPending((pending) => pending === message)
+      ) {
         this.toolInterruptions.interrupt();
       }
     });
@@ -236,12 +240,6 @@ export class Agent {
       this.afterTool.delete(message);
     }
     return this.steeringQueue.admit(message);
-  }
-
-  private hasInterruptingInput(): boolean {
-    return this.steeringQueue.hasPending(
-      (message) => !this.afterTool.has(message) && !isOpenClawSystemUpdateMessage(message),
-    );
   }
 
   cancelSteeringMessage(predicate: (message: AgentMessage) => boolean): AgentMessage | undefined {
@@ -449,12 +447,13 @@ export class Agent {
       async () => drainSteeringMessages(),
       drainSteeringMessages,
       {
-        peek: () => this.steeringQueue.peek(),
-        hasPendingInput: () => this.steeringQueue.hasUndeliveredInput(),
-        toolInput: {
-          hasPending: () => this.hasInterruptingInput(),
-          subscribe: (listener) => this.steeringQueue.subscribe(listener),
+        peek: () => {
+          const messages = steeringQueue.peek();
+          const delayed = messages.findIndex((message) => this.afterTool.has(message));
+          return delayed < 0 ? messages : messages.slice(0, delayed);
         },
+        hasPendingInput: () => this.steeringQueue.hasUndeliveredInput(),
+        subscribe: (listener) => this.steeringQueue.subscribe(listener),
         drainContext: () => [
           ...this.steeringQueue.drainContext(),
           ...this.followUpQueue.drainContext(),

@@ -14,11 +14,18 @@ Discord guild channels and threads keep ordinary messages from different authent
 
 This page covers queue-mode steering for normal inbound messages in `steer` mode. In `followup` or `collect` mode, normal messages skip this path and wait until the active run finishes. For the explicit `/steer <message>` command, see [Steer](/tools/steer).
 
-An older followup does not disable steering for later input. OpenClaw tries each new steer against the active run after earlier steering attempts settle. When the runtime cannot accept steering, messages remain queued in their original order; accepted steering goes to the active turn. When collaborative steering is disabled, another requester’s input queues quietly as their own turn. An explicit `collaborativeSteeringFallback: "reject"` instead refuses it.
+An older followup does not disable steering for later input. OpenClaw tries each new steer against the active run after earlier steering attempts settle. When the runtime cannot accept automatic steering, messages remain queued in their original order; accepted steering goes to the active turn. When collaborative steering is disabled, another requester’s input queues quietly as their own turn. An explicit `collaborativeSteeringFallback: "reject"` instead refuses it.
 
 ## Runtime boundary
 
-Outside Control UI Queue, a steer that arrives while the agent waits on a background command (`exec` waiting for its result, a `process` poll, an `agents_wait` wait, or a computer `wait`) ends that wait at once. The tool result says `Interrupted by a new message.`, the command or child keeps running and still reports when it finishes, and the steer reaches the model in the same turn. Other running tool calls are not interrupted. An assistant message's tool calls are a committed plan until one of them starts executing:
+In the Control UI, **Queue** waits until the turn ends. **Steer** lets
+the current model response and running tools finish. The next model
+request includes the correction after the tool results. A command
+already running continues to completion.
+
+Other clients and channels can end an interruptible wait by steering.
+The tool reports `Interrupted by a new message.` and the command or child
+continues in the background. The following rules govern tool batches.
 
 1. The assistant asks for tool calls.
 2. In sequential mode, OpenClaw launches the first executable call without checking steering. After a call from that assistant message has started, OpenClaw checks before each later call, including after asynchronous resolution, validation, and pre-execution hooks.
@@ -34,23 +41,10 @@ checked before model dispatch, including after a failed Code Mode cell. It does 
 extra model response. One-at-a-time steering still delivers one queued input per
 request.
 
-In the Control UI, **Queue** lets the running tool finish, including an
-interruptible wait. The agent receives your message before its next model
-request. Choose **Steer** on a queued message or **Send now** below a pending
-message to interrupt the step. OpenClaw interrupts supported tools in place.
-If the reply cannot take the message, OpenClaw interrupts that reply and
-runs the original input after cleanup. A new turn uses the sender's permissions.
-
-Interrupting a local `exec` or a `process` poll only stops the wait: the command
-keeps running as a background process, its exit still wakes the session, and the
-tool result tells the model how to poll or stop it. Node execution and exec without
-the `process` tool keep their normal boundary.
-Code Mode aggregate tools and native or remote backends do not support tool-only
-interruption. A required Code Mode cell waiting solely on shell commands or
-`process` polls can yield its wait to a pending steer without stopping the commands.
-The correction reaches the next model decision, and `wait` collects the original
-cell's result.
-Without an explicit interruption, other calls keep their normal runtime boundary.
+A Control UI correction appears in the conversation while it waits.
+It also waits through a Code Mode cell. For other sources, a cell waiting
+solely on shell commands or process polls can yield to steering. The
+original work continues, and `wait` collects its result.
 
 Internal updates, including subagent completion reports, also use this steering boundary. These updates can be hidden from the chat transcript and do not appear in the user message queue. A skipped tool therefore does not necessarily mean a user message is waiting; the agent processes the incoming update before deciding which tools to call next.
 
@@ -72,9 +66,9 @@ A non-interruptible tool still has a steering boundary after completion, so it
 does not trigger immediate followup fallback. Provider token-stream state alone
 does not determine whether the local steering queue can accept input.
 
-After fallback, **Send now** targets only the original reply. **Steer** on a
-queued follow-up targets the reply running when you click it. Neither action
-resubmits a copy of the message. **Stop** ends the current turn.
+Choose **Steer** on a queued message to give it priority. If the current
+reply cannot take it, the selected message waits for the next turn under
+its sender's permissions. The current reply continues. **Stop** ends it.
 
 Slow-send logs distinguish admission waits with
 `detail.reply.admission.active_run_wait`, `mailbox_wait`, `inputs_wait`,

@@ -4,7 +4,7 @@ import type { AgentMessage, QueueMode } from "./types.js";
 export class PendingMessageQueue {
   private messages: AgentMessage[] = [];
   onChange: (() => void) | undefined;
-  private readonly inputListeners = new Set<() => void>();
+  private readonly inputListeners = new Set<(message: AgentMessage) => void>();
   private readonly submitted = new Set<AgentMessage>();
   private inFlight: AgentMessage[] = [];
   private cancelled = new WeakSet<AgentMessage>();
@@ -27,7 +27,7 @@ export class PendingMessageQueue {
         : [...this.inputListeners];
       for (const listener of listeners) {
         try {
-          listener();
+          listener(message);
         } catch (error) {
           errors.push(error);
         }
@@ -41,7 +41,7 @@ export class PendingMessageQueue {
     };
   }
 
-  subscribe(listener: () => void): () => void {
+  subscribe(listener: (message: AgentMessage) => void): () => void {
     this.inputListeners.add(listener);
     return () => {
       this.inputListeners.delete(listener);

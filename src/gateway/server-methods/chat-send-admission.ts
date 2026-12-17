@@ -524,7 +524,6 @@ export async function admitChatSend(
     );
     if (
       runInterruptCapture &&
-      !replyTargets?.target &&
       !retainedRequestConflict &&
       !reservationSuperseded &&
       isPendingReservationCurrent() &&
@@ -719,10 +718,7 @@ export async function admitChatSend(
       markInputAccepted: reservation.markInputAccepted,
       interruptedActiveRun,
       messageInjectionTarget:
-        request.activeSteer ||
-        p.queueMode === "steer" ||
-        p.queueMode === "interrupt" ||
-        replaceQuestion
+        request.activeSteer || p.queueMode === "steer" || replaceQuestion
           ? replyTargets?.target
           : undefined,
       replaceQuestion,

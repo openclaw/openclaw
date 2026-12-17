@@ -170,7 +170,7 @@ a terminal result no longer blocks a new request.
 - `chat.startup` opens a conversation without waiting for model-catalog recovery or an in-progress catalog projection. It includes command metadata and exact session model facts when available; otherwise clients can load metadata and `models.list` independently while displaying history. The Control UI keeps the model picker in its existing loading or error state until that read settles. Cold command preparation can still wait for skill discovery. Pending-input projection and current sharing authorization remain part of the startup read.
 - `chat.message.get` is the additive bounded full-message reader for a single visible transcript entry. Pass `sessionKey`, optional `agentId` when session selection is agent-scoped, and a transcript `messageId` previously surfaced through `chat.history`; the gateway returns the same display-normalized projection without the lightweight history truncation cap when the stored entry is still available and not oversized. Pass the history page's `sessionId` when fetching a reference from a retained physical session; the same session ownership and current sharing checks apply. `maxChars` accepts up to 8,000,000 characters per text field for large referenced outputs; the serialized response must still fit the WebSocket payload limit.
 - `chat.toolTitles` is deprecated. It validates the existing bounded request shape and returns `{ titles: {}, disabled: true }` so older clients stop requesting titles. It makes no model calls and does not access the old title cache. Current Control UI clients display descriptions supplied with tool calls automatically.
-- `chat.send` accepts one-turn `fastMode: "auto"` to use fast mode for model calls started before the auto cutoff, then start later retry, fallback, tool-result, or continuation calls without fast mode. The cutoff defaults to 60 seconds (`DEFAULT_FAST_MODE_AUTO_ON_SECONDS`) and can be configured per model with `agents.defaults.models["<provider>/<model>"].params.fastAutoOnSeconds`. A `chat.send` caller can pass one-turn `fastAutoOnSeconds` to override the cutoff for that request. Pass `queueMode` (`steer`, `followup`, `collect`, or `interrupt`) to override the stored queue mode for this request only; the Control UI uses `steer` for **Queue** and `interrupt` for immediate **Steer**. For a Control UI message with `deliver: false`, an explicit interrupt first tries to inject the message and interrupt a supported tool wait in place. The reply keeps running when that succeeds. Otherwise interrupt mode captures and aborts the session's current admitted turn, waits for that exact owner to settle, then starts the new turn; an idle session starts normally. A steer send targets the selected session's current state: the Gateway atomically injects the message into that session's direct active run, or starts a new turn when the session is idle. Activity in descendant subagent sessions never makes the selected session busy for this decision. `expectedLeafEntryId` is an independent transcript-branch precondition for non-steer interactive sends: pass the displayed branch leaf (or `null` for an empty view). The send is admitted while that leaf is still on the active branch, also after later appends such as the reply to the current turn. It rejects with `details.reason: "active-leaf-changed"` only when a rewind, branch switch or reset moved the active branch away from that leaf; steer sends ignore it.
+- `chat.send` accepts one-turn `fastMode: "auto"` to use fast mode for model calls started before the auto cutoff, then start later retry, fallback, tool-result, or continuation calls without fast mode. The cutoff defaults to 60 seconds (`DEFAULT_FAST_MODE_AUTO_ON_SECONDS`) and can be configured per model with `agents.defaults.models["<provider>/<model>"].params.fastAutoOnSeconds`. A `chat.send` caller can pass one-turn `fastAutoOnSeconds` to override the cutoff for that request. Pass `queueMode` (`steer`, `followup`, `collect`, or `interrupt`) to override the stored queue mode for this request only; explicit Control UI steer actions use `queueMode: "steer"`. Interrupt mode captures and aborts the session's current admitted turn, waits for that exact owner to settle, then starts the new turn; an idle session starts normally. A steer send targets the selected session's current state: the Gateway atomically injects the message into that session's direct active run, or starts a new turn when the session is idle. Activity in descendant subagent sessions never makes the selected session busy for this decision. `expectedLeafEntryId` is an independent transcript-branch precondition for non-steer interactive sends: pass the displayed branch leaf (or `null` for an empty view). The send is admitted while that leaf is still on the active branch, also after later appends such as the reply to the current turn. It rejects with `details.reason: "active-leaf-changed"` only when a rewind, branch switch or reset moved the active branch away from that leaf; steer sends ignore it.
 
 - `chat.send`, `sessions.send`, and initial-turn `sessions.create` acknowledgments report admission separately from transcript persistence. Optional `messageSeq` is the one-based position from an actual committed user-turn receipt; it is absent while the input exists only in pending custody. `status: "started"` and `runStarted: true` alone do not establish a transcript row. Reconcile provisional input by its submission identity against accepted custody or stored transcript identity, never a predicted position or matching content.
 - If the conversation changes before an admitted `chat.send` can replay its user input, the live `chat` error can arrive before the failure notice appears in `chat.history`. The stored notice uses the same wording and is still written in order. A history read racing the write can omit the notice. For other settled model failures, the sending connection can receive an `agent` event with `stream: "notice"`, `data.phase: "chat_error"`, and the public failure text in `data.message`. This is immediate presentation feedback, not a history-ready terminal: Control UI shows the error without reading history yet. The ordinary shared `chat` error still follows persistence and transcript publication for every client, including the sender, and triggers the normal history refresh exactly once. Dismissing the early banner does not cancel that refresh or reopen the dismissed banner. Clients that do not recognize the notice keep their existing terminal-event behavior.
@@ -268,29 +268,36 @@ A device ID, catalog row, or display identity does not supply that authority.
 
 ### Chat input reconciliation
 
-`chat.steerNow` interrupts work for a pending message. Pass
-`{ sessionKey, sessionId, runId, agentId? }` with the input's submission
-`runId`. The caller needs current session write access (`operator.write` or
-`operator.sessions.write` for the caller's own session).
+`chat.steerNow` accelerates an already accepted steer without stopping its run.
+Pass `{ sessionKey, sessionId, runId, agentId? }`, using the pending input's
+submission `runId`. The method requires current session write access
+(`operator.write`, or `operator.sessions.write` for the caller's own session).
+It targets the exact run that accepted that input; a replaced session is rejected.
+Omit `retryQueued` to request tool interruption on an eligible input.
+Control UI steers wait for the running tool. They do not offer this action.
 
-**Send now** targets the reply that accepted the message. Its result is
-`{ status, tools }` (`ChatSteerNowResultSchema`). An `interrupted` result means
-OpenClaw requested tool interruption or interrupted the captured reply.
-The controller waits for cleanup before starting a new turn. A tool that
-can end its wait may leave a background command running. A `settled` result
-means the controller no longer has an interruptible input. Once a backend
-accepts a message without a way to check whether it is still pending,
-OpenClaw leaves the reply running and waits for its delivery receipt.
+Its result is `{ status, tools }` (`ChatSteerNowResultSchema`). `interrupted` means
+safe interruption was requested for the captured tool calls; their recorded
+interruption results still precede steering delivery. For `exec`, this ends the
+wait, not the command, which keeps running in the background. `idle` means no
+running tool needed interruption. `blocked`
+lists running tools that cannot safely be interrupted, and changes nothing.
+`unavailable` means the selected runtime cannot perform the action. `settled`
+means this input no longer has pending steering work. Repeated requests cannot
+interrupt later tools. Confirm consumption through the normal input receipts.
 
 Pending `chat.history` items expose `steerNow: { status: "available" | "blocked",
-tools: string[] }`. Offer **Send now** for `available`. Refresh on
-`sessions.changed` events with reason `agent.input.steering`.
+tools: string[] }` only while the captured runtime owns the steer. An empty
+blocked tool list indicates an unsupported runtime. Clients offer **Send now**
+only for `available`; blocked state should explain why the input must wait.
+`sessions.changed` with reason `agent.input.steering` refreshes this projection.
 
-For **Steer** on a queued follow-up, add `retryQueued: true`. The Gateway
-targets the current reply. If it cannot interrupt the tool and inject the
-message in place, it prioritizes the original input and interrupts the reply.
-The next turn goes through ordinary admission with the original attachments
-and caller permissions.
+For **Steer** on a queued followup, add `retryQueued: true` to the same request.
+The current reply, including a later turn, can accept the original submission
+with its attachments and its own question policy. A steered message uses the
+active reply’s model, including a fallback model, rather than the queued
+message’s model selection. This does not change the session’s model selection
+or interrupt tools.
 
 The result (`ChatSteerResultSchema`) has no tools list:
 
@@ -300,9 +307,10 @@ The result (`ChatSteerResultSchema`) has no tools list:
   operation holds the input).
 - `settled` means the input is no longer available for retry.
 
-If the runtime confirms it withdrew the input after acceptance, the Gateway
-can prioritize the same message for the next turn. An uncertain delivery must
-not be replayed. `agent.input.steering` refreshes the row after a change.
+A refused input stays queued. An explicit Steer can give it priority for the next turn without stopping the current one. The
+`agent.input.steering` event refreshes its `chat.history` row, where `steerOutcome`
+holds the last refusal until retry or retirement. This live state does not survive
+a Gateway restart. An uncertain delivery must not be replayed.
 
 For a send that must reach a previously resolved physical session, pass its
 `sessionKey` and `expectedSessionId` to `chat.send`. The Gateway checks the ID

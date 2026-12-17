@@ -46,10 +46,7 @@ export function captureSessionControllerInterruptBefore(
     return captureSessionControllerStop({ operations });
   }
   const inputs = scoped.inputs.filter(
-    (selected) =>
-      selected.mailbox === input.mailbox &&
-      selected.sequence < input.sequence &&
-      !(selected.phase === "waiting" && selected.custody.enqueued),
+    (selected) => selected.mailbox === input.mailbox && selected.sequence < input.sequence,
   );
   return inputs.length ? captureSessionControllerStop({ inputs }) : undefined;
 }

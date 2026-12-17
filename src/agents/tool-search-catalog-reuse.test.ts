@@ -37,6 +37,7 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "./harness/tool-surface
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { createMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import { normalizeMcpToolCatalog } from "./mcp-tool-metadata.js";
+import { prepareCandidateModelProfile } from "./model-profile-selection.js";
 import { fakeTool } from "./test-helpers/fake-tool.js";
 import {
   addClientToolsToToolCatalog,
@@ -372,6 +373,85 @@ describe("catalog reuse across run lifetimes", () => {
       }
     },
   );
+
+  it("refreshes automatic small-model callables without losing policy or cache reuse", async () => {
+    const config = { tools: { toolSearch: false } };
+    const prompts: string[] = [];
+    const calls: number[] = [];
+    const forbidden = vi.fn(async () => jsonResult({ forbidden: true }));
+
+    for (const [turn, suffix] of ["alpha", "beta", "alpha"].entries()) {
+      const name = `selected_${suffix}`;
+      const stale = suffix === "alpha" ? "selected_beta" : "selected_alpha";
+      const modelId = `catalog-small-${suffix}`;
+      const { modelProfile } = prepareCandidateModelProfile({
+        config,
+        provider: "fixture",
+        modelId,
+        wireModelId: modelId,
+        runtime: "embedded",
+        selectedModel: { parameterCount: 7_000_000_000 },
+      });
+      expect(modelProfile.resolved.context.modelSizeClass).toBe("small");
+
+      const runtime = createAgentHarnessToolSurfaceRuntimeCore({
+        config,
+        runtimePlan: { modelProfile },
+        modelProvider: "fixture",
+        modelId,
+        model: { id: modelId, compat: { codeMode: "preferred" } },
+        modelToolsEnabled: true,
+        sessionKey: "agent:main:catalog-small-switch",
+        runId: `catalog-small-switch-${turn}`,
+      });
+      try {
+        expect(runtime.plan.codeModeConfig.enabled).toBe("auto");
+        expect(runtime.codeModeControlsEnabled).toBe(true);
+        const target = fakeTool(name, "Synthetic model-switch target");
+        target.execute = async () => {
+          calls.push(turn);
+          return jsonResult({ turn });
+        };
+        const denied = fakeTool("refused_target", "Synthetic denied effect");
+        denied.execute = forbidden;
+        const surface = runtime.compactTools(
+          [target, gateAgentToolExecution(denied, "Fixture policy denies execution.")],
+          { localModelLeanApplied: true },
+        );
+        expect(surface.tools.map((tool) => tool.name)).toEqual(["exec", "wait"]);
+        expect(surface.catalog.catalogReused).toBe(turn === 2);
+        const policy = surface.promptToolPolicy.apply();
+        expect(policy.callableToolNames).toContain(name);
+        expect(policy.callableToolNames).not.toContain(stale);
+        expect(policy.callableToolNames).not.toContain("refused_target");
+
+        prompts.push(expectDefined(policy.toolSchemaDirectoryPrompt, "Code Mode directory"));
+        const control = (toolName: string) =>
+          expectDefined(
+            surface.tools.find((tool) => tool.name === toolName),
+            toolName,
+          );
+        const result = await runUntilCompleted({
+          execTool: control("exec"),
+          waitTool: control("wait"),
+          code: `
+          try { await refused_target({}); } catch {}
+          return { value: await ${name}({}), stale: typeof ${stale} };
+        `,
+        });
+        expect(result).toMatchObject({
+          status: "completed",
+          value: { value: { turn }, stale: "undefined" },
+        });
+        expect(calls).toEqual(Array.from({ length: turn + 1 }, (_, index) => index));
+        expect(forbidden).not.toHaveBeenCalled();
+      } finally {
+        runtime.cleanup();
+      }
+    }
+    expect(prompts[0]).not.toBe(prompts[1]);
+    expect(prompts[2]).toBe(prompts[0]);
+  });
 
   it("keeps interleaved schema revisions separate without a plugin generation change", () => {
     const prompts: string[] = [];

@@ -493,7 +493,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       runId: catalog ? null : projectionRunId,
       runUsageById: catalog ? undefined : state.chatRunUsageById,
       sendShortcut: state.settings.chatSendShortcut,
-      followUpMode: runActive ? state.chatFollowUpMode : undefined,
+      followUpMode: state.chatFollowUpMode,
       draft: state.chatMessage,
       draftSource: this.chatState.composerDraft,
       composerPredictions: {
