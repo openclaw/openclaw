@@ -429,6 +429,12 @@ it.each<
     24,
     true,
   ],
+  [
+    "Visit https://example.com/device\nOK\nNO_REPLY\n",
+    "action-required output preserved:\nVisit https://example.com/device\n\nOK",
+    12,
+    true,
+  ],
 ])(
   "preserves deliverable command output %#",
   async (output, summary, outputMaxBytes, truncated = false) => {
@@ -445,6 +451,64 @@ it.each<
       severity: "info",
       exitCode: 0,
       truncated,
+    });
+  },
+);
+
+it("keeps stderr visible when truncated stdout leaves only NO_REPLY", async () => {
+  const result = await runNode(
+    "process.stdout.write('visible output\\nNO_REPLY\\n'); process.stderr.write('boom')",
+    { timeoutSeconds: 5, outputMaxBytes: 9 },
+    123,
+  );
+  expect(result).toMatchObject({
+    status: "ok",
+    replyDisposition: "visible",
+    summary: "boom",
+    announcementText: "boom",
+    diagnostics: { entries: [expect.objectContaining({ truncated: true })] },
+  });
+});
+
+it("keeps a failed command's stderr diagnostics without interpreting reply markers", async () => {
+  const stderr = "<think>probe failed</think>\nNO_REPLY";
+  const result = await runNode(
+    `process.stderr.write(${JSON.stringify(stderr)}, () => process.exit(1))`,
+    { timeoutSeconds: 5 },
+    123,
+  );
+  expect(result).toMatchObject({
+    status: "error",
+    error: "command exited with code 1",
+    errorClassification: { kind: "permanent", recovery: "schedule" },
+    summary: stderr,
+    announcementText: "&lt;think&gt;probe failed&lt;/think&gt;",
+    diagnostics: { summary: stderr, entries: [expect.objectContaining({ exitCode: 1 })] },
+  });
+  expect(result.replyDisposition).toBeUndefined();
+});
+
+it.each([
+  {
+    stderr: "Output:\n\n    first line\n    NO_REPLY\n",
+    announcement: "Output:\n\n    first line\n    NO_REPLY",
+  },
+  {
+    stderr: "Output:\n\n~~~text\nNO_REPLY\n~~~\n\nNO_REPLY\n",
+    announcement: "Output:\n\n~~~text\nNO_REPLY\n~~~",
+  },
+])(
+  "keeps a literal marker inside failed command code blocks: %#",
+  async ({ stderr, announcement }) => {
+    const result = await runNode(
+      `process.stderr.write(${JSON.stringify(stderr)}, () => process.exit(1))`,
+      { timeoutSeconds: 5 },
+      123,
+    );
+    expect(result).toMatchObject({
+      status: "error",
+      summary: stderr.trim(),
+      announcementText: announcement,
     });
   },
 );
@@ -466,6 +530,17 @@ it.each([
       summary: "bad thing",
     },
     diagnostic: { exitCode: 7 },
+  },
+  {
+    script: "process.stdout.write('NO_REPLY\\n', () => process.exit(1))",
+    options: { timeoutSeconds: 5 },
+    expected: {
+      error: "command exited with code 1",
+      errorClassification: { kind: "permanent", recovery: "schedule" },
+      failureNotificationDetail: { kind: "command-exit", exitCode: 1 },
+      replyDisposition: "silent",
+    },
+    diagnostic: { exitCode: 1 },
   },
   {
     script: "setInterval(() => {}, 1000)",

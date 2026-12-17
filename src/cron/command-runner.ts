@@ -1,14 +1,20 @@
 import { finiteSecondsToTimerSafeMilliseconds } from "@openclaw/normalization-core/number-coercion";
+import { applyMarkdownTextEdits } from "../../packages/markdown-core/src/ir-spans.js";
+import { scanReasoningTags } from "../../packages/markdown-core/src/reasoning-tags-batch.js";
 import { prepareAgentRunTerminalReply } from "../agents/agent-run-terminal-reply.js";
+import { isSilentReplyText } from "../auto-reply/tokens.js";
 import { beginLifecycleWriteCustody } from "../infra/lifecycle-write-custody.js";
 import { resolveShellCommandLaunch } from "../infra/node-shell.js";
 import { hasCommandProcessCleanupError, type SpawnResult } from "../process/exec-result.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { runCommandWithTimeout } from "../process/exec.js";
+import { escapeHtml } from "../shared/html-escape.js";
+import { findCodeRegions, isInsideCode } from "../shared/text/code-regions.js";
 import { isScheduledBackupCommand } from "./backup-command.js";
 import {
   buildCronCommandSummary,
   isCronCommandActionCriticalLine,
+  redactCronCommandSummaryForExternalDelivery,
 } from "./command-output-summary.js";
 import type { CronRunDiagnostics, CronRunOutcome, CronRunStatus, CronJob } from "./types.js";
 
@@ -92,11 +98,102 @@ function buildDiagnostics(params: {
   };
 }
 
+function escapeCommandReasoningTags(text: string | undefined): string | undefined {
+  if (!text?.includes("<")) {
+    return text;
+  }
+  const { tags } = scanReasoningTags(text);
+  if (tags.length === 0) {
+    return text;
+  }
+  const code = findCodeRegions(text);
+  const edits = tags
+    .filter(({ index }) => !isInsideCode(index, code))
+    .map(({ index, text: tag }) => ({
+      start: index,
+      end: index + tag.length,
+      text: escapeHtml(tag),
+    }));
+  return applyMarkdownTextEdits(text, edits).text;
+}
+
+function stripFailedCommandReplyMarkers(text: string): string {
+  const trailing = /(?:^|\r?\n)[ \t]*NO_REPLY[ \t\r\n]*$/iu.exec(text);
+  let end = text.length;
+  if (trailing) {
+    const markerIndex = trailing.index + trailing[0].search(/\S/u);
+    if (!isInsideCode(markerIndex, findCodeRegions(text))) {
+      end = trailing.index;
+    }
+  }
+  return text.slice(0, end).replace(/^NO_REPLY(?:\r?\n|$)/iu, "");
+}
+
+function prepareCronCommandOutput(
+  result: SpawnResult,
+  status: CronRunStatus,
+): Pick<CronRunOutcome, "summary" | "replyDisposition"> & { announcementText?: string } {
+  const streams = {
+    stdout: result.stdout,
+    stderr: result.stderr,
+    preservedStdoutLines: result.preservedStdoutLines,
+    preservedStderrLines: result.preservedStderrLines,
+  };
+  const stdoutIsMarker = isSilentReplyText(result.stdout);
+  if (stdoutIsMarker && !result.stdoutTruncatedBytes) {
+    return {
+      replyDisposition: "silent",
+      summary: buildCronCommandSummary({ ...streams, stdout: "", preservedStdoutLines: undefined }),
+    };
+  }
+
+  if (status === "error") {
+    const announcement = buildCronCommandSummary({
+      ...streams,
+      stdout: stripFailedCommandReplyMarkers(streams.stdout),
+      stderr: stripFailedCommandReplyMarkers(streams.stderr),
+    });
+    return {
+      summary: buildCronCommandSummary(streams),
+      // Keep diagnostics that resemble markup visible through the channel renderer.
+      announcementText: escapeCommandReasoningTags(
+        redactCronCommandSummaryForExternalDelivery(announcement),
+      ),
+    };
+  }
+
+  // Remove an isolated clipped marker before stderr gives the combined text labels.
+  const stdout = stdoutIsMarker ? "" : streams.stdout;
+  const { stderr } = streams;
+  const rawOutput = !stdout.trim()
+    ? stderr
+    : !stderr.trim()
+      ? stdout
+      : `stdout:\n${stdout}\n\nstderr:\n${stderr}`;
+  const prepared = prepareAgentRunTerminalReply({ rawText: rawOutput });
+  const disposition = prepared.terminalReply.disposition;
+  if (disposition === "silent" && !result.stdoutTruncatedBytes && !result.stderrTruncatedBytes) {
+    return { replyDisposition: "silent" };
+  }
+  const cleaned = prepared.text !== rawOutput;
+  const summary = buildCronCommandSummary({
+    ...streams,
+    stdout: cleaned ? prepared.text : stdout,
+    stderr: cleaned ? "" : stderr,
+  });
+  return {
+    summary,
+    announcementText: redactCronCommandSummaryForExternalDelivery(summary),
+    replyDisposition:
+      stdoutIsMarker || disposition === "silent" ? (summary ? "visible" : "empty") : disposition,
+  };
+}
+
 export async function runCronCommandJob(params: {
   job: CronJob;
   abortSignal?: AbortSignal;
   nowMs?: () => number;
-}): Promise<CronRunOutcome> {
+}): Promise<CronRunOutcome & { announcementText?: string }> {
   const nowMs = params.nowMs ?? Date.now;
   const { payload } = params.job;
   if (payload.kind !== "command") {
@@ -162,22 +259,10 @@ export async function runCronCommandJob(params: {
       termination !== "no-output-timeout" &&
       termination !== "signal";
     const status: CronRunStatus = ok && !cleanupFailure ? "ok" : "error";
-    const rawSummary = buildCronCommandSummary({
-      stdout: result.stdout,
-      stderr: result.stderr,
-      preservedStdoutLines: result.preservedStdoutLines,
-      preservedStderrLines: result.preservedStderrLines,
-    });
-    const rawOutput =
-      result.stdout.trim() && result.stderr.trim()
-        ? `stdout:\n${result.stdout}\n\nstderr:\n${result.stderr}`
-        : result.stdout.trim()
-          ? result.stdout
-          : result.stderr;
-    const prepared =
-      status === "ok" ? prepareAgentRunTerminalReply({ rawText: rawOutput }) : undefined;
-    const summary =
-      prepared && prepared.text !== rawOutput ? prepared.text || undefined : rawSummary;
+    const { summary, announcementText, replyDisposition } = prepareCronCommandOutput(
+      result,
+      status,
+    );
     const error = ok
       ? cleanupFailure?.message
       : commandErrorMessage({
@@ -195,7 +280,7 @@ export async function runCronCommandJob(params: {
             : undefined;
     return {
       status,
-      ...(prepared ? { replyDisposition: prepared.terminalReply.disposition } : {}),
+      ...(replyDisposition ? { replyDisposition } : {}),
       ...(error ? { error } : {}),
       ...(failureNotificationDetail
         ? {
@@ -211,6 +296,7 @@ export async function runCronCommandJob(params: {
           ? { errorClassification: { kind: "permanent" as const } }
           : {}),
       ...(summary ? { summary } : {}),
+      ...(announcementText ? { announcementText } : {}),
       diagnostics: buildDiagnostics({
         command,
         status,
