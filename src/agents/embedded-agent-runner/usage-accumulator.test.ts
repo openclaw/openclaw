@@ -235,3 +235,43 @@ describe("usage-accumulator", () => {
     },
   );
 });
+
+it.each([0, 25])("keeps a measured read of %i across attempts without a prompt", (cacheRead) => {
+  const empty: UsageInput = {
+    ...ZERO_USAGE,
+    cacheRead: 0,
+    cacheWrite: 0,
+    usageReport: { state: "available" },
+    cacheTelemetry: { state: "unavailable" },
+  };
+  const measured: UsageInput = {
+    input: 90 - cacheRead,
+    output: 20,
+    cacheRead,
+    cacheWrite: 10,
+    cacheTelemetry: { state: "available" },
+  };
+  expect(normalizedAttempt(empty)).toMatchObject(empty);
+  const implicit = { ...measured, cacheTelemetry: undefined };
+  expect(normalizedAttempt(empty, implicit)?.cacheTelemetry).toBeUndefined();
+  expect(normalizedAttempt(implicit, empty)?.cacheTelemetry).toBeUndefined();
+  for (const other of [empty, { ...empty, output: 3, total: 3 }]) {
+    for (const pair of [
+      [other, measured],
+      [measured, other],
+    ]) {
+      const calls = normalizedAttempt(...pair);
+      const attempts = normalizedAttempt(...pair.map((entry) => normalizedAttempt(entry)));
+      for (const run of [calls, attempts, normalizedAttempt(calls)]) {
+        expect(run).toMatchObject({
+          input: 90 - cacheRead,
+          output: 20 + (other.output ?? 0),
+          cacheRead,
+          cacheWrite: 10,
+          total: 120 + (other.output ?? 0),
+          cacheTelemetry: { state: "available" },
+        });
+      }
+    }
+  }
+});

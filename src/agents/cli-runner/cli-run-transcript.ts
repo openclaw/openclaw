@@ -64,7 +64,7 @@ import type { AgentMessage } from "../runtime/index.js";
 import { withSessionManagerWrite } from "../sessions/session-manager-write-admission.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { buildAssistantMessage, buildUsageWithNoCost } from "../stream-message-shared.js";
-import { USAGE_COST_COMPONENTS } from "../usage.js";
+import { mergeCacheTelemetry, USAGE_COST_COMPONENTS } from "../usage.js";
 import {
   cliAssistantItemId,
   cliInterimAssistantItemId,
@@ -199,6 +199,7 @@ export async function buildCliAssistantTranscriptUsage(params: {
     for (const { model, usage } of params.childUsage.calls) {
       const rates = ratesFor(model);
       const cost = rates && estimateTranscriptUsageCost(usage, rates);
+      counters.cacheTelemetry = mergeCacheTelemetry(counters, usage);
       for (const key of USAGE_COST_COMPONENTS) {
         counters[key] += usage[key] ?? 0;
         counters.totalTokens += usage[key] ?? 0;

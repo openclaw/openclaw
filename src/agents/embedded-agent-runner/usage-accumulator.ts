@@ -1,5 +1,10 @@
 import { normalizeUniqueTrimmedStringList } from "@openclaw/normalization-core/string-normalization";
-import { hasBillableUsage, hasRecordedUsageCost, USAGE_COST_COMPONENTS } from "../usage.js";
+import {
+  hasBillableUsage,
+  hasRecordedUsageCost,
+  mergeCacheTelemetry,
+  USAGE_COST_COMPONENTS,
+} from "../usage.js";
 import type { NormalizedUsage } from "../usage.js";
 import type { EmbeddedAgentMeta, ToolSummaryTrace } from "./types.js";
 
@@ -8,7 +13,7 @@ export type UsageAccumulator = {
   output: number;
   cacheRead: number;
   cacheWrite: number;
-  cacheTelemetry?: NormalizedUsage["cacheTelemetry"] | null;
+  cacheTelemetry?: NormalizedUsage["cacheTelemetry"];
   cacheReadReported?: true;
   cacheWriteReported?: true;
   cacheWrite1h?: number;
@@ -53,13 +58,7 @@ export const mergeUsageIntoAccumulator = (
     return;
   }
   target.usageReport ??= usage.usageReport;
-  // An omitted read count can be normalized to zero. Keep an explicit gap across
-  // retries, and only confirm availability when every call did (null means unspecified).
-  if (usage.cacheTelemetry?.state === "unavailable" || target.cacheTelemetry === undefined) {
-    target.cacheTelemetry = usage.cacheTelemetry ?? null;
-  } else if (!usage.cacheTelemetry && target.cacheTelemetry?.state === "available") {
-    target.cacheTelemetry = null;
-  }
+  target.cacheTelemetry = mergeCacheTelemetry(target, usage);
   const callTotal =
     usage.total ??
     (usage.input ?? 0) + (usage.output ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0);
