@@ -292,9 +292,17 @@ it("uses the remembered alert channel without guessing unknown routes", async ()
       destinationChannel?: string;
       dormantChannel?: string;
       noStoredDestination?: boolean;
-      accountId: string;
+      primaryAccountId?: string;
+      replaceAccount?: boolean;
+      accountId: string | undefined;
     }[] = [
       { channel: "slack", accountId: "tg-reports" },
+      {
+        channel: "slack",
+        primaryAccountId: "slack-reports",
+        replaceAccount: false,
+        accountId: undefined,
+      },
       { channel: "telegram", accountId: "alert-bot" },
       { channel: "webchat", accountId: "alert-bot" },
       { accountId: "alert-bot" },
@@ -319,7 +327,7 @@ it("uses the remembered alert channel without guessing unknown routes", async ()
         mode: "announce" as const,
         channel: scenario.destinationChannel ? "last" : "telegram",
         to: "42",
-        accountId: "tg-reports",
+        ...(scenario.replaceAccount === false ? {} : { accountId: "tg-reports" }),
       };
       for (const field of ["failureAlert", "failureDestination"] as const) {
         const alert = { accountId: "alert-bot" };
@@ -337,6 +345,7 @@ it("uses the remembered alert channel without guessing unknown routes", async ()
                 : (scenario.dormantChannel ?? scenario.channel) === "slack"
                   ? "channel:C123"
                   : "42",
+              ...(scenario.primaryAccountId ? { accountId: scenario.primaryAccountId } : {}),
               ...(field === "failureDestination" ? { failureDestination: alert } : {}),
             },
             ...(field === "failureAlert" ? { failureAlert: alert } : {}),
@@ -349,6 +358,9 @@ it("uses the remembered alert channel without guessing unknown routes", async ()
         const stored = await readJob(fixture, job.id);
         if (!stored) {
           throw new Error("Moved report was not persisted");
+        }
+        if (scenario.replaceAccount === false) {
+          expect(stored.delivery?.accountId).toBeUndefined();
         }
         expect.soft(resolveFailureAlert(fixture.state, stored)).toMatchObject({
           ...target,
