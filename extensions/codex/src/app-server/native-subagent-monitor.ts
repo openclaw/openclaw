@@ -318,7 +318,6 @@ class Monitor {
       isCurrent: (state) => this.isCurrentParent(state),
       hasObservationBacking: (parentId, childId) => {
         const child = this.currentChild(childId);
-        // An interrupted worker keeps its resumable claim, but no longer observes its peers.
         return (
           options.hasObservationBacking?.(
             parentId,
@@ -400,14 +399,8 @@ class Monitor {
         }
         const verifiedRunIds = verified?.map((row) => row.runId);
         const latest = verified?.at(-1);
-        if (latest && verifiedRunIds) {
-          this.reconcileRestoredAssignment(
-            state,
-            registered,
-            verifiedRunIds,
-            latest,
-            observed?.turns,
-          );
+        if (latest && verified) {
+          this.reconcileRestoredAssignment(state, registered, verified, latest, observed?.turns);
         }
         for (const [tracker, positions] of trackers) {
           this.completionDelivery.applyReceipts(state, tracker.reserve(positions, verifiedRunIds));
@@ -439,8 +432,6 @@ class Monitor {
         const current = this.knownChildren.get(assignment.childThreadId)?.assignment;
         const order = state.restoredRunIds ?? [];
         const currentIndex = current ? order.indexOf(current.runId) : -1;
-        // A delivered result leaves the pending queue, but it still belongs to this recovery.
-        // An exact running turn supersedes that result, never a newer live assignment.
         const replacesRecorded =
           current?.terminal &&
           recovery.nativeTurnState === "active" &&
@@ -1221,7 +1212,7 @@ class Monitor {
         state: parent,
         notification: nativeNotification,
         knownChildren: this.knownChildren.values(),
-        hasActiveTurn: (runId) => this.completionDelivery.hasActiveTurn(runId),
+        canSettleEarly: (runId) => this.completionDelivery.canSettleEarly(runId),
         applyReceipts: (runIds) => this.completionDelivery.applyReceipts(parent, runIds),
       });
     }
@@ -1531,8 +1522,6 @@ class Monitor {
   ): void {
     const known = this.knownChildren.get(child.childThreadId);
     if (known?.parent === state) {
-      // The listener can deliver interrupted starts after history already resumed
-      // the worker. Mark them seen without changing its live turn or input owner.
       for (const id of recovery.interruptedTurnIds ?? []) {
         if (!known.observedTurns.has(id)) {
           known.observedTurns.set(id, { state: "interrupted" });
@@ -1741,7 +1730,7 @@ class Monitor {
   private reconcileRestoredAssignment(
     state: ParentState,
     registered: ReadonlyMap<string, ChildState>,
-    verified: readonly string[],
+    verified: readonly CodexNativeSubagentPendingAssignment[],
     latest: CodexNativeSubagentPendingAssignment,
     observations: readonly NativeTurnObservation[] = [],
   ): void {
@@ -1757,10 +1746,23 @@ class Monitor {
     ) {
       return;
     }
+    const predecessors = new Set(verified.slice(0, -1).map((row) => row.nativeTurnId));
+    for (const { turnId, state: status } of observations) {
+      if (
+        status &&
+        status !== "active" &&
+        predecessors.has(turnId) &&
+        !known.observedTurns.has(turnId)
+      ) {
+        known.observedTurns.set(turnId, { state: status });
+      }
+    }
     if (known.assignment.runId !== (child?.runId ?? runId)) {
       if (
         !known.assignment.terminal ||
-        !verified.some((id) => (registered.get(id)?.runId ?? id) === known.assignment.runId)
+        !verified.some(
+          ({ runId: id }) => (registered.get(id)?.runId ?? id) === known.assignment.runId,
+        )
       ) {
         return;
       }

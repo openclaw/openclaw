@@ -1234,21 +1234,31 @@ describe("native pending assignment inventory through registered monitor admissi
   });
 
   it.each([
-    { status: "completed", message: "Native result" },
-    { status: "shutdown", message: null },
-  ])("settles a live $status wait if the client closes before the turn ends", async (state) => {
-    const { f, client, parent } = await startAssignment();
-    await observeWait(client, "wait", state);
-    client.close();
-    await parent.unregister();
-    const afterClose = await f.assignments();
-    const restart = createClient();
-    restart.setThreadRead("child-thread", finalHistory("child-turn", "Native result"));
-    await f.settle(restart);
-    expect(f.deliver).not.toHaveBeenCalled();
-    expect(afterClose).toEqual([]);
-    expect(await f.assignments()).toEqual([]);
-  });
+    { status: "completed", message: "Native result", start: "before" },
+    { status: "completed", message: "Native result", start: "after" },
+    { status: "completed", message: "Native result", start: "missing" },
+    { status: "shutdown", message: null, start: "before" },
+    { status: "shutdown", message: null, start: "after" },
+    { status: "shutdown", message: null, start: "missing" },
+  ])(
+    "settles a live $status wait if the client closes before the turn ends (start: $start)",
+    async ({ start, ...state }) => {
+      const { f, client, parent } = await startAssignment(start === "before");
+      await observeWait(client, "wait", state);
+      if (start === "after") {
+        await client.startTurn("child-turn");
+      }
+      client.close();
+      await parent.unregister();
+      const afterClose = await f.assignments();
+      const restart = createClient();
+      restart.setThreadRead("child-thread", finalHistory("child-turn", "Native result"));
+      await f.settle(restart);
+      expect(f.deliver).not.toHaveBeenCalled();
+      expect(afterClose).toEqual([]);
+      expect(await f.assignments()).toEqual([]);
+    },
+  );
 
   it.each(["first", "second"])(
     "checks a %s result against the sole saved assignment during backoff",
@@ -2423,6 +2433,8 @@ describe("native pending assignment inventory through registered monitor admissi
     "active before retry",
     "active partial retry",
     "active partial retry ordered",
+    "active delayed start",
+    "active delayed start ordered",
     "active missing delayed start",
     "active missing delayed start ordered",
     "active missing submitted",

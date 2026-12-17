@@ -170,8 +170,6 @@ export class CodexNativeSubagentHistoryRecovery {
         }
         index += 1;
       }
-      // A cached read can predate admission and foreground consumption of a sibling.
-      // Retain only relevant predecessors so admission can compare the then-current turn.
       const currentId = this.knownChildren.get(childThreadId)?.assignment.nativeTurnId;
       for (let i = 0; i < index; i++) {
         const id = readString(turns[i], "id");

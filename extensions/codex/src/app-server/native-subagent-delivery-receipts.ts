@@ -50,7 +50,6 @@ type Receipt = {
   result?: string;
   requiresResult: boolean;
   candidates?: readonly ReceiptPosition[];
-  // After detach a missing path can still resolve, but only for the original candidates.
   awaitingAlias?: "open" | "reserved";
 };
 type Outcome = {
@@ -428,7 +427,7 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
   state: Parent;
   notification: CodexNativeSubagentNotification;
   knownChildren: Iterable<KnownReceiptChild<Parent>>;
-  hasActiveTurn: (runId: string) => boolean;
+  canSettleEarly: (runId: string) => boolean;
   applyReceipts: (runIds: readonly string[]) => void;
 }): void {
   const { state, notification, knownChildren, applyReceipts } = params;
@@ -442,7 +441,7 @@ export function observeCodexNativeSubagentDeliveryReceipts<Parent extends Receip
     applyReceipts(
       tracker.observe(
         notification.receipts,
-        (runId) => notification.completions.length === 0 && params.hasActiveTurn(runId),
+        (runId) => notification.completions.length === 0 && params.canSettleEarly(runId),
       ),
     );
   }

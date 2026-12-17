@@ -216,7 +216,7 @@ export class CodexNativeSubagentAssignmentInventory {
   private readonly restorations = new Map<ParentState, Restoration>();
   private readonly verifiedTurns = new WeakMap<ParentState, Restoration["turnOrder"]>();
   private readonly writes = new Map<ParentState, Promise<void>>();
-  private readonly snapshots = new WeakMap<ChildState, string>();
+  private readonly snapshots = new WeakMap<ChildState, { key: string; assignment: Pending }>();
   private readonly acknowledged = new WeakSet<ChildState>();
 
   constructor(
@@ -328,10 +328,10 @@ export class CodexNativeSubagentAssignmentInventory {
       return;
     }
     const snapshot = JSON.stringify(assignment);
-    if (this.snapshots.get(child) === snapshot) {
+    if (this.snapshots.get(child)?.key === snapshot) {
       return;
     }
-    this.snapshots.set(child, snapshot);
+    this.snapshots.set(child, { key: snapshot, assignment });
     void this.enqueue(state, async () => {
       try {
         const applied = await state.assignmentStore?.record(assignment, () =>
@@ -348,7 +348,7 @@ export class CodexNativeSubagentAssignmentInventory {
   }
 
   settle(state: ParentState, child: ChildState): void {
-    const assignment = this.fact(child);
+    const assignment = this.snapshots.get(child)?.assignment ?? this.fact(child);
     if (
       !assignment ||
       !state.assignmentStore ||
@@ -441,8 +441,6 @@ export class CodexNativeSubagentAssignmentInventory {
     nativeParentThreadId: string,
     agentPath: string,
   ): void {
-    // Nested workers share one root monitor. Only use this evidence when a later
-    // history read verifies the same native parent and the assignment still exists.
     const paths = this.restorations.get(state)?.workerPaths;
     if (paths) {
       const children = paths.get(nativeParentThreadId) ?? new Map<string, string>();
@@ -517,8 +515,6 @@ export class CodexNativeSubagentAssignmentInventory {
       do {
         const priorFailures = batch.failed;
         const retries = batch.refresh ? undefined : priorFailures;
-        // Full scans may still discover an alias for any worker. During retries
-        // only unresolved workers can contribute new aliases from history.
         batch.failed = retries;
         batch.refresh = false;
         if (!store || !current || !active() || (retries && !this.canRetry(state, batch))) {

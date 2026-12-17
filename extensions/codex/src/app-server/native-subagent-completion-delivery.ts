@@ -53,9 +53,14 @@ export class CodexNativeSubagentCompletionDelivery {
     await child.completionDelivery?.waitForDelivery();
   }
 
-  hasActiveTurn(runId: string): boolean {
+  canSettleEarly(runId: string): boolean {
     const child = this.dependencies.children.get(runId);
-    return Boolean(child?.nativeTurnId && child.nativeTurnState === "active");
+    if (!child || child.terminal || child.settledWithoutCompletion) {
+      return false;
+    }
+    return child.nativeTurnId
+      ? child.nativeTurnState === "active"
+      : !child.recoverInitialAssignment && Boolean(child.completionCustody?.isCurrent());
   }
 
   applyReceipts(state: ParentState, runIds: readonly string[]): void {
@@ -64,7 +69,7 @@ export class CodexNativeSubagentCompletionDelivery {
       const deliveryParent = child && this.dependencies.parents.get(child.parentThreadId);
       if (
         !child ||
-        (!child.pendingCompletion && !this.hasActiveTurn(runId)) ||
+        (!child.pendingCompletion && !this.canSettleEarly(runId)) ||
         !deliveryParent ||
         !this.isCurrent(state, child) ||
         this.dependencies.retiredParents.has(deliveryParent)
@@ -120,8 +125,6 @@ export class CodexNativeSubagentCompletionDelivery {
     }
   }
 
-  // A retry can establish turn order after the replies first started waiting.
-  // Use that order on both wake-up paths then include live children absent from the scan.
   private *pendingChildren(state: ParentState) {
     const children = this.dependencies.children;
     const ids = state.restoredRunIds
@@ -136,6 +139,9 @@ export class CodexNativeSubagentCompletionDelivery {
   }
 
   reset(child: ChildState): void {
+    if (child.completionDelivery?.isConsumed()) {
+      return;
+    }
     child.completionDelivery?.release();
     child.completionDelivery = undefined;
   }
