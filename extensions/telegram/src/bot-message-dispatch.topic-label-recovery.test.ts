@@ -303,6 +303,73 @@ describeTelegramDispatch("DM topic label recovery", () => {
     expect(generateTopicLabel).not.toHaveBeenCalled();
   });
 
+  it("records a confirmed automatic rename even if the topic cache write fails", async () => {
+    const context = topicContext("Review an invoice", "New Thread");
+    const bot = createBot();
+    const edit = vi.spyOn(bot.api, "editForumTopic");
+    const persist = vi
+      .spyOn(await import("./topic-name-cache.js"), "updateTopicMetadata")
+      .mockRejectedValueOnce(new Error("cache busy"));
+    generateTopicLabel.mockResolvedValue("Invoice review");
+    replyWith("Done");
+    await dispatchWithContext({ context, bot, streamMode: "off" });
+    await vi.waitFor(() =>
+      expect(context.turn.recordInboundSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          createIfMissing: false,
+          sessionKey: context.ctxPayload.SessionKey,
+          ctx: expect.objectContaining({
+            ThreadLabel: "Invoice review",
+            ThreadLabelSource: "explicit",
+          }),
+        }),
+      ),
+    );
+    expect(persist).toHaveBeenCalledOnce();
+    expect(edit).toHaveBeenCalledOnce();
+  });
+
+  it.each(["cached", "session"] as const)(
+    "does not overwrite a newer %s title during a confirmed automatic rename",
+    async (owner) => {
+      mockDefaultSessionEntry({
+        sessionId: "s1",
+        topicName: "New Thread",
+        topicNameSource: "automatic",
+      });
+      const context = topicContext("Review an invoice", "New Thread");
+      const scope = resolveTelegramDirectTopicNameCacheScope(context.turn.storePath, "default");
+      const log = vi.spyOn(runtimeEnv, "logVerbose");
+      const bot = createBot();
+      vi.spyOn(bot.api, "editForumTopic").mockImplementationOnce(async () => {
+        if (owner === "cached") {
+          await updateTopicMetadata(123, 777, { name: "Personal" }, scope);
+        } else {
+          mockDefaultSessionEntry({
+            sessionId: "s1",
+            topicName: "Personal",
+            topicNameSource: "explicit",
+          });
+        }
+        return true as const;
+      });
+      generateTopicLabel.mockResolvedValue("Invoice review");
+      replyWith("Done");
+      await dispatchWithContext({ context, bot, streamMode: "off" });
+      await vi.waitFor(() =>
+        expect(log).toHaveBeenCalledWith(`auto-topic-label: ${owner} title changed during rename`),
+      );
+      if (owner === "cached") {
+        expect((await getTopicMetadata(123, 777, scope))?.name).toBe("Personal");
+      }
+      expect(context.turn.recordInboundSession).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }),
+        }),
+      );
+    },
+  );
+
   it("settles an implicit name when Telegram already has the generated title", async () => {
     replyWith("Done");
     generateTopicLabel.mockResolvedValue("New Thread");
