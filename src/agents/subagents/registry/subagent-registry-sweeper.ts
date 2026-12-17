@@ -15,6 +15,7 @@ import type { createSubagentRegistryCompletionRuntime } from "./subagent-registr
 import { PROVISIONAL_KILL_RECONCILIATION_MS } from "./subagent-registry-helpers.js";
 import type { SubagentLifecycleController } from "./subagent-registry-lifecycle.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
+import { restoreUncertainWatchdogWrites } from "./subagent-registry-persistence.js";
 import { noticeStalledSubagentRuns } from "./subagent-registry-stall-notice.js";
 import { createSubagentSweepContext } from "./subagent-registry-sweep-cleanup.js";
 import {
@@ -50,6 +51,7 @@ export function createSubagentRegistrySweeper(params: {
   notifyContextEngineSubagentEnded: (params: ContextEngineSubagentEndedParams) => Promise<void>;
   retireSupersededRun: (runId: string, entry: SubagentRunRecord) => Promise<void>;
   retireObligations: (entry: SubagentRunRecord) => Promise<void>;
+  deliverLateExecCompletion?: (entry: SubagentRunRecord) => Promise<void>;
   getRunsForChildSession: (
     childSessionKey: string,
     childAgentId?: string,
@@ -152,6 +154,9 @@ export function createSubagentRegistrySweeper(params: {
     sweepInProgress = true;
     const drainSignal = getGatewayRestartDrainSignal();
     try {
+      await restoreUncertainWatchdogWrites(runs)?.catch((error: unknown) =>
+        params.warn("watchdog registry readback is pending", { error }),
+      );
       const now = Date.now();
       const runEntries = orderSubagentSweepEntries(runs, now);
       if (runEntries.length === 0) {
@@ -193,6 +198,11 @@ export function createSubagentRegistrySweeper(params: {
             continue;
           }
           const entry = reconciled;
+          const correction = entry.lateExecCompletion;
+          if (correction && !correction.settled && params.deliverLateExecCompletion) {
+            const deliver = params.deliverLateExecCompletion;
+            runCleanupTail(runId, "late completion", () => deliver(entry));
+          }
           const executionRetired = subagentRuns.isCompletionAuthorityRetired(entry);
           if (
             isYieldedSubagentRun(entry) &&

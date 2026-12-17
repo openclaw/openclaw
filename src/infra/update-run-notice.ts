@@ -11,8 +11,7 @@ import {
   type UpdateRunRecord,
 } from "./update-run-record.js";
 
-export type UpdateRunNoticeKind = "ack" | "parking" | "activating" | "verifying" | "finished";
-type NoticeRun = Pick<UpdateRunRecord, "status" | "reason"> &
+export type NoticeRun = Pick<UpdateRunRecord, "status" | "reason"> &
   Partial<
     Pick<UpdateRunRecord, "phase" | "before" | "after" | "verification" | "steps" | "origin">
   >;
@@ -34,14 +33,14 @@ export function resolveUpdateRunVerifiedServingVersion(
       : undefined;
 }
 
-const UPDATE_RUN_HEADLINES = new Map<UpdateRunRecord["status"], string>([
+export const UPDATE_RUN_HEADLINES = new Map<UpdateRunRecord["status"], string>([
   ["succeeded", "✅ OpenClaw updated."],
   ["failed", "⚠️ OpenClaw couldn't finish updating."],
   ["rolled-back", "↩️ The update couldn't finish. OpenClaw returned to the previous version."],
   ["running", "⬆️ OpenClaw is updating."],
 ]);
 
-const SKIPPED_UPDATE_RUN_HEADLINES = new Map<string | null, string>([
+export const SKIPPED_UPDATE_RUN_HEADLINES = new Map<string | null, string>([
   ["already-current", "✅ OpenClaw is already up to date."],
   ["still-starting", "⏳ OpenClaw is installed and still starting."],
   ["gateway-readiness-unverified", "⚠️ OpenClaw is installed, but we couldn't confirm it's ready."],
@@ -51,7 +50,7 @@ const SKIPPED_UPDATE_RUN_HEADLINES = new Map<string | null, string>([
   ],
 ]);
 
-const FAILED_PHASE_DESCRIPTIONS = new Map<string, string>([
+export const FAILED_PHASE_DESCRIPTIONS = new Map<string, string>([
   ["requested", "before the update started"],
   ["staging", "while preparing the update"],
   ["validating", "while validating the update"],
@@ -60,8 +59,8 @@ const FAILED_PHASE_DESCRIPTIONS = new Map<string, string>([
   ["restarting", "while restarting the Gateway"],
   ["verifying", "while checking Gateway readiness"],
 ]);
-const UNKNOWN_FAILED_PHASE = "before completion";
-const UPDATE_RUN_DETAILS =
+export const UNKNOWN_FAILED_PHASE = "before completion";
+export const UPDATE_RUN_DETAILS =
   "For details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.";
 const PLUGIN_RETRY_FACT = "plugin-maintenance-retry";
 
@@ -133,19 +132,8 @@ export function renderUpdateRunSummary(
       : run.status === "failed"
         ? `Run \`openclaw triage\` to diagnose and repair the failed update. ${UPDATE_RUN_DETAILS}`
         : UPDATE_RUN_DETAILS;
-  const selected = selectUpdateFailureReportSteps(
-    run.steps?.filter(
-      (step) =>
-        step.status === "failed" || step.step === "outcome" || step.step === "diagnostic:startup",
-    ) ?? [],
-  );
-  const failedStep =
-    selected.findLast(
-      (step) =>
-        step.status === "failed" &&
-        step.step !== "outcome" &&
-        !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
-    ) ?? selected.findLast((step) => step.status === "failed");
+  const selected = updateFailureReportSteps(run.steps);
+  const failedStep = lastFailedReportStep(selected);
   const diagnostics = new Set<string>();
   for (const step of selected) {
     if (step.step === "plugins") {
@@ -185,29 +173,8 @@ export function renderUpdateRunSummary(
     ].join("\n");
   }
   if ((run.status === "failed" || run.status === "rolled-back") && run.steps) {
-    const phase =
-      run.steps.findLast(
-        (step) =>
-          step.status === "failed" &&
-          UPDATE_RUN_PHASES.some(
-            (candidate) => candidate !== "finished" && candidate === step.step,
-          ),
-      )?.step ?? "unknown";
+    const { phase, keptServing, serving } = updateRunFailureObservation(run);
     const reason = run.reason ?? (repairRun ? "repair-failed" : "update-failed");
-    const observation = run.steps.findLast((step) => step.step === "gateway recovery verification");
-    const recovery = run.verification?.recovery;
-    const keptServing =
-      phase === "requested" &&
-      !run.steps.some((step) => ["activating", "restarting", "verifying"].includes(step.step));
-    const serving =
-      run.verification &&
-      (observation
-        ? resolveUpdateRunVerifiedServingVersion(run.verification, observation)
-        : recovery?.serviceRestartSafe && recovery.service === "healthy"
-          ? recovery.version
-          : keptServing && run.verification.serviceRunning
-            ? run.verification.runningVersion
-            : undefined);
     const sharedGatewayBlocker = formatSharedInstallGatewayFailure(run);
     const stepName = failedStep ? ` Failed step: ${failedStep.step}.` : "";
     return [
@@ -240,96 +207,46 @@ export function renderUpdateRunSummary(
   ].join("\n");
 }
 
-export function isUpdateRunTerminalNoticeText(text: string): boolean {
-  const currentText = text.replace(
-    "\nFor details, open Settings → Updates in the Control UI or run `openclaw update status` in your terminal.",
-    "\nFor details, open Settings → Updates in the OpenClaw app or run `openclaw update status` in your terminal.",
-  );
-  const lines = currentText.split("\n");
-  if (
-    /^Failed step: .+\./u.test(lines[1] ?? "") &&
-    (lines.slice(2).join("\n").startsWith("Next: ") ||
-      (lines.length === 3 && lines[2] === UPDATE_RUN_DETAILS))
-  ) {
-    const headline = lines[0] ?? "";
-    if (/^⚠️ OpenClaw (?:updated(?: to .+)?|repair completed(?: for .+)?)\.$/u.test(headline)) {
-      return true;
-    }
-    for (const skippedHeadline of SKIPPED_UPDATE_RUN_HEADLINES.values()) {
-      if (headline === skippedHeadline) {
-        return true;
-      }
-    }
-    return headline === "ℹ️ OpenClaw wasn't updated.";
-  }
-  if (/^✅ OpenClaw (?:updated(?: to .+)?|repair completed(?: for .+)?)\.$/u.test(lines[0] ?? "")) {
-    const advice = lines
-      .slice(
-        lines[0]?.startsWith("✅ OpenClaw repair completed") &&
-          lines[1]?.startsWith("Repaired update: ")
-          ? 2
-          : 1,
-      )
-      .join("\n");
-    return advice.startsWith("Next: ") || advice === UPDATE_RUN_DETAILS;
-  }
-  const repairFailure = /^⚠️ OpenClaw repair failed: .+\.$/u.test(lines[0] ?? "");
-  if (
-    (lines[0] === UPDATE_RUN_HEADLINES.get("failed") ||
-      lines[0] === UPDATE_RUN_HEADLINES.get("rolled-back") ||
-      repairFailure) &&
-    lines.length >= 3 &&
-    lines.length <= 4
-  ) {
-    const failure = (lines.length === 4 ? lines[2] : lines[1]) ?? "";
-    const operation = failure.startsWith("Repair failed ") ? "Repair" : "Update";
-    if (
-      (lines.length === 3 ||
-        /^(?:The previous version \(.+\) is still serving|The current version \(.+\) is still running)\.$/u.test(
-          lines[1] ?? "",
-        )) &&
-      [...FAILED_PHASE_DESCRIPTIONS.values(), UNKNOWN_FAILED_PHASE].some(
-        (description) =>
-          (failure.startsWith(`${operation} failed ${description} (`) &&
-            /\)\.(?: .+)?$/u.test(failure)) ||
-          failure.startsWith(`${operation} failed ${description}. `),
-      )
-    ) {
-      return true;
-    }
-  }
-  if (currentText === `ℹ️ OpenClaw abandoned update reconciled.\n${UPDATE_RUN_DETAILS}`) {
-    return true;
-  }
-  return (
-    [...UPDATE_RUN_HEADLINES.keys()].some(
-      (status) =>
-        status !== "running" &&
-        (currentText === renderUpdateRunSummary({ status, reason: null }) ||
-          currentText === `${UPDATE_RUN_HEADLINES.get(status)}\n${UPDATE_RUN_DETAILS}`),
-    ) ||
-    [null, ...SKIPPED_UPDATE_RUN_HEADLINES.keys()].some(
-      (reason) => currentText === renderUpdateRunSummary({ status: "skipped", reason }),
-    )
+export function updateRunFailureObservation(run: NoticeRun) {
+  const phase =
+    run.steps?.findLast(
+      (step) =>
+        step.status === "failed" &&
+        UPDATE_RUN_PHASES.some((candidate) => candidate !== "finished" && candidate === step.step),
+    )?.step ?? "unknown";
+  const observation = run.steps?.findLast((step) => step.step === "gateway recovery verification");
+  const recovery = run.verification?.recovery;
+  const keptServing =
+    phase === "requested" &&
+    !run.steps?.some((step) => ["activating", "restarting", "verifying"].includes(step.step));
+  const serving =
+    run.verification &&
+    (observation
+      ? resolveUpdateRunVerifiedServingVersion(run.verification, observation)
+      : recovery?.serviceRestartSafe && recovery.service === "healthy"
+        ? recovery.version
+        : keptServing && run.verification.serviceRunning
+          ? run.verification.runningVersion
+          : undefined);
+  return { phase, keptServing, serving };
+}
+
+export function updateFailureReportSteps(steps: NoticeRun["steps"]) {
+  return selectUpdateFailureReportSteps(
+    steps?.filter(
+      (step) =>
+        step.status === "failed" || step.step === "outcome" || step.step === "diagnostic:startup",
+    ) ?? [],
   );
 }
 
-export function renderUpdateRunNotice(
-  run: NoticeRun & Pick<UpdateRunRecord, "phase">,
-  kind: UpdateRunNoticeKind,
-): string | null {
-  if (kind === "finished") {
-    return run.status === "running" ? null : renderUpdateRunSummary(run);
-  }
-  const noticePhase = kind === "ack" || kind === "parking" ? "requested" : kind;
-  if (run.status !== "running" || run.phase !== noticePhase) {
-    return null;
-  }
-  if (kind === "ack") {
-    return "⬆️ Updating OpenClaw… You'll get a message here when it's done.";
-  }
-  if (kind === "activating" || kind === "parking") {
-    return "⏳ Preparing to restart OpenClaw… The update is not complete yet.";
-  }
-  return "🔁 Checking that OpenClaw is ready…";
+export function lastFailedReportStep(steps: Readonly<NonNullable<NoticeRun["steps"]>>) {
+  return (
+    steps.findLast(
+      (step) =>
+        step.status === "failed" &&
+        step.step !== "outcome" &&
+        !UPDATE_RUN_PHASES.some((phase) => phase === step.step),
+    ) ?? steps.findLast((step) => step.status === "failed")
+  );
 }

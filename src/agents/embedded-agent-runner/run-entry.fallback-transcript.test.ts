@@ -17,7 +17,7 @@ import { readModelFallbackNotice } from "../../shared/model-fallback-notice.js";
 import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { FailoverError } from "../failover-error.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
-import { resetStickyRateLimitFallbacksForTest } from "../model-fallback-sticky.test-support.js";
+import { resetStickySessionFallbacksForTest } from "../model-fallback-sticky.test-support.js";
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
 
@@ -39,7 +39,7 @@ describe("run entry durable fallback notices", () => {
   const backup = "anthropic/claude-haiku-3-5";
   const files = useTempSessionsFixture("fallback-transcript-");
   afterEach(() => {
-    resetStickyRateLimitFallbacksForTest();
+    resetStickySessionFallbacksForTest();
     clearRuntimeConfigSnapshot();
     vi.restoreAllMocks();
   });
@@ -55,12 +55,16 @@ describe("run entry durable fallback notices", () => {
       entry?: Partial<InternalSessionEntry>;
       repeatedRoute?: boolean;
       accessFallback?: boolean;
+      cyberReturn?: boolean;
+      elevatedAccess?: "daybreak_blue" | "daybreak_red";
+      ultrafastFallback?: { current?: "fast" | "standard" };
+      sessionKey?: string;
       onCandidate?: (provider: string, runId: string) => void;
     } = {},
   ) {
     const identity = {
       agentId: "main",
-      sessionKey: "agent:main:fallback-notice",
+      sessionKey: options.sessionKey ?? "agent:main:fallback-notice",
       sessionId: "fallback-notice-session",
       runId: "fallback-notice-run",
     };
@@ -75,7 +79,12 @@ describe("run entry durable fallback notices", () => {
     if (!options.missingSession) {
       await replaceSessionEntry(scope, entry);
     }
-    const cfg = { session: { store: files.storePath() } };
+    const cfg = {
+      session: { store: files.storePath() },
+      ...(options.cyberReturn
+        ? { agents: { defaults: { embeddedAgent: { cyberFailover: { mode: "auto" as const } } } } }
+        : {}),
+    };
     setRuntimeConfigSnapshot(cfg);
     const admission = prepareSystemAgentRunAdmission(
       cfg,
@@ -91,7 +100,7 @@ describe("run entry durable fallback notices", () => {
           cfg,
           provider: "openai",
           model: "gpt-4.1-mini",
-          sessionEntry: entry,
+          sessionEntry: loadSessionEntry(scope) ?? entry,
           userLockedAuthProfileId: entry.authProfileOverride,
           fallbacksOverride: ["anthropic/claude-haiku-3-5"],
         },
@@ -115,7 +124,7 @@ describe("run entry durable fallback notices", () => {
           steps.push(step);
           await options.onStep?.(step);
         },
-        runCandidate: async (provider, model) => {
+        runCandidate: async (provider, model, candidateOptions) => {
           if (!options.unadmittedPrimary || provider !== "openai") {
             await admission.admit("embedded");
           }
@@ -129,6 +138,30 @@ describe("run entry durable fallback notices", () => {
               reason: "model_not_found",
             });
           }
+          if (options.cyberReturn) {
+            const result = makeResult({ provider, model });
+            if (provider === "openai" && candidateOptions?.cyberAccessProgram !== "daybreak_blue") {
+              result.payloads = [{ text: "policy refusal", isError: true }];
+              result.meta.agentMeta = {
+                sessionId: identity.sessionId,
+                provider,
+                model,
+                agentHarnessId: "openclaw",
+                providerRefusal: {
+                  provider: "openai",
+                  category: "cyber",
+                  ...(options.elevatedAccess ? { accessProgram: options.elevatedAccess } : {}),
+                },
+              };
+            } else if (provider !== "openai") {
+              result.meta.error = {
+                kind: "incomplete_turn",
+                message: "backup failed",
+                fallbackSafe: true,
+              };
+            }
+            return result;
+          }
           if (options.accessFallback) {
             return makeResult({
               provider,
@@ -140,6 +173,21 @@ describe("run entry durable fallback notices", () => {
                   provider,
                   model,
                   cyberAccessProgramFallback: { previous: "daybreak_blue", program: "standard" },
+                },
+              },
+            });
+          }
+          if (options.ultrafastFallback) {
+            const ultrafastFallback = options.ultrafastFallback.current;
+            return makeResult({
+              provider,
+              model,
+              meta: {
+                agentMeta: {
+                  sessionId: identity.sessionId,
+                  provider,
+                  model,
+                  ...(ultrafastFallback ? { ultrafastFallback } : {}),
                 },
               },
             });
@@ -177,12 +225,42 @@ describe("run entry durable fallback notices", () => {
     ]);
   });
 
+  it.each(["agent:main:fallback-notice", "agent:main:cron:speed-job"])(
+    "records one speed notice per transition in %s",
+    async (sessionKey) => {
+      const speed: { current?: "fast" | "standard" } = { current: "fast" };
+      using f = await fixture({ sessionKey, ultrafastFallback: speed });
+      const notices = [];
+      for (const next of ["fast", "fast", "standard", undefined, "fast"] as const) {
+        speed.current = next;
+        const result = await f.run();
+        expect(result.provider).toBe("openai");
+        notices.push(result.result.meta.ultrafastFallbackNotice);
+      }
+      expect(notices).toEqual(["transcript", undefined, "transcript", undefined, "transcript"]);
+      const messages = (await loadTranscriptEvents(f.scope))
+        .map((event) => asOptionalRecord(event)?.message)
+        .filter(Boolean);
+      const model = "openai/gpt-4.1-mini";
+      expect(messages).toMatchObject(
+        [
+          `Fast: ${model} does not support Ultrafast.`,
+          `Standard: ${model} does not support Ultrafast or Fast.`,
+        ].map((text) => ({
+          content: [{ text: `Requested speed switched from Ultrafast to ${text}` }],
+          openclawDeliveryMirror: { kind: "model-fallback", runId: f.scope.runId, phase: "speed" },
+        })),
+      );
+      expect(readModelFallbackNotice(messages[0])).toBeUndefined();
+    },
+  );
+
   it("persists a real transition once, preserving callbacks and source-session binding", async () => {
     using f = await fixture();
     const result = await f.run();
     expect(result.provider).toBe("anthropic");
     expect(result.result.meta.modelFallbackTranscriptToModel).toBe(backup);
-    resetStickyRateLimitFallbacksForTest();
+    resetStickySessionFallbacksForTest();
     expect((await f.run()).provider).toBe("anthropic");
     expect(f.steps.map((step) => step.fallbackStepFinalOutcome)).toEqual([
       "next_fallback",
@@ -209,6 +287,37 @@ describe("run entry durable fallback notices", () => {
     expect(JSON.stringify(events)).not.toContain("policy-only");
     expect(events.filter((event) => asOptionalRecord(event)?.type === "message")).toHaveLength(1);
   });
+
+  it("records the Access retry's return to the selected model as one restoration", async () => {
+    using f = await fixture({ cyberReturn: true });
+    const result = await f.run();
+    expect(result.provider).toBe("openai");
+    expect(f.candidates).toEqual([primary, backup, primary]);
+    const notices = (await loadTranscriptEvents(f.scope))
+      .map((event) => readModelFallbackNotice(asOptionalRecord(event)?.message))
+      .filter(Boolean);
+    expect(notices).toEqual([
+      expect.objectContaining({ fromModel: primary, toModel: backup }),
+      {
+        kind: "model-fallback",
+        phase: "restored",
+        runId: f.scope.runId,
+        fromModel: backup,
+        toModel: primary,
+      },
+    ]);
+    expect(result.result.meta.modelFallbackTranscriptToModel).toBe(primary);
+  });
+
+  it.each(["daybreak_blue", "daybreak_red"] as const)(
+    "keeps a %s cyber refusal terminal despite a configured backup",
+    async (elevatedAccess) => {
+      using f = await fixture({ cyberReturn: true, elevatedAccess });
+      const result = await f.run();
+      expect(f.candidates).toEqual([primary]);
+      expect(result.result.meta.agentMeta?.providerRefusal).toMatchObject({ category: "cyber" });
+    },
+  );
 
   it("keeps the fallback usable when notice storage and an observer fail", async () => {
     using f = await fixture({

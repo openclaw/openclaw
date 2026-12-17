@@ -1158,13 +1158,12 @@ upload_dependency_evidence_release_asset() {
     --name "${artifact_name}" \
     --dir "${download_dir}"
 
-  if [[ ! -d "${download_dir}/dependency-evidence" ]] &&
-    [[ "$(jq -r '.version' "${download_dir}/preflight-manifest.json")" == "4" ]]; then
-
+  if [[ "$(jq -r '.version' "${download_dir}/preflight-manifest.json")" == "4" ]]; then
+    # Reauthenticate the exact approved build-only artifact, not just packet presence.
     BUILD_ONLY_NPM_DIR="$download_dir" node --input-type=module <<'NODE' || return 1
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { isBuildOnlyNpmPreflight, SEALED_NPM_PREFLIGHT_SCHEMA } from './.release-harness/scripts/npm-prepared-bundle.mjs';
+import { isBuildOnlyNpmPreflight, SEALED_NPM_PREFLIGHT_SCHEMA, verifyBuildOnlyNpmLocks } from './.release-harness/scripts/npm-prepared-bundle.mjs';
 import { verifyNpmPreflightPublicationLineage } from './.release-harness/scripts/npm-preflight-tooling-identity.mjs';
 const env = process.env;
 const manifest = JSON.parse(readFileSync(`${env.FULL_RELEASE_VALIDATION_MANIFEST_DIR}/full-release-validation-manifest.json`, 'utf8'));
@@ -1173,14 +1172,13 @@ const npm = JSON.parse(bytes);
 const descriptor = manifest.publicationArtifacts?.npmPreflight;
 if (!isBuildOnlyNpmPreflight(npm) || descriptor?.schema !== SEALED_NPM_PREFLIGHT_SCHEMA ||
     createHash('sha256').update(bytes).digest('hex') !== descriptor.manifestSha256 ||
-    npm.npmDistTag !== env.RELEASE_NPM_DIST_TAG) throw new Error('Invalid build-only dependency-evidence exemption.');
+    npm.npmDistTag !== env.RELEASE_NPM_DIST_TAG) throw new Error('Invalid build-only dependency-evidence identity.');
 await verifyNpmPreflightPublicationLineage({ manifest, fastTrackRequest: env.FAST_TRACK_REQUEST_JSON,
   repository: env.GITHUB_REPOSITORY, sourceSha: env.TARGET_SHA, toolingSha: npm.producer.workflowSha,
   publisherSha: env.PARENT_WORKFLOW_SHA, publisherFullRef: env.PARENT_WORKFLOW_FULL_REF,
   producerRunId: npm.producer.runId, producerRunAttempt: npm.producer.runAttempt });
+verifyBuildOnlyNpmLocks(env.BUILD_ONLY_NPM_DIR, npm, env.RELEASE_TAG, env.TARGET_SHA);
 NODE
-    echo "- Dependency validation evidence: skipped by the exact approved build-only release" >> "$GITHUB_STEP_SUMMARY"
-    return 0
   fi
   if [[ ! -d "${download_dir}/dependency-evidence" ]]; then
     echo "Dependency evidence is missing from OpenClaw npm preflight artifact." >&2
@@ -1306,6 +1304,7 @@ upload_release_evidence_assets() {
 
 wait_for_core_npm_visibility() {
   local version="${RELEASE_TAG#v}" selector="${RELEASE_NPM_DIST_TAG}" started=$SECONDS
+  local tarball="https://registry.npmjs.org/openclaw/-/openclaw-${version}.tgz" status
   local deadline=$((SECONDS + ${RELEASE_NPM_VISIBILITY_TIMEOUT_SECONDS:-3600})) document state last_state=""
   while true; do
     state="registry unavailable"
@@ -1314,8 +1313,20 @@ wait_for_core_npm_visibility() {
       state="$(jq -cr --arg version "$version" --arg selector "$selector" \
         '{versionVisible: (.versions[$version] != null), selectorVersion: (."dist-tags"[$selector] // null)}' <<< "$document" 2>/dev/null)" || state="invalid registry document"
       if jq -e --arg version "$version" '.versionVisible == true and .selectorVersion == $version' <<< "$state" >/dev/null 2>&1; then
-        echo "- npm registry: openclaw@${version} visible under ${selector} after $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
-        return 0
+        # The packument can lead the public tarball. Probe the install URL without replaying the write.
+        if status="$(curl -sS --connect-timeout 10 --max-time 60 --range 0-0 \
+          -H 'Cache-Control: no-cache' --output /dev/null --write-out '%{http_code}' "$tarball")"; then
+          case "$status" in
+            200|206)
+              echo "- npm registry: openclaw@${version} visible under ${selector}, tarball readable after $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
+              return 0
+              ;;
+            404|408|425|429|5??) state="metadata visible, tarball HTTP ${status}" ;;
+            *) echo "Unexpected tarball HTTP ${status} for ${tarball}" >&2; return 1 ;;
+          esac
+        else
+          state="metadata visible, tarball unavailable"
+        fi
       fi
     fi
     if [[ "$state" != "$last_state" ]]; then

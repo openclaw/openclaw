@@ -154,6 +154,7 @@ type OperationToolAuthority = Pick<
   bindBackendFingerprint(fingerprint: string | undefined): void;
   bindAttemptSnapshot(snapshot: ReplyToolAuthoritySnapshot): Promise<() => void>;
   close(): void;
+  releaseSnapshot(): void;
 };
 
 function normalizeToolAuthorityRoute(value: NonNullable<ReplyOperation["toolAuthorityRoute"]>) {
@@ -197,6 +198,8 @@ export function createReplyOperationToolAuthority(lifecycle: {
   };
   let fingerprint: string | undefined;
   let snapshot: ReplyToolAuthoritySnapshot | undefined;
+  let requesterPrincipalKey: ReplyToolAuthoritySnapshot["requesterPrincipalKey"];
+  let questionAnswerPrincipalKey: ReplyToolAuthoritySnapshot["questionAnswerPrincipalKey"];
   let requestedRoute: ReplyToolAuthoritySnapshot["requestedRoute"];
   let route: ReplyOperation["toolAuthorityRoute"];
   let automaticFallbackRoute: ReplyOperation["automaticFallbackRoute"];
@@ -217,6 +220,8 @@ export function createReplyOperationToolAuthority(lifecycle: {
       throw new Error("Reply operation tool authority fingerprint is required");
     }
     snapshot = value;
+    requesterPrincipalKey = value.requesterPrincipalKey;
+    questionAnswerPrincipalKey = value.questionAnswerPrincipalKey;
     requestedRoute ??= value.requestedRoute;
     fingerprint = initialFingerprint;
     participants ??= createReplyTurnParticipants(value.personalToolOwner);
@@ -295,10 +300,10 @@ export function createReplyOperationToolAuthority(lifecycle: {
 
   const result: OperationToolAuthority = {
     get requesterPrincipalKey() {
-      return snapshot?.requesterPrincipalKey;
+      return requesterPrincipalKey;
     },
     get questionAnswerPrincipalKey() {
-      return snapshot?.questionAnswerPrincipalKey;
+      return questionAnswerPrincipalKey;
     },
     get personalToolParticipants() {
       return participants;
@@ -306,6 +311,9 @@ export function createReplyOperationToolAuthority(lifecycle: {
     close() {
       snapshot?.close?.();
       participants?.close();
+    },
+    releaseSnapshot() {
+      snapshot = undefined;
     },
     get toolAuthorityFingerprint() {
       return fingerprint;
@@ -329,6 +337,8 @@ export function createReplyOperationToolAuthority(lifecycle: {
         }
         value.close?.();
         snapshot = undefined;
+        requesterPrincipalKey = undefined;
+        questionAnswerPrincipalKey = undefined;
         fingerprint = undefined;
         route = undefined;
       };

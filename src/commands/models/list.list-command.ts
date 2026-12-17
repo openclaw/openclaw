@@ -120,6 +120,7 @@ async function runModelsListCommand(
             agentDir,
             config: localConfig,
             readOnly: opts.refresh !== true,
+            ...(opts.refresh && provider ? { providerDiscoveryProviderIds: [provider] } : {}),
             ...(opts.refresh ? { refreshFullCatalog: true, persistOfflineRefresh: true } : {}),
           },
           async (snapshot) => {

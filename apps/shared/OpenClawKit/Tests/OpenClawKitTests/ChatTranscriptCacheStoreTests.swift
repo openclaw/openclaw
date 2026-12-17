@@ -287,6 +287,53 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
         }
     }
 
+    @Test func `workspace conflict cache bounds`() {
+        func cached(
+            _ paths: [String],
+            ref: String = "refs/openclaw/worker-results/calendar") -> ChatWorkspaceConflict?
+        {
+            let message = OpenClawChatMessage(
+                role: "custom",
+                content: [],
+                timestamp: nil,
+                details: AnyCodable([
+                    "paths": AnyCodable(paths.map(AnyCodable.init)),
+                    "stagedResultRef": AnyCodable(ref),
+                ]),
+                customType: ChatWorkspaceConflict.customType)
+            return ChatWorkspaceConflict(OpenClawChatSQLiteTranscriptCache.cacheableMessage(message))
+        }
+
+        let paths = (0..<256).map { "src/\($0)" }
+        #expect(cached(paths)?.paths == paths)
+        #expect(cached(paths + ["extra"]) == nil)
+        let limit = String(repeating: "é", count: 16384)
+        #expect(cached([limit])?.paths == [limit])
+        #expect(cached([limit + "x"]) == nil)
+        #expect(cached(["file"], ref: String(repeating: "x", count: 1025)) == nil)
+    }
+
+    @Test func `workspace conflict survives reopening SQLite`() async throws {
+        let json = """
+        {"role":"custom","customType":"cloud-workspace-conflict","content":"Cloud result applied.",
+         "details":{"paths":["a/index.ts","b/index.ts","c","d","e"],"totalCount":8,
+                    "stagedResultRef":"refs/openclaw/worker-results/calendar","extra":"not cached"}}
+        """
+        let message = try JSONDecoder().decode(OpenClawChatMessage.self, from: Data(json.utf8))
+        await store.storeTestTranscript(sessionKey: "main", messages: [message])
+        try databases.close()
+
+        let reopened = try OpenClawClientDatabases(directoryURL: directory)
+        defer { try? reopened.close() }
+        let messages = await reopened.store(gatewayID: "gw-a").loadTranscript(sessionKey: "main")
+        let cached = try #require(messages.first)
+        let conflict = try #require(ChatWorkspaceConflict(cached))
+        #expect(conflict.paths == ["a/index.ts", "b/index.ts", "c", "d", "e"])
+        #expect(conflict.totalCount == 8)
+        #expect(conflict.stagedResultRef == "refs/openclaw/worker-results/calendar")
+        #expect(cached.details?.dictionaryValue?["extra"] == nil)
+    }
+
     @Test func `transcript and sessions round trip as row JSON`() async throws {
         let messages = [
             cacheMessage(role: "user", text: "hello", timestamp: 1000, idempotencyKey: "run-1:user"),

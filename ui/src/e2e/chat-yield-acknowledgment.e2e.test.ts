@@ -300,6 +300,33 @@ suite.define(() => {
       await toggle.click();
       await rule.locator("li").first().waitFor();
       await capture(page, "resumed", pane, [prompt, toggle, answer]);
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect
+        .poll(() =>
+          rule.evaluate((node) => {
+            const list = node.querySelector("ul");
+            if (!list) {
+              return false;
+            }
+            const items = [list, ...list.querySelectorAll(".chat-handoff-sessions__status")];
+            return (
+              window.innerWidth === 390 &&
+              items.length === 4 &&
+              items.every((item) => {
+                const { left, right, width, height } = item.getBoundingClientRect();
+                return (
+                  item.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+                  width > 0 &&
+                  height > 0 &&
+                  left >= 0 &&
+                  right <= window.innerWidth
+                );
+              })
+            );
+          }),
+        )
+        .toBe(true);
+      await page.setViewportSize({ width: 1280, height: 900 });
       await thread
         .locator(".chat-group.assistant .chat-text p")
         .filter({ hasText: "Something to know before landing" })

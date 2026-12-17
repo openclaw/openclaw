@@ -59,7 +59,10 @@ suite.define(() => {
           const listRequest = await gateway.waitForRequest("sessions.list", {
             match: { includeActivitySummary: true },
           });
-          expect(listRequest.params).toMatchObject({ sortBy: "activity" });
+          expect(listRequest.params).toMatchObject({
+            sortBy: "activity",
+            includeLastMessage: true,
+          });
           const currentRow = row(keys.current);
           expect(await currentRow.locator(".session-row__time").textContent()).toContain("1m");
           expect(await currentRow.locator(".session-row__agent").getAttribute("aria-label")).toBe(
@@ -73,8 +76,8 @@ suite.define(() => {
           expect(await updating.locator("p").textContent()).toContain("Testing focus behavior");
           expect(await updating.locator(".activity-feed__note").count()).toBe(0);
           const unavailable = await recap(keys.unavailable).textContent();
-          expect(unavailable).toContain("Couldn’t refresh the recap. Try again.");
-          expect(unavailable).not.toContain("Recap unavailable");
+          expect(unavailable).toContain("Cache repair ready for review.");
+          expect(unavailable).not.toContain("Couldn’t refresh the recap");
           await recap(keys.initial).getByText("Updating recap…", { exact: true }).waitFor();
           expect(await gateway.getRequests("chat.history")).toEqual([]);
           await gateway.emitGatewayEvent(

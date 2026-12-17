@@ -13,6 +13,7 @@ import {
 import { ensureGatewayOwnerProfile } from "../../../src/state/user-profiles.ts";
 import type { OpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.ts";
 import { runQaGatewayFixture } from "../../../test/helpers/qa-gateway-cleanup.ts";
+import type { ConfigSnapshot } from "../api/types.ts";
 import { waitForControlUiGatewayReady } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
 import { controlUiSessionUrl } from "../test-helpers/control-ui-e2e.ts";
@@ -367,12 +368,19 @@ suite.define(() => {
         await waitForControlUiGatewayReady(page);
         const { pane } = chatControls(page);
         await pane.getByText(selected, { exact: true }).waitFor();
-        const toggleCommentary = async () => {
+        const toggleCommentary = async (persisted: boolean) => {
           await pane.locator(".chat-header-session-menu__trigger").click();
           await pane.getByRole("menuitem", { name: "View", exact: true }).hover();
           await pane.getByRole("menuitemcheckbox", { name: /Keep commentary/ }).click();
+          await expect
+            .poll(async () => {
+              const snapshot = await client.request<ConfigSnapshot>("config.get", {});
+              return asOptionalRecord(asOptionalRecord(snapshot.config?.ui)?.prefs)
+                ?.chatPersistCommentary;
+            })
+            .toBe(persisted);
         };
-        await toggleCommentary();
+        await toggleCommentary(false);
         await pane.getByText(selected, { exact: true }).waitFor({ state: "hidden" });
         await page.goto(new URL("sessions", suite.server.baseUrl).href);
         const search = page.getByRole("search", { name: "Search chats" });
@@ -401,7 +409,7 @@ suite.define(() => {
         await page.reload();
         await pane.getByText(final, { exact: true }).waitFor();
         expect(await pane.getByText(selected, { exact: true }).isVisible()).toBe(false);
-        await toggleCommentary();
+        await toggleCommentary(true);
         await pane.getByText(other, { exact: true }).waitFor();
       },
     );
@@ -619,7 +627,7 @@ suite.define(() => {
           customType: "run-failed-before-reply",
           display: true,
           content,
-          details: { runId, ...(childRunId ? { childRunId } : {}) },
+          details: { runId, ...(childRunId ? { childRunId } : { summaryAsTitle: true }) },
         }),
       });
     await append("review", "user", "Which changes are in the release notes?");
@@ -639,7 +647,8 @@ suite.define(() => {
     const releaseSummary = "The release notes cover the composer layout and sidebar navigation.";
     await append("review-answer", "assistant", releaseSummary);
     await append("follow-up", "user", "Can you check the mobile changes too?");
-    expect((await report("follow-up", "The AI service is temporarily unavailable.")).ok).toBe(true);
+    const blockedReply = "The AI service is temporarily unavailable.";
+    expect((await report("follow-up", blockedReply)).ok).toBe(true);
     await suite.withPage(
       { viewport, colorScheme: "dark", permissions: ["local-network-access"] },
       async ({ page }) => {
@@ -649,8 +658,10 @@ suite.define(() => {
         const { pane, composer } = chatControls(page);
         const reply = pane.getByText(releaseSummary, { exact: true });
         await reply.waitFor();
-        const errors = pane.locator(".chat-run-failure__toggle");
-        const blocked = pane.locator('[data-run-failure="follow-up"] .chat-run-failure__toggle');
+        const errors = pane.locator("[data-run-failure]");
+        const blocked = pane
+          .locator('[data-run-failure="follow-up"]')
+          .getByText(blockedReply, { exact: true });
         await blocked.waitFor();
         const capture = async (stage: string, selector: string) => {
           if (!captureMedia) {
@@ -667,12 +678,7 @@ suite.define(() => {
             JSON.stringify(frame.elements.map((e) => e.bounds)),
           );
         };
-        await capture(
-          "conversation",
-          (await errors.count()) > 1
-            ? ".chat-run-failure__toggle"
-            : ".chat-activity-group__summary",
-        );
+        await capture("conversation", ".chat-activity-group__summary");
         expect(await errors.count()).toBe(1);
         await composer.fill("Keep my follow-up draft");
         const work = pane.locator(".chat-activity-group__summary").first();
@@ -682,11 +688,8 @@ suite.define(() => {
         }
         await capture("work-details", ".chat-tool-card__block-content");
         await work.click();
-        await blocked.click();
-        await pane
-          .getByText("The AI service is temporarily unavailable.", { exact: true })
-          .waitFor();
-        await capture("blocked-reply", ".chat-run-failure__log");
+        await blocked.waitFor();
+        await capture("blocked-reply", '[data-run-failure="follow-up"] .chat-run-failure');
         expect(await composer.inputValue()).toBe("Keep my follow-up draft");
         await page.reload();
         await blocked.waitFor();
