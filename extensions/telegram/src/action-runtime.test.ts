@@ -1224,6 +1224,29 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests).toEqual([]);
   });
 
+  it.each([
+    ["chat", { direct: { "456": { enabled: false } } }, /Telegram chat is disabled/],
+    ["policy", { dmPolicy: "disabled" }, /Telegram DM policy blocks this chat/],
+  ] as const)(
+    "identifies disabled %s access when listing an ordinary DM",
+    async (_scope, config, reason) => {
+      cfg.channels!.telegram = { ...cfg.channels!.telegram, ...config };
+      await expect(
+        invoke("thread-list", {}, {
+          ...trusted,
+          requesterSenderId: "456",
+          sessionKey: "agent:main:main",
+          toolContext: {
+            ...trusted.toolContext,
+            currentChannelId: "telegram:456",
+            currentChatType: "direct",
+          },
+        }),
+      ).rejects.toThrow(reason);
+      expect(requests).toEqual([]);
+    },
+  );
+
   it("keeps a delegated listing within the exact authenticated DM topic", async () => {
     const current = {
       ...trusted,
@@ -1255,7 +1278,9 @@ describe("Telegram registered action authority and input contracts", () => {
     ).rejects.toThrow(/exact topic/);
     await expect(invoke("thread-list", { to: "456" })).rejects.toThrow(/conversations.list/);
     cfg.channels!.telegram!.direct = { "456": { topics: { "77": { enabled: false } } } };
-    await expect(invoke("thread-list", {}, current)).rejects.toThrow(/disabled/);
+    await expect(invoke("thread-list", {}, current)).rejects.toThrow(
+      /private Telegram topic is disabled/,
+    );
     expect(requests).toEqual([]);
   });
 
