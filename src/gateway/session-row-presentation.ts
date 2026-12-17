@@ -69,6 +69,7 @@ import {
   matchesSessionArchiveFilter,
   prepareGatewaySessionBackgroundProcessScope,
   resolveSessionChildOwners,
+  sidebarChildPlacement,
 } from "./session-utils-core.js";
 import {
   applyGatewaySessionRowMode,
@@ -162,26 +163,6 @@ export function shareSidebarSessionRows(
   return shared;
 }
 
-function readExecutionAncestorIds(
-  projection: SessionRowProjection,
-  candidates: ReadonlySet<string>,
-): ReadonlySet<string> {
-  const pending = projection
-    .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
-    .filter((row) => isSubagentSessionKey(row.key));
-  const ancestors = new Set<string>();
-  for (const child of pending) {
-    for (const parent of projection.readLinkedWorkParents(child)) {
-      const id = records.identity(parent);
-      if (!ancestors.has(id)) {
-        ancestors.add(id);
-        pending.push(parent);
-      }
-    }
-  }
-  return ancestors;
-}
-
 export function prepareSessionRowPublication(
   projection: SessionRowProjection,
   now: number,
@@ -200,7 +181,12 @@ export function prepareSessionRowPublication(
       execution = {
         revision,
         candidates,
-        ancestors: readExecutionAncestorIds(projection, candidates),
+        ancestors: records.readLinkedAncestorIds(
+          projection.readLinkedWorkParents,
+          projection
+            .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
+            .filter((row) => isSubagentSessionKey(row.key)),
+        ),
       };
     }
     return execution.ancestors;
@@ -347,6 +333,7 @@ export function prepareProjectedSessionPresentation(
     const candidates = executionCandidates();
     return !candidates || candidates.has(row.key) || candidates.has(row.entry.sessionId);
   };
+  let sidebarAncestors: ReadonlySet<string> | undefined;
   let executionAncestors: ReadonlySet<string> | undefined;
   const mayHaveChildExecution = (
     record: Pick<records.SelectionRow, "key" | "agentId" | "storeTarget">,
@@ -699,8 +686,91 @@ export function prepareProjectedSessionPresentation(
     recipientFacts[8] = recipientView?.invitedAccess;
     recipientFacts[9] = recipientView?.invitedPermission;
     recipientFacts[10] = personalPin;
+    const placement = record.entry.$sidebarParentKey;
+    const hideParent = Boolean(
+      placement &&
+      !projection
+        .selectEntries({ key: placement })
+        .some(
+          (parent) =>
+            parent.agentId === record.agentId &&
+            (!entryFilter ||
+              canReadLinkedEntry(
+                parent.key,
+                parent.entry,
+                parent.agentId,
+                parent.storeTarget.storePath,
+              )),
+        ),
+    );
+    const movedUnder = (parent: string) =>
+      projection
+        .readSidebarChildren?.(parent)
+        ?.filter(
+          (child) =>
+            child.agentId === record.agentId &&
+            sidebarChildPlacement(child.entry, parent) === true &&
+            !excludedChildKeys?.has(child.key) &&
+            (options.childArchiveFilter === undefined ||
+              matchesSessionArchiveFilter(child.entry, options.childArchiveFilter)) &&
+            (!entryFilter ||
+              canReadLinkedEntry(
+                child.key,
+                child.entry,
+                child.agentId,
+                child.storeTarget.storePath,
+              )),
+        );
+    const movedChildren = options.omitSentinelChildren ? undefined : movedUnder(record.key);
+    if (
+      !options.omitSentinelChildren &&
+      !childActivity.hasActiveSubagentRun &&
+      (movedChildren?.length ||
+        (record.materialized.source.childLinks?.length &&
+          (sidebarAncestors ??= projection.readSidebarMoveAncestors?.() ?? new Set<string>()).has(
+            records.identity(record),
+          )))
+    ) {
+      const work = projection.readLinkedSubagentWork(
+        { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },
+        preparedRowContext,
+        now,
+        entryFilter ? canReadLinkedEntry : undefined,
+        undefined,
+        activeChild,
+        false,
+        (key) =>
+          (key === record.key ? movedChildren : movedUnder(key))
+            ?.filter((row) => row.entry.archivedAt === undefined)
+            .map((row) => ({
+              key: row.key,
+              entry: row.entry,
+              agentId: row.agentId,
+              storePath: row.storeTarget.storePath,
+            })),
+      );
+      if (work.active) {
+        childActivity = { ...childActivity, hasActiveSubagentRun: true };
+      }
+    }
     recipientFacts[11] = childActivity.hasActiveSubagentRun;
-    recipientFacts.length = 12;
+    const added = movedChildren?.map((child) => child.key);
+    const removed = options.omitSentinelChildren
+      ? undefined
+      : record.materialized.source.childLinks
+          ?.filter(
+            (child) =>
+              sidebarChildPlacement(child.entry, record.key) === false &&
+              !excludedChildKeys?.has(child.key) &&
+              (options.childArchiveFilter === undefined ||
+                matchesSessionArchiveFilter(child.entry, options.childArchiveFilter)),
+          )
+          .map((child) => child.key);
+    const moves =
+      added?.length || removed?.length ? { added: added ?? [], removed: removed ?? [] } : undefined;
+    recipientFacts[12] = hideParent;
+    recipientFacts[13] = moves && JSON.stringify(moves);
+    recipientFacts.length = 14;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -724,6 +794,13 @@ export function prepareProjectedSessionPresentation(
       preparedRunState: temporal,
       yieldWait,
     });
+    if (hideParent) {
+      delete row.sidebarParentKey;
+      row.sidebarParentHidden = true;
+    }
+    if (moves) {
+      row.sidebarMoves = moves;
+    }
     presentSessionPin(row, personalPin);
     row.childOwnerSessionKeys = [...childOwnerSessionKeys];
     row.fastMode = presentFastMode(row.fastMode);

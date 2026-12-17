@@ -11,7 +11,7 @@ const { createTempDir } = createScriptTestHarness();
 function runTool(
   root: string,
   args: string[],
-  options: Omit<SpawnSyncOptionsWithStringEncoding, "encoding"> = {},
+  options: Omit<SpawnSyncOptionsWithStringEncoding, "encoding">,
 ) {
   return spawnSync(process.execPath, args, { cwd: root, encoding: "utf8", ...options });
 }
@@ -37,7 +37,7 @@ function makeFixture(name: string, config?: unknown) {
     fs.mkdirSync(path.join(root, ".git"));
     json(".oxlintrc.json", config);
   }
-  return { root, write, copy, json };
+  return { root, write, copy };
 }
 
 type LintReport = {

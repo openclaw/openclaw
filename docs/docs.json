@@ -999,6 +999,14 @@
       "destination": "/install/updating"
     },
     {
+      "source": "/install/updating/rollback-and-recovery",
+      "destination": "/cli/update/repair-and-recovery"
+    },
+    {
+      "source": "/install/update-troubleshooting",
+      "destination": "/cli/update/repair-and-recovery"
+    },
+    {
       "source": "/voicewake",
       "destination": "/nodes/voicewake"
     },
@@ -1574,11 +1582,9 @@
                     "group": "Updating",
                     "pages": [
                       "install/updating/update-methods",
-                      "install/updating/automatic-updates",
-                      "install/updating/rollback-and-recovery"
+                      "install/updating/automatic-updates"
                     ]
                   },
-                  "install/update-troubleshooting",
                   {
                     "group": "Migrating",
                     "pages": [

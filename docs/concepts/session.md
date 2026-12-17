@@ -122,7 +122,7 @@ record. Original actor fields and database schema versions are unchanged. A
 compatible older runtime ignores the additional attribution and uses its original
 creator rules; it retains the record when writing sessions, so returning to this
 runtime restores the attributed creator without changing sandbox identity.
-Retain the ordinary [rollback safeguards](/install/updating/rollback-and-recovery):
+Retain the ordinary [rollback safeguards](/cli/update/repair-and-recovery):
 this feature does not make unrelated database-format changes readable by older
 binaries. An incompatible binary remains blocked rather than silently restoring
 an old backup and losing later writes.
