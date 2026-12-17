@@ -443,6 +443,18 @@ it("does not share unstructured timeout diagnostics", () => {
   );
 });
 
+it.each([false, true])("does not disclose timeout payload echoes (shared=%s)", (shared) => {
+  expect(
+    appendProviderErrorDetail(
+      "Failed.",
+      '408 {"error":{"message":"Timeout while processing private project summary"}}',
+      "timeout",
+      undefined,
+      shared,
+    ),
+  ).toBe("Failed.");
+});
+
 it("keeps the aggregate provider diagnostic when the requested attempt has no diagnostic", () => {
   const error = new FailoverError("All models failed", {
     reason: "server_error",
