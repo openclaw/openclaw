@@ -202,10 +202,14 @@ describe("runMessageAction core send routing", () => {
       });
       const to = "C1234567890abcdef1234567890abcdef";
       const sendText = vi.fn().mockResolvedValue(receipt("line", "m1", to));
-      registerPlugin("line", { deliveryMode: "direct", sendText }, {
-        messaging: linePlugin.messaging,
-        threading: linePlugin.threading,
-      });
+      registerPlugin(
+        "line",
+        { deliveryMode: "direct", sendText },
+        {
+          messaging: linePlugin.messaging,
+          threading: linePlugin.threading,
+        },
+      );
       const target = `line:group:${to}`;
       const hasRepliedRef = { value: false };
       await runMessageAction({
