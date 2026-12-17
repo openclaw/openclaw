@@ -392,7 +392,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 DeviceCredentialAccess.close()
                 guard !Task.isCancelled else { return }
                 self.credentialLogger
-                    .error("Credential startup failed: \(error.localizedDescription, privacy: .public)")
+                    .error("Credential startup failed: \(error.localizedDescription, privacy: .private)")
                 self.showCredentialStartupFailure(error, installedService: installedService)
             }
         }
@@ -434,7 +434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     {
         let (title, message) = Self.credentialStartupAlert(for: error, installedService: installedService)
         let helpURL = (error as? StaleGatewayServiceReplacement.Failure)?.helpURL
-        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .public)")
+        self.credentialLogger.error("\(title, privacy: .public). \(message, privacy: .private)")
         if AppLaunchRuntimePlan.current.allowsActivation {
             let alert = NSAlert()
             alert.alertStyle = .critical
