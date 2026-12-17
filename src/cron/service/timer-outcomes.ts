@@ -753,13 +753,12 @@ export function applyLateCronRunSideEffects(
   const ownsSchedule =
     !result.request?.preserveCadence &&
     (job.schedule.kind === "at" || isJobEnabled(job)) &&
-    (job.schedule.kind === "at"
-      ? cronSchedulingInputsEqual({ ...result.job, enabled: job.enabled }, job)
-      : resolveCronRunScheduleOwnership({
-          admittedJob: result.job,
-          currentJob: job,
-          activeJobMarker: result.activeJobMarker,
-        }) === "current");
+    resolveCronRunScheduleOwnership({
+      admittedJob:
+        job.schedule.kind === "at" ? { ...result.job, enabled: job.enabled } : result.job,
+      currentJob: job,
+      activeJobMarker: result.activeJobMarker,
+    }) === "current";
   const alertConfig = resolveFailureAlert(state, job);
   if (ownsSchedule && job.schedule.kind === "at") {
     job.enabled = false;

@@ -568,17 +568,21 @@ it.each([
 );
 
 it.each([
-  { effects: false, edit: false },
-  { effects: true, edit: false },
-  { effects: true, edit: true },
+  { effects: false, edit: false, recurring: false },
+  { effects: true, edit: false, recurring: false },
+  { effects: true, edit: true, recurring: false },
+  { effects: true, edit: false, recurring: true },
 ])(
-  "waits for terminal execution settlement before owner repair (effects: $effects, edited: $edit)",
-  async ({ effects, edit }) => {
-    const job = agentJob(`terminal-repair-settlement-${effects}-${edit}`, 1);
+  "waits for terminal execution settlement before owner repair (effects: $effects, edited: $edit, recurring: $recurring)",
+  async ({ effects, edit, recurring }) => {
+    const job = agentJob(`terminal-repair-settlement-${effects}-${edit}-${recurring}`, 1);
+    if (recurring) {
+      job.schedule = { kind: "every", everyMs: 60_000, anchorMs: SCHEDULED_AT };
+    }
     job.state.consecutiveErrors = 3;
     job.owner = { agentId: "main", sessionKey: "agent:main:owner" };
     job.delivery = { mode: "announce", channel: "telegram", to: "synthetic-owner" };
-    job.failureAlert = { after: 1, cooldownMs: 0 };
+    job.failureAlert = { after: 1, cooldownMs: 24 * 60 * 60_000 };
     const repair = vi.fn<NonNullable<CronServiceDeps["runCronFailureRepair"]>>(async () => {});
     const alert = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async () => {});
     const runner = pendingRunner();
@@ -606,7 +610,7 @@ it.each([
       await advance(1_010);
       await first;
       expect(jobState().consecutiveErrors).toBe(4);
-      expect(requireJob(state, job.id).enabled).toBe(false);
+      expect(requireJob(state, job.id).enabled).toBe(recurring);
       expect(repair).not.toHaveBeenCalled();
       const replacementAt = Date.now() + 120_000;
       if (edit) {

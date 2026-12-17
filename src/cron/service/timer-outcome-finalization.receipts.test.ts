@@ -139,6 +139,46 @@ describe("cron outcome receipt finalization", () => {
     },
   );
 
+  it("preserves a replaced one-shot with matching timing inputs during late settlement", async () => {
+    const { storePath } = fixtures.makeStorePath();
+    const startedAt = Date.now();
+    const job = dueJob("late-replacement-marker", startedAt);
+    job.schedule = { kind: "at", at: new Date(startedAt).toISOString() };
+    const replacementAt = startedAt + 120_000;
+    await saveCronStore(storePath, {
+      version: 1,
+      jobs: [{ ...job, state: { ...job.state, nextRunAtMs: replacementAt } }],
+    });
+    const receipt = claimReceipt(storePath, job, startedAt);
+    const marker = markCronJobActive(job.id);
+    if (!marker) {
+      throw new Error("Cron job marker was not admitted");
+    }
+    marker.scheduleMutated = true;
+    const state = createState(storePath, startedAt + 10);
+    const settled = createDeferred<{ hadPotentialSideEffects: boolean }>();
+    const settlements: Promise<unknown>[] = [];
+    await finalizeCompletedCronRunOutcomes(
+      state,
+      [
+        completion(job, startedAt, startedAt + 10, receipt, {
+          activeJobMarker: marker,
+          status: "error",
+          error: "cron: job execution timed out",
+          executionSettlement: settled.promise,
+        }),
+      ],
+      { onReceiptSettlement: (settlement) => settlements.push(settlement) },
+    );
+    expect((await loadCronStore(storePath)).jobs[0]?.state.nextRunAtMs).toBe(replacementAt);
+    settled.resolve({ hadPotentialSideEffects: true });
+    await Promise.all(settlements);
+    expect((await loadCronStore(storePath)).jobs[0]).toMatchObject({
+      enabled: true,
+      state: { nextRunAtMs: replacementAt },
+    });
+  });
+
   it.each([false, true])(
     "only acquires schedule maintenance for a stale sibling (%s)",
     async (repairSibling) => {
