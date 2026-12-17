@@ -286,14 +286,14 @@ export async function deleteForumTopicTelegram(
       chatId,
       thread: { id: threadId, scope: direct ? "dm" : "forum" },
     });
-    let cleanup: TelegramTopicCleanup | null = null;
+    let cleanup: TelegramTopicCleanup;
     let recorded = Boolean(alreadyDeleted);
     if (alreadyDeleted) {
       opts.assertPlatformSendAuthorized?.();
       if (alreadyDeleted === true) {
         return { ok: true, chatId, threadId, alreadyDeleted: true };
       }
-      if (!("cleanup" in alreadyDeleted) || direct !== Boolean(alreadyDeleted.cleanup)) {
+      if (!("cleanup" in alreadyDeleted) || direct !== Boolean(alreadyDeleted.cleanup.bindings)) {
         throw new Error("Check the saved Telegram deletion record before retrying local cleanup.");
       }
       cleanup = alreadyDeleted.cleanup;
@@ -321,14 +321,11 @@ export async function deleteForumTopicTelegram(
           );
         }
       }
+      cleanup = { cache: await observeTelegramTopicForDeletion(chatId, threadId, topicScope(context)) };
       if (direct) {
-        // Private addresses can be reused by another bot on this account. Bind any
-        // deferred cleanup to the local state seen before Telegram accepts the delete.
+        // Another bot can reuse the same private topic address on this account.
         const { observeTelegramTopicBindings } = await import("./thread-bindings.js");
-        cleanup = {
-          cache: await observeTelegramTopicForDeletion(chatId, threadId, topicScope(context)),
-          bindings: await observeTelegramTopicBindings(account.accountId, conversationId),
-        };
+        cleanup.bindings = await observeTelegramTopicBindings(account.accountId, conversationId);
       }
       const request = createTelegramNonIdempotentRequestWithDiag({
         cfg: context.cfg,
@@ -351,13 +348,13 @@ export async function deleteForumTopicTelegram(
       }
     }
     try {
-      await forgetTelegramTopic(chatId, threadId, topicScope(context), cleanup?.cache);
+      await forgetTelegramTopic(chatId, threadId, cleanup.cache);
     } catch {
       warnings.push("The cached topic name could not be cleared. Check local storage.");
     }
     try {
       const { unbindDeletedTelegramTopic } = await import("./thread-bindings.js");
-      await unbindDeletedTelegramTopic(account.accountId, conversationId, cleanup?.bindings);
+      await unbindDeletedTelegramTopic(account.accountId, conversationId, cleanup.bindings);
     } catch {
       warnings.push("The topic binding could not be removed. Check the account’s bindings.");
     }

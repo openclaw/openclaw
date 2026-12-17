@@ -523,6 +523,52 @@ describe("Telegram registered action authority and input contracts", () => {
     },
   );
 
+  it.each([1, 2])("resumes forum cleanup in the original store after cache write %i fails", async (failedWrite) => {
+    cfg.channels!.telegram!.actions = { deleteForumTopic: true };
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: -1001, type: "supergroup", is_forum: true }
+        : method === "getChatMember" ? { status: "administrator", can_delete_messages: true }
+        : true;
+    const seed = async (name: string, creatorUserId: number) => {
+      const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+      await recordTopicCreation("-1001", 77, { name, creatorUserId }, scope, "inbound");
+      resetTelegramTopicNameCacheForTest();
+      return scope;
+    };
+    const original = await seed("Planning", 111);
+    const local = getTelegramRuntime().state;
+    const open = local.openKeyedStoreV2.bind(local);
+    let writes = 0;
+    const interrupt = vi.spyOn(local, "openKeyedStoreV2").mockImplementation((options, authority) => {
+      const store = open(options, authority);
+      if (options.namespace.startsWith("telegram.topic-name-cache.") && ++writes === failedWrite) {
+        vi.spyOn(store, "delete").mockRejectedValueOnce(new Error("cache unavailable"));
+      }
+      return store;
+    });
+    try {
+      expect((await invoke("thread-delete", deletion, admin)).details).toMatchObject({
+        deleted: true,
+        warning: expect.stringMatching(/cached.*retry local cleanup only/),
+      });
+    } finally {
+      interrupt.mockRestore();
+      resetTelegramTopicNameCacheForTest();
+    }
+    cfg.session = { store: path.join(state.stateDir, "another-agent", "sessions.json") };
+    const moved = await seed("Separate store", 222);
+    expect(moved).not.toBe(original);
+    const replay = (await invoke("thread-delete", deletion, admin)).details;
+    expect(replay).toMatchObject({ alreadyDeleted: true });
+    expect(replay).not.toHaveProperty("warning");
+    resetTelegramTopicNameCacheForTest();
+    expect.soft(await getTopicMetadata("-1001", 77, original)).toBeUndefined();
+    expect.soft(await getTopicMetadata("-1001", 77, moved)).toMatchObject({
+      name: "Separate store", creatorUserId: 222,
+    });
+    expect(requests.map(r => r.method)).toEqual(["getChat", "getChatMember", "deleteForumTopic"]);
+  });
+
   it.each(["complete", "interrupted", "resume", "moved account", "queued touch"])(
     "retries private cleanup only against the original bot state (%s)",
     async (mode) => {

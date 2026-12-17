@@ -32,7 +32,7 @@ type TopicEntry = {
 
 type TopicNameStore = Map<string, TopicEntry>;
 
-export type TelegramTopicCacheObservation = { cacheId: string; comparison: string };
+export type TelegramTopicCacheObservation = { cacheId: string; comparison?: string };
 
 type TopicNameStoreState = {
   cacheId: string;
@@ -287,21 +287,29 @@ export async function observeTelegramTopic(params: {
   await updateTopicMetadata(params.chatId, params.threadId, {}, scope, "edit", "observe");
 }
 
-export function observeTelegramTopicForDeletion(chatId: string, threadId: number, scope: string) {
-  return writeTopicStore(scope, async (state) => {
+export async function observeTelegramTopicForDeletion(
+  chatId: string, threadId: number, scope: string,
+): Promise<TelegramTopicCacheObservation[]> {
+  // A forum stores the name per account and the creator per store. Capture both
+  // namespaces before dispatch so recovery never follows a moved session store.
+  const owner = telegramForumCreatorScope(chatId, scope);
+  if (owner) {
+    return [scope, owner].map((target) => ({ cacheId: topicCacheId(target) }));
+  }
+  const observation = await writeTopicStore(scope, async (state) => {
     const saved = await state.persistentStore.observe(cacheKey(chatId, threadId));
     return { cacheId: state.cacheId, comparison: saved.comparison };
   });
+  return [observation];
 }
 
 export async function forgetTelegramTopic(
-  chatId: string, threadId: number, scope: string, saved?: TelegramTopicCacheObservation,
+  chatId: string, threadId: number, observations: readonly TelegramTopicCacheObservation[],
 ) {
   const key = cacheKey(chatId, threadId);
-  const owner = telegramForumCreatorScope(chatId, scope);
-  for (const namespace of owner ? [scope, owner] : [saved ?? scope]) {
-    await writeTopicStore(namespace, async (state) => {
-      if (saved) {
+  for (const saved of observations) {
+    await writeTopicStore(saved, async (state) => {
+      if (saved.comparison !== undefined) {
         // A replacement bot can reuse the same private topic number. Only remove the
         // observation captured before dispatch, even after a restart or a partial failure.
         const removed = await state.persistentStore.compareAndApply(key, saved.comparison, {
