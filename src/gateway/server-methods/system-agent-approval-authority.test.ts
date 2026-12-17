@@ -749,6 +749,48 @@ describe("prepareDelegatedSystemAgentApproval", () => {
     expect(resolve.mock.calls[0]?.[0]).toBe("allow-once");
   });
 
+  it("does not retain an observer claim when reusing an existing wire approval", async (testContext) => {
+    const { manager, context } = wireApprovalContext(testContext);
+    const operationalRunInstance = createOperationalRunInstanceRef("wire-reuse-retention-run");
+    const root = claimAgentRunDelegatedAuthority(operationalRunInstance);
+    const ownerTool = new AbortController();
+    const ownerAuthority = claimAgentRunApprovalAuthority(root, [ownerTool.signal]);
+    const observerTool = new AbortController();
+    const observerAuthority = claimAgentRunApprovalAuthority(root, [observerTool.signal]);
+    const proposal = { operation: { kind: "gateway-restart" as const }, hash: "5".repeat(64) };
+    const session = approvalSession(proposal, vi.fn().mockResolvedValue(null));
+    const sessions = new Map([["delegate-wire", session]]);
+    const resolve = (authority: typeof ownerAuthority) =>
+      resolveWireProposal({
+        context,
+        session,
+        sessions,
+        proposal,
+        trustedAgentRuntime: wireIdentity({
+          operationalRunInstance,
+          delegatedAuthority: { kind: "local", ...authority },
+          fullPermission: false,
+        }),
+      });
+    const first = await resolve(ownerAuthority);
+    expect(first.kind).toBe("approval");
+    const reused = await resolve(observerAuthority);
+    expect(reused.kind).toBe("approval");
+    expect(reused.kind === "approval" ? reused.id : undefined).toBe(
+      first.kind === "approval" ? first.id : undefined,
+    );
+    const completion = session.pendingApproval?.completion;
+    const approvalId = first.kind === "approval" ? first.id : "";
+    clearAgentRunContext(operationalRunInstance.runId);
+    observerTool.abort();
+    expect(isAgentRunApprovalAuthorityToolCancelled(observerAuthority)).toBe(false);
+    ownerTool.abort();
+    expect(isAgentRunApprovalAuthorityToolCancelled(ownerAuthority)).toBe(true);
+    await manager.expire(approvalId);
+    await completion;
+    expect(isAgentRunApprovalAuthorityToolCancelled(ownerAuthority)).toBe(false);
+  });
+
   it("releases retained tool cancellation once an admitted wire write settles", async () => {
     const tool = new AbortController();
     const operationalRunInstance = createOperationalRunInstanceRef("wire-settled-tool-run");

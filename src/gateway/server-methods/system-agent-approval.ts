@@ -233,8 +233,7 @@ export async function prepareDelegatedSystemAgentApproval(params: {
     proposal: Parameters<DelegatedProposalResolver>[0],
     corrective = false,
   ): ReturnType<DelegatedProposalResolver> {
-    const ownsCancellationRetention =
-      retainAgentRunApprovalAuthorityCancellation(approvalAuthority);
+    let ownsCancellationRetention = false;
     let ownedApproval: GatewaySystemAgentSession["pendingApproval"];
     // Retirement belongs to the proposal's owner. A same-source observer that lost its
     // lease between preparation and resolution would otherwise cancel the live original.
@@ -277,6 +276,11 @@ export async function prepareDelegatedSystemAgentApproval(params: {
         }
         throw new Error("OpenClaw change is no longer pending. Retry the request.");
       }
+      // Only the caller that starts an apply (automatic or a new human approval) needs
+      // its tool signals retained beyond normal source-run retirement. A same-source
+      // observer reusing an existing approval must not leave its own claim behind: that
+      // cleanup belongs to the approval owner when the apply settles.
+      ownsCancellationRetention = retainAgentRunApprovalAuthorityCancellation(approvalAuthority);
       const applyDecision = async (
         decision: ExecApprovalDecision | null,
         terminalStatus?: "expired" | "cancelled",
