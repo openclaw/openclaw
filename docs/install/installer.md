@@ -176,6 +176,7 @@ checks also default to five minutes.
     - For an unconfigured install, starts onboarding before doctor or gateway checks. With `--no-onboard` or no TTY, it prints the command to finish setup later.
     - For a configured install, runs repair Doctor and refreshes the Gateway service. On Linux, an enabled but inactive service stays stopped: the installer refreshes its files without starting it. A running service still restarts, and a failed service can still start after repair. Upgrade repair failures are fatal; plugin update failures remain warnings.
     - On macOS and Linux, the service refresh, Doctor, and final restart wait if the replacement Gateway is still migrating its database.
+    - On Linux, after successfully refreshing a running or failed service, the installer runs `openclaw gateway start` to wait for readiness before Doctor. If the wait fails, the installer still runs Doctor.
     - When `--verify` runs, it checks the installed version and checks gateway health only after configuration exists.
 
   </Step>

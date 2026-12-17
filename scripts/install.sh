@@ -3326,7 +3326,11 @@ refresh_gateway_service_if_loaded() {
     # explicit lifecycle restart in the finalization phase so doctor/plugin
     # changes can still be applied without restarting twice here.
     if [[ "$mode" == restart ]]; then
-        run_quiet_step "Probing gateway service" "$claw" gateway status --deep || true
+        if [[ "${OS:-}" == linux ]]; then
+            run_quiet_step "Waiting for gateway service" "$claw" gateway start || true
+        else
+            run_quiet_step "Probing gateway service" "$claw" gateway status --deep || true
+        fi
     fi
 }
 

@@ -1524,6 +1524,7 @@ EOF
   );
 
   it("fails a configured upgrade without printing success when doctor fails", () => {
+    const commandLog = join(tempDirs.make("openclaw-install-order-"), "commands.log");
     const result = runInstallShell(`
       source "${SCRIPT_PATH}"
       INSTALL_METHOD=npm; NO_ONBOARD=1; NO_PROMPT=1; OS=linux
@@ -1533,16 +1534,27 @@ EOF
       promote_supported_node_binary() { :; }; ensure_default_node_active_shell() { return 0; }
       check_git() { return 0; }; fix_npm_permissions() { :; }
       prepare_git_wrapper_backup_for_npm() { :; }
-      install_openclaw() { mkdir -p "$HOME/.local/bin"; printf '#!/bin/sh\nif [ "$1" = doctor ]; then exit 9; fi\nexit 0\n' > "$HOME/.local/bin/openclaw"; chmod +x "$HOME/.local/bin/openclaw"; }
-      resolve_installed_openclaw_bin() { printf '%s\n' "$HOME/.local/bin/openclaw"; }
+      install_openclaw() { :; }
+      resolve_installed_openclaw_bin() { echo fixture_claw; }
+      fixture_claw() {
+        [[ "$1" != --version ]] || return 0
+        echo "$*" >> "${commandLog}"
+        if [[ "$1" == doctor ]]; then return 9; fi
+      }
+      gateway_service_refresh_mode() { printf 'restart\\n28789\\n'; }
       warn_duplicate_openclaw_global_installs() { :; }; npm_global_bin_dir() { :; }; warn_shell_path_missing_dir() { :; }
-      has_openclaw_config() { return 0; }; refresh_gateway_service_if_loaded() { :; }
-      run_doctor() { return 9; }; resolve_openclaw_version() { printf 'test-version\n'; }
+      has_openclaw_config() { return 0; }
+      resolve_openclaw_version() { printf 'test-version\n'; }
       retire_git_wrapper_after_npm_install() { :; }; show_footer_links() { :; }; npm() { [[ "$1" == view ]] || return 1; printf '>=24.16.0 <25 || >=26.1.0\\n'; }
       main
     `);
 
-    expect(result.status).toBe(9);
+    expect(result.status, result.stderr).toBe(9);
+    expect(readFileSync(commandLog, "utf8").trim().split("\n")).toEqual([
+      "gateway install --force --port 28789",
+      "gateway start",
+      "doctor --fix --non-interactive",
+    ]);
     expect(result.stdout).not.toContain("installed successfully");
     expect(result.stdout).not.toContain("Upgrade complete");
   });
@@ -3136,12 +3148,13 @@ EOF
     () => {
       const result = runInstallShell(`
       source "${SCRIPT_PATH}"
+      OS=linux
       OPENCLAW_BIN=fixture_claw
       fixture_claw() {
         case "$*" in
           'daemon status --json') echo '{"service":{"loaded":true,"runtime":{"state":"inactive"}}}' ;;
           'gateway install --force --stage-only') touch "$HOME/refreshed" ;;
-          'gateway install --force') touch "$HOME/started" ;;
+          'gateway start' | 'gateway install --force') touch "$HOME/started" ;;
         esac
       }
       refresh_gateway_service_if_loaded
@@ -3175,6 +3188,7 @@ EOF
         `
         set -euo pipefail
         source "${SCRIPT_PATH}"
+        OS=macos
         OPENCLAW_BIN=${JSON.stringify(openclawBin)}
         gateway_service_refresh_mode() { echo restart; }
         run_quiet_step() {
@@ -3230,6 +3244,7 @@ EOF
         "set -euo pipefail",
         `source ${JSON.stringify(SCRIPT_PATH)}`,
         `OPENCLAW_BIN=${JSON.stringify(openclaw)}`,
+        "OS=linux",
         "gateway_service_refresh_mode() { echo restart; }",
         "set -x",
         "refresh_gateway_service_if_loaded",
@@ -3245,7 +3260,7 @@ EOF
     );
 
     const denied = error.startsWith("SERVICE_DEFINITION_");
-    expect(readFileSync(commandLog, "utf8").split("\n")).not.toContain("gateway restart");
+    expect(readFileSync(commandLog, "utf8").trim()).toBe("gateway install --force");
     expect(result.status).toBe(0);
     expect(result.stderr).toContain("+ refresh_gateway_service_if_loaded");
     expect(result.stdout + result.stderr).not.toContain(secretCanary);
