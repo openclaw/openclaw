@@ -114,6 +114,32 @@ describe("runMessageAction plugin dispatch", () => {
     setActivePluginRegistry(createTestRegistry([]));
     vi.clearAllMocks();
   });
+  it("rejects mixed directory and guild filters before removing the parent channel", async () => {
+    const channel = "discord";
+    const handleAction = vi.fn(async () => jsonResult({ ok: true }));
+    setTestPlugin(createActionPlugin(channel, { actions: ["thread-list"], handleAction }), channel);
+    for (const fields of [
+      { guildId: "123", channelId: "456", target: "channel:456" },
+      { guildId: "123", target: "channel:456" },
+      { channel_id: "456", target: "channel:456" },
+      { guildId: "123", pageToken: "cursor" },
+      { target: "channel:456", includeArchived: true },
+      { target: "channel:456", before: "cursor" },
+    ]) {
+      await expect(
+        runMessageAction({
+          cfg: createEnabledMessageActionConfig(channel),
+          action: "thread-list",
+          params: { channel, ...fields },
+          conversationReadOrigin: "direct-operator",
+          gateway: { clientName: "cli", mode: "cli" },
+        }),
+      ).rejects.toThrow("guild filters");
+    }
+    expect(mocks.callGatewayLeastPrivilege).not.toHaveBeenCalled();
+    expect(handleAction).not.toHaveBeenCalled();
+  });
+
   it("requests an authorized scoped page and acknowledges only a displayed thread notice", async () => {
     const channel = "gatewaychat";
     const plugin = createActionPlugin(channel, {
