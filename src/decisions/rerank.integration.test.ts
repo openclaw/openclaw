@@ -1,5 +1,8 @@
 import { expect, it, onTestFinished, vi } from "vitest";
-import { decisionOptions } from "../agents/decision-inference.test-support.js";
+import {
+  decisionOptions,
+  warmRegisteredDecisionProvider,
+} from "../agents/decision-inference.test-support.js";
 import { isRecordedModelFallbackStop } from "../agents/model-fallback-stop.js";
 import { prepareOpenClawModelProfiles } from "../agents/model-profile.js";
 import * as builtIn from "../agents/model-profiles/built-in.js";
@@ -28,6 +31,11 @@ it.each([
       apiKey,
       () => {},
       async ({ config, registry, run, requests }) => {
+        await Promise.all([
+          import("../agents/decision-inference.js"),
+          import("../plugin-sdk/decisions-http-runtime.js"),
+        ]);
+        await warmRegisteredDecisionProvider(registry, "rerank");
         const outcome = await evaluateDecisionV2InRegistry(
           batch,
           decisionOptions({ agentId: "main" }),

@@ -211,7 +211,10 @@ it.each([
             if (!runtime) {
               throw new Error("Missing registered decision SDK");
             }
-            await import("./decision-inference.js");
+            await Promise.all([
+              import("./decision-inference.js"),
+              import("../plugin-sdk/decisions-http-runtime.js"),
+            ]);
             const options = () =>
               harness.decisionOptions({
                 agentId: "main",
