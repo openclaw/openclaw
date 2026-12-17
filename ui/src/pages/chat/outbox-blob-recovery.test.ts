@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ChatQueueItem, ChatSelectionAnnotation } from "../../lib/chat/chat-types.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as payloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import {
   captureChatOutboxRecoveryDestination as captureDestination,
@@ -187,8 +188,8 @@ it("does not settle payload preparation under a pending connected recovery owner
   );
   const started = createDeferred();
   const release = createDeferred();
-  const read = payloadStore.readOutboxPayload;
-  vi.spyOn(payloadStore, "readOutboxPayload").mockImplementationOnce(async (...args) => {
+  const read = payloadRead.readOutboxPayload;
+  vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
     const value = await read(...args);
     started.resolve();
     await release.promise;

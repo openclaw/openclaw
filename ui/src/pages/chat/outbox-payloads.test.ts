@@ -1,12 +1,27 @@
 /* @vitest-environment jsdom */
 import { expectDefined } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
+import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as payloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
+import {
+  captureChatOutboxAdmission,
+  subscribeStoredChatOutboxChanges,
+  storageTargetForComposer,
+} from "../../lib/chat/outbox-store.ts";
 import { createStagedAttachment } from "./chat-delivery-attachments.test-support.ts";
 import { makeChatHost, requestCalls } from "./chat-host.test-support.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
+import { updateQueuedMessage } from "./chat-queue.ts";
+import { prepareQueuedChatPayload } from "./chat-send-queue-runtime.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
+import {
+  admitStoredChatComposerQueueItemResult,
+  updateStoredChatComposerQueueItems,
+} from "./composer-queue-persistence.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
+import * as payloadPreparation from "./outbox-payloads.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 
 useChatSendBrowserFixture();
@@ -92,4 +107,331 @@ it("copies a duplicated tab's attachment without pausing its original pending su
   });
   expect(result.update.attachmentPayload?.key).not.toBe(source.value.key);
   expect(result.update.attachmentPayload?.tabId).not.toBe("source-tab");
+});
+
+async function copiedQueue(
+  id: string,
+  sendState: "waiting-idle" | "waiting-reconnect" = "waiting-reconnect",
+) {
+  const host = makeChatHost({
+    requestHandlers: {},
+    sessionKey: "agent:main:main",
+    settings: { gatewayUrl: "ws://payload-adoption.test" },
+  });
+  const blob = new Blob(["copied bytes"], { type: "text/plain" });
+  const metadata = {
+    id: id + "-file",
+    mimeType: blob.type,
+    fileName: "source.txt",
+    sizeBytes: blob.size,
+  };
+  const source = await payloadStore.writeOutboxPayload(
+    {
+      tabId: "source-tab",
+      gatewayOwner: expectDefined(host.settings.gatewayUrl, "payload gateway"),
+      recoveryScope: expectDefined(host.client?.recoveryScope, "recovery scope"),
+      queueId: id,
+    },
+    [{ ...metadata, blob }],
+  );
+  if (source.status !== "ready") {
+    throw new Error("Expected original payload");
+  }
+  const item: ChatQueueItem = {
+    id,
+    text: "Queued copy",
+    createdAt: 1,
+    sendState,
+    sendAttempts: 0,
+    sendRunId: id + "-run",
+    routingSessionKey: host.sessionKey,
+    attachments: [metadata],
+    attachmentPayload: source.value,
+  };
+  const captured = captureChatOutboxAdmission(host, host.sessionKey, "main");
+  expect(admitStoredChatComposerQueueItemResult(host, captured, item)).toBe("admitted");
+  const owner = chatOutboxOwner(host);
+  const located = expectDefined(owner.locate(host, id), "stored copy");
+  return { host, owner, item: located.item, scope: located.scope };
+}
+
+it("adopts one preview copy while transport advances without overwriting it", async () => {
+  const { host, owner, item, scope } = await copiedQueue("preview-progress");
+  const started = createDeferred();
+  const release = createDeferred();
+  const realRead = payloadRead.readOutboxPayload;
+  vi.spyOn(payloadRead, "readOutboxPayload").mockImplementationOnce(async (...args) => {
+    const result = await realRead(...args);
+    started.resolve();
+    await release.promise;
+    return result;
+  });
+  const pending: Array<ReturnType<typeof prepareOutboxPayload>> = [];
+  const prepare = payloadPreparation.prepareOutboxPayload;
+  vi.spyOn(payloadPreparation, "prepareOutboxPayload").mockImplementation((...args) => {
+    const result = prepare(...args);
+    pending.push(result);
+    return result;
+  });
+  const write = vi.spyOn(payloadStore, "writeOutboxPayload");
+  const stop = owner.subscribe(host);
+  try {
+    await started.promise;
+    expect(
+      updateQueuedMessage(host, item.id, (current) => ({
+        ...current,
+        sessionId: "learned-session",
+        sendAttempts: 1,
+      })),
+    ).not.toBeNull();
+    release.resolve();
+    await Promise.all(pending);
+    await vi.waitFor(() => {
+      const reference = expectDefined(
+        owner.locate(host, item.id)?.item.attachmentPayload,
+        "adopted payload",
+      );
+      expect(reference.key).not.toBe(item.attachmentPayload?.key);
+    });
+    const adopted = expectDefined(owner.locate(host, item.id)?.item, "adopted preview");
+    expect(adopted).toMatchObject({
+      sessionId: "learned-session",
+      sendAttempts: 1,
+      sendState: "waiting-reconnect",
+    });
+    expect(adopted.attachmentPayload?.tabId).not.toBe("source-tab");
+    expect(await prepareQueuedChatPayload(host, adopted, scope.sessionKey)).not.toBe("pending");
+    expect(write).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    await Promise.allSettled(pending);
+    stop();
+  }
+});
+
+it("durably adopts a background sender copy before another preparation", async () => {
+  const { host, owner, item, scope } = await copiedQueue("background-copy");
+  const write = vi.spyOn(payloadStore, "writeOutboxPayload");
+  const prepared = await prepareQueuedChatPayload(host, item, scope.sessionKey);
+  expect(typeof prepared).toBe("object");
+  const current = expectDefined(owner.locate(host, item.id)?.item, "prepared copy");
+  expect(current.attachmentPayload?.key).not.toBe(item.attachmentPayload?.key);
+  expect(typeof (await prepareQueuedChatPayload(host, current, scope.sessionKey))).toBe("object");
+  expect(write).toHaveBeenCalledOnce();
+});
+
+it.each(["reference", "metadata", "destination", "input"] as const)(
+  "rejects a stale copy after its %s is replaced",
+  async (changed) => {
+    const { host, owner, item } = await copiedQueue("replaced-" + changed);
+    const captured =
+      changed === "destination" ? { ...item, sessionId: "original-physical-session" } : item;
+    if (changed === "destination") {
+      expect(
+        updateStoredChatComposerQueueItems(
+          host,
+          item.sessionKey!,
+          [{ expected: item, next: captured }],
+          item.agentId,
+        ),
+      ).toBe(true);
+    }
+    const ready = await prepareOutboxPayload(host, captured);
+    if (ready.status !== "ready") {
+      throw new Error("Expected prepared copy");
+    }
+    const replaced = {
+      ...captured,
+      ...(changed === "reference"
+        ? {
+            attachmentPayload: {
+              ...expectDefined(captured.attachmentPayload, "payload"),
+              key: "replacement",
+            },
+          }
+        : {}),
+      ...(changed === "metadata"
+        ? {
+            attachments: captured.attachments?.map((attachment) => ({
+              ...attachment,
+              fileName: "replacement.txt",
+            })),
+          }
+        : {}),
+      ...(changed === "destination" ? { sessionId: "new-physical-session" } : {}),
+      ...(changed === "input" ? { text: "Edited input", sendRunId: "replacement-run" } : {}),
+    };
+    expect(
+      updateStoredChatComposerQueueItems(
+        host,
+        item.sessionKey!,
+        [{ expected: captured, next: replaced }],
+        item.agentId,
+      ),
+    ).toBe(true);
+    expect(owner.adoptPayload(host, captured, ready.update)).toBeNull();
+  },
+);
+
+it("rebases the live receipt before synchronous payload notifications", async () => {
+  const { host, owner, item, scope } = await copiedQueue("live-copy", "waiting-idle");
+  const ready = await prepareOutboxPayload(host, item);
+  if (ready.status !== "ready") {
+    throw new Error("Expected prepared copy");
+  }
+  owner.keep(host, scope, { ...item, attachments: ready.update.attachments });
+  const receipt = expectDefined(
+    owner.beginSubmission(host, item.id, { inline: true, isCurrent: () => true }),
+    "submission receipt",
+  );
+  const observed: boolean[] = [];
+  const stop = subscribeStoredChatOutboxChanges(() => {
+    const current = expectDefined(owner.locate(host, item.id)?.durable, "notified durable copy");
+    observed.push(owner.hasPendingSubmission(scope, current));
+  });
+  try {
+    const current = expectDefined(owner.locate(host, item.id)?.item, "live input");
+    expect(
+      owner.hasPendingSubmission(
+        scope,
+        expectDefined(owner.locate(host, item.id)?.durable, "durable input"),
+      ),
+    ).toBe(true);
+    const adopted = expectDefined(
+      owner.adoptPayload(host, current, ready.update),
+      "adopted live copy",
+    );
+    expect(observed).toEqual([true]);
+    const durable = expectDefined(owner.locate(host, item.id)?.durable, "adopted durable copy");
+    expect(durable.attachmentPayload).toEqual(ready.update.attachmentPayload);
+    expect(owner.hasPendingSubmission(scope, durable)).toBe(true);
+    expect(adopted.sendState).toBe("submitting");
+    expect(owner.adoptPayload(host, current, ready.update)?.attachmentPayload).toEqual(
+      ready.update.attachmentPayload,
+    );
+    expect(observed).toEqual([true]);
+  } finally {
+    stop();
+    receipt.release();
+  }
+});
+
+it("does not invoke the payload commit hook after a failed version check", async () => {
+  const { host, item, scope } = await copiedQueue("failed-cas");
+  const notify = vi.fn();
+  const committed = vi.fn();
+  const stop = subscribeStoredChatOutboxChanges(notify);
+  try {
+    expect(
+      updateStoredChatComposerQueueItems(
+        host,
+        scope.sessionKey,
+        [{ expected: { ...item, text: "Stale" }, next: item }],
+        scope.agentId,
+        undefined,
+        committed,
+      ),
+    ).toBe(false);
+    expect(committed).not.toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+  } finally {
+    stop();
+  }
+});
+
+it("still publishes a committed payload write if its pre-notify hook fails", async () => {
+  const { host, item, scope } = await copiedQueue("failed-hook");
+  const notify = vi.fn();
+  const stop = subscribeStoredChatOutboxChanges(notify);
+  try {
+    expect(
+      updateStoredChatComposerQueueItems(
+        host,
+        scope.sessionKey,
+        [{ expected: item, next: { ...item, sendAttempts: 1 } }],
+        scope.agentId,
+        undefined,
+        () => {
+          throw new Error("Synthetic hook failure");
+        },
+      ),
+    ).toBe(false);
+    expect(notify).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+  }
+});
+
+it("does not rebase receipts when the payload write cannot be read back", async () => {
+  const { host, item, scope } = await copiedQueue("failed-readback");
+  const notify = vi.fn();
+  const committed = vi.fn();
+  const stop = subscribeStoredChatOutboxChanges(notify);
+  const target = storageTargetForComposer(host).key;
+  const set = sessionStorage.setItem.bind(sessionStorage);
+  vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
+    if (key !== target) {
+      set(key, value);
+    }
+  });
+  try {
+    expect(
+      updateStoredChatComposerQueueItems(
+        host,
+        scope.sessionKey,
+        [{ expected: item, next: { ...item, sendAttempts: 1 } }],
+        scope.agentId,
+        undefined,
+        committed,
+      ),
+    ).toBe(false);
+    expect(committed).not.toHaveBeenCalled();
+    expect(notify).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+  }
+});
+
+it("retains post-notification verification when a listener replaces the committed row", async () => {
+  const { host, item, scope } = await copiedQueue("reentrant-write");
+  const next = { ...item, sendAttempts: 1 };
+  let changed = false;
+  const stop = subscribeStoredChatOutboxChanges(() => {
+    if (!changed) {
+      changed = true;
+      expect(
+        updateStoredChatComposerQueueItems(
+          host,
+          scope.sessionKey,
+          [{ expected: next, next: { ...next, text: "Listener replacement" } }],
+          scope.agentId,
+        ),
+      ).toBe(true);
+    }
+  });
+  try {
+    expect(
+      updateStoredChatComposerQueueItems(
+        host,
+        scope.sessionKey,
+        [{ expected: item, next }],
+        scope.agentId,
+        undefined,
+        () => {},
+      ),
+    ).toBe(false);
+    expect(changed).toBe(true);
+  } finally {
+    stop();
+  }
+});
+
+it("rejects public payload adoption after the gateway owner changes", async () => {
+  const { host, owner, item } = await copiedQueue("gateway-change");
+  const ready = await prepareOutboxPayload(host, item);
+  if (ready.status !== "ready") {
+    throw new Error("Expected prepared copy");
+  }
+  host.settings = { ...host.settings, gatewayUrl: "ws://other-payload-owner.test" };
+  expect(owner.adoptPayload(host, item, ready.update)).toBeNull();
 });

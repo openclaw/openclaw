@@ -51,29 +51,34 @@ function readChatProviderReviewRow(
     Boolean(normalizedKey) &&
     normalize(row.key) === normalizedKey &&
     (!global || (row.agentId ?? resultAgentId) === agentId);
-  if (stored) {
-    const rows = [
-      ...(host.sessionsResult?.sessions.filter((row) => matches(row, host.sessionsResultAgentId)) ??
-        []),
-      ...(host.sessions?.state?.result?.sessions.filter((row) =>
-        matches(row, host.sessions?.state?.agentId),
-      ) ?? []),
-    ].map((row) => host.sessions?.projectRows?.([row])[0] ?? row);
-    // One folded address can refer to several live rows; no holding row may be bypassed.
-    return (
-      rows.find((row) => row.providerReview) ??
-      rows.find((row) => row.sendDisabledReason) ??
-      rows[0]
-    );
-  }
-  const row =
-    host.sessionsResult?.sessions.find((candidate) =>
-      matches(candidate, host.sessionsResultAgentId),
-    ) ??
-    host.sessions?.state?.result?.sessions.find((candidate) =>
-      matches(candidate, host.sessions?.state?.agentId),
-    );
-  return row && (host.sessions?.projectRows?.([row])[0] ?? row);
+  let first: GatewaySessionRow | undefined;
+  let disabled: GatewaySessionRow | undefined;
+  const readRows = (
+    rows: readonly GatewaySessionRow[] | undefined,
+    resultAgentId?: string | null,
+  ) => {
+    for (const row of rows ?? []) {
+      if (!matches(row, resultAgentId)) {
+        continue;
+      }
+      const projected = host.sessions?.projectRows?.([row])[0] ?? row;
+      if (!stored || projected.providerReview) {
+        return projected;
+      }
+      first ??= projected;
+      if (projected.sendDisabledReason) {
+        disabled ??= projected;
+      }
+    }
+    return undefined;
+  };
+  // One folded address can refer to several live rows; no holding row may be bypassed.
+  return (
+    readRows(host.sessionsResult?.sessions, host.sessionsResultAgentId) ??
+    readRows(host.sessions?.state?.result?.sessions, host.sessions?.state?.agentId) ??
+    disabled ??
+    first
+  );
 }
 
 export function holdProviderReviewQueuedInputs(

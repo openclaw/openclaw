@@ -1,3 +1,4 @@
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { readOfflineStorageScope } from "../../app/boot-record.ts";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
@@ -62,6 +63,53 @@ type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding }
 type LiveProjection = ChatOutboxLiveProjection<Host>;
 type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
 const LIVE_VERSION_KEYS = ["sendRunId", "sendAttempts", "sendState", "sendError"] as const;
+
+type PayloadUpdate = Pick<ChatQueueItem, "attachments" | "attachmentPayload"> & {
+  attachmentStorageError?: undefined;
+};
+// Payload bytes outlive transport progress for the same input; changed destinations, edits,
+// or attachment metadata still reject a delayed result.
+function samePayloadInput(
+  source: ChatQueueItem,
+  current: ChatQueueItem,
+  update: PayloadUpdate,
+): boolean {
+  const reference = current.attachmentPayload;
+  const matchesReference = (expected: ChatQueueItem["attachmentPayload"]) =>
+    reference?.key === expected?.key &&
+    reference?.tabId === expected?.tabId &&
+    reference?.recoveryScope === expected?.recoveryScope;
+  const metadata = (item: ChatQueueItem) =>
+    item.attachments?.map((attachment) => [
+      attachment.id,
+      attachment.mimeType,
+      attachment.origin,
+      attachment.fileName,
+      attachment.sizeBytes,
+      attachment.browserAnnotation,
+      attachment.selectionAnnotation,
+      attachment.workContext,
+    ]);
+  const alreadyAdopted =
+    update.attachmentPayload !== undefined && matchesReference(update.attachmentPayload);
+  return (
+    (matchesReference(source.attachmentPayload) || alreadyAdopted) &&
+    sameQueuedDeliveryVersion(
+      {
+        ...current,
+        attachmentPayload: source.attachmentPayload,
+        sendState: source.sendState,
+        sendAttempts: source.sendAttempts,
+        orderKey: source.orderKey,
+        sessionId: source.sessionId === undefined ? undefined : current.sessionId,
+      },
+      source,
+    ) &&
+    stableStringify(metadata(current)) ===
+      stableStringify(metadata(alreadyAdopted ? { ...source, ...update } : source))
+  );
+}
+
 class ChatOutboxGatewayOwner {
   readonly admissions = new ChatOutboxAdmissions(() => this.prune());
   attentionRevision = 0;
@@ -257,27 +305,9 @@ class ChatOutboxGatewayOwner {
             return;
           }
           if (result.status === "ready") {
-            if (result.update.attachmentPayload?.key !== key) {
-              if (
-                !updateStoredChatComposerQueueItems(
-                  host,
-                  outbox.sessionKey,
-                  [{ expected: item, next: { ...current, ...result.update } }],
-                  outbox.agentId,
-                )
-              ) {
-                return;
-              }
+            if (!this.adoptPayload(host, item, result.update)) {
+              return;
             }
-            this.keep(host, outbox, {
-              ...current,
-              attachments: result.update.attachments,
-              ...(result.update.attachmentPayload?.key !== key
-                ? {
-                    attachmentPayload: result.update.attachmentPayload,
-                  }
-                : {}),
-            });
           } else {
             updateStoredChatComposerQueueItems(
               host,
@@ -463,6 +493,54 @@ class ChatOutboxGatewayOwner {
     this.syncHost(host);
     return current;
   }
+  adoptPayload(host: Host, source: ChatQueueItem, update: PayloadUpdate): ChatQueueItem | null {
+    if (this.ownerGatewayKey !== outboxOwnerKey(host)) {
+      return null;
+    }
+    const located = this.locate(host, source.id);
+    if (!located || !samePayloadInput(source, located.item, update)) {
+      return null;
+    }
+    const { item: current, scope, durable } = located;
+    const next = { ...current, ...update };
+    if (!durable) {
+      return this.change(host, source.id, () => next);
+    }
+    const changed =
+      durable.attachmentPayload?.key !== next.attachmentPayload?.key ||
+      durable.attachmentStorageError !== next.attachmentStorageError;
+    if (changed) {
+      const committed = { ...durable, ...update };
+      const key = storedChatOutboxScopeKey(scope);
+      const live = this.live.get(key)?.get(source.id);
+      const rebase = () => {
+        // Storage notification reads live receipts synchronously; rebase only the still-owned one.
+        if (live && this.live.get(key)?.get(source.id) === live) {
+          live.item = { ...live.item, ...update };
+          if (live.expectedDurableVersion) {
+            live.expectedDurableVersion = { ...live.expectedDurableVersion, ...update };
+          }
+        }
+      };
+      if (
+        !updateStoredChatComposerQueueItems(
+          host,
+          scope.sessionKey,
+          [{ expected: durable, next: committed }],
+          scope.agentId,
+          undefined,
+          rebase,
+        )
+      ) {
+        return null;
+      }
+    }
+    const latest = this.locate(host, source.id);
+    return latest && samePayloadInput(source, latest.item, update)
+      ? this.keep(host, latest.scope, { ...latest.item, ...update })
+      : null;
+  }
+
   update(
     host: Host,
     updates: readonly { id: string; update: (item: ChatQueueItem) => ChatQueueItem }[],

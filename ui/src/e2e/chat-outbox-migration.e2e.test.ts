@@ -6,7 +6,10 @@ import {
   waitForControlUiGatewayReady,
   waitForControlUiGatewayReconnecting,
 } from "../test-helpers/control-ui-e2e-readiness.ts";
-import { navigateToControlUiSession } from "../test-helpers/control-ui-e2e-session-urls.ts";
+import {
+  controlUiBundledGatewayUrl,
+  navigateToControlUiSession,
+} from "../test-helpers/control-ui-e2e-session-urls.ts";
 import {
   createChatFlowE2eSuite,
   controlUiSessionUrl,
@@ -28,6 +31,10 @@ import {
   countOutboxPayloads as payloadCount,
   stageOutboxAttachment as stage,
 } from "./chat-outbox-payloads.test-support.ts";
+import {
+  controlUiE2eBuiltModuleRequest,
+  failControlUiModuleForDocuments,
+} from "./control-ui-built-module.test-support.ts";
 import { waitForCommittedComposerDraft } from "./settle.test-support.ts";
 
 const retainedText = "Mock Gateway: retained v3 Blob submission";
@@ -67,6 +74,91 @@ async function readQueue(page: Page): Promise<ChatQueueItem[]> {
 }
 
 suite.define(() => {
+  it("retains saved recovery and the composer when its rows chunk fails, then recovers its actions", () =>
+    suite.withPage({ ...outboxPageOptions, locale: "en-US" }, async ({ page }) => {
+      const gateway = await installMockGateway(page, { historyMessages: history });
+      await page.route("**/recovery-chunk-seed", (route) =>
+        route.fulfill({ contentType: "text/html", body: "Synthetic recovery chunk fixture" }),
+      );
+      await page.goto(`${suite.server.baseUrl}recovery-chunk-seed`);
+      await page.evaluate((gatewayOwner) => {
+        sessionStorage.setItem(
+          `openclaw.control.chatComposer.v2:${encodeURIComponent(gatewayOwner)}`,
+          JSON.stringify({
+            version: 2,
+            gatewayOwner,
+            sessions: {
+              "global\u0000agent:main": {
+                draft: "Saved input survives a missing recovery view",
+                draftRevision: 1,
+                updatedAt: 1,
+              },
+            },
+          }),
+        );
+      }, controlUiBundledGatewayUrl(suite.server.baseUrl));
+      const failure = await failControlUiModuleForDocuments(
+        page,
+        controlUiE2eBuiltModuleRequest("ui/src/pages/chat/chat-outbox-recovery-content.tsx"),
+      );
+      let available = false;
+      await page.route("**/*", async (route) => {
+        if (route.request().headers()["x-openclaw-reachability-probe"] === "1" && !available) {
+          await route.fulfill({ status: 503 });
+          return;
+        }
+        await route.fallback();
+      });
+      await page.goto(controlUiSessionUrl(suite.server.baseUrl, "agent:main:main"));
+      await waitForControlUiGatewayReady(page);
+      const pane = paneFor(page);
+      const composer = composerFor(page);
+      const recovery = pane.locator(".chat-outbox-recovery");
+      const error = recovery.locator(".lazy-view-error");
+      await error.waitFor();
+      expect(await error.textContent()).toContain("Failed to fetch dynamically imported module");
+      expect(failure.documentCount()).toBe(1);
+      await composer.fill("Keep editing while recovery is unavailable");
+      await waitForCommittedComposerDraft(
+        page,
+        "chat:v3:agent:main:main\u0000agent:main",
+        "Keep editing while recovery is unavailable",
+        0,
+      );
+      expect(
+        await page.evaluate((gatewayOwner) => {
+          const prefix = `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}`;
+          return Object.keys(sessionStorage)
+            .filter((key) => key.startsWith(prefix))
+            .some((key) =>
+              sessionStorage.getItem(key)?.includes("Saved input survives a missing recovery view"),
+            );
+        }, controlUiBundledGatewayUrl(suite.server.baseUrl)),
+      ).toBe(true);
+      await expectRequestCountStable(gateway, "chat.send", 0);
+      const reloaded = page.waitForEvent("domcontentloaded");
+      await error.locator(".lazy-view-error__action").click();
+      available = true;
+      await reloaded;
+      await waitForControlUiGatewayReady(page);
+      const row = recovery.locator(".chat-outbox-recovery-row", {
+        hasText: "Saved input survives a missing recovery view",
+      });
+      await row.waitFor();
+      expect(failure.documentCount()).toBe(2);
+      expect(await error.count()).toBe(0);
+      expect(await composer.inputValue()).toBe("Keep editing while recovery is unavailable");
+      await button(row, "Delete").click();
+      const dialog = page.locator("openclaw-modal-dialog");
+      await dialog
+        .getByText("Saved input survives a missing recovery view", { exact: true })
+        .waitFor();
+      await button(dialog, "Delete").click();
+      await row.waitFor({ state: "detached" });
+      expect(await composer.inputValue()).toBe("Keep editing while recovery is unavailable");
+      await expectRequestCountStable(gateway, "chat.send", 0);
+    }));
+
   it("preserves qualified and global v3 Blobs through migration, reload, explicit retries and independent retirement", () =>
     suite.withPage({ ...outboxPageOptions, locale: "en-US" }, async ({ page }) => {
       const pane = paneFor(page);

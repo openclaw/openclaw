@@ -695,6 +695,7 @@
   "ui/src/lib/chat/model-select-state.ts",
   "ui/src/lib/chat/outbox-attention.ts",
   "ui/src/lib/chat/outbox-owner-registry.ts",
+  "ui/src/lib/chat/outbox-payload-store.runtime.ts",
   "ui/src/lib/chat/outbox-store-codec.ts",
   "ui/src/lib/chat/outbox-store-draft-state.ts",
   "ui/src/lib/chat/outbox-store-payload-retirement.ts",

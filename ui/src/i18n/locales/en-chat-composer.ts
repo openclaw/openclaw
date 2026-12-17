@@ -306,29 +306,11 @@ const catalog = {
         "Queued attachments are missing or unreadable. This may be a stale copy from another tab. Check the conversation, then discard this row and attach the files again if needed. No new message was sent.",
       activeLeafChanged: "The conversation changed. Check the current branch and try again.",
     },
-    outboxRecoveryReviewTitle: "Review in this session?",
-    outboxRecoveryConfirm: "Add this saved copy to “{chat}” for review? Nothing will be sent.",
-    outboxRecoveryRestore: "Restore",
-    outboxRecoveryConflict:
-      "Keep or clear the draft and pending messages in this session first, or open another non-Incognito session. Your saved copy is unchanged.",
     outboxRecoveryStorageFailed:
       "Couldn’t access your saved messages. Reload to try again. Do not clear browser site data if you want to keep them.",
     outboxRecoveryFull: "Some messages are still saved but aren’t shown.",
-    outboxRecoveryDraft: "Draft",
-    outboxRecoveryQueued: "Unsent",
-    outboxRecoverySource: "from {chat}",
-    outboxRecoveryUpdated: "Last updated {time}",
-    outboxRecoveryGoal: "Includes an unsent goal change",
-    outboxRecoveryReply: "Reply to: {text}",
-    outboxRecoveryAttachments: "Attachments: {files}",
     outboxRecoveryAttachmentMissing:
       "An attachment could not be loaded. Review the message and reattach the file before sending.",
-    outboxRecoveryDelete: "Delete",
-    outboxRecoveryDeleteTitle: "Delete this saved copy?",
-    outboxRecoveryDeleteConfirm:
-      "This removes the draft and any saved messages or attachments shown with it from this browser. It cannot be undone. Messages already sent to a session won’t be deleted.",
-    outboxRecoveryDeleteConflict:
-      "This saved copy changed while you were reviewing it. Nothing was deleted. Reload and review it again.",
     attachments: {
       allowImage: "Allow image",
       attachedFile: "Attached file",

@@ -30,6 +30,7 @@ import { registerChatMentionInviteEnglish } from "../../ui/src/i18n/locales/en-c
 import { registerChatMessageMetadataEnglish } from "../../ui/src/i18n/locales/en-chat-message-metadata.ts";
 import { registerChatMoveToProjectEnglish } from "../../ui/src/i18n/locales/en-chat-move-to-project.ts";
 import { registerChatNoticeContentEnglish } from "../../ui/src/i18n/locales/en-chat-notice-content.ts";
+import { registerChatOutboxRecoveryEnglish } from "../../ui/src/i18n/locales/en-chat-outbox-recovery.ts";
 import { registerChatOutputsEnglish } from "../../ui/src/i18n/locales/en-chat-outputs.ts";
 import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-chat-permissions.ts";
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
@@ -173,6 +174,7 @@ const sourceFiles = [
   "en-chat-command-results.ts",
   "en-chat-commands.ts",
   "en-chat-composer.ts",
+  "en-chat-outbox-recovery.ts",
   "en-chat-recall.ts",
   "en-chat-worktree.ts",
   "en-chat-details.ts",
@@ -782,6 +784,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
         permissions: registerChatPermissionsEnglish.catalog.chat.permissions,
       },
     },
+    registerChatOutboxRecoveryEnglish.catalog,
     registerChatGoalsEnglish.catalog,
     registerChatGoalsOptionalEnglish.catalog,
     registerChatProviderReviewEnglish.catalog,

@@ -19,6 +19,7 @@ import { refreshChatBranches } from "./chat-history-branches.ts";
 import { setChatError } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import type { QueuedChatSendOptions, QueuedChatSendResult } from "./chat-outbox-drain.ts";
+import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { CHAT_OUTBOX_RETRY_DEFAULT_MS, retryableGatewayDelayMs } from "./chat-outbox-retry.ts";
 import { readQueuedMessageById, updateQueuedMessage } from "./chat-queue.ts";
 import { isActiveLeafChangedError } from "./chat-send-ack.ts";
@@ -222,11 +223,8 @@ export async function prepareQueuedChatPayload(
     });
     return "failed";
   }
-  const hydrated = { ...queued, ...payload.update };
-  if (
-    (!queued.attachmentPayload || queued.attachmentStorageError) &&
-    !updateQueuedMessage(host, id, () => hydrated)
-  ) {
+  const hydrated = chatOutboxOwner(host).adoptPayload(host, queued, payload.update);
+  if (!hydrated) {
     if (!queued.attachmentPayload) {
       retireOutboxPayload(payload.update);
     }

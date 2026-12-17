@@ -13,6 +13,7 @@ import {
   buildSlashCommandsFromEntries,
   replaceSlashCommands,
 } from "../../lib/chat/commands.ts";
+import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
 import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
 import { outboxStorageScope, storedChatOutboxScopeKey } from "../../lib/chat/outbox-store-scope.ts";
@@ -250,9 +251,9 @@ function rejectStorageWritesWhen(
 }
 
 function holdNextPayloadRead(readStarted = createDeferred(), releaseRead = createDeferred()) {
-  const readPayload = outboxPayloadStore.readOutboxPayload;
+  const readPayload = payloadRead.readOutboxPayload;
   const read = vi
-    .spyOn(outboxPayloadStore, "readOutboxPayload")
+    .spyOn(payloadRead, "readOutboxPayload")
     .mockImplementationOnce(async (...args) => {
       const result = await readPayload(...args);
       readStarted.resolve();
@@ -2660,7 +2661,7 @@ describe("handleSendChat", () => {
       const expected = reason ? { status: "failed", reason } : { status: "ready" };
       expect(await prepareOutboxPayload(other, candidate)).toMatchObject(expected);
 
-      const readPayload = outboxPayloadStore.readOutboxPayload;
+      const readPayload = payloadRead.readOutboxPayload;
       const pending: Array<ReturnType<typeof prepareOutboxPayload>> = [];
       const { read, readStarted, releaseRead } = holdNextPayloadRead();
       try {
@@ -2975,7 +2976,7 @@ describe("handleSendChat", () => {
           currentSessionId: "attachment-session",
         });
         const read = vi
-          .spyOn(outboxPayloadStore, "readOutboxPayload")
+          .spyOn(payloadRead, "readOutboxPayload")
           .mockResolvedValue({ status: "failed", reason });
         stopRecovered = chatOutboxOwner(host).subscribe(host);
         expect(host.chatQueue[0]?.attachments?.map(getChatAttachmentDataUrl)).toEqual([null, null]);

@@ -133,7 +133,6 @@ export function storedChatSendHoldReason(
   return (
     (host.gatewayWorkPaused ? t("chat.queue.states.waitingForReconnect") : null) ??
     readChatSendAdmissionHoldReason(host, sessionKey, agentId, storedChatProviderReviewRow) ??
-    chatConnectionPendingReason(host) ??
     (initialTurnPending || host.hasPendingStoredInitialTurn?.(sessionKey)
       ? t("chat.queue.initialTurnPending")
       : null)

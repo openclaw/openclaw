@@ -97,3 +97,39 @@ it("keeps send-time provider copy eager and loads review copy with its controlle
   }
   expect(manager.t("common.health")).toBe("Gesundheit");
 });
+
+it("loads recovery action copy only with its content and preserves active translations", async () => {
+  const { en, manager } = await loadI18n({
+    common: { health: "Gesundheit" },
+    chat: { outboxRecoveryRestore: "Wiederherstellen" },
+  });
+  const chat = en.chat;
+  await import("../pages/chat/chat-outbox-recovery.tsx");
+  expect(manager.t("chat.outboxRecoveryStorageFailed")).toBe(
+    "Couldn’t access your saved messages. Reload to try again. Do not clear browser site data if you want to keep them.",
+  );
+  expect(manager.t("chat.outboxRecoveryFull")).toBe(
+    "Some messages are still saved but aren’t shown.",
+  );
+  expect(manager.t("chat.outboxRecoveryAttachmentMissing")).toBe(
+    "An attachment could not be loaded. Review the message and reattach the file before sending.",
+  );
+  const { registerChatOutboxRecoveryEnglish } =
+    await import("./locales/en-chat-outbox-recovery.ts");
+  expect(Object.keys(registerChatOutboxRecoveryEnglish.catalog.chat)).toHaveLength(15);
+  for (const key of Object.keys(registerChatOutboxRecoveryEnglish.catalog.chat)) {
+    expect(manager.t(`chat.${key}`)).toBe(`chat.${key}`);
+  }
+  await manager.setLocale("de");
+  await import("../pages/chat/chat-outbox-recovery-content.tsx");
+  const { registerChatComposerEnglish } = await import("./locales/en-chat-composer.ts");
+  registerChatComposerEnglish();
+  expect(en.chat).toBe(chat);
+  expect(en.chat).toMatchObject(registerChatOutboxRecoveryEnglish.catalog.chat);
+  for (const [key, value] of Object.entries(registerChatOutboxRecoveryEnglish.catalog.chat)) {
+    expect(manager.t(`chat.${key}`)).toBe(
+      key === "outboxRecoveryRestore" ? "Wiederherstellen" : value,
+    );
+  }
+  expect(manager.t("common.health")).toBe("Gesundheit");
+});

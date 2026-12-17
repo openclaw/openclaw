@@ -152,13 +152,7 @@ export async function deliverChatQueueItem(
         !sendOptions.allowActiveRunSend &&
         (isChatBusy(host) || hasDirectSessionRun(host))
       ) {
-        const parked = finishChatDeliveryAdmission(
-          host,
-          admittedItem,
-          storageMode,
-          sessionKey,
-          sendOptions,
-        );
+        const parked = finishChatDeliveryAdmission(host, admittedItem, storageMode, sendOptions);
         if (typeof parked === "string") {
           if (parked === "pending") {
             void scheduleOutboxDrain(

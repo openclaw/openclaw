@@ -433,7 +433,7 @@ it.each([
     const outbox = expectDefined(listStoredChatOutboxes(host)[0], "stored provider-review outbox");
     const item = expectDefined(outbox.queue[0], "stored queued input");
     expect(outbox.sessionKey).toBe(second.toLowerCase());
-    expect(finishChatDeliveryAdmission(host, item, "durable", outbox.sessionKey)).toBe("pending");
+    expect(finishChatDeliveryAdmission(host, item, "durable")).toBe("pending");
   },
 );
 
@@ -493,9 +493,7 @@ it.each([
     if (entry === "drain") {
       await flushChatQueueForEvent(host);
     } else {
-      expect(finishChatDeliveryAdmission(host, legacy, "durable", outbox.sessionKey)).toBe(
-        "pending",
-      );
+      expect(finishChatDeliveryAdmission(host, legacy, "durable")).toBe("pending");
     }
 
     const after = expectDefined(listStoredChatOutboxes(host)[0], "retained mixed outbox").queue;
@@ -505,3 +503,50 @@ it.each([
     expect(requestCalls(request, "chat.send")).toEqual([]);
   },
 );
+
+it("prioritizes provider holds across both row sources before disabled or clear matches", () => {
+  const upper = {
+    ...continuedRow(10),
+    key: "agent:main:main:thread:$Ab",
+    sessionId: "upper-review-session",
+  };
+  const disabled = {
+    ...upper,
+    key: "agent:main:main:thread:$ab",
+    sessionId: "lower-review-session",
+    sendDisabledReason: "Wait",
+  };
+  const review = {
+    ...paused,
+    key: "agent:main:main:thread:$aB",
+    sessionId: "mixed-review-session",
+  };
+  const host = makeChatHost({
+    sessionKey: upper.key,
+    sessionsResult: sessionsResult([upper, disabled], 10),
+  });
+  host.sessions.state.result = sessionsResult([review], 10);
+  expect(storedChatProviderReviewRow(host, upper.key)).toBe(review);
+  expect(chatProviderReviewRow(host, upper.key)).toBe(upper);
+  host.sessions.state.result = sessionsResult([], 10);
+  expect(storedChatProviderReviewRow(host, upper.key)).toBe(disabled);
+  host.sessionsResult = sessionsResult([upper], 10);
+  expect(storedChatProviderReviewRow(host, upper.key)).toBe(upper);
+});
+
+it("uses projected additions and clears when selecting stored provider holds", () => {
+  const upper = { ...paused, key: "agent:main:main:thread:$Ab", sessionId: "upper-review-session" };
+  const lower = {
+    ...continuedRow(10),
+    key: "agent:main:main:thread:$ab",
+    sessionId: "lower-review-session",
+  };
+  const cleared = { ...upper, providerReview: undefined };
+  const added = { ...lower, providerReview: paused.providerReview };
+  const host = makeChatHost({ sessionKey: upper.key, sessionsResult: sessionsResult([upper], 10) });
+  host.sessions.state.result = sessionsResult([lower], 10);
+  host.sessions.projectRows = (rows) =>
+    rows.map((row) => (row.key === upper.key ? cleared : added));
+  expect(chatProviderReviewRow(host, upper.key)).toBe(cleared);
+  expect(storedChatProviderReviewRow(host, upper.key)).toBe(added);
+});

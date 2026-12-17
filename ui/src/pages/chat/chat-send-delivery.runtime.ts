@@ -112,13 +112,7 @@ export async function sendPreparedChatQueueItem(
       const queueSessionKey = queued.sessionKey ?? queuedSessionKey;
       const routingSessionKey = queued.routingSessionKey;
       const route = routingSessionKey ?? queueSessionKey;
-      let prepared = finishChatDeliveryAdmission(
-        host,
-        settledItem,
-        storageMode,
-        queueSessionKey,
-        options,
-      );
+      let prepared = finishChatDeliveryAdmission(host, settledItem, storageMode, options);
       if (typeof prepared !== "string" && queued.attachmentPayload) {
         prepared = { ...prepared, attachments: queued.attachments };
       }

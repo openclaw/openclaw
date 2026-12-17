@@ -195,6 +195,7 @@ export function updateStoredChatComposerQueueItems(
   updates: readonly { expected: ChatQueueItem; next: ChatQueueItem | null }[],
   agentId?: string,
   discardRejected?: true,
+  beforeNotify?: () => void,
 ): boolean {
   if (updates.length === 0) {
     return true;
@@ -246,20 +247,35 @@ export function updateStoredChatComposerQueueItems(
     if (!changed) {
       return true;
     }
+    const isPersisted = () => {
+      const persistedQueue = readStore(storage, target).sessions[storeSessionKey]?.queue ?? [];
+      return updates.every(({ expected, next }) => {
+        const persisted = persistedQueue.find((entry) => entry.id === expected.id);
+        if (next === null) {
+          return !persisted;
+        }
+        const serializedNext = serializeQueueItemForScope(next, scope);
+        return Boolean(
+          persisted && serializedNext && queueItemsEqual(persisted, serializedNext, scope),
+        );
+      });
+    };
     writeStoredComposerSession(store, storeSessionKey, session, nextQueue);
     writeStore(storage, target, store);
-    notifyStoredChatOutboxChanges();
-    const persistedQueue = readStore(storage, target).sessions[storeSessionKey]?.queue ?? [];
-    return updates.every(({ expected, next }) => {
-      const persisted = persistedQueue.find((entry) => entry.id === expected.id);
-      if (next === null) {
-        return !persisted;
+    // Payload custody must rebase live receipts after a verified commit, before synchronous readers.
+    if (beforeNotify) {
+      try {
+        if (!isPersisted()) {
+          return false;
+        }
+        beforeNotify();
+      } finally {
+        notifyStoredChatOutboxChanges();
       }
-      const serializedNext = serializeQueueItemForScope(next, scope);
-      return Boolean(
-        persisted && serializedNext && queueItemsEqual(persisted, serializedNext, scope),
-      );
-    });
+    } else {
+      notifyStoredChatOutboxChanges();
+    }
+    return isPersisted();
   } catch {
     return false;
   }

@@ -7,21 +7,20 @@ import {
   requestResult,
   transactionComplete,
 } from "./control-ui-database.runtime.ts";
-import { readChatSelectionAnnotation } from "./selection-annotation.ts";
 
-const STORE_NAME = "outboxPayloads";
+export const OUTBOX_PAYLOAD_STORE = "outboxPayloads";
 const MAX_PAYLOAD_BYTES = 25 * 1024 * 1024;
 const MAX_RETAINED_BYTES = 250 * 1024 * 1024;
 const MAX_RETAINED_PAYLOADS = 1000;
 export type OutboxPayloadFailure = "capacity" | "unavailable" | "missing";
-type PayloadReference = NonNullable<ChatQueueItem["attachmentPayload"]>;
-type PayloadOwner = {
+export type PayloadReference = NonNullable<ChatQueueItem["attachmentPayload"]>;
+export type PayloadOwner = {
   tabId: string;
   gatewayOwner: string;
   recoveryScope: string;
   queueId: string;
 };
-type PayloadResult<T> =
+export type PayloadResult<T> =
   | { status: "ready"; value: T }
   | { status: "failed"; reason: OutboxPayloadFailure };
 type StoredPayload = {
@@ -31,7 +30,10 @@ type StoredPayload = {
   attachments: DurableComposerDraftAttachment[];
 };
 
-function storageFailure(error: unknown): { status: "failed"; reason: OutboxPayloadFailure } {
+export function outboxPayloadStorageFailure(error: unknown): {
+  status: "failed";
+  reason: OutboxPayloadFailure;
+} {
   return {
     status: "failed",
     reason:
@@ -51,9 +53,11 @@ export async function writeOutboxPayload(
   }
   try {
     const database = await openControlUiDatabase();
-    const transaction = database.transaction(STORE_NAME, "readwrite", { durability: "strict" });
+    const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite", {
+      durability: "strict",
+    });
     const completed = transactionComplete(transaction);
-    const store = transaction.objectStore(STORE_NAME);
+    const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
     const records: unknown[] = await requestResult(store.getAll()).catch(async (error: unknown) => {
       await completed;
       throw error;
@@ -90,68 +94,7 @@ export async function writeOutboxPayload(
       },
     };
   } catch (error) {
-    return storageFailure(error);
-  }
-}
-
-export async function readOutboxPayload(
-  owner: PayloadOwner,
-  reference: PayloadReference,
-): Promise<PayloadResult<DurableComposerDraftAttachment[]>> {
-  if (reference.recoveryScope !== owner.recoveryScope) {
-    return { status: "failed", reason: "missing" };
-  }
-  try {
-    const database = await openControlUiDatabase();
-    const transaction = database.transaction(STORE_NAME);
-    const completed = transactionComplete(transaction);
-    const [value]: [unknown, void] = await Promise.all([
-      requestResult(transaction.objectStore(STORE_NAME).get(reference.key)),
-      completed,
-    ]);
-    if (
-      !isRecord(value) ||
-      !isRecord(value.owner) ||
-      value.key !== reference.key ||
-      value.owner.gatewayOwner !== owner.gatewayOwner ||
-      value.owner.recoveryScope !== owner.recoveryScope ||
-      value.owner.queueId !== owner.queueId ||
-      value.owner.tabId !== reference.tabId ||
-      !Array.isArray(value.attachments) ||
-      !value.attachments.length
-    ) {
-      return { status: "failed", reason: "missing" };
-    }
-    const attachments: DurableComposerDraftAttachment[] = [];
-    for (const entry of value.attachments) {
-      if (
-        !isRecord(entry) ||
-        !(entry.blob instanceof Blob) ||
-        typeof entry.mimeType !== "string" ||
-        (entry.origin !== undefined && entry.origin !== "paste" && entry.origin !== "file") ||
-        (entry.fileName !== undefined && typeof entry.fileName !== "string") ||
-        (entry.sizeBytes !== undefined && entry.sizeBytes !== entry.blob.size)
-      ) {
-        return { status: "failed", reason: "missing" };
-      }
-      const selectionAnnotation = readChatSelectionAnnotation(entry.selectionAnnotation);
-      attachments.push({
-        blob: entry.blob,
-        mimeType: entry.mimeType,
-        ...(entry.origin ? { origin: entry.origin } : {}),
-        ...(selectionAnnotation ? { selectionAnnotation } : {}),
-        ...(typeof entry.fileName === "string" ? { fileName: entry.fileName } : {}),
-        ...(typeof entry.sizeBytes === "number" ? { sizeBytes: entry.sizeBytes } : {}),
-      });
-    }
-    if (
-      value.bytes !== attachments.reduce((total, attachment) => total + attachment.blob.size, 0)
-    ) {
-      return { status: "failed", reason: "missing" };
-    }
-    return { status: "ready", value: attachments };
-  } catch (error) {
-    return storageFailure(error);
+    return outboxPayloadStorageFailure(error);
   }
 }
 
@@ -163,8 +106,8 @@ export async function removeOutboxPayloads(references: readonly PayloadReference
       return;
     }
     const database = await openControlUiDatabase();
-    const transaction = database.transaction(STORE_NAME, "readwrite");
-    const store = transaction.objectStore(STORE_NAME);
+    const transaction = database.transaction(OUTBOX_PAYLOAD_STORE, "readwrite");
+    const store = transaction.objectStore(OUTBOX_PAYLOAD_STORE);
     for (const reference of owned) {
       store.delete(reference.key);
     }

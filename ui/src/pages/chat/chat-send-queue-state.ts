@@ -165,7 +165,6 @@ export function finishChatDeliveryAdmission(
   host: ChatHost,
   item: ChatQueueItem,
   storageMode: QueuedChatStorageMode,
-  _queueSessionKey: string,
   options?: QueuedChatSendOptions,
 ): ChatQueueItem | QueuedChatSendResult {
   const setState = deliveryStateWriter(host, storageMode, item.id);
@@ -269,6 +268,17 @@ export async function settleDeliverySettings(
       routingSessionKey,
       options?.routingSessionKey,
     );
+  const reportStorageFailure = () =>
+    surfaceChatDeliveryFailure(
+      host,
+      queueSessionKey,
+      item.agentId,
+      chatOfflineQueueStorageError(),
+      {
+        routingSessionKey: item.routingSessionKey,
+        presentationSessionKey: options?.routingSessionKey,
+      },
+    );
   const consumed = new Set<Promise<boolean>>();
   const readPending =
     routingSessionKey === undefined ? getPendingStoredChatPickerPatch : getPendingChatPickerPatch;
@@ -282,16 +292,7 @@ export async function settleDeliverySettings(
     if (current?.sendState !== "waiting-model") {
       current = setState("waiting-model");
       if (!current) {
-        surfaceChatDeliveryFailure(
-          host,
-          queueSessionKey,
-          item.agentId,
-          chatOfflineQueueStorageError(),
-          {
-            routingSessionKey: item.routingSessionKey,
-            presentationSessionKey: options?.routingSessionKey,
-          },
-        );
+        reportStorageFailure();
       }
     }
     const ready = await pendingSettings;
@@ -307,16 +308,7 @@ export async function settleDeliverySettings(
       const restored =
         routeVisible(current.agentId) && restoreRejectedChatDelivery(host, current, options);
       if (!restored && !setState("failed", INTERRUPTED_SETTINGS_WAIT_ERROR)) {
-        surfaceChatDeliveryFailure(
-          host,
-          queueSessionKey,
-          item.agentId,
-          chatOfflineQueueStorageError(),
-          {
-            routingSessionKey: item.routingSessionKey,
-            presentationSessionKey: options?.routingSessionKey,
-          },
-        );
+        reportStorageFailure();
       }
       return "failed";
     }
@@ -326,16 +318,7 @@ export async function settleDeliverySettings(
     current = setState(reconnectSafeQueuedSendState(host));
   }
   if (!current) {
-    surfaceChatDeliveryFailure(
-      host,
-      queueSessionKey,
-      item.agentId,
-      chatOfflineQueueStorageError(),
-      {
-        routingSessionKey: item.routingSessionKey,
-        presentationSessionKey: options?.routingSessionKey,
-      },
-    );
+    reportStorageFailure();
     return "failed";
   }
   return deliver(current);

@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { removeOutboxPayloads } from "./outbox-payload-store.runtime.ts";
 import type { StoredComposerState } from "./outbox-store-codec.ts";
 import type { ComposerStorageTarget } from "./outbox-store-scope.ts";
 
@@ -83,9 +84,7 @@ export function retireRemovedOutboxPayloads(
     }
     const removed = references(JSON.parse(previous)).filter((ref) => !remaining.has(ref.key));
     if (removed.length) {
-      void import("./outbox-payload-store.runtime.ts")
-        .then(({ removeOutboxPayloads }) => removeOutboxPayloads(removed))
-        .catch(() => {});
+      void removeOutboxPayloads(removed).catch(() => {});
     }
   } catch {}
 }

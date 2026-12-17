@@ -258,7 +258,7 @@ it.each([false, true])(
     const item = host.chatQueue[0]!;
     const storedKey = item.sessionKey!;
     const options = explicit ? { routingSessionKey: first } : undefined;
-    expect(finishChatDeliveryAdmission(host, item, "durable", storedKey, options)).toBe("pending");
+    expect(finishChatDeliveryAdmission(host, item, "durable", options)).toBe("pending");
     const pending = createDeferred<boolean>();
     host.chatRunId = null;
     const settled = settleDeliverySettings(
