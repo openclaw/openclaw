@@ -515,9 +515,7 @@ export class SessionManagerCore extends SessionManagerNavigation {
         ((storedBoundary?.type === "compaction" || storedBoundary?.type === "reset") &&
           storedBoundary.firstKeptEntryId !== undefined &&
           storedBoundary.firstKeptEntryId !== boundary.firstKeptEntryId));
-    const historyDropped =
-      (truncated || this.historyGuardDropped) &&
-      !branch.some((entry) => entry.type === "compaction");
+    const historyDropped = truncated || this.historyGuardDropped;
     const snapshot = this.historyGuardSnapshot;
     const previousLeaf = snapshot?.leafId;
     const previousIndex = previousLeaf

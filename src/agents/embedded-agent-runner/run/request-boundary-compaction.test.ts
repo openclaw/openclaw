@@ -651,43 +651,63 @@ describe("history guard compaction at the request boundary", () => {
     expect(requests).toHaveLength(1);
   });
 
-  it("recovers an oversized persisted tool result and reports the previously missing view", async () => {
-    const { scope, writer } = await stored();
-    await appendTurn(writer, 0);
-    await writer.appendMessageAsync(
-      createAssistant(
-        guardModel,
-        [{ type: "toolCall", id: "large", name: "lookup", arguments: {} }],
-        "toolUse",
-      ),
-    );
-    await writer.appendMessageAsync({
-      role: "toolResult",
-      toolCallId: "large",
-      toolName: "lookup",
-      content: [{ type: "text", text: "large result ".repeat(6_000) }],
-      isError: false,
-      timestamp: 3,
-    });
-    const manager = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
-    const f = await run(manager);
-    replies = ["summary"];
-    await expect(f.prepareRequest(100)).rejects.toMatchObject({
-      name: "RequestBoundaryCompactedSignal",
-    });
-    expect(JSON.stringify(requests)).toContain("rolling history marker 0");
-    expect(completedCompactions(f.events)).toMatchObject([
-      { reason: "history_guard", outcome: { historyDropped: true } },
-    ]);
-    expect(JSON.stringify(requests)).toContain("large result");
-    const reopened = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
-    expect(
-      reopened.getHistoryGuardPressure({ maxBytes: 32_768, maxEvents: 40 }).shouldCompact,
-    ).toBe(false);
-    const continued = await run(reopened);
-    await expect(continued.prepareRequest(100)).resolves.toBeUndefined();
-    expect(requests).toHaveLength(1);
-  });
+  it.each([false, true])(
+    "reports an omitted active slice after an oversized tool result (prior checkpoint: %s)",
+    async (priorCheckpoint) => {
+      const { scope, writer } = await stored();
+      await appendTurn(writer, 0);
+      if (priorCheckpoint) {
+        await writer.appendCompactionAsync(
+          checkpointText({ Goal: "Preserve earlier history." }),
+          expectDefined(writer.getLeafId()),
+          100,
+        );
+      }
+      await writer.appendMessageAsync(
+        createAssistant(
+          guardModel,
+          [{ type: "toolCall", id: "large", name: "lookup", arguments: {} }],
+          "toolUse",
+        ),
+      );
+      await writer.appendMessageAsync({
+        role: "toolResult",
+        toolCallId: "large",
+        toolName: "lookup",
+        content: [{ type: "text", text: "large result ".repeat(6_000) }],
+        isError: false,
+        timestamp: 3,
+      });
+      const manager = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
+      expect(manager.getHistoryGuardPressure({ maxBytes: 32_768, maxEvents: 40 })).toEqual({
+        shouldCompact: true,
+        historyDropped: true,
+      });
+      const f = await run(manager);
+      replies = ["summary"];
+      await expect(f.prepareRequest(100)).rejects.toMatchObject({
+        name: "RequestBoundaryCompactedSignal",
+      });
+      expect(JSON.stringify(requests)).toContain(
+        priorCheckpoint ? "Preserve earlier history." : "rolling history marker 0",
+      );
+      expect(completedCompactions(f.events)).toMatchObject([
+        { reason: "history_guard", outcome: { historyDropped: true, qualityDegraded: true } },
+      ]);
+      expect(JSON.stringify(requests)).toContain("large result");
+      const reopened = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
+      expect(
+        reopened.getEntries().findLast((entry) => entry.type === "compaction")?.details,
+      ).toMatchObject({ historyDropped: true, qualityDegraded: true });
+      expect(reopened.getHistoryGuardPressure({ maxBytes: 32_768, maxEvents: 40 })).toEqual({
+        shouldCompact: false,
+        historyDropped: false,
+      });
+      const continued = await run(reopened);
+      await expect(continued.prepareRequest(100)).resolves.toBeUndefined();
+      expect(requests).toHaveLength(1);
+    },
+  );
 
   it("guards a later tool round after token compaction and replay of the same user turn", async () => {
     const { scope, writer } = await stored();
