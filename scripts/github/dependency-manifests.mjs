@@ -211,7 +211,7 @@ export async function collectDependencyManifestChanges(api, { owner, repo, pullR
   return changes;
 }
 
-export async function collectDependencyPatchRemovals(api, { owner, repo, pullRequest, files }) {
+export async function collectDependencyWorkspaceChanges(api, { owner, repo, pullRequest, files }) {
   const workspacePath = "pnpm-workspace.yaml";
   if (
     !files.some(
@@ -219,7 +219,7 @@ export async function collectDependencyPatchRemovals(api, { owner, repo, pullReq
         file.filename === workspacePath && file.status === "modified" && !file.previous_filename,
     )
   ) {
-    return [];
+    return null;
   }
   const mergeBase = await readDependencyMergeBase(api, { owner, repo, pullRequest });
   const workspaces = await Promise.all(
@@ -242,13 +242,23 @@ export async function collectDependencyPatchRemovals(api, { owner, repo, pullReq
     }),
   );
   if (workspaces.some((value) => !value || typeof value !== "object" || Array.isArray(value))) {
-    return [];
+    return null;
   }
   const [base, head] = workspaces;
-  const { patchedDependencies: basePatches = {}, ...basePolicy } = base;
-  const { patchedDependencies: headPatches = {}, ...headPolicy } = head;
+  const {
+    patchedDependencies: basePatches = {},
+    overrides: baseOverrides = {},
+    ...basePolicy
+  } = base;
+  const {
+    patchedDependencies: headPatches = {},
+    overrides: headOverrides = {},
+    ...headPolicy
+  } = head;
   if (
     !isDeepStrictEqual(basePolicy, headPolicy) ||
+    !isDependencyUpdateOrRemoval(baseOverrides, headOverrides) ||
+    Object.keys(baseOverrides).length !== Object.keys(headOverrides).length ||
     [basePatches, headPatches].some(
       (value) => !value || typeof value !== "object" || Array.isArray(value),
     ) ||
@@ -260,7 +270,7 @@ export async function collectDependencyPatchRemovals(api, { owner, repo, pullReq
       ([name, path]) => !Object.hasOwn(basePatches, name) || basePatches[name] !== path,
     )
   ) {
-    return [];
+    return null;
   }
   const removed = Object.entries(basePatches)
     .filter(([name]) => !Object.hasOwn(headPatches, name))
@@ -277,7 +287,9 @@ export async function collectDependencyPatchRemovals(api, { owner, repo, pullReq
           retainedPaths.has(file.filename)),
     )
   ) {
-    return [];
+    return null;
   }
-  return removed;
+  return removed.length > 0 || !isDeepStrictEqual(baseOverrides, headOverrides)
+    ? { patchRemovals: removed }
+    : null;
 }
