@@ -682,6 +682,7 @@ export async function executeMessageSend(ctx: ResolvedActionContext): Promise<Me
     channel,
     action,
     to,
+    ...(resolvedThreadId ? { threadId: resolvedThreadId } : {}),
     accountId: accountId ?? undefined,
     handledBy: send.handledBy,
     payload: send.payload,

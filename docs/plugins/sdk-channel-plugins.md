@@ -981,8 +981,10 @@ Use `actions.describeOperatorThreadActions` to report enabled administrator oper
 If a successful action confirms a thread address, implement
 `threading.resolveConfirmedThread({ action, params, result })`. Return a directory
 entry with the full destination in `id` and the native thread ID in `threadId`.
-Use the provider result to verify placement. Return `undefined` when the result
-does not confirm a thread, including after a send falls back to the parent.
+For sends, `params.to` and `params.threadId` describe the resolved destination,
+including a thread inherited from context. For other actions, `params` contains the
+action arguments. Check the provider receipt against the destination and return
+`undefined` for partial delivery or when a send falls back to the parent.
 
 The Gateway checks the resulting route for the selected account and agent before
 registering it. If registration fails after delivery, the action still succeeds.

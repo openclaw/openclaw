@@ -103,6 +103,25 @@ describe("telegram actions contract", () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    ["partial_failed", "telegram", "-1001", "7"],
+    ["suppressed", "telegram", "-1001", "7"],
+    ["sent", "other", "-1001", "7"],
+    ["sent", "telegram", "-1002", "7"],
+    ["sent", "telegram", "-1001", "8"],
+    ["sent", "telegram", "-1001", undefined],
+  ])("ignores incomplete core thread receipts (%s, %s, %s, %s)", (deliveryStatus, channel, id, threadId) => {
+    expect(telegramPlugin.threading?.resolveConfirmedThread?.({
+      action: "send",
+      params: { to: "-1001:topic:7" },
+      result: {
+        deliveryStatus,
+        channel,
+        result: { target: { kind: "chat", id }, receipt: { threadId } },
+      },
+    })).toBeUndefined();
+  });
+
   it("keeps topic deletion out of model discovery and binds the CLI confirmation to the account", () => {
     const cfg = telegramConfig({ botToken: "tok-manager", actions: { deleteForumTopic: true } });
     expect(pluginActions?.describeOperatorThreadActions?.({ cfg, accountId: "default" })).toEqual([

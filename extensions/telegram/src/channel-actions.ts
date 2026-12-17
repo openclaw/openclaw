@@ -141,10 +141,23 @@ export const resolveConfirmedTelegramThread: NonNullable<
   NonNullable<ChannelPlugin["threading"]>["resolveConfirmedThread"]
 > = ({ action, params, result }) => {
   const value = asNonArrayRecord(result);
-  if (value?.ok !== true || typeof value.chatId !== "string") {
+  if (!value) {
     return undefined;
   }
-  const chatId = normalizeTelegramChatId(value.chatId);
+  let confirmedChat: unknown;
+  let receipt = value.receipt;
+  if (action === "send" && value.channel === "telegram" && value.deliveryStatus === "sent") {
+    const delivery = asNonArrayRecord(value.result);
+    const target = asNonArrayRecord(delivery?.target);
+    confirmedChat = target?.kind === "chat" ? target.id : undefined;
+    receipt = delivery?.receipt;
+  } else if (value.ok === true && value.deliveryStatus === undefined) {
+    confirmedChat = value.chatId;
+  }
+  if (typeof confirmedChat !== "string") {
+    return undefined;
+  }
+  const chatId = normalizeTelegramChatId(confirmedChat);
   if (!chatId || chatId === "0") {
     return undefined;
   }
@@ -157,7 +170,7 @@ export const resolveConfirmedTelegramThread: NonNullable<
     }
     const parsed = parseTelegramTarget(target);
     const thread = resolveTelegramDeliveryThread(parsed, readTelegramThreadId(params));
-    id = parseStrictPositiveInteger(asNonArrayRecord(value.receipt)?.threadId);
+    id = parseStrictPositiveInteger(asNonArrayRecord(receipt)?.threadId);
     if (parsed.chatId !== chatId || thread.id !== id) {
       return undefined;
     }
