@@ -435,6 +435,58 @@ describe("session-store-runtime", () => {
     ).toBeUndefined();
   });
 
+  it.each([
+    { legacy: false, title: undefined, displayName: "Budget" },
+    { legacy: true, title: undefined, displayName: "Budget" },
+    { legacy: false, title: "Forecast", displayName: "Budget" },
+    { legacy: false, title: "Forecast", displayName: "Local label" },
+  ])(
+    "updates private topic mirrors on partial SDK writes ($legacy, $title, $displayName)",
+    async ({ legacy, title, displayName }) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      if (legacy) {
+        await seedMirroredTopic(scope.sessionKey);
+      } else {
+        await recordSessionMetaFromInbound({
+          ...scope,
+          ctx: {
+            Provider: "telegram",
+            AccountId: "alerts",
+            From: "telegram:direct:456",
+            To: "telegram:456",
+            ChatType: "direct",
+            MessageThreadId: 77,
+            ThreadLabel: "Budget",
+            ThreadLabelSource: "explicit",
+            ConversationLabel: "Taylor",
+          },
+        });
+        await applySessionEntryPatch({ ...scope, patch: { displayName } });
+      }
+      const before = await read("alerts");
+      expect(before?.topicName).toBe("Budget");
+      expect(before?.displayName).toBe(displayName);
+      await applySessionEntryPatch({ ...scope, patch: { topicName: title } });
+      const owner = await read("alerts");
+      const other = await read("work");
+      const local = displayName === "Local label" ? displayName : undefined;
+      expect.soft(owner?.topicName).toBe(title);
+      expect.soft(owner?.topicNameSource).toBeUndefined();
+      expect.soft(owner?.topicNameRoute).toBe(title ? before?.topicNameRoute : undefined);
+      expect.soft(owner?.displayName).toBe(local ?? title);
+      expect.soft(other?.topicName).toBeUndefined();
+      expect.soft(other?.displayName).toBe(local);
+      expect.soft(sessionDeliveryOrigin(other)?.label).toBe(legacy ? undefined : "Taylor");
+      expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, other)).not.toBe("Budget");
+    },
+  );
+
   it.each(["mirrored", "untitled", "route"])(
     "keeps a rename from the previous bot out of the active Gateway session (%s)",
     async (previous) => {
