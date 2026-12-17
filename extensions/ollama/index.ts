@@ -60,6 +60,7 @@ import {
 } from "./src/discovery-shared.js";
 import { ollamaMediaUnderstandingProvider } from "./src/media-understanding-provider.js";
 import { formatOllamaModelPullHint } from "./src/model-errors.js";
+import { normalizeOllamaWireModelId } from "./src/model-id.js";
 import {
   createLazyOllamaNodeHostCommands,
   createLazyOllamaNodeInferenceTool,
@@ -112,6 +113,7 @@ const lazyOllamaMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapter =
   defaultModel: DEFAULT_OLLAMA_EMBEDDING_MODEL,
   transport: "remote",
   authProviderId: OLLAMA_PROVIDER_ID,
+  resolveIndexModel: normalizeOllamaWireModelId,
   create: async (options) =>
     await (await loadOllamaMemoryEmbeddingProviderAdapter()).create(options),
 };
