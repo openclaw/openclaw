@@ -115,9 +115,10 @@ async function run(mode: "request" | "publish", fixture: Fixture = {}) {
         ...fixture.signedTag,
       };
     } else if (endpoint.includes("windows-gateway-release.yml/runs")) {
+      const items = reads > (fixture.queuedReads ?? 0) ? (fixture.previous ?? []) : [];
       value = {
-        items: fixture.previous ?? [],
-        total_count: fixture.incompleteHistory ? 1 : (fixture.previous?.length ?? 0),
+        items,
+        total_count: fixture.incompleteHistory ? 1 : items.length,
       };
       if (fixture.largeHistory) {
         const history = [
@@ -201,9 +202,10 @@ describe("Gateway Store release handoff", () => {
   });
 
   it.each(["success", "failure", null])(
-    "reuses an existing request with conclusion %s instead of publishing twice",
+    "reuses a request visible after the parent starts (conclusion %s)",
     async (conclusion) => {
       const result = await run("request", {
+        queuedReads: 1,
         previous: [
           {
             id: 9,
