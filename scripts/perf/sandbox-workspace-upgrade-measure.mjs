@@ -469,6 +469,7 @@ async function fixture(arm, sampleIndex) {
     OPENCLAW_SKIP_CRON: "1",
     OPENCLAW_DISABLE_BONJOUR: "1",
     OPENCLAW_ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS: "1",
+    OPENCLAW_PATH_BOOTSTRAPPED: "1",
     DOCKER_HOST: "unix:///var/run/docker.sock",
     DOCKER_CONTEXT: "",
     PATH: "/proof/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -549,6 +550,15 @@ async function fixture(arm, sampleIndex) {
     await fs.writeFile(path.join(tree, `file-${index}`), `value-${index}`);
   }
   const sourceIdentity = await fs.stat(source, { bigint: true });
+  const refreshedAtMs = Date.now();
+  for (let index = 0; index < sandboxes; index++) {
+    assert.equal(
+      (await rpc("projects.moveSessionOptions", { sessionKey: sessionKey(`private${index}`) }))
+        .available,
+      true,
+    );
+  }
+  assertPrivateRuntimes(privateRuntimes, "published fixture", refreshedAtMs);
   await stopGateway();
   const npmMajor = Number(dexec(["npm", "--version"]).split(".")[0]);
   dexec([
@@ -570,9 +580,18 @@ async function fixture(arm, sampleIndex) {
     ]),
   );
   assert.deepEqual(actual, expected[arm]);
+  for (const saved of privateRuntimes) {
+    const container = inspect(saved.containerName);
+    assert.equal(container.Id, saved.id, "Package installation changed a private generation");
+    assert.equal(container.Name, saved.name, "Package installation renamed a private runtime");
+    if (!container.State.Running) {
+      docker(["start", saved.id]);
+      assert.equal(inspect(saved.id).State.Running, true);
+    }
+  }
   return { old, privateRuntimes, privatePath, source, sourceIdentity };
 }
-function assertPrivateRuntimes(privateRuntimes, stage) {
+function assertPrivateRuntimes(privateRuntimes, stage, lastUsedSince) {
   const entries = list();
   for (const saved of privateRuntimes) {
     const bindings = entries.filter((entry) => entry.containerName === saved.containerName);
@@ -585,6 +604,9 @@ function assertPrivateRuntimes(privateRuntimes, stage) {
       `${stage}: private registry generation changed`,
     );
     assert.equal(binding.running, true, `${stage}: private registry runtime is not running`);
+    if (lastUsedSince !== undefined) {
+      assert(binding.lastUsedAtMs >= lastUsedSince, `${stage}: private runtime was not refreshed`);
+    }
     assert(
       binding.runtimeState === undefined || binding.runtimeState === "ready",
       `${stage}: private registry runtime is not ready`,
@@ -625,22 +647,30 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   let readyAtMs;
   let healthRecords;
   let firstFilesMs;
+  let firstFilesStartedAtMs;
+  let firstFilesFinishedAtMs;
   try {
     readyMs = await launchGateway(`${arm} candidate`);
     readyAtMs = Date.now();
     const began = performance.now();
+    firstFilesStartedAtMs = Date.now();
     assert.equal(
       (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
         .content,
       "shared-notes",
     );
     firstFilesMs = performance.now() - began;
+    firstFilesFinishedAtMs = Date.now();
   } finally {
     healthRecords = await sampler.stop();
     activeHealthSampler = undefined;
   }
   const migrationCommands = commandRecords().filter(
     (command) => command.migration && command.code === 0,
+  );
+  await fs.appendFile(
+    output,
+    `${JSON.stringify({ type: "migration-observation", arm, index: sampleIndex, interrupt, readyAtMs, migrationCommands, healthRecords })}\n`,
   );
   const overlap = healthRecords.filter(
     (request) =>
@@ -663,6 +693,13 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     );
   }
   const healthMs = overlap.map((request) => request.ms);
+  const filesCutoverRequests = healthRecords.filter(
+    (request) =>
+      request.status === 200 &&
+      request.startedAtMs < firstFilesFinishedAtMs &&
+      request.finishedAtMs > firstFilesStartedAtMs,
+  );
+  assert(filesCutoverRequests.length > 0, "No successful health request overlapped Files cutover");
   const replacement = inspect((await admit("main")).containerName);
   owned.add(replacement.Id);
   assert.notEqual(replacement.Id, old.Id);
@@ -687,16 +724,16 @@ async function runSample(arm, sampleIndex, interrupt = false) {
   const targetPath = path.join(data, "sandboxes", "shared-a4d26868", "large.dat");
   const target = await fs.stat(targetPath, { bigint: true });
   assert.equal(target.size, BigInt(largeBytes));
-  const file = await fs.open(targetPath, "r");
-  try {
-    assert.equal((await file.read(Buffer.alloc(11), 0, 11, 0)).buffer.toString(), "large-begin");
-    assert.equal(
-      (await file.read(Buffer.alloc(9), 0, 9, largeBytes - 9)).buffer.toString(),
-      "large-end",
-    );
-  } finally {
-    await file.close();
-  }
+  const contents = JSON.parse(
+    dexec([
+      "node",
+      "-e",
+      "const fs=require('node:fs');const file=fs.openSync(process.argv[1],'r');try{const begin=Buffer.alloc(11);const end=Buffer.alloc(9);fs.readSync(file,begin,0,begin.length,0);fs.readSync(file,end,0,end.length,Number(process.argv[2])-end.length);process.stdout.write(JSON.stringify({begin:begin.toString(),end:end.toString()}));}finally{fs.closeSync(file)}",
+      "/data/sandboxes/shared-a4d26868/large.dat",
+      String(largeBytes),
+    ]),
+  );
+  assert.deepEqual(contents, { begin: "large-begin", end: "large-end" });
   const fileIdentity = {
     before: {
       dev: String(sourceIdentity.dev),
@@ -762,6 +799,11 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     fileIdentity,
     healthMs,
     migrationOverlap: { operations: migrationCommands, requests: overlap },
+    filesCutover: {
+      startedAtMs: firstFilesStartedAtMs,
+      finishedAtMs: firstFilesFinishedAtMs,
+      requests: filesCutoverRequests,
+    },
     warmHealthMs,
     hostLoadBefore: beforeLoad,
     hostLoadAfter: os.loadavg(),
@@ -835,6 +877,9 @@ try {
     summary[arm].duringUpgradeHealthMs = distribution(
       selected.flatMap((sample) => sample.healthMs),
     );
+    summary[arm].duringFilesCutoverHealthMs = distribution(
+      selected.flatMap((sample) => sample.filesCutover.requests.map((request) => request.ms)),
+    );
     summary[arm].warmHealthMs = distribution(selected.flatMap((sample) => sample.warmHealthMs));
     summary[arm].engineCalls = selected.map((sample) => sample.coldCommands);
   }
@@ -844,6 +889,7 @@ try {
     "firstFilesMs",
     "restartMs",
     "duringUpgradeHealthMs",
+    "duringFilesCutoverHealthMs",
     "warmHealthMs",
   ]) {
     for (const percentile of ["median", "p95"]) {

@@ -4,7 +4,9 @@ This workload compares two exact installable packages through an actual Gateway
 and Docker daemon. Every sample starts with the published OpenClaw 2026.12.14
 package, creates one shared runtime and 16 private runtimes through Gateway RPC,
 and demonstrates the old shared-root exposure before installing the selected
-package. It then opens Files, recreates the shared runtime, checks private
+package. Before timing, it refreshes private runtimes through the published
+Gateway and verifies their original registry and physical generations. It then
+opens Files, recreates the shared runtime, checks private
 isolation, and restarts the Gateway against the same state.
 
 Run only on a disposable Linux proof host with a development Docker daemon,
@@ -32,9 +34,10 @@ Before the first run, put this acceptance rule in the PR:
   any measured median or p95 stops acceptance pending investigation or an
   explicit owner decision.
   An independent worker begins sending health requests before candidate
-  startup. The migration latency measurement includes only successful requests
-  whose timestamps overlap a real operation on the exact old shared container.
-  A timing sample without observed overlap fails acceptance. The worker keeps
+  startup. Report separate latency distributions for successful requests that
+  overlap a real operation on the exact old shared container and those that
+  overlap the first Files request through completion of workspace preparation.
+  A timing sample without both observed overlaps fails acceptance. The worker keeps
   sampling while the harness runs synchronous Docker inspection commands.
 - Kill the candidate Gateway after Docker has stopped the exact old shared
   container but before the command returns to OpenClaw. Restart against the
@@ -62,7 +65,7 @@ workload; record those values and its acceptance rule before running it.
 `--skip-interruption` is for the measured timing pass when a separate run owns
 the interruption proof. A failed correctness assertion or a 20% timing
 regression returns a failing exit status. The JSONL file retains completed
-samples even when a later sample fails.
+samples and the raw migration observations even when a later sample fails.
 
 The sparse file catches payload copying without consuming 1 GiB during fixture
 creation. It does not model fragmented or compressed storage. The workload
