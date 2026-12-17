@@ -293,10 +293,11 @@ async function repairUpdate(opts: UpdateFinalizeOptions): Promise<void> {
     }
   }
   const lastAttempt = listUpdateRuns({ limit: 1, excludeReason: "dry-run" }, options)[0];
+  const oldestInspected = recentRuns.length < 100 ? undefined : recentRuns.at(-1);
   const recoveryRuns = activeRuns.length
     ? activeRuns
     : lastAttempt &&
-        recentRuns.some((run) => run.runId === lastAttempt.runId) &&
+        (!oldestInspected || lastAttempt.createdAtMs > oldestInspected.createdAtMs) &&
         isFreshUnacknowledgedAbandonedUpdateRun(lastAttempt)
       ? [lastAttempt]
       : [];
