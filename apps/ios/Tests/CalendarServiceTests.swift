@@ -9,7 +9,8 @@ struct CalendarServiceTests {
         #expect {
             try CalendarService.resolveCalendar(store: store, calendarId: "missing", calendarTitle: title)
         } throws: { error in
-            error.localizedDescription == "CALENDAR_NOT_FOUND: could not resolve calendar id missing"
+            error.localizedDescription == "CALENDAR_NOT_FOUND: could not resolve calendar id missing. " +
+                "Use a current ID, or omit calendarId to choose by title or use the default calendar."
         }
     }
 
