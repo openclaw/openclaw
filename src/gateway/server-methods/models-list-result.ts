@@ -50,7 +50,6 @@ import { isPreparedModelCatalogFull } from "../../agents/prepared-model-runtime.
 import { preparedModelRuntimeConfigsMatch } from "../../agents/prepared-model-runtime.js";
 import { resolveSessionModelRef } from "../../agents/session-model-ref.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
-import { createThinkingCatalogResolver } from "../../auto-reply/thinking.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/config.js";
 import { captureRuntimeConfig } from "../../config/runtime-source-projection.js";
 import { resolveProviderModelCatalogId } from "../../plugins/provider-model-routes.js";
@@ -405,7 +404,6 @@ export async function prepareModelsListResult({
         metadataSnapshot,
         pluginRegistry: preparedPluginRegistry,
       });
-      const catalogResolver = createThinkingCatalogResolver(catalog);
       const declaredNames = readDeclaredProviderNames(preparedPluginRegistry);
       const prepared = new WeakMap<ModelCatalogEntry, Map<string, StatedRuntimeModelChoice>>();
       return (
@@ -448,12 +446,11 @@ export async function prepareModelsListResult({
                   provider: entry.provider,
                   model: entry.id,
                   agentRuntime: selectedRuntime.id,
-                  modelCatalog: runtimeChoice ? [entry] : catalog,
-                  catalogResolver: runtimeChoice
-                    ? createThinkingCatalogResolver([entry])
-                    : catalogResolver,
+                  modelCatalog,
+                  // The selected variant carries its own route metadata and prepared policy.
+                  // Looking up the policy provider by name can select a different model's row.
+                  catalogResolver: () => entry,
                   configuredReasoning: publicEntry.configuredReasoning ?? publicEntry.reasoning,
-                  thinkingPolicyProvider: publicEntry.thinkingPolicyProvider,
                 });
           const fastModeState = resolveFastModeState({
             cfg,

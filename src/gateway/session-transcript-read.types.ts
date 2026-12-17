@@ -27,6 +27,8 @@ export type SubagentCoordinationDisplayResolver = {
 };
 
 export type ReadRecentSessionMessagesOptions = {
+  /** Limit the usage sample to messages after the last reset or compaction. */
+  sinceUsageBoundary?: boolean;
   maxMessages: number;
   maxBytes?: number;
   maxLines?: number;

@@ -176,12 +176,7 @@ it("keeps the request prefix when bounded reload truncates earlier history", asy
       promptActiveSession: (prompt, options) => session.prompt(prompt, options),
     });
     expect(reloaded).toBe(true);
-    expect(requests).toEqual([refreshedPrompt, refreshedPrompt]);
-    expect(prepareSystemPromptUpdate()).toMatchObject({
-      restart: false,
-      seriesStatus: "pinned",
-      systemPrompt: refreshedPrompt,
-    });
+    expect(requests).toEqual([pinnedPrompt, pinnedPrompt]);
   } finally {
     await binding.actor.release();
     memorySessionActorOwners.closeDatabase(binding);
@@ -325,27 +320,28 @@ it.each(["tool", "steer", "steer-backlog", "cancelled", "initial-backlog", "agen
       expect(updates).toHaveLength(0);
     } else {
       const expectedRequests = continuation === "steer-backlog" ? 3 : 2;
-      const refreshedAt = initial ? 0 : 1;
-      expect(updates).toHaveLength(0);
+      expect(updates).toHaveLength(1);
       expect(requests.map((request) => request.systemPrompt)).toEqual(
-        Array.from({ length: expectedRequests }, (_, index) =>
-          index < refreshedAt ? pinnedPrompt : "## Tools\nread",
-        ),
+        Array.from({ length: expectedRequests }, () => pinnedPrompt),
       );
-      const messages = requests[refreshedAt]!.messages;
-      expect(JSON.stringify(messages)).not.toContain("## Tools");
+      const messages = requests[initial ? 0 : backlog ? 1 : expectedRequests - 1]!.messages;
+      expect(messages.at(-1)).toMatchObject({
+        role: "user",
+        operatorMessage: { turnScoped: false },
+        content: expect.stringContaining("## Tools\nread"),
+      });
       if (continuation === "tool") {
-        expect(messages.at(-1)?.role).toBe("toolResult");
+        expect(messages.at(-2)?.role).toBe("toolResult");
       } else {
-        expect(messages).toContainEqual(
+        expect(messages.slice(0, -1)).toContainEqual(
           expect.objectContaining({ role: "user", content: queuedUser.content }),
         );
       }
       if (extension) {
-        expect(JSON.stringify(messages)).toContain("Queued extension context.");
+        expect(JSON.stringify(messages.at(-2))).toContain("Queued extension context.");
       }
       if (initial) {
-        expect(messages).toContainEqual(
+        expect(messages.slice(0, -1)).toContainEqual(
           expect.objectContaining({
             role: "user",
             runtimeContextCarrier: true,

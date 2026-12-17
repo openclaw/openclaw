@@ -58,6 +58,7 @@ import {
   manifestPath,
   MAX_RECONCILIATION_FILE_BYTES,
   parseWorkerWorkspaceManifest,
+  type WorkerWorkspaceManifest,
 } from "./workspace-manifest.js";
 import { workspacePathAncestors } from "./workspace-path-ancestors.js";
 import {
@@ -82,7 +83,11 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
         ? "canonical"
         : undefined;
   const needsSourcePaths =
-    target !== undefined || input.action.kind === "convert" || input.action.kind === "repair";
+    target !== undefined ||
+    input.action.kind === "convert" ||
+    input.action.kind === "repair" ||
+    input.action.kind === "expire";
+  const needsBothFingerprints = input.action.kind === "scan" && !input.action.prehash;
   const row = executeSqliteQueryTakeFirstSync(
     db,
     query
@@ -99,11 +104,11 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
       ])
       .select((eb) => [
         (needsSourcePaths ? eb.ref("source_paths_json") : eb.val("[]")).as("source_paths_json"),
-        (target === "projection" || input.action.kind === "scan"
+        (target === "projection" || needsBothFingerprints
           ? eb.ref("canonical_fingerprints")
           : eb.val(null)
         ).as("canonical_fingerprints"),
-        (target === "canonical" || input.action.kind === "scan"
+        (target === "canonical" || needsBothFingerprints
           ? eb.ref("projection_fingerprints")
           : eb.val(null)
         ).as("projection_fingerprints"),
@@ -154,6 +159,50 @@ function readManifestRowsInSnapshot(db: EngineConnection, input: LocalWorkspaceM
   return { row, records, ...(knownPacks ? { knownPacks } : {}) };
 }
 
+function prepareBaselineReplacement(
+  row: Pick<
+    ReturnType<typeof readLocalWorkspaceManifestRows>["row"],
+    "revision" | "baseline_ref" | "tree_root_digest"
+  >,
+  manifest: WorkerWorkspaceManifest,
+  patch: Extract<LocalWorkspaceMutation, { kind: "update" }>["patch"],
+  knownPacks: ReadonlySet<string>,
+  options?: Pick<
+    Extract<LocalWorkspaceManifestAction, { kind: "replace" }>,
+    "preparedDirectories" | "clonedDevice" | "manifestRef"
+  >,
+) {
+  const records = createLocalWorkspaceBaselineTree(manifest, options?.preparedDirectories);
+  const treeRoot = records.get("")!.treeRef;
+  if (options?.clonedDevice !== undefined) {
+    patch.projection_fingerprints = rebindClonedWorkspaceFingerprints(
+      patch.projection_fingerprints,
+      options.manifestRef,
+      treeRoot,
+      options.clonedDevice,
+    );
+  }
+  return prepareLocalWorkspaceUpdate(
+    {
+      kind: "update",
+      revision: row.revision,
+      patch,
+      manifest: {
+        previousRoot: row.baseline_ref,
+        resultingRoot: localWorkspaceManifestRootReference(records, manifest.baseCommit),
+        records: [],
+        removed: [],
+        treeRoot,
+        previousTreeRoot: row.tree_root_digest
+          ? localWorkspaceDigestReference(row.tree_root_digest)
+          : null,
+        replace: true,
+      },
+    },
+    prepareLocalWorkspaceTreePacks(records, undefined, knownPacks),
+  );
+}
+
 export async function executeLocalWorkspaceManifestRead(
   snapshot: ReturnType<typeof readLocalWorkspaceManifestRows>,
   action: LocalWorkspaceManifestAction,
@@ -166,6 +215,35 @@ export async function executeLocalWorkspaceManifestRead(
   const baselineRecords =
     preparedRecords ?? decodeLocalWorkspaceTree(snapshot.records!, !row.tree_root_digest);
   snapshot.records = [];
+  if (action.kind === "expire") {
+    if (row.baseline_ref && !row.baseline_json && baselineRecords.size === 0) {
+      throw new Error("Local workspace baseline nodes are missing");
+    }
+    const { checkLocalWorkspaceExpiry } = await import("./local-workspace-expiry.js");
+    const checked = await checkLocalWorkspaceExpiry(row, action, baselineRecords);
+    if (checked.kind === "replace" || !checked.accepted) {
+      return checked.kind === "replace" ? checked : { kind: "expire" };
+    }
+    const knownPacks = new Set<string>();
+    if (row.tree_root_digest) {
+      knownPacks.add(localWorkspaceDigestReference(row.tree_root_digest));
+      for (const { children } of baselineRecords.values()) {
+        const child = children === null ? undefined : baselineRecords.get(children);
+        if (child) {
+          knownPacks.add(child.treeRef);
+        }
+      }
+    }
+    return {
+      kind: "expire",
+      accepted: prepareBaselineReplacement(
+        row,
+        checked.accepted,
+        { pending_target: null, checkpoint_json: null },
+        knownPacks,
+      ),
+    };
+  }
   if (action.kind === "repair") {
     if (!row.baseline_ref) {
       throw new Error("Local workspace repair requires its saved baseline reference");
@@ -339,37 +417,14 @@ export async function executeLocalWorkspaceManifestRead(
       action.manifestRef,
       action.buildCacheInputs,
     );
-    const records = createLocalWorkspaceBaselineTree(manifest, action.preparedDirectories);
-    if (action.clonedDevice !== undefined) {
-      action.patch.projection_fingerprints = rebindClonedWorkspaceFingerprints(
-        action.patch.projection_fingerprints,
-        action.manifestRef,
-        records.get("")!.treeRef,
-        action.clonedDevice,
-      );
-    }
-    const resultingRoot = localWorkspaceManifestRootReference(records, manifest.baseCommit);
-    const mutation: LocalWorkspaceMutation = {
-      kind: "update",
-      revision: row.revision,
-      patch: action.patch,
-      manifest: {
-        previousRoot: row.baseline_ref,
-        resultingRoot,
-        records: [],
-        removed: [],
-        treeRoot: records.get("")!.treeRef,
-        previousTreeRoot: row.tree_root_digest
-          ? localWorkspaceDigestReference(row.tree_root_digest)
-          : null,
-        replace: true,
-      },
-    };
     return {
       kind: "replace",
-      update: prepareLocalWorkspaceUpdate(
-        mutation,
-        prepareLocalWorkspaceTreePacks(records, undefined, new Set(snapshot.knownPacks)),
+      update: prepareBaselineReplacement(
+        row,
+        manifest,
+        action.patch,
+        new Set(snapshot.knownPacks),
+        action,
       ),
     };
   }

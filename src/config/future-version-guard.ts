@@ -64,7 +64,7 @@ export function resolveFutureConfigActionBlock(
     hints: [
       "Run the newer openclaw binary on PATH, or reinstall the intended gateway service from the newer install.",
       params.serviceMode
-        ? "For an intentional downgrade, restore a verified pre-update backup with its matching OpenClaw release. See https://docs.openclaw.ai/install/updating/rollback-and-recovery#downgrade."
+        ? "For an intentional downgrade, restore a verified pre-update backup with its matching OpenClaw release. See https://docs.openclaw.ai/cli/update/repair-and-recovery#downgrade."
         : `Set ${ALLOW_OLDER_BINARY_DESTRUCTIVE_ACTIONS_ENV}=1 only for an intentional downgrade or recovery action.`,
     ],
   };

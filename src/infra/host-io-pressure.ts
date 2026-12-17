@@ -5,8 +5,13 @@ const SLOW_COMMIT_MS = 1_000;
 const RESERVATION_HIGH = 40 * 1024 ** 3;
 const RESERVATION_LOW = 20 * 1024 ** 3;
 
-async function resolveBtrfsReservationCounter(root: string): Promise<string | undefined> {
+type ReservationTarget = string | { reservationRoot: () => string };
+
+async function resolveBtrfsReservationCounter(
+  target: ReservationTarget,
+): Promise<string | undefined> {
   try {
+    const root = typeof target === "string" ? target : target.reservationRoot();
     const directory = await fs.open(root, "r");
     let mountId: string | undefined;
     try {
@@ -60,13 +65,19 @@ async function readKernelCounter(filePath: string): Promise<string> {
   }
 }
 
-export function createHostIoPressureProbe(root?: string, resume = false): () => Promise<boolean> {
+export function createHostIoPressureProbe(
+  target?: ReservationTarget,
+  resume = false,
+): () => Promise<boolean> {
   let previous = new Map<string, { commits: number; totalMs: number }>();
   let previousStarted = 0;
-  const reservationCounter =
-    process.platform === "linux" && root ? resolveBtrfsReservationCounter(root) : undefined;
+  const retirementRoot = typeof target === "string" ? target : undefined;
+  let reservationCounter =
+    process.platform === "linux" && retirementRoot
+      ? resolveBtrfsReservationCounter(retirementRoot)
+      : undefined;
   let reservationPressure = resume;
-  const slowCommitMs = root ? 500 : SLOW_COMMIT_MS;
+  const slowCommitMs = retirementRoot ? 500 : SLOW_COMMIT_MS;
   return async () => {
     if (process.platform !== "linux") {
       return false;
@@ -74,6 +85,9 @@ export function createHostIoPressureProbe(root?: string, resume = false): () => 
     const started = performance.now();
     const psi = await readKernelCounter("/proc/pressure/io");
     let pressured = Number(/^some avg10=[\d.]+ avg60=([\d.]+)/m.exec(psi)?.[1]) >= 50;
+    if (target && !reservationCounter) {
+      reservationCounter = resolveBtrfsReservationCounter(target);
+    }
     const counter = await reservationCounter;
     if (counter) {
       const reserved = Number(await readKernelCounter(counter));
@@ -96,7 +110,7 @@ export function createHostIoPressureProbe(root?: string, resume = false): () => 
       const before = previous.get(id);
       const fresh = !before || commits !== before.commits || totalMs !== before.totalMs;
       pressured ||= value("cur_commit_ms") >= slowCommitMs;
-      if (!pressured && fresh && (before || !root)) {
+      if (!pressured && fresh && (before || !retirementRoot)) {
         const lastCommitMs = value("last_commit_ms");
         pressured = lastCommitMs >= slowCommitMs;
         if (before && commits > before.commits && totalMs >= before.totalMs) {

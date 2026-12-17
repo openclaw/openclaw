@@ -746,9 +746,16 @@ export function parseToolOutputJson(toolOutput: string): Record<string, unknown>
   }
 }
 
+const CODE_MODE_FAILURE =
+  /^exec failed \((\w+), (\w+) phase, (?:no tools ran|tools may have run)\): ([\s\S]*?)(?:\nOutput before the failure:\n[\s\S]*)?$/u;
+
 export function parseCodeModeOutput(toolOutput: string): Record<string, unknown> {
   const json = parseToolOutputJson(toolOutput);
-  return typeof json?.status === "string"
-    ? json
+  if (typeof json?.status === "string") {
+    return json;
+  }
+  const failure = CODE_MODE_FAILURE.exec(toolOutput);
+  return failure
+    ? { status: "failed", code: failure[1], failurePhase: failure[2], error: failure[3] }
     : { status: "completed", value: json ?? toolOutput };
 }

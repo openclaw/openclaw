@@ -2,6 +2,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
 import { resolveAgentConfig } from "../agents/agent-scope-config.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
+import { resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveConfiguredModelRef } from "../agents/model-selection.js";
 import { buildThinkingCatalog } from "../agents/model-thinking-default-core.js";
 import { getChannelPlugin, getLoadedChannelPlugin } from "../channels/plugins/index.js";
@@ -311,7 +312,7 @@ export function buildCommandTextFromArgs(
 type ResolvedCommandArgChoice = { value: string; label: string };
 
 export function resolveCommandArgChoices(
-  params: CommandArgChoiceContext,
+  params: CommandArgChoiceContext & { agentId?: string },
 ): ResolvedCommandArgChoice[] {
   const { arg, cfg } = params;
   let choices = arg.choices;
@@ -319,10 +320,14 @@ export function resolveCommandArgChoices(
     return [];
   }
   if (typeof choices === "function") {
-    const defaults = resolveConfiguredModelRef({
-      cfg: cfg ?? {},
-      defaultProvider: DEFAULT_PROVIDER,
-    });
+    const defaults =
+      params.provider && params.model
+        ? undefined
+        : resolveConfiguredModelRef({
+            cfg: cfg ?? {},
+            agentId: params.agentId,
+            defaultProvider: DEFAULT_PROVIDER,
+          });
     const provider = params.provider ?? defaults?.provider;
     const model = params.model ?? defaults?.model;
     choices = choices({
@@ -331,6 +336,12 @@ export function resolveCommandArgChoices(
       arg,
       provider,
       model,
+      fastAutoOnSeconds:
+        params.fastAutoOnSeconds ??
+        (params.command.key === "fast" && params.agentId && provider && model
+          ? resolveFastModeState({ cfg, provider, model, agentId: params.agentId })
+              .fastAutoOnSeconds
+          : undefined),
       agentRuntime: params.agentRuntime,
       catalog:
         params.catalog ??
@@ -427,30 +438,29 @@ function resolveCommandArgMenuChoices(params: CommandArgMenuParams): ResolvedCom
   const resolvedCatalog =
     catalog ??
     (cfg && provider && model ? buildThinkingCatalog({ cfg, provider, model }) : undefined);
-  const resolveChoices = (arg: CommandArgDefinition) =>
-    resolveCommandArgChoices({
+  const argSpec = command.argsMenu;
+  for (const arg of command.args) {
+    if (argSpec !== "auto" && arg.name !== argSpec.arg) {
+      continue;
+    }
+    const choices = resolveCommandArgChoices({
       command,
       arg,
       cfg,
       provider,
       model,
+      agentId: params.session?.agentId,
+      fastAutoOnSeconds: params.fastAutoOnSeconds,
       agentRuntime,
       catalog: resolvedCatalog,
     });
-  const argSpec = command.argsMenu;
-  const argName =
-    argSpec === "auto"
-      ? command.args.find((arg) => resolveChoices(arg).length > 0)?.name
-      : argSpec.arg;
-  const arg = command.args.find((entry) => entry.name === argName);
-  if (!argName || !arg || args?.values?.[argName] != null) {
-    return null;
+    if (choices.length > 0) {
+      return args?.values?.[arg.name] == null
+        ? { arg, choices, title: argSpec !== "auto" ? argSpec.title : undefined }
+        : null;
+    }
   }
-  const choices = resolveChoices(arg);
-  if (choices.length === 0) {
-    return null;
-  }
-  return { arg, choices, title: argSpec !== "auto" ? argSpec.title : undefined };
+  return null;
 }
 
 export function formatCommandArgMenuTitle(params: {

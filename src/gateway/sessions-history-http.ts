@@ -68,6 +68,7 @@ import {
 const log = createSubsystemLogger("gateway/sessions-history-sse");
 
 const MAX_SESSION_HISTORY_LIMIT = 1000;
+const MAX_PENDING_HISTORY_STREAM_UPDATES = 32;
 type HistoryPresentation = ReturnType<typeof prepareOperatorModelPresentation>;
 
 function projectHistory(snapshot: PaginatedSessionHistory, presentation: HistoryPresentation) {
@@ -457,7 +458,7 @@ async function serveAuthorizedSessionHistory(
   const pendingStreamWork: (() => Promise<void>)[] = [];
   let streamWriteBlocked = false;
   let resumeStreamWrite: (() => void) | undefined;
-  let pendingRefresh: (() => Promise<void>) | undefined;
+  let pendingRefresh: { run: () => Promise<void>; supersedesInline: boolean } | undefined;
   const streamResources: {
     heartbeat?: ReturnType<typeof setInterval>;
     unsubscribe?: () => void;
@@ -586,9 +587,7 @@ async function serveAuthorizedSessionHistory(
         }
         await work();
         if (streamWriteBlocked && pendingStreamWork.length > 0) {
-          pendingStreamWork.length = 0;
-          pendingRefresh = undefined;
-          queueStreamRefresh();
+          queueStreamRefresh("backpressure");
         }
       }
     } catch (error) {
@@ -608,13 +607,21 @@ async function serveAuthorizedSessionHistory(
     }
   }
 
-  const queueStreamRefresh = () => {
-    if (pendingRefresh) {
+  const streamQueueIsFull = () => pendingStreamWork.length >= MAX_PENDING_HISTORY_STREAM_UPDATES;
+  const queueStreamRefresh = (
+    replacePending: "overflow" | "backpressure" | undefined = streamQueueIsFull()
+      ? "overflow"
+      : undefined,
+  ) => {
+    if (pendingRefresh && (!replacePending || pendingRefresh.supersedesInline)) {
       return;
+    }
+    if (replacePending) {
+      pendingStreamWork.length = 0;
     }
     const refresh = async () => {
       await publishStream(() => {
-        if (pendingRefresh === refresh) {
+        if (pendingRefresh?.run === refresh) {
           pendingRefresh = undefined;
         }
       });
@@ -623,7 +630,7 @@ async function serveAuthorizedSessionHistory(
         await publishStream((presentation) => writeStreamHistory(snapshot, presentation));
       }
     };
-    pendingRefresh = refresh;
+    pendingRefresh = { run: refresh, supersedesInline: replacePending === "overflow" };
     queueStreamWork(refresh);
   };
 
@@ -679,7 +686,7 @@ async function serveAuthorizedSessionHistory(
       queueStreamRefresh();
       return;
     }
-    if (streamWriteBlocked) {
+    if (streamWriteBlocked || streamQueueIsFull() || pendingRefresh?.supersedesInline) {
       queueStreamRefresh();
       return;
     }

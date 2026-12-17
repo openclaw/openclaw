@@ -1,4 +1,5 @@
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
+import { readSqliteDatabaseWriteTokenForPath } from "../../infra/sqlite-database-admission.js";
 import { WorkerTaskError } from "../../infra/worker-task-pool.js";
 import type { OpenClawAgentDatabaseExecution } from "../../state/openclaw-agent-execution-contract.js";
 import {
@@ -12,10 +13,12 @@ import {
 } from "./session-accessor.sqlite-scope.js";
 import { withSessionActorStorage } from "./session-actor-storage-acquisition.js";
 import { captureSessionActorStorageOwner } from "./session-actor-storage-binding.js";
+import { isSessionTranscriptIndexReady } from "./session-transcript-index-readiness.js";
 import { readSessionTranscriptIndexStatus } from "./session-transcript-projection-writer.js";
 import {
   isSessionTranscriptIndexReconcileRunning,
   startSessionTranscriptIndexReconcile,
+  waitForSessionTranscriptIndexReconcile,
 } from "./session-transcript-reconcile.js";
 import { validateSessionTranscriptSearchQuery } from "./session-transcript-search-policy.js";
 import {
@@ -88,7 +91,11 @@ export async function searchSessionTranscripts(
     ...(filterCandidates ? { filterCandidates: true } : {}),
   };
   let statusOwnerUnavailable = false;
-  const readIndexStatus = async (assertCurrent: () => void, signal: AbortSignal) => {
+  const readIndexStatus = async (
+    assertCurrent: () => void,
+    signal: AbortSignal,
+    searchToken: string | undefined,
+  ) => {
     if (statusOwnerUnavailable || isSessionTranscriptIndexReconcileRunning(options)) {
       return true;
     }
@@ -96,11 +103,30 @@ export async function searchSessionTranscripts(
     const deadline = AbortSignal.timeout(INDEX_STATUS_BUDGET_MS);
     const statusSignal = AbortSignal.any([signal, deadline]);
     let indexing = true;
+    let traversalLimited = false;
+    let reconcileStarted = false;
     try {
       indexing = await racePromiseWithAbortSignal(
-        () => readSessionTranscriptIndexStatus(options, assertCurrent, statusSignal),
+        () =>
+          readSessionTranscriptIndexStatus(options, assertCurrent, statusSignal, () => {
+            traversalLimited = true;
+          }),
         statusSignal,
       );
+      if (indexing && traversalLimited && searchToken !== undefined) {
+        statusSignal.throwIfAborted();
+        assertCurrent();
+        startSessionTranscriptIndexReconcile(options);
+        reconcileStarted = true;
+        await racePromiseWithAbortSignal(
+          () => waitForSessionTranscriptIndexReconcile(options),
+          statusSignal,
+        );
+        // Hits predate this check. A repair or a concurrent write cannot certify the earlier result.
+        indexing =
+          !isSessionTranscriptIndexReady(scope.path) ||
+          searchToken !== readSqliteDatabaseWriteTokenForPath(scope.path);
+      }
     } catch {
       if (!deadline.aborted) {
         signal.throwIfAborted();
@@ -112,7 +138,7 @@ export async function searchSessionTranscripts(
     }
     signal.throwIfAborted();
     assertCurrent();
-    if (indexing) {
+    if (indexing && !reconcileStarted) {
       startSessionTranscriptIndexReconcile(options);
     }
     return indexing;
@@ -132,9 +158,10 @@ export async function searchSessionTranscripts(
     return await withSessionHistoryWorkerDatabase(
       options,
       async (owner) => {
+        const searchToken = readSqliteDatabaseWriteTokenForPath(scope.path);
         const result = await owner.searchTranscripts(
           request,
-          (signal) => readIndexStatus(owner.assertCurrent, signal),
+          (signal) => readIndexStatus(owner.assertCurrent, signal, searchToken),
           filterCandidates,
           timing
             ? () => {
