@@ -19,6 +19,7 @@ import {
 } from "../agents/workspace-state-store.js";
 import { removeCompletionRegistrations } from "../cli/completion-runtime.js";
 import { resolveGatewayLockDir, resolveStateDir } from "../config/paths.js";
+import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage, isMissingPathError } from "../infra/errors.js";
 import { movePathToTrash } from "../infra/fs-safe.js";
@@ -1369,6 +1370,31 @@ export async function removeAgentSessions(
   );
 }
 
+function resolvePreservedCredentialConflict(
+  cleanup: AgentSessionCleanup & Pick<CleanupResolvedPaths, "oauthDir">,
+  credentialsEntry: string,
+): { kind: "workspace" | "agent database"; path: string } | undefined {
+  const credentials = resolveIdentityPathViaExistingAncestorSync(credentialsEntry);
+  const workspace = [
+    ...new Set(
+      listAgentIds(cleanup.cfg).map((agentId) =>
+        resolveAgentWorkspaceDir(cleanup.cfg, agentId, cleanup.env),
+      ),
+    ),
+  ].find((dir) =>
+    isCleanupEntryInside(credentials, resolveIdentityPathViaExistingAncestorSync(dir)),
+  );
+  if (workspace) {
+    return { kind: "workspace", path: workspace };
+  }
+  const database = resolveConfiguredAgentDatabaseCandidatePaths(cleanup.cfg, {
+    env: cleanup.env ?? process.env,
+  }).find((file) =>
+    isCleanupEntryInside(credentials, resolveIdentityPathViaExistingAncestorSync(file)),
+  );
+  return database ? { kind: "agent database", path: database } : undefined;
+}
+
 export async function removeConfigCredentialsAndSessions(
   cleanup: AgentSessionCleanup & Pick<CleanupResolvedPaths, "oauthDir">,
   runtime: RuntimeEnv,
@@ -1378,6 +1404,37 @@ export async function removeConfigCredentialsAndSessions(
     const lockPaths = lock ? await resolveStateCleanupLockPaths(lock) : [];
     let removed = true;
     const skippedPaths = skipped.map((db) => db.path);
+    const targets = await Promise.all(
+      [cleanup.configPath, cleanup.oauthDir].map(
+        async (target): Promise<{ target: string; entry?: string; error?: unknown }> => {
+          if (!lock) {
+            return { target, entry: target };
+          }
+          try {
+            const entry = (await resolveLinkedCleanupEntry(target, lockPaths))?.entry ?? target;
+            if (
+              skippedPaths.some((db) =>
+                isPathInside(entry, resolveIdentityPathViaExistingAncestorSync(db)),
+              )
+            ) {
+              throw new Error("The path contains a database selected to be kept.");
+            }
+            return { target, entry };
+          } catch (error) {
+            return { target, error };
+          }
+        },
+      ),
+    );
+    const credentials = targets[1]!;
+    if (credentials.entry !== undefined) {
+      const conflict = resolvePreservedCredentialConflict(cleanup, credentials.entry);
+      if (conflict) {
+        throw new Error(
+          `Cannot remove credentials at ${shortenHomeInString(cleanup.oauthDir)} because it contains a preserved ${conflict.kind}: ${shortenHomeInString(conflict.path)}. Select a separate credentials directory and retry.`,
+        );
+      }
+    }
     if (!skipped.some((db) => db.kind === "state")) {
       try {
         await removeAgentSessionStores(cleanup.cfg, runtime, dryRun, skippedPaths, cleanup.env);
@@ -1386,30 +1443,22 @@ export async function removeConfigCredentialsAndSessions(
         removed = false;
       }
     }
-    for (const target of [cleanup.configPath, cleanup.oauthDir]) {
-      let entry = target;
+    for (const item of targets) {
+      if (item.error !== undefined || item.entry === undefined) {
+        runtime.error(
+          `Failed to remove ${shortenHomeInString(item.target)}: ${String(item.error)}`,
+        );
+        removed = false;
+        continue;
+      }
       if (lock) {
-        try {
-          entry = (await resolveLinkedCleanupEntry(target, lockPaths))?.entry ?? target;
-          if (
-            skippedPaths.some((db) =>
-              isPathInside(entry, resolveIdentityPathViaExistingAncestorSync(db)),
-            )
-          ) {
-            throw new Error("The path contains a database selected to be kept.");
-          }
-        } catch (error) {
-          runtime.error(`Failed to remove ${shortenHomeInString(target)}: ${String(error)}`);
-          removed = false;
-          continue;
-        }
         lock.assertCurrent();
       }
-      const result = await removePath(entry, runtime, {
+      const result = await removePath(item.entry, runtime, {
         dryRun,
-        label: target,
+        label: item.target,
         env: cleanup.env,
-        configFile: target === cleanup.configPath,
+        configFile: item.target === cleanup.configPath,
       });
       removed &&= result.ok;
     }

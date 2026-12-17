@@ -518,4 +518,51 @@ describe("reset canonical sessions", () => {
       await expectFileText(collisionPath, "unrelated file prevented archive publication");
       await expectMissing(state.configPath, path.dirname(credentialsPath));
     }));
+
+  it.each(["workspace", "database"] as const)(
+    "refuses a credentials directory containing a preserved %s before removing anything",
+    (kind) =>
+      withOpenClawTestState({ layout: "split", scenario: "minimal" }, async (state) => {
+        const project = state.statePath("project");
+        const workspace = path.join(project, "workspace");
+        const workspaceFile = await state.writeText("project/workspace/notes.md", "keep workspace");
+        await state.writeConfig({ agents: { entries: { main: { workspace } } } });
+        const config = await fs.readFile(state.configPath, "utf8");
+        if (kind === "database") {
+          await replaceSessionEntry(sessionScope(state), {
+            sessionId: "keep-database",
+            updatedAt: Date.now(),
+          });
+          await closeOpenClawAgentDatabaseByPathAsync(sessionScope(state).storePath, "main");
+        }
+        const credentials = kind === "database" ? state.statePath("agents") : project;
+        const { runtime, error } = silentRuntime();
+
+        await withEnvAsync({ OPENCLAW_OAUTH_DIR: credentials }, async () => {
+          await expect(reset(runtime, true)).rejects.toMatchObject({
+            name: "ExitError",
+            code: 1,
+          });
+          await expect(reset(runtime)).rejects.toMatchObject({ name: "ExitError", code: 1 });
+        });
+
+        const preserved =
+          kind === "database"
+            ? "contains a preserved agent database"
+            : "contains a preserved workspace";
+        expect(error).toHaveBeenCalledWith(expect.stringContaining(preserved));
+        expect(error).toHaveBeenCalledWith(
+          expect.stringContaining("Select a separate credentials directory"),
+        );
+        expect(error).not.toHaveBeenCalledWith(expect.stringContaining("Failed to reset"));
+        await expectFileText(workspaceFile, "keep workspace");
+        await expectFileText(state.configPath, config);
+        if (kind === "database") {
+          expect(loadSessionEntry(sessionScope(state))).toMatchObject({
+            sessionId: "keep-database",
+          });
+        }
+        await fs.access(credentials);
+      }),
+  );
 });
