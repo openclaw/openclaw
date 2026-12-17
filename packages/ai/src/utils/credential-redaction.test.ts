@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { expect, it, vi } from "vitest";
 import {
   projectPreparedDiagnosticValue as projectPrepared,
@@ -7,20 +8,26 @@ import {
 } from "./credential-redaction.js";
 
 it("bounds rejection of a padded unsupported annotation", () => {
+  const loaderPath = fileURLToPath(new URL("../../../../scripts/tsx.mjs", import.meta.url));
+  const sourceUrl = new URL("./credential-redaction.ts", import.meta.url).href;
   const script = `
-    import { projectDiagnosticValue } from "@openclaw/ai/diagnostics";
+    import { projectDiagnosticValue } from ${JSON.stringify(sourceUrl)};
     const input = "class State(NamedTuple):\\n    token: int" + " ".repeat(10_000) + "# rejected-tail";
     const result = projectDiagnosticValue(input, { unbounded: true });
     process.stdout.write(typeof result === "string" && !result.includes("rejected-tail") ? "masked" : "failed");
   `;
-  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
-    encoding: "utf8",
-    timeout: 2_000,
-  });
+  const result = spawnSync(
+    process.execPath,
+    ["--import", loaderPath, "--input-type=module", "-e", script],
+    {
+      encoding: "utf8",
+      timeout: 5_000,
+    },
+  );
   expect(result.error).toBeUndefined();
-  expect(result.status).toBe(0);
+  expect(result.status, result.stderr).toBe(0);
   expect(result.stdout).toBe("masked");
-});
+}, 10_000);
 
 it("bounds source-context scans across a long computed mapping line", () => {
   const input = `return [${Array.from({ length: 1_000 }, () => '{"token": lexicon.tokens[index]}').join(",")}]`;

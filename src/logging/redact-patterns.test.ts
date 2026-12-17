@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { compileConfigRegex } from "../security/config-regex.js";
 import * as loggingConfig from "./config.js";
@@ -11,6 +13,28 @@ import {
 } from "./redact.js";
 
 describe("default pattern table", () => {
+  it("bounds comparison checks across padded input", () => {
+    const loaderPath = fileURLToPath(new URL("../../scripts/tsx.mjs", import.meta.url));
+    const sourceUrl = new URL("./redact.ts", import.meta.url).href;
+    const script = `
+      import { redactSensitiveText } from ${JSON.stringify(sourceUrl)};
+      const input = " ".repeat(128 * 1_024) + "token = opaque-padded-credential";
+      const output = redactSensitiveText(input, { mode: "tools" });
+      process.stdout.write(output.includes("opaque-padded-credential") ? "failed" : "masked");
+    `;
+    const result = spawnSync(
+      process.execPath,
+      ["--import", loaderPath, "--input-type=module", "-e", script],
+      {
+        encoding: "utf8",
+        timeout: 5_000,
+      },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("masked");
+  }, 10_000);
+
   it.each(["\n", "\r\n"])("bounds line scans across repeated assignments with %j", (newline) => {
     for (const line of [
       "token = opaque-credential-1234567890",
