@@ -1665,6 +1665,38 @@ describe("chat state render lifecycle", () => {
       }
     },
   );
+
+  it("keeps a pending draft save on its debounce timer when a tool result arrives", () => {
+    vi.useFakeTimers();
+    const { controller, dispose } = createOwner(createRenderer());
+    const renderLifecycle = controller.createRenderLifecycle();
+    const state = createPageState(createChatPageStateContext(), renderLifecycle, {
+      sessionKey: "agent:main:current",
+      dispatchEvent: () => true,
+    });
+    vi.stubGlobal("sessionStorage", createStorageMock());
+    try {
+      controller.attach(state);
+      controller.composerPersistence.start();
+      state.handleChatDraftChange("partial follow-up", []);
+
+      // A tool result for the active run republishes structural presentation changes.
+      chatRunPresentation(state).publishToolMessages(
+        [{ runId: "run-1", toolCallId: "call-1", __openclawToolStreamResultReceived: true }],
+        true,
+        ["run-1:call-1"],
+      );
+      expect(loadChatComposerState(state, state.sessionKey).snapshot?.draft ?? "").toBe("");
+
+      vi.advanceTimersByTime(200);
+      expect(loadChatComposerState(state, state.sessionKey).snapshot?.draft).toBe(
+        "partial follow-up",
+      );
+    } finally {
+      dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("session pull request refresh", () => {
