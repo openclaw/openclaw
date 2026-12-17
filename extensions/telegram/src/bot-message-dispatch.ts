@@ -526,7 +526,12 @@ export const dispatchTelegramMessage = async (
 
   const scheduleDmTopicLabel = () => {
     const sessionKey = dispatchContext.ctxPayload.SessionKey;
-    if (!sessionKey || !isDmTopic || !shouldLabelDmTopic || dispatchContext.ctxPayload.CommandSource) {
+    if (
+      !sessionKey ||
+      !isDmTopic ||
+      !shouldLabelDmTopic ||
+      dispatchContext.ctxPayload.CommandSource
+    ) {
       return;
     }
     const { RawBody, BodyForAgent, Body, media } = dispatchContext.ctxPayload;

@@ -346,7 +346,9 @@ describeTelegramDispatch("DM topic label recovery", () => {
         }),
       );
       expect(context.turn.recordInboundSession).not.toHaveBeenCalledWith(
-        expect.objectContaining({ ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }) }),
+        expect.objectContaining({
+          ctx: expect.objectContaining({ ThreadLabel: "Invoice review" }),
+        }),
       );
       expect(persist).toHaveBeenCalledOnce();
       expect(edit).toHaveBeenCalledOnce();
