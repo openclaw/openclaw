@@ -155,6 +155,29 @@ describe("telegram message cache", () => {
     ]);
   });
 
+  it("keeps DM topic confirmation on the edited message without lending it to a quote", async () => {
+    const thread = { scope: "dm", id: 77 } as const;
+    const quote = message(7, "Ada", { message_thread_id: thread.id, text: "Earlier" });
+    await record(botMessage(8, "Sent", { message_thread_id: thread.id, reply_to_message: quote }), {
+      providerObservedThread: thread,
+      confirmedDmTopic: true,
+    });
+    await record(botMessage(8, "Edited", { message_thread_id: thread.id, edit_date: 1_736_380_720 }), {
+      providerObservedThread: thread,
+    });
+    const edited = await reloadGet("8");
+    expect(edited?.threadBinding?.confirmedDmTopic).toBe(true);
+    expect(edited?.sourceMessage.is_topic_message).toBeUndefined();
+    expect(edited?.body).toBe("Edited");
+    const quoted = await get("7");
+    expect(quoted?.threadId).toBe("77");
+    expect(quoted?.threadBinding?.confirmedDmTopic).toBeUndefined();
+    await record(botMessage(8, "Moved", { message_thread_id: 88, edit_date: 1_736_380_721 }), {
+      providerObservedThread: { scope: "dm", id: 88 },
+    });
+    expect((await reloadGet("8"))?.threadBinding?.confirmedDmTopic).toBeUndefined();
+  });
+
   it("prefers exact stored ancestors over stale embedded content and topic metadata", async () => {
     await record(
       message(8, "Ada", {

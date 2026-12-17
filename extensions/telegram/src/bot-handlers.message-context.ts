@@ -322,7 +322,13 @@ export function createTelegramMessageContextRuntime({
     });
     const threadSpec = resolveProviderObservedTelegramThreadSpec(node);
     return threadSpec
-      ? { threadSpec, isTopicMessage: node?.sourceMessage?.is_topic_message === true }
+      ? {
+          threadSpec,
+          isTopicMessage:
+            threadSpec.scope === "dm"
+              ? node?.threadBinding?.confirmedDmTopic === true
+              : node?.sourceMessage?.is_topic_message === true,
+        }
       : undefined;
   };
 
