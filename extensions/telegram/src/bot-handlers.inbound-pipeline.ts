@@ -223,7 +223,10 @@ export function createTelegramInboundPipeline({
           ? threadSpec.id
           : undefined;
 
-      const messageText = getTelegramTextParts(normalizedMsg).text;
+      // Forwarded text is someone else's: it never stops, steers or jumps the sender's queue.
+      const messageText = normalizedMsg.forward_origin
+        ? ""
+        : getTelegramTextParts(normalizedMsg).text;
       const botUsername = syntheticContext.me?.username;
       const isAbortControlMessage = isAbortRequestText(messageText, { botUsername });
       const bypassTextBuffer =
@@ -479,7 +482,12 @@ export function createTelegramInboundPipeline({
       dmAccess: "silent",
     });
     if (gate.allowed) {
-      await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
+      await recordMessageForReplyChain(
+        normalizedMsg,
+        gate.context.threadSpec,
+        botUserId,
+        normalizedMsg.chat.type === "private" ? updateId : undefined,
+      );
       if (typeof updateId === "number") {
         emitTelegramLiveLocationMessageHook({
           accountId,

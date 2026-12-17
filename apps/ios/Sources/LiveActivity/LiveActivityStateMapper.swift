@@ -27,7 +27,11 @@ struct LiveActivityTurnInput: Equatable {
 
     /// The session has something to show: work, a request or running subagents.
     var isBusy: Bool {
-        self.turn.isActive || self.turn.workingSubagents > 0 || self.approval != nil || self.turn.question != nil
+        self.hasWork || self.turn.question != nil
+    }
+
+    var hasWork: Bool {
+        self.turn.isActive || self.turn.workingSubagents > 0 || self.approval != nil
     }
 }
 
@@ -78,7 +82,7 @@ struct LiveActivityTurnTracker: Equatable {
                 self.busyReplyID = turn.lastReplyID
             }
             self.terminal = nil
-            self.busySessionKey = turn.sessionKey
+            self.busySessionKey = input.hasWork || self.busySessionKey == turn.sessionKey ? turn.sessionKey : nil
             self.busyCaption = LiveActivityStateMapper.caption(turn: turn, identity: identity)
             return
         }

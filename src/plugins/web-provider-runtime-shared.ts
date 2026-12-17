@@ -11,6 +11,7 @@ import {
   normalizePluginsConfig,
   resolveEffectivePluginActivationState,
 } from "./config-state.js";
+import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { createInstalledPluginEnabledPredicate } from "./installed-plugin-index.js";
 import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader.js";
@@ -170,8 +171,24 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     );
   }
 
-  const { config, activationSourceConfig, autoEnabledReasons, manifestRecords } =
-    deps.resolveBundledResolutionConfig({ ...params, workspaceDir, env });
+  const generationRegistry = getPluginRuntimeGenerationRegistry();
+  const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
+  const maySupplement =
+    params.onlyPluginIds !== undefined || params.includeUnloadedCandidates === true;
+  const activation =
+    generationRegistry && !current && !maySupplement && params.config?.plugins?.allow === undefined
+      ? undefined
+      : deps.resolveBundledResolutionConfig({ ...params, workspaceDir, env });
+  const { config, activationSourceConfig, autoEnabledReasons } = activation ?? {};
+  const manifestRecords = activation
+    ? activation.manifestRecords
+    : (params.manifestRecords ??
+      getCurrentPluginMetadataSnapshot({
+        config: params.config,
+        env,
+        workspaceDir,
+        allowWorkspaceScopedSnapshot: true,
+      })?.plugins);
   const discoveredPluginIds = normalizePluginIdScope(
     deps.resolveCandidatePluginIds({
       config: params.config,
@@ -200,19 +217,12 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     params.sandboxed === true
       ? candidatePluginIds
       : undefined;
-  const generationRegistry = getPluginRuntimeGenerationRegistry();
   const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-  const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
   if (!current && generationRegistry) {
     const committed = getPluginRuntimeLoadContext(generationRegistry);
     const sameWorkspace =
       params.workspaceDir === undefined || params.workspaceDir === committed?.workspaceDir;
-    if (
-      committed &&
-      sameWorkspace &&
-      candidatePluginIds &&
-      (params.onlyPluginIds || params.includeUnloadedCandidates)
-    ) {
+    if (committed && sameWorkspace && candidatePluginIds && maySupplement) {
       const supplemented = supplementGenerationProviders({
         params,
         deps,

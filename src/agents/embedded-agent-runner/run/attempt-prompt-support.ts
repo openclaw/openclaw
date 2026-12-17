@@ -49,6 +49,7 @@ export function createPromptBuildToolPolicy<
     Parameters<typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>>[0],
     "baseline" | "toolsAllow"
   > & {
+    onToolsAllow?: (toolsAllow: string[] | undefined) => void;
     onApplied?: (
       surface: ReturnType<
         typeof applyPromptBuildToolsAllow<TEffectiveTool, TUncompactedTool, TTool>
@@ -87,6 +88,7 @@ export function createPromptBuildToolPolicy<
     const modelFacingToolsBefore = current.effectiveTools.length;
     toolsAllow = nextToolsAllow;
     decisionPruned = pruneForDecision;
+    params.onToolsAllow?.(nextToolsAllow);
     const applied = applyCurrent();
     if (decisionPruned) {
       logDecisionToolPrefilter({

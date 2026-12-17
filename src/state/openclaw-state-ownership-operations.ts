@@ -12,7 +12,6 @@ import {
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
-import { assertSqliteIntegrity } from "../infra/sqlite-integrity.js";
 import {
   OpenClawStateOwnershipMetadataError,
   runWithSqliteCleanup,
@@ -115,7 +114,6 @@ function repairMalformedOwnershipClaim(
   let walMaintenance: SqliteWalMaintenance | undefined;
   try {
     database.exec(`PRAGMA busy_timeout = ${OPENCLAW_SQLITE_BUSY_TIMEOUT_MS};`);
-    assertSqliteIntegrity(database, databasePath);
     assertOpenClawStateDatabaseForMaintenance(database, { pathname: databasePath });
     walMaintenance =
       existing?.walMaintenance ??

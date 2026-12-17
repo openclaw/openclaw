@@ -15,7 +15,7 @@ import {
 import { createTranscriptPluginCards, TranscriptPluginCards } from "./chat-clawhub-card-updates.ts";
 import { ChatClawHubCard } from "./chat-clawhub-card.tsx";
 
-function setup() {
+function setup(lazy = false) {
   const recommendation = {
     type: "clawhub",
     kind: "plugin",
@@ -23,6 +23,7 @@ function setup() {
     name: "Calendar",
     official: true,
     installed: false,
+    ...(lazy ? { loadOn: "interaction" as const } : {}),
   } as const;
   const detail = (installed: boolean, official = true) => ({
     plugin: {
@@ -155,5 +156,22 @@ it("rechecks official installation on return and retires clicks on permission lo
   expect(request.mock.calls.map(([method]) => method)).toEqual(
     Array(3).fill("plugins.catalog.get"),
   );
+  view.unmount();
+});
+
+it("keeps a clicked welcome card on live status when it returns to view", async () => {
+  const { show, hide, view, button, request } = setup(true);
+  show();
+  await waitForSolid(() => expect(button("install")).not.toBeNull());
+  expect(request).not.toHaveBeenCalled();
+  button("install")!.click();
+  await waitForSolid(() => expect(button("manage")).not.toBeNull());
+  hide();
+  show();
+  await waitForSolid(() => expect(button("manage")).not.toBeNull());
+  expect(button("install")).toBeNull();
+  hide();
+  show("other");
+  await waitForSolid(() => expect(button("install")).not.toBeNull());
   view.unmount();
 });

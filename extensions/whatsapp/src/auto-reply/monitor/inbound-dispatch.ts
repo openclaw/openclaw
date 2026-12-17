@@ -21,7 +21,7 @@ import { resolveOutboundMediaAccessForConfig } from "openclaw/plugin-sdk/outboun
 import { buildInboundHistoryFromEntries } from "openclaw/plugin-sdk/reply-history";
 import { copyReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload";
 import type { FinalizedMsgContext, ReplyDispatchKind } from "openclaw/plugin-sdk/reply-runtime";
-import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { isRecord, normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
   type WhatsAppReplyContext,
   getMentionIdentities,
@@ -74,6 +74,7 @@ type VisibleReplyTarget = Partial<WhatsAppReplyContext>;
 
 type SenderContext = {
   id?: string;
+  aliases?: string[];
   name?: string;
   e164?: string;
 };
@@ -242,6 +243,10 @@ export async function prepareWhatsAppInboundContext(params: {
       : undefined;
   const quotedContact = params.visibleReplyTo?.contact;
   const currentContext = params.msg.payload.channelStructuredContext;
+  const isSelf = params.msg.platform.fromMe === true;
+  const senderName = normalizeOptionalString(params.sender.name);
+  const conversationLabel =
+    conversationKind === "direct" && !isSelf ? (senderName ?? conversationId) : conversationId;
   const inbound = {
     channelIngress,
     channel: "whatsapp",
@@ -272,13 +277,14 @@ export async function prepareWhatsAppInboundContext(params: {
     from: conversationId,
     sender: {
       id: params.sender.id ?? params.sender.e164,
+      aliases: params.sender.aliases,
       name: params.sender.name,
-      isSelf: params.msg.platform.fromMe === true,
+      isSelf,
     },
     conversation: {
       kind: conversationKind,
       id: conversationId,
-      label: conversationId,
+      label: conversationLabel,
     },
     route: {
       agentId: params.route.agentId,

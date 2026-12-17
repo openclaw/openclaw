@@ -20,6 +20,7 @@ const responseMethods = [
   "chat.startup",
   "models.authStatus",
   "models.list",
+  "openclaw.setup.welcome.start",
   "sessions.describe",
   "sessions.list",
   "sessions.patch",

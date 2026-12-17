@@ -644,6 +644,11 @@ extension OpenClawChatViewModel {
             await self.cancelOutboxSessionMutation(initiatingSession)
             return
         }
+        #if os(iOS)
+        let rewind = self.pendingRewind ?? PendingRewind()
+        rewind.inFlight += 1
+        self.pendingRewind = rewind
+        #endif
         do {
             self.invalidateHistoryCursor(replacingCanonicalHistory: true)
             let result = try await self.transport.rewindSession(
@@ -672,7 +677,7 @@ extension OpenClawChatViewModel {
                     branchingUnsupported: false)
                 return
             }
-            await self.refreshSessionBranches(confirmingBranchChange: true)
+            await self.finishRewindRefresh(historyRequest, ownsMutation: true)
         } catch {
             await self.cancelOutboxSessionMutation(initiatingSession)
             guard self.isCurrentSession(initiatingSession) else { return }
@@ -680,6 +685,46 @@ extension OpenClawChatViewModel {
             chatSessionActionsLogger.error(
                 "sessions.rewind failed \(error.localizedDescription, privacy: .public)")
         }
+        #if os(iOS)
+        rewind.inFlight -= 1
+        await self.reconcileRewindNotifications(rewind, for: initiatingSession)
+        #endif
+    }
+
+    #if os(iOS)
+    func reconcileRewindNotifications(_ rewind: PendingRewind, for session: SessionSnapshot) async {
+        while rewind.inFlight == 0, self.isCurrentSession(session), self.pendingRewind === rewind {
+            guard rewind.revisions.contains(where: { $0 != self.appliedRewindRevision }) else {
+                self.pendingRewind = nil
+                return
+            }
+            let revisions = rewind.revisions
+            rewind.revisions.removeAll()
+            rewind.inFlight += 1
+            let refresh = self.refreshAfterSessionCut(branchSwitch: false)
+            let generation = self.historyCursorGeneration
+            await refresh.value
+            rewind.inFlight -= 1
+            if self.historyCursorGeneration != generation { rewind.revisions.formUnion(revisions) }
+        }
+    }
+    #endif
+
+    func finishRewindRefresh(_ request: HistoryRequest, ownsMutation: Bool = false) async {
+        #if os(iOS)
+        let generation = self.historyCursorGeneration
+        guard ownsMutation || request.cursorGeneration == generation else { return }
+        let rewind = self.pendingRewind
+        let revision = rewind?.historyRevision
+        if await self.refreshSessionBranches(confirmingBranchChange: true), let revision {
+            rewind?.revisions.remove(revision)
+            if self.pendingRewind === rewind, generation == self.historyCursorGeneration {
+                self.appliedRewindRevision = revision
+            }
+        }
+        #else
+        await self.refreshSessionBranches(confirmingBranchChange: true)
+        #endif
     }
 
     @discardableResult
@@ -769,6 +814,12 @@ extension OpenClawChatViewModel {
                           session,
                           activeLeafEntryID: activeLeafEntryID)
                 else {
+                    #if os(iOS)
+                    if !self.historyRequiresCanonicalReplacement, !response.branches.contains(where: \.active) {
+                        self.sessionBranches = response.branches
+                        self.appliedRewindRevision = self.pendingRewind?.historyRevision
+                    }
+                    #endif
                     await self.recoverOutboxAfterSessionMutationRefreshFailure(
                         session,
                         branchingUnsupported: false)
@@ -1179,19 +1230,6 @@ extension OpenClawChatViewModel {
     public var isNewChatDraft: Bool {
         self.newChatDraft?.key == self.sessionKey &&
             !self.messages.contains(where: { $0.role == "user" })
-    }
-
-    @discardableResult
-    public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
-        guard !self.isCreatingSession, self.canCreateSessionForImmediateSwitch() else { return false }
-        let preservedInput = self.isNewChatDraft && agentID != nil ? self.input : nil
-        let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
-            ?? self.selectedAgentID
-        let key = self.generatedNewSessionKey(agentID: agentID)
-        self.newChatDraft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
-        self.switchSession(to: key)
-        if self.sessionKey == key, let preservedInput { self.input = preservedInput }
-        return self.sessionKey == key
     }
 
     func newChatDraftSettingsLease(for target: ModelPatchTarget) -> OpenClawChatSessionSettingsRouteLease? {

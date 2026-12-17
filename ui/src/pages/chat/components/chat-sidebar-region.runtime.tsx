@@ -199,9 +199,11 @@ function Region(props: RegionProps, host: RegionElement) {
     const hosted = readRegionHostedTabs(host, active);
     const hostedTabId = hosted?.activeHostedTabId;
     if (hosted && hostedTabId && hosted.hostedTabs.some((tab) => tab.id === hostedTabId)) {
-      await hosted.closeHostedTab(hostedTabId);
+      const closed = await hosted.closeHostedTab(hostedTabId);
       await host.updateComplete;
       if (
+        closed !== false &&
+        closed !== "verified" &&
         (props.presentation === "desktop" || props.mobileHost) &&
         isCurrentClose() &&
         sidebarActivePanel(props.layout)?.id === active.id &&

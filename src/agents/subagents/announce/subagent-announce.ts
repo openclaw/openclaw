@@ -33,7 +33,7 @@ import {
   SUBAGENT_COMPLETION_OUTCOME_INSTRUCTION,
 } from "../completion/subagent-completion-instructions.js";
 import { subagentWorkerOutcomeStatus } from "../registry/subagent-lifecycle-events.js";
-import { describeEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
+import { describeReadyEndedSubagentCommands } from "../registry/subagent-registry-execution-cleanup.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import {
   countPendingDescendantRuns,
@@ -437,7 +437,7 @@ async function runSubagentAnnounceFlowBound(
           });
     const childStatsAllowed = (await prepareChildSessionEffects()) && childSessionEffectsAllowed();
     const leftoverCommands = childStatsAllowed
-      ? describeEndedSubagentCommands(params.childSessionKey, params.childAgentId)
+      ? describeReadyEndedSubagentCommands(subagentRuns.get(params.childRunId))
       : undefined;
     const statsLine =
       [

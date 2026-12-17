@@ -11,6 +11,7 @@ import {
   runWithDiagnosticTraceContext,
 } from "../../infra/diagnostic-trace-context.js";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import {
   bindTurnObjectScope,
   registerTurnObject,
@@ -22,9 +23,11 @@ import {
   assertOperatorAccessProgramAllowed,
   assertOperatorModelAllowed,
   bindOperatorModelExecution,
+  readRunExecutionGrant,
   readRunOperatorAuthority,
   resolveAdmittedRunActiveAssertion,
 } from "../admitted-run-context.js";
+import { narrowToolsAllowToSenderCeiling } from "../agent-command-execution-identity.js";
 import { projectAgentRunAttemptTerminal } from "../agent-run-terminal-outcome.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import {
@@ -355,6 +358,9 @@ export async function runAgentHarnessAttempt(
               params.cyberAccessProgram,
             );
           }
+          if (!selection.builtIn) {
+            await scheduledNoticePrompt(internalParams.runId)?.();
+          }
           if (isAgentHarnessV3(harness)) {
             return harness.runAttempt(attempt);
           }
@@ -438,6 +444,11 @@ export async function runAgentHarnessAttempt(
     systemAgentTool: _systemAgentTool,
     ...attemptParams
   } = internalParams;
+  // A plugin harness runs native tools under the session's own mode, so every sender ceiling
+  // holds to the read-only allowlist there.
+  if (!selection.builtIn && readRunExecutionGrant(attemptParams)?.permissionCeiling) {
+    attemptParams.toolsAllow = narrowToolsAllowToSenderCeiling(attemptParams.toolsAllow);
+  }
   const pluginAttempt = await withoutInternalHarnessAuthority(
     attemptParams,
     harness,
@@ -735,7 +746,10 @@ async function withoutInternalHarnessAuthority(
   params: import("./types.js").AgentHarnessAttemptParamsV3;
   closeHostCapabilities: () => void;
   setInputAttachmentReadAllowed: (allowed: boolean) => void;
-  setToolPolicyScope: (scope: "conversation" | "turn" | undefined) => void;
+  setToolPolicyScope: (
+    scope: "conversation" | "turn" | undefined,
+    sessionEventSteerEligible?: boolean,
+  ) => void;
   runWithHostScope: <T>(run: () => Promise<T>) => Promise<T>;
 }> {
   if (builtIn) {

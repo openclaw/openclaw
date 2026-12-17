@@ -1,10 +1,16 @@
+import fs from "node:fs/promises";
+import { Command } from "commander";
 import { expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { captureStdout } from "../../cli/program/program.test-helpers.js";
+import { registerTranscriptsCli } from "../../cli/program/register.transcripts.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { sendAuthorizationRequest } from "../../gateway/server-methods.authorization.test-support.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
+import { prepareUserProfileCatalogForTest } from "../../test-utils/user-profile-catalog.js";
 import { createTranscriptsAutoStartService } from "../../transcripts/auto-start.js";
 import { activeSessions } from "../../transcripts/capture-startup.js";
 import { createTranscriptSessionId } from "../../transcripts/capture.js";
@@ -14,6 +20,8 @@ import type {
   TranscriptOccupancyWatchRequest,
   TranscriptStartRequest,
 } from "../../transcripts/provider-types.js";
+import { transcriptSessionSelector } from "../../transcripts/store.js";
+import type { TranscriptSessionDescriptor } from "../../transcripts/types.js";
 import {
   captureFixture,
   type AutoStarts,
@@ -152,6 +160,43 @@ it("does not reopen a newest legacy capture or fall back to older generated hist
   });
 });
 
+async function expectResumedMeetingReaders(original: TranscriptSessionDescriptor) {
+  const selector = transcriptSessionSelector(original);
+  const session = {
+    selector,
+    sessionId: original.sessionId,
+    title: "Original meeting",
+    startedAt: original.startedAt,
+  };
+  const utterances = [{ text: "Before restart" }, { text: "After restart" }];
+  using _ = { [Symbol.dispose]: (await prepareUserProfileCatalogForTest()).release };
+  const respond = await sendAuthorizationRequest(
+    "transcripts.get",
+    { selector, includeUtterances: true },
+    { scopes: ["operator.read"] },
+  );
+  expect(respond).toHaveBeenCalledTimes(1);
+  const [ok, result] = respond.mock.calls[0]!;
+  expect(ok).toBe(true);
+  expect(result).toMatchObject({ session, utterances });
+
+  const cli = (...args: string[]) =>
+    captureStdout(async () => {
+      const program = new Command().name("openclaw");
+      registerTranscriptsCli(program);
+      await program.parseAsync(["transcripts", ...args], { from: "user" });
+    });
+  expect(JSON.parse(await cli("list", "--json"))).toMatchObject([session]);
+  const transcriptPath = (await cli("path", selector, "--transcript")).trim();
+  const jsonl = await fs.readFile(transcriptPath, "utf8");
+  expect(
+    jsonl
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line)),
+  ).toMatchObject(utterances);
+}
+
 it.each(["agent reassignment", "gateway restart"] as const)(
   "preserves admitted history through %s",
   async (change) => {
@@ -218,6 +263,7 @@ it.each(["agent reassignment", "gateway restart"] as const)(
               summary: { transcript: ["Before restart", "After restart"] },
             });
             expect(h.unwatch).toHaveBeenCalledTimes(2);
+            await expectResumedMeetingReaders(original.session);
           }
         } finally {
           await second.stop();

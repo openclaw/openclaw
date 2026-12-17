@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveGatewayRestartDeferralTimeoutMs } from "../infra/restart-budget.js";
 import {
   deferGatewayRestartUntilIdle,
+  type GatewayRestartEmitter,
   type RestartDeferralHandle,
   setGatewayRestartPolicy,
 } from "../infra/restart.js";
@@ -150,6 +151,17 @@ class GatewayRestartTransaction {
       return false;
     }
     const requestRecoveryRestart = params.requestRecoveryRestart;
+    const emitRestart: GatewayRestartEmitter = (...args) => {
+      const result = requestRecoveryRestart(...args);
+      if (result.status === "failed") {
+        params.logReload.warn(
+          "gateway restart recovery emission failed; reapply the config or restart the Gateway manually",
+        );
+      } else if (result.status === "coalesced") {
+        params.logReload.info("gateway restart already scheduled; skipping duplicate signal");
+      }
+      return result;
+    };
     let emissionPrepared = true;
     let preparing = false;
     const prepareForEmit = async () => {
@@ -209,13 +221,10 @@ class GatewayRestartTransaction {
               );
               return { status: "failed" };
             }
-            const emitResult = requestRecoveryRestart(resolvedReason, intent);
+            const emitResult = emitRestart(resolvedReason, intent);
             if (emitResult.status === "failed") {
               operation.state = "rejected";
-              params.logReload.warn(
-                "gateway restart recovery emission failed; reapply the config or restart the Gateway manually",
-              );
-            } else {
+            } else if (emitResult.status === "emitted" && !intent?.force) {
               params.logReload.info("all operations and replies completed; restarting gateway now");
             }
             return emitResult;
@@ -246,15 +255,8 @@ class GatewayRestartTransaction {
       return true;
     }
     params.logReload.warn(`config change requires gateway restart (${reasons})`);
-    const emitResult = requestRecoveryRestart(restartReason);
-    if (emitResult.status === "failed") {
-      params.logReload.warn(
-        "gateway restart recovery emission failed; reapply the config or restart the Gateway manually",
-      );
+    if (emitRestart(restartReason).status === "failed") {
       return false;
-    }
-    if (emitResult.status === "coalesced") {
-      params.logReload.info("gateway restart already scheduled; skipping duplicate signal");
     }
     setGatewayRestartPolicy({ allowExternal: isRestartEnabled(nextConfig) });
     return true;

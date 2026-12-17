@@ -73,7 +73,7 @@ export type SubagentsPanelRow = {
   stopAccess: SessionMethodAccess;
 };
 
-export type SubagentsPanelInput = {
+type SubagentsPanelInput = {
   sessionKey: string;
   agentId: string;
   presented: boolean;

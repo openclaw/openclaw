@@ -1,4 +1,5 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { normalizeOptionalString } from "../../packages/normalization-core/src/string-coerce.js";
 import { selectLiveRuntimeConfig } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig, ResolvedTtsPersona, TtsProvider } from "../config/types.js";
 import { logVerbose } from "../globals.js";
@@ -42,7 +43,7 @@ import {
   resolveTtsPrefsPathAsync,
   type ResolvedTtsConfig,
 } from "./tts-settings.js";
-import type { VoiceProviderCandidate } from "./voice-models.js";
+import type { VoiceModelRef, VoiceProviderCandidate } from "./voice-models.js";
 
 function isTtsTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) {
@@ -265,6 +266,7 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
   const { cfg, config, persona, providers } = params;
   const errors: string[] = [];
   const attemptedProviders: string[] = [];
+  const attemptedVoiceModels = new Set<VoiceModelRef>();
   const attempts: TtsProviderAttempt[] = [];
   const primaryProvider = providers[0]?.provider;
   const recordSkipped = (
@@ -292,7 +294,10 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
     }`,
   );
 
-  for (const { provider, voiceModel } of providers) {
+  for (const [attemptIndex, { provider, voiceModel }] of providers.entries()) {
+    if (voiceModel && attemptedVoiceModels.has(voiceModel)) {
+      continue;
+    }
     const isModelFallback = attemptedProviders.includes(provider);
     attemptedProviders.push(provider);
     const providerStart = Date.now();
@@ -308,13 +313,18 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
             message: `${provider}: no provider registered`,
           };
         }
-        const providerConfig = getResolvedSpeechProviderConfigForVoiceModel({
+        const { providerConfig, voiceModelApplied } = getResolvedSpeechProviderConfigForVoiceModel({
           config,
           provider: candidateProvider,
           cfg,
           voiceModel,
           isModelFallback,
           registry: providerRegistry,
+          onConfigError: (applied) => {
+            if (voiceModel && applied) {
+              attemptedVoiceModels.add(voiceModel);
+            }
+          },
         });
         const merged = mergeProviderConfigWithPersona({
           providerConfig,
@@ -322,6 +332,18 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
           providerId: candidateProvider.id,
           isModelFallback,
         });
+        const modelIsOverridden =
+          !isModelFallback &&
+          ["model", "modelId"].some(
+            (key) =>
+              normalizeOptionalString(providerConfig[key]) !== undefined &&
+              (Object.hasOwn(merged.personaProviderConfig ?? {}, key) ||
+                normalizeOptionalString(params.providerOverrides?.[candidateProvider.id]?.[key]) !==
+                  undefined),
+          );
+        if (voiceModel && voiceModelApplied && !modelIsOverridden) {
+          attemptedVoiceModels.add(voiceModel);
+        }
         if (persona?.fallbackPolicy === "fail" && merged.personaBinding === "missing") {
           return {
             kind: "skip",
@@ -471,14 +493,12 @@ export async function executeTtsProviderAttempts<TSynthesis, TResult>(params: {
               : "none",
         error: errorMsg,
       });
-      if (provider === primaryProvider) {
-        const hasFallbacks = providers.length > 1;
-        logVerbose(
-          `${params.logLabel}: primary provider ${provider} failed (${reasonCode})${hasFallbacks ? "; trying fallback providers." : "; no fallback providers configured."}`,
-        );
-      } else {
-        logVerbose(`${params.logLabel}: ${provider} failed (${reasonCode}); trying next provider.`);
-      }
+      const hasFallbacks = providers
+        .slice(attemptIndex + 1)
+        .some((entry) => !entry.voiceModel || !attemptedVoiceModels.has(entry.voiceModel));
+      logVerbose(
+        `${params.logLabel}: ${provider === primaryProvider ? "primary provider " : ""}${provider} failed (${reasonCode})${hasFallbacks ? "; trying fallback providers." : "; no fallback providers remain."}`,
+      );
     }
   }
 
