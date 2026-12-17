@@ -134,8 +134,8 @@ export class KnowledgeStorage extends StorageConversations {
           minScore,
         ),
       );
-      // Bind a later write to the same vault and ontology that produced the current hit.
-      if (data.ontology && result.hits.some(({ record }) => record.lifecycle === "active")) {
+      // Historical searches also include records outside their validity period.
+      if ((input.lifecycle ?? "active") === "active" && result.hits.length && data.ontology) {
         result.writeFences = {
           expectedVaultId: this.config.vaultId,
           expectedOntologyFingerprint: data.ontology.fingerprint,

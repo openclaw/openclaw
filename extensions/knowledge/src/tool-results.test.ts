@@ -758,6 +758,9 @@ it("corrects an active claim with fences copied from one scoped search", async (
     expectedOntologyFingerprint: s.status.ontologyFingerprint,
   });
   expect((await s.ui("grep", query)).writeFences).toEqual(search.writeFences);
+  expect(
+    (await s.tool("knowledge_grep", { ...query, lifecycle: "all" })).writeFences,
+  ).toBeUndefined();
   const correct = (overrides = {}) =>
     s.write("knowledge_correct", {
       ...search.writeFences,
