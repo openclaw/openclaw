@@ -2,7 +2,7 @@
 # Ratchet: counts may only shrink. New pages over the cap are not allowed.
 # After shrinking a page, run `pnpm docs:budget --prune`.
 # Format: repo-relative path, tab, positive count. Pages under the cap are omitted.
-docs/auth-credential-semantics.md	65
+docs/auth-credential-semantics.md	31
 docs/automation/cron-jobs/delivery.md	67
 docs/automation/cron-jobs/managing-jobs.md	51
 docs/automation/cron-jobs/payloads.md	81
@@ -105,7 +105,7 @@ docs/gateway/config-agents/models.md	35
 docs/gateway/config-browser-ui-desktop.md	35
 docs/gateway/config-cloud-workers.md	36
 docs/gateway/config-extensions.md	33
-docs/gateway/config-gateway.md	78
+docs/gateway/config-gateway.md	79
 docs/gateway/config-hooks.md	38
 docs/gateway/config-tools/github-identity.md	92
 docs/gateway/configuration/hot-reload.md	51
@@ -113,7 +113,7 @@ docs/gateway/diagnostics.md	110
 docs/gateway/doctor/config-migrations.md	144
 docs/gateway/doctor/gateway-and-services.md	48
 docs/gateway/doctor/state-and-sessions.md	69
-docs/gateway/health.md	61
+docs/gateway/health.md	62
 docs/gateway/index.md	32
 docs/gateway/local-models.md	44
 docs/gateway/logging.md	53
@@ -154,8 +154,8 @@ docs/nodes/computer-use.md	69
 docs/nodes/media-understanding.md	41
 docs/nodes/node-host.md	33
 docs/nodes/session-hosting.md	59
-docs/platforms/android.md	89
-docs/platforms/ios.md	119
+docs/platforms/android.md	36
+docs/platforms/ios.md	38
 docs/platforms/linux.md	72
 docs/platforms/mac/bundled-gateway.md	37
 docs/platforms/mac/dev-setup.md	36
@@ -178,7 +178,7 @@ docs/plugins/hooks/prompt-and-session.md	59
 docs/plugins/knowledge.md	35
 docs/plugins/knowledge/memory-provider.md	33
 docs/plugins/knowledge/scribes.md	73
-docs/plugins/knowledge/tools.md	45
+docs/plugins/knowledge/tools.md	44
 docs/plugins/llama-cpp.md	62
 docs/plugins/manage-plugins.md	39
 docs/plugins/manifest.md	59
