@@ -53,24 +53,27 @@ When the user explicitly asks for a skill, search skills instead of plugins:
 openclaw skills search "postgres backups"
 ```
 
-Install only when the user asks. Use the owner and slug from the search result.
-Verify the selected skill first and report the result. For a new install with
-no version requested, omit `--version` from both commands.
+Install only when the user asks. Copy the exact reference from the search
+result into both commands. Verify first and report the result. For an external
+`skills-sh:owner/repo/slug` reference, keep the repository in the reference
+and omit `--version` and `--tag`. Report an unscanned result as unscanned.
+
+For a new native ClawHub skill with no version requested, use the owner and slug.
 
 ```bash
 openclaw skills verify @owner/my-skill
 openclaw skills install @owner/my-skill
 ```
 
-For a specific release, use the same version in both commands.
+For a specific native ClawHub release, use the same version in both commands.
 
 ```bash
 openclaw skills verify @owner/my-skill --version 1.2.3
 openclaw skills install @owner/my-skill --version 1.2.3
 ```
 
-Without a version, `verify` checks the installed release if present. For a new
-skill it checks the latest release, which can change before installation.
+For native skills, `verify` defaults to the installed version if present. For a
+new skill it checks the latest release, which can change before installation.
 
 ## Discover and add Templates
 
