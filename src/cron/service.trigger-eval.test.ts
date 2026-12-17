@@ -909,7 +909,14 @@ describe("cron trigger evaluation", () => {
       },
       options,
     );
-    const saved = await finishAfterEdit(pending, { schedule });
+    const renewed = {
+      ...writeSource,
+      snapshot: {
+        ...writeSource.snapshot,
+        scopes: ["operator.write", "operator.cron"],
+      },
+    };
+    const saved = await finishAfterEdit(pending, { schedule }, renewed);
     expect(saved.enabled).toBe(false);
     expect(saved.state.nextRunAtMs).toBeUndefined();
     vi.setSystemTime(Date.now() + 30_000);

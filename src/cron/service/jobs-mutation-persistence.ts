@@ -132,16 +132,15 @@ function matchesWatcherSource(
     return false;
   }
   const bothDirect = before.directGatewayCapture === true && after.directGatewayCapture === true;
-  const directRefresh = !cadenceEdit && after.directGatewayCapture === true;
+  const directRefresh = after.directGatewayCapture === true;
   const grantChanged = watcherGrantChanged(previous, saved);
-  const sameGrant =
-    bothDirect || directRefresh
-      ? !grantChanged &&
-        isDeepStrictEqual(
-          watcherGrantSnapshot(before.source, bothDirect),
-          watcherGrantSnapshot(after.source, bothDirect),
-        )
-      : isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
+  const sameGrant = directRefresh
+    ? !grantChanged &&
+      isDeepStrictEqual(
+        watcherGrantSnapshot(before.source, bothDirect),
+        watcherGrantSnapshot(after.source, bothDirect),
+      )
+    : isDeepStrictEqual(before.source.snapshot, after.source.snapshot);
   if (deliveryOnly) {
     return directRefresh && sameGrant && (bothDirect || isIndependentOperator(before.source));
   }
