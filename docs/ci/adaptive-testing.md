@@ -47,7 +47,8 @@ evidence until a compiler-owned projection exists. Test outcomes stay intact.
 `dependencyReason` distinguishes missing native records, invalid data, generated
 workers, ambiguous runtimes and export-size removal. The evaluator's
 `dependencyCoverage` counts each reason; older captures without reasons remain
-`unattributed`. Selection and model features still reject historical generated paths.
+`unattributed`. Reasons yield to dependency and outcome evidence at the export
+limit. Selection and model features still reject historical generated paths.
 
 The export contains repository-relative source identities, counts, outcomes,
 durations, and dependencies. It does not copy test titles, errors, or log text.

@@ -84,8 +84,11 @@ export function observationContext(context) {
 }
 
 function dependenciesFor(record, file, root) {
-  if (!object(record) || record.version !== 1 || !object(record.projects)) {
+  if (record == null) {
     return { dependencies: null, dependencyReason: "record-unavailable" };
+  }
+  if (!object(record) || record.version !== 1 || !object(record.projects)) {
+    return { dependencies: null, dependencyReason: "invalid-record" };
   }
   if (!Object.hasOwn(record.projects, file.project)) {
     return { dependencies: null, dependencyReason: "project-unavailable" };
@@ -118,7 +121,7 @@ function dependenciesFor(record, file, root) {
   return dependencies.every(isObservationDependencyPath)
     ? {
         dependencies: [...new Set(dependencies)].toSorted((a, b) => a.localeCompare(b)),
-        dependencyReason: null,
+        dependencyReason: undefined,
       }
     : { dependencies: null, dependencyReason: "compiled-worker" };
 }
@@ -247,6 +250,7 @@ export function collectTestObservations(log, context, dependencyRecord = null) {
               ? outcome.diagnostic.duration
               : null,
           ...dependency,
+          dependencyReason: end ? dependency.dependencyReason : undefined,
         };
       });
       return {

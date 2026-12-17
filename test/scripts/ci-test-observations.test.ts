@@ -365,7 +365,7 @@ describe("CI observation export", () => {
   });
 
   it.each([
-    { fileCount: 789, moduleCount: 1077, prefix: "", compact: true },
+    { fileCount: 789, moduleCount: 2235, prefix: "", compact: true },
     {
       fileCount: 2440,
       moduleCount: 700,
@@ -447,7 +447,7 @@ describe("CI observation export", () => {
             expect(row.dependencies).toEqual(
               [row.file, ...modules].toSorted((a, b) => a.localeCompare(b)),
             );
-            expect(row.dependencyReason).toBeNull();
+            expect(row.dependencyReason).toBeUndefined();
           } else {
             expect(row.dependencies).toBeNull();
             expect(row.dependencyReason).toBe("export-limit");
@@ -460,6 +460,51 @@ describe("CI observation export", () => {
       }
     },
   );
+
+  it("drops optional reasons before losing terminal outcomes at the byte limit", () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "ci-observation-capture-"));
+    try {
+      const files = Array.from({ length: 100 }, (_, index) => ({
+        ...file,
+        file: `src/example-${index}.test.ts`,
+      }));
+      const events = receipts().map((line) => {
+        const match = /\[vitest:(\w+)\] (.*)/u.exec(line)!;
+        return { kind: match[1]!, value: JSON.parse(match[2]!) };
+      });
+      const record = (job?: string) => {
+        const capture = createCiTestObservationCapture({
+          repositoryRoot: process.cwd(),
+          cacheDirectory: directory,
+          configFiles: [],
+          configuration: {},
+          env: { OPENCLAW_VITEST_OBSERVATION_DIR: directory, GITHUB_JOB: job },
+        })!;
+        capture.record("inventory", { ...events[0]!.value, files });
+        const target = path.join(directory, "observations.json");
+        const initial = JSON.parse(readFileSync(target, "utf8"));
+        for (const row of files) {
+          capture.record("module", { ...events[1]!.value, ...row, observationFile: row.file });
+        }
+        capture.record("run", { ...events[2]!.value, files: files.length });
+        const text = readFileSync(target, "utf8");
+        return { initial, text, result: JSON.parse(text) };
+      };
+      const baseline = record();
+      const padding = 8 * 1024 * 1024 - Buffer.byteLength(baseline.text) + 1000;
+      const { initial, text, result } = record("x".repeat(padding));
+      expect(Buffer.byteLength(text)).toBeLessThanOrEqual(8 * 1024 * 1024);
+      expect(result.preExecution).toEqual(initial.preExecution);
+      const decoded = decodeTestObservations(result.observations);
+      expect(decoded.invocations[0]!.files).toHaveLength(files.length);
+      for (const row of decoded.invocations[0]!.files) {
+        expect(row).toMatchObject({ complete: true, outcome: "passed", dependencies: null });
+        expect(row.dependencyReason).toBeUndefined();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
 
   it("rejects malformed compact graphs without erasing unknown dependencies", () => {
     const original = collectTestObservations(receipts().join("\n"), context, dependencies);
@@ -604,6 +649,7 @@ describe("CI observation export", () => {
   it.each([
     { record: undefined, reason: "record-unavailable" },
     { record: { version: 1, projects: {} }, reason: "project-unavailable" },
+    { record: { version: 1, projects: [] }, reason: "invalid-record" },
     {
       record: { version: 1, projects: { unit: { modules: [], files: {} } } },
       reason: "file-unavailable",
