@@ -539,15 +539,15 @@ provider. This is not the separate Cloud Text-to-Speech API path.
 ## Speech-to-text
 
 Voice notes and other inbound audio go through Gemini's transcription model,
-`gemini-transcribe-1`, by default. It returns only the words spoken, where a
-chat model often wraps them in commentary. It currently ignores the language
-and prompt hints, which still reach a chat model set as a `tools.media.models`
-entry with `capabilities: ["audio"]`.
+`gemini-transcribe-1`, by default. Set `tools.media.audio.language` to a language tag such as
+`fr-FR` to guide recognition. Leave it unset for automatic language detection.
+For custom prompt instructions, select a chat model in `tools.media.models`
+with `capabilities: ["audio"]`.
 
 The plugin also registers a streaming transcription provider on the Gemini Live
 API, `gemini-transcribe-live-1`, for Voice Call streaming and the Talk
-Gateway relay. Partial transcripts arrive while the speaker talks; Gemini's
-voice activity detection ends each utterance. When no streaming provider is selected,
+Gateway relay. Partial transcripts are previews. Only a confirmed transcript
+can trigger a reply. When no streaming provider is selected,
 automatic selection tries Google after the other bundled providers, so a setup
 that already has one of their keys keeps it.
 

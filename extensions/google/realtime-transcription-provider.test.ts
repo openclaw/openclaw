@@ -94,7 +94,7 @@ it("sends relay mu-law as 8 kHz PCM16", () => {
   expect([0, 2, 4, 6].map((offset) => pcm.readInt16LE(offset))).toEqual([0, 0, -32124, 32124]);
 });
 
-it("streams the utterance so far and ends the turn on Gemini's end of speech", () => {
+it("keeps interim speech partial across voice activity changes", () => {
   const { onPartial, onTranscript, onSpeechStart, receive } = createScenario();
   receive(
     activity("ACTIVITY_START"),
@@ -108,8 +108,22 @@ it("streams the utterance so far and ends the turn on Gemini's end of speech", (
   );
   expect(onSpeechStart).toHaveBeenCalledTimes(2);
   expect(onPartial.mock.calls).toEqual([["Allume la"], ["Allume la lumière du"], ["Merci"]]);
-  // A turn without settled text falls back to the last interim transcript.
-  expect(onTranscript.mock.calls).toEqual([["Allume la lumière du salon."], ["Merci"]]);
+  expect(onTranscript.mock.calls).toEqual([["Allume la lumière du salon."]]);
+  receive(final("Merci beaucoup."));
+  expect(onTranscript).toHaveBeenLastCalledWith("Merci beaucoup.");
+});
+
+it("delivers each final segment even without voice activity events", () => {
+  const { onTranscript, receive } = createScenario();
+  receive(final(" Yes. "), final("Yes."), final("  "));
+  expect(onTranscript.mock.calls).toEqual([["Yes."], ["Yes."]]);
+});
+
+it("does not promote a partial transcript on reconnect", () => {
+  const { options, transport, onTranscript, receive } = createScenario();
+  receive(interim("Allume la"));
+  options.onOpen?.(transport);
+  expect(onTranscript).not.toHaveBeenCalled();
 });
 
 it("settles the last utterance when the caller stops mid-sentence", () => {
@@ -118,18 +132,20 @@ it("settles the last utterance when the caller stops mid-sentence", () => {
   options.onClose?.(transport);
   expect(sent.at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } });
   expect(transport.closeNow).not.toHaveBeenCalled();
-  receive(final("Allume la lumière."), activity("ACTIVITY_END"));
+  receive(activity("ACTIVITY_END"));
+  expect(transport.closeNow).not.toHaveBeenCalled();
+  receive(final("Allume la lumière."));
   expect(onTranscript).toHaveBeenCalledExactlyOnceWith("Allume la lumière.");
   expect(transport.closeNow).toHaveBeenCalledOnce();
 });
 
-it("keeps the heard text when Gemini never answers the end of stream", () => {
+it("closes without a transcript when Gemini never confirms an interim result", () => {
   vi.useFakeTimers();
   const { options, transport, onTranscript, receive } = createScenario();
   receive(interim("Allume la"));
   options.onClose?.(transport);
   vi.advanceTimersByTime(2_500);
-  expect(onTranscript).toHaveBeenCalledExactlyOnceWith("Allume la");
+  expect(onTranscript).not.toHaveBeenCalled();
   expect(transport.closeNow).toHaveBeenCalledOnce();
 });
 

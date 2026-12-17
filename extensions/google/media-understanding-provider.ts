@@ -31,6 +31,7 @@ async function generateGeminiInlineDataText(params: {
   request?: ProviderRequestTransportOverrides;
   model?: string;
   prompt?: string;
+  language?: string;
   timeoutMs: number;
   signal?: AbortSignal;
   fetchFn?: typeof fetch;
@@ -54,9 +55,16 @@ async function generateGeminiInlineDataText(params: {
     });
   const url = `${baseUrl}/models/${model}:generateContent`;
 
-  const prompt = params.prompt?.trim() || params.defaultPrompt;
+  const language = params.language?.trim();
+  const transcribe = model === GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS.audio;
+  const instruction = params.prompt?.trim() || params.defaultPrompt;
+  const prompt =
+    language && !transcribe ? `${instruction}\nTranscription language: ${language}.` : instruction;
 
   const body = {
+    ...(transcribe && language && language !== "auto"
+      ? { generationConfig: { audioTranscriptionConfig: { languageCodes: [language] } } }
+      : {}),
     contents: [
       {
         role: "user",
@@ -110,12 +118,8 @@ async function generateGeminiInlineDataText(params: {
 export async function transcribeGeminiAudio(
   params: AudioTranscriptionRequest,
 ): Promise<AudioTranscriptionResult> {
-  const language = params.language?.trim();
   return await generateGeminiInlineDataText({
     ...params,
-    prompt: language
-      ? `${params.prompt?.trim() || DEFAULT_GOOGLE_AUDIO_PROMPT}\nTranscription language: ${language}.`
-      : params.prompt,
     defaultModel: GOOGLE_MEDIA_UNDERSTANDING_DEFAULT_MODELS.audio,
     defaultPrompt: DEFAULT_GOOGLE_AUDIO_PROMPT,
     defaultMime: "audio/wav",

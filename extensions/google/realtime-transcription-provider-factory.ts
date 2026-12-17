@@ -103,28 +103,12 @@ export function buildGoogleRealtimeTranscriptionProvider({
       const normalizedConfig = normalizeProviderConfig(req.providerConfig, req.cfg);
       const directApiKey = normalizedConfig.apiKey || resolveGoogleEnvApiKey();
       const model = normalizedConfig.model ?? GOOGLE_REALTIME_TRANSCRIPTION_DEFAULT_MODEL;
-      // Gemini sends two shapes: `interimInputTranscription` is the utterance
-      // so far and replaces the previous one, `inputTranscription` is settled
-      // text to append. This model sends the first while speech goes on and
-      // the second to close the utterance.
-      let settled = "";
-      let running = "";
       let ending = false;
       let finalizeTimer: ReturnType<typeof setTimeout> | undefined;
-
-      const flushTurn = () => {
-        const text = settled.trim() || running.trim();
-        settled = "";
-        running = "";
-        if (text) {
-          req.onTranscript?.(text);
-        }
-      };
 
       const finish = (transport: RealtimeTranscriptionWebSocketTransport) => {
         clearTimeout(finalizeTimer);
         finalizeTimer = undefined;
-        flushTurn();
         transport.closeNow();
       };
 
@@ -151,25 +135,17 @@ export function buildGoogleRealtimeTranscriptionProvider({
           event.serverContent?.interimInputTranscription?.text,
         );
         if (interim) {
-          running = interim;
           req.onPartial?.(interim);
         }
-        const final = event.serverContent?.inputTranscription?.text;
+        const final = normalizeOptionalString(event.serverContent?.inputTranscription?.text);
         if (final) {
-          settled += final;
+          req.onTranscript?.(final);
+          if (ending) {
+            finish(transport);
+          }
         }
-        switch (event.voiceActivity?.type) {
-          case "ACTIVITY_START":
-            req.onSpeechStart?.();
-            break;
-          case "ACTIVITY_END":
-            if (ending) {
-              finish(transport);
-            } else {
-              flushTurn();
-            }
-            break;
-          default:
+        if (event.voiceActivity?.type === "ACTIVITY_START") {
+          req.onSpeechStart?.();
         }
       };
 
@@ -196,8 +172,6 @@ export function buildGoogleRealtimeTranscriptionProvider({
         connectClosedBeforeReadyMessage: "Gemini Live transcription connection closed before ready",
         reconnectLimitMessage: "Gemini Live transcription reconnect limit reached",
         onOpen: (transport) => {
-          // A replacement connection cannot continue the old utterance.
-          flushTurn();
           transport.sendJson({ setup: { model: `models/${model}`, inputAudioTranscription: {} } });
         },
         sendAudio: (audio, transport) => {

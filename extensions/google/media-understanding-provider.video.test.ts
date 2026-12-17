@@ -37,7 +37,7 @@ it.each([
     method: "transcribeAudio",
     baseUrl: origin,
     mime: "audio/wav",
-    language: "fr",
+    language: "fr-FR",
     prompt: "Preserve the spelling of Lyon.",
   },
 ] as const)("builds registered $method requests at '$baseUrl'", async (row) => {
@@ -76,11 +76,14 @@ it.each([
     "x-goog-api-client": expect.stringMatching(/^openclaw\//u),
   });
   assert(typeof init?.body === "string", "Expected a JSON string request body");
-  const parts = JSON.parse(init.body).contents?.[0]?.parts;
+  const body = JSON.parse(init.body);
+  const parts = body.contents?.[0]?.parts;
   expect(parts).toHaveLength(2);
   if ("language" in row) {
-    expect(parts?.[0]?.text).toContain(row.prompt);
-    expect(parts?.[0]?.text).toMatch(/\bfr\b/u);
+    expect(parts?.[0]?.text).toBe(row.prompt);
+    expect(body.generationConfig).toEqual({
+      audioTranscriptionConfig: { languageCodes: [row.language] },
+    });
   } else {
     expect(parts?.[0]?.text).toBe(
       method === "describeVideo" ? "Describe the video." : "Transcribe the audio.",
@@ -89,6 +92,22 @@ it.each([
   expect(parts?.[1]).toMatchObject({
     inline_data: { mime_type: mime, data: mediaRequest.buffer.toString("base64") },
   });
+});
+
+it("keeps language hints in the prompt for general models", async () => {
+  const { fetchFn, getRequest } = createRequestCaptureJsonFetch(mediaResponse("Bonjour"));
+  await transcribeGeminiAudio({
+    ...mediaRequest,
+    model: "gemini-4-carbon",
+    fileName: "note.wav",
+    language: "fr",
+    fetchFn,
+  });
+  const { init } = getRequest();
+  assert(typeof init?.body === "string");
+  const body = JSON.parse(init.body);
+  expect(body.contents[0].parts[0].text).toContain("Transcription language: fr.");
+  expect(body.generationConfig).toBeUndefined();
 });
 
 it("reads the transcript Gemini transcription models return", async () => {
