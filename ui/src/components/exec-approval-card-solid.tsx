@@ -40,6 +40,7 @@ import {
 import { PluginApprovalArguments } from "./plugin-approval-arguments.tsx";
 import { inboxDecisionLabel, inboxDecisionOrder } from "./sidebar-approval-decisions.ts";
 import { sidebarAttentionFocusRef } from "./sidebar-attention-focus.ts";
+import { IconButton } from "./solid/icon-button.tsx";
 import { Icon } from "./solid/icon.tsx";
 import { KeyboardShortcut } from "./solid/kbd.tsx";
 
@@ -356,7 +357,15 @@ function ExecApprovalCardContent(
   const mobile = createMemo(
     () => props.presentation === "mobile" && props.variant === "inline" && active().kind === "exec",
   );
-  const acceptsNote = () => canGrant() && active().request.acceptsNote === true;
+  const busy = () => props.deciding() || props.busy;
+  let noteControl: HTMLElement | undefined;
+  const bindNoteControl = (element: HTMLElement) => {
+    noteControl = element;
+  };
+  const toggleNote = () => {
+    props.setNote(props.note === undefined ? "" : undefined);
+    onSettled(() => noteControl?.focus({ preventScroll: true }));
+  };
   const decisions = createMemo(() => {
     const eligible = resolveApprovalDecisions(active());
     const order =
@@ -611,7 +620,7 @@ function ExecApprovalCardContent(
                 type="button"
                 aria-label={label()}
                 aria-busy={pending() ? "true" : undefined}
-                disabled={!props.connected || props.deciding() || props.busy || !canGrant()}
+                disabled={!props.connected || busy() || !canGrant()}
                 title={
                   shortcuts() && props.connected && canGrant()
                     ? `${label()} (${formatApprovalDecisionShortcut(decision)})`
@@ -636,11 +645,9 @@ function ExecApprovalCardContent(
             <a
               class="btn primary"
               href={approvalReviewPath(active(), application?.basePath)}
-              aria-disabled={
-                !props.connected || props.deciding() || props.busy ? "true" : undefined
-              }
+              aria-disabled={!props.connected || busy() ? "true" : undefined}
               onClick={(event) => {
-                if (!props.connected || props.deciding() || props.busy) {
+                if (!props.connected || busy()) {
                   event.preventDefault();
                 }
               }}
@@ -683,35 +690,47 @@ function ExecApprovalCardContent(
             {t("execApproval.decisionUnconfirmed")}
           </div>
         </Show>
-        <Show when={acceptsNote() && props.note !== undefined}>
-          <label class="field">
-            <span>
-              {agentId()
-                ? t("execApproval.noteTo", { agent: activeAgentName() })
-                : t("execApproval.noteToAgent")}
-            </span>
-            <input
-              autofocus
-              maxlength="500"
-              placeholder={t("execApproval.notePlaceholder")}
-              disabled={props.deciding() || props.busy}
-              value={props.note ?? ""}
-              onInput={(event) => props.setNote(event.currentTarget.value)}
-            />
-          </label>
-        </Show>
         <div class="exec-approval-footer">
-          <Show when={acceptsNote()}>
-            <button
-              type="button"
-              class="exec-approval-more"
-              style={{ "align-self": "stretch" }}
-              aria-expanded={props.note === undefined ? "false" : "true"}
-              disabled={props.deciding() || props.busy}
-              onClick={() => props.setNote(props.note === undefined ? "" : undefined)}
+          <Show when={canGrant() && active().request.acceptsNote}>
+            <Show
+              when={props.note !== undefined}
+              fallback={
+                <button
+                  type="button"
+                  class="exec-approval-more"
+                  style={{ "align-self": "stretch" }}
+                  disabled={busy()}
+                  ref={bindNoteControl}
+                  onClick={toggleNote}
+                >
+                  {t("execApproval.addNote")}
+                </button>
+              }
             >
-              {props.note === undefined ? t("execApproval.addNote") : t("execApproval.removeNote")}
-            </button>
+              <div class="field exec-approval-note">
+                <input
+                  ref={bindNoteControl}
+                  maxlength="500"
+                  aria-label={
+                    agentId()
+                      ? t("execApproval.noteTo", { agent: activeAgentName() })
+                      : t("execApproval.noteToAgent")
+                  }
+                  placeholder={t("execApproval.addNote")}
+                  disabled={busy()}
+                  value={props.note ?? ""}
+                  onInput={(event) => props.setNote(event.currentTarget.value)}
+                />
+                <IconButton
+                  size={28}
+                  icon="x"
+                  label={t("execApproval.removeNote")}
+                  tooltip={false}
+                  disabled={busy()}
+                  onClick={toggleNote}
+                />
+              </div>
+            </Show>
           </Show>
           <Show
             when={

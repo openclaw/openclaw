@@ -37,7 +37,6 @@ const enApprovals = {
     removeNote: "Remove note",
     noteTo: "Note to {agent}",
     noteToAgent: "Note to the agent",
-    notePlaceholder: "Add instructions or explain your decision",
     details: "Details",
     showAllArguments: "Show all",
     showAllArgumentsFailed: "Couldn’t load the full arguments. Try again, or open Details.",

@@ -256,12 +256,20 @@ describe("exec approval card", () => {
       expiresAtMs: Date.now() + 60_000,
     });
     const view = mountUpdatingCard(request, { onDecision });
-    view.getByRole("button", { name: "Add a note" }).click();
+    const enterNote = () => {
+      view.getByRole("button", { name: "Add a note" }).click();
+      flush();
+      const input = view.container.querySelector("input")!;
+      input.value = "  Use a copy.  ";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      flush();
+    };
+    enterNote();
+    view.getByRole("button", { name: "Remove note" }).click();
     flush();
-    const input = view.container.querySelector("input")!;
-    input.value = "  Use a copy.  ";
-    input.dispatchEvent(new Event("input", { bubbles: true }));
-    flush();
+    expect(view.container.querySelector("input")).toBeNull();
+    expect(onDecision).not.toHaveBeenCalled();
+    enterNote();
     view.getByRole("button", { name: "Deny" }).click();
     expect(onDecision).toHaveBeenCalledWith(request.id, "deny", "Use a copy.");
     view.update({ approval: { ...request, id: "another" } });
