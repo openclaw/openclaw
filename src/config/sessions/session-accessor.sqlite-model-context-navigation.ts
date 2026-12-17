@@ -5,7 +5,6 @@ import {
   isPendingBackgroundResultMessage,
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
-import { isTranscriptArtifactProvider } from "../../../packages/agent-core/src/harness/session/transcript-model.js";
 import { jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
@@ -32,6 +31,7 @@ import {
   MODEL_CONTEXT_PAGE_SIZE,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
+import { isModelContextSource } from "./session-model-context-read.js";
 import type { ContextEntry } from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import { sameSessionTranscriptContextVersion } from "./session-transcript-context-version.js";
@@ -108,48 +108,58 @@ export function readCompactedModelContextNavigation(
 ) {
   try {
     const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
-      if (projection.hasUnindexedPrefix) {
-        return undefined;
-      }
-      const boundary = readLatestActiveBoundaryMetadata(projection, "context");
+      const boundary = projection.hasUnindexedPrefix
+        ? undefined
+        : readLatestActiveBoundaryMetadata(projection, "context");
       if (boundary?.event_type !== "compaction") {
         return undefined;
       }
-      const boundaryRow = Array.from(readRows(boundary.seq - 1, boundary.seq))[0];
+      const { active_position: pivot, seq } = boundary;
+      const [boundaryRow] = readRows(seq - 1, seq);
       if (boundaryRow?.entry.type !== "compaction") {
         return undefined;
       }
       const sessionId = resolved.sessionId;
       const keepId = boundaryRow.entry.firstKeptEntryId;
-      const positionOf = (id: string, seq?: number) =>
+      const positionOf = (id: string, rawSeq?: number) =>
         executeSqliteQueryTakeFirstSync(
           database.db,
           selectActiveTranscriptIdentityRows(database)
             .select("active.active_position")
             .where("identity.session_id", "=", sessionId)
             .where("identity.event_id", "=", id)
-            .$if(seq !== undefined, (q) => q.where("active.event_seq", "=", seq!)),
+            .$if(rawSeq !== undefined, (q) => q.where("active.event_seq", "=", rawSeq!)),
         )?.active_position;
-      const start = keepId === undefined ? boundary.active_position : positionOf(keepId);
-      const end = through
-        ? positionOf(through.entryId, through.rawSeq)
-        : projection.state.activeEventCount - 1;
-      if (
-        start === undefined ||
-        start > boundary.active_position ||
-        end === undefined ||
-        end < boundary.active_position
-      ) {
+      const start = keepId === undefined ? pivot : positionOf(keepId);
+      const { activeEventCount, indexedSeq } = projection.state;
+      const end = through ? positionOf(through.entryId, through.rawSeq) : activeEventCount - 1;
+      if (start === undefined || end === undefined || start > pivot || end < pivot) {
         return undefined;
       }
-      const lastSeq = through?.rawSeq ?? projection.state.indexedSeq;
+      const lastSeq = through?.rawSeq ?? indexedSeq;
       const db = getActiveTranscriptKysely(database);
       const activeRows = db
         .selectFrom("session_transcript_active_events as active")
         .leftJoin("transcript_event_identities as identity", (join) =>
           join
             .onRef("identity.session_id", "=", "active.session_id")
-            .onRef("identity.seq", "=", "active.event_seq"),
+            .onRef("identity.seq", "=", "active.event_seq")
+            .on("identity.seq", "<=", lastSeq)
+            .on((eb) =>
+              !through
+                ? eb("identity.parent_id", "is not", eb.ref("identity.event_id"))
+                : eb.or([
+                    eb("identity.parent_id", "is", null),
+                    eb.exists(
+                      eb
+                        .selectFrom("transcript_event_identities as parent")
+                        .select("parent.seq")
+                        .whereRef("parent.session_id", "=", "identity.session_id")
+                        .whereRef("parent.event_id", "=", "identity.parent_id")
+                        .whereRef("parent.seq", "<", "identity.seq"),
+                    ),
+                  ]),
+            ),
         )
         .select([
           "active.event_seq",
@@ -199,14 +209,12 @@ export function readCompactedModelContextNavigation(
           .where("active.active_position", "<", start)
           .where((eb) =>
             eb.or([
-              eb("active.event_seq", ">", lastSeq),
               eb("identity.event_type", "is not", "message"),
               eb("active.context_eligible", "is not", 1),
             ]),
           )
           .where((eb) =>
             eb.or([
-              eb("active.event_seq", ">", lastSeq),
               eb("identity.event_type", "is", null),
               eb("identity.event_type", "in", ["thinking_level_change", "reset", "branch_summary"]),
               eb("facts.seq", "is", null),
@@ -236,7 +244,7 @@ export function readCompactedModelContextNavigation(
       const pending = new Map<string, (typeof window)[number]>();
       let thinking: (typeof window)[number] | undefined;
       for (const row of reusePrefix ? [] : prefix) {
-        if (row.event_seq > lastSeq || row.event_id === null || row.event_type === null) {
+        if (row.event_id === null || row.event_type === null) {
           return undefined;
         }
         if (row.event_type === "reset" || row.event_type === "branch_summary") {
@@ -272,37 +280,25 @@ export function readCompactedModelContextNavigation(
       const carried = [...(thinking ? [thinking] : []), ...pending.values()].toSorted(
         (left, right) => left.active_position - right.active_position,
       );
-      const rows = new Map([[boundary.seq, boundaryRow]]);
+      const rows = new Map([[seq, boundaryRow]]);
       const retained = [...carried, ...window];
-      const missing = retained.filter((row) => row.event_seq !== boundary.seq);
+      const missing = retained.filter((row) => row.event_seq !== seq);
       for (const batch of chunkItems(missing, MODEL_CONTEXT_PAYLOAD_BATCH_SIZE)) {
         const sequences = batch.map((row) => row.event_seq);
         for (const row of readRows(-1, lastSeq, sequences)) {
           rows.set(row.entry.seq, row);
         }
       }
-      const hasModel = window.some((identity) => {
-        const entry = rows.get(identity.event_seq)?.entry;
-        return (
-          (entry?.type === "model_change" && !isTranscriptArtifactProvider(entry.provider)) ||
-          (entry?.type === "message" &&
-            entry.message.role === "assistant" &&
-            !isTranscriptArtifactProvider(entry.message.provider))
-        );
-      });
-      if (!hasModel) {
-        return undefined;
-      }
+      let hasModel = false;
       const ids = new Set(retained.map((row) => row.event_id));
       const entries: ContextEntry[] = [];
       for (const identity of retained) {
         const entry = rows.get(identity.event_seq)?.entry;
-        if (!entry || entry.id !== identity.event_id || entry.type !== identity.event_type) {
-          return undefined;
-        }
         if (
+          !entry ||
+          entry.id !== identity.event_id ||
+          entry.type !== identity.event_type ||
           (entry.id === keepId && !isIndexedSessionEntry(entry)) ||
-          entry.parentId === entry.id ||
           (Object.hasOwn(entry, "parentId") && !parseSessionTranscriptTreeEntry(entry))
         ) {
           return undefined;
@@ -316,8 +312,12 @@ export function readCompactedModelContextNavigation(
         if (placement?.resultEntryIds.some((id) => !ids.has(id))) {
           return undefined;
         }
+        hasModel ||= identity.active_position >= start && isModelContextSource(entry);
         entry.parentId = entries.at(-1)?.id ?? null;
         entries.push(entry);
+      }
+      if (!hasModel) {
+        return undefined;
       }
       if (token !== undefined && !reusePrefix && pending.size === 0) {
         const prefixes = verifiedMessagePrefixes(database.db);

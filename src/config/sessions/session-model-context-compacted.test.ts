@@ -427,6 +427,7 @@ it.each(cases)("preserves exact model bytes for %s and bounds eligible navigatio
 
 it.each([
   "checkpoint",
+  "cyclic-ancestor",
   "page",
   "before-compaction",
   "reset",
@@ -442,7 +443,8 @@ it.each([
       sessionKey: "agent:main:cache-anchor",
       storePath: state.statePath("transcript.sqlite"),
     };
-    const history = kind === "checkpoint" ? 4096 : MODEL_CONTEXT_PAGE_SIZE - 6;
+    const cyclic = kind === "cyclic-ancestor";
+    const history = cyclic ? 1 : kind === "checkpoint" ? 4096 : MODEL_CONTEXT_PAGE_SIZE - 6;
     await importSqliteSessionRowsBatch([
       {
         ...scope,
@@ -455,8 +457,11 @@ it.each([
             append({ id, parentId, timestamp, ...event });
             parentId = id;
           };
+          if (cyclic) {
+            parentId = "ancestor";
+          }
           for (let i = 0; i < history; i++) {
-            add(`old-${i}`, {
+            add(cyclic ? "ancestor" : `old-${i}`, {
               type: "message",
               message: { role: "user", content: "Old", timestamp: i },
             });
@@ -577,6 +582,9 @@ it.each([
     }
     using navigation = vi.spyOn(pages, "readModelContextNavigationPages");
     const canonical = readSessionTranscriptModelContext(scope, through, limits);
+    if (cyclic) {
+      expect(canonical.events).toEqual([{ ...header, id: scope.sessionId }]);
+    }
     const total =
       history + (kind === "before-compaction" ? 2 : kind === "gap" || kind === "forward" ? 5 : 4);
     expect(navigation.mock.calls[0]![0].readCompacted).toBeUndefined();
@@ -611,7 +619,7 @@ it.each([
         expect(expected[2]!.events.at(-1)).toMatchObject({ id: "after" });
       }
     } else {
-      const boundaryProbe = damaged ? 1 : 0;
+      const boundaryProbe = damaged || cyclic ? 1 : 0;
       expect(actual[0]!.navigationRows).toBe(total + boundaryProbe);
     }
   }),
