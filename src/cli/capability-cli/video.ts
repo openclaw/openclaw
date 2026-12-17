@@ -17,46 +17,6 @@ import type { CapabilityEnvelope } from "./result-types.js";
 
 const GENERATED_VIDEO_DOWNLOAD_TIMEOUT_MS = 120_000;
 
-async function publishVideoOutputFile<T>(params: {
-  publishOutputFileAtomically: typeof import("../media-output.js").publishOutputFileAtomically;
-  output: string;
-  filePath: string;
-  isDerivedTarget: boolean;
-  writeTemp: (tempPath: string) => Promise<T>;
-}): Promise<T> {
-  const existingDerivedError = () =>
-    new Error(
-      `Refusing to overwrite existing file at derived output path ${params.filePath} (requested --output ${params.output}).`,
-    );
-  if (
-    params.isDerivedTarget &&
-    (await fs
-      .lstat(params.filePath)
-      .then(() => true)
-      .catch(() => false))
-  ) {
-    throw existingDerivedError();
-  }
-  try {
-    return await params.publishOutputFileAtomically({
-      filePath: params.filePath,
-      noClobber: params.isDerivedTarget,
-      writeTemp: params.writeTemp,
-    });
-  } catch (error) {
-    if (
-      params.isDerivedTarget &&
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      error.code === "EEXIST"
-    ) {
-      throw existingDerivedError();
-    }
-    throw error;
-  }
-}
-
 const parseVideoOption = createEnumOptionParser();
 const VIDEO_RESOLUTIONS = ["360P", "480P", "540P", "720P", "768P", "1080P"] as const;
 
@@ -111,7 +71,7 @@ export function registerVideoCapabilityCommands(capability: Command): void {
         const { readResponseWithLimit } = await import("../../infra/http-body.js");
         const { resolveGeneratedMediaMaxBytes } =
           await import("../../media/configured-max-bytes.js");
-        const { publishOutputFileAtomically, resolveOutputAssetTarget, writeOutputAsset } =
+        const { publishOutputAssetFile, resolveOutputAssetTarget, writeOutputAsset } =
           await import("../media-output.js");
         requireProviderModelOverride(model);
         const { cfg, agentDir } = await resolveLocalCapabilityAgent({
@@ -191,11 +151,10 @@ export function registerVideoCapabilityCommands(capability: Command): void {
                     outputIndex: index,
                     outputCount: result.videos.length,
                   });
-                  const size = await publishVideoOutputFile({
-                    publishOutputFileAtomically,
-                    output,
+                  const size = await publishOutputAssetFile({
+                    outputPath: output,
                     filePath: target.filePath,
-                    isDerivedTarget: target.isDerivedTarget,
+                    noClobber: target.isDerivedTarget,
                     writeTemp: async (tempPath) => {
                       await pipeline(
                         Readable.fromWeb(

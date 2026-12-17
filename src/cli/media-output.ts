@@ -48,6 +48,45 @@ export async function resolveOutputAssetTarget(params: {
   };
 }
 
+export async function publishOutputAssetFile<T>(params: {
+  outputPath: string;
+  filePath: string;
+  noClobber: boolean;
+  writeTemp: (tempPath: string) => Promise<T>;
+}): Promise<T> {
+  const existingDerivedError = () =>
+    new Error(
+      `Refusing to overwrite existing file at derived output path ${params.filePath} (requested --output ${params.outputPath}).`,
+    );
+  if (
+    params.noClobber &&
+    (await fs
+      .lstat(params.filePath)
+      .then(() => true)
+      .catch(() => false))
+  ) {
+    throw existingDerivedError();
+  }
+  try {
+    return await publishOutputFileAtomically({
+      filePath: params.filePath,
+      noClobber: params.noClobber,
+      writeTemp: params.writeTemp,
+    });
+  } catch (error) {
+    if (
+      params.noClobber &&
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "EEXIST"
+    ) {
+      throw existingDerivedError();
+    }
+    throw error;
+  }
+}
+
 export async function writeOutputAsset(params: {
   buffer: Buffer;
   mimeType?: string;
@@ -77,40 +116,14 @@ export async function writeOutputAsset(params: {
     outputIndex: params.outputIndex,
     outputCount: params.outputCount,
   });
-  const noClobber = Boolean(params.noClobberDerived && target.isDerivedTarget);
-  const existingDerivedError = () =>
-    new Error(
-      `Refusing to overwrite existing file at derived output path ${target.filePath} (requested --output ${params.outputPath}).`,
-    );
-  if (
-    noClobber &&
-    (await fs
-      .lstat(target.filePath)
-      .then(() => true)
-      .catch(() => false))
-  ) {
-    throw existingDerivedError();
-  }
-  try {
-    await publishOutputFileAtomically({
-      filePath: target.filePath,
-      noClobber,
-      writeTemp: async (tempPath) => {
-        await fs.writeFile(tempPath, params.buffer, { flag: "wx" });
-      },
-    });
-  } catch (error) {
-    if (
-      noClobber &&
-      error &&
-      typeof error === "object" &&
-      "code" in error &&
-      error.code === "EEXIST"
-    ) {
-      throw existingDerivedError();
-    }
-    throw error;
-  }
+  await publishOutputAssetFile({
+    outputPath: params.outputPath,
+    filePath: target.filePath,
+    noClobber: Boolean(params.noClobberDerived && target.isDerivedTarget),
+    writeTemp: async (tempPath) => {
+      await fs.writeFile(tempPath, params.buffer, { flag: "wx" });
+    },
+  });
   return {
     path: target.filePath,
     mimeType: target.mimeType,
