@@ -215,6 +215,8 @@ Per-agent overrides live under `agents.entries.<id>.tools.exec`. No-approval hos
 | `auto`      | `allowlist` | `on-miss` | Allowlist and safe-bin matches run directly; eligible misses get an `allow`, `deny`, or `ask` reviewer verdict. |
 | `full`      | `full`      | `off`     | No ordinary policy prompts; see [strict inline eval](#inline-eval-strictinlineeval).                            |
 
+These modes do not apply to ACP harnesses started with `sessions_spawn`; they run under their own sandbox and approvals, so `deny` does not stop them. To block them, use `tools.deny: ["exec"]` or `acp.enabled: false`; see [ACP sandbox compatibility](/tools/acp-agents/delivery#sandbox-compatibility).
+
 Use `/exec ask=always` with a message to require human approval for that run only. Use [session permission modes](/gateway/permission-modes) for session-wide policy.
 
 In `auto` mode, the reviewer's verdict applies once:

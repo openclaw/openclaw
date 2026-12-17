@@ -9,7 +9,7 @@ import { modelTransportRoutesMatch } from "../agents/model-compat-catalog.js";
 import { copyProfileDefaultOrigin } from "../plugins/provider-manifest-defaults.js";
 import { asBoolean } from "../utils/boolean.js";
 import { readParsedField } from "../utils/string-readers.js";
-import type { ModelDefinitionConfig, ModelProviderConfig } from "./provider-model-shared.js";
+import type { ModelDefinitionConfig, ModelProviderConfig } from "./provider-model-types.js";
 
 export type UpstreamProviderCatalogModel = Record<string, unknown> & {
   id: string;
@@ -157,6 +157,9 @@ export function readLiveModelChatCapability(row: unknown): boolean | undefined {
   if (!record) {
     return undefined;
   }
+  if (asOptionalRecord(record.inference)?.chat === false) {
+    return false;
+  }
   const nestedRecords = [
     asOptionalRecord(record.capabilities),
     asOptionalRecord(record.architecture),
@@ -214,9 +217,14 @@ function findLiveModelTemplate(
   return bestScore >= 4 ? best : undefined;
 }
 
-function readLiveModelContextWindow(
-  records: readonly (Record<string, unknown> | undefined)[],
-): number | undefined {
+export function readLiveModelContextWindow(record: Record<string, unknown>): number | undefined {
+  const records = [
+    record,
+    asOptionalRecord(record.capabilities),
+    asOptionalRecord(record.architecture),
+    asOptionalRecord(record.top_provider),
+    asOptionalRecord(record.model_info),
+  ];
   return readLiveModelPositiveIntegerFromRecords(records, [
     "context_window",
     "contextWindow",
@@ -234,6 +242,28 @@ function readLiveModelContextWindow(
 
 const UNLIKELY_CHAT_INFERENCE = { chat: true, chatEvidence: "unlikely" } as const;
 
+export function readEligibleOpenAICompatibleLiveModelId(
+  record: Record<string, unknown>,
+): string | undefined {
+  const id = readOpenAICompatibleLiveModelId(record);
+  if (!id || !isSafeLiveModelId(id)) {
+    return undefined;
+  }
+  // These flags are independent. A disabled duplicate must not contribute
+  // conflicting size or context metadata to an eligible model with the same ID.
+  if (record.active === false || record.enabled === false || record.available === false) {
+    return undefined;
+  }
+  if (record.archived === true || record.deprecated === true) {
+    return undefined;
+  }
+  const shutdownDate = readLiveModelCatalogStringField(record, ["shutdown_date", "shutdownDate"]);
+  if (shutdownDate && Date.parse(shutdownDate) <= Date.now()) {
+    return undefined;
+  }
+  return id;
+}
+
 function buildOpenAICompatibleLiveModel(
   row: unknown,
   fallback: ModelProviderConfig,
@@ -245,25 +275,14 @@ function buildOpenAICompatibleLiveModel(
   metadataPolicy: "account" | "configured" | undefined,
 ): ModelDefinitionConfig | undefined {
   const record = asOptionalRecord(row);
-  const id = readOpenAICompatibleLiveModelId(record);
-  if (!record || !id || !isSafeLiveModelId(id)) {
-    return undefined;
-  }
-  if (readLiveModelCatalogBooleanField(record, ["active", "enabled", "available"]) === false) {
-    return undefined;
-  }
-  if (readLiveModelCatalogBooleanField(record, ["archived", "deprecated"]) === true) {
-    return undefined;
-  }
-  const shutdownDate = readLiveModelCatalogStringField(record, ["shutdown_date", "shutdownDate"]);
-  if (shutdownDate && Date.parse(shutdownDate) <= Date.now()) {
+  const id = record && readEligibleOpenAICompatibleLiveModelId(record);
+  if (!record || !id) {
     return undefined;
   }
   const capabilities = asOptionalRecord(record.capabilities);
   const architecture = asOptionalRecord(record.architecture);
   const topProvider = asOptionalRecord(record.top_provider);
   const modelInfo = asOptionalRecord(record.model_info);
-  const nestedRecords = [capabilities, architecture, topProvider, modelInfo];
   const parameterCount = readLiveModelCatalogPositiveSafeIntegerField(record, "parameterCount");
   const advertisedChatCapability = readLiveModelChatCapability(record);
   const exact = fallback.models.find((model) => model.id === id);
@@ -280,8 +299,7 @@ function buildOpenAICompatibleLiveModel(
 
   let configured: ModelDefinitionConfig | undefined;
   if (exact && metadataPolicy !== "account") {
-    const contextWindow =
-      exact.contextWindow ?? readLiveModelContextWindow([record, ...nestedRecords]);
+    const contextWindow = exact.contextWindow ?? readLiveModelContextWindow(record);
     const resolvedParameterCount = exact.parameterCount ?? parameterCount;
     const classified =
       chat !== (exact.inference?.chat ?? true) ||
@@ -317,7 +335,7 @@ function buildOpenAICompatibleLiveModel(
   );
   const contextWindow =
     configured?.contextWindow ??
-    readLiveModelContextWindow([record, ...nestedRecords]) ??
+    readLiveModelContextWindow(record) ??
     template?.contextWindow ??
     128_000;
   const maxTokens =
