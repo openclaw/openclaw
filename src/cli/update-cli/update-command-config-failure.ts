@@ -49,10 +49,6 @@ export function resolveUpdateOwnershipFailure(
   };
 }
 
-// The refusal printed to the operator names unrecognized keys, as Doctor's config
-// warning does, so the operator can see which key to fix. Other validator messages
-// can quote rejected values, so they keep the public wording. Failure facts always
-// keep the public wording because they feed update failure reports.
 function localConfigIssueMessage(issue: { path: string; message: string }): string {
   return /^Unrecognized keys?: /u.test(issue.message)
     ? issue.message
