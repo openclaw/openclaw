@@ -3,8 +3,14 @@ import { hasRuntimeContextMarker } from "../../llm/types.js";
 import { isOriginalVisibleUserInput } from "../../sessions/session-self-snooze.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 
-export function captureUserMessageExcerptResolver(messages: readonly AgentMessage[]) {
-  const passages = messages.flatMap((message) => {
+export type UserExcerptSource =
+  | AgentMessage
+  | { transcriptMessage: AgentMessage; timestampedExcerpt?: string };
+
+export function captureUserMessageExcerptResolver(messages: readonly UserExcerptSource[]) {
+  const timestamped = new Map<string, string>();
+  const passages = messages.flatMap((source) => {
+    const message = "role" in source ? source : source.transcriptMessage;
     if (
       message.role !== "user" ||
       message.synthetic ||
@@ -23,9 +29,14 @@ export function captureUserMessageExcerptResolver(messages: readonly AgentMessag
     ) {
       return [];
     }
-    return typeof message.content === "string"
-      ? [message.content]
-      : message.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    const texts =
+      typeof message.content === "string"
+        ? [message.content]
+        : message.content.flatMap((part) => (part.type === "text" ? [part.text] : []));
+    if (!("role" in source) && source.timestampedExcerpt && texts[0]) {
+      timestamped.set(source.timestampedExcerpt, texts[0]);
+    }
+    return texts;
   });
   return (excerpt: string) => {
     if (!excerpt.trim()) {
@@ -33,6 +44,10 @@ export function captureUserMessageExcerptResolver(messages: readonly AgentMessag
     }
     if (passages.some((text) => text.includes(excerpt))) {
       return excerpt;
+    }
+    const original = timestamped.get(excerpt);
+    if (original !== undefined) {
+      return original;
     }
     const separators = /[\p{P}\s]+/gu;
     const needle = excerpt.replace(separators, "");

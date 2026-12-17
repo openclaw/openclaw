@@ -1,3 +1,6 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { inspect } from "node:util";
 import type { AgentHarnessAttemptParamsV2 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import { resetGlobalHookRunner } from "openclaw/plugin-sdk/hook-runtime";
 import { runInHarnessToolAuthorityForTest } from "openclaw/plugin-sdk/plugin-test-runtime";
@@ -90,8 +93,12 @@ function messageFor(
   };
 }
 
+const UNREACHED_ATTEMPT_DEADLINE_MS = 2 ** 31 - 1;
 let sessionCount = 0;
-async function resumeAfterInterruptedRequest(steps: Step[]) {
+async function resumeAfterInterruptedRequest(
+  steps: Step[],
+  status?: { sessionOrigin?: "new" | "resume"; backendSessionId?: string },
+) {
   const agentId = "agent-1";
   sessionCount += 1;
   const sessionId = `replay-${sessionCount}`;
@@ -145,7 +152,7 @@ async function resumeAfterInterruptedRequest(steps: Step[]) {
     getCapabilities: vi.fn(async () => ({ controls: [], steer: true })),
     getStatus: vi.fn(async () => ({
       models: { currentModelId: "test-model" },
-      lastRequestId: request,
+      ...(status ?? { lastRequestId: request }),
     })),
     setModel: vi.fn(async () => {}),
     close: vi.fn(async () => {}),
@@ -173,7 +180,7 @@ async function resumeAfterInterruptedRequest(steps: Step[]) {
     sessionFile: "session.json",
     sessionId,
     sessionKey: scope.sessionKey,
-    timeoutMs: 5_000,
+    timeoutMs: UNREACHED_ATTEMPT_DEADLINE_MS,
     userTurnTranscriptRecorder: {
       hasPersisted: () => persisted,
       isBlocked: () => false,
@@ -186,7 +193,7 @@ async function resumeAfterInterruptedRequest(steps: Step[]) {
     },
     workspaceDir: state.workspaceDir,
   } as unknown as AgentHarnessAttemptParamsV2;
-  await runInHarnessToolAuthorityForTest(attempt, "acpx", async (prepared) =>
+  const result = await runInHarnessToolAuthorityForTest(attempt, "acpx", async (prepared) =>
     runAcpHarnessAttempt({
       input: prepared as AgentHarnessAttemptParamsV2,
       runtime,
@@ -197,6 +204,7 @@ async function resumeAfterInterruptedRequest(steps: Step[]) {
       generationSignal: new AbortController().signal,
     }),
   );
+  expect(streamMock.consume, inspect(result.terminal)).toHaveBeenCalledOnce();
   const text: string = streamMock.consume.mock.calls.at(-1)?.[0]?.turn?.text ?? "";
   return (marker: string) => text.split(marker).length - 1;
 }
@@ -260,5 +268,33 @@ it("replays steers another turn or agent received", async () => {
   expect(count("STEER-FALLBACK")).toBe(1);
   expect(count("OTHER-TURN")).toBe(1);
   expect(count("STEER-OTHER")).toBe(1);
+  expect(count("CURRENT")).toBe(1);
+});
+
+it.each([
+  { label: "a new session", status: { sessionOrigin: "new" as const }, expected: 1 },
+  {
+    label: "a resumed session",
+    status: { sessionOrigin: "resume" as const, backendSessionId: "native-source" },
+    expected: 0,
+  },
+  {
+    label: "a forked session",
+    status: { sessionOrigin: "resume" as const, backendSessionId: "native-fork" },
+    expected: 0,
+  },
+])("seeds chat history and startup files only into $label", async ({ status, expected }) => {
+  await fs.writeFile(path.join(state.workspaceDir, "AGENTS.md"), "BOOTSTRAP-RULES\n");
+  const count = await resumeAfterInterruptedRequest(
+    [
+      input("earlier", "EARLIER chat note", "run-0"),
+      reply("answer", "EARLIER-ANSWER from another agent", () => "run-0:other:assistant"),
+      input("current", "CURRENT question", "run-current"),
+    ],
+    status,
+  );
+  expect(count("EARLIER chat note")).toBe(expected);
+  expect(count("EARLIER-ANSWER")).toBe(expected);
+  expect(count("BOOTSTRAP-RULES")).toBe(expected);
   expect(count("CURRENT")).toBe(1);
 });

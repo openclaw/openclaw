@@ -106,6 +106,24 @@ function toolCallMessage(id: string, timestamp: number) {
 }
 
 describe("harness context engine lifecycle", () => {
+  it("stops before assembly when the scheduled notice cannot be handed off", async () => {
+    const assemble = vi.fn<ContextEngine["assemble"]>();
+    const failure = new Error("Notice inbox is busy");
+    await expect(
+      prepareHarnessContextEnginePrompt({
+        ...promptDefaults,
+        contextEngine: createContextEngine({ assemble }),
+        messages: [],
+        prompt: "Import finished",
+        beforePrompt: async () => {
+          throw failure;
+        },
+        warn() {},
+      }),
+    ).rejects.toBe(failure);
+    expect(assemble).not.toHaveBeenCalled();
+  });
+
   it.each(["assemble", "prompt", "fallback"] as const)(
     "shares the history budget without rescanning the rendered prompt (%s)",
     async (operation) => {

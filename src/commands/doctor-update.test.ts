@@ -7,6 +7,7 @@ import { withUpdateInProgressEnv } from "../cli/update-cli/update-command-servic
 import type { UpdateRunResult } from "../infra/update-runner-types.js";
 import { createCommandResult } from "../test-utils/npm-spec-install-test-helpers.js";
 import { maybeOfferUpdateBeforeDoctor } from "./doctor-update.js";
+import { MACOS_APP_INSTALL_OWNER_MARKER } from "./test-runtime-config-helpers.js";
 
 const mocks = vi.hoisted(() => ({
   updateCommand: vi.fn<typeof import("../cli/update-cli/update-command.js").updateCommand>(),
@@ -60,9 +61,6 @@ beforeEach(() => {
   vi.spyOn(fs, "realpath").mockImplementation(async (candidate) => String(candidate));
   mocks.git.mockResolvedValue(gitResult());
   mocks.confirm.mockResolvedValue(true);
-  mocks.updateCommand.mockImplementation(async ({ onResult }) => {
-    onResult?.(result("ok"));
-  });
 });
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -74,7 +72,7 @@ it("reports a host-owned install before Git discovery", async () => {
   const root = tempDirs.make("openclaw-doctor-host-");
   await fs.writeFile(
     path.join(root, "openclaw-install-owner.json"),
-    '{"schemaVersion":1,"owner":"macos-app","displayName":"OpenClaw.app","updateHint":"Update OpenClaw.app to update this Gateway."}',
+    MACOS_APP_INSTALL_OWNER_MARKER,
   );
   await expectSkipped({ root, options: { nonInteractive: true } });
   expect(mocks.git).not.toHaveBeenCalled();

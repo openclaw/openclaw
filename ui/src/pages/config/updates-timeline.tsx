@@ -38,7 +38,7 @@ const STEP_OF: Partial<Record<string, Step>> = {
 } satisfies Partial<Record<UpdateRunPhase, Step>>;
 const stepOf = (phase: string) => STEP_OF[phase];
 
-export type TimedUpdateRun = {
+type TimedUpdateRun = {
   run: UpdateRunRecord;
   totalMs?: number;
   downtimeMs?: number;
@@ -48,7 +48,10 @@ export type TimedUpdateRun = {
 
 function timeUpdateRun(run: UpdateRunRecord): TimedUpdateRun {
   const timing = projectUpdateRunTiming(run);
-  const { before, after, status } = run;
+  const { before, after, target, status } = run;
+  // Git updates within one version change only the commit; after.sha is set on the first switch only.
+  // An unrecorded starting commit counts as a change (a same-commit rebuild then shows once).
+  const commit = after.sha ?? target.sha;
   return {
     run,
     totalMs: timing.total.state === "measured" ? timing.total.ms : undefined,
@@ -63,7 +66,10 @@ function timeUpdateRun(run: UpdateRunRecord): TimedUpdateRun {
       run.steps.some((step) => step.status === "failed") ||
       isUpdateRepairRun(run) ||
       (status === "succeeded" &&
-        (!before.version || !after.version || before.version !== after.version)),
+        (!before.version ||
+          !after.version ||
+          before.version !== after.version ||
+          (target.kind === "git" && Boolean(commit) && before.sha !== commit))),
   };
 }
 

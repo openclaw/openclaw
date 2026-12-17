@@ -101,6 +101,8 @@ to a binary without durable-process support leaves these rows and the units unto
 it cannot adopt or stop them through `process`. Stop units explicitly before such a
 rollback, or upgrade again to recover their handles. No automatic command replay occurs.
 
+For commands owned by a hidden task, `startedByTaskRunId` in `durable_background_processes.record_json` identifies the logical task across resumes and Gateway restarts. `startedByRunId` still identifies the execution that launched the command. The optional field does not change who can stop a command. Older records without it keep their existing adoption, stop, and retention behavior. No backfill or schema version change is needed.
+
 On Gateway startup the registry consumes these facts through the shared read worker,
 reconciles each recorded unit, and records its real terminal or lost outcome before
 releasing unit metadata. The outcome is the root command's exit; a unit that still holds
@@ -225,7 +227,7 @@ The latest recap survives restart and archival. Deleting the session removes it;
 
 ### Scheduled run parent receipts
 
-A child-placement scheduled run stores one optional, private `scheduledMemoryParent` object in its `:run:` row's existing `session_nodes.entry_json`. It records the parent session the occurrence was admitted against (key, session ID, lifecycle revision) and the occurrence's admitted owner bit, so sessions the run spawns resolve memory through that parent. Only cron run preparation writes it; it adds no SQL table, column, or schema-version change. See [scheduled run parent receipts](/reference/database-schemas/storage-changes#scheduled-run-parent-receipts) for its writer, lifetime, and upgrade and downgrade behavior.
+A child-placement scheduled run stores one optional, private `scheduledMemoryParent` object in its `:run:` row's existing `session_nodes.entry_json`. It records the parent session the occurrence was admitted against (key, session ID, lifecycle revision) and the occurrence's admitted owner bit, so sessions the run spawns resolve memory through that parent. Only cron run preparation writes it; it adds no SQL table, column, or schema-version change. See [scheduled run parent receipts](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#scheduled-run-parent-receipts) for its writer, lifetime, and upgrade and downgrade behavior.
 
 ### User-turn model prompt projections
 
@@ -912,25 +914,26 @@ reclamation, or host-maintenance deletion.
 
 ### Session usage totals
 
-SQLite agent stores keep four usage tables beside the existing `cache_entries` rollup storage.
-The usage refresh creates them on first use; they do not change the numeric agent schema version,
-and builds that do not know them ignore them:
+SQLite agent stores keep four usage tables as the sole durable usage store, replacing the legacy `cache_entries`
+rollup, projection, and quarter blobs (`session-cost-usage-rollup-v3`, `session-cost-usage-projection-v2`,
+`session-cost-usage-quarters-v1`). The usage refresh creates the tables on first use; they do not change the numeric
+agent schema version, and builds that do not know them ignore them:
 
-- `session_usage_sources` maps each unique rollup key to a source ID, pricing fingerprint, and rollup update time.
+- `session_usage_sources` maps each unique rollup key to a source ID, pricing fingerprint, rollup facts/checkpoint, and rollup update time.
 - `session_usage_quarters` stores token, cost, message, tool, error, latency, and timed-usage totals per source and quarter-hour.
 - `session_usage_models` stores model call counts and token and cost totals per source, quarter-hour, provider, and model.
 - `session_usage_tools` stores tool call counts per source, quarter-hour, and tool name.
 
 A quarter time of `-1` represents usage without timestamps. Empty provider and model strings represent missing values.
-The usage refresh writes a source's rows in the same transaction as its rollup and partitions, replacing only the
-months it rewrites. A source's rows count only while `rollup_updated_at` equals the `updated_at` of its
-`session-cost-usage-rollup-v3` cache row; the refresh rebuilds missing or mismatched rows (first use, or a rollup
-rewritten by an older build) from the stored partitions without a transcript scan. Pruning a rollup deletes its rows.
-A port skips the tables; a SQLite destination rebuilds them on its next refresh. PostgreSQL agent stores have no
-usage tables: PostgreSQL admission requires the generated agent catalog, so a new table needs a schema step there,
-and PostgreSQL usage reports keep reading the stored quarter partitions.
+The usage refresh writes directly to `session_usage_*` without writing `cache_entries` blobs. SQLite cleanup retires
+migrated quarter blobs but keeps existing `session-cost-usage-rollup-v3` and `session-cost-usage-projection-v2` rows,
+because older builds carry spend for unreadable transcripts forward only from them and rebuild quarters from
+projections. Pruning a disappeared file-backed transcript deletes its
+`session_usage_sources` row (while deleted SQLite sessions retain their historical spend). A port skips the tables; a
+SQLite destination rebuilds them on its next refresh. PostgreSQL agent stores have no usage tables yet: PostgreSQL
+admission requires the generated agent catalog, so PostgreSQL usage reports keep reading `cache_entries` partitions.
 
-With the tables, the usage refresh creates one index on `session_nodes`: `session_nodes_usage_creator` on
+With the tables, the usage refresh creates two indexes. The first is on `session_nodes`: `session_nodes_usage_creator` on
 `session_key` and an expression over `entry_json` that holds the session ID, update time, created actor, delivery,
 model fields and family session IDs the Usage overview reads. The expression is NULL for an entry whose JSON or
 identity is invalid, so every write of `entry_json` succeeds, also from older builds, which keep the index current.
@@ -938,6 +941,14 @@ The overview reads these fields from the index only, never the entry. Before the
 index, the refresh reads the same entries without holding a lock, so appends never wait for a cold build. The index
 adds no column and is not unique, so the schema check of current and older builds accepts it, and `min_reader` is
 unchanged. A port does not copy it; a SQLite destination creates it with the tables.
+
+The second, `idx_agent_session_windows_transcript_updated_at` on
+`session_windows(transcript_updated_at, session_id, session_key)`, lets the overview find the session windows of a
+date range from the index alone instead of scanning `session_windows`. Like the first, it is created lazily with the
+tables, adds no column, is not unique, and leaves the agent schema version and `min_reader` unchanged; older builds
+accept it and keep it current. The overview reads totals, series, cache hit rate, the page's sessions and the viewer's
+visible sessions in one read transaction per agent; each page row's own usage figures come from the
+per-session rollup read that follows it.
 
 ### Usage-ranked tool index
 

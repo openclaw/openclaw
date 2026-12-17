@@ -222,11 +222,8 @@ describe.skipIf(process.platform === "win32")("backup SQLite hardlinks", () => {
   it(
     "copies undeclared hardlinks and sidecars as opaque bytes",
     hardlinkCase(async ({ state, ownerPath, aliasPath }) => {
-      const scratchRoot = state.path("scratch");
       onTestFinished(async () => {
-        for (const root of [state.root, scratchRoot]) {
-          await expect(fs.stat(root)).rejects.toMatchObject({ code: "ENOENT" });
-        }
+        await expect(fs.stat(state.root)).rejects.toMatchObject({ code: "ENOENT" });
       });
       await fs.copyFile(`${ownerPath}-wal`, `${aliasPath}-wal`);
       await fs.link(ownerPath, state.path("outside.sqlite"));

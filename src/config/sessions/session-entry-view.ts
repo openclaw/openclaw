@@ -35,7 +35,7 @@ export function sessionEntryViewPrecondition(
   };
 }
 
-export function sessionEntryMatchesSelectedTranscript(
+function sessionEntryMatchesSelectedTranscript(
   entry: Pick<SessionEntry, "sessionId"> & { archived?: boolean },
   selected: { sessionId?: string },
 ): boolean {

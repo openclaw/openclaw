@@ -17,6 +17,7 @@ import {
   readSessionTranscriptRunId,
   type InternalSessionTranscriptUpdate,
 } from "../../sessions/transcript-events.js";
+import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { isIntermediateAssistantTranscriptMessage } from "../embedded-agent-runner/message-visibility.js";
 import { resolveCliAssistantRows } from "./assistant-identity.js";
@@ -168,6 +169,31 @@ it.each([
     expect(readSessionTranscriptRunId(updates[0]!.message)).toBe("cli-coordination-run");
   },
 );
+
+it.each([
+  { name: "unmeasured", fields: {}, rate: null },
+  { name: "measured miss", fields: { cacheRead: 0 }, rate: 0 },
+  {
+    name: "unavailable placeholder",
+    fields: { cacheRead: 0, cacheTelemetry: { state: "unavailable" as const } },
+    rate: null,
+  },
+  { name: "hit", fields: { cacheRead: 30 }, rate: 0.75 },
+  { name: "terminal only", fields: { cacheRead: 30 }, rate: 0.75 },
+])("keeps $name cache usage on persisted CLI rows", async ({ name, fields, rate }) => {
+  const { target, runParams, persist } = await transcriptFixture("cache");
+  const priced = await buildCliAssistantTranscriptUsage({
+    runParams,
+    modelId: "unpriced-cli-test-model",
+    ...(name === "terminal only"
+      ? { turnUsage: { input: 10, output: 2, ...fields } }
+      : { usage: { input: 10, output: 2, ...fields } }),
+  });
+  await persist({ usage: priced.usage });
+  const rows = await transcriptMessages(target);
+  expect(rows).toMatchObject([{ usage: { input: 10, output: 2 } }]);
+  expect(latestRunCacheHitRate(rows)).toBe(rate);
+});
 
 it.each([false, true])("persists CLI usage with separate turn total=%s", async (turnTotal) => {
   const { target, runParams, persist } = await transcriptFixture("usage");

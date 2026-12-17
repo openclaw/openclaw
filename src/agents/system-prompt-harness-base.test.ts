@@ -38,6 +38,41 @@ describe("buildAgentHarnessBasePrompt", () => {
     }
   });
 
+  it.each([
+    [
+      "standard",
+      ({
+        toolNames: harnessToolNames,
+        promptMode,
+        promptContribution,
+      }: Parameters<typeof buildAgentHarnessBasePrompt>[0]) =>
+        buildAgentSystemPrompt({
+          workspaceDir: "/work",
+          toolNames: [...harnessToolNames],
+          promptMode,
+          promptContribution,
+        }),
+    ],
+    ["harness", buildAgentHarnessBasePrompt],
+  ] as const)("renders shared communication guidance once in the %s full prompt", (_, build) => {
+    const guidance =
+      "Match the user’s technical level. Prefer plain language and direct links or on-screen actions. Share terminal commands when requested or necessary.";
+    const providerStyle = "## Interaction Style\nProvider voice.";
+    const withOverride = {
+      toolNames,
+      promptContribution: { sectionOverrides: { interaction_style: providerStyle } },
+    };
+
+    expect(build({ toolNames }).split(guidance).length - 1).toBe(1);
+    const full = build(withOverride);
+    expect(full.split(guidance).length - 1).toBe(1);
+    expect(full).toContain(providerStyle);
+    const minimal = build({ ...withOverride, promptMode: "minimal" });
+    expect(minimal).not.toContain(guidance);
+    expect(minimal).toContain(providerStyle);
+    expect(build({ ...withOverride, promptMode: "none" })).not.toContain(guidance);
+  });
+
   it("renders provider policy and gates capability guidance on the tool set", () => {
     const withTools = buildAgentHarnessBasePrompt({
       toolNames,

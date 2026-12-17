@@ -79,6 +79,7 @@ import {
   waitForAgentCommandCall,
   waitForAgentCommandCallAfter,
   invokeAgent,
+  mainAgentParams,
   describe0AfterEach0,
 } from "./agent.test-harness.js";
 import { getAgentTestStorePath } from "./agent.user-turn-recorder.test-support.js";
@@ -1186,22 +1187,14 @@ describe("gateway agent handler", () => {
       mockSuccessfulAgentCommand();
 
       const broadcastToConnIds = vi.fn();
-      await invokeAgent(
-        {
-          message: "daily rollover",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: "daily-rollover-agent-session",
+      await invokeAgent(mainAgentParams("daily rollover", "daily-rollover-agent-session"), {
+        reqId: "daily-rollover-agent-session",
+        context: {
+          ...makeContext(),
+          broadcastToConnIds,
+          getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
         },
-        {
-          reqId: "daily-rollover-agent-session",
-          context: {
-            ...makeContext(),
-            broadcastToConnIds,
-            getSessionEventSubscriberConnIds: () => new Set(["conn-1"]),
-          },
-        },
-      );
+      });
 
       const call = await waitForAgentCommandCall<{
         sessionId?: string;
@@ -1261,12 +1254,7 @@ describe("gateway agent handler", () => {
       mockSuccessfulAgentCommand();
 
       await invokeAgent(
-        {
-          message: "provider-owned daily boundary",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: "provider-owned-daily-boundary",
-        },
+        mainAgentParams("provider-owned daily boundary", "provider-owned-daily-boundary"),
         { reqId: "provider-owned-daily-boundary" },
       );
 
@@ -1304,12 +1292,7 @@ describe("gateway agent handler", () => {
       mockSuccessfulAgentCommand();
 
       await invokeAgent(
-        {
-          message: "model-locked daily boundary",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: "model-locked-daily-boundary",
-        },
+        mainAgentParams("model-locked daily boundary", "model-locked-daily-boundary"),
         { reqId: "model-locked-daily-boundary" },
       );
 
@@ -1353,15 +1336,9 @@ describe("gateway agent handler", () => {
       mockClonedSessionStoreUpdate();
       mockSuccessfulAgentCommand();
 
-      await invokeAgent(
-        {
-          message: "idle rollover",
-          agentId: "main",
-          sessionKey: "agent:main:main",
-          idempotencyKey: "idle-rollover-agent-session",
-        },
-        { reqId: "idle-rollover-agent-session" },
-      );
+      await invokeAgent(mainAgentParams("idle rollover", "idle-rollover-agent-session"), {
+        reqId: "idle-rollover-agent-session",
+      });
 
       const call = await waitForAgentCommandCall<{
         sessionId?: string;

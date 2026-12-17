@@ -7,7 +7,7 @@ import {
 } from "../../test/vitest/vitest.pattern-file.ts";
 import {
   controlUiE2eTestGlobs,
-  uiE2eRealGatewayTestFiles,
+  getUiE2eRealGatewayTestFiles,
 } from "../../test/vitest/vitest.ui-paths.mjs";
 import { resolvePnpmRunner } from "../pnpm-runner.mts";
 import { resolveFsSafePackageManifest } from "./fs-safe-windows-helper-asset.mts";
@@ -27,6 +27,9 @@ import {
   prepareIsolatedVitestDependencies,
   type IsolatedVitestMount,
 } from "./vitest-isolated-source.mts";
+
+export const isolatedControlUiImage =
+  "mcr.microsoft.com/playwright@sha256:47b510dd9230bf0b9bfc9b20102241e577ea7a99334ab4c3ca19f19770e9b8ea";
 
 const LABEL = "io.openclaw.vitest-isolated";
 const CONTAINER_ENV = {
@@ -293,7 +296,7 @@ export async function snapshotIsolatedVitestSource(
       "-z",
       "--",
       ...controlUiE2eTestGlobs.map((glob) => ":(glob)" + glob),
-      ...uiE2eRealGatewayTestFiles,
+      ...getUiE2eRealGatewayTestFiles(root),
     ]);
     if (candidates.code !== 0) {
       throw new Error("Cannot enumerate Control UI E2E tests.");
