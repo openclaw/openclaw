@@ -528,6 +528,81 @@ describe("gateway send conversation ownership", () => {
     expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
   });
 
+  it("reserves the topic bot before dispatching a direct thread control", async () => {
+    const cfg: OpenClawConfig = {
+      agents: { entries: { qa: {} } },
+      channels: { telegram: { accounts: { default: {}, builds: {} } } },
+      bindings: [
+        {
+          agentId: "qa",
+          match: {
+            channel: "telegram",
+            accountId: "default",
+            peer: { kind: "group", id: "-1001" },
+          },
+        },
+        {
+          agentId: "qa",
+          match: {
+            channel: "telegram",
+            accountId: "builds",
+            peer: { kind: "group", id: "-1001:topic:77" },
+          },
+        },
+      ],
+    };
+    const context = makeContext(() => cfg);
+    mocks.getChannelPlugin.mockReturnValue({
+      ...routePlugin("telegram"),
+      messaging: { inferTargetChatType: () => "group" },
+      threading: {
+        resolveCurrentChannelId: ({ to, threadId }: { to: string; threadId?: number | string }) =>
+          threadId == null ? to : `${to}:topic:${threadId}`,
+      },
+    });
+    const send = (key: string, params: Record<string, unknown>, accountId?: string) =>
+      runMessageActionRequest(
+        {
+          channel: "telegram",
+          action: "thread-close",
+          idempotencyKey: key,
+          conversationReadOrigin: "direct-operator",
+          agentId: "qa",
+          ...(accountId ? { accountId } : {}),
+          params,
+        },
+        directCliClient(),
+        context,
+      );
+    const first = await send("bound", { target: "-1001", thread_id: "77" });
+    expect(firstRespondCall(first.respond)[0]).toBe(true);
+    expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+      accountId: "builds",
+      params: { accountId: "builds" },
+    });
+    const replay = await send("bound", { to: "-1001:topic:77" }, "builds");
+    expect(firstRespondCall(replay.respond)[3]?.cached).toBe(true);
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+    await send("explicit", { target: "-1001:topic:77" }, "default");
+    expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
+    await send("inline", { to: "-1001:topic:77" });
+    expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("builds");
+    await runMessageActionRequest(
+      {
+        channel: "telegram",
+        action: "thread-delete",
+        idempotencyKey: "operator-only",
+        conversationReadOrigin: "direct-operator",
+        agentId: "qa",
+        params: { to: "-1001:topic:77" },
+      },
+      directCliClient(),
+      context,
+    );
+    expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(4);
+    expect(lastDispatchChannelMessageActionCall()?.accountId).toBeUndefined();
+  });
+
   it("dedupes omitted and explicit default message.action accounts", async () => {
     const context = makeContext();
     const actionDeferred = createDeferred<{ details: { action: string } }>();
