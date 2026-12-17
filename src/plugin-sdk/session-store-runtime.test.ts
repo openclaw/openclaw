@@ -540,6 +540,41 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(["apply", "prepare", "patch", "replace"] as const)(
+    "does not store a standalone source for a cleared private title via %s",
+    async (operation) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      await applySessionEntryPatch({ ...scope, patch: { topicName: undefined } });
+      const source = { topicNameSource: "explicit" } as const;
+      if (operation === "apply") {
+        await applySessionEntryPatch({ ...scope, patch: source });
+      } else if (operation === "prepare") {
+        await prepareSessionEntryPatch({ ...scope, prepare: () => source });
+      } else if (operation === "patch") {
+        await patchSessionEntry({ ...scope, update: () => source });
+      } else {
+        await upsertSessionEntry({
+          ...scope,
+          entry: { sessionId: "next-generation", updatedAt: Date.now(), ...source },
+        });
+      }
+      const current = loadInternalSessionEntry(scope);
+      expect(current?.topicName).toBeUndefined();
+      expect.soft(current?.topicNameSource).toBeUndefined();
+      for (const accountId of ["alerts", "work"]) {
+        const view = await getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+        expect(view).toBeDefined();
+        expect.soft(view?.topicName).toBeUndefined();
+        expect.soft(view?.topicNameSource).toBeUndefined();
+      }
+    },
+  );
+
   const topicWrites = ["apply", "prepare", "upsert", "patch"] as const;
   function topicWriter(
     scope: { sessionKey: string; storePath: string },

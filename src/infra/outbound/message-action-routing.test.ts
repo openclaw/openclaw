@@ -299,6 +299,20 @@ describe("runMessageAction plugin dispatch", () => {
           .soft(await select(action, "-1001:topic:88", undefined, undefined, "77"))
           .toBe("releases");
       }
+      for (const action of ["poll", "send"] as const) {
+        for (const ids of [
+          { messageThreadId: 88, threadId: "-1002:topic:77" },
+          { message_thread_id: 88, thread_id: "-1002:77" },
+        ]) {
+          await expect.soft(select(action, "-1001", ids)).resolves.toBe("releases");
+        }
+        await expect(select(action, "-1001", { threadId: "-1002:topic:77" })).rejects.toThrow(
+          "scoped to the selected chat",
+        );
+        await expect(
+          select(action, "-1001", { messageThreadId: 0, threadId: "-1001:topic:77" }),
+        ).rejects.toThrow("messageThreadId must be a positive integer");
+      }
       expect.soft(await select("topic-create", "-1001", undefined, undefined, "77")).toBe("parent");
       expect.soft(await select("send", "-1001:77", 77)).toBe("builds");
       expect.soft(await select("send", "-1001:topic:77")).toBe("builds");

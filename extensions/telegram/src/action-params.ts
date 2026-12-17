@@ -57,11 +57,31 @@ export function resolveTelegramChatIdDeliveryTarget({ args }: { args: Record<str
     : (readStringOrNumberParam(args, "chatId") ?? readStringOrNumberParam(args, "channelId"));
 }
 
-export function readTelegramThreadId(params: Record<string, unknown>) {
-  return (
-    readTelegramPositiveIntegerParam(params, "messageThreadId") ??
-    readTelegramPositiveIntegerParam(params, "threadId")
-  );
+export function readTelegramThreadId(
+  params: Record<string, unknown>,
+  options?: { allowScoped?: boolean },
+) {
+  // Native sends and polls select messageThreadId first. A lower-priority
+  // scoped ID cannot redirect or invalidate the selected topic.
+  const native = readTelegramPositiveIntegerParam(params, "messageThreadId");
+  if (native !== undefined) {
+    return native;
+  }
+  const raw = params.threadId;
+  if (!options?.allowScoped || typeof raw !== "string" || !raw.includes(":")) {
+    return readTelegramPositiveIntegerParam(params, "threadId");
+  }
+  const id = parseTelegramThreadId(raw);
+  const target = readStringParam(params, "target", { required: true });
+  if (
+    !id ||
+    id < 0 ||
+    !Number.isSafeInteger(id) ||
+    parseTelegramTarget(raw).chatId !== parseTelegramTarget(target).chatId
+  ) {
+    throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
+  }
+  return id;
 }
 
 export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
@@ -77,16 +97,7 @@ export function readTelegramTopicEditThreadId(params: Record<string, unknown>) {
 }
 
 export function readTelegramDeliveryThreadId(params: Record<string, unknown>) {
-  const raw = params.threadId;
-  if (typeof raw !== "string" || !raw.includes(":")) {
-    return readTelegramThreadId(params);
-  }
-  const id = parseTelegramThreadId(raw);
-  const target = readStringParam(params, "target", { required: true });
-  if (!id || id < 0 || parseTelegramTarget(raw).chatId !== parseTelegramTarget(target).chatId) {
-    throw new Error("Use a positive Telegram topic ID scoped to the selected chat.");
-  }
-  return readTelegramThreadId({ ...params, threadId: id });
+  return readTelegramThreadId(params, { allowScoped: true });
 }
 
 export function readTelegramThreadControlTarget(

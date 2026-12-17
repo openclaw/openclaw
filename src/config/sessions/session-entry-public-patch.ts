@@ -76,14 +76,27 @@ export function preserveGenerationPrivateFields(
   editCopiedTitleSource = false,
 ): Partial<InternalSessionEntry> {
   const publicPatch = preserveForkConversationScope(persistedEntry, inputPatch);
-  if (
+  const changedGeneration =
     (Object.hasOwn(publicPatch, "sessionId") &&
       publicPatch.sessionId !== persistedEntry.sessionId) ||
     (Object.hasOwn(publicPatch, "lifecycleRevision") &&
-      publicPatch.lifecycleRevision !== persistedEntry.lifecycleRevision)
-  ) {
-    return { ...publicPatch, ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH };
+      publicPatch.lifecycleRevision !== persistedEntry.lifecycleRevision);
+  const patch = changedGeneration
+    ? { ...publicPatch, ...SESSION_ENTRY_PRIVATE_CLEAR_PATCH }
+    : projectSameSessionFields(persistedEntry, publicPatch, editCopiedTitleSource);
+  // A standalone source can edit a saved title selected by delivery. Without
+  // a title, retaining "explicit" would prevent the next automatic name.
+  if (!patch.topicName && patch.topicNameSource !== undefined) {
+    patch.topicNameSource = undefined;
   }
+  return patch;
+}
+
+function projectSameSessionFields(
+  persistedEntry: InternalSessionEntry,
+  publicPatch: Partial<InternalSessionEntry>,
+  editCopiedTitleSource: boolean,
+): Partial<InternalSessionEntry> {
   const { topicName, topicNameRoute, topicNameSource, otherThreadTitles } = persistedEntry;
   const writesDelivery = Object.hasOwn(publicPatch, "delivery");
   // A returned title carries its owner, even when the owner is unknown (null).
