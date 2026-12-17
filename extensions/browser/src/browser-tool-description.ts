@@ -37,6 +37,7 @@ export function createBrowserToolDefinition(
           : undefined;
       return resolveBrowserToolCapabilities({
         canJudge: Boolean(opts?.decisions && opts.agentId),
+        allowHostControl: opts?.allowHostControl,
         tabBound: Boolean(binding),
         evaluateEnabled: config?.browser?.evaluateEnabled !== false,
         ...(profile ? { profileCapabilities: getBrowserProfileCapabilities(profile) } : {}),
@@ -53,7 +54,14 @@ export function createBrowserToolDefinition(
   const lines = [
     "Control the browser.",
     actions.has("requestLogin")
-      ? 'Use {"action":"tabs"} first for an existing page. Read the matching tab in place. For private form entry call requestLogin on that tab. Include fields in page order, each with label (string), type (HTML input type) and secret (boolean for masking). Users send values directly to the page. Never request or repeat them in a message. If another step is needed, call requestLogin again as directed. Otherwise do other work or end your turn. Leave the tab alone until the completion event wakes you.'
+      ? 'For an open page, call browser with {"action":"tabs"} and read the matching tab. If sign-in blocks the task, call requestLogin on that tab before replying.'
+      : undefined,
+    "Only the private card may ask for sign-in details. Never ask for an email, password or code in chat.",
+    actions.has("requestLogin")
+      ? "Define fields in page order with label, type (HTML input type) and secret (boolean). Only the site receives the answers. Work elsewhere or end your turn. The next step or completion wakes you automatically."
+      : undefined,
+    actions.has("requestLogin") && (usePinnedNode || opts?.sandboxBridgeUrl?.trim())
+      ? "Private sign-in is available only on host tabs. Never switch browsers to request it."
       : undefined,
     capabilities.tabBound
       ? "This run uses the assigned tab. Omit targetId."

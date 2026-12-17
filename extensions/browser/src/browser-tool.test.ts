@@ -2222,13 +2222,21 @@ it("offers sign-in on the original tab and opens a labeled copy of an ordinary p
     const observed = getBrowserRequestScope()?.observed;
     if (observed) {
       observed.signInForm = true;
+      observed.inputTypes = ["email", "one-time-code"];
     }
     return { ok: true, targetId: tab.targetId, url: tab.url, text: "" };
   });
   const login = await open();
   expect(login.details).toMatchObject({ targetId: tab.targetId, reused: true });
-  expect(login.content.at(-1)).toMatchObject({
-    text: expect.stringMatching(/requestLogin.*"targetId":"original"/),
+  const hint = login.content.at(-1);
+  const text = hint?.type === "text" ? hint.text : "";
+  expect(JSON.parse(text.slice(text.indexOf("{")))).toMatchObject({
+    action: "requestLogin",
+    targetId: "original",
+    fields: [
+      { label: "Email", type: "email", secret: false },
+      { label: "One-time code", type: "text", secret: true },
+    ],
   });
   expect(client.browserOpenTab).not.toHaveBeenCalled();
   listed();
@@ -2451,6 +2459,10 @@ it.each<{
     }
   }
   expect(tool.description).toContain(scenario.guidance);
+  if (scenario.browser?.allowHostControl === false) {
+    expect(tool.description).not.toContain("requestLogin");
+    expect(tool.description).toContain("Never ask for an email, password or code in chat");
+  }
   if (scenario.route === "host") {
     expect(tool.description).toContain("action=profiles");
     expect(tool.description).toContain("Do not assume a profile name");

@@ -46,20 +46,30 @@ const privateFields = z
   )
   .min(1);
 
-export function privateFormInstruction(call: string, inputs?: string[]) {
-  const details = inputs?.length
-    ? `This page needs exactly ${inputs.length} field(s) in order: ${inputs.map((type) => (type === "one-time-code" ? "text (one-time code)" : type)).join(", ")}.`
-    : "Use the fields shown on this page, in order.";
-  return `${details} Call browser with ${call} and add fields, an array of objects with label (short description), type (HTML input type) and secret (boolean). Never include answers.`;
+export function privateFormInstruction(
+  tab: { profile: string; targetId?: string },
+  inputs?: string[],
+) {
+  const fields = inputs?.map((input) => ({
+    label:
+      input === "one-time-code" ? "One-time code" : input.charAt(0).toUpperCase() + input.slice(1),
+    type: input === "one-time-code" ? "text" : input,
+    secret: input === "password" || input === "one-time-code",
+  }));
+  const call = {
+    action: "requestLogin",
+    target: "host",
+    profile: tab.profile,
+    targetId: tab.targetId,
+    fields,
+  };
+  return `open the private card before replying. Ask for sign-in details only through this card, never in chat. Name the fields for this page without including answers. Call browser with ${JSON.stringify(call)}`;
 }
 
 function fieldRequest(login: BrowserLoginRequest, inputs: string[]) {
   return (
-    "Continue the private form on the reserved tab. Omit targetId and URL. " +
-    privateFormInstruction(
-      JSON.stringify({ action: "requestLogin", target: "host", profile: login.tab.profile }),
-      inputs,
-    )
+    "For the next step on the reserved tab, " +
+    privateFormInstruction({ profile: login.tab.profile }, inputs)
   );
 }
 
@@ -114,7 +124,7 @@ function presentLogin(login: BrowserLoginRequest, fields: unknown) {
     targetId: login.tab.targetId,
     profile: login.tab.profile,
     message:
-      "The user has the private form. Do other work or end your turn. Only request another card when prompted. Leave this tab alone until the Browser sign-in completed event. No answers are returned.",
+      "The private card is open. The user submits it directly to the site. Do not ask them to reply or confirm. Do other work or end your turn. Leave this tab alone until you are automatically notified of the next step or completion.",
   };
 }
 

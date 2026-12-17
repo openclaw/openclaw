@@ -125,7 +125,7 @@ function withBrowserTabDetails(
   const title = readStringValue(details.title);
   const needsText =
     details.reused === true || details.pageState !== undefined || details.interactive === true;
-  const nextCall =
+  const nextStep =
     canRequestLogin &&
     (signInForm || needsText) &&
     !details.download &&
@@ -133,20 +133,14 @@ function withBrowserTabDetails(
     (protocol === "http:" || protocol === "https:") &&
     /^[a-zA-Z0-9_-]+$/.test(identity.targetId) &&
     /^[a-zA-Z0-9_.-]+$/.test(identity.profile)
-      ? JSON.stringify({ action: signInForm ? "requestLogin" : "text", ...identity })
+      ? signInForm
+        ? `If sign-in blocks this task, ${privateFormInstruction(identity, inputTypes)}`
+        : `Read the page text on this tab. Call browser with ${JSON.stringify({ action: "text", ...identity })}.`
       : undefined;
   return {
     ...result,
-    ...(nextCall && {
-      content: [
-        ...result.content,
-        {
-          type: "text" as const,
-          text: signInForm
-            ? `If the form blocks this task, ask the user privately. ${privateFormInstruction(nextCall, inputTypes)}`
-            : `Read the page text on this tab. Call browser with ${nextCall}.`,
-        },
-      ],
+    ...(nextStep && {
+      content: [...result.content, { type: "text" as const, text: nextStep }],
     }),
     details: {
       ...details,
