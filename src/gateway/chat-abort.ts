@@ -65,6 +65,7 @@ import {
 import { captureRpcCancellationPublication } from "../sessions/terminal-cancellation-save.js";
 import { resolveChatAbortDiagnosticReason } from "./chat-abort-diagnostics.js";
 import {
+  bindChatAbortCancellationPersistence,
   markChatAbortTerminalOutcome,
   notifyChatAbortControllerRemoved,
   waitForChatAbortTerminalPersistence,
@@ -576,7 +577,7 @@ export function abortChatRunById(
         endedAt: Date.now(),
       });
     if (publishCancellation) {
-      publishCancellation(publish);
+      bindChatAbortCancellationPersistence(active, publishCancellation(publish));
     } else {
       publish();
     }

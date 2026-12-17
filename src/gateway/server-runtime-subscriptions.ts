@@ -46,7 +46,7 @@ import {
   onSessionIdentityMutation,
   onSessionLifecycleEvent,
 } from "../sessions/session-lifecycle-events.js";
-import { isCapturedRpcCancellationEvent } from "../sessions/terminal-cancellation-save.js";
+import { bindRpcCancellationPersistence } from "../sessions/terminal-cancellation-save.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import {
   isProviderRefusalNoticeText,
@@ -508,7 +508,7 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
             ...(writeContext ? { writeContext } : {}),
             ...(clientRunId !== evt.runId ? { clientRunId } : {}),
           });
-          if (definitiveTerminal && isCapturedRpcCancellationEvent(evt)) {
+          if (definitiveTerminal && bindRpcCancellationPersistence(evt, persistence)) {
             rpcCancellationSaves.set(evt, persistence);
           }
           if (!terminal) {

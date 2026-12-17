@@ -27,6 +27,7 @@ import { findSessionControllerOperationByRunId } from "../sessions/session-contr
 import { getRpcSourceForSignal } from "../sessions/session-controller.rpc-sources.js";
 import {
   activeSessionOperations,
+  getOperationBackendRunIds,
   hasCommittedReplyOperationOutcome,
 } from "../sessions/session-controller.state.js";
 import { resolveExplicitIncognitoAgentSqliteTarget } from "../state/openclaw-agent-db.paths.js";
@@ -144,7 +145,18 @@ export async function selectLiveRestartResumeSessions(
         children.size === 1 ? operatorSource : { kind: "unavailable", reason: "no-source" };
     }
   };
+  const controllerRunIds = new Set<string>();
   for (const operation of activeSessionOperations()) {
+    const { target, mailbox } = getSessionControllerEntryForOperation(operation);
+    const claim = mailbox?.claim?.operation === operation ? mailbox.claim : undefined;
+    for (const runId of getOperationBackendRunIds(operation) ?? []) {
+      controllerRunIds.add(runId);
+    }
+    for (const input of claim?.inputs ?? []) {
+      if (input.protocolRunId) {
+        controllerRunIds.add(input.protocolRunId);
+      }
+    }
     const restartAborted = isAgentRunRestartAbortReason(operation.abortSignal.reason);
     if (operation.abortSignal.aborted && !restartAborted) {
       summary.record(
@@ -156,8 +168,6 @@ export async function selectLiveRestartResumeSessions(
       );
       continue;
     }
-    const { target, mailbox } = getSessionControllerEntryForOperation(operation);
-    const claim = mailbox?.claim?.operation === operation ? mailbox.claim : undefined;
     const input = claim?.inputs[0];
     const source = claim?.sources[0]?.run;
     const provenance = source?.inputProvenance;
@@ -212,7 +222,7 @@ export async function selectLiveRestartResumeSessions(
       const key = sourceKey(run.agentId, run.sessionKey, run.sessionId);
       liveSources.set(key, liveSources.has(key) ? null : runId);
     }
-    if (findSessionControllerOperationByRunId(runId)) {
+    if (controllerRunIds.has(runId) || findSessionControllerOperationByRunId(runId)) {
       continue;
     }
     if (run?.sessionKey && !isCronOwnedRestartRun(run)) {

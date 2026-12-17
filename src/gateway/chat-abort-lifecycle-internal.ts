@@ -36,6 +36,7 @@ export function captureChatAbortRegistrationGuard(
 }
 
 const terminalPersistenceErrorByEntry = new WeakMap<object, unknown>();
+const cancellationPersistenceByEntry = new WeakMap<object, Promise<void>>();
 export type ChatAbortTerminalDispatch = {
   settled: Promise<void>;
   failure?: { error: unknown };
@@ -60,6 +61,18 @@ export function findChatAbortDrainBlocker(targets: readonly ChatAbortDrainTarget
   }
   const stopping = targets.find(({ entry }) => isRpcSourceRegistered(entry));
   return stopping ? ({ runId: stopping.runId, kind: "run-cleanup" } as const) : undefined;
+}
+
+export function bindChatAbortCancellationPersistence(
+  entry: RpcSourceRef,
+  persistence: Promise<void>,
+): void {
+  const existing = cancellationPersistenceByEntry.get(entry);
+  if (existing && existing !== persistence) {
+    throw new Error("RPC cancellation already has a different reserved persistence receipt");
+  }
+  cancellationPersistenceByEntry.set(entry, persistence);
+  trackSessionControllerSourceWork(entry.input, persistence);
 }
 
 export function bindChatAbortTerminalDispatch(
@@ -112,11 +125,37 @@ export async function waitForChatAbortAcknowledgment<T>(settlement: Promise<T>):
 export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): Promise<void> {
   const dispatch = terminalDispatchByEntry.get(entry);
   const preparedPersistence = entry.adapter.projectSessionTerminalPersistence;
+  const reservedPersistence = cancellationPersistenceByEntry.get(entry);
   if (dispatch) {
     await dispatch.settled;
   }
   const persistence = preparedPersistence ?? entry.adapter.projectSessionTerminalPersistence;
-  if (persistence) {
+  const cancellationPersistence = reservedPersistence ?? cancellationPersistenceByEntry.get(entry);
+  if (cancellationPersistence) {
+    const writes = new Set(
+      [
+        cancellationPersistence,
+        preparedPersistence,
+        entry.adapter.projectSessionTerminalPersistence,
+      ].filter((write): write is Promise<void> => write !== undefined),
+    );
+    const settled = await Promise.allSettled(writes);
+    const failures = new Set<unknown>();
+    for (const result of settled) {
+      if (result.status === "rejected") {
+        failures.add(result.reason);
+      }
+    }
+    const errors = [...failures];
+    if (errors.length === 1) {
+      throw errors[0];
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(errors, "Cancellation and terminal persistence failed", {
+        cause: errors[0],
+      });
+    }
+  } else if (persistence) {
     await persistence;
   }
   if (!persistence && terminalPersistenceErrorByEntry.has(entry)) {

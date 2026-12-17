@@ -18,7 +18,7 @@ import {
 import * as entryOwner from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import * as cancellationHandoff from "../../config/sessions/terminal-cancellation-handoff.js";
-import { rotateAgentEventLifecycleGeneration } from "../../infra/agent-events.js";
+import * as agentEventOwner from "../../infra/agent-events.js";
 import { resetDatabaseEngineSelectionForTest } from "../../infra/database-engine/context.test-support.js";
 import { dropPostgresTestSchemas } from "../../infra/postgres-sync/schema-cleanup.test-support.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
@@ -41,6 +41,8 @@ import { trajectoryRuntimeRetentionState } from "../../trajectory/runtime-retent
 import { createSqliteTrajectoryRuntimeSink } from "../../trajectory/runtime-store-writer.js";
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
 import { closeProvider, listenProvider } from "../gateway-provider-fixture.test-support.js";
+import * as restartSelectionOwner from "../session-restart-resume-selection.js";
+import * as restartMarkerOwner from "../session-restart-resume.js";
 import * as sessionReadOwner from "../session-utils-store-worker.js";
 import { startGatewayWithClient, disconnectGatewayClient } from "../test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "../test-openai-responses-model.js";
@@ -52,6 +54,7 @@ it
   .skipIf(!connectionString)
   .for([
     "provider-and-append-attribution",
+    "receipt-missing",
     "selection-current",
     "selection-shared",
     "selection-writer",
@@ -90,6 +93,7 @@ it
       mode === "trajectory-nested" ||
       mode === "trajectory-same-session" ||
       mode === "trajectory-maintenance";
+    const missingReceipt = mode === "receipt-missing";
     const selectionMode = mode.startsWith("selection-");
     const selectionRefusal = mode === "selection-writer" || mode === "selection-revision";
     const fallbackMode = mode.startsWith("fallback-");
@@ -188,6 +192,17 @@ it
     let noResultTiming: { startedAt: number; endedAt: number; runtimeMs: number } | undefined;
     let armPreviewFailure: (() => Promise<void>) | undefined;
     let previewFaultArmed = false;
+    const shutdownScope = new AsyncLocalStorage<boolean>();
+    const shutdownStages: Array<{
+      phase: string;
+      at: number;
+      selected?: Array<{
+        matchesRun: boolean;
+        needsResume: boolean;
+        operationAborted: boolean | undefined;
+      }>;
+    }> = [];
+    let inspectClose: () => unknown = () => ({ phase: "setup" });
     const terminalScope = new AsyncLocalStorage<boolean>();
     const selectionScope = new AsyncLocalStorage<boolean>();
     const selectionRead = createDeferred();
@@ -217,6 +232,85 @@ it
       timing: NonNullable<Parameters<typeof agentWriteOwner.runOpenClawAgentWorkerWrite>[2]>;
     }> = [];
     using probes = new DisposableStack();
+    const persistRestart = restartMarkerOwner.persistRunningSessionsForRestart;
+    cleanup.use(
+      vi
+        .spyOn(restartMarkerOwner, "persistRunningSessionsForRestart")
+        .mockImplementation((params) => {
+          shutdownStages.push({ phase: "persistence-start", at: performance.now() });
+          params.signal?.addEventListener(
+            "abort",
+            () => {
+              shutdownStages.push({ phase: "persistence-aborted", at: performance.now() });
+            },
+            { once: true },
+          );
+          const task = shutdownScope.run(true, () => persistRestart(params));
+          void task.then(
+            () => {
+              shutdownStages.push({ phase: "persistence-settled", at: performance.now() });
+            },
+            () => {
+              shutdownStages.push({ phase: "persistence-rejected", at: performance.now() });
+            },
+          );
+          return task;
+        }),
+    );
+    const selectRestart = restartSelectionOwner.selectLiveRestartResumeSessions;
+    cleanup.use(
+      vi
+        .spyOn(restartSelectionOwner, "selectLiveRestartResumeSessions")
+        .mockImplementation((...args) => {
+          const observed = shutdownScope.getStore() === true;
+          if (observed) {
+            shutdownStages.push({ phase: "selection-start", at: performance.now() });
+          }
+          const task = selectRestart(...args);
+          if (observed) {
+            void task.then(
+              (selected) => {
+                shutdownStages.push({
+                  phase: "selection-settled",
+                  at: performance.now(),
+                  selected: [...selected.values()].map((entry) => ({
+                    matchesRun: entry.sourceRunId === runId,
+                    needsResume: entry.needsResume,
+                    operationAborted: entry.interruptedOperation?.abortSignal.aborted,
+                  })),
+                });
+              },
+              () => {
+                shutdownStages.push({ phase: "selection-rejected", at: performance.now() });
+              },
+            );
+          }
+          return task;
+        }),
+    );
+    const droppedCancellationEvents = new Set<object>();
+    const missingSaveObserved = createDeferred();
+    let droppedCancellationCallbacks = 0;
+    const subscribeRuntime = agentEventOwner.onAgentRuntimeEvent;
+    probes.use(
+      vi
+        .spyOn(agentEventOwner, "onAgentRuntimeEvent")
+        .mockImplementation((listener, captureDelivery) =>
+          subscribeRuntime((event, isDeliveryCurrent) => {
+            if (
+              missingReceipt &&
+              event.runId === runId &&
+              cancellationPublisher.isCapturedRpcCancellationEvent(event)
+            ) {
+              droppedCancellationEvents.add(event);
+              droppedCancellationCallbacks++;
+              missingSaveObserved.resolve();
+              return;
+            }
+            listener(event, isDeliveryCurrent);
+          }, captureDelivery),
+        ),
+    );
     const capturePublication = cancellationPublisher.captureRpcCancellationPublication;
     probes.use(
       vi
@@ -417,7 +511,7 @@ it
                     await annotate(JSON.stringify({ mode, phase: "fallback-activity-read" }));
                     fallbackActivityReads++;
                     if (mode === "fallback-activity") {
-                      rotateAgentEventLifecycleGeneration();
+                      agentEventOwner.rotateAgentEventLifecycleGeneration();
                     }
                     if (mode === "fallback-owner-activity") {
                       fallbackOwnerCurrent = false;
@@ -482,7 +576,7 @@ it
             ? { ...scope, readSource: { ...scope.readSource, databaseBirthtime: "foreign" } }
             : scope;
         if (mode === "stale-generation" && phase === "end") {
-          rotateAgentEventLifecycleGeneration();
+          agentEventOwner.rotateAgentEventLifecycleGeneration();
         }
         if (mode === "stale-run" && phase === "end") {
           await entryOwner.patchSessionEntryCore(
@@ -664,11 +758,39 @@ it
         }
       },
     });
+    const closeWithEvidence = async () => {
+      shutdownStages.push({ phase: "close-start", at: performance.now() });
+      try {
+        await gw.server.close();
+      } catch (error) {
+        try {
+          await annotate(
+            JSON.stringify({
+              mode,
+              phase: "shutdown-observation",
+              outcome: "failed",
+              stages: shutdownStages,
+              queue: inspectClose(),
+            }),
+          );
+        } catch {}
+        throw error;
+      }
+      await annotate(
+        JSON.stringify({
+          mode,
+          phase: "shutdown-observation",
+          outcome: "complete",
+          stages: shutdownStages,
+          queue: inspectClose(),
+        }),
+      );
+    };
     cleanup.defer(async () => {
       try {
         await disconnectGatewayClient(gw.client);
       } finally {
-        await gw.server.close();
+        await closeWithEvidence();
       }
     });
     await gw.server.startupSettled;
@@ -933,6 +1055,7 @@ it
         })),
       };
     };
+    inspectClose = describeQueue;
     let holder: Promise<unknown> | undefined,
       holderPid: number | undefined,
       waiter: number | undefined;
@@ -1176,11 +1299,46 @@ it
               stop,
               "Stop settled before the initial cancellation selection was observed",
             )
-          : entered.promise,
+          : missingReceipt
+            ? awaitGateBeforeSettlement(
+                missingSaveObserved.promise,
+                stop,
+                "Stop settled without observing the omitted reserved event",
+              )
+            : entered.promise,
       ]),
       signal,
     );
     stream.checkClosed();
+    if (missingReceipt) {
+      expect(droppedCancellationEvents.size).toBe(1);
+      expect(droppedCancellationCallbacks).toBeGreaterThan(0);
+      const saved = await row();
+      await annotate(
+        JSON.stringify({
+          mode,
+          phase: "reserved-cancellation-save-missing",
+          runId,
+          saved,
+          droppedCancellationCallbacks,
+        }),
+      );
+      await expect(stop).rejects.toMatchObject({ code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" });
+      expect(replied).toBe(false);
+      expect(cancellationOperations.size).toBe(0);
+      expect(committed).toEqual([]);
+      await annotate(
+        JSON.stringify({
+          mode,
+          phase: "missing-reserved-save-refused",
+          runId,
+          saved,
+          committed,
+          events,
+        }),
+      );
+      return;
+    }
     if (selectionMode) {
       expect(selectionPublications).toBe(1);
       expect(selectionReads).toBe(1);
@@ -1240,7 +1398,7 @@ it
         if (mode === "fallback-owner-queue") {
           fallbackOwnerCurrent = false;
         } else {
-          rotateAgentEventLifecycleGeneration();
+          agentEventOwner.rotateAgentEventLifecycleGeneration();
         }
         release.resolve();
         await holder;

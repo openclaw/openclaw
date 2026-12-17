@@ -584,9 +584,16 @@ it.each([false, true])(
     }),
 );
 
-it.each(["restart", "user", "completed"] as const)(
-  "selects retained %s work at the restart marker snapshot",
-  (ending) =>
+it.each([
+  ["restart", false],
+  ["user", false],
+  ["completed", false],
+  ["restart", true],
+  ["user", true],
+  ["completed", true],
+] as const)(
+  "selects retained %s work at the restart marker snapshot (owned execution: %s)",
+  (ending, ownedExecution) =>
     withOpenClawTestState({ scenario: "minimal" }, async () => {
       setRuntimeConfigSnapshot({});
       const target = {
@@ -594,14 +601,25 @@ it.each(["restart", "user", "completed"] as const)(
         sessionKey: `agent:main:before-markers-${ending}`,
         sessionId: `before-markers-${ending}`,
       };
-      replaceSessionEntrySync(target, { sessionId: target.sessionId, updatedAt: 1 });
+      const runId = `retained-${ending}-execution`;
+      replaceSessionEntrySync(target, {
+        sessionId: target.sessionId,
+        updatedAt: 1,
+        ...(ownedExecution ? { lifecycleRunId: runId, activeWriterRunId: runId } : {}),
+      });
       const { operation, release } = await withSessionTurn(target, async (active) => {
         assert(active);
+        if (ownedExecution) {
+          active.attachBackend({ kind: "embedded", runId, cancel() {} });
+        }
         if (ending === "completed") {
           active.freezeAbort();
         }
         return { operation: active, release: active.retainExecution() };
       });
+      const claim = ownedExecution
+        ? claimAgentRunContext(runId, target, { trackOwner: true, ownsContext: true })
+        : undefined;
       try {
         if (ending !== "completed") {
           expect(ending === "restart" ? operation.abortForRestart() : operation.abortByUser()).toBe(
@@ -611,12 +629,16 @@ it.each(["restart", "user", "completed"] as const)(
         await persistRunningSessionsForRestart({ cfg: {} });
         expect(loadExactSessionEntry(target)?.entry.resumeAfterRestart).toEqual(
           ending === "restart"
-            ? { operatorSource: { kind: "unavailable", reason: "no-source" } }
+            ? {
+                operatorSource: { kind: "unavailable", reason: "no-source" },
+                ...(ownedExecution ? { sourceRunId: runId } : {}),
+              }
             : undefined,
         );
       } finally {
         release();
         await operation.ownerSettlement;
+        releaseAgentRunContext(runId, claim);
       }
     }),
 );

@@ -18,7 +18,12 @@ import {
   type RpcSourceRef,
 } from "./session-controller.rpc-sources.js";
 
-const publishing = new AsyncLocalStorage<RpcCancellationOwner>();
+type RpcCancellationPublication = {
+  owner: RpcCancellationOwner;
+  event?: object;
+  persistence?: Promise<void>;
+};
+const publishing = new AsyncLocalStorage<RpcCancellationPublication>();
 
 export function captureRpcCancellationPublication(
   ref: RpcSourceRef,
@@ -88,7 +93,15 @@ export function captureRpcCancellationPublication(
       }
     },
   };
-  return (publish: () => void) => publishing.run(owner, publish);
+  const publication: RpcCancellationPublication = { owner };
+  return (publish: () => void) => {
+    publishing.run(publication, publish);
+    const persistence =
+      publication.persistence ??
+      Promise.reject(new Error("Reserved RPC cancellation has no primary persistence receipt"));
+    void persistence.catch(() => {});
+    return persistence;
+  };
 }
 
 // Identifies this publisher's definitive event only. No write authority is
@@ -102,7 +115,7 @@ export function isCapturedRpcCancellationEvent(event: {
   stream: string;
   data: Record<string, unknown>;
 }): boolean {
-  const owner = publishing.getStore();
+  const owner = publishing.getStore()?.owner;
   return (
     owner !== undefined &&
     event.stream === "lifecycle" &&
@@ -116,6 +129,22 @@ export function isCapturedRpcCancellationEvent(event: {
     event.agentId === owner.agentId &&
     event.lifecycleGeneration === owner.lifecycleGeneration
   );
+}
+
+export function bindRpcCancellationPersistence(
+  event: Parameters<typeof isCapturedRpcCancellationEvent>[0],
+  persistence: Promise<void>,
+): boolean {
+  const publication = publishing.getStore();
+  if (!publication || !isCapturedRpcCancellationEvent(event)) {
+    return false;
+  }
+  if (publication.persistence) {
+    return publication.event === event && publication.persistence === persistence;
+  }
+  publication.event = event;
+  publication.persistence = persistence;
+  return true;
 }
 
 export function captureTerminalCancellationTarget(
@@ -133,7 +162,7 @@ export function captureTerminalCancellationTarget(
     entry?: SessionEntry;
   },
 ) {
-  const owner = publishing.getStore(),
+  const owner = publishing.getStore()?.owner,
     source = selection.capturedReadSource,
     entry = selection.entry;
   if (
