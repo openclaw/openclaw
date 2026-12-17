@@ -17,7 +17,12 @@ import {
   publishDurableNextRunChanges,
 } from "./runtime-publication.js";
 import { recomputeUnownedCronSchedules } from "./schedule-maintenance.js";
-import { cronFailureNotificationEventContext, emit, type CronServiceState } from "./state.js";
+import {
+  cronFailureNotificationEventContext,
+  emit,
+  type CronServiceState,
+  type DeferredCronNotifications,
+} from "./state.js";
 import {
   ensureLoaded,
   noteLoadedCronStoreCommit,
@@ -137,6 +142,9 @@ export async function finalizeCompletedCronRunOutcomes(
           return false;
         });
       }
+      const receiptSettlements = heldRepairs.size
+        ? new Map<string, Promise<boolean | undefined>>()
+        : undefined;
       for (const [index, outcome] of outcomes.entries()) {
         if (
           result.upsertedJobs.some(
@@ -211,13 +219,24 @@ export async function finalizeCompletedCronRunOutcomes(
               "cron: post-run notification failed",
             );
           });
+          return hadPotentialSideEffects;
         }).catch((error: unknown) => {
           state.deps.log.warn(
             { jobId: outcome.jobId, err: String(error) },
             "cron: execution receipt settlement failed",
           );
+          return undefined;
         });
-        opts?.onReceiptSettlement?.(settlement);
+        receiptSettlements?.set(outcome.jobId, settlement);
+        opts?.onReceiptSettlement?.(settlement.then(() => undefined));
+      }
+      if (receiptSettlements) {
+        const notifications: DeferredCronNotifications = result.notifications;
+        for (const notification of notifications) {
+          if (notification.kind === "failure-alert") {
+            notification.receiptSettlement = receiptSettlements.get(notification.job.id);
+          }
+        }
       }
       applyCronRuntimeRowsToState(
         state,

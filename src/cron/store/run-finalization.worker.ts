@@ -196,16 +196,14 @@ export function finalizeCronRunsInWorker(
               ) {
                 outcome.upsertedJobs.push(storedJob);
               } else if (releasedRepair && storedJob) {
-                if ((storedJob.state.scheduleActivatedAtMs ?? 0) <= completed.endedAt) {
-                  finalizeCronFailureNotifications(state, {
-                    job: storedJob,
-                    alertConfig: resolveFailureAlert(state, storedJob),
-                    result: completed,
-                    completionStatus: completed.completionStatus,
-                    terminalOneShot: completed.terminalOneShot,
-                    deferredNotifications: outcome.notifications,
-                  });
-                }
+                finalizeCronFailureNotifications(state, {
+                  job: storedJob,
+                  alertConfig: resolveFailureAlert(state, storedJob),
+                  result: completed,
+                  completionStatus: completed.completionStatus,
+                  terminalOneShot: completed.terminalOneShot,
+                  deferredNotifications: outcome.notifications,
+                });
                 outcome.upsertedJobs.push(storedJob);
               }
               continue;

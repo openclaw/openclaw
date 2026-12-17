@@ -13,12 +13,12 @@ import {
 } from "./notification-intents.js";
 import { runCronRuntimeMutation } from "./runtime-mutation.js";
 import { applyCronRuntimeRowsToState } from "./runtime-publication.js";
-import type { CronServiceState } from "./state.js";
+import type { CronServiceState, DeferredCronNotification } from "./state.js";
 import { enqueueCronNotification } from "./wake.js";
 
 export async function dispatchCronNotification(
   state: CronServiceState,
-  notification: CronNotificationIntent,
+  notification: DeferredCronNotification,
 ): Promise<void> {
   if (notification.kind === "failure-repair") {
     await requestFailureRepair(state, notification);
@@ -52,10 +52,7 @@ async function requestFailureRepair(
   const currentJob = state.store?.jobs.find((candidate) => candidate.id === jobId);
   if (
     !currentJob ||
-    currentJob.state.lastFailureNotificationId !==
-      notification.job.state.lastFailureNotificationId ||
-    (notification.job.state.lastRunAtMs !== undefined &&
-      (currentJob.state.scheduleActivatedAtMs ?? 0) > notification.job.state.lastRunAtMs)
+    currentJob.state.lastFailureNotificationId !== notification.job.state.lastFailureNotificationId
   ) {
     return;
   }
@@ -63,7 +60,10 @@ async function requestFailureRepair(
     ...notification.fallback,
     routing: notification.routing,
   };
-  if (state.handedOver) {
+  const repairSuperseded =
+    notification.job.state.lastRunAtMs !== undefined &&
+    (currentJob.state.scheduleActivatedAtMs ?? 0) > notification.job.state.lastRunAtMs;
+  if (state.handedOver || repairSuperseded) {
     await dispatchCronNotification(state, {
       ...fallback,
       skipRepairAfterPost: true,
@@ -180,7 +180,7 @@ async function recordFailureAlertOutcome(
 
 async function transportFailureAlert(
   state: CronServiceState,
-  params: Extract<CronNotificationIntent, { kind: "failure-alert" }>,
+  params: Extract<DeferredCronNotification, { kind: "failure-alert" }>,
   routing: CronNotificationRouting,
 ): Promise<void> {
   const jobId = params.job.id;

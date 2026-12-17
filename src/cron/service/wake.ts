@@ -31,12 +31,11 @@ import {
 import {
   resolveCronNotificationQueueOwner,
   resolveCronFailureAlertSessionRoute,
-  type CronNotificationIntent,
   type CronNotificationRouting,
 } from "./notification-intents.js";
 import { resolveForcePreservedOneShotAtMs } from "./one-shot-schedule.js";
 import { isCronRunPreservingCadence } from "./run-queue-wake.js";
-import type { CronServiceState } from "./state.js";
+import type { CronServiceState, DeferredCronNotification } from "./state.js";
 import { canReceiveDeferredSessionEvents } from "./timer-session-route.js";
 
 function isRunningOnceReceiver(job: CronJob): boolean {
@@ -276,7 +275,7 @@ export async function rescheduleDeferredNotices(
 
 export async function enqueueCronNotification(
   state: CronServiceState,
-  notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
+  notification: Exclude<DeferredCronNotification, { kind: "failure-repair" }>,
   routing: CronNotificationRouting,
   options?: { failedTransport: true },
 ): Promise<void> {
@@ -316,18 +315,41 @@ export async function enqueueCronNotification(
     ...(sessionKey ? {} : { createIfMissing: true as const }),
     ...(deliveryContext ? { deliveryContext } : {}),
   });
+  const generation = state.lifecycleGeneration;
+  const reportFailure = (error: unknown) => {
+    state.deps.log.warn(
+      { jobId: job.id, kind, error: formatErrorMessage(error) },
+      "cron: notification admission failed",
+    );
+  };
   pending
-    ?.then((result) => {
-      if (!result.ok) {
-        throw new Error(result.error);
+    ?.then(async (result) => {
+      if (result.ok) {
+        return;
+      }
+      reportFailure(new Error(result.error));
+      if (
+        notification.kind === "failure-alert" &&
+        notification.skipRepairAfterPost &&
+        !notification.plainOnly &&
+        notification.receiptSettlement &&
+        (await notification.receiptSettlement) === false &&
+        !state.stopped &&
+        state.lifecycleGeneration === generation
+      ) {
+        await enqueueCronNotification(
+          state,
+          {
+            ...notification,
+            skipRepairAfterPost: undefined,
+            receiptSettlement: undefined,
+          },
+          routing,
+          options,
+        );
       }
     })
-    .catch((error: unknown) => {
-      state.deps.log.warn(
-        { jobId: job.id, kind, error: formatErrorMessage(error) },
-        "cron: notification admission failed",
-      );
-    });
+    .catch(reportFailure);
 }
 
 export async function wake(

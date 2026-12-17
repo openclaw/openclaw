@@ -106,6 +106,45 @@ function completion(
 }
 
 describe("cron outcome receipt finalization", () => {
+  it("posts a notice when a schedule edit supersedes repair before failure", async () => {
+    const { storePath } = fixtures.makeStorePath();
+    const startedAt = Date.now();
+    const job = dueJob("edited-before-failure", startedAt);
+    job.schedule = { kind: "every", everyMs: 60_000, anchorMs: startedAt };
+    job.owner = { agentId: "main", sessionKey: "agent:main:synthetic-owner" };
+    job.delivery = { mode: "announce", channel: "telegram", to: "synthetic-owner" };
+    job.failureAlert = { after: 1 };
+    await saveCronStore(storePath, { version: 1, jobs: [job] });
+    const receipt = claimReceipt(storePath, job, startedAt);
+    const marker = markCronJobActive(job.id);
+    if (!marker) {
+      throw new Error("Expected active cron job");
+    }
+    let now = startedAt + 1_000;
+    const repair = vi.fn(async () => {});
+    const send = vi.fn(async () => {});
+    const state = createState(storePath, now, {
+      nowMs: () => now,
+      runCronFailureRepair: repair,
+      sendCronFailureAlert: send,
+    });
+    await update(state, job.id, {
+      schedule: { kind: "every", everyMs: 120_000, anchorMs: now },
+    });
+    const nextRun = (await loadCronStore(storePath)).jobs[0]?.state.nextRunAtMs;
+    now += 1_000;
+    await finalizeCompletedCronRunOutcomes(state, [
+      completion(job, startedAt, now, receipt, {
+        status: "error",
+        error: "synthetic provider failure",
+        activeJobMarker: marker,
+      }),
+    ]);
+    expect(repair).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect((await loadCronStore(storePath)).jobs[0]?.state.nextRunAtMs).toBe(nextRun);
+  });
+
   it("lets unrelated cron mutations proceed between receipt retries", async () => {
     const { storePath } = fixtures.makeStorePath();
     const startedAt = Date.now();
@@ -307,6 +346,8 @@ describe("cron outcome receipt finalization", () => {
     "handover-global-route-effects",
     "handover-failed",
     "handover-failed-effects",
+    "fallback-missing",
+    "fallback-missing-effects",
   ] as const)("honors a changed repair policy before settlement (%s)", async (policy) => {
     const { storePath } = fixtures.makeStorePath();
     const startedAt = Date.now();
@@ -317,8 +358,11 @@ describe("cron outcome receipt finalization", () => {
         : { kind: "at", at: new Date(startedAt).toISOString() };
     job.owner = { agentId: "main", sessionKey: "agent:main:synthetic-owner" };
     job.delivery = { mode: "announce", channel: "telegram", to: "synthetic-owner" };
-    job.failureAlert =
-      policy === "best-effort" || policy.includes("global-") ? undefined : { after: 1 };
+    job.failureAlert = policy.startsWith("fallback-missing")
+      ? { after: 1, channel: "telegram", to: "synthetic-direct" }
+      : policy === "best-effort" || policy.includes("global-")
+        ? undefined
+        : { after: 1 };
     job.state.consecutiveErrors = 3;
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const receipt = claimReceipt(storePath, job, startedAt);
@@ -327,11 +371,14 @@ describe("cron outcome receipt finalization", () => {
         throw new Error("synthetic repair failure");
       }
     });
-    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>(async () => ({
-      ok: true,
-    }));
+    const enqueue = vi.fn<NonNullable<CronServiceDeps["enqueueSessionEvent"]>>(
+      async (_text, options) =>
+        policy.startsWith("fallback-missing") && options?.skipRepairAfterPost
+          ? { ok: false, error: "synthetic fallback conversation is missing" }
+          : { ok: true },
+    );
     const send = vi.fn<NonNullable<CronServiceDeps["sendCronFailureAlert"]>>(async (params) => {
-      if (policy.startsWith("handover-failed")) {
+      if (policy.startsWith("handover-failed") || policy.startsWith("fallback-missing")) {
         await params.onDeliverySettled({
           delivered: false,
           status: "not-delivered",
@@ -397,7 +444,7 @@ describe("cron outcome receipt finalization", () => {
           bestEffort: true,
         },
       });
-    } else if (policy !== "keep") {
+    } else if (policy !== "keep" && !policy.startsWith("fallback-missing")) {
       await update(state, job.id, {
         failureAlert:
           policy === "off"
@@ -407,16 +454,28 @@ describe("cron outcome receipt finalization", () => {
               : { after: 1, cooldownMs: 3_600_000, channel: "telegram", to: "synthetic-direct" },
       });
     }
+    if (policy.startsWith("fallback-missing")) {
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+    }
     settled.resolve({ hadPotentialSideEffects: policy.endsWith("-effects") });
     await Promise.all(settlements);
     expect(repair).toHaveBeenCalledTimes(policy === "keep" || policy === "repair-route" ? 1 : 0);
-    if (policy.startsWith("handover-failed")) {
+    if (policy.startsWith("fallback-missing")) {
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledTimes(2));
+      expect(enqueue.mock.calls[0]?.[1]?.skipRepairAfterPost).toBe(true);
+      expect(enqueue.mock.calls[1]?.[1]?.skipRepairAfterPost).toBe(
+        policy.endsWith("-effects") ? true : undefined,
+      );
+    } else if (policy.startsWith("handover-failed")) {
       await vi.waitFor(() =>
         expect(enqueue).toHaveBeenCalledWith(
           expect.any(String),
           expect.objectContaining({ jobId: job.id, skipRepairAfterPost: true }),
         ),
       );
+    }
+    if (policy === "reschedule") {
+      expect(send).toHaveBeenCalledOnce();
     }
     if (policy === "handover-off" || policy.includes("global-off")) {
       expect(send).not.toHaveBeenCalled();

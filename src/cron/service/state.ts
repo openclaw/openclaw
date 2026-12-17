@@ -84,7 +84,10 @@ type CronSystemEventEnqueueResult =
       adopted?: Promise<boolean>;
     };
 
-export type DeferredCronNotifications = CronNotificationIntent[];
+export type DeferredCronNotification = CronNotificationIntent & {
+  receiptSettlement?: Promise<boolean | undefined>;
+};
+export type DeferredCronNotifications = DeferredCronNotification[];
 
 export type CronSessionRunPreparation = {
   agentId: string;
