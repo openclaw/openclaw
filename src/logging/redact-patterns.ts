@@ -8,7 +8,12 @@ import {
   HTTP_AUTH_SERIALIZED_QUOTE_PATTERN,
 } from "../../packages/acp-core/src/structured-auth-redaction.js";
 import { PAIRING_REDACT_PATTERNS } from "./redact-pairing.js";
-import type { RedactMatch, RedactPattern } from "./redact-pattern-runtime.js";
+import {
+  parseRedactPatternSource,
+  rewriteOpenEndedRepeats,
+  type RedactMatch,
+  type RedactPattern,
+} from "./redact-pattern-runtime.js";
 import { PEM_REDACT_PATTERN_SOURCE } from "./redact-pem.js";
 
 export const PAYMENT_CREDENTIAL_ENV_KEYS = String.raw`CARD[_-]?NUMBER|CARD[_-]?CVC|CARD[_-]?CVV|CVC|CVV|SECURITY[_-]?CODE|PAYMENT[_-]?CREDENTIAL|SHARED[_-]?PAYMENT[_-]?TOKEN`;
@@ -296,6 +301,46 @@ export const BARE_PASS_ASSIGNMENT_MATCHER = Object.freeze({
   source: "bare-pass-assignment",
   exec: matchBarePassAssignments,
 });
+const [configAssignmentSource, configAssignmentFlags] = parseRedactPatternSource(
+  CONFIG_ASSIGNMENT_REDACT_PATTERN,
+);
+const CONFIG_ASSIGNMENT_RE = new RegExp(
+  rewriteOpenEndedRepeats(configAssignmentSource, configAssignmentFlags),
+  configAssignmentFlags,
+);
+const INDEXED_SOURCE_VALUE_RE =
+  /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\[(?:[A-Za-z_]\w*|int\([A-Za-z_]\w*\))\]$/u;
+const CONFIG_KEY_PROBE = new RegExp(
+  String.raw`[:=](?<=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])`,
+);
+
+function* matchConfigAssignments(text: string): Iterable<RedactMatch> {
+  for (const match of text.matchAll(CONFIG_ASSIGNMENT_RE)) {
+    const value = match[2]!;
+    const start = match.index + match[0].length - value.length;
+    const lineStart =
+      Math.max(text.lastIndexOf("\n", start - 1), text.lastIndexOf("\r", start - 1)) + 1;
+    const lineEnd = text.slice(start + value.length).search(/[\r\n]/u);
+    const tail = text.slice(
+      start + value.length,
+      lineEnd < 0 ? undefined : start + value.length + lineEnd,
+    );
+    if (
+      INDEXED_SOURCE_VALUE_RE.test(value) &&
+      /^[ \t]*[A-Za-z_]\w*[ \t]*=[ \t]*$/u.test(text.slice(lineStart, start)) &&
+      /^[ \t]*$/u.test(tail)
+    ) {
+      continue;
+    }
+    yield { match: match[0], groups: match.slice(1), input: text, offset: match.index };
+  }
+}
+
+export const CONFIG_ASSIGNMENT_MATCHER = Object.freeze({
+  source: CONFIG_ASSIGNMENT_REDACT_PATTERN,
+  exec: matchConfigAssignments,
+  couldMatch: (text: string) => CONFIG_KEY_PROBE.test(text),
+});
 const TELEGRAM_BOT_TOKEN_REDACT_PATTERN = String.raw`\bbot(\d{6,}:[A-Za-z0-9_-]{20,})\b`;
 const AWS_ARN_ACCOUNT_PATTERN = String.raw`\barn:aws(?:-cn|-us-gov|-iso|-iso-b|-iso-e|-iso-f|-eusc)?:[a-z0-9-]+:[a-z0-9-]*:\d{12}`;
 const TELEGRAM_TOKEN_REDACT_PATTERN = String.raw`/\b(\d{6,}(?<!${AWS_ARN_ACCOUNT_PATTERN}):(?![0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}(?![A-Za-z0-9_-]))[A-Za-z0-9_-]{20,})\b/g`;
@@ -341,7 +386,7 @@ const DEFAULT_REDACT_FIELD_PATTERNS: readonly RedactPattern[] = [
   STANDALONE_ASSIGNMENT_QUOTED_REDACT_PATTERN,
   STANDALONE_ASSIGNMENT_REDACT_PATTERN,
   CONFIG_QUOTED_ASSIGNMENT_REDACT_PATTERN,
-  CONFIG_ASSIGNMENT_REDACT_PATTERN,
+  CONFIG_ASSIGNMENT_MATCHER,
   BARE_PASS_ASSIGNMENT_MATCHER,
   CONFIG_DIRECT_ASSIGNMENT_REDACT_PATTERN,
   CONFIG_PREFIXED_PASSWORD_ASSIGNMENT_REDACT_PATTERN,
@@ -514,9 +559,6 @@ export function createBackendRedactPatterns() {
     STANDALONE_ASSIGNMENT_QUOTED_REDACT_PATTERN,
     STANDALONE_ASSIGNMENT_REDACT_PATTERN,
   ]);
-  const CONFIG_KEY_PROBE = new RegExp(
-    String.raw`[:=](?<=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])`,
-  );
   const CONFIG_QUOTED_PROBE = new RegExp(
     String.raw`[:=](?<=(?:${CONFIG_ASSIGNMENT_SECRET_KEYS})\s*[:=])\s*["'\x60]`,
   );

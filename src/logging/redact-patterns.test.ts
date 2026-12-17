@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { compileConfigRegex } from "../security/config-regex.js";
 import { parseRedactPatternSource } from "./redact-pattern-runtime.js";
-import { AWS_SECRET_ACCESS_KEY_MATCHER, DEFAULT_REDACT_PATTERNS } from "./redact-patterns.js";
+import {
+  AWS_SECRET_ACCESS_KEY_MATCHER,
+  CONFIG_ASSIGNMENT_MATCHER,
+  DEFAULT_REDACT_PATTERNS,
+} from "./redact-patterns.js";
 import {
   redactDiagnosticSupportBundleFile,
   redactSensitiveFieldValue,
@@ -10,6 +14,38 @@ import {
 } from "./redact.js";
 
 describe("default pattern table", () => {
+  it.each(["\n", "\r\n"])("preserves indexed source assignments across %j exports", (newline) => {
+    const message = `    token = lexicon.id_to_token[int(token_id)]${newline}    return token${newline}`;
+    expect(redactSensitiveText(message, { mode: "tools" })).toBe(message);
+    for (const mediaType of ["application/json", "application/x-ndjson"]) {
+      const content = JSON.stringify({ message });
+      const exported = redactDiagnosticSupportBundleFile({
+        path: "fixture.json",
+        mediaType,
+        content,
+      });
+      expect(JSON.parse(exported.content).message).toBe(message);
+    }
+    expect(
+      redactSensitiveText(message, {
+        mode: "tools",
+        patterns: [CONFIG_ASSIGNMENT_MATCHER.source],
+      }),
+    ).not.toBe(message);
+  });
+
+  it("still masks literal and ambiguous source assignment values", () => {
+    for (const value of [
+      '"lexicon.id_to_token[token_id]"',
+      "opaque-credential-1234567890",
+      "=opaque-credential-1234567890",
+      "lexicon.id_to_token['secret']",
+    ]) {
+      const input = `token = ${value}\nreturn token`;
+      expect(redactSensitiveText(input, { mode: "tools" })).not.toContain(value);
+    }
+  });
+
   it("preserves spaced equality comparisons while masking credential assignments", () => {
     for (const input of ["token == self.unk_token", "token === other"]) {
       expect(redactSensitiveText(input, { mode: "tools" })).toBe(input);

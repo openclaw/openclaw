@@ -131,6 +131,14 @@ describe("registered exact secret values", () => {
     expect(redactSecrets({ detail: "abcde" })).toEqual({ detail: "abcde" });
   });
 
+  it("masks registered secrets inside preserved source assignments", () => {
+    const secret = "lexicon.tokens[token_id]";
+    registerSecretValueForRedaction(secret);
+    const output = redactToolPayloadTextWithConfig(`token = ${secret}\nreturn token`);
+    expect(output).not.toContain(secret);
+    expect(output).toContain("\nreturn token");
+  });
+
   it("refreshes duplicate registration recency before eviction", () => {
     const first = "exact-registry-refresh-000";
     const second = "exact-registry-refresh-001";

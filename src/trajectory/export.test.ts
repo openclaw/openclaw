@@ -139,6 +139,49 @@ afterAll(async () => {
 });
 
 describe("exportTrajectoryBundle", () => {
+  it("preserves source syntax in both diagnostic exports while masking credentials", async () => {
+    const source = [
+      "class DecoderState(NamedTuple):",
+      "    previous_token: int",
+      "    window: tuple[int, ...]",
+      "",
+      "def decode(",
+      "    self, previous_token: int, token_id: int",
+      ") -> str:",
+      "    token = lexicon.id_to_token[int(token_id)]",
+      "    if token == self.unk_token:",
+      "        return token",
+      '    return [{"token": lexicon.id_to_token[token_id]}]',
+      "",
+      "def metrics(values):",
+      "    return {",
+      '        "mean_per_token": (',
+      "            sum(values) / len(values)",
+      "        ),",
+      "    }",
+      'config = {"pad_token":"<pad>","bos_token":"<bos>","eos_token":"<eos>","unk_token":"<unk>"}',
+    ].join("\n");
+    const secret = "opaque-export-credential-1234567890";
+    const { tmpDir, sessionFile } = exportPaths();
+    writeToolCallSessionFile(sessionFile, `${source}\napi_token: ${secret}`);
+    const bundle = await exportFrom(tmpDir, { sessionFile });
+    const result = readEvents(bundle.outputDir).find((event) => event.type === "tool.result");
+    expect(result?.data).toMatchObject({
+      message: { content: [{ type: "text", text: expect.stringContaining(source) }] },
+    });
+    expect(readJson(bundle.outputDir, "session-branch.json")).toMatchObject({
+      entries: expect.arrayContaining([
+        expect.objectContaining({
+          id: "entry-tool-result",
+          message: { content: [{ type: "text", text: expect.stringContaining(source) }] },
+        }),
+      ]),
+    });
+    for (const name of ["events.jsonl", "session-branch.json"]) {
+      expect(readText(bundle.outputDir, name)).not.toContain(secret);
+    }
+  });
+
   it("keeps assistant prose identical in branch and event exports", async () => {
     const message = "The checks now pass: all outputs match.";
     const bundle = await exportBranch([

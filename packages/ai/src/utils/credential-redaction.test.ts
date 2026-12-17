@@ -5,6 +5,58 @@ import {
   redactDiagnosticText,
 } from "./credential-redaction.js";
 
+it("preserves declared Python token types and computed mapping values", () => {
+  const sources = [
+    "class DecoderState(NamedTuple):\n    previous_token: int\n    window: tuple[int, ...]\n",
+    "def logits(\n    self, previous_token: int, state: int\n) -> int:\n    return state\n",
+    'def metrics(values):\n    return {\n        "mean_per_token": (\n            sum(values) / len(values)\n        ),\n    }\n',
+    'def tokens(ids):\n    return [{"token": lexicon.id_to_token[token_id]} for token_id in ids]\n',
+    "if token == self.unknown_token:\n    return token\n",
+  ];
+  for (const source of sources) {
+    expect(project(source, { unbounded: true })).toBe(source);
+    expect(projectPrepared(source, { unbounded: true })).toBe(source);
+  }
+});
+
+it("preserves exact tokenizer sentinel pairs without exempting credential fields", () => {
+  for (const [key, sentinel] of Object.entries({
+    pad_token: "<pad>",
+    bos_token: "<bos>",
+    eos_token: "<eos>",
+    unk_token: "<unk>",
+  })) {
+    for (const input of [{ [key]: sentinel }, { name: key, value: sentinel }]) {
+      expect(project(input)).toEqual(input);
+      expect(projectPrepared(structuredClone(input))).toEqual(input);
+      expect(project(JSON.stringify(input))).toBe(JSON.stringify(input));
+    }
+    expect(project({ [key]: "opaque-secret" })).not.toHaveProperty(key);
+  }
+  expect(project({ pad_token: "<eos>" })).not.toHaveProperty("pad_token");
+  expect(project({ token: "<eos>" })).not.toHaveProperty("token");
+  for (const source of [
+    "previous_token: opaque-secret\n",
+    'return {"token": "opaque-secret.id_to_token[token_id]"}',
+    'return {"token": ("opaque-secret")}',
+    'return {"token": lexicon.tokens[index] + "opaque-secret"}',
+    'return {"token": (lookup("opaque-secret"))}',
+    'def logits(token: str = "opaque-secret"):\n    return token',
+    "class DecoderState(NamedTuple):\n    token: opaque-secret\n",
+    "def logits(\n    token: opaque-secret\n):\n    pass\n",
+    "if token == self.unknown_token:\n    return token\napi_token: opaque-secret",
+    '{"pad_token":"<eos>","token":"opaque-secret"}',
+  ]) {
+    expect(project(source, { unbounded: true })).not.toContain("opaque-secret");
+  }
+  for (const source of [
+    "class DecoderState(NamedTuple):\n    token: ghp_opaqueCredential123\n",
+    "def logits(\n    token: ghp_opaqueCredential123\n):\n    pass\n",
+  ]) {
+    expect(project(source, { unbounded: true })).not.toContain("ghp_opaqueCredential123");
+  }
+});
+
 it("preserves compared string literals without hiding adjacent credentials", () => {
   for (const policy of [{}, { unbounded: true }]) {
     for (const input of [

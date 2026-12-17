@@ -14,6 +14,12 @@ const NON_CREDENTIAL_FIELD_NAMES = new Set([
   "tokenlimit",
   "tokens",
 ]);
+const SYMBOLIC_TOKENIZER_VALUES: Readonly<Record<string, string>> = {
+  padtoken: "<pad>",
+  bostoken: "<bos>",
+  eostoken: "<eos>",
+  unktoken: "<unk>",
+};
 const CREDENTIAL_FIELD_SUFFIX_RE =
   /(?:apikey|cookie|credential|passphrase|passwd|password|privatekey|secret|secret(?:access)?key|signingkey|token)$/u;
 const MEDIA_PAYLOAD_SUFFIXES =
@@ -47,8 +53,13 @@ const QUOTED_CREDENTIAL_HEADER_RE = new RegExp(
 );
 const CREDENTIAL_HEADER_NAME = String.raw`api[_.-]?key|authorization|passphrase|passwd|password|private[_.-]?key|secret(?:[_.-]?access)?[_.-]?key|signing[_.-]?key|token`;
 const CREDENTIAL_HEADER_RE = new RegExp(
-  String.raw`(?=(?:${CREDENTIAL_HEADER_NAME})\s*:)(?<=\b|\b[A-Za-z][A-Za-z0-9_.-]*[_.-])(${CREDENTIAL_HEADER_NAME})\s*:\s*([^\r\n]+)`,
-  "giu",
+  String.raw`(?=(?:${CREDENTIAL_HEADER_NAME})\s*:)(?<!${CONDITIONAL_COMPARISON_PREFIX}(?:[A-Za-z_][A-Za-z0-9_.]*[_.])?)(?<=\b|\b[A-Za-z][A-Za-z0-9_.-]*[_.-])(${CREDENTIAL_HEADER_NAME})\s*:\s*([^\r\n]+)`,
+  "gimu",
+);
+const SOURCE_TYPE_REFERENCE = String.raw`(?:int|float|str|bool|bytes|None|(?:np|numpy)\.ndarray)`;
+const SOURCE_ANNOTATION_VALUE_RE = new RegExp(
+  String.raw`^${SOURCE_TYPE_REFERENCE}(?:[ \t]*,[ \t]*[A-Za-z_]\w*[ \t]*:[ \t]*${SOURCE_TYPE_REFERENCE})*[ \t]*,?[ \t]*(?:\)[ \t]*(?:->[ \t]*${SOURCE_TYPE_REFERENCE})?[ \t]*:)?[ \t]*$`,
+  "u",
 );
 const LOOSE_QUOTED_CREDENTIAL_PAIR_RE =
   /\b((?!(?:api|endpoint|method|model|provider|status|type)=)[A-Za-z][A-Za-z0-9_.-]{0,64})=(["'])([A-Za-z0-9+/._~%=-]{16,})\2/giu;
@@ -171,13 +182,104 @@ export function isCredentialFieldName(name: string): boolean {
   );
 }
 
+function isSymbolicTokenizerValue(name: string, value: unknown): boolean {
+  return (
+    typeof value === "string" &&
+    SYMBOLIC_TOKENIZER_VALUES[normalizeDiagnosticFieldName(name)] === value
+  );
+}
+
+function sourceParentLines(text: string): Map<number, string> {
+  const parents = new Map<number, string>();
+  const stack: Array<{ indentation: number; line: string }> = [];
+  let offset = 0;
+  for (const original of text.split("\n")) {
+    const line = original.replace(/\r$/u, "");
+    if (line.trim()) {
+      const indentation = line.length - line.trimStart().length;
+      while (stack.length && stack.at(-1)!.indentation >= indentation) {
+        stack.pop();
+      }
+      parents.set(offset, stack.at(-1)?.line ?? "");
+      stack.push({ indentation, line });
+    }
+    offset += original.length + 1;
+  }
+  return parents;
+}
+
+function isSourceCredentialValue(
+  text: string,
+  offset: number,
+  raw: string,
+  parents: Map<number, string>,
+): boolean {
+  const lineStart = text.lastIndexOf("\n", offset - 1) + 1;
+  const prefix = text.slice(lineStart, offset);
+  const parent = parents.get(lineStart) ?? "";
+  const annotation = SOURCE_ANNOTATION_VALUE_RE.test(raw);
+  if (
+    annotation &&
+    (/^[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*\([^)]*$/u.test(prefix) ||
+      /^[ \t]*(?:async[ \t]+)?def[ \t]+[A-Za-z_]\w*\([^)]*$/u.test(parent) ||
+      /^[ \t]*class[ \t]+[A-Za-z_]\w*\((?:typing\.)?NamedTuple\):[ \t]*$/u.test(parent))
+  ) {
+    return true;
+  }
+  const mapping =
+    /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=).*[\[{]/u.test(prefix) ||
+    /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=)[ \t]*[\[{][ \t]*$/u.test(parent);
+  if (!mapping) {
+    return false;
+  }
+  return raw.trim() === "(" || /^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\[[A-Za-z_]\w*\][ \t]*$/u.test(raw);
+}
+
+function preserveCredentialTextValue(
+  text: string,
+  offset: number,
+  key: string,
+  raw: string,
+  parents: (text: string) => Map<number, string>,
+): boolean {
+  const quoted = /^(["'])([^"']*)\1[ \t]*$/u.exec(raw);
+  const symbolic = quoted?.[2] ?? raw.trim();
+  const prefix =
+    key === "token" && /^<(?:pad|bos|eos|unk)>$/u.test(symbolic)
+      ? (/[A-Za-z][A-Za-z0-9_.-]*[_.-]$/u.exec(
+          text.slice(text.lastIndexOf("\n", offset - 1) + 1, offset),
+        )?.[0] ?? "")
+      : "";
+  return (
+    isSymbolicTokenizerValue(prefix + key, symbolic) ||
+    (!quoted && isSourceCredentialValue(text, offset, raw, parents(text)))
+  );
+}
+
 function redactCredentialText(value: string): string {
+  let sourceContext: { text: string; parents: Map<number, string> } | undefined;
+  const parents = (text: string) => {
+    if (sourceContext?.text !== text) {
+      sourceContext = { text, parents: sourceParentLines(text) };
+    }
+    return sourceContext.parents;
+  };
   return value
     .replace(AUTHORIZATION_VALUE_RE, "$1 <redacted>")
     .replace(JWT_VALUE_RE, "<redacted-jwt>")
     .replace(COOKIE_HEADER_RE, "$1<redacted>")
-    .replace(QUOTED_CREDENTIAL_HEADER_RE, "$1$2$1: <redacted>")
-    .replace(CREDENTIAL_HEADER_RE, "$1: <redacted>")
+    .replace(
+      QUOTED_CREDENTIAL_HEADER_RE,
+      (match: string, quote: string, key: string, raw: string, offset: number, text: string) =>
+        preserveCredentialTextValue(text, offset, key, raw, parents)
+          ? match
+          : `${quote}${key}${quote}: <redacted>`,
+    )
+    .replace(
+      CREDENTIAL_HEADER_RE,
+      (match: string, key: string, raw: string, offset: number, text: string) =>
+        preserveCredentialTextValue(text, offset, key, raw, parents) ? match : `${key}: <redacted>`,
+    )
     .replace(LOOSE_QUOTED_CREDENTIAL_PAIR_RE, "$1=$2<redacted>$2")
     .replace(LOOSE_CREDENTIAL_PAIR_RE, "$1=<redacted>");
 }
@@ -372,7 +474,8 @@ function projectValue(
       redactValueField =
         keys.length > maxKeys ||
         (typeof rawName === "string" &&
-          isCredentialFieldName(normalizeDiagnosticFieldName(rawName)));
+          isCredentialFieldName(normalizeDiagnosticFieldName(rawName)) &&
+          !isSymbolicTokenizerValue(rawName, readDiagnosticField(value, descriptors, "value")));
     }
     const redactMedia =
       mediaPayload || keys.length > maxKeys || isDiagnosticMediaPayload(value, descriptors);
@@ -398,7 +501,9 @@ function projectValue(
       const normalized = policy.omitField?.(key) ? undefined : normalizeDiagnosticFieldName(key);
       if (
         normalized === undefined ||
-        (policy.redactCredentials !== false && isCredentialFieldName(normalized))
+        (policy.redactCredentials !== false &&
+          isCredentialFieldName(normalized) &&
+          !isSymbolicTokenizerValue(normalized, child))
       ) {
         state.changed = true;
         continue;
