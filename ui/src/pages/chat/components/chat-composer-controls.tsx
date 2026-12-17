@@ -450,6 +450,7 @@ export function renderChatPrimaryActionsSolid(props: ChatRunControlsProps) {
       </Show>
       <Show
         when={
+          props.waitingForState &&
           props.canStop &&
           hasSendableContent() &&
           !props.voiceActive &&

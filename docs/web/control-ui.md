@@ -570,10 +570,10 @@ the Gateway posts into a conversation, such as a task result that could not
 reach the chat or a model that was reverted after a failure, appear as
 **System** rows.
 
-If Codex is waiting for the previous turn to close, the chat shows that it is
-waiting. If the wait times out, continue in the same chat. When OpenClaw can
-identify your complete submitted text, **Copy message text** appears on the
-original message. This copies text only, not files. It does not send
+While Codex waits for the previous turn to close, chat shows the same busy
+status it uses for other temporary waits. If the wait times out, continue in the
+same chat. When OpenClaw can identify your complete submitted text, the failure
+notice offers **Copy message text**. This copies text only, not files. It does not send
 anything, replace your current draft, or change the queue.
 
 Open **Panels**, then choose **Subagents** to inspect child runs, including swarm

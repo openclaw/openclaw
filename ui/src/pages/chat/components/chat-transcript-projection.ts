@@ -11,7 +11,6 @@ import { chatItemGroups } from "../chat-agent-run-grouping.ts";
 import { assistantGroupCanOwnActiveRunStatus } from "../chat-assistant-reply.ts";
 import type { AutomationProjection } from "../chat-automation-projection-loader.ts";
 import { indexContextGrowth } from "../chat-context-growth.ts";
-import { resolveFailedInputId } from "../chat-message-recovery.ts";
 import { createPendingSteerLookup } from "../chat-pending-input-display.ts";
 import { indexQuestionPrompts } from "../chat-question-placement.ts";
 import { projectChatReasoning } from "../chat-reasoning.ts";
@@ -370,27 +369,11 @@ export function projectChatTranscript(
     ...messageDisclosures,
   } satisfies StreamGroupOptions;
   const pendingSteerForMessage = createPendingSteerLookup(props.pendingInputs, props.messages);
-  const failureId = props.failureActionsRunId;
-  const history = props.historyState;
-  const recoveryInputId =
-    presented &&
-    props.connected &&
-    !searchFiltering &&
-    !props.runActive &&
-    failureId &&
-    props.userId &&
-    history?.currentSessionId &&
-    history.sessionKey === props.sessionKey &&
-    props.selectedSession?.sessionId === history.currentSessionId &&
-    !props.failureRetirement?.(failureId)
-      ? resolveFailedInputId(props.messages, failureId, props.userId)
-      : undefined;
   const renderGroupOptions = (item: MessageGroup) => {
     const continuation = continuations.get(item.key);
     return {
       ...sharedMessageRenderOptions,
       pendingSteer: pendingSteerForMessage,
-      recoveryInputId,
       onSteerNow: actions.onSteerNow,
       messageReactions: props.messageReactions,
       onReact: props.onReact,
@@ -474,7 +457,6 @@ export function projectChatTranscript(
     expandedAssistantMessages,
     recovery.revision,
     ...actionDependencies,
-    recoveryInputId,
     props.sessionKey,
     avatarPlacement,
     props.boardProvider,
@@ -689,6 +671,7 @@ export function projectChatTranscript(
         presented,
         onPermissionRetry: actions.onPermissionRetry,
         recovery: props,
+        allowTextRecovery: presented && !searchFiltering,
       };
     }
     return undefined;

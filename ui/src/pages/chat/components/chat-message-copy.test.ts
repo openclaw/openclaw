@@ -2,7 +2,8 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountSolid } from "../../../test-helpers/solid-render.tsx";
-import { resolveFailedInputId } from "../chat-message-recovery.ts";
+import { resolveFailedInputText } from "../chat-failed-input.ts";
+import { ChatFailedReply } from "./chat-failed-reply.tsx";
 import { MessageGroup } from "./chat-message-group-view.tsx";
 import { createMessageGroup } from "./chat-message.test-support.ts";
 
@@ -68,29 +69,49 @@ it("copies only the submitted text of the explicitly selected own message", () =
   const newer = {
     ...message,
     idempotencyKey: "run-later:user",
-    __openclaw: { ...message.__openclaw, id: "later", seq: 3 },
+    __openclaw: { ...message["__openclaw"], id: "later", seq: 3 },
   };
-  expect(resolveFailedInputId([message, newer], "run-notes", "riley")).toBeUndefined();
-  expect(resolveFailedInputId([message, message], "run-notes", "riley")).toBeUndefined();
-  expect(resolveFailedInputId([message], "stale-run", "riley")).toBeUndefined();
-  mountSolid(
-    MessageGroup,
-    {
-      group: createMessageGroup(message, "user"),
-      options: {
-        showReasoning: true,
-        showToolCalls: true,
-        userId: "riley",
-        recoveryInputId: resolveFailedInputId([message], "run-notes", "riley"),
-        sessionKey: "agent:main:main",
-      },
+  expect(resolveFailedInputText([message, newer], "run-notes", "riley")).toBeUndefined();
+  expect(resolveFailedInputText([message, message], "run-notes", "riley")).toBeUndefined();
+  expect(resolveFailedInputText([message], "stale-run", "riley")).toBeUndefined();
+  document.body.append(container);
+  const sessionKey = "agent:main:main";
+  const sessionId = "test-session";
+  const props = {
+    allowTextRecovery: true,
+    item: {
+      kind: "notice" as const,
+      key: "failure",
+      text: "",
+      timestamp: 1,
+      label: "",
+      runError: { runId: "run-notes", summary: "Not sent" },
     },
-    container,
+    recovery: {
+      sessionKey,
+      userId: "riley",
+      connected: true,
+      failureActionsRunId: "run-notes",
+      messages: [message],
+      selectedSession: { key: sessionKey, sessionId },
+      historyState: { sessionKey, currentSessionId: sessionId },
+    },
+  };
+  const view = mountSolid(ChatFailedReply, props, container);
+  const copy = Array.from(container.querySelectorAll<HTMLButtonElement>("button")).find(
+    (button) => button.textContent === "Copy message text",
   );
-  const copy = container.querySelector<HTMLButtonElement>('button[aria-label="Copy message text"]');
-  expect(copy).not.toBeNull();
+  expect(copy).toBeDefined();
   copy!.click();
   expect(writeText).toHaveBeenCalledExactlyOnceWith(text);
+  view.update({ ...props, recovery: { ...props.recovery, sessionKey: "agent:main:other" } });
+  expect(container.textContent).not.toContain("Copy message text");
+  copy!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  expect(writeText).toHaveBeenCalledTimes(1);
+  view.update({ ...props, recovery: { ...props.recovery, messages: [message, newer] } });
+  expect(container.textContent).not.toContain("Copy message text");
+  view.dispose();
+  container.remove();
 });
 
 it.each([
@@ -113,5 +134,5 @@ it.each([
       ...(override as object),
     },
   };
-  expect(resolveFailedInputId([message], "run-notes", "riley")).toBeUndefined();
+  expect(resolveFailedInputText([message], "run-notes", "riley")).toBeUndefined();
 });

@@ -78,7 +78,6 @@ export function resolveMessageActionDetails(
       messageId: string,
     ) => AssistantMessageExpansionState | undefined;
     onReply?: (target: MessageReplyTarget) => void;
-    recoveryInputId?: string;
     senderLabel: string;
   },
 ): MessageActionDetails | null {
@@ -108,10 +107,7 @@ export function resolveMessageActionDetails(
   if (!copyMarkdown && !markdown && !replyText && !fullMessage && !reactionMessageId) {
     return null;
   }
-  const submittedText =
-    params.recoveryInputId !== undefined && sourceMessageId === params.recoveryInputId;
   return {
-    ...(submittedText ? { submittedText: true as const } : {}),
     copyMarkdown,
     ...(role === "assistant" && visibleMarkdown ? { readAloudText: visibleMarkdown } : {}),
     ...(reactionMessageId ? { reactionMessageId } : {}),
@@ -169,12 +165,7 @@ export function MessageActions(props: {
       <Show when={props.details?.markdown}>
         <CopyButton
           text={props.details!.markdown!}
-          idleLabel={props.details?.submittedText ? t("chat.messages.copyMessageText") : undefined}
-          class={
-            props.details?.submittedText
-              ? "chat-footer-btn chat-copy-submitted-text"
-              : "chat-footer-btn"
-          }
+          class="chat-footer-btn"
           bare
           ref={(element) => {
             elements.copy = element;

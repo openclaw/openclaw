@@ -108,6 +108,15 @@ suite.define(() => {
       if (reloadActive) {
         await page.reload();
         await stop.waitFor();
+        if (nativeGuidance) {
+          await gateway.emitGatewayEvent("chat", {
+            sessionKey,
+            runId,
+            state: "status",
+            phase: "waiting_for_state",
+          });
+          await page.getByText("Temporarily busy—retrying", { exact: true }).first().waitFor();
+        }
         await draft.fill("Keep this unsent draft");
       }
       const summary = nativeGuidance ?? "No answer was returned. Ask again if you still need one.";
