@@ -154,23 +154,6 @@ export function shareSidebarSessionRows(
   return shared;
 }
 
-function readLinkedAncestorIds(
-  projection: SessionRowReadView,
-  pending: records.EntryRow[],
-): ReadonlySet<string> {
-  const ancestors = new Set<string>();
-  for (const child of pending) {
-    for (const parent of projection.readLinkedWorkParents(child)) {
-      const id = records.identity(parent);
-      if (!ancestors.has(id)) {
-        ancestors.add(id);
-        pending.push(parent);
-      }
-    }
-  }
-  return ancestors;
-}
-
 export function prepareSessionRowPublication(
   projection: SessionRowProjection,
   now: number,
@@ -189,8 +172,8 @@ export function prepareSessionRowPublication(
       execution = {
         revision,
         candidates,
-        ancestors: readLinkedAncestorIds(
-          projection,
+        ancestors: records.readLinkedAncestorIds(
+          projection.readLinkedWorkParents,
           projection
             .selectEntries({ candidateSessionIdsOrKeys: candidates, sortBy: null }, true)
             .filter((row) => isSubagentSessionKey(row.key)),
@@ -724,10 +707,9 @@ export function prepareProjectedSessionPresentation(
       !childActivity.hasActiveSubagentRun &&
       (movedChildren?.length ||
         (record.materialized.source.childLinks?.length &&
-          (sidebarAncestors ??= readLinkedAncestorIds(
-            projection,
-            projection.readSidebarMoveDestinations?.() ?? [],
-          )).has(records.identity(record))))
+          (sidebarAncestors ??= projection.readSidebarMoveAncestors?.() ?? new Set<string>()).has(
+            records.identity(record),
+          )))
     ) {
       const work = projection.readLinkedSubagentWork(
         { key: record.key, agentId: record.agentId, storePath: record.storeTarget.storePath },

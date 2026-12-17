@@ -684,7 +684,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
     });
   const projection = {
     readRestoredCompletion: restoredRuns.restore(rows.values()),
-    readSidebarMoveDestinations: () => {
+    readSidebarMoveAncestors: (): ReadonlySet<string> => {
       const parents = new Set<records.EntryRow>();
       for (const id of byKey.get("sidebar:moved") ?? []) {
         const child = rows.get(id);
@@ -704,7 +704,7 @@ export async function createSessionRowProjection(params: records.ProjectionOptio
           }
         }
       }
-      return [...parents];
+      return records.readLinkedAncestorIds(projection.readLinkedWorkParents, [...parents]);
     },
     readSidebarChildren: (key: string) => {
       const ids = byKey.get(`sidebar:${key}`);
