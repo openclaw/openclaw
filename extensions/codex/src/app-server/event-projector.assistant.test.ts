@@ -279,9 +279,9 @@ describe("CodexAppServerEventProjector assistant projection", () => {
     expect(fixture.result(projector).preparedTerminalReply).toEqual(
       terminalReply(`${partial.text}\n\n${revision.text}`),
     );
-    expect(projector.buildSteeringTranscriptPrefix().map((message) => message.content)).toEqual([
-      fixture.text(partial.text),
-      fixture.text(revision.text),
+    expect(projector.buildSteeringTranscriptPrefix()).toEqual([
+      expect.objectContaining({ role: "assistant", content: fixture.text(partial.text) }),
+      expect.objectContaining({ role: "assistant", content: fixture.text(revision.text) }),
     ]);
   });
 
