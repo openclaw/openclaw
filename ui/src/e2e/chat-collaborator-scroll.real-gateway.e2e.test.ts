@@ -324,7 +324,7 @@ suite.define(() => {
                   name: people[index]!.name,
                   identity: { type: "profile", id: profileIds[index] },
                 },
-                authMethod: "trusted-proxy",
+                authMethod: "device-token",
                 connId: expect.any(String),
               });
             }

@@ -8,6 +8,7 @@ vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
   return {
     ...actual,
     XAI_SPEECH_DEFAULTS: {
+      ...actual.XAI_SPEECH_DEFAULTS,
       voice: "sal",
       get language() {
         return profileLanguage() ?? actual.XAI_SPEECH_DEFAULTS.language;

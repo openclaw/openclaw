@@ -600,7 +600,7 @@ struct RootSidebar: View {
                 needsApproval: self.needsApproval(
                     session.key, agentID: session.agentId ?? self.appModel.chatAgentId, in: rowPass.approvals),
                 open: self.selectSession,
-                performMutation: self.performSessionMutation,
+                refresh: { await self.model.refreshSessions(appModel: self.appModel) },
                 fork: self.forkSession)
                 .equatable()
             self.questionBadge(for: session)
@@ -723,23 +723,6 @@ struct RootSidebar: View {
             }
         }
         return String(localized: "Connection")
-    }
-
-    private func performSessionMutation(
-        resetActiveSessionKey: String?,
-        _ operation: @escaping CommandSessionActionsModifier.Mutation)
-    {
-        Task {
-            do {
-                try await operation(self.appModel.makeChatTransport())
-                if resetActiveSessionKey == self.appModel.chatSessionKey {
-                    self.appModel.focusChatSession(nil)
-                }
-                await self.model.refreshSessions(appModel: self.appModel)
-            } catch {
-                // The row's action already said what failed, in a toast with Try again.
-            }
-        }
     }
 
     private func forkSession(_ session: OpenClawChatSessionEntry) {

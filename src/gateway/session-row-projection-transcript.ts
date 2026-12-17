@@ -6,6 +6,7 @@ import {
 } from "../config/sessions/session-transcript-authority.js";
 import type { SessionRowChange } from "../sessions/session-row-changes.js";
 import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import {
   identity,
   isPreparedSessionRowDatabaseFacts,
@@ -42,18 +43,20 @@ export function createSessionRowProjectionTranscriptUpdates(params: {
     }
   }
   function startWindow(id: string) {
-    const timer = setTimeout(() => {
-      const window = windows.get(id);
-      windows.delete(id);
-      const row = params.read(id);
-      if (!row) {
-        return;
-      }
-      if (window?.pending) {
-        startWindow(id);
-        params.refresh(id, retainedTranscriptFacts(row));
-      }
-    }, TRANSCRIPT_REFRESH_WINDOW_MS);
+    const timer = runInDetachedAsyncContext(() =>
+      setTimeout(() => {
+        const window = windows.get(id);
+        windows.delete(id);
+        const row = params.read(id);
+        if (!row) {
+          return;
+        }
+        if (window?.pending) {
+          startWindow(id);
+          params.refresh(id, retainedTranscriptFacts(row));
+        }
+      }, TRANSCRIPT_REFRESH_WINDOW_MS),
+    );
     timer.unref();
     windows.set(id, { timer, pending: false });
   }

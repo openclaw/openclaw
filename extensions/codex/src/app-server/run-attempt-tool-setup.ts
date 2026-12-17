@@ -6,6 +6,7 @@ import {
   type EmbeddedRunAttemptParams,
   type ExecApprovalDecision,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
+import { applyEmbeddedToolGrant } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import {
   captureFinalCodexCronCreatorToolAllowlist,
   formatMcpCodexApprovalRemedy,
@@ -439,7 +440,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       cfg: params.config,
       manifestRegistry: bundleManifestRegistry,
       metadata: params.preparedModelRuntime?.metadataSnapshot,
-      toolsAllow: params.toolsAllow,
+      toolsAllow: params.exactToolGrant?.allow ?? params.toolsAllow,
       toolOverrides: codexMcpToolOverrides,
       autoApproveCodexAppServerApprovals: shouldAutoApproveCodexAppServerApprovals(
         connection.appServer,
@@ -489,11 +490,17 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
             ],
           });
     const scopedExecutable = filterCodexDynamicTools(
-      [...(configuredMcp?.tools ?? []), ...(scopedMcpTools?.tools ?? [])],
+      applyEmbeddedToolGrant(
+        [...(configuredMcp?.tools ?? []), ...(scopedMcpTools?.tools ?? [])],
+        params.exactToolGrant,
+      ),
       pluginConfig,
     );
     const scopedAdvertised = filterCodexDynamicTools(
-      [...(configuredMcp?.tools ?? []), ...(scopedMcpTools?.advertisedTools ?? [])],
+      applyEmbeddedToolGrant(
+        [...(configuredMcp?.tools ?? []), ...(scopedMcpTools?.advertisedTools ?? [])],
+        params.exactToolGrant,
+      ),
       pluginConfig,
     );
     const toolsWithScopedMcp =

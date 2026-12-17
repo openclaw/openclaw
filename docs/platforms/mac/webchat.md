@@ -140,7 +140,8 @@ appears while disconnected.
   and Fast settings. The context ring shows usage and cost and offers **Compact
   Thread**. Typing `/` opens command autocomplete from `commands.list`.
 - **Messages**: Copy, Reply, Listen (Gateway TTS with local fallback), and an
-  actions menu. Tool activity uses compact cards. Finished reasoning and tool work
+  actions menu. Listen is off while Talk Mode or a voice note recording is
+  active. Tool activity uses compact cards. Finished reasoning and tool work
   fold into **Worked** sections. Truncated messages offer **Open Full Message**.
   Inspect subagents with `/subagents list`, `/subagents info <id|#>`, and
   `/subagents log <id|#>`.

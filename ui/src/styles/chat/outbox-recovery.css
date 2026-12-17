@@ -51,17 +51,17 @@ openclaw-chat-outbox-recovery:empty {
 .chat-outbox-recovery__actions {
   display: flex;
   gap: 2px;
-}
 
-.chat-outbox-recovery__actions .btn {
-  min-height: 24px;
-  padding: 2px 6px;
-  font-size: 12px;
-}
+  & .btn {
+    min-height: 24px;
+    padding: 2px 6px;
+    font-size: 12px;
+  }
 
-.chat-outbox-recovery__actions .btn:not(:hover, :focus-visible) {
-  border-color: transparent;
-  background: transparent;
+  & .btn:not(:hover, :focus-visible) {
+    border-color: transparent;
+    background: transparent;
+  }
 }
 
 @container chat-composer (max-width: 400px) {

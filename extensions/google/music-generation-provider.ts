@@ -1,5 +1,4 @@
-import { extensionForMime } from "openclaw/plugin-sdk/media-mime";
-import { generatedMusicAssetFromBase64 } from "openclaw/plugin-sdk/music-generation";
+import { detectMime, extensionForMime, normalizeMimeType } from "openclaw/plugin-sdk/media-mime";
 import type {
   GeneratedMusicAsset,
   MusicGenerationProvider,
@@ -9,7 +8,7 @@ import {
   resolveProviderOperationTimeoutMs,
 } from "openclaw/plugin-sdk/provider-http";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { toStandardGoogleProviderBase64 } from "./base64.js";
+import { canonicalizeGoogleProviderBase64 } from "./base64.js";
 import type { GoogleGenerateContentResponse } from "./generate-content-response.js";
 import { resolveGoogleGenerationApiKey } from "./generation-auth.js";
 import {
@@ -113,24 +112,25 @@ export const googleMusicGenerationProvider: MusicGenerationProvider = {
           if (!data) {
             continue;
           }
-          const mimeType =
-            normalizeOptionalString(inline?.mimeType) ||
-            normalizeOptionalString(inline?.mime_type) ||
-            "audio/mpeg";
-          const standardAudio = toStandardGoogleProviderBase64(data);
-          if (!standardAudio) {
+          const declared =
+            normalizeOptionalString(inline?.mimeType) ?? normalizeOptionalString(inline?.mime_type);
+          const canonicalAudio = canonicalizeGoogleProviderBase64(data);
+          if (!canonicalAudio) {
             throw new Error("Generated music asset contains malformed base64 audio data");
           }
+          const buffer = Buffer.from(canonicalAudio, "base64");
+          let mimeType = declared ?? "audio/mpeg";
+          // The requested format does not identify the audio returned by the model.
+          const type = normalizeMimeType(declared);
+          if (!type || type === "application/octet-stream" || type === "binary/octet-stream") {
+            const detected = await detectMime({ buffer });
+            if (detected === "audio/wav" || detected === "audio/mpeg") {
+              mimeType = detected;
+            }
+          }
           const ext =
-            extensionForMime(mimeType)?.replace(/^\./u, "") ||
-            (model === GOOGLE_PRO_MUSIC_MODEL ? "wav" : "mp3");
-          tracks.push(
-            generatedMusicAssetFromBase64({
-              base64: standardAudio,
-              mimeType,
-              fileName: `track-${tracks.length + 1}.${ext}`,
-            }),
-          );
+            extensionForMime(mimeType) ?? (model === GOOGLE_PRO_MUSIC_MODEL ? ".wav" : ".mp3");
+          tracks.push({ buffer, mimeType, fileName: `track-${tracks.length + 1}${ext}` });
         }
       }
       if (tracks.length > 0) {

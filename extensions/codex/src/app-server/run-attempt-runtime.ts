@@ -218,20 +218,21 @@ export async function prepareCodexAttemptRuntime(connection: CodexAttemptConnect
   const metadataSnapshot = params.preparedModelRuntime?.metadataSnapshot;
   const bundleManifestRegistry =
     metadataSnapshot?.pluginIds === undefined ? metadataSnapshot?.manifestRegistry : undefined;
+  const toolsAllow = params.exactToolGrant?.allow ?? params.toolsAllow;
   const bundleMcpThreadConfig = await loadCodexBundleMcpThreadConfig({
     workspaceDir: effectiveWorkspace,
     agentId: sessionAgentId,
     cfg: params.config,
     toolsEnabled: usesSupervisionConnection || supportsModelTools(params.model),
     disableTools: params.disableTools || params.requireWorkspaceOnly === true,
-    toolsAllow: params.toolsAllow,
+    toolsAllow,
     manifestRegistry: bundleManifestRegistry,
     toolOverrides: codexMcpToolOverrides,
   });
   const authenticatedScheduledMode =
     params.trigger === "cron" &&
     params.scheduledToolPolicy !== undefined &&
-    params.toolsAllow !== undefined;
+    toolsAllow !== undefined;
   const scheduledConfiguredMcpSurface =
     authenticatedScheduledMode &&
     (bundleMcpThreadConfig.staticServerNames.length > 0 ||

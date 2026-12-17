@@ -115,6 +115,10 @@ export function createTelegramInboundBuffers({
   };
   const shouldDebounceTelegramEntry = (entry: TelegramDebounceEntry): boolean => {
     const textParts = getTelegramTextParts(entry.msg);
+    if (entry.debounceLane === "forward") {
+      // Forwarded text is content, so a forwarded command stays in its burst.
+      return Boolean(textParts.text.trim()) || resolveTelegramPrimaryMedia(entry.msg) !== undefined;
+    }
     if (textParts.entities.some((entity) => entity.type === "bot_command" && entity.offset === 0)) {
       return false;
     }
@@ -123,9 +127,6 @@ export function createTelegramInboundBuffers({
       cfg: readConfig(),
       commandOptions: { botUsername: entry.botUsername },
     });
-    if (entry.debounceLane === "forward") {
-      return hasDebounceableText || resolveTelegramPrimaryMedia(entry.msg) !== undefined;
-    }
     return typeof entry.msg.text === "string" && hasDebounceableText && entry.allMedia.length === 0;
   };
   const resolveTelegramDebounceLane = (msg: Message): TelegramDebounceLane =>

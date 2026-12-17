@@ -1,11 +1,14 @@
 import { observeDiagnosticsTimelinePhases } from "../../../infra/diagnostics-timeline.js";
 import { loadPluginManifestRegistryForPluginRegistry } from "../../../plugins/plugin-registry.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
+import { isExactToolGrant } from "../../../shared/tool-grant.js";
 import { isDeliverableMessageChannel } from "../../../utils/message-channel-normalize.js";
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
 import { createBundleLspToolRuntime } from "../../agent-bundle-lsp-runtime.js";
-import { TOOL_NAME_SEPARATOR } from "../../agent-bundle-mcp-names.js";
-import { loadSessionMcpConfig } from "../../agent-bundle-mcp-runtime-config.js";
+import {
+  listSessionMcpNamespaces,
+  loadSessionMcpConfig,
+} from "../../agent-bundle-mcp-runtime-config.js";
 import {
   acquireSessionMcpRuntime,
   materializeBundleMcpToolsForRun,
@@ -36,11 +39,11 @@ import { captureFinalEffectiveCronCreatorToolAllowlist } from "../../tools/cron-
 import { applyFinalEffectiveToolPolicy } from "../effective-tool-policy.js";
 import { log } from "../logger.js";
 import type { EmbeddedAttemptSetup } from "./attempt-setup.js";
+import { applyEmbeddedAttemptToolsAllow } from "./attempt-tool-construction-plan.js";
 import {
-  applyEmbeddedAttemptToolsAllow,
-  shouldCreateBundleLspRuntimeForAttempt,
-  shouldCreateBundleMcpRuntimeForAttempt,
-} from "./attempt-tool-construction-plan.js";
+  shouldCreateBundleLspRuntimeForGrant,
+  shouldCreateBundleMcpRuntimeForGrant,
+} from "./attempt-tool-grant.js";
 import type { prepareEmbeddedAttemptToolBase } from "./attempt-tool-prepare.js";
 import { gateEmbeddedAttemptToolsAllow } from "./attempt-tools-allow-gate.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -155,21 +158,15 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
     });
     return (resolvedMcp ??= loadSessionMcpConfig({ ...mcpConfig, logDiagnostics: false }));
   };
-  const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForAttempt({
+  const bundleMcpAllowed = shouldCreateBundleMcpRuntimeForGrant({
     toolsEnabled: auxiliaryToolsEnabled,
     toolsAllow: bundleRuntimeAllow,
     resolveConfiguredMcpNamespaces: () => {
-      const configuredNames = Object.keys(mcpConfig.cfg?.mcp?.servers ?? {});
-      if (configuredNames.length === 0) {
-        return [];
+      if (isExactToolGrant(bundleRuntimeAllow)) {
+        return listSessionMcpNamespaces(resolveMcp());
       }
-      const { loaded, safeServerNamesByServer } = resolveMcp();
-      return configuredNames.flatMap((name) => {
-        const safeName = Object.hasOwn(loaded.mcpServers, name)
-          ? safeServerNamesByServer.get(name)
-          : undefined;
-        return safeName ? [`${safeName}${TOOL_NAME_SEPARATOR}`] : [];
-      });
+      const configuredNames = Object.keys(mcpConfig.cfg?.mcp?.servers ?? {});
+      return configuredNames.length ? listSessionMcpNamespaces(resolveMcp(), configuredNames) : [];
     },
   });
   const bundleMcpEnabled =
@@ -230,7 +227,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
   let bundleLspRuntime: Awaited<ReturnType<typeof createBundleLspToolRuntime>> | undefined;
   try {
     phases.mark("attempt.bundle-tools.lsp");
-    const bundleLspEnabled = shouldCreateBundleLspRuntimeForAttempt({
+    const bundleLspEnabled = shouldCreateBundleLspRuntimeForGrant({
       toolsEnabled: auxiliaryToolsEnabled,
       toolsAllow: bundleLspAllow,
     });

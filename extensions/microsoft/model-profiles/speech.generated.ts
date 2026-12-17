@@ -2,4 +2,5 @@
 export const MICROSOFT_SPEECH_DEFAULTS = {
   voice: "en-US-MichelleNeural",
   language: "en-US",
+  outputFormat: "mp3",
 } as const;
