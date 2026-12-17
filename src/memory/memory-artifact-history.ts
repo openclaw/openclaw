@@ -117,8 +117,8 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       );
       const current = resourceId ? resourcesById.get(resourceId) : undefined;
       const declaredHostRoot = current?.hostRoot;
-      for (const workspaceDir of current?.workspaceDirs ?? []) {
-        legacyKeys.add(resourceWorkspaceKey(workspaceDir, null));
+      for (const key of current?.legacyWorkspaceKeys ?? []) {
+        legacyKeys.add(key);
       }
       const storedHostRoot =
         stored?.version === 1 && stored.id === resourceId ? stored.hostRoot : undefined;
@@ -164,6 +164,13 @@ export async function listHistoricalMemoryArtifactWrites(params: {
           !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)
         );
       };
+      for (const resource of currentResources) {
+        for (const root of resource.hostRoots) {
+          if (contains(targetRoot, root) || contains(root, targetRoot)) {
+            addLocalRoots(root);
+          }
+        }
+      }
       const identities = new Map(
         (await historyStore("workspace-resource-identities").entries()).map(({ key, value }) => [
           key,
@@ -193,11 +200,7 @@ export async function listHistoricalMemoryArtifactWrites(params: {
         }
         addLocalRoots(physicalRoot);
         sources.push({ namespace: `workspace-resource-${key}`, key, physicalRoot });
-        const legacyWorkspaceKeys = new Set(
-          (resourcesById.get(record.id)?.workspaceDirs ?? []).map((workspaceDir) =>
-            resourceWorkspaceKey(workspaceDir, null),
-          ),
-        );
+        const legacyWorkspaceKeys = new Set(resourcesById.get(record.id)?.legacyWorkspaceKeys);
         for (const { key: marker, value: imported } of await entries("workspace-resources", key)) {
           const sourceKey = marker.slice(key.length + 1);
           if (asNullableRecord(imported)?.version === 1 && /^[a-f0-9]{64}$/.test(sourceKey)) {

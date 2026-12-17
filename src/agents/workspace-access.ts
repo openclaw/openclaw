@@ -7,6 +7,7 @@ import type { MemoryWorkspaceFiles } from "../../packages/memory-host-sdk/src/ho
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { readPersistedMediaFacts, type MediaFact } from "../media/media-facts.js";
+import { resourceWorkspaceKey } from "../memory/memory-artifact-identity.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
 import type { WorkspaceSkillLifecycle } from "../skills/lifecycle/workspace-types.js";
 import type {
@@ -75,7 +76,11 @@ type WorkspaceBinding = {
 const bindings = new Map<string, WorkspaceBinding>();
 const memoryResources = new Map<
   string,
-  { resource: AgentWorkspaceMemoryResourceV1; workspaceDirs: Set<string> }
+  {
+    resource: AgentWorkspaceMemoryResourceV1;
+    legacyWorkspaceKeys: Set<string>;
+    hostRoots: Set<string>;
+  }
 >();
 
 function assertBindingCurrent(key: string, binding: WorkspaceBinding): void {
@@ -132,9 +137,14 @@ function memoryResourceIdentity(key: string, resource?: AgentWorkspaceMemoryReso
   });
   const retained = memoryResources.get(id);
   const current = normalized.hostRoot === undefined && retained ? retained.resource : normalized;
-  const workspaceDirs = retained?.workspaceDirs ?? new Set<string>();
-  workspaceDirs.add(key);
-  memoryResources.set(id, { resource: current, workspaceDirs });
+  const legacyWorkspaceKeys = retained?.legacyWorkspaceKeys ?? new Set<string>();
+  const hostRoots = retained?.hostRoots ?? new Set<string>();
+  legacyWorkspaceKeys.add(resourceWorkspaceKey(key, null));
+  if (typeof normalized.hostRoot === "string") {
+    legacyWorkspaceKeys.add(resourceWorkspaceKey(normalized.hostRoot, null));
+    hostRoots.add(normalized.hostRoot);
+  }
+  memoryResources.set(id, { resource: current, legacyWorkspaceKeys, hostRoots });
   return current;
 }
 
@@ -166,11 +176,15 @@ export function getAgentWorkspaceMemoryResource(
 }
 
 export function getAgentWorkspaceMemoryResources(): ReadonlyArray<
-  AgentWorkspaceMemoryResourceV1 & { workspaceDirs: readonly string[] }
+  AgentWorkspaceMemoryResourceV1 & {
+    legacyWorkspaceKeys: readonly string[];
+    hostRoots: readonly string[];
+  }
 > {
-  return [...memoryResources.values()].map(({ resource, workspaceDirs }) => ({
+  return [...memoryResources.values()].map(({ resource, legacyWorkspaceKeys, hostRoots }) => ({
     ...resource,
-    workspaceDirs: [...workspaceDirs],
+    legacyWorkspaceKeys: [...legacyWorkspaceKeys],
+    hostRoots: [...hostRoots],
   }));
 }
 

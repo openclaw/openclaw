@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { afterEach, expect, it } from "vitest";
@@ -323,10 +324,13 @@ it.each([false, true])(
         hostRoot: null,
       });
       declareAgentWorkspaceAccess(path.join(stateDir, "later"), { version: 1, id: resourceId });
-      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: alias })).toEqual([]);
-      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null })).toEqual(
-        [],
-      );
+      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: alias })).toContainEqual({
+        relativePath: "MEMORY.md",
+        provenance: observation("current"),
+      });
+      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null })).toEqual([
+        { relativePath: "memory/current/MEMORY.md", provenance: observation("current") },
+      ]);
       expect(await archive.entries()).toEqual(before);
     }),
 );
@@ -368,3 +372,62 @@ it.each(["unimported", "snapshot", "imported"])(
       expect(await store("workspace-resources").entries()).toEqual(markers);
     }),
 );
+
+it("retains the declared archive key after a logical symlink is redirected", () =>
+  withStateDirEnv("memory-history-", async ({ stateDir }) => {
+    const originalRoot = path.join(stateDir, "original");
+    const replacementRoot = path.join(stateDir, "replacement");
+    const first = path.join(stateDir, "first");
+    const alias = path.join(stateDir, "alias");
+    await fs.mkdir(originalRoot);
+    await fs.mkdir(replacementRoot);
+    const linkType = process.platform === "win32" ? "junction" : "dir";
+    await fs.symlink(originalRoot, first, linkType);
+    const resourceId = `symlink-alias-${stateDir}`;
+    const originalKey = resourceWorkspaceKey(first, null);
+    const replacementKey = resourceWorkspaceKey(replacementRoot, null);
+    declareAgentWorkspaceAccess(first, { version: 1, id: resourceId });
+    declareAgentWorkspaceAccess(alias, { version: 1, id: resourceId });
+    const archive = store("workspace-files");
+    await archive.register(
+      key(originalKey, "MEMORY.md"),
+      row(originalKey, "MEMORY.md", "original"),
+    );
+    await archive.register(
+      key(replacementKey, "MEMORY.md"),
+      row(replacementKey, "MEMORY.md", "replacement"),
+    );
+    declareAgentWorkspaceAccess(first, { version: 1, id: `replacement-${stateDir}` });
+    await fs.unlink(first);
+    await fs.symlink(replacementRoot, first, linkType);
+    expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: alias })).toEqual([
+      { relativePath: "MEMORY.md", provenance: observation("original") },
+    ]);
+  }));
+
+it("retains local history after physical mappings are replaced and retired", () =>
+  withStateDirEnv("memory-history-", async ({ stateDir }) => {
+    const workspaceDir = path.join(stateDir, "workspace");
+    const logical = path.join(stateDir, "logical");
+    const resourceId = `retired-roots-${stateDir}`;
+    for (const name of ["original", "replacement"]) {
+      const hostRoot = path.join(workspaceDir, "memory", name);
+      const workspaceKey = resourceWorkspaceKey(hostRoot, null);
+      declareAgentWorkspaceAccess(logical, { version: 1, id: resourceId, hostRoot });
+      await store("workspace-files").register(
+        key(workspaceKey, "MEMORY.md"),
+        row(workspaceKey, "MEMORY.md", name),
+      );
+    }
+    declareAgentWorkspaceAccess(logical, { version: 1, id: resourceId, hostRoot: null });
+    const retained = await listHistoricalMemoryArtifactWrites({ workspaceDir: logical });
+    expect(retained.map((entry) => entry.provenance.sessionId).toSorted()).toEqual([
+      "original",
+      "replacement",
+    ]);
+    const local = await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null });
+    expect(local.map((entry) => entry.relativePath).toSorted()).toEqual([
+      "memory/original/MEMORY.md",
+      "memory/replacement/MEMORY.md",
+    ]);
+  }));
