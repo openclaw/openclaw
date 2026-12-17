@@ -123,17 +123,24 @@ export async function resolveSandboxDesktopTarget(params: {
   return settledPlacement && settledPlacement.state !== "local" ? undefined : target;
 }
 
-export function sandboxDesktopEnvironment({
-  sessionKey,
-  agentId,
-}: Pick<WorkerEnvironmentSessionIdentity, "sessionKey" | "agentId">): EnvironmentSummary {
-  return {
-    id: `sandbox:${parseAgentSessionKey(sessionKey) ? sessionKey : `${agentId}/${sessionKey}`}`,
-    type: "local",
-    label: "Sandbox browser",
-    status: "available",
-    desktop: true,
-  };
+export const SANDBOX_BROWSER_UNREACHABLE =
+  "The Gateway cannot reach this sandbox browser's viewer. Docker publishes it only on the Docker host's loopback, which a Gateway in a bridge-networked container cannot dial. Run the Gateway on the Docker host or with host networking to watch it.";
+
+export function sandboxDesktopEnvironment(
+  { sessionKey, agentId }: Pick<WorkerEnvironmentSessionIdentity, "sessionKey" | "agentId">,
+  target: Pick<SandboxBrowserObserverTarget, "reachable">,
+): EnvironmentSummary {
+  const id = `sandbox:${parseAgentSessionKey(sessionKey) ? sessionKey : `${agentId}/${sessionKey}`}`;
+  return target.reachable
+    ? { id, type: "local", label: "Sandbox browser", status: "available", desktop: true }
+    : {
+        id,
+        type: "local",
+        label: "Sandbox browser",
+        status: "unavailable",
+        desktop: false,
+        desktopSetup: { state: "unsupported", detail: SANDBOX_BROWSER_UNREACHABLE },
+      };
 }
 
 export async function observeSandboxDesktop(params: {

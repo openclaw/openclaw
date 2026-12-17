@@ -97,6 +97,7 @@ it("authenticates single-use observations on the current noVNC port and closes c
     target: {
       containerId: "a".repeat(64),
       noVncHost: "127.0.0.1" as const,
+      reachable: true,
       noVncPort,
       password: "password",
     },

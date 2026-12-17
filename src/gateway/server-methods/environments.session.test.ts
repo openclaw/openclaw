@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import net from "node:net";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
@@ -11,6 +12,7 @@ import {
   resolveSandboxConfigForAgent,
 } from "../../agents/sandbox/config.js";
 import * as containerEngine from "../../agents/sandbox/container-engine.js";
+import * as dockerMountSource from "../../agents/sandbox/docker-mount-source.js";
 import { resolveSandboxWorkspaceLayoutPaths } from "../../agents/sandbox/shared.js";
 import { withGatewayToolCallerIdentity } from "../../agents/tools/gateway-caller-context.js";
 import {
@@ -163,6 +165,22 @@ it("discovers and observes an existing sandbox browser through the session opera
     docker,
     managedMounts: [`${layout.workspaceDir}:${docker.workdir}:z`],
   });
+  const listen = async () => {
+    const server = net.createServer((socket) => socket.destroy());
+    await new Promise<void>((resolve) => {
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("expected TCP listener address");
+    }
+    return { server, port: String(address.port) };
+  };
+  const viewer = await listen();
+  const closed = await listen();
+  await new Promise<void>((resolve) => {
+    closed.server.close(() => resolve());
+  });
   const id = "a".repeat(64);
   const inspect = {
     Id: id,
@@ -175,8 +193,12 @@ it("discovers and observes an existing sandbox browser through the session opera
     Mounts: [{ Type: "bind", Source: layout.workspaceDir, Destination: docker.workdir, RW: true }],
     Tmpfs: {},
     Env: ["OPENCLAW_BROWSER_NOVNC_PASSWORD=example1"],
-    Ports: { [`${cfg.browser.noVncPort}/tcp`]: [{ HostIp: "127.0.0.1", HostPort: "40608" }] },
+    Ports: { [`${cfg.browser.noVncPort}/tcp`]: [{ HostIp: "127.0.0.1", HostPort: viewer.port }] },
   };
+  // The fixture models a Gateway on the Docker host, wherever the test runner itself lives.
+  const namespace = vi
+    .spyOn(dockerMountSource, "resolveDockerSourceNamespace")
+    .mockResolvedValue(undefined);
   const execute = vi
     .spyOn(containerEngine, "execContainer")
     .mockImplementation(async (_engine, args) => {
@@ -235,6 +257,34 @@ it("discovers and observes an existing sandbox browser through the session opera
         },
       },
     ]);
+    // A Gateway in a bridge-networked container cannot dial the Docker host's loopback port.
+    const [binding] = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;
+    binding!.HostPort = closed.port;
+    expect(await status()).toMatchObject([
+      true,
+      {
+        sandboxBrowser: {
+          environment: {
+            id: `sandbox:${identity.sessionKey}`,
+            status: "unavailable",
+            desktop: false,
+            desktopSetup: {
+              state: "unsupported",
+              detail: expect.stringMatching(/bridge-networked/),
+            },
+          },
+        },
+      },
+    ]);
+    const [unreachable, , unreachableError] = await invokeEnvironment(
+      "desktop.observe",
+      { source: { kind: "sandbox", sessionKey: identity.sessionKey } },
+      context,
+      client,
+    );
+    expect(unreachable).toBe(false);
+    expect(unreachableError.message).toMatch(/cannot reach this sandbox browser's viewer/);
+    binding!.HostPort = viewer.port;
     environment.desktopAvailable = true;
     execute.mockClear();
     await expectWorkerStatusWithoutSandbox();
@@ -248,7 +298,7 @@ it("discovers and observes an existing sandbox browser through the session opera
     expect(execute).not.toHaveBeenCalled();
 
     const bindings = inspect.Ports[`${cfg.browser.noVncPort}/tcp`]!;
-    bindings.push({ HostIp: "0.0.0.0", HostPort: "40608" });
+    bindings.push({ HostIp: "0.0.0.0", HostPort: viewer.port });
     await expectWorkerStatusWithoutSandbox();
     bindings.pop();
     inspect.Labels["openclaw.configHash"] = "stale";
@@ -354,6 +404,10 @@ it("discovers and observes an existing sandbox browser through the session opera
     expect(execute).not.toHaveBeenCalled();
   } finally {
     execute.mockRestore();
+    namespace.mockRestore();
+    await new Promise<void>((resolve) => {
+      viewer.server.close(() => resolve());
+    });
     await desktopSessionRegistry.stopAll();
     for (const dispose of cleanup.toReversed()) {
       await dispose();
