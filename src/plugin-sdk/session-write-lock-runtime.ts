@@ -5,8 +5,8 @@ const DEFAULT_SESSION_WRITE_LOCK_STALE_MS = 30 * 60 * 1000;
 const DEFAULT_SESSION_WRITE_LOCK_MAX_HOLD_MS = 5 * 60 * 1000;
 
 /**
- * @deprecated Session write leases were removed. This compatibility type is scheduled for
- * removal in the 2026.10 release train; use the session lane and durable writer claim/fence.
+ * @deprecated Session write leases were removed. Drop this timeout config type.
+ * Use the session lane and durable writer claim with its transaction fence.
  */
 export type SessionWriteLockAcquireTimeoutConfig = OpenClawConfig;
 
@@ -22,8 +22,8 @@ type LockParams = {
 );
 
 /**
- * @deprecated Session write leases were removed. This compatibility stub is scheduled for
- * removal in the 2026.10 release train; use the session lane and durable writer claim/fence.
+ * @deprecated This helper only returns historical defaults. Session writes use the
+ * session lane and durable writer claim with its transaction fence.
  */
 export function resolveSessionWriteLockAcquireTimeoutMs(
   _config?: SessionWriteLockAcquireTimeoutConfig,
@@ -33,8 +33,8 @@ export function resolveSessionWriteLockAcquireTimeoutMs(
 }
 
 /**
- * @deprecated Session write leases were removed. This compatibility stub is scheduled for
- * removal in the 2026.10 release train; use the session lane and durable writer claim/fence.
+ * @deprecated This helper only returns historical defaults. Session writes use the
+ * session lane and durable writer claim with its transaction fence.
  */
 export function resolveSessionWriteLockOptions(
   _config?: SessionWriteLockAcquireTimeoutConfig,
@@ -48,8 +48,8 @@ export function resolveSessionWriteLockOptions(
 }
 
 /**
- * @deprecated Session write leases were removed. This no-op compatibility stub is scheduled
- * for removal in the 2026.10 release train; use the session lane and durable writer claim/fence.
+ * @deprecated This handle provides no mutual exclusion. Use the session lane
+ * and durable writer claim with its transaction fence.
  */
 export async function acquireSessionWriteLock(
   _params: LockParams,

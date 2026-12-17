@@ -1444,7 +1444,7 @@ describe("parseCliJsonl", () => {
     expect(output.usage).toEqual({
       input: 4418,
       output: 534,
-      cacheRead: undefined,
+      cacheRead: 0,
       cacheWrite: 36955,
       cacheWrite1h: 36955,
       total: undefined,
@@ -1452,7 +1452,7 @@ describe("parseCliJsonl", () => {
     expect(output.diagnosticUsage).toEqual({
       input: 4418,
       output: 534,
-      cacheRead: undefined,
+      cacheRead: 0,
       cacheWrite: 36955,
       cacheWrite1h: 36955,
       total: undefined,

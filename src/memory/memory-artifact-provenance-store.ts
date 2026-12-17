@@ -235,6 +235,36 @@ function openLegacySnapshot(sourceKey: string) {
   });
 }
 
+function openLegacySnapshotMarkers() {
+  return createCorePluginStateKeyedStore<{ version: 1 }>({
+    ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+    namespace: "workspace-legacy-snapshots",
+    maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
+    overflowPolicy: "reject-new",
+  });
+}
+
+async function openLegacyInspectionStore(sourceKey: string) {
+  return (await openLegacySnapshotMarkers().lookup(sourceKey))
+    ? openLegacySnapshot(sourceKey)
+    : openMemoryArtifactProvenanceStore();
+}
+
+export async function readLegacyMemoryArtifactProvenance(sourceKey: string, relativePath: string) {
+  return (await openLegacyInspectionStore(sourceKey)).lookup(
+    `${sourceKey}:${sha256Hex(relativePath)}`,
+  );
+}
+
+export async function listLegacyMemoryArtifactProvenance(sourceKey: string) {
+  return (await openLegacyInspectionStore(sourceKey)).entriesInKeyRange({
+    keyStartInclusive: `${sourceKey}:`,
+    keyEndExclusive: `${sourceKey};`,
+    limit: Number.MAX_SAFE_INTEGER,
+    order: "asc",
+  });
+}
+
 function openMemoryArtifactHostRetirements() {
   return createCorePluginStateKeyedStore<{
     version: 1;
@@ -314,17 +344,81 @@ export function isMemoryArtifactObservationCurrent(
   return (observation.observationSequence ?? 0) > recoverySequence;
 }
 
+export function memoryArtifactProvenanceForHash(
+  stored: StoredMemoryArtifactProvenance,
+  currentHash: string | null | undefined,
+  recoverySequence = -1,
+): MemoryArtifactProvenanceObservation | undefined {
+  if ((stored.pendingWrite || stored.inheritedQuarantines) && currentHash === null) {
+    return undefined;
+  }
+  let inheritedMatch: MemoryArtifactProvenanceObservation | undefined;
+  for (const inherited of stored.inheritedQuarantines ?? []) {
+    if (!isMemoryArtifactObservationCurrent(inherited, recoverySequence)) {
+      continue;
+    }
+    if (inherited.pendingBeforeHash !== undefined && currentHash === inherited.pendingBeforeHash) {
+      continue;
+    }
+    const scope = resolveMemoryArtifactQuarantineScope(inherited, stored.relativePath, true);
+    if (
+      inherited.pendingBeforeHash !== undefined ||
+      scope === "path" ||
+      currentHash === inherited.fileHash
+    ) {
+      const matched = {
+        ...toMemoryArtifactProvenanceObservation(inherited),
+        quarantineMatchScope: scope,
+        ...(currentHash ? { fileHash: currentHash } : {}),
+      };
+      if (scope === "path") {
+        return matched;
+      }
+      inheritedMatch ??= matched;
+    }
+  }
+  const own = (() => {
+    if (stored.pendingWrite && currentHash === stored.pendingWrite.beforeHash) {
+      const previous = stored.pendingWrite.previous;
+      return previous && isMemoryArtifactObservationCurrent(previous, recoverySequence)
+        ? previous
+        : undefined;
+    }
+    if (
+      stored.ownProvenanceAbsent ||
+      !isMemoryArtifactObservationCurrent(stored, recoverySequence)
+    ) {
+      return undefined;
+    }
+    if (stored.pendingWrite && stored.originClass === "untrusted" && currentHash) {
+      return { ...stored, fileHash: currentHash };
+    }
+    if (
+      resolveMemoryArtifactQuarantineScope(stored, stored.relativePath) === "hash" &&
+      currentHash &&
+      currentHash !== stored.fileHash
+    ) {
+      return undefined;
+    }
+    return stored;
+  })();
+  const matched = own && {
+    ...toMemoryArtifactProvenanceObservation(own),
+    ...(own.originClass === "untrusted"
+      ? {
+          quarantineMatchScope: resolveMemoryArtifactQuarantineScope(own, stored.relativePath),
+        }
+      : {}),
+  };
+  return matched?.quarantineMatchScope === "path" ? matched : (inheritedMatch ?? matched);
+}
+
 export async function prepareLegacyMemoryArtifactSnapshot(sourceKey: string) {
   await enqueueKeyedTask({
     tails: legacySnapshots,
     key: sourceKey,
     task: async () => {
-      const initialized = createCorePluginStateKeyedStore<{ version: 1 }>({
-        ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
-        namespace: "workspace-legacy-snapshots",
-        maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
-        overflowPolicy: "reject-new",
-      });
+      const initialized = openLegacySnapshotMarkers();
       if (await initialized.lookup(sourceKey)) {
         return;
       }
@@ -346,6 +440,30 @@ export async function prepareLegacyMemoryArtifactSnapshot(sourceKey: string) {
   });
 }
 
+function openResourceInitializationMarkers() {
+  return createCorePluginStateKeyedStore<{ version: 1 }>({
+    ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
+    namespace: "workspace-resources",
+    maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
+    overflowPolicy: "reject-new",
+  });
+}
+
+export async function listPendingMemoryArtifactResourceSources(
+  resourceId: string,
+  sources: string[],
+) {
+  const workspaceKey = resourceWorkspaceKey("", resourceId);
+  const initialized = openResourceInitializationMarkers();
+  const pending = [];
+  for (const source of sources) {
+    if (!(await initialized.lookup(`${workspaceKey}:${source}`))) {
+      pending.push(source);
+    }
+  }
+  return pending;
+}
+
 export async function initializeMemoryArtifactResource(params: {
   sourceWorkspaceKey: string;
   resourceId: string;
@@ -357,12 +475,7 @@ export async function initializeMemoryArtifactResource(params: {
     key: workspaceKey,
     task: async () => {
       const sourceKey = params.sourceWorkspaceKey;
-      const initialized = createCorePluginStateKeyedStore<{ version: 1 }>({
-        ownerId: MEMORY_ARTIFACT_PROVENANCE_OWNER_ID,
-        namespace: "workspace-resources",
-        maxEntries: MEMORY_ARTIFACT_PROVENANCE_MAX_ENTRIES,
-        overflowPolicy: "reject-new",
-      });
+      const initialized = openResourceInitializationMarkers();
       const markerKey = `${workspaceKey}:${sourceKey}`;
       if (await initialized.lookup(markerKey)) {
         return;

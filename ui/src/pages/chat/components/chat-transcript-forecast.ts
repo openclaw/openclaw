@@ -96,6 +96,7 @@ export function hold(
   active: number[],
   keys: Set<string>,
   measured: (indexes: readonly number[]) => boolean,
+  readerMoving: boolean,
 ): { held: Set<string>; unsettled: Set<string> } {
   const key = (index: number) => String(virtualizer.options.getItemKey(index));
   const known = (index: number) => virtualizer.itemSizeCache.has(key(index)) || measured([index]);
@@ -104,8 +105,9 @@ export function hold(
     return element?.isConnected === true && element.dataset.preparedRow !== "true";
   });
   const edge = active.slice(0, Math.max(laidOut, 0)).findLastIndex((index) => !known(index));
-  const end = virtualizer.range?.endIndex;
-  const holdCount = edge >= 0 && end !== undefined && active[edge]! < end ? edge + 1 : 0;
+  const range = virtualizer.range;
+  const boundary = readerMoving ? range?.startIndex : range?.endIndex;
+  const holdCount = edge >= 0 && boundary !== undefined && active[edge]! < boundary ? edge + 1 : 0;
   const held = new Set(active.splice(0, holdCount).map(key));
   for (const row of held) {
     keys.add(row);
