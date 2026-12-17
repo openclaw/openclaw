@@ -6,15 +6,22 @@ import {
   PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
 } from "../../scripts/lib/package-dist-inventory-contract.mts";
-import { readJsonIfExists } from "../infra/json-files.js";
+import { isMissingPathError } from "../infra/errno.js";
 
 type BundledFile = { path: string; sha256: string };
 
 export async function restoreBundledFiles(root: string): Promise<number> {
-  const inventory =
-    (await readJsonIfExists<BundledFile[]>(
-      path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH),
-    )) ?? [];
+  let inventory: BundledFile[];
+  try {
+    inventory = JSON.parse(
+      await fs.readFile(path.join(root, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH), "utf8"),
+    );
+  } catch (error) {
+    if (isMissingPathError(error)) {
+      return 0;
+    }
+    throw error;
+  }
   const changed = (
     await Promise.all(
       inventory.map(async (file) => {
