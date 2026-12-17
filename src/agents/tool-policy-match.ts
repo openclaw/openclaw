@@ -1,6 +1,6 @@
-import { normalizeLowercaseStringOrEmpty as normalizeConcreteToolName } from "@openclaw/normalization-core/string-coerce";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import {
+  createExactToolMatcher,
   exactToolGrant,
   isExactToolGrant,
   toolGrantNames,
@@ -52,22 +52,12 @@ export function createMcpServerToolDenyMatcher(toolDenylist?: string[]) {
     );
 }
 
-function matchExactToolNames(names: readonly string[]): (name: string) => boolean {
-  const allowed = new Set(names.map(normalizeConcreteToolName).filter(Boolean));
-  return (name) => allowed.has(normalizeConcreteToolName(name));
-}
-
 export function createToolPolicyMatcher(
-  policy?: SandboxToolPolicy & { mode?: "exact" },
+  policy?: SandboxToolPolicy,
   writeAllowsApplyPatch = true,
 ): (name: string) => boolean {
   if (!policy) {
     return () => true;
-  }
-  if (policy.mode === "exact") {
-    const allowed = matchExactToolNames(policy.allow ?? []);
-    const notDenied = createToolPolicyMatcher({ deny: policy.deny });
-    return (name) => allowed(name) && notDenied(name);
   }
   const restrictions = policy.allow && readToolAllowlistIntersection(policy.allow);
   if (restrictions) {
@@ -131,7 +121,7 @@ export function createRuntimeToolMatcher(
   writeAllowsApplyPatch = true,
 ) {
   if (isExactToolGrant(toolsAllow)) {
-    return matchExactToolNames(toolsAllow.allow);
+    return createExactToolMatcher(toolsAllow);
   }
   const matchers = (
     toolsAllow === undefined ? [] : (readToolAllowlistIntersection(toolsAllow) ?? [toolsAllow])

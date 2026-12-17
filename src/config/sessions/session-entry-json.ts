@@ -1,7 +1,6 @@
 import { asFiniteNumber } from "@openclaw/normalization-core/number-coercion";
-import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { decodeQueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
-import { exactToolGrant } from "../../shared/tool-grant.js";
 import { projectSessionEntryNumericSnapshot } from "./session-entry-numeric-snapshot.js";
 import { projectCanonicalSessionEntryShape } from "./store-entry-shape.js";
 import type { SessionEntry } from "./types.js";
@@ -45,29 +44,7 @@ export function parseSqliteSessionEntryRecord(
 }
 
 export function admitCanonicalSessionEntry(value: Record<string, unknown>): SessionEntry {
-  const marker = value.cronRunContinuation;
-  let admitted = value;
-  if (isRecord(marker)) {
-    if (marker.exactToolGrant !== undefined) {
-      throw new Error("Invalid stored cron continuation grant");
-    }
-    if (marker.exact !== undefined) {
-      if (!isRecord(marker.exact) || !isStringArray(marker.exact.toolsAllow)) {
-        throw new Error("Invalid exact tool list on stored cron continuation");
-      }
-      const { toolsAllow, ...continuation } = marker.exact;
-      admitted = {
-        ...value,
-        cronRunContinuation: {
-          ...continuation,
-          lifecycleRevision: marker.lifecycleRevision,
-          toolsAllow: [],
-          exactToolGrant: exactToolGrant(toolsAllow),
-        },
-      };
-    }
-  }
-  const entry = projectCanonicalSessionEntryShape(admitted);
+  const entry = projectCanonicalSessionEntryShape(value);
   if (value.delegatedOperatorSource !== undefined) {
     entry.delegatedOperatorSource = decodeQueuedOperatorRecoverySource(
       value.delegatedOperatorSource,

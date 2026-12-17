@@ -388,6 +388,8 @@ export async function resolveEffectiveToolInventory(
         config: params.cfg,
         modelApi: runtimeModelContext.modelApi,
         modelBaseUrl: runtimeModelContext.runtimeModel?.baseUrl,
+        modelHasVision:
+          params.modelHasVision ?? runtimeModelContext.runtimeModel?.input?.includes("image"),
         modelCompat,
         senderName: params.senderName ?? undefined,
         senderUsername: params.senderUsername ?? undefined,

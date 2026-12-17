@@ -24,6 +24,7 @@ import { findModelByNativeAlias, findModelInCatalog } from "../../agents/model-c
 import { assertParticipationRuntime } from "../../agents/participation-ceiling.js";
 import { normalizeChatType } from "../../channels/chat-type.js";
 import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
+import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { shouldPreserveUserFacingSessionStateForInputProvenance } from "../../sessions/input-provenance.js";
 import { readToolGrant } from "../../shared/tool-grant.js";
 import { createAgentLifecycleTerminalBackstop } from "./agent-lifecycle-terminal.js";
@@ -419,6 +420,7 @@ export async function runCliFallbackCandidate(
             onExecutionStarted: turn.followupRun.run.scheduledAutomation
               ? () => params.notifyScheduledExecutionStarted(lifecycleBackstop, () => sessionKey)
               : undefined,
+            beforePrompt: scheduledNoticePrompt(params.runId),
             scheduledToolPolicy: resolveReplyScheduledToolPolicy(turn.followupRun.run),
             config: params.runtimeConfig,
             persistAssistantTranscript:

@@ -33,7 +33,7 @@ import { prepareTaskPublicationSessions } from "./control-ui-session-task-prs.js
 import { prepareGatewayRecipientProfile } from "./expected-profile.js";
 import { insertRepositoryGitHubPublicationFixture } from "./github-publication-store.test-support.js";
 import { repositoryGitHubPublicationDigest } from "./github-repository-publication.kernel.js";
-import { handleGatewayRequest } from "./server-methods.js";
+import { startExactAuthorizationRequest } from "./server-methods.authorization.test-support.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
 import * as records from "./session-row-projection-record.js";
 
@@ -446,19 +446,13 @@ it("projects three descendant receipts without mixing the parent's current branc
 });
 
 async function passive(client = fixture.client) {
-  const respond = vi.fn();
-  await handleGatewayRequest({
-    req: {
-      type: "req",
-      id: "passive",
-      method: "controlUi.sessionPullRequests.subscribe",
-      params: { sessionKeys: [], passiveSessionKeys: [sessionKey] },
-    },
-    client,
-    context: fixture.context,
-    isWebchatConnect: () => false,
-    respond,
-  });
+  const { request, respond } = startExactAuthorizationRequest(
+    "controlUi.sessionPullRequests.subscribe",
+    { sessionKeys: [], passiveSessionKeys: [sessionKey] },
+    { client, context: fixture.context },
+    "passive",
+  );
+  await request;
   expect(respond).toHaveBeenCalledWith(true, { subscribed: true }, undefined);
   await fixture.subscriptions.pollNow();
 }

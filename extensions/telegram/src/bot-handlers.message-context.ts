@@ -265,11 +265,13 @@ export function createTelegramMessageContextRuntime({
     msg: Message,
     providerObservedThread?: TelegramThreadSpec,
     botUserId?: number,
+    editUpdateId?: number,
   ) =>
     messageCache.record({
       accountId,
       chatId: msg.chat.id,
       msg,
+      editUpdateId,
       historyEligible: true,
       ...(botUserId !== undefined ? { botUserId } : {}),
       ...(providerObservedThread ? { providerObservedThread } : {}),
@@ -335,6 +337,7 @@ export function createTelegramMessageContextRuntime({
   ): TelegramReplyChainEntry => {
     const {
       sourceMessage: _sourceMessage,
+      editUpdateId: _editUpdateId,
       resolvedMedia: _resolvedMedia,
       promptContextProjectionMarker: _promptContextProjectionMarker,
       threadBinding: _threadBinding,

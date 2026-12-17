@@ -10,6 +10,7 @@ import {
   getSystemEventStorePath,
   publishSystemEventStoreResolver,
 } from "../../src/infra/system-event-ownership.js";
+import { sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -67,13 +68,7 @@ try {
       });
       run(iterations);
       const { profile } = await inspector.post("HeapProfiler.stopSampling");
-      let allocatedBytes = 0;
-      const pending = [profile.head];
-      while (pending.length) {
-        const node = pending.pop()!;
-        allocatedBytes += node.selfSize;
-        pending.push(...node.children);
-      }
+      const allocatedBytes = sumSampledHeapBytes(profile.head);
       console.log(
         JSON.stringify({
           workload,

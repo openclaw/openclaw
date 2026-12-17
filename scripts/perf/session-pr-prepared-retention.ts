@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Session } from "node:inspector/promises";
-import { registerHooks, stripTypeScriptTypes } from "node:module";
+import { registerHooks } from "node:module";
 import { loadavg } from "node:os";
 import { parseArgs } from "node:util";
 import type { ControlUiSessionPrTarget } from "../../src/gateway/control-ui-session-pr-read.js";
 import { sessionChanges } from "../../src/sessions/session-row-changes.js";
 import { createTestGatewayScheduler } from "../../src/test-utils/gateway-scheduler-clock.js";
 import { collectForRetentionCheck } from "../../src/test-utils/retention.js";
+import { createPerfSourceLoader } from "../lib/perf-source-loader.ts";
 
 const { values } = parseArgs({
   options: {
@@ -22,22 +23,16 @@ const ownerUrl = new URL(
   import.meta.url,
 );
 const source = readFileSync(values["owner-file"] ?? ownerUrl, "utf8");
-let replaced = false;
-const hooks = values["owner-file"]
+const sourceLoader = values["owner-file"] ? createPerfSourceLoader(ownerUrl, source) : undefined;
+const hooks = sourceLoader
   ? registerHooks({
-      load(url, context, next) {
-        if (url !== ownerUrl.href) {
-          return next(url, context);
-        }
-        replaced = true;
-        return { format: "module", source: stripTypeScriptTypes(source), shortCircuit: true };
-      },
+      load: sourceLoader.load,
     })
   : undefined;
 const { createControlUiSessionPullRequestSubscriptions } =
   await import("../../src/gateway/control-ui-session-pr-subscriptions.js");
 hooks?.deregister();
-assert(!values["owner-file"] || replaced, "Baseline owner was not loaded");
+assert(!values["owner-file"] || sourceLoader?.loaded, "Baseline owner was not loaded");
 const scheduler = createTestGatewayScheduler();
 const owner = createControlUiSessionPullRequestSubscriptions({
   scheduler,

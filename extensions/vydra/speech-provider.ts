@@ -8,13 +8,13 @@ import {
 import {
   DEFAULT_VYDRA_BASE_URL,
   DEFAULT_VYDRA_SPEECH_MODEL,
-  DEFAULT_VYDRA_VOICE_ID,
   normalizeVydraBaseUrl,
 } from "./defaults.js";
+import { VYDRA_SPEECH_DEFAULTS } from "./model-profiles/speech.generated.js";
 
 const VYDRA_SPEECH_VOICES = [
   {
-    id: DEFAULT_VYDRA_VOICE_ID,
+    id: "21m00Tcm4TlvDq8ikWAM",
     name: "Rachel",
   },
 ] as const;
@@ -46,7 +46,7 @@ function readVydraSpeechConfig(config: SpeechProviderConfig) {
     voiceId:
       normalizeOptionalString(config.voiceId) ??
       normalizeOptionalString(process.env.VYDRA_TTS_VOICE_ID) ??
-      DEFAULT_VYDRA_VOICE_ID,
+      VYDRA_SPEECH_DEFAULTS.voice,
   };
 }
 

@@ -492,7 +492,7 @@ export async function createPairedNodeWorkerHost(
   });
   const bundleInstaller = new NodeWorkerBundleInstaller({ root: nodeHostRoot, env: nodeEnv });
   const nativeInferenceSnapshot = options.nodeConfig
-    ? snapshotNodeWorkerNativeInference(options.nodeConfig, nodeEnv)
+    ? await snapshotNodeWorkerNativeInference(options.nodeConfig, nodeEnv)
     : undefined;
   let capacity = { total: options.capacity ?? 2, available: 0 };
   let environmentSession = options.environmentSession ?? true;

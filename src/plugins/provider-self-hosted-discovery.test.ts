@@ -183,6 +183,46 @@ describe("discoverOpenAICompatibleLocalModels raw discovery", () => {
     ]);
   });
 
+  it.each([false, true])(
+    "keeps the selected chat row separate from the raw listing (reversed: %s)",
+    async (reverse) => {
+      const id = "shared";
+      const chat = { id, model_type: "llm", max_model_len: 8_192, parameterCount: 4_000_000_000 };
+      const rows = [
+        { ...chat, archived: true, max_model_len: 1_024 },
+        { ...chat, enabled: false, max_model_len: 2_048 },
+        { ...chat, model_type: "embedding", max_model_len: 32_768 },
+        { id, max_model_len: 4_096 },
+        chat,
+        { ...chat, max_model_len: 16_384, parameterCount: 70_000_000_000 },
+        { id: "ranker", model_type: "reranking" },
+        { id: "ranker" },
+      ];
+      const data = reverse ? rows.toReversed() : rows;
+      fetchWithSsrFGuardMock
+        .mockResolvedValueOnce(guarded(Response.json({ data })))
+        .mockResolvedValueOnce(guarded(Response.json({ n_ctx: 4096 })));
+      const result = await discoverOpenAICompatibleLocalModels(rawDiscovery);
+      expect(result.kind).toBe("success");
+      if (result.kind !== "success") {
+        return;
+      }
+      expect(result.rows.map((row) => row.model)).toEqual(data);
+      expect(fetchWithSsrFGuardMock).toHaveBeenCalledTimes(2);
+      expect(result.catalogRows).toHaveLength(2);
+      const selected = result.catalogRows.find((row) => row.id === id);
+      expect(selected).toMatchObject({
+        chat: true,
+        servingTokens: 8_192,
+        props: { n_ctx: 4096 },
+        model: { model_type: "llm" },
+      });
+      expect(selected?.model).not.toHaveProperty("parameterCount");
+      expect(result.catalogRows.find((row) => row.id === "ranker")?.chat).toBe(false);
+      expect(result.rows.filter((row) => row.props).map((row) => row.model)).toEqual([chat]);
+    },
+  );
+
   it("preserves health and falls back from root /models to /v1/models", async () => {
     fetchWithSsrFGuardMock
       .mockResolvedValueOnce(guarded(new Response(null, { status: 503 })))

@@ -68,7 +68,7 @@ export function SessionAutomationRead(props: {
   );
 }
 
-export type ChatSummaryAutomationsProps = SessionAutomationInventoryProps & {
+type ChatSummaryAutomationsProps = SessionAutomationInventoryProps & {
   inventory?: SessionAutomationInventory;
   cached?: ChatDetailsSnapshot["automations"];
   onDetailsSnapshot?: (patch: DetailsSnapshotPatch) => void;

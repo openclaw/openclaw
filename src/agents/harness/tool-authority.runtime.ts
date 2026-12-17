@@ -52,7 +52,6 @@ type ToolAuthorityAttempt = Pick<
   | "modelId"
   | "sandboxSessionKey"
   | "messageChannel"
-  | "exactToolGrant"
   | "disableTools"
   | "runId"
   | "abortSignal"
@@ -60,6 +59,7 @@ type ToolAuthorityAttempt = Pick<
   | "toolAuthorityFingerprint"
   | "userTurnTranscriptRecorder"
 > & {
+  exactToolGrant?: import("../../shared/tool-grant.js").ExactToolGrant;
   toolsAllow?: ReplyToolAuthorityInput["toolsAllow"];
   hostCapabilities?: AgentHarnessAttemptParamsV2["hostCapabilities"];
 };

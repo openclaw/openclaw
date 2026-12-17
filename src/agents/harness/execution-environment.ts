@@ -14,15 +14,16 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
   type ToolGrant,
+  isExactToolGrant,
   readToolGrant,
   toolGrantNames,
-  toolGrantPolicy,
 } from "../../shared/tool-grant.js";
 import { resolveSessionAgentId } from "../agent-scope.js";
 import { isHostScopedAgentToolActive } from "../agent-tools.ring-zero-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
 import { resolveExecConfigState } from "../exec-defaults.js";
+import { NO_REQUESTER_SENDER } from "../requester-origin.js";
 import { resolveRequesterConversationToolPolicy } from "../requester-tool-policy.js";
 import {
   resolveSandboxRuntimeStatus,
@@ -342,7 +343,9 @@ function assertPreparedAgentHarnessExecutionEnvironment(
     modes.sandboxMode === "off" &&
     !params.disableTools &&
     (grant === undefined ||
-      (toolGrantNames(grant).length > 0 && !toolPolicyRestrictsTools(toolGrantPolicy(grant)))) &&
+      (!isExactToolGrant(grant) &&
+        grant.length > 0 &&
+        !toolPolicyRestrictsTools({ allow: grant }))) &&
     !params.scheduledToolPolicy?.execTarget?.ask &&
     !params.swarmCollector;
   const nativeRuntimeConsent =
@@ -782,18 +785,9 @@ function resolveSenderScopedGroupToolPolicy(
   const groupPolicyWithoutSender = resolveRequesterConversationToolPolicy({
     ...groupPolicyParams,
     requesterOrigin: params.requesterOrigin
-      ? {
-          ...params.requesterOrigin,
-          senderId: undefined,
-          senderName: undefined,
-          senderUsername: undefined,
-          senderE164: undefined,
-        }
+      ? { ...params.requesterOrigin, ...NO_REQUESTER_SENDER }
       : undefined,
-    senderId: undefined,
-    senderName: undefined,
-    senderUsername: undefined,
-    senderE164: undefined,
+    ...NO_REQUESTER_SENDER,
   });
   return policyDeniesAllTools(groupPolicyWithoutSender) ? undefined : groupPolicy;
 }

@@ -51,6 +51,7 @@ export function createEmbeddedFallbackEntryRunner({
     name: string,
     options: {
       runId?: string;
+      sessionId?: string;
       config?: OpenClawConfig;
       fallbacksOverride?: string[];
       modelFallbackAvailability?: ModelFallbackAvailability;
@@ -64,7 +65,7 @@ export function createEmbeddedFallbackEntryRunner({
     const sessionKey = `agent:test:${name}`;
     const cfg = options.config ?? makeModelFallbackConfig();
     setRuntimeConfigSnapshot(cfg, cfg);
-    const sessionId = `session:${runId}`;
+    const sessionId = options.sessionId ?? `session:${runId}`;
     const preparedRunAdmission = createModelRoutingTestAdmission({
       cfg: { ...cfg, logging: { audit: { executionIdentity: true } } },
       runId,

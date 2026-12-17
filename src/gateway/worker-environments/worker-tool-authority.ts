@@ -25,13 +25,14 @@ import { logWarn } from "../../logger.js";
 import { resolvePluginCodeModeExecutor } from "../../plugins/code-mode-executor.js";
 import { getModelProviderRuntimePluginHandle } from "../../plugins/provider-hook-runtime.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
+import { isExactToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import type { WorkerToolAuthority } from "../../worker/launch-descriptor.js";
 import type { WorkerSessionPlacementIdentity } from "./placement-record.js";
 
 export async function resolveWorkerToolAuthority(params: {
   modelRef: { provider: string; model: string };
   turn: SessionPlacementTurnParams;
-  model?: AgentToolSurfacePlanParams["model"] & Pick<Model, "params">;
+  model?: AgentToolSurfacePlanParams["model"] & Pick<Model, "params" | "parameterCount">;
   placement: Pick<WorkerSessionPlacementIdentity, "agentId" | "sessionKey">;
   assertCurrent(this: void): void;
   computerAvailable?: boolean;
@@ -59,7 +60,7 @@ export async function resolveWorkerToolAuthority(params: {
               containedToolNames: params.computerAvailable ? ["computer"] : [],
             })
           : undefined,
-        runtimeToolAllowlist: turn.toolsAllow,
+        runtimeToolAllowlist: toolGrantNames(turn.toolsAllow),
         inheritRuntimeToolAllowlist: true,
       });
       if (capabilityProfile.policy.delegatedToolPolicy) {
@@ -156,6 +157,7 @@ export async function resolveWorkerToolAuthority(params: {
         provider,
         modelId,
         wireModelId: params.model?.id,
+        selectedModel: params.model,
         modelParams: params.model?.params,
         runtime: OPENCLAW_AGENT_RUNTIME_ID,
         policy: resolveProviderModelProfilePolicy({
@@ -166,6 +168,11 @@ export async function resolveWorkerToolAuthority(params: {
       });
       const presentation = prepareAgentToolSurfacePresentation({
         ...turn,
+        toolsAllow: toolGrantNames(turn.toolsAllow),
+        ...(isExactToolGrant(turn.toolsAllow) && {
+          codeModeOverride: false,
+          disableToolSearch: true,
+        }),
         runtimePlan: { modelProfile },
         agentId: params.placement.agentId,
         sessionKey: turn.sandboxSessionKey ?? params.placement.sessionKey,
@@ -193,6 +200,7 @@ export async function resolveWorkerToolAuthority(params: {
         location,
       }));
       return {
+        modelProfile,
         capabilityProfile,
         policy: Object.keys(execDefaults).length ? { ...corePolicy, execDefaults } : corePolicy,
         exec,

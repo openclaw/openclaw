@@ -1,8 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  applyEmbeddedAttemptToolsAllow,
-  mergeForcedEmbeddedAttemptToolsAllow,
-} from "../agents/embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../agents/embedded-agent-runner/run/attempt-tool-grant.js";
 import { isRuntimeToolAllowed } from "../agents/tool-policy-match.js";
 import { exactToolGrant } from "../shared/tool-grant.js";
 import { createAccountCronScheduledToolPolicy } from "./scheduled-tool-policy.js";
@@ -112,19 +109,16 @@ it("admits only the exact tool names of an exact cap at runtime", () => {
     (name) => ({ name }),
   );
   const surface = (toolsAllowExact?: true) => {
-    const toolsAllow = mergeForcedEmbeddedAttemptToolsAllow(
-      resolveCronRunToolsAllow({
-        payload: {
-          kind: "agentTurn",
-          message: "Run.",
-          toolsAllow: ["skills_read", "notes", "write", "bash"],
-          ...(toolsAllowExact && { toolsAllowExact }),
-        },
-      }),
-      {},
-    );
+    const toolsAllow = resolveCronRunToolsAllow({
+      payload: {
+        kind: "agentTurn",
+        message: "Run.",
+        toolsAllow: ["skills_read", "notes", "write", "bash"],
+        ...(toolsAllowExact && { toolsAllowExact }),
+      },
+    });
     return {
-      listed: applyEmbeddedAttemptToolsAllow(tools, toolsAllow, {
+      listed: applyEmbeddedToolGrant(tools, toolsAllow, {
         toolMeta: (tool) => (tool.name === "notes_delete" ? { pluginId: "notes" } : undefined),
       }).map((tool) => tool.name),
       callable: tools

@@ -4,7 +4,7 @@ import {
   cronUpdateRequiresStreamExecAuthority,
 } from "../../cron/stream-exec-authority.js";
 import { resolveCronToolDefaults } from "../../cron/tool-defaults.js";
-import { exactToolGrant } from "../../shared/tool-grant.js";
+import { createExactToolMatcher, exactToolGrant } from "../../shared/tool-grant.js";
 import { isRecord } from "../../utils.js";
 import { readCronScheduledToolProjection } from "../exec-tool-target-pinning.js";
 import { toolPolicyNames } from "../tool-operation-identity.js";
@@ -357,11 +357,9 @@ function capCronJobToolsAllow(params: {
   });
   const selected = new Set(
     requestedToolsAllow.flatMap((entry) => {
-      const matches = createToolPolicyMatcher(
-        exact
-          ? exactToolGrant([entry])
-          : expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups),
-      );
+      const matches = exact
+        ? createExactToolMatcher(exactToolGrant([entry]))
+        : createToolPolicyMatcher(expandPolicyWithPluginGroups({ allow: [entry] }, pluginGroups));
       const tools = creatorToolsAllow.filter(
         (tool) =>
           matches(tool.name) || (!exact && tool.aliasName !== undefined && matches(tool.aliasName)),

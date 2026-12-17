@@ -492,7 +492,7 @@ it.for([
               sessionId: params.sessionId,
               sessionKey: params.sessionKey,
               sessionTarget: params.sessionTarget,
-              permissionMode: params.permissionMode,
+              permissionMode: admittedRunContext.executionGrant?.permissionMode,
               workspaceDir: params.workspaceDir,
               bootstrapWorkspaceDir: params.bootstrapWorkspaceDir,
               cwd: params.cwd,
@@ -508,7 +508,7 @@ it.for([
               host.capabilities.createToolSurfaceAsync,
               "tool surface",
             )({
-              ...buildEventToolRunContext(params),
+              ...buildEventToolRunContext(params).surface,
               config: params.config,
               agentId: params.agentId,
               sessionId: params.sessionId,

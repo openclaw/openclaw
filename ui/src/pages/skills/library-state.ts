@@ -48,7 +48,7 @@ type LibraryExpectedChange = {
   skillId: string;
   values: Partial<Pick<SkillLibraryEntry, "enabled" | "shared">>;
 };
-export type LibraryDraft = {
+type LibraryDraft = {
   importedFiles?: boolean;
   entry: SkillLibraryEntry | null;
   slug: string;

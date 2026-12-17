@@ -8,7 +8,8 @@ export type ContextGrowthStep = { cards: ToolCard[]; tokens: number; latest: boo
 type ContextGrowth = ReadonlyMap<string, { tokens: number; shared: boolean }>;
 const growthIndex = createTranscriptMemo<ContextGrowth>();
 
-function promptTokens(message: Record<string, unknown>): number | undefined {
+/** Prompt size of the request that produced a reply, as its usage reports it. */
+export function promptTokens(message: Record<string, unknown>): number | undefined {
   const usage = asNullableRecord(message.usage);
   const context = asNullableRecord(usage?.contextUsage);
   if (context) {
