@@ -727,6 +727,24 @@ describe("usage archive identity", () => {
     expect(readRollups("main").map((row) => row.key)).toEqual([file]);
   });
 
+  it("excludes in-range archive charges after restoring an older empty primary", async () => {
+    const { manager, sessionId } = await archiveFixture();
+    await expectTotal("main", 17);
+    const primary = path.join(state.sessionsDir(), sessionId + ".jsonl");
+    await fs.writeFile(primary, JSON.stringify(manager.getHeader()) + "\n");
+    const restored = new Date(archiveTime - QUARTER_MS);
+    await fs.utimes(primary, restored, restored);
+    const result = await overview();
+    expect(result).toMatchObject({ report: { tableTotals: { tokens: 0 } } });
+    expect(result).not.toHaveProperty("aggregate");
+    await refreshCostUsageCacheForAgent({ ...main, startMs: archiveTime });
+    expect(
+      await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+    ).toMatchObject({
+      totals: { totalTokens: 0 },
+    });
+  });
+
   it.each([
     "readable",
     "corrupt",
@@ -734,6 +752,7 @@ describe("usage archive identity", () => {
     "targeted-corrupt",
     "targeted-live",
     "targeted-primary",
+    "targeted-missing-primary",
     "overview",
     "overview-legacy",
     "overview-legacy-filtered",
@@ -785,6 +804,7 @@ describe("usage archive identity", () => {
       scenario === "live" ||
       scenario === "targeted-live" ||
       scenario === "targeted-primary" ||
+      scenario === "targeted-missing-primary" ||
       scenario === "overview";
     let selected = primary;
     if (scenario === "corrupt" || scenario === "targeted-corrupt") {
@@ -840,26 +860,31 @@ describe("usage archive identity", () => {
       const expected = damaged ? 17 : 46;
       const creatorKeys =
         scenario === "overview-legacy-filtered" ? [UNKNOWN_USAGE_CREATOR_KEY] : undefined;
-      await withWork(async (work) => {
-        const result = await work.track(() => overview(creatorKeys));
+      const expectOverview = (result: Awaited<ReturnType<typeof overview>>, stale: string[]) => {
         if ("refusal" in result || !result.aggregate) {
-          throw new Error("Expected a usage aggregate before migration");
+          throw new Error("Expected a usage aggregate");
         }
-        expect(result.report.tableTotals.tokens).toBe(expected);
+        // Unowned file sessions count toward the aggregate but have no live table row.
+        expect(result.report.tableTotals.tokens).toBe(sqlite ? expected : 0);
         expect(readUsageOverviewBatch(result.aggregate)).toMatchObject([{ totalTokens: expected }]);
-        expect(result.staleSessionFiles).toEqual(sqlite ? [] : [selected]);
+        expect(result.staleSessionFiles).toEqual(stale);
+      };
+      await withWork(async (work) => {
+        expectOverview(await work.track(() => overview(creatorKeys)), sqlite ? [] : [selected]);
         await work.runWhenIdle(() => undefined);
       });
       if (!sqlite) {
         expect(sources()).toEqual([{ rollup_key: primary }]);
       }
-      expect(await overview()).toMatchObject({
-        staleSessionFiles: [],
-        report: { tableTotals: { tokens: expected } },
-      });
+      expectOverview(await overview(creatorKeys), []);
       return;
     }
-    const totalTokens = withLive ? 46 : 17;
+    const removedPrimary = scenario === "targeted-missing-primary";
+    if (removedPrimary) {
+      await fs.unlink(primary);
+      await fs.writeFile(sessionFile, "not a zstd frame");
+    }
+    const totalTokens = withLive && !removedPrimary ? 46 : 17;
     for (let pass = 0; pass < 2; pass++) {
       await refreshCostUsageCacheForAgent({
         ...main,

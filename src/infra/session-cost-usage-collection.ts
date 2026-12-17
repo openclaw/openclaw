@@ -1,6 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { sessionArchiveCachePrefix } from "../config/sessions/archive-compression.js";
+import {
+  resolveSessionArchiveReadPathPrefix,
+  sessionArchiveCachePrefix,
+  SESSION_ARCHIVE_ZSTD_SUFFIX,
+} from "../config/sessions/archive-compression.js";
 import {
   isPrimarySessionTranscriptFileName,
   isUsageCountedSessionTranscriptFileName,
@@ -61,6 +65,58 @@ type UsageCostJsonlSource = {
   mtimeMs: number;
   stats: fs.Stats;
 };
+
+export function createUsageArchiveIndex(
+  sources: Iterable<
+    readonly [string, Pick<UsageCostTranscriptFile, "kind" | "sourcePath"> & { aliases?: string[] }]
+  >,
+) {
+  const currentKeys = new Map<string, { primary: string; preferred: boolean }>();
+  for (const [primary, file] of sources) {
+    if (file.kind !== "jsonl") {
+      continue;
+    }
+    for (const sourcePath of [file.sourcePath, ...(file.aliases ?? [])]) {
+      if (sourcePath === primary && !sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
+        continue;
+      }
+      const id = sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
+        ? resolveSessionArchiveReadPathPrefix(sourcePath, ".")
+        : sourcePath;
+      currentKeys.set(id, { primary, preferred: sourcePath === file.sourcePath });
+    }
+  }
+  if (!currentKeys.size) {
+    return undefined;
+  }
+  const resolve = (key: string) => currentKeys.get(sessionArchiveCachePrefix(key) ?? key);
+  const previous = new Map<string, { key: string; updatedAt: number; preferred: boolean }[]>();
+  return {
+    currentKey: (key: string) => resolve(key)?.primary,
+    hasPrior: (primary: string) => previous.has(primary),
+    remember(key: string, updatedAt: number) {
+      const owner = resolve(key);
+      if (!owner || owner.primary === key) {
+        return;
+      }
+      const entries = previous.get(owner.primary) ?? [];
+      entries.push({ key, updatedAt, preferred: owner.preferred });
+      previous.set(owner.primary, entries);
+    },
+    recoveryKeys(primary: string) {
+      const entries = (previous.get(primary) ?? []).toSorted((a, b) => b.updatedAt - a.updatedAt);
+      // Recover the selected archive before a different file that shared its primary key.
+      return [
+        ...entries.filter((entry) => entry.preferred).map((entry) => entry.key),
+        primary,
+        ...entries.filter((entry) => !entry.preferred).map((entry) => entry.key),
+      ];
+    },
+    get size() {
+      return previous.size;
+    },
+  };
+}
 
 type UsageCostSqliteFile = UsageCostTranscriptFile & { kind: "sqlite" };
 type UsageCostTranscriptSource = UsageCostJsonlSource | UsageCostSqliteFile;
@@ -244,18 +300,23 @@ export async function listUsageCountedTranscriptFiles(
 > {
   const files = await listUsageCountedTranscriptFileSources(normalizeAgentId(agentId), {
     ...params,
+    minMtimeMs: undefined,
     sessionsDir: resolveSessionArtifactDirectory(params.storePath),
   });
-  return files.map((file) => {
-    const observed = usageCostTranscriptSourceFile(file);
-    return {
-      rollupKey: observed.filePath,
-      sessionFile: observed.sourcePath,
-      sessionId: observed.sessionId,
-      mtimeMs: observed.mtimeMs,
-      observed,
-    };
-  });
+  // An older restored primary can displace an in-range archive. Keep its identity
+  // for SQL exclusions even though it does not belong on the requested page.
+  return files
+    .filter((file) => file.mtimeMs >= params.minMtimeMs || file.aliases?.length)
+    .map((file) => {
+      const observed = usageCostTranscriptSourceFile(file);
+      return {
+        rollupKey: observed.filePath,
+        sessionFile: observed.sourcePath,
+        sessionId: observed.sessionId,
+        mtimeMs: observed.mtimeMs,
+        observed,
+      };
+    });
 }
 
 export async function listUsageCountedTranscriptSources(

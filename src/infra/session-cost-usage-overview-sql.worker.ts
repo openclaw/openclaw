@@ -39,6 +39,7 @@ import {
   sqliteStringSet,
   sqliteStringSetEntries,
 } from "./kysely-sync.js";
+import { createUsageArchiveIndex } from "./session-cost-usage-collection.js";
 import {
   createUsageOverviewBatchBuilder,
   type UsageOverviewBatch,
@@ -66,7 +67,6 @@ import {
   UNTIMESTAMPED_USAGE_QUARTER,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
-import { createUsageArchiveIndex } from "./session-cost-usage-worker-prune.js";
 import type { UsageCostTranscriptFile, UsageDailyBucket } from "./session-cost-usage.types.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
@@ -456,7 +456,9 @@ function readUsageFileChanges(
         includeFacts: false,
       });
       for (const primary of new Set(pending.values())) {
-        const kept = archiveIndex.priorKeys(primary).find((key) => previous?.get(key)?.factsValid);
+        const kept = archiveIndex
+          .recoveryKeys(primary)
+          .find((key) => previous?.get(key)?.factsValid);
         if (kept) {
           retained.set(primary, kept);
           changed.add(kept);
@@ -573,8 +575,10 @@ function readUsageOverviewSqlInDatabase(
           sql`SELECT value FROM ${sqliteStringSet(fileIds)} WHERE value IN (SELECT session_id FROM session_windows)`,
         ).map((row) => row.value)),
   ]);
-  const files = params.files.filter((file) => !file.sessionId || !covered.has(file.sessionId));
-  const coveredFiles = params.files.filter((file) => file.sessionId && covered.has(file.sessionId));
+  const outsideReport = (file: UsageOverviewSqlFile) =>
+    file.mtimeMs < params.startMs || (file.sessionId !== undefined && covered.has(file.sessionId));
+  const files = params.files.filter((file) => !outsideReport(file));
+  const coveredFiles = params.files.filter(outsideReport);
   const ownerRowOf = (sessionId: string | null | undefined) => {
     if (!sessionId) {
       return undefined;

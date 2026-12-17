@@ -1,8 +1,3 @@
-import {
-  resolveSessionArchiveReadPathPrefix,
-  sessionArchiveCachePrefix,
-  SESSION_ARCHIVE_ZSTD_SUFFIX,
-} from "../config/sessions/archive-compression.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import { USAGE_CACHE_READ_BYTES } from "./session-cost-usage-expressions.js";
 import {
@@ -42,55 +37,6 @@ export function createUsageCostRollupPruner(send: (rows: PruneRows) => Promise<v
       }
       batch.push({ key: row.key, value, updatedAt: row.updatedAt });
       batchBytes += rowBytes;
-    },
-  };
-}
-
-export function createUsageArchiveIndex(
-  sources: Iterable<
-    readonly [string, Pick<UsageCostTranscriptFile, "kind" | "sourcePath"> & { aliases?: string[] }]
-  >,
-) {
-  const currentKeys = new Map<string, { primary: string; preferred: boolean }>();
-  for (const [primary, file] of sources) {
-    if (file.kind !== "jsonl") {
-      continue;
-    }
-    for (const sourcePath of [file.sourcePath, ...(file.aliases ?? [])]) {
-      if (sourcePath === primary && !sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)) {
-        continue;
-      }
-      const id = sourcePath.endsWith(SESSION_ARCHIVE_ZSTD_SUFFIX)
-        ? resolveSessionArchiveReadPathPrefix(sourcePath, ".")
-        : sourcePath;
-      currentKeys.set(id, { primary, preferred: sourcePath === file.sourcePath });
-    }
-  }
-  if (!currentKeys.size) {
-    return undefined;
-  }
-  const resolve = (key: string) => currentKeys.get(sessionArchiveCachePrefix(key) ?? key);
-  const previous = new Map<string, { key: string; updatedAt: number; preferred: boolean }[]>();
-  return {
-    currentKey: (key: string) => resolve(key)?.primary,
-    hasPrior: (primary: string) => previous.has(primary),
-    remember(key: string, updatedAt: number) {
-      const owner = resolve(key);
-      if (!owner || owner.primary === key) {
-        return;
-      }
-      const entries = previous.get(owner.primary) ?? [];
-      entries.push({ key, updatedAt, preferred: owner.preferred });
-      previous.set(owner.primary, entries);
-    },
-    priorKeys(primary: string) {
-      // A sibling may have refreshed later than the selected physical archive.
-      return (previous.get(primary) ?? [])
-        .toSorted((a, b) => Number(b.preferred) - Number(a.preferred) || b.updatedAt - a.updatedAt)
-        .map((entry) => entry.key);
-    },
-    get size() {
-      return previous.size;
     },
   };
 }

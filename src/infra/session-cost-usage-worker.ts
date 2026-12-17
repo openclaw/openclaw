@@ -18,6 +18,7 @@ import {
   type UsageCostRollupPageScope,
 } from "./session-cost-usage-cache.kernel.js";
 import {
+  createUsageArchiveIndex,
   listUsageCountedTranscriptFiles,
   listUsageCountedTranscriptSources,
   readUsageCostTranscriptSourceStats,
@@ -74,7 +75,6 @@ import { projectUsageCostQuartersInWorker } from "./session-cost-usage-worker-ov
 import {
   carryUsageCostRollupToFile,
   isCarriedArchiveCurrent,
-  createUsageArchiveIndex,
   loadUsageCostRollupEntry,
   createUsageCostRollupPruner,
 } from "./session-cost-usage-worker-prune.js";
@@ -577,11 +577,25 @@ export async function executeUsageCostWorker(
         : [],
     ),
   );
+  const needsArchiveCheck = (key: string) => {
+    if (!archiveIndex) {
+      return false;
+    }
+    if (archiveIndex.hasPrior(key)) {
+      return true;
+    }
+    const source = sourcesByPath.get(key);
+    return (
+      source?.kind === "jsonl" &&
+      Boolean(source.aliases?.length) &&
+      sourceUpdates?.has(key) === true
+    );
+  };
   const selectedSources = [...sourcesByPath]
     .filter(
       ([key, source]) =>
         forkRecount?.has(key) ||
-        archiveIndex?.hasPrior(key) ||
+        needsArchiveCheck(key) ||
         quarterGaps.has(key) ||
         (!currentSqlite.has(key) && (minMtimeMs === undefined || source.mtimeMs >= minMtimeMs)),
     )
@@ -716,7 +730,7 @@ export async function executeUsageCostWorker(
     const { filePath, sourcePath } = file;
     const recount = forkRecount?.has(filePath) === true;
     const old =
-      minMtimeMs !== undefined && file.mtimeMs < minMtimeMs && !archiveIndex?.hasPrior(filePath);
+      minMtimeMs !== undefined && file.mtimeMs < minMtimeMs && !needsArchiveCheck(filePath);
     if (old && !quarterGaps.has(filePath) && !recount) {
       continue;
     }
@@ -968,7 +982,7 @@ export async function executeUsageCostWorker(
       }
       unreadable.set(file.sourcePath, error);
       let carriedEntry: UsageCostRollupEntry | undefined;
-      for (const key of [filePath, ...(archiveIndex?.priorKeys(filePath) ?? [])]) {
+      for (const key of archiveIndex?.recoveryKeys(filePath) ?? [filePath]) {
         checkProgress();
         let carried: UsageCostRollupEntry | undefined;
         if (sqliteCheckpoints !== undefined && (key !== filePath || sqliteCheckpoint)) {
