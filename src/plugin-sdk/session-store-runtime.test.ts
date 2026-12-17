@@ -487,6 +487,44 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(["apply", "prepare"])(
+    "distinguishes a timestamped title edit from a saved title (%s)",
+    async (write) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const read = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+      const update = (patch: Partial<SessionEntry>) =>
+        write === "apply"
+          ? applySessionEntryPatch({ ...scope, patch })
+          : prepareSessionEntryPatch({ ...scope, prepare: () => patch });
+      await seedMirroredTopic(scope.sessionKey);
+      const original = await read();
+      if (!original) {
+        throw new Error("Missing legacy topic");
+      }
+      const identity = { sessionId: original.sessionId, updatedAt: original.updatedAt };
+      await update({ ...identity, topicName: "Forecast" });
+      const renamed = await read();
+      expect.soft(renamed).toMatchObject({
+        topicName: "Forecast",
+        topicNameSource: "explicit",
+        displayName: "Forecast",
+      });
+      expect.soft(renamed?.topicNameRoute).toBeTruthy();
+      await update({ ...original, label: "Planning" });
+      expect.soft(await read()).toMatchObject({ topicName: "Forecast", label: "Planning" });
+      await update({ ...identity, topicName: undefined });
+      expect.soft((await read())?.topicName).toBeUndefined();
+      const replay = { ...renamed, label: "Review" };
+      delete replay.delivery;
+      await update(replay);
+      const cleared = await read();
+      expect(cleared?.label).toBe("Review");
+      expect.soft(cleared?.topicName).toBeUndefined();
+      expect.soft(cleared?.topicNameRoute).toBeUndefined();
+      expect.soft(cleared?.displayName).toBeUndefined();
+    },
+  );
+
   it.each(["upsert", "apply", "prepare"] as const)(
     "keeps a cleared private title empty when replaying an older snapshot through %s",
     async (write) => {

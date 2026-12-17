@@ -85,7 +85,11 @@ export function preserveGenerationPrivateFields(
   }
   const { topicName, topicNameRoute, topicNameSource, otherThreadTitles } = persistedEntry;
   const writesDelivery = Object.hasOwn(publicPatch, "delivery");
-  const snapshot = publicPatch.sessionId !== undefined && publicPatch.updatedAt !== undefined;
+  // A partial patch can carry both identity fields. Only a returned title route or
+  // a legacy entry carrying delivery identifies a snapshot of the previous title.
+  const snapshot =
+    publicPatch.topicNameRoute !== undefined ||
+    (writesDelivery && publicPatch.sessionId !== undefined && publicPatch.updatedAt !== undefined);
   const delivery = writesDelivery ? publicPatch.delivery : persistedEntry.delivery;
   const includesTitle = Object.hasOwn(publicPatch, "topicName");
   const route = snapshot || includesTitle ? sessionThreadTitleRoute({ delivery }) : undefined;
@@ -97,10 +101,7 @@ export function preserveGenerationPrivateFields(
       (snapshot || includesTitle) &&
       sessionThreadTitleRoute({ delivery: persistedEntry.delivery })),
   );
-  const scopedSnapshot = Boolean(
-    (snapshot && (scoped || publicPatch.topicNameRoute !== undefined)) ||
-    (publicPatch.topicNameRoute && otherThreadTitles?.[publicPatch.topicNameRoute] !== undefined),
-  );
+  const scopedSnapshot = snapshot && (scoped || publicPatch.topicNameRoute !== undefined);
   const copiedTitle =
     scopedSnapshot && publicPatch.topicName && publicPatch.displayName === publicPatch.topicName;
   const presentation =
@@ -111,7 +112,7 @@ export function preserveGenerationPrivateFields(
       : persistedEntry;
   const writesTitle = !scopedSnapshot && includesTitle;
   const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
-  const editScopedTitle = writesTitle && !snapshot && scoped;
+  const editScopedTitle = writesTitle && scoped;
   const editTitle = editScopedTitle || (writesTitle && publicPatch.topicName !== topicName);
   const nextDelivery =
     scopedSnapshot && writesDelivery
