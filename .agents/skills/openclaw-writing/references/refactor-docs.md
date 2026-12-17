@@ -1,11 +1,4 @@
----
-name: openclaw-refactor-docs
-description: Refactor an existing OpenClaw docs page with source-audited preservation, restructuring, and verification.
----
-
-# OpenClaw Refactor Docs
-
-## Overview
+# Restructure an existing docs page
 
 Rewrite, shorten, reorganize, or split an existing docs page without losing verified behavior.
 
@@ -21,11 +14,11 @@ Keep the common path usable end to end. Account for every fact, even when moving
 
 ### 1. Load the doc standard
 
-Read `../openclaw-writing/SKILL.md` first. Run `pnpm docs:list` when available. Read the target and only relevant entry points, references, and related pages.
+Run `pnpm docs:list` when available. Read the target and only relevant entry points, references, and related pages.
 
 ### 2. Classify the page
 
-Choose one main job using `../openclaw-writing/references/docs-pages.md`. Route exhaustive contracts to reference pages, symptoms to troubleshooting, and distracting setup workflows to guides. Keep essential decisions, safe setup, verification, and common failures on the main path.
+Choose one main job using [the page standard](docs-pages.md). Route exhaustive contracts to reference pages, symptoms to troubleshooting, and distracting setup workflows to guides. Keep essential decisions, safe setup, verification, and common failures on the main path.
 
 ### 3. Preserve and audit existing facts
 
