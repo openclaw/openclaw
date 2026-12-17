@@ -249,6 +249,15 @@ it("preserves an entire series when checkpoint evidence or completed worker prov
     rewrite(rows, "unchanged-context", (event) => {
       record(record(event.message).details).kind = "prompt-update";
     }),
+    rewrite(rows, "a-context", (event) => {
+      Object.assign(record(event.message), {
+        customType: "openclaw.runtime-context",
+        content: updateA.trimStart(),
+        details: {
+          fragments: [{ kind: "runtime-instruction", text: updateA.trimStart() }],
+        },
+      });
+    }),
     rewrite(rows, "unchanged", (event) => {
       metadata(event).modelPromptProjection = { version: 1, text: `Reply OK${updateB}` };
     }),
@@ -320,11 +329,12 @@ it("fully consumes a single-use source before preserving malformed input", () =>
   }
 });
 
-it("reports unsupported projections in canonical-only series, including mixed histories", () => {
+it("reports unresolved projections in canonical-only series, including mixed histories", () => {
   for (const projection of [
     { version: 2, text: "Hook instructions" },
     { version: 1, text: null },
     { version: 1, text: "Hook instructions", extra: true },
+    { version: 1, text: `Keep me${updateA}` },
   ]) {
     const rows = fixture();
     const first = rows.find(
@@ -375,6 +385,52 @@ it("reports unsupported projections in canonical-only series, including mixed hi
       expect(history.map((row) => row.eventJson)).toEqual(original);
     }
   }
+});
+
+it("repairs complete series before retirement without consuming unproven later projections", () => {
+  const rows = rewrite(fixture(), "b", (event) => {
+    record(record(record(event.message)["__openclaw"]).modelPromptProjection).text =
+      `Reply OK${updateB}`;
+  });
+  const retirement = {
+    seq: 99,
+    eventJson: JSON.stringify({
+      type: "custom",
+      id: "retirement",
+      parentId: "b-checkpoint",
+      customType: "openclaw.system-prompt",
+      data: { restart: true, routeKey },
+    }),
+  };
+  const orphan = {
+    seq: 100,
+    eventJson: JSON.stringify({
+      type: "message",
+      id: "unproven-after-retirement",
+      parentId: "retirement",
+      message: {
+        role: "user",
+        content: "Reply OK",
+        __openclaw: { modelPromptProjection: { version: 1, text: `Reply OK${updateA}` } },
+      },
+    }),
+  };
+  for (const tail of [[], [orphan]]) {
+    const history = [...rows, retirement, ...tail];
+    const original = history.map((row) => row.eventJson);
+    const planned = planLegacyWorkerPromptUpdates(history);
+    expect(planned.updates).toHaveLength(4);
+    expect(planned.updates.every((update) => update.seq < retirement.seq)).toBe(true);
+    expect(planned.preservedIntervals).toBe(tail.length);
+    expect(history.map((row) => row.eventJson)).toEqual(original);
+  }
+  const malformed = rewrite([...rows, retirement], "retirement", (event) => {
+    record(event.data).prefix = null;
+  });
+  expect(planLegacyWorkerPromptUpdates(malformed)).toEqual({
+    updates: [],
+    preservedIntervals: 1,
+  });
 });
 
 it.each([

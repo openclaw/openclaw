@@ -163,6 +163,15 @@ function hasUnsupportedProjection(entry: Entry): boolean {
   return message?.role === "user" && projectionOf(message) === null;
 }
 
+function isRetirement(data: unknown): boolean {
+  return (
+    isRecord(data) &&
+    data.restart === true &&
+    typeof data.routeKey === "string" &&
+    Object.keys(data).every((key) => key === "restart" || key === "routeKey")
+  );
+}
+
 function planningEvent(event: Record<string, unknown>): Record<string, unknown> {
   const type = typeof event.type === "string" ? event.type : undefined;
   if (type === "message" && isRecord(event.message)) {
@@ -185,6 +194,17 @@ function planningEvent(event: Record<string, unknown>): Record<string, unknown> 
           (candidate || typeof message.idempotencyKey === "string") &&
           WORKER_COMMIT.test(String(message.idempotencyKey)),
         customType: typeof message.customType === "string" ? message.customType : undefined,
+        hasPromptUpdate:
+          message.role === "custom" &&
+          isRecord(message.details) &&
+          Array.isArray(message.details.fragments) &&
+          message.details.fragments.some(
+            (fragment) =>
+              isRecord(fragment) &&
+              fragment.kind === "runtime-instruction" &&
+              typeof fragment.text === "string" &&
+              fragment.text.startsWith(UPDATE_HEADER),
+          ),
         details: {
           kind:
             isRecord(message.details) && typeof message.details.kind === "string"
@@ -220,6 +240,9 @@ function planningEvent(event: Record<string, unknown>): Record<string, unknown> 
   }
   if (type === "custom" && event.customType === "openclaw.system-prompt" && isRecord(event.data)) {
     const data = event.data;
+    if (isRetirement(data)) {
+      return { type, customType: event.customType, data };
+    }
     return {
       type,
       customType: event.customType,
@@ -267,6 +290,7 @@ function completedTurn(interval: Entry[], route: string[]): Entry | undefined {
     }
     if (
       message.role === "custom" &&
+      message.hasPromptUpdate !== true &&
       (message.customType === "openclaw.runtime-context" ||
         (message.customType === "openclaw.system-update" &&
           isRecord(message.details) &&
@@ -425,7 +449,8 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
   if (next || chain.length !== entries.size) {
     return preserve();
   }
-  const checkpoints: Checkpoint[] = [];
+  const series: Array<{ points: [Checkpoint, ...Checkpoint[]]; end: number }> = [];
+  let currentSeries: (typeof series)[number] | undefined;
   let historyBoundaryId: string | null = null;
   for (const [index, entry] of chain.entries()) {
     if (entry.event.type === "compaction" || entry.event.type === "reset") {
@@ -434,44 +459,45 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
     if (entry.event.type !== "custom" || entry.event.customType !== "openclaw.system-prompt") {
       continue;
     }
+    if (isRetirement(entry.event.data)) {
+      if (currentSeries) {
+        currentSeries.end = index;
+      }
+      currentSeries = undefined;
+      continue;
+    }
     const parsedCheckpoint = checkpoint(entry, index, historyBoundaryId);
     if (!parsedCheckpoint) {
       return preserve();
     }
-    checkpoints.push(parsedCheckpoint);
-  }
-  const firstCheckpoint = checkpoints[0];
-  if (!firstCheckpoint || !checkpoints.some((point) => point.prefix !== point.renderedPrefix)) {
-    return {
-      updates: [],
-      preservedIntervals:
-        chain.some(hasUnsupportedProjection) ||
-        (!checkpoints.length && chain.some(hasUnresolvedProjection))
-          ? 1
-          : 0,
-    };
-  }
-  const series: Array<[Checkpoint, ...Checkpoint[]]> = [];
-  let currentSeries: [Checkpoint, ...Checkpoint[]] | undefined;
-  for (const point of checkpoints) {
-    if (point.data.restart === true || !currentSeries) {
-      currentSeries = [point];
+    if (parsedCheckpoint.data.restart === true || !currentSeries) {
+      if (currentSeries) {
+        currentSeries.end = index;
+      }
+      currentSeries = { points: [parsedCheckpoint], end: chain.length };
       series.push(currentSeries);
     } else {
-      currentSeries.push(point);
+      currentSeries.points.push(parsedCheckpoint);
     }
   }
+  if (!series.length) {
+    return preserve();
+  }
   const updates: LegacyWorkerPromptUpdate[] = [];
-  let preservedIntervals = chain.slice(0, firstCheckpoint.index).some(hasUnresolvedProjection)
-    ? 1
-    : 0;
-  for (const [seriesIndex, points] of series.entries()) {
+  let preservedIntervals = 0;
+  let previousEnd = 0;
+  for (const { points, end } of series) {
     const [first, ...remaining] = points;
-    const end = series[seriesIndex + 1]?.[0].index ?? chain.length;
+    preservedIntervals += chain.slice(previousEnd, first.index).some(hasUnresolvedProjection)
+      ? 1
+      : 0;
+    previousEnd = end;
     if (!points.some((point) => point.prefix !== point.renderedPrefix)) {
-      preservedIntervals += chain.slice(first.index + 1, end).some(hasUnsupportedProjection)
-        ? 1
-        : 0;
+      preservedIntervals +=
+        chain.slice(first.index + 1, end).some(hasUnsupportedProjection) ||
+        chain.slice((remaining.at(-1) ?? first).index + 1, end).some(hasUnresolvedProjection)
+          ? 1
+          : 0;
       continue;
     }
     const repairs: Repair[] = [];
@@ -501,7 +527,7 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
       before = point;
     }
     valid &&= !chain.slice(before.index + 1, end).some(hasUnresolvedProjection);
-    if (seriesIndex + 1 < series.length && repairs.some((repair) => repair.ambiguousHook)) {
+    if (end < chain.length && repairs.some((repair) => repair.ambiguousHook)) {
       valid = false;
     }
     if (!valid || !repairs.length) {
@@ -517,6 +543,7 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
       }
     }
   }
+  preservedIntervals += chain.slice(previousEnd).some(hasUnresolvedProjection) ? 1 : 0;
   return {
     updates: updates.toSorted((a, b) => a.seq - b.seq),
     preservedIntervals,
