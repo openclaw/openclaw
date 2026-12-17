@@ -1598,6 +1598,10 @@ class NodeRuntime internal constructor(
       supportsSessionModelCatalog = { gatewayAdvertisesCapability("session-scoped-model-catalog") == true },
       activeAgentId = ::currentWearAgentId,
       activeSessionKey = { chat.sessionKey.value },
+      activeReplySessionKey = {
+        chat.selectedTalkTarget().let { target -> target.callKey.takeIf { target.gatewayId == lease?.endpointStableId } }
+      },
+      isProvisionalReplySession = { key -> chat.isProvisionalTalkTarget(lease?.endpointStableId, key) },
       selectedModelRef = { chat.selectedModelRef.value },
       agents = { gatewayAgents.value.selectableAgents() },
       selectGatewayAgent = { agentId ->

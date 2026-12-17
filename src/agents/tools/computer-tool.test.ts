@@ -23,7 +23,7 @@ import {
 const INVALID_SCROLL_AMOUNT = /scrollAmount must be a positive integer/;
 const INVALID_HOLD_DURATION = /duration must be >0 and <=10 seconds/;
 
-function expectedAct(action: string, fields: Record<string, unknown> = {}) {
+function expectedAct(action: string, fields: Record<string, unknown>) {
   return { action, screenIndex: 0, refWidth: EFFECTIVE_REF_WIDTH, ...fields };
 }
 

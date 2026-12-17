@@ -169,6 +169,14 @@ describe("handleDiscordMessageAction", () => {
     );
   });
 
+  it.each(["threadId", "thread_id"])("routes sticker to %s", async (key) => {
+    await expectPayload(
+      { action: "sticker", to: "channel:thread-1", stickerIds: ["sticker-1"] },
+      "sticker",
+      { to: "channel:channel-1", [key]: "thread-1", stickerId: ["sticker-1"] },
+    );
+  });
+
   it.each(["threadId", "thread_id"])("routes upload-file to %s", async (key) => {
     const filePath = "/tmp/image.png";
     await expectPayload(

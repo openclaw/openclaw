@@ -292,7 +292,7 @@ agent schema 36 adds indexed memory keyword path candidates. With writers
 stopped, `openclaw doctor --fix` backs up older stores and applies consecutive
 forward migrations before PostgreSQL runtime admission. SQLite advances metadata
 only for these versions. Logbook's service-open owner applies its ordering
-migrations through schema 3. See the [ordering migration contract](/reference/database-schemas/storage-changes#postgresql-index-ordering-migrations)
+migrations through schema 3. See the [ordering migration contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#postgresql-index-ordering-migrations)
 and [agent schema 36](/reference/database-schemas/agent-schema-history#agent-schema-36).
 
 Target-release checks distinguish the target's schema support from the running
@@ -478,7 +478,7 @@ scans batch history once and stores only pending entries. Older same-version bui
 can read and write the database safely, leaving the new index intact and recreating
 their day index; reopening with the current build retires it again. Binary rollback
 for that index-only change requires no row conversion or schema-version change.
-Subsequent [PostgreSQL ordering migrations](/reference/database-schemas/storage-changes#postgresql-index-ordering-migrations)
+Subsequent [PostgreSQL ordering migrations](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#postgresql-index-ordering-migrations)
 advance Logbook through schema 3; their rollback requires the matching predecessor
 backup and build.
 
@@ -488,7 +488,7 @@ index at the same agent schema version. Both schema publishers retain the
 drops the redundant index after legacy storage validation; agent-only and read-only
 admission tolerate either state without recreating it. Older writable builds may
 rebuild it on downgrade or rollback. Rows and constraints are unchanged; see the
-[storage decision](/reference/database-schemas/storage-changes#memory-chunk-path-index-retirement).
+[storage decision](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#memory-chunk-path-index-retirement).
 
 Agent schema 30 adds per-row trajectory payload codecs and nullable compressed
 storage. Old text rows remain readable without a full-table rewrite. Retention
@@ -511,7 +511,7 @@ legacy schema before creating target-schema objects. Missing required tables or
 triggers remain refusals. Required indexes are repaired after the remaining data
 migrations, with target-schema validation in the same transaction. A refusal rolls
 back the migration and leaves the database unavailable to runtime until repaired.
-See the [storage design](/reference/database-schemas/storage-changes#trajectory-retention-covering-index).
+See the [storage design](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#trajectory-retention-covering-index).
 
 Removing the Tasks and TaskFlow runtime does not change the shared-state or agent
 schema. The existing tables, indexes, and optional execution-owner columns

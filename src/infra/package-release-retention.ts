@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import fsSync, { constants, type BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { tryReadJson } from "@openclaw/fs-safe/json";
 import { ignoreMissingPath } from "./errno.js";
 import { formatErrorMessage } from "./errors.js";
 import {
@@ -17,10 +18,14 @@ import {
   type PackageReleaseSlot,
 } from "./package-release-slot-path.js";
 import { readPackageReleaseIdentity, type PackageReleaseIdentity } from "./package-release-slot.js";
+import { realpathOrResolve } from "./path-existence.js";
 import { isPathStrictlyInside } from "./path-guards.js";
 import type { UpdateRunRecord } from "./update-run-record.js";
 
 export const PACKAGE_RELEASE_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+const OPEN_RUN_LIMIT = 100;
+class ReleaseInUse extends Error {}
+type CollectionSlot = Pick<PackageReleaseSlot, "slot" | "prefix"> & { releaseId: string | null };
 
 export type PackageReleaseEntry = PackageReleaseIdentity & {
   id: string;
@@ -28,9 +33,10 @@ export type PackageReleaseEntry = PackageReleaseIdentity & {
   leased: boolean;
 };
 
+const isInternalEntry = (id: string) => id.startsWith(".") && !id.startsWith(".staging-");
 const releasesDirOf = (prefix: string) => path.join(prefix, PACKAGE_RELEASES_DIR);
 
-function packageRootsIn(releasePrefix: string, selected: PackageReleaseSlot): string[] {
+function packageRootsIn(releasePrefix: string, selected: CollectionSlot): string[] {
   return [
     ...new Set([
       path.join(releasePrefix, path.relative(selected.prefix, selected.slot)),
@@ -101,7 +107,7 @@ async function removeReleaseContainer(
   releasePrefix: string,
   originalPrefix: string,
   doomed: string,
-  selected: PackageReleaseSlot,
+  selected: CollectionSlot,
   container: BigIntStats,
 ): Promise<string[]> {
   const warnings: string[] = [];
@@ -215,6 +221,13 @@ async function removeReleaseContainer(
       assertReleasePathCurrent(path.join(lock.root, ".git"), lock.gitfile);
     }
     if (releasePrefix !== doomed) {
+      const id = path.basename(releasePrefix);
+      if (
+        readPackageReleaseSlotSync(selected.slot)?.releaseId === id ||
+        readPackageReleaseLeases(selected.prefix, id).live > 0
+      ) {
+        throw new ReleaseInUse();
+      }
       await fs.rename(releasePrefix, doomed);
     }
     for (const lock of locks.values()) {
@@ -291,33 +304,102 @@ export async function listPackageReleases(slot: string): Promise<PackageReleaseE
 }
 
 function namedBy(run: UpdateRunRecord): string[] {
-  const release = run.origin.packageRelease;
-  return release ? [release.from.path, release.to.path] : [];
+  const { packageRelease, packageStage, updateRecoveryCapture } = run.origin;
+  const forward = updateRecoveryCapture?.forwardResolution;
+  return [
+    packageRelease?.from.path,
+    packageRelease?.to.path,
+    packageStage?.packageRoot,
+    updateRecoveryCapture?.retirement?.installRoot,
+    forward?.binding.installRoot,
+    forward?.repair.root,
+  ].filter((root) => root !== undefined);
+}
+
+async function declaresReleaseLeases(prefix: string, roots: string[]): Promise<boolean> {
+  const physicalPrefix = await fs.realpath(prefix);
+  for (const root of roots) {
+    const physicalRoot = await fs.realpath(root).catch(ignoreMissingPath);
+    if (!physicalRoot || !isPathStrictlyInside(physicalPrefix, physicalRoot)) {
+      continue;
+    }
+    const manifest = path.join(physicalRoot, "package.json");
+    if (
+      (await fs.lstat(manifest).catch(ignoreMissingPath))?.isFile() &&
+      (await tryReadJson<{ name?: unknown; openclaw?: { releaseLeaseProtocol?: unknown } }>(
+        manifest,
+      ).then((pkg) => pkg?.name === "openclaw" && pkg.openclaw?.releaseLeaseProtocol === 1))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function externalFallbackSlot(slot: string, prefix: string): Promise<CollectionSlot | null> {
+  const canonicalSlot = path.join(await fs.realpath(path.dirname(slot)), path.basename(slot));
+  if (canonicalSlot !== path.join(prefix, "openclaw")) {
+    return null;
+  }
+  const owner = (await fs.stat(prefix)).uid;
+  const link = await fs.lstat(canonicalSlot).catch(ignoreMissingPath);
+  const releasesDir = releasesDirOf(prefix);
+  const releases = await fs.lstat(releasesDir).catch(ignoreMissingPath);
+  if (
+    !link?.isSymbolicLink() ||
+    link.uid !== owner ||
+    !releases?.isDirectory() ||
+    releases.uid !== owner
+  ) {
+    return null;
+  }
+  const target = await fs.realpath(canonicalSlot).catch(ignoreMissingPath);
+  return target && target !== releasesDir && !isPathStrictlyInside(releasesDir, target)
+    ? { slot: canonicalSlot, prefix, releaseId: null }
+    : null;
 }
 
 export async function collectPackageReleases(params: {
   slot: string;
   prefix: string;
+  env?: NodeJS.ProcessEnv;
+  reclaimSurplus?: boolean;
   keep?: readonly string[];
   readOpenRuns?: () => Promise<UpdateRunRecord[]>;
   now?: number;
 }): Promise<{ removed: string[]; warnings: string[] }> {
   const warnings: string[] = [];
   const removed: string[] = [];
-  const selected = readPackageReleaseSlotSync(params.slot);
-  if (!selected || selected.prefix !== params.prefix) {
+  const resolvedPrefix = await fs.realpath(params.prefix).catch(ignoreMissingPath);
+  const selected =
+    readPackageReleaseSlotSync(params.slot) ??
+    (params.reclaimSurplus && resolvedPrefix
+      ? await externalFallbackSlot(params.slot, resolvedPrefix)
+      : null);
+  if (!selected || selected.prefix !== resolvedPrefix) {
     return { removed, warnings };
   }
   const now = params.now ?? Date.now();
   let openRuns: UpdateRunRecord[];
   try {
-    openRuns = await (
-      params.readOpenRuns ??
-      (async () => {
-        const { listUpdateRunsAsync } = await import("./update-run-reader.js");
-        return await listUpdateRunsAsync({ active: true });
-      })
-    )();
+    if (params.readOpenRuns) {
+      openRuns = await params.readOpenRuns();
+    } else {
+      const { listUpdateRunsAsync } = await import("./update-run-reader.js");
+      openRuns = await listUpdateRunsAsync(
+        { active: true, limit: OPEN_RUN_LIMIT },
+        { env: params.env },
+        { current: true },
+      );
+    }
+    if (openRuns.length >= OPEN_RUN_LIMIT) {
+      return {
+        removed,
+        warnings: [
+          `Release collection skipped; active runs reached the ${OPEN_RUN_LIMIT} run limit.`,
+        ],
+      };
+    }
   } catch (error) {
     return {
       removed,
@@ -326,16 +408,24 @@ export async function collectPackageReleases(params: {
       ],
     };
   }
-  const kept = new Set(
-    [...(params.keep ?? []), ...openRuns.flatMap(namedBy)].map((root) => path.resolve(root)),
+  const kept = await Promise.all(
+    [...(params.keep ?? []), ...openRuns.flatMap(namedBy)].flatMap((root) => [
+      realpathOrResolve(root),
+      realpathOrResolve(path.dirname(root)).then((dir) => path.join(dir, path.basename(root))),
+    ]),
   );
+  const protects = (prefix: string) =>
+    kept.some((root) => root === prefix || isPathStrictlyInside(prefix, root));
   const releasesDir = releasesDirOf(selected.prefix);
   const ids = await fs.readdir(releasesDir);
   for (const leftover of ids.filter((id) => id.startsWith(".collecting-"))) {
     const releasePrefix = path.join(releasesDir, leftover);
+    if (protects(releasePrefix)) {
+      continue;
+    }
     const id = /^\.collecting-(.+)-[a-f0-9]+$/u.exec(leftover)?.[1];
     try {
-      if (!id || id.startsWith(".")) {
+      if (!id || isInternalEntry(id)) {
         throw new Error("Unrecognized interrupted release collection directory.");
       }
       warnings.push(
@@ -352,22 +442,28 @@ export async function collectPackageReleases(params: {
     }
   }
   for (const id of ids) {
-    if (id.startsWith(".") || id === selected.releaseId) {
+    if (isInternalEntry(id) || id === selected.releaseId) {
       continue;
     }
     const releasePrefix = path.join(releasesDir, id);
     const stat = await fs.lstat(releasePrefix, { bigint: true }).catch(ignoreMissingPath);
     const leases = readPackageReleaseLeases(selected.prefix, id);
-    if (
-      !stat?.isDirectory() ||
-      packageRootsIn(releasePrefix, selected).some((root) => kept.has(root)) ||
-      leases.live > 0 ||
-      now - Number(stat.mtimeNs) / 1_000_000 < PACKAGE_RELEASE_MIN_AGE_MS
-    ) {
+    if (!stat?.isDirectory() || protects(releasePrefix) || leases.live > 0) {
+      continue;
+    }
+    const age = now - Number(stat.mtimeNs) / 1_000_000;
+    const young = age < PACKAGE_RELEASE_MIN_AGE_MS;
+    if (young && (!params.reclaimSurplus || id.startsWith("."))) {
       continue;
     }
     const doomed = path.join(releasesDir, `.collecting-${id}-${randomBytes(4).toString("hex")}`);
     try {
+      if (
+        young &&
+        !(await declaresReleaseLeases(releasePrefix, packageRootsIn(releasePrefix, selected)))
+      ) {
+        continue;
+      }
       warnings.push(
         ...(await removeReleaseContainer(releasePrefix, releasePrefix, doomed, selected, stat)),
       );
@@ -377,6 +473,9 @@ export async function collectPackageReleases(params: {
       await fs.rm(packageReleaseLeaseDir(releasesDir, id), { recursive: true, force: true });
       removed.push(releasePrefix);
     } catch (error) {
+      if (error instanceof ReleaseInUse) {
+        continue;
+      }
       warnings.push(
         `Could not remove release ${releasePrefix} (collection path ${doomed}): ${formatErrorMessage(error)}`,
       );

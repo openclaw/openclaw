@@ -3,10 +3,13 @@ import { uniqueStrings } from "@openclaw/normalization-core/string-normalization
 import { sql } from "kysely";
 import {
   executeSqliteQuerySync,
+  getNodeSqliteKysely,
   iterateSqliteQuerySync,
   sqliteStringSet,
 } from "../../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../../infra/sql-connection.js";
+import { isCronRunSessionKey, isCronSessionKey } from "../../sessions/session-key-utils.js";
+import type { DB as OpenClawAgentKyselyDatabase } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { readLegacyCompactionHistory } from "./legacy-compaction-history.js";
 import {
@@ -91,14 +94,19 @@ function addRetainedWindowSessionReferences(
   }
 }
 
+type SessionNodesRowidDatabase = {
+  session_nodes: OpenClawAgentKyselyDatabase["session_nodes"] & { rowid: number };
+};
+
 function* readSessionNodeReferences(
   database: Pick<OpenClawAgentDatabase, "db">,
   excludedSessionKeys: ReadonlySet<string>,
   candidateSessionIds?: readonly string[],
   ordered = false,
   assertCurrent?: () => void,
+  budgetWindowOwners?: ReadonlyMap<string, string>,
 ): Generator<{ sessionKey: string; sessionId: string }> {
-  const db = getSessionKysely(database.db);
+  const db = getNodeSqliteKysely<SessionNodesRowidDatabase>(database.db);
   const postgres = isPostgresSqlConnection(database.db);
   const excludedKeys = [...excludedSessionKeys].filter(
     (key) => toUSVString(key) === key && !key.includes("\0") && !/[\uFFFE\uFFFF]/u.test(key),
@@ -118,18 +126,38 @@ function* readSessionNodeReferences(
       (candidate) => toUSVString(candidate) === candidate && !/[\0\uFFFD-\uFFFF]/u.test(candidate),
     )
   ) {
-    query = query.where((eb) =>
-      eb.or([
-        eb.or(
-          candidateSessionIds.map((candidate) =>
-            postgres
-              ? /* kysely-allow-raw: PostgreSQL substring narrowing retains trimmed current IDs. */ sql<boolean>`strpos(current_session_id, ${candidate}) > 0`
-              : /* kysely-allow-raw: substring narrowing retains trimmed current IDs. */ sql<boolean>`instr(current_session_id, ${candidate}) > 0`,
+    if (postgres) {
+      query = query.where((eb) =>
+        eb.or([
+          eb.or(
+            candidateSessionIds.map(
+              (candidate) =>
+                /* kysely-allow-raw: PostgreSQL substring narrowing retains trimmed current IDs. */ sql<boolean>`strpos(current_session_id, ${candidate}) > 0`,
+            ),
           ),
-        ),
-        eb("has_optional_references", "=", 1),
-      ]),
-    );
+          eb("has_optional_references", "=", 1),
+        ]),
+      );
+    } else {
+      // Split into covering-index rowid subqueries so SQLite scans only the compact
+      // current_session_id and partial has_optional_references indexes instead of
+      // reading full entry_json table pages for every session_nodes row.
+      const matchingRowids = db
+        .selectFrom("session_nodes")
+        .select("rowid")
+        .where((eb) =>
+          eb.or(
+            candidateSessionIds.map(
+              (candidate) =>
+                /* kysely-allow-raw: substring narrowing retains trimmed current IDs. */ sql<boolean>`instr(current_session_id, ${candidate}) > 0`,
+            ),
+          ),
+        )
+        .unionAll(
+          db.selectFrom("session_nodes").select("rowid").where("has_optional_references", "=", 1),
+        );
+      query = query.where("rowid", "in", matchingRowids);
+    }
   }
   const referenceQuery = db
     .with(
@@ -171,6 +199,11 @@ function* readSessionNodeReferences(
     if (row.entry_json !== null) {
       const entry = parseSessionEntryJson({ ...row, entry_json: row.entry_json });
       if (entry) {
+        if (budgetWindowOwners) {
+          entry.usageFamilySessionIds = entry.usageFamilySessionIds?.filter(
+            (id) => budgetWindowOwners.get(id?.trim() ?? "") !== row.session_key,
+          );
+        }
         for (const sessionId of collectSessionStateIdsForEntry(entry)) {
           yield { sessionKey: row.session_key, sessionId };
         }
@@ -183,7 +216,13 @@ function* readSessionNodeReferences(
       )
     ) {
       const sessionId = row.atom.trim();
-      if (sessionId) {
+      if (
+        sessionId &&
+        !(
+          row.fullkey.startsWith("$.usageFamilySessionIds[") &&
+          budgetWindowOwners?.get(sessionId) === row.session_key
+        )
+      ) {
         yield { sessionKey: row.session_key, sessionId };
       }
     }
@@ -228,12 +267,47 @@ export function readReferencedSessionIds(
   }
   const sessionIds = new Set<string>();
   const candidates = candidateSessionIds ? new Set(candidateSessionIds) : undefined;
+  const budgetWindowOwners = diskBudget ? new Map<string, string>() : undefined;
+  if (budgetWindowOwners) {
+    const db = getSessionKysely(database.db);
+    let query = db
+      .selectFrom("session_windows")
+      .select(["session_id", "session_key"])
+      .where((eb) =>
+        eb.not(
+          eb.exists(
+            eb
+              .selectFrom("session_transcript_cold_archives")
+              .select("session_id")
+              .whereRef(
+                "session_transcript_cold_archives.session_id",
+                "=",
+                "session_windows.session_id",
+              ),
+          ),
+        ),
+      );
+    if (candidateSessionIds) {
+      query = query.where("session_id", "in", sqliteStringSet(candidateSessionIds));
+    }
+    for (const row of iterateSqliteQuerySync(database.db, query)) {
+      assertCurrent?.();
+      if (
+        row.session_key &&
+        isCronSessionKey(row.session_key) &&
+        !isCronRunSessionKey(row.session_key)
+      ) {
+        budgetWindowOwners.set(row.session_id, row.session_key);
+      }
+    }
+  }
   for (const { sessionId } of readSessionNodeReferences(
     database,
     excludedSessionKeys,
     candidateSessionIds,
     false,
     assertCurrent,
+    budgetWindowOwners,
   )) {
     if (!candidates || candidates.has(sessionId)) {
       sessionIds.add(sessionId);
