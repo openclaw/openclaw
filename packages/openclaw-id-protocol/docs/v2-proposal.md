@@ -68,30 +68,19 @@ like the running installation. A valid key proves possession, not which computer
 
 ## Proposed trust model
 
-The owner establishes an external root on the client, never on the Gateway. A client
-obtains its initial claw ID and root pin through local setup, a verified invitation or a
-trusted kit, never from an account lookup alone. The stable claw ID survives reset.
-A trust generation identifies one establishment of authority. Neither identifier is a
-signing key, fingerprint or algorithm. Pin the initial trust commitment for the generation,
-then verify the chain of jointly approved bindings.
-The active Gateway owns the current grants and checks them at admission and use. A valid
-signature proves who signed, not that the signer still has permission. Node keys never
-confer operator rights.
+Trust Discovery and the signed-in OpenClaw ID account to tell a device which claw is
+its own and where to find it: the current binding and pin, route and Gateway key.
+Clients do not need a separate trusted record or a history of bindings.
 
-Single-holder coordination depends on Discovery serializing registration changes.
-Discovery checks account ownership for publication and mirrors signed state. It cannot
-confer membership or replace a client pin. Treat its responses and relay traffic as subject
-to replay, omission and reordering. Trust the host, client code and their update paths;
-this design cannot establish human presence on a compromised host or force a mirror to
-publish. A client without a recent checkpoint cannot infer freshness from a signature alone.
+**Discovery and the account alone can never let anyone in.** The Gateway requires
+something only the owner has: local control of the claw’s machine, an already-enrolled
+device or the recovery kit. It checks the new device’s proof and the exact approval or
+kit signature before enrollment, then enforces live grants at admission and use. Reset
+still requires both local initiation and fresh account approval of that exact reset.
 
-An iroh endpoint identifies a transport peer, **not** a claw, device, person or node.
-Propose a Gateway-signed route binding with its own revision. Verify the pinned root binding
-and route before dialing. Before releasing credentials or application data, require fresh
-mutual proof by the bound Gateway and the admitted device or node over the same channel,
-covering both endpoints, roles, generation, profile and both challenges. Limit unapproved
-peers to enrollment. A route change needs new route evidence, not new membership. Keeping
-an endpoint through reset grants no continuity of access.
+An iroh endpoint identifies a transport peer, not a grant. Bind it to the signed
+enrollment and require fresh mutual channel proof before application traffic. Changing
+a route does not change membership. A reset keeps the claw ID but retires every old grant.
 
 ## Browser channel proof (isolated integration)
 
@@ -102,7 +91,7 @@ separate account and enrollment path first. A transport endpoint alone is not a 
 On each established connection both parties obtain the 32-byte `tls-exporter` channel
 binding from [RFC 9266 section 2](https://www.rfc-editor.org/rfc/rfc9266#section-2).
 Use it locally, never as a wire field, stored credential or diagnostic value. Each side
-supplies `src/v2/channel.ts` with the independently verified binding and route, observed
+supplies `src/v2/channel.ts` with the account’s current binding and route, observed
 endpoints, enrolled key pair, role, grant and scope. Do not infer a device from a relay
 listing. The Gateway must resolve the current grant and hold the active registration.
 
@@ -114,7 +103,7 @@ Gateway checks current access before and after signing the receipt. The browser 
 verify that receipt before exposing the session. Abort on refusal, cancellation, timeout
 or malformed exchange. Reconnects must repeat the exchange; a liveness probe or an old
 receipt cannot authorize another connection. The shared helpers implement the proof,
-not the transport, independent trust inputs or continued enforcement after admission.
+not the transport or continued enforcement after admission.
 
 ## Browser device identity decision
 
@@ -180,7 +169,7 @@ Never select a weaker profile from unverified input.
   snapshot digests, preserving claw ID and hostname. Require a fresh root and Gateway key,
   a new generation, a new root signature on the binding and new Gateway signature on the
   publication. Old-key evidence explains discontinuity; it cannot authorize publication
-  alone. A pinned client stops and requests enrollment, never follows the new root.
+  alone. Clients must enroll again under the new generation.
 
 ## Proposed reset and interruption behavior
 
@@ -332,8 +321,7 @@ Use the existing `OwnershipChallenge`, not a new statement or v1 signer. Before 
 proof, Discovery independently authenticates the owning account, checks the selected claw
 and hostname against its current verified binding, and requires explicit confirmation of
 permanent retirement. Issue a fresh single-use challenge for that account, exact binding,
-verifier audience and action. The owner client checks the target against its own trusted
-state and shows the claw and hostname before signing. Do not trust a replacement key or
+verifier audience and action. The owner client checks the target against the signed-in account’s claw and shows the claw and hostname before signing. Do not trust a replacement key or
 pin supplied alongside the proof.
 
 For an independently verified `binding` and its matching `bindingDigest`, construct the
@@ -368,12 +356,7 @@ upgrade and reset; consume the challenge and retire the address atomically. Refu
 later attempt by any copy to restore the link. Reconcile a lost response against
 the recorded outcome, not by authorizing a second operation with an old signature.
 
-A pinned client that missed a signing upgrade must first verify each intervening joint
-transition from its own pin with `prepareClawBinding` and `plan.verify`. Use only independently
-available trusted inputs and verified receipts. This proposal assumes no retained history.
-If a link is missing, a reset intervened, or authenticated retirement cannot be established,
-keep the pin, show the claw as unavailable and do not connect. Never clear a pin from a bare
-status, a submitted key, a newer revision or an intent signature alone. Do not put account
+Clients query the signed-in account for the current binding after an upgrade. Do not put account
 IDs, challenges, credentials or ownership proofs into a public tombstone. This proposal
 adds no disclosure, storage or route requirement for delivering retirement evidence.
 
@@ -678,7 +661,7 @@ check the live grant. Create a short-lived pending request for the new browser p
 - `challenge`: a fresh, unpredictable, single-use 32-byte Gateway nonce.
 - `requestDigest`: SHA-256 of the exact approved enrollment request. Its canonical bytes
   must commit to the current verified Gateway binding, operation ID, predecessor revision and
-  digest, subject and grant incarnation, scope, new device pair, challenge and expiry.
+  digest, subject and grant incarnation, scope, new device pair, relay endpoint, method, challenge and expiry.
   Both sides must independently check those inputs before signing or accepting.
 
 `clientRecoveryEnrollmentForRequest(request)` computes the eight fields above. Hash UTF-8
@@ -687,15 +670,16 @@ plus `v: 2`, `kind: "client-recovery-request"` and `profile: "Ed25519+ML-DSA-87"
 The request contains the five kit identity fields, `recoveryKey`, `bindingDigest`,
 `grantId` (unique per incarnation), `scopeDigest`, `predecessorRevision` (nonnegative
 safe integer), `predecessorDigest`, `operationId`, `keys` (`ed25519`, `mlDsa87`),
-`challenge` and `expiresAtMs` (positive safe integer, Unix milliseconds). IDs are opaque
+`peerKey` (iroh endpoint), `method` (`kit` or `approval`), `challenge` and `expiresAtMs`
+(positive safe integer, Unix milliseconds). IDs are opaque
 nonblank strings of at most 256 UTF-16 code units. The root pin and digests are 32-byte
 SHA-256 commitments supplied by the pinned trust and grant owners; their input formats
 belong to the corresponding v2 statements. Reject duplicate fields before decoding.
 
 The Gateway prepares a two-minute request from authenticated, active v2 authority and
 an independently approved registration. Retain that exact pending request. The client
-checks the pinned binding, intended grant, scope, time and local signer pair before
-computing the digest. At completion the authority owner must run the supplied decision
+checks the account binding, Gateway signature, method, time, local endpoint and signer
+pair and takes the grant and scope from that challenge. At completion the authority owner must run the supplied decision
 inside its atomic consume-and-enroll transaction with fresh authority and pending state.
 A null decision means no effects. Otherwise consume once, enroll only the returned pair
 under that same grant and record owner notification together. The decision is not a
@@ -832,20 +816,24 @@ whose `auth_time` is at most 300 seconds old; requests marked fresh refuse anyth
 
 The successor Gateway then acquires a new lease against the new pin.
 
-**Client enrollment session** (first device after setup or reset, and kit recovery):
+**Account lookup.** `GET /v2/account/claws` (session) returns only the owner’s published
+claws as `[{current, routeText, serverKey}]`. `current` is the reset predecessor, including
+the binding and checkpoints. Use this for both reset and enrollment.
 
-1. Client: `POST /v2/claws/:clawId/enroll-requests` (fresh) `{keys: {ed25519, mlDsa87}}`
-   → `201 {requestId}`. Discovery attests the account that asked; at most one per account.
-2. Gateway: `GET /v2/claws/:clawId/enroll-requests` (holder) →
-   `[{requestId, accountId, keys}]`. It treats `accountId` as the authenticated account
-   for `clientRecovery.prepare` and posts the resulting request:
-   `POST /v2/claws/:clawId/enroll-requests/:requestId/challenge` (holder) `{request}`.
-3. Client: `GET /v2/claws/:clawId/enroll-requests/:requestId` (session) →
-   `{request?, result?}`. It checks the request and posts
-   `proveClientRecoveryEnrollment` output: `POST .../:requestId/proof` (session) `{proof}`.
-4. Gateway: reads the proof, runs `clientRecovery.complete`, then
-   `POST .../:requestId/result` (holder) `{ok, route?}`; the client reads it and connects.
+**Client enrollment** (two minutes, one open request per account and claw):
 
-The kit signature authorizes enrollment; Discovery's account attestation is a second,
-independent check, never a substitute. Requests expire after two minutes like the
-Gateway's pending request.
+1. Client: `POST /v2/claws/:clawId/enroll-requests` (fresh) `{keys, peerKey, method}`
+   → `201 {requestId}`. The holder lists requests at the same path with `GET`.
+2. Gateway: `POST .../:requestId/challenge` (holder) `{request, gatewaySignature}`.
+   Sign UTF-8 `openclaw/enrollment-challenge/v2`, a zero byte and JCS of the request
+   with the bound Gateway key. The client reads both fields with `GET .../:requestId`
+   (session), verifies the challenge and signs its digest with both device keys.
+3. **Approve another device:** compare the first eight case-sensitive characters of the
+   base64url request digest on both devices. Confirm on the new device to submit `{device}`
+   as `proof` to `POST .../:requestId/proof` (session). Approve the matching request and
+   scope in the local Control UI or over an enrolled owner’s tunnel. The code identifies
+   the request; it grants nothing. **Use your recovery kit** instead to submit a device
+   proof and the kit signature together. The first device after reset can use the new kit.
+4. Gateway: verify the proof and authorization, consume the pending request and commit
+   the exact device, endpoint and scope together. `POST .../:requestId/result` (holder)
+   `{ok, route?}`. The new device reads the result and connects over `openclaw/tunnel/2`.
