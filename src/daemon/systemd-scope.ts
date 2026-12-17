@@ -820,6 +820,12 @@ export async function resolveLegacySystemdInstallUnit(
 }
 
 export function assertLegacySystemdLauncher(command: GatewayServiceCommandConfig) {
+  if (command.reloadPending) {
+    throw new SystemdProfileConflictError(
+      "Systemd hasn’t loaded the latest changes to this profile’s service file.",
+      "Run `systemctl --user daemon-reload` and try again.",
+    );
+  }
   if (hasGatewayServiceLauncherOverride(command, { includeWorkingDirectory: false })) {
     throw new SystemdProfileConflictError(
       "A systemd drop-in replaces this profile’s startup command. The service was left unchanged.",
