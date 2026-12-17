@@ -196,7 +196,9 @@ Docker/live E2E and Parallels:
   success. Its shared QA secrets use `qa-live-shared`, not npm publish approval.
   Local `pnpm test:docker:npm-telegram-live` with matching package spec and
   Convex CI environment is a debugging/fallback path.
-- Use `$openclaw-parallels-smoke` for published-package install/update with both
+- Install [Parallels smoke](https://github.com/openclaw/maintainers/blob/main/.agents/skills/openclaw-parallels-smoke/SKILL.md)
+  from the [maintainer guide](https://github.com/openclaw/maintainers/blob/main/.agents/skills/AGENTS.md#install-before-use)
+  for published-package install/update with both
   provider keys. Keep plugin installs enabled; disabling them proves no
   plugin/dependency release contract.
 - Credentialed channel QA uses **QA-Lab - All Lanes**
