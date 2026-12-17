@@ -8,6 +8,7 @@ import { isArchivedSessionLabelInUseError } from "../lib/gateway-errors.ts";
 import { readSessionMethodAccess } from "../lib/session-method-access.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import { resolveSessionRenamePatch } from "../lib/session-rename.ts";
+import { expectedSessionPlacement } from "../lib/sessions/patch.ts";
 import { sessionDeleteConfirmationMessage } from "../lib/sessions/session-delete-confirmation.ts";
 import { isSubagentSessionKey, resolveUiSessionRowAgentId } from "../lib/sessions/session-key.ts";
 import {
@@ -404,7 +405,11 @@ export async function createSessionGroup(
       return patchSession(
         deps,
         session,
-        { category: name, ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}) },
+        {
+          ...expectedSessionPlacement(session),
+          category: name,
+          ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}),
+        },
         scope,
         { onConfirmed: () => deps.pruneSidebarSessionEntry(session.key) },
       );
@@ -456,7 +461,11 @@ export async function assignSessionCategory(
   return patchSession(
     deps,
     currentSession,
-    { category, ...(needsGroupPromotion(currentSession) ? { sidebarRoot: true } : {}) },
+    {
+      ...expectedSessionPlacement(session),
+      category,
+      ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}),
+    },
     scope,
     { onConfirmed: unpin },
   );

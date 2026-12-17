@@ -128,7 +128,14 @@ it.each(["existing group", "new group"])(
         await operation;
       }
       expect(patches).toEqual([
-        expect.objectContaining({ category: "Projects", sidebarRoot: true }),
+        expect.objectContaining({
+          category: "Projects",
+          sidebarRoot: true,
+          expectedSidebarParentKey: null,
+          expectedSidebarRoot: false,
+          expectedArchived: false,
+          expectedCategory: null,
+        }),
       ]);
       family.parent = { ...family.parent, archived: false, updatedAt: 10 };
       family.child = { ...family.child, category: undefined, updatedAt: 11 };

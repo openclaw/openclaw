@@ -44,6 +44,16 @@ import {
 
 vi.mock("../lib/toast.ts", () => ({ showToast: vi.fn() }));
 
+function filingTarget(row: SidebarRecentSession) {
+  return {
+    ...sessionTarget(row),
+    expectedSidebarRoot: row.sidebarRoot === true,
+    expectedSidebarParentKey: row.sidebarParentKey ?? null,
+    expectedArchived: false,
+    expectedCategory: null,
+  };
+}
+
 describe("patchSessionRows", () => {
   it.each(["connected", "reconnecting"] as const)(
     "preserves tree guards with queued work while %s",
@@ -108,7 +118,8 @@ describe("patchSessionRows", () => {
       const h = createHarness();
       const rows = [
         makeRow(0, { pinnable: true, isChild: false }),
-        makeRow(1, { pinnable: false, isChild: false }),
+        makeRow(1, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:previous" }),
+        makeRow(4, { pinnable: false, isChild: true, sidebarParentKey: "agent:main:other" }),
         makeRow(2, { key: "agent:main:subagent:hidden", pinnable: false, isChild: false }),
         makeRow(3, { pinnable: true, sidebarRoot: true, isChild: false }),
       ];
@@ -121,9 +132,12 @@ describe("patchSessionRows", () => {
         await h.action({ kind: "move-to-group", category: "Projects" }, rows, false);
       }
       expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
-        { targets: [sessionTarget(rows[0]!)], patch: { category: "Projects" } },
-        { targets: [sessionTarget(rows[1]!)], patch: { category: "Projects", sidebarRoot: true } },
-        { targets: rows.slice(2).map(sessionTarget), patch: { category: "Projects" } },
+        { targets: [filingTarget(rows[0]!)], patch: { category: "Projects" } },
+        {
+          targets: rows.slice(1, 3).map(filingTarget),
+          patch: { category: "Projects", sidebarRoot: true },
+        },
+        { targets: rows.slice(3).map(filingTarget), patch: { category: "Projects" } },
       ]);
       expect(h.publishSessionMutationError).not.toHaveBeenCalled();
     },
@@ -141,7 +155,7 @@ describe("patchSessionRows", () => {
     );
     expect(h.pruneSidebarSessionEntry.mock.calls).toEqual([[placed.key], [moved.key]]);
     expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
-      { targets: [sessionTarget(moved), sessionTarget(rejected)], patch: { category: "Planning" } },
+      { targets: [filingTarget(moved), filingTarget(rejected)], patch: { category: "Planning" } },
     ]);
   });
 

@@ -19,6 +19,10 @@ const targets = ["a", "b"].map((id) => ({
   key: `agent:main:${id}`,
   agentId: "main",
   expectedSessionId: `session:agent:main:${id}`,
+  expectedSidebarRoot: false,
+  expectedSidebarParentKey: null,
+  expectedArchived: false,
+  expectedCategory: null,
 }));
 const dialog = () => document.body.querySelector("openclaw-modal-dialog");
 const waitForClose = () => waitForFast(() => expect(dialog()).toBeNull());
