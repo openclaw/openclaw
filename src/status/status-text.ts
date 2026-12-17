@@ -12,6 +12,7 @@ import { CLAUDE_CLI_PROFILE_ID } from "../agents/auth-profiles/profile-ids.js";
 import { ensureAuthProfileStoreAsync } from "../agents/auth-profiles/store-runtime.js";
 import { resolveExtraParams } from "../agents/embedded-agent-runner/extra-params.js";
 import { readLastPromptCacheKeyFact } from "../agents/embedded-agent-runner/prompt-cache-observability.js";
+import { resolveRunEntryCliRuntime } from "../agents/embedded-agent-runner/run-entry-runtime.js";
 import { resolveFastModeState } from "../agents/fast-mode.js";
 import { resolveAgentHarnessAutoSelectionHint } from "../agents/harness/auto-selection.js";
 import { resolveAgentHarnessPolicy } from "../agents/harness/policy.js";
@@ -65,6 +66,7 @@ import { resolveActiveProviderThinkingProfile } from "../plugins/provider-thinki
 import { getActivePluginRegistry } from "../plugins/runtime.js";
 import { normalizeAccountId } from "../routing/account-id.js";
 import { resolveNormalizedAccountEntry } from "../routing/account-lookup.js";
+import { resolveSessionPinnedHarnessId } from "../sessions/agent-harness-session-key.js";
 import { createLazyPromise } from "../shared/lazy-runtime.js";
 import { prepareTtsPreferences } from "../tts/tts-preferences.js";
 import {
@@ -764,6 +766,23 @@ export async function buildStatusReplyParts(
     },
     agentId: statusAgentId,
     configuredDefaultModelLabel,
+    modelSelectionContext:
+      params.modelSelectionContext === "chat" &&
+      !resolveRunEntryCliRuntime({
+        config: cfg,
+        provider: selectedLookupProvider,
+        model: selectedLookupModel,
+        agentId: statusAgentId,
+        authProfileId: sessionEntry?.authProfileOverride,
+        sessionRuntimeOverride: resolveSessionRuntimeOverrideForProvider({
+          provider: selectedLookupProvider,
+          entry: sessionEntry,
+          cfg,
+        }),
+        pinnedHarnessId: resolveSessionPinnedHarnessId(sessionEntry),
+      }).useCliExecution
+        ? "chat"
+        : undefined,
     modelRefs,
     activeModel,
     selectedContextWindow: selectedCatalogEntry?.contextWindow,

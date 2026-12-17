@@ -539,8 +539,10 @@ An explicit non-CLI model chosen when launching a hidden native subagent keeps
 its configured child backups on launch and later turns. Child fallback settings
 win over default child settings, then agent settings, then the default model
 chain. An explicit list, including `[]`, is exhaustive. Existing saved user pins
-without launch provenance stay strict on host-generated turns; direct human chat
-replies retain the chat policy above.
+without launch provenance stay strict on host-generated turns when they differ
+from the agent's effective configured primary. Pins equal to that primary retain
+its configured fallback policy. Direct human chat replies retain the chat policy
+above.
 
 ### Candidate chain rules
 

@@ -147,12 +147,14 @@ export function resolveSessionModelFallbackAvailability(
   sessionKey: string | undefined,
   entry: SessionEntry | undefined,
   selectedModel?: ModelRef,
+  selectionContext?: "chat",
 ): ModelFallbackAvailability {
   return resolveModelFallbackAvailability({
     cfg,
     agentId,
     sessionKey,
     selectedModel,
+    selectionContext,
     hasSessionModelOverride: Boolean(entry?.modelOverride),
     modelOverrideSource:
       entry?.modelOverrideSource === "default" ? undefined : entry?.modelOverrideSource,

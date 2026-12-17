@@ -101,6 +101,7 @@ type StatusArgs = StatusMessageUsageArgs & {
   preparedTtsPreferences?: PreparedTtsPreferences;
   agent: AgentConfig;
   agentId?: string;
+  modelSelectionContext?: "chat";
   configuredDefaultModelLabel?: string;
   selectedContextWindow?: number;
   selectedContextTokens?: number;
@@ -632,18 +633,19 @@ export function buildStatusMessageParts(args: StatusArgs) {
   const fallbackAgentId =
     args.agentId ??
     resolveSessionAgentIds({
-      config: contextConfig,
+      config: args.config,
       sessionKey: args.sessionKey,
     }).sessionAgentId;
   const fallbackAvailability = resolveSessionModelFallbackAvailability(
-    contextConfig,
+    args.config,
     fallbackAgentId,
     args.sessionKey,
     entry,
     modelRefs.selected,
+    args.modelSelectionContext,
   );
   const configuredFallbacks = resolveModelCandidateChain({
-    cfg: contextConfig,
+    cfg: args.config,
     agentId: fallbackAgentId,
     ...modelRefs.selected,
     requestedRouteResolution: "resolved",
