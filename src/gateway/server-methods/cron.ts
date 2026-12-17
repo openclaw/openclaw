@@ -27,7 +27,6 @@ import {
   resolveCronOperatorExecutionRevision,
   resolveCronScriptCopyEditRevision,
 } from "../../cron/service/jobs-tool-policy.js";
-import { applyJobPatch } from "../../cron/service/jobs.js";
 import type { CronUpdateOptions } from "../../cron/service/state.js";
 import { CronStoreSelectionRequiredError } from "../../cron/store/selection-error.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
@@ -335,11 +334,7 @@ export const cronHandlers: GatewayRequestHandlers = {
       | Pick<CronUpdateOptions, "scheduledToolPolicy" | "toolsAllowExecTarget">
       | undefined;
     let deliveryPreview: CronDeliveryPreview | undefined;
-    const validateUpdate = async (jobToUpdate: CronStoredJob) => {
-      assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
-      assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
-      assertOwnerSelectionCurrent?.();
-      assertCronModelJobAllowed(client, cfg, jobToUpdate, patch);
+    const prepareUpdateDefinition = async (jobToUpdate: CronStoredJob) => {
       const nextJob = await assertValidCronUpdatePatch({
         cfg,
         defaultAgentId: context.cron.getDefaultAgentId(),
@@ -347,7 +342,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         patch: definitionPatch,
         adoptPersonalOwner,
         sourceConversation,
-        toolOptions: personalEdit ? toolOptions : undefined,
+        toolOptions,
       });
       if (
         jobToUpdate.ownerProfileId !== nextJob.ownerProfileId &&
@@ -355,6 +350,14 @@ export const cronHandlers: GatewayRequestHandlers = {
       ) {
         clearCronOwnerAccountPins(nextJob);
       }
+      return nextJob;
+    };
+    const validateUpdate = async (jobToUpdate: CronStoredJob) => {
+      assertHumanCronJobAccess(client, jobToUpdate, acceptingOwner);
+      assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
+      assertOwnerSelectionCurrent?.();
+      assertCronModelJobAllowed(client, cfg, jobToUpdate, patch);
+      const nextJob = await prepareUpdateDefinition(jobToUpdate);
       await assertHumanCronTargetAccess(
         client,
         cfg,
@@ -405,13 +408,6 @@ export const cronHandlers: GatewayRequestHandlers = {
         : undefined;
       if (refusal) {
         throw new TypeError(refusal);
-      }
-      if (!personalEdit && toolOptions) {
-        applyJobPatch(nextJob, definitionPatch, {
-          ...toolOptions,
-          defaultAgentId: context.cron.getDefaultAgentId(),
-          cronConfig: cfg.cron,
-        });
       }
       return nextJob;
     };
@@ -610,7 +606,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         ) {
           sourceConversation = operatorCapture.sourceConversation;
           operatorSourceExecutionRevision = resolveCronOperatorExecutionRevision(
-            await validateUpdate(currentJob),
+            await prepareUpdateDefinition(currentJob),
           );
         }
       }
