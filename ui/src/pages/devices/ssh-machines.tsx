@@ -49,11 +49,7 @@ async function changeMachine(config: RuntimeConfigCapability, previous?: Machine
     }
     if (next) {
       const { name, ...settings } = next;
-      if (
-        machines.some(
-          (item) => item.name !== previous?.name && item.name.toLowerCase() === name.toLowerCase(),
-        )
-      ) {
+      if (name !== previous?.name && machines.some((item) => item.name === name)) {
         return { error: t("devices.ssh.duplicate") };
       }
       changes[name] = settings;

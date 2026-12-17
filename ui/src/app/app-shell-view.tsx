@@ -618,6 +618,7 @@ export function ApplicationShell(props: {
         <DevicePairSetup
           props={{
             open: view().overlaySnapshot.devicePairSetupOpen,
+            disconnected: !view().gatewayConnected,
             sshConfig: view().activeRoute === "devices" ? view().context.runtimeConfig : undefined,
             lifecycle: view().overlaySnapshot.devicePairSetupLifecycle,
             nowMs: view().nowMs,

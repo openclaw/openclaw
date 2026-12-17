@@ -3,6 +3,7 @@ import { fireEvent } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { setConfigSnapshot } from "../../lib/config/config-state-model.ts";
 import { createRuntimeConfigCapability } from "../../lib/config/runtime-config-capability.ts";
 import {
   closeDevicePairSetup,
@@ -16,6 +17,7 @@ import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { createApplicationGateway } from "../../test-helpers/solid-application-context.tsx";
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
+import { clientFor, gatewaySnapshot } from "./devices-page.test-support.tsx";
 import { DevicePairSetup, type DevicePairSetupProps } from "./view-pairing.tsx";
 
 function Pairing(props: Partial<DevicePairSetupProps> & Pick<DevicePairSetupProps, "lifecycle">) {
@@ -48,7 +50,14 @@ const expectEnabled = (view: PairingView) =>
 
 describe("device pairing dialog", () => {
   it("keeps SSH details after verification fails", async () => {
-    const config = createRuntimeConfigCapability(createApplicationGateway().gateway);
+    const snapshot = gatewaySnapshot(
+      clientFor().client,
+      true,
+      ["config.patch"],
+      ["operator.admin"],
+    );
+    const gateway = createApplicationGateway(snapshot);
+    const config = createRuntimeConfigCapability(gateway.gateway);
     onTestFinished(() => config.dispose());
     vi.spyOn(config, "patchFromSnapshot").mockRejectedValue(new Error("SSH check failed"));
     const view = mountSolid(() => (
@@ -66,7 +75,12 @@ describe("device pairing dialog", () => {
       fireEvent.input(field, { target: { value } });
     }
     flush();
-    view.getByRole("button", { name: "Verify and save" }).click();
+    const save = view.getByRole("button", { name: "Verify and save" });
+    expect(save).toHaveProperty("disabled", true);
+    setConfigSnapshot(config.state, { valid: true, config: {} });
+    gateway.publish(snapshot);
+    await waitForSolid(() => expect(save).toHaveProperty("disabled", false));
+    save.click();
     await waitForSolid(() => expect(view.getByRole("alert")).toBeTruthy());
     for (const [field, value] of fields) {
       expect(field).toHaveProperty("value", value);

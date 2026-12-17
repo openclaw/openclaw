@@ -19,8 +19,10 @@ import type {
 import { buildExternalLinkRel, EXTERNAL_LINK_TARGET } from "../../lib/external-link.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { formatCountdown } from "../../lib/format.ts";
+import { projectRuntimeConfig } from "../../lib/reactive/domain-capabilities.ts";
 import { registerEnglishCatalog, t } from "../../lib/reactive/i18n.ts";
 import { showToast } from "../../lib/toast.ts";
+import { savedDeviceConfig } from "./devices-policy-reads.ts";
 import { SshMachineForm, SSH_HELP } from "./ssh-machines.tsx";
 
 registerEnglishCatalog(registerDevicesEnglish);
@@ -41,6 +43,7 @@ const PAIRING_ACCESS_OPTIONS = [
 
 export type DevicePairSetupProps = {
   open: boolean;
+  disconnected?: boolean;
   sshConfig?: RuntimeConfigCapability;
   lifecycle: DevicePairSetupLifecycle;
   nowMs: number;
@@ -222,7 +225,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
   };
   const showAccessChoices = () =>
     props.lifecycle.phase === "selection" || error()?.source === "create";
-  const canSelectAccess = () => !refreshing() && showAccessChoices();
+  const canSelectAccess = () => !props.disconnected && !refreshing() && showAccessChoices();
   const copyLabel = () => t("devices.pairing.copySetupCode");
   return (
     <Show when={props.open}>
@@ -291,8 +294,20 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               </div>
             </Show>
           </header>
-          <Show when={ssh() && props.sshConfig}>
-            {(config) => <SshMachineForm config={config()} close={() => props.onClose()} />}
+          <Show when={ssh() && props.sshConfig} keyed>
+            {(config) => {
+              const settings = projectRuntimeConfig(config);
+              const canSave = () => {
+                const { canPatch, state } = settings.read();
+                return !props.disconnected && canPatch && savedDeviceConfig(state);
+              };
+              return (
+                <SshMachineForm
+                  config={canSave() ? config : undefined}
+                  close={() => props.onClose()}
+                />
+              );
+            }}
           </Show>
           <div hidden={ssh()} class="oc-dialog__body device-pair-setup__body">
             <Show when={showAccessChoices()}>
@@ -505,7 +520,7 @@ export function DevicePairSetup(props: DevicePairSetupProps) {
               <button
                 class="btn primary"
                 type="button"
-                disabled={refreshing()}
+                disabled={!canSelectAccess()}
                 onClick={() => void refresh()}
               >
                 {t("devices.pairing.generateCode")}
