@@ -127,9 +127,11 @@ function resolveShellWrapperCandidate(
     if (wrapper.kind === "unwrapped") {
       if (inspection === "source" && wrapper.wrapper === "env") {
         sourcesByTrailingCount ??= [];
-        parseEnvInvocationPrelude(argv, 0, sourcesByTrailingCount);
+        argv =
+          parseEnvInvocationPrelude(argv, 0, sourcesByTrailingCount)?.splitArgv ?? wrapper.argv;
+      } else {
+        argv = wrapper.argv;
       }
-      argv = wrapper.argv;
       continue;
     }
     return { argv, token0, hasEnvManipulation, sourcesByTrailingCount };

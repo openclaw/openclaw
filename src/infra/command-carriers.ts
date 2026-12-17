@@ -146,6 +146,28 @@ function parseCarrierOptionToken(
   return options.length > 0 ? options : null;
 }
 
+function envSplitSource(payload: string): string {
+  if (!/\\[_c]/u.test(payload)) {
+    return payload;
+  }
+  const source = payload.split("");
+  splitShellArgs(payload, {
+    preserveEmptyQuotes: true,
+    onCharacter(_index, start, end) {
+      if (end !== start + 2 || start >= source.length) {
+        return;
+      }
+      if (payload[start + 1] === "c") {
+        source.length = start;
+      } else if (payload[start + 1] === "_") {
+        source[start] = " ";
+        source[start + 1] = " ";
+      }
+    },
+  });
+  return source.join("");
+}
+
 function resolveEnvSplitPayload(
   payload: string,
   trailingArgv: string[],
@@ -157,7 +179,8 @@ function resolveEnvSplitPayload(
   const tokens: EnvSplitToken[] = [];
   let previousEnd = 0;
   let singleQuoted = false;
-  const innerArgv = splitShellArgs(payload, {
+  const source = sourcesByTrailingCount ? envSplitSource(payload) : payload;
+  const innerArgv = splitShellArgs(source, {
     preserveEmptyQuotes: true,
     onCharacter: sourcesByTrailingCount
       ? (index, start, end) => {
@@ -175,9 +198,10 @@ function resolveEnvSplitPayload(
           });
           const sourceStart = parent?.start[offset + start] ?? offset + start;
           if (
-            !singleQuoted &&
-            payload[start] === "\\" &&
-            ENV_SPLIT_BOUNDARY_ESCAPES.has(payload[start + 1] ?? "")
+            source[end] !== payload[end] ||
+            (!singleQuoted &&
+              payload[start] === "\\" &&
+              ENV_SPLIT_BOUNDARY_ESCAPES.has(payload[start + 1] ?? ""))
           ) {
             token.separatorStart = Math.min(token.separatorStart ?? sourceStart, sourceStart);
           }
@@ -186,7 +210,7 @@ function resolveEnvSplitPayload(
         }
       : undefined,
   });
-  if (!innerArgv || innerArgv.length === 0) {
+  if (!innerArgv || (innerArgv.length === 0 && source === payload)) {
     return null;
   }
   const carriedArgv = [...innerArgv, ...trailingArgv];

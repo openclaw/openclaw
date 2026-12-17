@@ -341,6 +341,8 @@ describe("command explainer tree-sitter runtime", () => {
   it.each([
     ["env -S \"sh -c 'echo\\_demo'\"", "echo\\_demo"],
     ["env -S 'sh -c echo\\\\_demo'", "echo\\\\_demo"],
+    ["env -S \"sh -c 'echo\\cdemo'\"", "echo\\cdemo"],
+    ["env -S 'sh -c echo\\\\cdemo'", "echo\\\\cdemo"],
     ["env -S \"sh -c 'echo\\tdemo'\"", "echo\\tdemo"],
     ["env -S 'sh -c echo\\\\tdemo'", "echo\\\\tdemo"],
   ])("keeps a literal backslash distinct from a split separator in %s", async (source, word) => {
@@ -352,9 +354,37 @@ describe("command explainer tree-sitter runtime", () => {
     });
   });
 
-  it("retains incomplete input and command inspection across a split separator", async () => {
-    const source = "env -S 'sh -c \"true \\\\ # note\"\\_demo'";
-    const explanation = await expectSourceRisk(source, { kind: "unparsed-source" }, "\\\\ ");
+  it.each([
+    "env -S 'sh -c true\\_\"label \\\\ # note\"'",
+    "env --split-string='sh -c true\\_\"label \\\\ # note\"'",
+    "env -S 'sh -c \\_true\\_demo'",
+    "env -S 'sh -c \\_ true'",
+    "env -S 'env -S \"sh -c true\\\\_demo\"'",
+  ])("inspects only the script at an unquoted split boundary in %s", async (source) => {
+    const explanation = await expectSourceRisk(source, { kind: "shell-wrapper-through-carrier" });
+    expectCommand(explanation.nestedCommands, ["true"]);
+    expect(explanation.risks.map((risk) => risk.kind)).not.toContain("unparsed-source");
+    const span = explanation.nestedCommands[0]?.executableSpan;
+    expect(source.slice(span?.startIndex, span?.endIndex)).toBe("true");
+  });
+
+  it.each([
+    'env -S \'TAG=ok\\c sh -c "echo \\"hi\\""\' true',
+    "env -S 'TAG=ok\\c sh -c \"true \\\\ # note\"' true",
+    "env -S 'sh -c \"\"\\_true'",
+  ])("keeps discarded split text out of the explanation in %s", async (source) => {
+    const explanation = await explainShellCommand(source);
+    expect(explanation.nestedCommands).toEqual([]);
+    expect(explanation.risks.map((risk) => risk.kind)).not.toContain("unparsed-source");
+    expect(formatCommandSpans(explanation)).toEqual([{ startIndex: 0, endIndex: 3 }]);
+  });
+
+  it.each([
+    "env -S 'TAG=ok\\c' sh -c 'true'",
+    "env -S 'TAG=ok\\c sh -c ignored' sh -c 'true'",
+    "env -S '\\c sh -c ignored' sh -c 'true'",
+  ])("keeps outer trailing arguments after an unquoted terminator in %s", async (source) => {
+    const explanation = await explainShellCommand(source);
     expectCommand(explanation.nestedCommands, ["true"]);
     const startIndex = source.indexOf("true");
     expect(formatCommandSpans(explanation)).toContainEqual({
@@ -362,6 +392,22 @@ describe("command explainer tree-sitter runtime", () => {
       endIndex: startIndex + 4,
     });
   });
+
+  it.each([
+    "env -S 'sh -c \"true \\\\ # note\"\\_demo'",
+    "env -S 'sh -c \"true \\\\ # note\"\\cdemo'",
+  ])(
+    "retains incomplete input and command inspection before a split separator in %s",
+    async (source) => {
+      const explanation = await expectSourceRisk(source, { kind: "unparsed-source" }, "\\\\ ");
+      expectCommand(explanation.nestedCommands, ["true"]);
+      const startIndex = source.indexOf("true");
+      expect(formatCommandSpans(explanation)).toContainEqual({
+        startIndex,
+        endIndex: startIndex + 4,
+      });
+    },
+  );
 
   it("keeps an empty split script separate from its positional arguments", async () => {
     const split = 'sh -c "" "echo \\"hi\\""';
