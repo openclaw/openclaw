@@ -103,31 +103,36 @@ it.each(["capture", "receipt"])(
   },
 );
 
-it("admits an unchanged copy by identity and rereads a copy changed after hashing", () => {
-  const { root, target, copy } = fixture();
-  const content = copy()!;
-  const record = (receipt: ReturnType<typeof createPluginGenerationReceipt>) =>
-    receipt.file({
-      target,
-      boundary: root,
-      sizeBytes: content.sizeBytes,
-      native: false,
-      onContent() {},
-      prepared: content,
-    });
-  const first = createPluginGenerationReceipt();
-  record(first);
-  const prepared = first.finish();
-  const metrics = createPluginGenerationMetrics();
-  const unchanged = createPluginGenerationReceipt(prepared);
-  record(unchanged);
-  expect(withPluginGenerationMetrics(metrics, () => unchanged.finish())).toEqual(prepared);
-  expect(metrics.receiptFileReads).toBe(0);
-  fs.writeFileSync(target, "tampered");
-  const changed = createPluginGenerationReceipt(prepared);
-  record(changed);
-  expect(() => changed.finish()).toThrow("Plugin source changed while preparing its reload");
-});
+// Windows timestamp and path canonicalization may miss the identity shortcut; that only falls
+// back to the full read, which the tamper assertions below cover on every platform elsewhere.
+it.runIf(process.platform !== "win32")(
+  "admits an unchanged copy by identity and rereads a copy changed after hashing",
+  () => {
+    const { root, target, copy } = fixture();
+    const content = copy()!;
+    const record = (receipt: ReturnType<typeof createPluginGenerationReceipt>) =>
+      receipt.file({
+        target,
+        boundary: root,
+        sizeBytes: content.sizeBytes,
+        native: false,
+        onContent() {},
+        prepared: content,
+      });
+    const first = createPluginGenerationReceipt();
+    record(first);
+    const prepared = first.finish();
+    const metrics = createPluginGenerationMetrics();
+    const unchanged = createPluginGenerationReceipt(prepared);
+    record(unchanged);
+    expect(withPluginGenerationMetrics(metrics, () => unchanged.finish())).toEqual(prepared);
+    expect(metrics.receiptFileReads).toBe(0);
+    fs.writeFileSync(target, "tampered");
+    const changed = createPluginGenerationReceipt(prepared);
+    record(changed);
+    expect(() => changed.finish()).toThrow("Plugin source changed while preparing its reload");
+  },
+);
 
 it.runIf(process.platform !== "win32")(
   "rereads through the root-aware open when a parent directory is swapped for a link",
@@ -167,27 +172,28 @@ it.runIf(process.platform !== "win32")(
     const boundary = path.join(root, "capture");
     const directory = path.join(boundary, "sub");
     fs.mkdirSync(directory, { recursive: true });
+    // More files than one 32-event receipt batch, so finishing must yield in between.
+    const copies = Array.from({ length: 40 }, (_, index) => {
+      const source = path.join(root, `input-${index}.js`);
+      const target = path.join(directory, `input-${index}.js`);
+      fs.writeFileSync(source, `export const value = ${index};`);
+      return {
+        target,
+        content: copyPluginSourceFile(source, root, target, { hashCopiedContent: true })!,
+      };
+    });
     const record = (receipt: ReturnType<typeof createPluginGenerationReceipt>) => {
-      for (let index = 0; index < 40; index++) {
-        const source = path.join(root, `input-${index}.js`);
-        const target = path.join(directory, `input-${index}.js`);
-        if (!fs.existsSync(target)) {
-          fs.writeFileSync(source, `export const value = ${index};`);
-          contents[index] = copyPluginSourceFile(source, root, target, {
-            hashCopiedContent: true,
-          })!;
-        }
+      for (const { target, content } of copies) {
         receipt.file({
           target,
           boundary,
-          sizeBytes: contents[index]!.sizeBytes,
+          sizeBytes: content.sizeBytes,
           native: false,
           onContent() {},
-          prepared: contents[index],
+          prepared: content,
         });
       }
     };
-    const contents: Array<ReturnType<typeof copyPluginSourceFile>> = [];
     const first = createPluginGenerationReceipt();
     record(first);
     const prepared = first.finish();

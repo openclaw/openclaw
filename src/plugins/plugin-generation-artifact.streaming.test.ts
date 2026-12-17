@@ -98,7 +98,8 @@ it("rejects changed private worker bytes during host receipt verification and re
       },
     };
   });
-  // Verified handoff copies are admitted by identity; a rewrite at that check forces a reread.
+  // The rewrite lands at whichever main-thread check reaches the handoff copy first: the
+  // identity check (lstat) on a verified copy, or the root-aware open on the full-read path.
   const lstat = fs.lstatSync;
   vi.spyOn(fs, "lstatSync").mockImplementation(((filename: fs.PathLike, options?: never) => {
     const target = String(filename);

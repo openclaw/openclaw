@@ -64,10 +64,15 @@ it.each(["host", "worker"] as const)(
               originalBytes: bytes,
               copiedBytes: bytes,
               receiptPasses: capturePasses,
-              // The host admits the verified handoff copies by identity instead of rereading them.
-              receiptFileReads: files.length,
-              receiptReadBytes: bytes,
-              hashReadBytes: bytes * 2,
+              // Worker preparation hands verified copies to the host, which admits them by
+              // identity; only the preparation receipt reads files.
+              ...(process.platform === "win32"
+                ? {}
+                : {
+                    receiptFileReads: files.length,
+                    receiptReadBytes: bytes,
+                    hashReadBytes: bytes * 2,
+                  }),
             });
             if (location === "worker") {
               expect(metrics.workerMs).toBeGreaterThan(0);

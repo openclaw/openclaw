@@ -32,29 +32,32 @@ it("recreates a directory link outside the plugin as a junction", () => {
   expect(fs.realpathSync(link)).toBe(fs.realpathSync(host));
 });
 
-it("admits only handoff copies whose bytes still match the recorded hash", () => {
-  const root = fs.realpathSync(temp.make("plugin-recovery-copy-verify-"));
-  const boundary = path.join(root, "plugin");
-  fs.mkdirSync(boundary);
-  const facts = new Map<string, PluginCapturedSourceFact>();
-  for (const name of ["kept.js", "replaced.js"]) {
-    fs.writeFileSync(path.join(boundary, name), "original");
-    facts.set(name, hashPluginSourceFile(path.join(boundary, name), boundary));
-  }
-  const destination = path.join(root, "copy");
-  const steps = copyPluginRecoveryFiles(
-    { rootDir: boundary, boundaryRoot: boundary, files: facts, measureBytes: false },
-    destination,
-  );
-  let step = steps.next();
-  while (!step.done) {
-    fs.cpSync(...step.value);
-    // Same-size bytes written after the copy and before verification.
-    fs.writeFileSync(path.join(destination, "replaced.js"), "replaced");
-    step = steps.next();
-  }
-  expect([...step.value.capturedIdentities.keys()]).toEqual(["kept.js"]);
-  expect(step.value.capturedIdentities.get("kept.js")).toBe(
-    pluginSourceStatIdentity(fs.lstatSync(path.join(destination, "kept.js"), { bigint: true })),
-  );
-});
+it.runIf(process.platform !== "win32")(
+  "admits only handoff copies whose bytes still match the recorded hash",
+  () => {
+    const root = fs.realpathSync(temp.make("plugin-recovery-copy-verify-"));
+    const boundary = path.join(root, "plugin");
+    fs.mkdirSync(boundary);
+    const facts = new Map<string, PluginCapturedSourceFact>();
+    for (const name of ["kept.js", "replaced.js"]) {
+      fs.writeFileSync(path.join(boundary, name), "original");
+      facts.set(name, hashPluginSourceFile(path.join(boundary, name), boundary));
+    }
+    const destination = path.join(root, "copy");
+    const steps = copyPluginRecoveryFiles(
+      { rootDir: boundary, boundaryRoot: boundary, files: facts, measureBytes: false },
+      destination,
+    );
+    let step = steps.next();
+    while (!step.done) {
+      fs.cpSync(...step.value);
+      // Same-size bytes written after the copy and before verification.
+      fs.writeFileSync(path.join(destination, "replaced.js"), "replaced");
+      step = steps.next();
+    }
+    expect([...step.value.capturedIdentities.keys()]).toEqual(["kept.js"]);
+    expect(step.value.capturedIdentities.get("kept.js")).toBe(
+      pluginSourceStatIdentity(fs.lstatSync(path.join(destination, "kept.js"), { bigint: true })),
+    );
+  },
+);

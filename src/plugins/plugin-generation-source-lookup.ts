@@ -371,7 +371,14 @@ async function copyRecoverySourceAsync(
       boundaryRoot: input.boundaryRoot,
       references: input.native?.references,
       namespaces: input.native?.namespaces,
-      files,
+      files:
+        files &&
+        new Map(
+          Array.from(files, ([file, { contentHash, sizeBytes }]) => [
+            file,
+            { contentHash, sizeBytes },
+          ]),
+        ),
       measureBytes: metrics !== undefined,
       storage: resolvePluginSourceCaptureStorage(),
       directory: pluginSourceCaptureDirectory.getStore(),

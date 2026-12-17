@@ -30,8 +30,9 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
   // A copy keeps the identity of the descriptor its bytes were hashed through. An unchanged
   // single-link file under a canonical directory inside the boundary is admitted without a reread.
   // Directory checks hold only within one synchronous batch; each batch revalidates them.
-  const isUnchangedCapture = (file: PluginReceiptFile, content: PluginSourceContent) => {
-    if (content.capturedIdentity === undefined || file.onSource) {
+  const isUnchangedCapture = (file: PluginReceiptFile) => {
+    const identity = file.content?.capturedIdentity;
+    if (identity === undefined || file.onSource) {
       return false;
     }
     const parent = path.dirname(file.target);
@@ -49,7 +50,7 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
     const stat = canonical
       ? fs.lstatSync(file.target, { bigint: true, throwIfNoEntry: false })
       : undefined;
-    return stat?.nlink === 1n && pluginSourceStatIdentity(stat) === content.capturedIdentity;
+    return stat?.nlink === 1n && pluginSourceStatIdentity(stat) === identity;
   };
   const publishContent = (file: PluginReceiptFile, content: PluginSourceContent) => {
     if (content.sizeBytes !== file.sizeBytes) {
@@ -162,11 +163,7 @@ export function createPluginGenerationReceipt(prepared?: PluginGenerationReceipt
           for (const event of events.slice(offset, offset + 32)) {
             if (typeof event === "string") {
               receipt?.update(event);
-            } else if (
-              receipt ||
-              !event.content ||
-              (!event.native && !isUnchangedCapture(event, event.content))
-            ) {
+            } else if (receipt || !event.content || (!event.native && !isUnchangedCapture(event))) {
               readContent(event, receipt, event.content, openFile);
             }
           }

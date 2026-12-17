@@ -90,19 +90,25 @@ export function* copyPluginRecoveryFiles(
     if (references?.has(path.join(boundaryRoot, file))) {
       continue;
     }
-    const before = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
-    if (!before?.isFile()) {
+    // Verification only grants a shortcut; any failure leaves the file to the receipt's full read.
+    try {
+      const before = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+      if (!before?.isFile()) {
+        continue;
+      }
+      const content = hashPluginSourceFile(target, directory);
+      const after = fs.lstatSync(target, { bigint: true, throwIfNoEntry: false });
+      const identity = after && pluginSourceStatIdentity(after);
+      if (
+        identity &&
+        content.contentHash === fact.contentHash &&
+        content.sizeBytes === fact.sizeBytes &&
+        pluginSourceStatIdentity(before) === identity
+      ) {
+        capturedIdentities.set(file, identity);
+      }
+    } catch {
       continue;
-    }
-    const content = hashPluginSourceFile(target, directory);
-    const after = fs.lstatSync(target, { bigint: true });
-    const identity = pluginSourceStatIdentity(after);
-    if (
-      content.contentHash === fact.contentHash &&
-      content.sizeBytes === fact.sizeBytes &&
-      pluginSourceStatIdentity(before) === identity
-    ) {
-      capturedIdentities.set(file, identity);
     }
   }
   return { copiedBytes, capturedIdentities };
