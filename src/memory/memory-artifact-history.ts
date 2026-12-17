@@ -1,0 +1,243 @@
+import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { getAgentWorkspaceMemoryResource } from "../agents/workspace-access.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
+import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
+import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
+import { normalizeMemoryArtifactRelativePath } from "./memory-artifact-path.js";
+
+type HistoricalProvenance = {
+  fileHash: string;
+  originClass: "agent" | "untrusted";
+  observedAt: number;
+  sessionId?: string;
+  sessionKey?: string;
+};
+
+function historyStore(namespace: string, env?: NodeJS.ProcessEnv) {
+  return createCorePluginStateKeyedStore<unknown>({
+    ownerId: "core:memory-artifact-provenance",
+    namespace,
+    maxEntries: 50_000,
+    overflowPolicy: "reject-new",
+    env,
+  });
+}
+
+function provenance(value: unknown): HistoricalProvenance | undefined {
+  const record = asNullableRecord(value);
+  if (
+    !record ||
+    typeof record.fileHash !== "string" ||
+    !/^[a-f0-9]{64}$/.test(record.fileHash) ||
+    (record.originClass !== "agent" && record.originClass !== "untrusted") ||
+    typeof record.observedAt !== "number" ||
+    !Number.isFinite(record.observedAt)
+  ) {
+    return undefined;
+  }
+  return {
+    fileHash: record.fileHash,
+    originClass: record.originClass,
+    observedAt: record.observedAt,
+    ...(typeof record.sessionId === "string" ? { sessionId: record.sessionId } : {}),
+    ...(typeof record.sessionKey === "string" ? { sessionKey: record.sessionKey } : {}),
+  };
+}
+
+function observations(value: unknown): HistoricalProvenance[] {
+  const record = asNullableRecord(value);
+  if (!record) {
+    return [];
+  }
+  const pending = asNullableRecord(record.pendingWrite);
+  return [
+    ...(record.ownProvenanceAbsent === true ? [] : [record]),
+    pending?.previous,
+    ...(Array.isArray(record.inheritedQuarantines) ? record.inheritedQuarantines : []),
+  ].flatMap((entry) => {
+    const selected = provenance(entry);
+    return selected ? [selected] : [];
+  });
+}
+
+async function entries(namespace: string, workspaceKey: string, env?: NodeJS.ProcessEnv) {
+  return historyStore(namespace, env).entriesInKeyRange({
+    keyStartInclusive: `${workspaceKey}:`,
+    keyEndExclusive: `${workspaceKey};`,
+    limit: Number.MAX_SAFE_INTEGER,
+    order: "asc",
+  });
+}
+
+export async function listHistoricalMemoryArtifactWrites(params: {
+  workspaceDir: string;
+  resourceId?: string | null;
+}): Promise<Array<{ relativePath: string; provenance: HistoricalProvenance }>> {
+  return withArtifactPreservingStateReads(async () => {
+    const localKey = resourceWorkspaceKey(params.workspaceDir, null);
+    const declared = getAgentWorkspaceMemoryResource(params.workspaceDir);
+    const resourceId = params.resourceId === undefined ? declared?.id : params.resourceId;
+    const resourceKey = resourceId ? resourceWorkspaceKey("", resourceId) : undefined;
+    const sources: Array<{ namespace: string; key: string; physicalRoot?: string }> = resourceKey
+      ? [{ namespace: `workspace-resource-${resourceKey}`, key: resourceKey }]
+      : [{ namespace: "workspace-files", key: localKey }];
+    let targetRoot = resourceKey
+      ? undefined
+      : resolveIdentityPathViaExistingAncestorSync(params.workspaceDir);
+    const legacyKeys = new Set([localKey]);
+    const physicalKeys = new Set<string>();
+    if (resourceKey) {
+      const stored = asNullableRecord(
+        await historyStore("workspace-resource-identities").lookup(resourceKey),
+      );
+      const declaredHostRoot =
+        declared && declared.id === resourceId ? declared.hostRoot : undefined;
+      const storedHostRoot =
+        stored?.version === 1 && stored.id === resourceId ? stored.hostRoot : undefined;
+      const physicalRoot = declaredHostRoot === undefined ? storedHostRoot : declaredHostRoot;
+      if (
+        typeof physicalRoot === "string" &&
+        path.isAbsolute(physicalRoot) &&
+        !physicalRoot.includes("\0")
+      ) {
+        physicalKeys.add(resourceWorkspaceKey(physicalRoot, null));
+        targetRoot = resolveIdentityPathViaExistingAncestorSync(physicalRoot);
+      }
+      for (const hostRoot of [declaredHostRoot, storedHostRoot]) {
+        if (typeof hostRoot === "string" && path.isAbsolute(hostRoot) && !hostRoot.includes("\0")) {
+          legacyKeys.add(resourceWorkspaceKey(hostRoot, null));
+        }
+      }
+      for (const { key, value } of await entries("workspace-resources", resourceKey)) {
+        const sourceKey = key.slice(resourceKey.length + 1);
+        if (asNullableRecord(value)?.version === 1 && /^[a-f0-9]{64}$/.test(sourceKey)) {
+          legacyKeys.add(sourceKey);
+        }
+      }
+    }
+    for (const key of legacyKeys) {
+      const hasSnapshot = Boolean(await historyStore("workspace-legacy-snapshots").lookup(key));
+      if (hasSnapshot) {
+        sources.push({ namespace: `workspace-legacy-${key}`, key });
+      }
+      if (
+        resourceKey &&
+        (physicalKeys.has(key) ||
+          (!hasSnapshot &&
+            !(await historyStore("workspace-resources").lookup(`${resourceKey}:${key}`))))
+      ) {
+        sources.push({ namespace: "workspace-files", key });
+      }
+    }
+    if (targetRoot) {
+      const contains = (root: string, target: string) => {
+        const relative = path.relative(root, target);
+        return (
+          !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)
+        );
+      };
+      for (const { key, value } of await historyStore("workspace-resource-identities").entries()) {
+        const record = asNullableRecord(value);
+        if (
+          record?.version !== 1 ||
+          typeof record.id !== "string" ||
+          resourceWorkspaceKey("", record.id) !== key ||
+          typeof record.hostRoot !== "string" ||
+          !path.isAbsolute(record.hostRoot) ||
+          record.hostRoot.includes("\0")
+        ) {
+          continue;
+        }
+        const physicalRoot = resolveIdentityPathViaExistingAncestorSync(record.hostRoot);
+        if (!contains(targetRoot, physicalRoot) && !contains(physicalRoot, targetRoot)) {
+          continue;
+        }
+        sources.push({ namespace: `workspace-resource-${key}`, key, physicalRoot });
+        for (const { key: marker, value: imported } of await entries("workspace-resources", key)) {
+          const sourceKey = marker.slice(key.length + 1);
+          if (asNullableRecord(imported)?.version === 1 && /^[a-f0-9]{64}$/.test(sourceKey)) {
+            sources.push({
+              namespace: `workspace-legacy-${sourceKey}`,
+              key: sourceKey,
+              physicalRoot,
+            });
+          }
+        }
+      }
+    }
+    const result = new Map<string, { relativePath: string; provenance: HistoricalProvenance }>();
+    for (const source of sources) {
+      for (const entry of await entries(source.namespace, source.key)) {
+        const record = asNullableRecord(entry.value);
+        const storedPath =
+          typeof record?.relativePath === "string"
+            ? normalizeMemoryArtifactRelativePath(record.relativePath)
+            : undefined;
+        if (
+          record?.version !== 1 ||
+          record.workspaceKey !== source.key ||
+          !storedPath ||
+          entry.key !== `${source.key}:${sha256Hex(storedPath)}`
+        ) {
+          continue;
+        }
+        const relativePath =
+          targetRoot && source.physicalRoot
+            ? normalizeMemoryArtifactRelativePath(
+                path
+                  .relative(targetRoot, path.join(source.physicalRoot, storedPath))
+                  .split(path.sep)
+                  .join("/"),
+              )
+            : storedPath;
+        if (!relativePath) {
+          continue;
+        }
+        for (const observation of observations(record)) {
+          const key = JSON.stringify([relativePath, observation]);
+          result.set(key, { relativePath, provenance: observation });
+        }
+      }
+    }
+    return [...result.values()];
+  });
+}
+
+export async function hasHistoricalMemoryQuarantine(env?: NodeJS.ProcessEnv): Promise<boolean> {
+  return withArtifactPreservingStateReads(async () => {
+    const containsQuarantine = async (namespace: string) =>
+      (await historyStore(namespace, env).entries()).some(({ value }) =>
+        observations(value).some((record) => record.originClass === "untrusted"),
+      );
+    if (await containsQuarantine("workspace-files")) {
+      return true;
+    }
+    for (const { key, value } of await historyStore("workspace-legacy-snapshots", env).entries()) {
+      if (
+        /^[a-f0-9]{64}$/.test(key) &&
+        asNullableRecord(value)?.version === 1 &&
+        (await containsQuarantine(`workspace-legacy-${key}`))
+      ) {
+        return true;
+      }
+    }
+    for (const { key, value } of await historyStore(
+      "workspace-resource-identities",
+      env,
+    ).entries()) {
+      const record = asNullableRecord(value);
+      if (
+        record?.version === 1 &&
+        typeof record.id === "string" &&
+        resourceWorkspaceKey("", record.id) === key &&
+        (await containsQuarantine(`workspace-resource-${key}`))
+      ) {
+        return true;
+      }
+    }
+    return false;
+  });
+}

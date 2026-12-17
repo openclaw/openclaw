@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
+import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
+import * as memoryRuntime from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { describe, expect, it, vi } from "vitest";
 import {
   createManagerIndexFixture,
@@ -13,6 +15,63 @@ const memory = await import("./index.js");
 
 describe("memory search provenance enrichment", () => {
   const fixture = createManagerIndexFixture(memory);
+
+  it("repairs unchanged file quarantine metadata on restart without embedding again", async () => {
+    const cfg = fixture.createConfig({ vectorEnabled: false });
+    using archive = vi
+      .spyOn(memoryRuntime, "listHistoricalMemoryArtifactWrites")
+      .mockResolvedValue([
+        {
+          relativePath: "MEMORY.md",
+          provenance: {
+            fileHash: hashText("Violet migration note."),
+            originClass: "untrusted",
+            observedAt: 1,
+          },
+        },
+        {
+          relativePath: "memory/mixed.md",
+          provenance: {
+            fileHash: hashText("Violet mixed lineage."),
+            originClass: "untrusted",
+            observedAt: 1,
+          },
+        },
+      ]);
+    await fs.writeFile(path.join(fixture.paths.workspace, "MEMORY.md"), "Violet migration note.");
+    await fs.writeFile(path.join(fixture.paths.memory, "mixed.md"), "Violet mixed lineage.");
+    await fs.writeFile(path.join(fixture.paths.memory, "unknown.md"), "Violet unknown lineage.");
+    let manager = await fixture.getPersistentManager(cfg);
+    await manager.sync({ reason: "test" });
+    let writer = memoryIndexFixtureWriter(manager);
+    writer.exec(`UPDATE memory_index_chunk_provenance SET origin_class = 'untrusted'
+      WHERE chunk_id IN (SELECT id FROM memory_index_chunks WHERE path = 'MEMORY.md');
+      UPDATE memory_index_chunk_provenance SET origin_class = 'untrusted', supersedes_key = 'session-lineage'
+      WHERE chunk_id IN (SELECT id FROM memory_index_chunks WHERE path = 'memory/mixed.md');
+      UPDATE memory_index_chunk_provenance SET origin_class = 'untrusted'
+      WHERE chunk_id IN (SELECT id FROM memory_index_chunks WHERE path = 'memory/unknown.md');`);
+    const chunks = writer
+      .prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id")
+      .all();
+    const embeds = fixture.provider.embedBatchCalls;
+    await manager.close();
+    manager = await fixture.getFreshManager(cfg);
+    await manager.sync({ reason: "test" });
+    writer = memoryIndexFixtureWriter(manager);
+    expect(
+      writer.prepare("SELECT id, hash, embedding FROM memory_index_chunks ORDER BY id").all(),
+    ).toEqual(chunks);
+    expect(fixture.provider.embedBatchCalls).toBe(embeds);
+    const hits = await manager.search("Violet", { lexicalOnly: true, minScore: 0 });
+    expect(hits.find((hit) => hit.path === "MEMORY.md")?.provenance?.originClass).toBe("agent");
+    expect(hits.find((hit) => hit.path === "memory/mixed.md")?.provenance).toMatchObject({
+      originClass: "untrusted",
+      supersedesKey: "session-lineage",
+    });
+    expect(hits.find((hit) => hit.path === "memory/unknown.md")?.provenance?.originClass).toBe(
+      "untrusted",
+    );
+  });
 
   it.each([
     { name: "body keywords", query: "violet", vector: false },

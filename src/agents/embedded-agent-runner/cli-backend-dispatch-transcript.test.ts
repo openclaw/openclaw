@@ -106,7 +106,11 @@ it.each(recallCases)("mirrors %s recall and its provenance", async (shape) => {
     .map((message) => message["__openclaw"]);
   expect(metadata).toEqual([
     undefined,
-    shape === "wrapped" ? { resultContentSource: "network" } : undefined,
+    shape === "wrapped"
+      ? { resultContentSource: "network" }
+      : shape === "quarantined"
+        ? { turnTainted: true }
+        : { turnTainted: false },
     shape === "bare-array" ? undefined : { turnTainted: true },
   ]);
 });

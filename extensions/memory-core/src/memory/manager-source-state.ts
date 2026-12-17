@@ -19,10 +19,19 @@ export type MemorySourceFileStateRow = {
   hash: string;
   mtime?: number;
   size?: number;
+  fileQuarantine?: boolean;
 };
 
 type MemorySourceDatabase = {
   memory_index_sources: MemorySourceFileStateRow & { source: MemorySource };
+  memory_index_chunks: { id: string; path: string; source: MemorySource };
+  memory_index_chunk_provenance: {
+    chunk_id: string;
+    origin_class: string;
+    session_kind: string;
+    observed_at: number;
+    supersedes_key: string | null;
+  };
 };
 
 type MemorySourceInspection = {
@@ -106,6 +115,7 @@ export function loadMemorySourceFileState(params: {
   db: EngineConnection;
   source: MemorySource;
   paths?: readonly string[];
+  includeFileQuarantine?: boolean;
 }): MemorySourceFileStateRow[] {
   let query = getNodeSqliteKysely<MemorySourceDatabase>(params.db)
     .selectFrom("memory_index_sources")
@@ -114,7 +124,25 @@ export function loadMemorySourceFileState(params: {
   if (params.paths) {
     query = query.where("path", "in", sqliteStringSet(params.paths));
   }
-  return executeSqliteQuerySync(params.db, query).rows;
+  const rows = executeSqliteQuerySync(params.db, query).rows;
+  if (!params.includeFileQuarantine || params.source !== "memory") {
+    return rows;
+  }
+  const quarantined = new Set(
+    executeSqliteQuerySync(
+      params.db,
+      getNodeSqliteKysely<MemorySourceDatabase>(params.db)
+        .selectFrom("memory_index_chunks as chunk")
+        .innerJoin("memory_index_chunk_provenance as provenance", "provenance.chunk_id", "chunk.id")
+        .select("chunk.path")
+        .distinct()
+        .where("chunk.source", "=", "memory")
+        .where("provenance.origin_class", "=", "untrusted")
+        .where("provenance.session_kind", "=", "unknown")
+        .where("provenance.supersedes_key", "is", null),
+    ).rows.map((row) => row.path),
+  );
+  return rows.map((row) => ({ ...row, fileQuarantine: quarantined.has(row.path) }));
 }
 
 export function refreshMemorySessionSourceState(
@@ -133,5 +161,70 @@ export function refreshMemorySessionSourceState(
           .where("hash", "=", input.expectedHash),
       ).numAffectedRows,
     ) === 1
+  );
+}
+
+export function restoreMemoryFileProvenance(
+  db: EngineConnection,
+  input: { path: string; expectedHash: string; observedAt: number },
+): boolean {
+  const query = getNodeSqliteKysely<MemorySourceDatabase>(db);
+  return (
+    Number(
+      executeSqliteQuerySync(
+        db,
+        query
+          .updateTable("memory_index_chunk_provenance")
+          .set({ origin_class: "agent" })
+          .where("origin_class", "=", "untrusted")
+          .where("session_kind", "=", "unknown")
+          .where("observed_at", "=", input.observedAt)
+          .where("supersedes_key", "is", null)
+          .where(
+            "chunk_id",
+            "in",
+            query
+              .selectFrom("memory_index_chunks")
+              .select("id")
+              .where("path", "=", input.path)
+              .where("source", "=", "memory"),
+          )
+          .where((eb) =>
+            eb.not(
+              eb.exists(
+                query
+                  .selectFrom("memory_index_chunks as chunk")
+                  .leftJoin(
+                    "memory_index_chunk_provenance as provenance",
+                    "provenance.chunk_id",
+                    "chunk.id",
+                  )
+                  .select("chunk.id")
+                  .where("chunk.path", "=", input.path)
+                  .where("chunk.source", "=", "memory")
+                  .where((row) =>
+                    row.or([
+                      row("provenance.chunk_id", "is", null),
+                      row("provenance.origin_class", "!=", "untrusted"),
+                      row("provenance.session_kind", "!=", "unknown"),
+                      row("provenance.observed_at", "!=", input.observedAt),
+                      row("provenance.supersedes_key", "is not", null),
+                    ]),
+                  ),
+              ),
+            ),
+          )
+          .where((eb) =>
+            eb.exists(
+              query
+                .selectFrom("memory_index_sources")
+                .select("path")
+                .where("path", "=", input.path)
+                .where("source", "=", "memory")
+                .where("hash", "=", input.expectedHash),
+            ),
+          ),
+      ).numAffectedRows,
+    ) > 0
   );
 }

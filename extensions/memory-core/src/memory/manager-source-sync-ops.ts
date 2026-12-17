@@ -1,4 +1,5 @@
 import { createSubsystemLogger } from "openclaw/plugin-sdk/memory-core-host-engine-foundation";
+import { hashText } from "openclaw/plugin-sdk/memory-core-host-engine-indexing";
 import {
   sessionPathForSessionIdentity,
   streamSessionEntries,
@@ -10,9 +11,11 @@ import {
   runWithConcurrency,
   type MemorySource,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { listHistoricalMemoryArtifactWrites } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { withMemoryWorkspaceLock } from "../memory-workspace-lock.js";
 import { MemoryIndexRevisionConflictError } from "./manager-db-kernel.js";
 import type { MemoryIndexEntry } from "./manager-index-preparation.js";
+import { readMemoryIndexSource } from "./manager-index-source.js";
 import { MemoryManagerSessionSyncOps } from "./manager-session-sync-ops.js";
 import {
   isMemorySessionIndexable,
@@ -132,9 +135,25 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
     });
     const existingRows = await this.database.readSourceState({
       source: "memory",
+      includeFileQuarantine: true,
     });
     const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
     const activePaths = new Set(fileEntries.map((entry) => entry.path));
+    const historicalQuarantine = new Set(
+      existingRows.some((row) => row.fileQuarantine)
+        ? (
+            await listHistoricalMemoryArtifactWrites({
+              workspaceDir: this.workspaceDir,
+              resourceId: this.memoryFiles ? undefined : null,
+            }).catch((error: unknown) => {
+              log.warn("memory sync: retained file provenance is unavailable: " + String(error));
+              return [];
+            })
+          )
+            .filter((entry) => entry.provenance.originClass === "untrusted")
+            .map((entry) => JSON.stringify([entry.relativePath, entry.provenance.fileHash]))
+        : [],
+    );
     if (params.progress) {
       params.progress.total += fileEntries.length;
       params.progress.report({
@@ -155,6 +174,46 @@ export abstract class MemoryManagerSourceSyncOps extends MemoryManagerSessionSyn
         existing.mtime === entry.mtimeMs &&
         existing.size === entry.size
       ) {
+        if (
+          existing.fileQuarantine &&
+          entry.kind !== "multimodal" &&
+          historicalQuarantine.has(JSON.stringify([entry.path, entry.hash]))
+        ) {
+          const indexedSource = await readMemoryIndexSource({
+            absolutePath: entry.absPath,
+            workspaceDir: this.workspaceDir,
+            source: "memory",
+            memoryFiles: this.memoryFiles,
+          });
+          if (
+            indexedSource?.pathClassification.originClass === "agent" &&
+            hashText(indexedSource.content) === entry.hash
+          ) {
+            await withMemoryWorkspaceLock(this.workspaceDir, async () => {
+              const database = this.database;
+              const assertCurrent = () => {
+                if (
+                  this.closed ||
+                  database.closed ||
+                  database.readOnly ||
+                  !database.isOpen ||
+                  this.database !== database
+                ) {
+                  throw new Error("Memory source owner changed before provenance restoration");
+                }
+              };
+              assertCurrent();
+              await database.restoreFileProvenance(
+                {
+                  path: entry.path,
+                  expectedHash: entry.hash,
+                  observedAt: Math.max(0, Math.floor(entry.mtimeMs)),
+                },
+                assertCurrent,
+              );
+            });
+          }
+        }
         this.advanceSyncProgress(params.progress);
         continue;
       }

@@ -119,9 +119,7 @@ coverage, retained-data boundaries, and operator workflow in
 Workspace memory files are inside the operator trust boundary: any process
 that can edit them already controls the agent workspace, so handwritten notes
 remain promotion-eligible without extra authentication. Session provenance is
-classified from the sender, while a memory flush records the least-trusted
-class for the whole file; trusted lines in a downgraded file intentionally lose
-promotion eligibility so untrusted content cannot ride a trusted file hash.
+classified from the sender.
 
 Content origin also propagates within a turn. A tool result or execution error
 with a network marker taints the rest of the turn. Subsequent assistant messages
@@ -129,9 +127,7 @@ carry the taint, and memory classification treats them as `untrusted` even in
 an owner turn. A local file read adds no taint of its own.
 
 A new user turn starts with fresh provenance. A follow-up that steers an active
-run keeps that run's taint for tracked file writes.
-See [Freeform edits and quarantine](/concepts/memory-provenance#freeform-edits-and-quarantine)
-for the tools that affect writes to `MEMORY.md` and `USER.md`.
+run keeps that run's taint.
 
 ## The write path
 

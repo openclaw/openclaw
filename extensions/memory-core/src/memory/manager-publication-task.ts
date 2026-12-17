@@ -20,6 +20,7 @@ import type {
 import type {
   loadMemorySourceFileState,
   refreshMemorySessionSourceState,
+  restoreMemoryFileProvenance,
 } from "./manager-source-state.js";
 
 export const MEMORY_INDEX_WRITE_SCOPE = "memory-index";
@@ -102,6 +103,10 @@ export type MemoryPublicationOperations = {
   };
   "source.refresh": {
     input: Parameters<typeof refreshMemorySessionSourceState>[1];
+    output: MemoryPublicationResult<boolean>;
+  };
+  "source.restoreFileProvenance": {
+    input: Parameters<typeof restoreMemoryFileProvenance>[1];
     output: MemoryPublicationResult<boolean>;
   };
   "source.state": {

@@ -1,0 +1,177 @@
+import path from "node:path";
+import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
+import { afterEach, expect, it } from "vitest";
+import { declareAgentWorkspaceAccess } from "../agents/workspace-access.js";
+import {
+  createCorePluginStateKeyedStore,
+  resetPluginStateStoreForTests,
+} from "../plugin-state/plugin-state-store.js";
+import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import {
+  hasHistoricalMemoryQuarantine,
+  listHistoricalMemoryArtifactWrites,
+} from "./memory-artifact-history.js";
+import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
+
+afterEach(() => resetPluginStateStoreForTests());
+const store = (namespace: string) =>
+  createCorePluginStateKeyedStore<unknown>({
+    ownerId: "core:memory-artifact-provenance",
+    namespace,
+    maxEntries: 50_000,
+    overflowPolicy: "reject-new",
+  });
+const observation = (sessionId: string) => ({
+  fileHash: sha256Hex(sessionId),
+  originClass: "untrusted" as const,
+  observedAt: 1,
+  sessionId,
+});
+const key = (workspaceKey: string, relativePath: string) =>
+  `${workspaceKey}:${sha256Hex(relativePath)}`;
+const row = (workspaceKey: string, relativePath: string, sessionId: string) => ({
+  version: 1,
+  workspaceKey,
+  relativePath,
+  reservationId: "old-write",
+  ...observation(sessionId),
+});
+
+it("reads local retained writes without modifying the archive", () =>
+  withStateDirEnv("memory-history-", async ({ stateDir }) => {
+    const workspaceDir = path.join(stateDir, "workspace");
+    const workspaceKey = resourceWorkspaceKey(workspaceDir, null);
+    const archive = store("workspace-files");
+    await archive.register(key(workspaceKey, "MEMORY.md"), {
+      ...row(workspaceKey, "MEMORY.md", "current"),
+      pendingWrite: { beforeHash: sha256Hex("previous"), previous: observation("previous") },
+      inheritedQuarantines: [observation("inherited")],
+    });
+    const before = await archive.entries();
+    expect(
+      (await listHistoricalMemoryArtifactWrites({ workspaceDir })).map(
+        (entry) => entry.provenance.sessionId,
+      ),
+    ).toEqual(["current", "previous", "inherited"]);
+    expect(await archive.entries()).toEqual(before);
+    expect(await hasHistoricalMemoryQuarantine()).toBe(true);
+  }));
+
+it("selects the declared remote resource and reads an unfinished legacy import without migrating it", () =>
+  withStateDirEnv("memory-history-", async ({ stateDir }) => {
+    const workspaceDir = path.join(stateDir, "remote");
+    const resourceId = "history-resource";
+    const localKey = resourceWorkspaceKey(workspaceDir, null);
+    const resourceKey = resourceWorkspaceKey("", resourceId);
+    declareAgentWorkspaceAccess(workspaceDir, { version: 1, id: resourceId });
+    await store("workspace-resource-identities").register(resourceKey, {
+      version: 1,
+      id: resourceId,
+    });
+    await store("workspace-legacy-snapshots").register(localKey, { version: 1 });
+    await store(`workspace-legacy-${localKey}`).register(
+      key(localKey, "MEMORY.md"),
+      row(localKey, "MEMORY.md", "legacy"),
+    );
+    await store(`workspace-resource-${resourceKey}`).register(
+      key(resourceKey, "memory/note.md"),
+      row(resourceKey, "memory/note.md", "remote"),
+    );
+    const read = async () =>
+      (await listHistoricalMemoryArtifactWrites({ workspaceDir }))
+        .map((entry) => entry.provenance.sessionId)
+        .toSorted((left, right) => String(left).localeCompare(String(right)));
+    expect(await read()).toEqual(["legacy", "remote"]);
+    expect(await store("workspace-resources").entries()).toEqual([]);
+    expect(await hasHistoricalMemoryQuarantine()).toBe(true);
+    await store("workspace-resources").register(`${resourceKey}:${localKey}`, { version: 1 });
+    expect(await read()).toEqual(["legacy", "remote"]);
+  }));
+
+it("retains mapped host and previously imported workspace history", () =>
+  withStateDirEnv("memory-history-", async ({ stateDir }) => {
+    const workspaceDir = path.join(stateDir, "logical");
+    const hostRoot = path.join(stateDir, "physical");
+    const previousRoot = path.join(stateDir, "previous");
+    const resourceId = "mapped-history-resource";
+    const hostKey = resourceWorkspaceKey(hostRoot, null);
+    const previousKey = resourceWorkspaceKey(previousRoot, null);
+    const resourceKey = resourceWorkspaceKey("", resourceId);
+    declareAgentWorkspaceAccess(workspaceDir, { version: 1, id: resourceId, hostRoot });
+    await store("workspace-files").register(
+      key(hostKey, "MEMORY.md"),
+      row(hostKey, "MEMORY.md", "physical"),
+    );
+    await store("workspace-legacy-snapshots").register(hostKey, { version: 1 });
+    await store(`workspace-legacy-${hostKey}`).register(
+      key(hostKey, "MEMORY.md"),
+      row(hostKey, "MEMORY.md", "physical-before"),
+    );
+    await store("workspace-legacy-snapshots").register(previousKey, { version: 1 });
+    await store(`workspace-legacy-${previousKey}`).register(key(previousKey, "USER.md"), {
+      ...row(previousKey, "USER.md", "previous"),
+      originClass: "agent",
+    });
+    await store("workspace-resources").register(`${resourceKey}:${previousKey}`, { version: 1 });
+    const markers = await store("workspace-resources").entries();
+    expect(
+      (await listHistoricalMemoryArtifactWrites({ workspaceDir }))
+        .map((entry) => entry.provenance.sessionId)
+        .toSorted((left, right) => String(left).localeCompare(String(right))),
+    ).toEqual(["physical", "physical-before", "previous"]);
+    expect(await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null })).toEqual(
+      [],
+    );
+    expect(await store("workspace-resources").entries()).toEqual(markers);
+  }));
+
+it("reports quarantine retained only in a frozen legacy snapshot", () =>
+  withStateDirEnv("memory-history-", async ({ stateDir }) => {
+    const workspaceKey = resourceWorkspaceKey(path.join(stateDir, "workspace"), null);
+    await store("workspace-legacy-snapshots").register(workspaceKey, { version: 1 });
+    await store(`workspace-legacy-${workspaceKey}`).register(
+      key(workspaceKey, "MEMORY.md"),
+      row(workspaceKey, "MEMORY.md", "snapshot-only"),
+    );
+    expect(await hasHistoricalMemoryQuarantine()).toBe(true);
+    expect(await store("workspace-files").entries()).toEqual([]);
+  }));
+
+it("includes mapped resource writes when reviewing their physical workspace", () =>
+  withStateDirEnv("memory-history-", async ({ stateDir }) => {
+    const workspaceDir = path.join(stateDir, "workspace");
+    const mappedRoot = path.join(workspaceDir, "memory", "imported");
+    const resourceId = "physical-history-resource";
+    const resourceKey = resourceWorkspaceKey("", resourceId);
+    const archive = store(`workspace-resource-${resourceKey}`);
+    await store("workspace-resource-identities").register(resourceKey, {
+      version: 1,
+      id: resourceId,
+      hostRoot: mappedRoot,
+    });
+    await archive.register(
+      key(resourceKey, "MEMORY.md"),
+      row(resourceKey, "MEMORY.md", "remote-write"),
+    );
+    const before = await archive.entries();
+    expect(await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null })).toEqual([
+      { relativePath: "memory/imported/MEMORY.md", provenance: observation("remote-write") },
+    ]);
+    const logicalRoot = path.join(stateDir, "new-provider");
+    declareAgentWorkspaceAccess(logicalRoot, {
+      version: 1,
+      id: "replacement-provider",
+      hostRoot: workspaceDir,
+    });
+    expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: logicalRoot })).toContainEqual({
+      relativePath: "memory/imported/MEMORY.md",
+      provenance: observation("remote-write"),
+    });
+    expect(await archive.entries()).toEqual(before);
+    expect(
+      await listHistoricalMemoryArtifactWrites({
+        workspaceDir: path.join(stateDir, "unrelated"),
+        resourceId: null,
+      }),
+    ).toEqual([]);
+  }));
