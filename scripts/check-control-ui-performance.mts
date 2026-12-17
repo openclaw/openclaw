@@ -20,6 +20,7 @@ import { limitsAreAdvisory, reportLimitViolations } from "./lib/check-limits.mts
 import { CONTROL_UI_LOCALE_ENTRIES } from "./lib/control-ui-i18n-config.ts";
 import {
   MERMAID_RENDERER_ASSET,
+  CONTROL_UI_LOCALE_SHARED,
   controlUiLocaleAssetIdentity,
 } from "./lib/control-ui-optional-assets.ts";
 import { isRecord } from "./lib/record-shared.mjs";
@@ -207,7 +208,12 @@ function collectControlUiLocaleAssetGroups(assets: Array<ReturnType<typeof readA
     group[identity.kind].push(asset);
     groups.set(identity.locale, group);
   }
-  return [...groups.values()];
+  const shared = groups.get(CONTROL_UI_LOCALE_SHARED)?.configHints ?? [];
+  groups.delete(CONTROL_UI_LOCALE_SHARED);
+  return [...groups.values()].map((group) => {
+    const download = [...group.base, ...group.configHints, ...shared];
+    return Object.assign(group, { gzipBytes: summarizeAssets(download).gzipBytes });
+  });
 }
 
 export function collectControlUiPerformanceMetrics(distDir: string) {
@@ -317,7 +323,8 @@ function collectControlUiPerformanceBudgetChecks(
     [
       "locale catalog JS assets",
       metrics.localeCatalogs.length,
-      CONTROL_UI_LOCALE_ENTRIES.length * 2,
+      // One base and one config-hint asset per locale, plus the shared config-hint keys.
+      CONTROL_UI_LOCALE_ENTRIES.length * 2 + 1,
       "count",
     ],
     [
@@ -342,7 +349,7 @@ function collectControlUiPerformanceBudgetChecks(
   for (const group of localeGroups) {
     checks.push([
       `${group.locale} locale catalog pair JS gzip`,
-      summarizeAssets([...group.base, ...group.configHints]).gzipBytes,
+      group.gzipBytes,
       CONTROL_UI_LOCALE_GZIP_BYTES,
       "bytes",
     ]);
@@ -619,24 +626,17 @@ export function formatControlUiPerformanceReport(
   if (metrics.localeCatalogs.length > 0) {
     const localeGroups = collectControlUiLocaleAssetGroups(metrics.localeCatalogs);
     const largestLocalePair = localeGroups.toSorted(
-      (left, right) =>
-        summarizeAssets([...right.base, ...right.configHints]).gzipBytes -
-          summarizeAssets([...left.base, ...left.configHints]).gzipBytes ||
-        left.locale.localeCompare(right.locale),
+      (left, right) => right.gzipBytes - left.gzipBytes || left.locale.localeCompare(right.locale),
     )[0]!;
-    const largestLocalePairSummary = summarizeAssets([
-      ...largestLocalePair.base,
-      ...largestLocalePair.configHints,
-    ]);
     lines.push(
-      `  locale catalog JS: ${formatAssetSummary(summarizeAssets(metrics.localeCatalogs))} (largest pair: ${largestLocalePair.locale}, ${formatControlUiPerformanceBytes(largestLocalePairSummary.gzipBytes)} gzip; limits: 1 base + 1 config-hint asset per locale, ${formatControlUiPerformanceBytes(CONTROL_UI_LOCALE_GZIP_BYTES)} combined; forbidden at startup)`,
+      `  locale catalog JS: ${formatAssetSummary(summarizeAssets(metrics.localeCatalogs))} (largest pair: ${largestLocalePair.locale}, ${formatControlUiPerformanceBytes(largestLocalePair.gzipBytes)} gzip; limits: 1 base + 1 config-hint asset per locale plus shared config-hint keys, ${formatControlUiPerformanceBytes(CONTROL_UI_LOCALE_GZIP_BYTES)} combined; forbidden at startup)`,
     );
     for (const group of localeGroups.toSorted((left, right) =>
       left.locale.localeCompare(right.locale),
     )) {
       const baseBytes = summarizeAssets(group.base).gzipBytes;
-      const configHintBytes = summarizeAssets(group.configHints).gzipBytes;
-      const pairBytes = baseBytes + configHintBytes;
+      const pairBytes = group.gzipBytes;
+      const configHintBytes = pairBytes - baseBytes;
       lines.push(
         `    ${group.locale}: ${pairBytes} B gzip (base ${baseBytes} B + config hints ${configHintBytes} B; cap ${CONTROL_UI_LOCALE_GZIP_BYTES} B; headroom ${CONTROL_UI_LOCALE_GZIP_BYTES - pairBytes} B)`,
       );
