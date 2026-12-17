@@ -24,6 +24,7 @@ import { dropPostgresTestSchemas } from "../../infra/postgres-sync/schema-cleanu
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import type { SqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import * as workerStore from "../../infra/sqlite-worker-store.js";
+import * as cancellationPublisher from "../../sessions/terminal-cancellation-save.js";
 import * as detachedOwner from "../../shared/detached-async-context.js";
 import * as queueOwner from "../../shared/store-writer-queue.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../../state/openclaw-agent-db-lifecycle.js";
@@ -40,6 +41,7 @@ import { trajectoryRuntimeRetentionState } from "../../trajectory/runtime-retent
 import { createSqliteTrajectoryRuntimeSink } from "../../trajectory/runtime-store-writer.js";
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
 import { closeProvider, listenProvider } from "../gateway-provider-fixture.test-support.js";
+import * as sessionReadOwner from "../session-utils-store-worker.js";
 import { startGatewayWithClient, disconnectGatewayClient } from "../test-helpers.e2e.js";
 import { buildMockOpenAiResponsesProvider } from "../test-openai-responses-model.js";
 
@@ -50,6 +52,10 @@ it
   .skipIf(!connectionString)
   .for([
     "provider-and-append-attribution",
+    "selection-current",
+    "selection-shared",
+    "selection-writer",
+    "selection-revision",
     "scoped-aborted",
     "scoped-no-result",
     "scoped-release-error",
@@ -84,6 +90,8 @@ it
       mode === "trajectory-nested" ||
       mode === "trajectory-same-session" ||
       mode === "trajectory-maintenance";
+    const selectionMode = mode.startsWith("selection-");
+    const selectionRefusal = mode === "selection-writer" || mode === "selection-revision";
     const fallbackMode = mode.startsWith("fallback-");
     const fallbackOwnerMode = mode === "fallback-owner-activity" || mode === "fallback-owner-queue";
     const unconfirmed =
@@ -181,6 +189,13 @@ it
     let armPreviewFailure: (() => Promise<void>) | undefined;
     let previewFaultArmed = false;
     const terminalScope = new AsyncLocalStorage<boolean>();
+    const selectionScope = new AsyncLocalStorage<boolean>();
+    const selectionRead = createDeferred();
+    let selectionReads = 0;
+    let selectionPublications = 0;
+    let selectionObserved:
+      | { sessionId: string; writer: string | undefined; revision: string | undefined }
+      | undefined;
     const retentionScope = new AsyncLocalStorage<boolean>();
     const nestedTrajectoryScope = new AsyncLocalStorage<boolean>();
     const trajectoryWriteScope = new AsyncLocalStorage<boolean>();
@@ -202,6 +217,72 @@ it
       timing: NonNullable<Parameters<typeof agentWriteOwner.runOpenClawAgentWorkerWrite>[2]>;
     }> = [];
     using probes = new DisposableStack();
+    const capturePublication = cancellationPublisher.captureRpcCancellationPublication;
+    probes.use(
+      vi
+        .spyOn(cancellationPublisher, "captureRpcCancellationPublication")
+        .mockImplementation((...args) => {
+          const publish = capturePublication(...args);
+          if (!selectionMode || args[1] !== runId || !publish) {
+            return publish;
+          }
+          return (emit) =>
+            publish(() => {
+              selectionPublications++;
+              return selectionScope.run(true, emit);
+            });
+        }),
+    );
+    const loadEntry = sessionReadOwner.loadGatewaySessionEntryReadOnlyInWorker;
+    probes.use(
+      vi
+        .spyOn(sessionReadOwner, "loadGatewaySessionEntryReadOnlyInWorker")
+        .mockImplementation(async (...args) => {
+          const observeSelection =
+            selectionMode && selectionScope.getStore() === true && args[0].key === target;
+          let loaded = await loadEntry(...args);
+          if (!observeSelection || selectionReads > 0) {
+            return loaded;
+          }
+          expect(loaded.entry?.lifecycleRunId).toBe(runId);
+          expect(loaded.entry?.activeWriterRunId).toBe(runId);
+          selectionReads++;
+          if (selectionRefusal || mode === "selection-shared") {
+            await entryOwner.patchSessionEntryCore(
+              { agentId: "main", sessionKey: target, storePath: loaded.storePath },
+              () =>
+                mode === "selection-writer"
+                  ? {
+                      lifecycleRunId: "selection-successor",
+                      activeWriterRunId: "selection-successor",
+                    }
+                  : mode === "selection-revision"
+                    ? { lifecycleRevision: "selection-successor-revision" }
+                    : {
+                        publicShare: {
+                          id: "synthetic-initial-share",
+                          sessionId: loaded.entry!.sessionId,
+                          createdAt: 1,
+                        },
+                      },
+            );
+            loaded = await loadEntry(...args);
+          }
+          if (!loaded.entry) {
+            throw new Error("Initial cancellation selection lost its test row");
+          }
+          selectionObserved = {
+            sessionId: loaded.entry.sessionId,
+            writer: loaded.entry.activeWriterRunId,
+            revision: loaded.entry.lifecycleRevision,
+          };
+          await annotate(
+            JSON.stringify({ mode, phase: "initial-cancellation-selected", ...selectionObserved }),
+          );
+          selectionRead.resolve();
+          return loaded;
+        }),
+    );
     const queueTasks = new WeakMap<object, { label: string; callers: string[] }>();
     const runQueue = queueOwner.runQueuedStoreWrite;
     probes.use(
@@ -1085,8 +1166,59 @@ it
         signal,
       );
     }
-    await withinTest(Promise.all([abort.promise, selectedStream.closed, entered.promise]), signal);
+    await withinTest(
+      Promise.all([
+        abort.promise,
+        selectedStream.closed,
+        selectionMode
+          ? awaitGateBeforeSettlement(
+              selectionRead.promise,
+              stop,
+              "Stop settled before the initial cancellation selection was observed",
+            )
+          : entered.promise,
+      ]),
+      signal,
+    );
     stream.checkClosed();
+    if (selectionMode) {
+      expect(selectionPublications).toBe(1);
+      expect(selectionReads).toBe(1);
+      expect(selectionObserved?.sessionId).toBe(a);
+    }
+    if (selectionRefusal) {
+      await expect(stop).rejects.toMatchObject({ code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" });
+      expect(replied).toBe(false);
+      expect(committed).toEqual([]);
+      const saved = await row();
+      const identity = await observe(
+        async (c) =>
+          (
+            await c.query<{ writer: string | null; revision: string | null }>(
+              `SELECT entry_json::jsonb->>'activeWriterRunId' AS writer,entry_json::jsonb->>'lifecycleRevision' AS revision FROM ${schema}.session_nodes WHERE session_key=$1 AND current_session_id=$2`,
+              [target, a],
+            )
+          ).rows[0]!,
+      );
+      expect(identity).toEqual({
+        writer: selectionObserved?.writer ?? null,
+        revision: selectionObserved?.revision ?? null,
+      });
+      expect(saved.run).not.toBe(runId);
+      expect(saved.status).not.toBe("killed");
+      await annotate(
+        JSON.stringify({
+          mode,
+          phase: "stale-initial-selection-refused",
+          runId,
+          a,
+          saved,
+          identity,
+          committed,
+        }),
+      );
+      return;
+    }
     if (fallbackMode) {
       await annotate(JSON.stringify({ mode, phase: "fallback-read-observed" }));
       expect(fallbackActivityReads).toBe(1);

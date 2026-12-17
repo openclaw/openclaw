@@ -140,7 +140,6 @@ export function captureTerminalCancellationTarget(
     !owner ||
     !source ||
     !entry ||
-    !isUnsharedTerminalTarget(entry) ||
     typeof source.databaseIdentity !== "string" ||
     !source.databaseBirthtime ||
     source.path !== owner.path ||
@@ -149,10 +148,6 @@ export function captureTerminalCancellationTarget(
     selection.canonicalKey !== owner.sessionKey ||
     selection.storeKeys.length !== 1 ||
     selection.storeKeys[0] !== owner.sessionKey ||
-    entry.sessionId !== owner.sessionId ||
-    entry.lifecycleRevision !== owner.lifecycleRevision ||
-    entry.activeWriterRunId !== owner.runId ||
-    entry.lifecycleRunId !== owner.runId ||
     event.runId !== owner.runId ||
     event.sessionId !== owner.sessionId ||
     event.lifecycleGeneration !== owner.lifecycleGeneration ||
@@ -164,6 +159,15 @@ export function captureTerminalCancellationTarget(
     return undefined;
   }
   owner.assertCurrent();
+  if (
+    entry.sessionId !== owner.sessionId ||
+    entry.lifecycleRevision !== owner.lifecycleRevision ||
+    entry.activeWriterRunId !== owner.runId ||
+    entry.lifecycleRunId !== owner.runId
+  ) {
+    throw new Error("Terminal cancellation target changed before selection");
+  }
+  const allowSessionWrite = isUnsharedTerminalTarget(entry);
   return (
     operation: SessionEntryPatchOperation,
     readOriginalActivity: () => Promise<number | undefined>,
@@ -182,7 +186,7 @@ export function captureTerminalCancellationTarget(
       ...owner,
       source: Object.freeze({ ...source }),
       readOriginalActivity,
-      allowSessionWrite: options?.allowSessionWrite,
+      allowSessionWrite: allowSessionWrite ? options?.allowSessionWrite : false,
     });
   };
 }
