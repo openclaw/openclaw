@@ -135,16 +135,16 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
     base: {
       ...buzzSetupPlugin,
       threading: {
-        threadAddressing:"message",
-        operations:{
-          reply:{
-            action:"send",
-            resolveTarget:({target,threadId,replyTo})=>{
-              if(!threadId) {
+        threadAddressing: "message",
+        operations: {
+          reply: {
+            action: "send",
+            resolveTarget: ({ target, threadId, replyTo }) => {
+              if (!threadId) {
                 throw new Error("Use --thread-id with the root Buzz event ID in this room.");
               }
-              assertBuzzEventIds(threadId,replyTo);
-              return {target,threadId};
+              assertBuzzEventIds(threadId, replyTo);
+              return { target, threadId };
             },
           },
         },
@@ -216,7 +216,7 @@ export const buzzPlugin = createChatChannelPlugin<ResolvedBuzzAccount, BuzzProbe
           });
           return buildThreadAwareOutboundSessionRoute({
             route: baseRoute,
-            precedence:["threadId","replyToId","currentSession"],
+            precedence: ["threadId", "replyToId", "currentSession"],
             replyToId,
             threadId,
             currentSessionKey,

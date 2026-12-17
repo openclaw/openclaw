@@ -56,20 +56,23 @@ export interface BuzzInboundMessage {
 
 function markerTagValue(event: Event, marker: string): string | undefined | null {
   let id: string | undefined;
-  for(const tag of event.tags) {
+  for (const tag of event.tags) {
     if (tag[0] !== "e" || tag[3] !== marker) {
       continue;
     }
     if (!tag[1] || !isHex32(tag[1]) || (id && id !== tag[1])) {
       return null;
     }
-    id=tag[1];
+    id = tag[1];
   }
   return id;
 }
 
-export function assertBuzzEventIds(threadId?:string,replyToId?:string) {
-  if ((threadId !== undefined && !isHex32(threadId)) || (replyToId !== undefined && !isHex32(replyToId))) {
+export function assertBuzzEventIds(threadId?: string, replyToId?: string) {
+  if (
+    (threadId !== undefined && !isHex32(threadId)) ||
+    (replyToId !== undefined && !isHex32(replyToId))
+  ) {
     throw new Error("Use 64 lowercase hex characters for each Buzz event ID.");
   }
 }
@@ -274,7 +277,7 @@ export function buildBuzzMessageTags(params: {
   replyToId?: string;
   mentionedPubkeys?: readonly string[];
 }): string[][] {
-  assertBuzzEventIds(params.threadId,params.replyToId);
+  assertBuzzEventIds(params.threadId, params.replyToId);
   const tags: string[][] = [["h", params.channelId]];
   const parentId = params.replyToId ?? params.threadId;
   if (params.threadId && parentId !== params.threadId) {

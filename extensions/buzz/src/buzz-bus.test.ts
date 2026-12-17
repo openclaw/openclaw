@@ -83,16 +83,24 @@ describe("Buzz message events", () => {
 });
 
 describe("Buzz mention delivery", () => {
-  it("does not post or flatten malformed thread references",async ()=>{
-    const valid="a".repeat(64);
-    for(const markers of [
-      [["e","invalid","","root"]],
-      [["e",valid,"","root"],["e","b".repeat(64),"","root"]],
-      [["e",valid,"","root"],["e","","","reply"]],
+  it("does not post or flatten malformed thread references", async () => {
+    const valid = "a".repeat(64);
+    for (const markers of [
+      [["e", "invalid", "", "root"]],
+      [
+        ["e", valid, "", "root"],
+        ["e", "b".repeat(64), "", "root"],
+      ],
+      [
+        ["e", valid, "", "root"],
+        ["e", "", "", "reply"],
+      ],
     ]) {
-      expect(parseBuzzMessageEvent(senderMessage("Reply",{tags:[["h",CHANNEL_ID],...markers]}))).toBeNull();
+      expect(
+        parseBuzzMessageEvent(senderMessage("Reply", { tags: [["h", CHANNEL_ID], ...markers] })),
+      ).toBeNull();
     }
-    await expect(sendTestTextOneShot({threadId:"invalid"})).rejects.toThrow(/Buzz event ID/);
+    await expect(sendTestTextOneShot({ threadId: "invalid" })).rejects.toThrow(/Buzz event ID/);
     expect(relayMocks.publish).not.toHaveBeenCalled();
   });
 
