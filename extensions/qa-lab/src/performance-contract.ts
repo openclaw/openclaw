@@ -624,10 +624,6 @@ export function validateQaPerformanceSampleMeasurements(
   return reasons;
 }
 
-export function validateQaPerformanceReport(value: unknown): QaPerformanceReport {
-  return evaluateQaPerformanceReport(reportSchema.parse(value));
-}
-
 export function evaluateQaPerformanceReport(report: QaPerformanceReport): QaPerformanceReport {
   const parsed = reportSchema.safeParse(report);
   if (!parsed.success) {
