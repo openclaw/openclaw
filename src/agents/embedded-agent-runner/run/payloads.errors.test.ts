@@ -461,7 +461,7 @@ describe("buildEmbeddedRunPayloads", () => {
           },
         ],
       }),
-      text: "LLM request timed out.",
+      text: "LLM request timed out.\n\nError details: Timeout stage and duration were not reported.",
       absent: ["Need answer concise", "[[reply_to_current]]"],
     },
     {
@@ -489,7 +489,7 @@ describe("buildEmbeddedRunPayloads", () => {
         ],
       }),
       reasoningLevel: "on",
-      text: "LLM request timed out.",
+      text: "LLM request timed out.\n\nError details: Timeout stage and duration were not reported.",
       absent: ["partial hidden reasoning", "partial answer that should not leak"],
     },
   ])("$name", ({ name: _name, text, absent, ...params }) => {
