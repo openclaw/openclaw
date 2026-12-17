@@ -4,6 +4,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { WorktreeRepositoryError } from "../agents/worktrees/errors.js";
 import { GitCommandTimeoutError } from "./git-exec.js";
 import {
+  WORKSPACE_GIT_INPUT_REFUSED,
   GIT_WORKER_HOST_BATCH_LIMIT,
   type GitWorkerEffect,
   type GitWorkerEffects,
@@ -13,6 +14,7 @@ import {
   type GitWorkerHostBatch,
   type GitWorkerHostRequest,
   type GitWorkerReply,
+  type WorkspaceGitCommand,
 } from "./git-worker-contract.js";
 import type { WorkerTaskChannel } from "./worker-task-server.js";
 import { ownedWorkerBytes } from "./worker-transfer-bytes.js";
@@ -26,6 +28,7 @@ type PendingHostRequest = {
 type GitWorkerContext = {
   channel: WorkerTaskChannel;
   filesystemRefs: string | undefined;
+  workspaceGitBroker?: true;
   pending: PendingHostRequest[];
   drain?: Promise<void>;
   closed: boolean;
@@ -67,6 +70,10 @@ export function hasGitWorkerContext(): boolean {
   return context.getStore() !== undefined;
 }
 
+export function usesWorkspaceGitBroker(): boolean {
+  return context.getStore()?.workspaceGitBroker === true;
+}
+
 export function gitFilesystemEnvironmentRevision(): string | undefined {
   return context.getStore()?.filesystemRefs;
 }
@@ -79,8 +86,15 @@ export async function withGitWorkerContext<T>(
   channel: WorkerTaskChannel,
   operation: () => Promise<T>,
   filesystemRefs?: string,
+  workspaceGitBroker?: true,
 ): Promise<T> {
-  const state: GitWorkerContext = { channel, filesystemRefs, pending: [], closed: false };
+  const state: GitWorkerContext = {
+    channel,
+    filesystemRefs,
+    workspaceGitBroker,
+    pending: [],
+    closed: false,
+  };
   return await context.run(state, async () => {
     try {
       return await operation();
@@ -109,6 +123,11 @@ async function requestHost(request: GitWorkerHostRequest): Promise<unknown> {
     const input = Uint8Array.from(request.input.options.input);
     request.input.options.input = input;
     transfers.push(input.buffer);
+  }
+  if (request.type === "git.workspace" && "input" in request.input && request.input.input) {
+    const bytes = Uint8Array.from(request.input.input);
+    request.input.input = bytes;
+    transfers.push(bytes.buffer);
   }
   return await new Promise((resolve, reject) => {
     state.pending.push({ request, transfers, resolve, reject });
@@ -165,6 +184,18 @@ export async function requestGitWorkerCommand<K extends keyof GitWorkerGitComman
 ): Promise<GitWorkerGitCommands[K]["output"]> {
   // SAFETY: The command discriminant binds this private host response to its declared output.
   return (await requestHost(command)) as GitWorkerGitCommands[K]["output"];
+}
+
+export function requestWorkspaceGit(input: WorkspaceGitCommand) {
+  return requestGitWorkerCommand<"git.workspace">({ type: "git.workspace", input });
+}
+
+export function captureWorkspaceGitInputRefusal(): () => void {
+  const state = context.getStore();
+  if (!state?.workspaceGitBroker) {
+    throw new Error("Workspace Git input requires its worker host");
+  }
+  return () => state.channel.notify(WORKSPACE_GIT_INPUT_REFUSED);
 }
 
 export async function requestGitWorkerEffect<K extends keyof GitWorkerEffects>(
