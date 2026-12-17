@@ -132,12 +132,12 @@ describe("patchSessionRows", () => {
         await h.action({ kind: "move-to-group", category: "Projects" }, rows, false);
       }
       expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
-        { targets: [filingTarget(rows[0]!)], patch: { category: "Projects" } },
+        { targets: [sessionTarget(rows[0]!)], patch: { category: "Projects" } },
         {
           targets: rows.slice(1, 3).map(filingTarget),
           patch: { category: "Projects", sidebarRoot: true },
         },
-        { targets: rows.slice(3).map(filingTarget), patch: { category: "Projects" } },
+        { targets: rows.slice(3).map(sessionTarget), patch: { category: "Projects" } },
       ]);
       expect(h.publishSessionMutationError).not.toHaveBeenCalled();
     },
@@ -155,7 +155,7 @@ describe("patchSessionRows", () => {
     );
     expect(h.pruneSidebarSessionEntry.mock.calls).toEqual([[placed.key], [moved.key]]);
     expect(h.request.mock.calls.map(([, params]) => params)).toEqual([
-      { targets: [filingTarget(moved), filingTarget(rejected)], patch: { category: "Planning" } },
+      { targets: [sessionTarget(moved), sessionTarget(rejected)], patch: { category: "Planning" } },
     ]);
   });
 

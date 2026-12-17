@@ -199,7 +199,7 @@ export async function patchSessionRows(
         key: row.key,
         agentId: resolveUiSessionRowAgentId(row, scope.selectedAgentId),
         ...(row.sessionId ? { expectedSessionId: row.sessionId } : {}),
-        ...(patch.category !== undefined ? expectedSessionPlacement(row) : {}),
+        ...(patch.sidebarRoot === true ? expectedSessionPlacement(row) : {}),
         ...(patch.archived === true ? row.archiveGuard : {}),
       })),
       patch,

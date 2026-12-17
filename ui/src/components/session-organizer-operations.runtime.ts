@@ -213,6 +213,12 @@ function needsGroupPromotion(session: SessionActionRow): boolean {
   );
 }
 
+function groupAssignment(session: SessionActionRow, category: string | null) {
+  return needsGroupPromotion(session)
+    ? { category, sidebarRoot: true as const, ...expectedSessionPlacement(session) }
+    : { category };
+}
+
 async function moveSessionRowsToCategory(
   deps: SessionActionHost,
   rows: readonly SidebarRecentSession[],
@@ -402,17 +408,9 @@ export async function createSessionGroup(
   if (sessions.length > 0) {
     if (sessions.length === 1) {
       const session = sessions[0]!;
-      return patchSession(
-        deps,
-        session,
-        {
-          ...expectedSessionPlacement(session),
-          category: name,
-          ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}),
-        },
-        scope,
-        { onConfirmed: () => deps.pruneSidebarSessionEntry(session.key) },
-      );
+      return patchSession(deps, session, groupAssignment(session, name), scope, {
+        onConfirmed: () => deps.pruneSidebarSessionEntry(session.key),
+      });
     }
     const successful = await moveSessionRowsToCategory(deps, sessions, name, scope);
     if (!successful) {
@@ -458,17 +456,9 @@ export async function assignSessionCategory(
     unpin?.();
     return "completed";
   }
-  return patchSession(
-    deps,
-    currentSession,
-    {
-      ...expectedSessionPlacement(session),
-      category,
-      ...(needsGroupPromotion(session) ? { sidebarRoot: true } : {}),
-    },
-    scope,
-    { onConfirmed: unpin },
-  );
+  return patchSession(deps, currentSession, groupAssignment(session, category), scope, {
+    onConfirmed: unpin,
+  });
 }
 
 export async function createChildSession(

@@ -38,17 +38,7 @@ describe("sessions page new group", () => {
   const group = "Client work";
   const row = { key, sessionId, kind: "direct" as const, archived: false };
   const identity = { agentId: undefined, expectedSessionId: sessionId };
-  const assignment = [
-    key,
-    {
-      category: group,
-      expectedSidebarRoot: false,
-      expectedSidebarParentKey: null,
-      expectedArchived: false,
-      expectedCategory: null,
-    },
-    identity,
-  ];
+  const assignment = [key, { category: group }, identity];
   async function mount(groupsCreate: () => Promise<SessionGroupMutationResult>) {
     const sessions = createSessions({
       groupsCreate: vi.fn(groupsCreate),

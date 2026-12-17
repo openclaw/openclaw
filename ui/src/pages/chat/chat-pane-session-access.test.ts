@@ -227,13 +227,7 @@ describe("chat pane session access", () => {
         expect(groupsCreate).toHaveBeenCalledWith("Unsent group");
         expect(patch).toHaveBeenCalledWith(
           row.key,
-          {
-            expectedSidebarRoot: false,
-            expectedSidebarParentKey: null,
-            expectedArchived: false,
-            expectedCategory: null,
-            category: "Unsent group",
-          },
+          { category: "Unsent group" },
           { agentId: "main", expectedSessionId: row.sessionId },
         );
 

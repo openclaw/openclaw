@@ -57,10 +57,9 @@ export function createSessionGroups(host: {
 
   function assignmentPatch(session: GatewaySessionRow, category: string | null): SessionPatch {
     return {
-      ...expectedSessionPlacement(session),
       category,
       ...(!isSubagentSessionKey(session.key) && !isPinnableUiSessionRow(session)
-        ? { sidebarRoot: true }
+        ? { ...expectedSessionPlacement(session), sidebarRoot: true }
         : {}),
     };
   }
