@@ -628,12 +628,24 @@ describe("sidebar session feedback", () => {
     expect(list).toHaveBeenCalledTimes(3);
   });
 
-  it("continues past a new chat only after it nests under a collapsed project", async () => {
+  it("continues past a collapsed project and category without renewing the worker allowance", async () => {
     const { sidebar, list, visible, children, describeWorker } = await mountPagedSidebar();
     const pending = createDeferred<{ session: GatewaySessionRow }>();
     describeWorker.mockReturnValueOnce(pending.promise);
     const older = { key: "agent:main:older", kind: "direct" as const };
-    list.mockResolvedValueOnce(page([child], 1)).mockResolvedValue(page([older]));
+    const hidden = Array.from({ length: SIDEBAR_SESSION_PAGE_SIZE }, (_, i) => ({
+      ...child,
+      key: child.key + i,
+      spawnedBy: worker.key + i,
+    }));
+    sidebar.sessionOrganizer.toggleSection("category:Work");
+    list
+      .mockResolvedValueOnce(page([child], 1))
+      .mockResolvedValueOnce(page(hidden, hidden.length + 1))
+      .mockResolvedValueOnce(
+        page([{ ...older, key: "agent:main:work", category: "Work" }], hidden.length + 2),
+      )
+      .mockResolvedValue(page([older]));
     const loading = sidebar.loadMoreSidebarSessions();
     try {
       await vi.waitFor(() => expect(describeWorker).toHaveBeenCalledOnce());
@@ -644,6 +656,8 @@ describe("sidebar session feedback", () => {
     await loading;
     await vi.waitFor(() => expect(children()).toContain(child.key));
     expect(visible()).toContain(older.key);
+    expect(describeWorker).toHaveBeenCalledTimes(SIDEBAR_SESSION_PAGE_SIZE);
+    expect(list.mock.lastCall?.[0]?.offset).toBe(hidden.length + 2);
   });
 
   it("keeps an older chat visible through pages of scheduled jobs", async () => {

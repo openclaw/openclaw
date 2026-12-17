@@ -33,11 +33,12 @@ export async function loadMoreSidebarSessions(
 ): Promise<void> {
   const grouping = host.effectiveSessionsGrouping();
   const initial = host.getSessionNavigationState();
-  let rows = host.selectedAgentSessionRows(initial);
-  const visibleTree = () => host.sessionProjection.visibleTree(rows, host);
+  const initialRows = host.selectedAgentSessionRows(initial);
+  const visibleTree = () =>
+    host.sessionProjection.visibleTree(host.visibleSessionRowsInOrder(), host);
   const previousKeys = new Set(visibleTree().map((row) => row.key));
   const previousGroups = new Map(
-    host.zonedVisibleSections(rows).sections.map((group) => [group.id, group]),
+    host.zonedVisibleSections(initialRows).sections.map((group) => [group.id, group]),
   );
   const awaiting = new Map<string, number>();
   for (let first = true; ; first = false) {
@@ -46,37 +47,33 @@ export async function loadMoreSidebarSessions(
       return;
     }
     const navigation = host.getSessionNavigationState();
-    rows = host.selectedAgentSessionRows(navigation);
+    const rows = host.selectedAgentSessionRows(navigation);
     const pending = host.sessionData.sidebarContinuation?.pendingLineage;
     if (pending?.size) {
       const held = new Set(initial.visibleSessionRows.map((row) => row.key));
-      const added = navigation.visibleSessionRows.filter(
-        ({ key }) => pending.has(key) && !held.has(key),
-      );
-      if (added.length) {
-        for (const section of groupSidebarSessionRows(
-          added.map((row) => navigation.toSidebarSession(row)),
-          { grouping },
-        )) {
+      const added = navigation.visibleSessionRows
+        .filter(({ key }) => pending.has(key) && !held.has(key))
+        .map((row) => navigation.toSidebarSession(row));
+      for (const section of groupSidebarSessionRows(added, { grouping })) {
+        if (section.rows.length) {
           awaiting.set(section.id, section.rows.length);
         }
-        break;
       }
     }
-    if (!more || visibleTree().some((row) => !previousKeys.has(row.key))) {
-      break;
+    for (const group of host.zonedVisibleSections(rows).sections) {
+      const previousGroup = previousGroups.get(group.id);
+      const total = group.totalRowCount + (awaiting.get(group.id) ?? 0);
+      if (
+        group.visibleRowCount > 0 &&
+        total >
+          Math.max(group.visibleRowCount, group.visibleLimit, previousGroup?.totalRowCount ?? 0) &&
+        (!previousGroup || group.visibleLimit === previousGroup.visibleLimit)
+      ) {
+        host.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+      }
     }
-  }
-  for (const group of host.zonedVisibleSections(rows).sections) {
-    const previousGroup = previousGroups.get(group.id);
-    const total = group.totalRowCount + (awaiting.get(group.id) ?? 0);
-    if (
-      group.visibleRowCount > 0 &&
-      total >
-        Math.max(group.visibleRowCount, group.visibleLimit, previousGroup?.totalRowCount ?? 0) &&
-      (!previousGroup || group.visibleLimit === previousGroup.visibleLimit)
-    ) {
-      host.setVisibleSessionLimit(group.id, group.visibleLimit + SIDEBAR_SESSION_PAGE_SIZE);
+    if (!more || awaiting.size || visibleTree().some((row) => !previousKeys.has(row.key))) {
+      return;
     }
   }
 }
@@ -273,10 +270,8 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       } else {
         await sessions.refreshList({ ...scope, append: true });
       }
-      const canScan = () =>
-        (snapshot.pagination ?? snapshot.result)?.hasMore === true &&
-        [...deferred].every((key) => placed.has(key));
-      if (pendingLineage.size && canScan() && !snapshot.error) {
+      const hasNextPage = () => (snapshot.pagination ?? snapshot.result)?.hasMore === true;
+      if (pendingLineage.size && hasNextPage() && !snapshot.error) {
         await new Promise<void>((resolve) => {
           resumeScan = resolve;
           entry.publish();
@@ -292,7 +287,7 @@ function openSidebarContinuation(owner: SessionDataOwner, restore: boolean) {
       ) {
         return undefined;
       }
-      return canScan();
+      return hasNextPage();
     },
     dispose() {
       resumeScan?.();
