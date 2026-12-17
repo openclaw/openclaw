@@ -52,7 +52,7 @@ export function withoutTelegramDmTopicMarker(message: Message): Message {
   }
   // The state store rejects symbol keys. Keep the live marker for later routing
   // and persist the topic only in the message's thread binding.
-  const copy: Message & AdoptedDmTopicCarrier = { ...message };
+  const copy = { ...message };
   delete copy[ADOPTED_DM_THREAD_ID];
   return copy;
 }
