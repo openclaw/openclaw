@@ -20,6 +20,7 @@ import { resolveUiConfiguredMainKey } from "../../lib/sessions/session-key.ts";
 import { resolveChatAgentIdentity } from "./chat-agent-id.ts";
 import {
   canLoadChatBranches,
+  chatBranchesScopeKey,
   displayedChatSessionBranches,
   getChatBranchesQueryState,
   loadChatBranches,
@@ -90,14 +91,12 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     }
   };
   private readonly onHeaderDetails = (source: HTMLElement) => {
-    if (
-      this.state &&
-      getChatBranchesQueryState(this.state).status === "idle" &&
-      canLoadChatBranches(this.state)
-    ) {
-      void loadChatBranches(this.state);
-    }
     this.headerDetailsRef.value?.open(source);
+  };
+  protected readonly onHeaderVersionsRetry = () => {
+    if (this.state) {
+      void loadChatBranches(this.state, { retry: true });
+    }
   };
   private readonly onHeaderCommandPalette = () =>
     window.dispatchEvent(new Event(COMMAND_PALETTE_OPEN_EVENT));
@@ -467,7 +466,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
     const hasVersions =
       branchQuery?.status === "ready"
         ? displayedChatSessionBranches(this.state!).length > 1
-        : cachedChrome?.hasVersions;
+        : cachedChrome?.hasVersions || undefined;
     if (!catalog && row && !cachedPending && this.state?.client?.recoveryScopeReady) {
       this.cacheSessionState({
         chrome: {
@@ -548,24 +547,14 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       branches: this.state ? displayedChatSessionBranches(this.state) : [],
       branchSwitchDisabledReason: headerAccess.branchSwitchDisabledReason,
       mobileVersions:
-        this.state && branchQuery && branchQuery.status !== "idle"
+        this.state && branchQuery
           ? {
-              scopeKey: JSON.stringify([
-                this.connectionGeneration,
-                resolveChatAgentIdentity(this.state, this.context)?.id,
-                key,
-              ]),
+              scopeKey: chatBranchesScopeKey(this.state) ?? "",
               branches: displayedChatSessionBranches(this.state),
-              query: branchQuery,
+              query: branchQuery.status === "idle" ? { status: "loading" } : branchQuery,
               branchSwitchDisabledReason: headerAccess.branchSwitchDisabledReason,
               onBranchSelect,
-              onRetry: canLoadChatBranches(this.state)
-                ? () => {
-                    if (this.state) {
-                      void loadChatBranches(this.state);
-                    }
-                  }
-                : undefined,
+              onRetry: canLoadChatBranches(this.state) ? this.onHeaderVersionsRetry : undefined,
             }
           : undefined,
       platform: headerState.platform,
@@ -673,6 +662,9 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
       onCommitRename: () => this.commitHeaderRename(),
       onCancelRename: () => this.cancelHeaderRename(),
       onMenuOpenChange: (open) => {
+        if (!open) {
+          this.onHeaderVersionsOpenChange(false);
+        }
         if (open && row) {
           void this.loadHeaderMenuData(row, agentWorkspace, workspaceGit);
         }
@@ -685,6 +677,7 @@ export abstract class ChatPaneHeader extends ChatPaneDiscussion {
           pathname: pathForAgentPanel(agentId, null, this.context.basePath),
         }),
       onBranchSelect,
+      onVersionsOpenChange: this.onHeaderVersionsOpenChange,
       onOpenSplitView,
       onSplitDown: this.onSplitDown,
       onSplitRight: this.onSplitRight,

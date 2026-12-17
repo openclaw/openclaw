@@ -72,6 +72,7 @@ import {
   toAgentStoreSessionKey,
 } from "../routing/session-key.js";
 import { parseAgentSessionKey } from "../sessions/session-key-utils.js";
+import { SCRIPT_NOTICE_IDEMPOTENCY_PREFIX } from "../shared/transcript-model-context.js";
 import { assertAgentDatabaseAdmitted } from "../state/agent-database-admission.js";
 import { captureCronJobTurnTarget } from "./cron-job-turn-target.js";
 import { OperatorRefusalError } from "./operator-refusal.js";
@@ -322,6 +323,7 @@ export function createGatewayCronTargetResolver(
       liveAuthority?: AdmittedRunOperatorAuthority;
     },
     onOverflow?: () => void,
+    resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
   ) => {
     const key = jobKey(job.id);
     const store = inbox(key);
@@ -343,6 +345,47 @@ export function createGatewayCronTargetResolver(
     };
     const restore = async () => {
       const saved = await store.entries();
+      if (resolvePickup) {
+        const pendingPickup = (id: string, notice: Notice) =>
+          notice.revision !== undefined &&
+          notice.custody?.kind === "scheduled" &&
+          notice.custody.transportAtMs === undefined &&
+          waitingForRun(job, key, id, notice) &&
+          !isParkedOverflow(job, notice)
+            ? resolvePickup(notice.notBeforeRunAtMs, id)
+            : undefined;
+        for (let index = saved.length - 1; index >= 0; index--) {
+          const entry = saved[index]!;
+          const pickup = pendingPickup(entry.key, entry.value);
+          if (pickup === undefined || pickup === entry.value.notBeforeRunAtMs) {
+            continue;
+          }
+          withdrawAutomationSystemEvents("durableKey", entry.key);
+          const observed = await store.observe(entry.key);
+          if (!observed.value) {
+            saved.splice(index, 1);
+            continue;
+          }
+          entry.value = observed.value;
+          const currentPickup = pendingPickup(entry.key, entry.value);
+          if (currentPickup !== undefined && currentPickup !== entry.value.notBeforeRunAtMs) {
+            const notice = { ...entry.value, notBeforeRunAtMs: currentPickup };
+            const result = await store.compareAndApply(entry.key, observed.comparison, {
+              operation: "update",
+              action: "set",
+              value: notice,
+            });
+            if (result.status === "conflict") {
+              if (result.current.value) {
+                throw new Error("Deferred notice changed while moving its deadline");
+              }
+              saved.splice(index, 1);
+              continue;
+            }
+            entry.value = notice;
+          }
+        }
+      }
       if (paused) {
         withdrawAutomationSystemEvents("receiverKey", key);
       }
@@ -1119,7 +1162,7 @@ export function createGatewayCronTargetResolver(
           lifecycleRevision: lifecycleRevision ?? null,
         },
         notice: { type: "system-notice", text, data: {} },
-        idempotencyKey: `cron-script-notice:${randomUUID()}`,
+        idempotencyKey: `${SCRIPT_NOTICE_IDEMPOTENCY_PREFIX}${randomUUID()}`,
       });
       if (result.status !== "posted") {
         throw new Error(
@@ -1129,9 +1172,13 @@ export function createGatewayCronTargetResolver(
         );
       }
     },
-    restoreDeferredSessionEvents: async (job: CronStoredJob, onOverflow?: () => void) =>
+    restoreDeferredSessionEvents: async (
+      job: CronStoredJob,
+      onOverflow?: () => void,
+      resolvePickup?: (notBeforeRunAtMs: number, noticeId: string) => number | undefined,
+    ) =>
       canReceiveDeferredSessionEvents(job) && job.state.runningAtMs !== undefined
-        ? restoreAndEnqueueNotices(job, undefined, onOverflow)
+        ? restoreAndEnqueueNotices(job, undefined, onOverflow, resolvePickup)
         : undefined,
     async releaseDeferredSessionEvents() {
       await Promise.all(

@@ -414,12 +414,24 @@ sampling on Node, Promise continuations retain their inherited code-owned task
 labels; their synchronous execution is measured without charging time awaiting I/O.
 The `http:provider:body` task measures synchronous forwarding of managed model
 provider response chunks after each read completes.
-For an unattributed heartbeat gap, `promiseContinuations` counts V8 Promise
-jobs that ran in that interval. If outbound HTTP body metrics are active,
-`outboundHttp` gives the families, bytes, and parser chunks observed in the
-same interval. Compare these counts with profile samples to distinguish a
-busy drain from a single long callback. The counts measure activity without
-assigning elapsed time to any of it.
+For an unattributed heartbeat gap, `promiseContinuations` counts all V8 Promise
+jobs that ran in the interval. The `composition` field lists up to four
+instrumented task origins ranked by synchronous wall time (`syncMs`). Times
+exclude nested work charged to another origin and time spent awaiting I/O.
+Each origin includes its completed task calls and the Promise jobs that
+inherited its label. `taskCalls` and `scopedSyncMs` total instrumented work
+across the window, including origins outside the top four. If the window
+exceeds 32 distinct origins, `originsCapped` indicates that later origins
+contribute only to the totals. Labels containing paths or other unsupported
+characters also contribute only to the totals.
+
+`workerMessages` counts incoming messages observed by the worker transport
+metrics, including messages read by synchronous drains. Treat the counts as
+totals across all callbacks in the heartbeat window. Compare `scopedSyncMs`
+with `elapsedMs` to see how much of the gap has a task label.
+
+If outbound HTTP body metrics are active, `outboundHttp` gives the families,
+bytes, and parser chunks observed in the same interval.
 On Node 26, a bounded CPU flight
 recorder writes one additional bounded `main-thread stall profile` line with a
 stall interval's top inclusive frames, sample count, and truncation status.
@@ -467,17 +479,16 @@ stall interval. It does not prove the entire process stopped or identify the
 blocking operation. For example, Linux libuv blocks the sampling signal on the
 calling thread around `fork()`, including allocator fork hooks.
 
-On Linux, the recorder also watches a shared main-thread heartbeat from a worker.
-After one second without a heartbeat it asynchronously reads the main thread's
-`/proc/self/task/<pid>` state, wait channel, syscall number, kernel stack (when
-permitted), I/O counters, and scheduler counters. It takes at most three snapshots,
-one second apart, while the stall is still ongoing. The `kernel` field on the
-same profile line contains only snapshots inside the reported stall interval.
-No syscall arguments, memory addresses, or user data are recorded. Other
-platforms skip procfs sampling; no configuration is needed.
+On Linux, a worker reads `/proc/self/task/<pid>` after one second without a
+main-thread heartbeat. `kernel` includes up to three snapshots within the reported
+stall, one second apart. Each can contain state, wait channel, syscall number,
+kernel stack, I/O counters, and scheduler counters. The recorder omits syscall
+arguments, memory addresses, and user data.
 
 `state=D` with `folio_wait` or `filemap_fault` in `wchan`/`stack` points to page
 or file-backed waits; `compact_zone` or `try_to_compact_pages` points to compaction.
+A `state=D` observation can request a [post-return JavaScript stack](/logging#slow-reply-preparation)
+on Node. The stack may show the next JavaScript callback.
 Writeback/fsync symbols and the architecture-specific `syscall` number distinguish
 write waits; futex symbols identify a lock or `Atomics.wait`. `state=R` means
 runnable, including currently running: compare `sched` (CPU runtime and run-queue

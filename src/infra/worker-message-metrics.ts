@@ -213,6 +213,14 @@ export function recordWorkerMessage(
   }
 }
 
+export function getReceivedWorkerMessageCount(): number {
+  let messages = 0;
+  for (const directions of counters.values()) {
+    messages += directions.from_worker?.messages ?? 0;
+  }
+  return messages;
+}
+
 export function getWorkerMessageMetrics(): WorkerMessageMetric[] {
   return [...counters.values()].flatMap((directions) =>
     Object.values(directions).map((counter) =>

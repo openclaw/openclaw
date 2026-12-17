@@ -149,6 +149,12 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
             : "completed";
     const resultErrorMessage = result.meta.error?.message;
     const runErrorMessage = runOutcome === "error" ? resultErrorMessage : undefined;
+    const harnessOutcome =
+      result.meta.timeoutPhase !== undefined
+        ? "timed_out"
+        : runOutcome === "blocked"
+          ? "error"
+          : runOutcome;
     emitTrustedDiagnosticEventWithPrivateData(
       {
         type: "run.completed",
@@ -167,12 +173,10 @@ export async function runClaudeCliAgentTurnWithDiagnostics(
         type: "harness.run.completed",
         ...harnessBase,
         durationMs: Date.now() - startedAt,
-        outcome:
-          result.meta.timeoutPhase !== undefined
-            ? "timed_out"
-            : runOutcome === "blocked"
-              ? "error"
-              : runOutcome,
+        outcome: harnessOutcome,
+        ...(harnessOutcome === "error"
+          ? { errorCategory: runOutcome === "blocked" ? "hook_block" : result.meta.error?.kind }
+          : {}),
         ...(result.meta.yielded !== undefined ? { yieldDetected: result.meta.yielded } : {}),
       },
       completionPrivateData(

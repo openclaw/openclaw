@@ -31,6 +31,7 @@ import {
 } from "./session-accessor.sqlite-branch-fixtures.test-support.js";
 import {
   invalidateSessionBranchCache,
+  readCachedSessionBranchSummaries,
   type SessionBranchSummaryReadRequest,
 } from "./session-accessor.sqlite-branches.js";
 import { readSessionBranchSummariesInWorker } from "./session-accessor.sqlite-branches.worker.js";
@@ -39,6 +40,7 @@ import {
   sessionKey,
   useSessionMessageCutFixtures,
 } from "./session-accessor.sqlite-message-cut.test-support.js";
+import { rewriteTranscriptEventRowsExact } from "./session-accessor.sqlite-transcript-write.js";
 import { replaceTranscriptEvents } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "./session-actor-memory-owner.js";
 import { readSessionColdTranscript } from "./session-cold-storage-state.js";
@@ -48,6 +50,7 @@ import {
   historicalId,
   maintenanceConfig,
 } from "./session-cold-storage.test-support.js";
+import * as transcriptIndex from "./session-transcript-index.js";
 import {
   waitForSessionTranscriptIndexReconcilesInStateDir,
   waitForSessionTranscriptProjection,
@@ -114,6 +117,56 @@ describe("SQLite session branches", () => {
         }),
       ],
     });
+  });
+
+  it("reuses only the unchanged branch prefix across committed rewrites", async () => {
+    const { env, scope } = await createSession();
+    const database = openOpenClawAgentDatabase({ agentId, env });
+    expectActiveBranch(await listSessionBranches(scope), "assistant-2", "second answer", 4);
+    const cached = readCachedSessionBranchSummaries(database.path, sessionKey);
+    assert(cached?.appendSafe && cached.generation && cached.maxSeq !== null);
+    const now = Date.parse("2026-07-18T01:01:00.000Z");
+    const tail = timedMessageEvent("next", "assistant-2", new Date(now).toISOString(), {
+      role: "user",
+      content: "draft",
+    });
+    await appendTranscriptMessage(scope, {
+      eventId: tail.id,
+      parentId: tail.parentId,
+      message: tail.message,
+      now,
+    });
+    const seq = cached.maxSeq + 1;
+    const rewrite = (generation: string, from: string, to: string) =>
+      rewriteTranscriptEventRowsExact(scope, {
+        expectedGeneration: generation,
+        rows: [
+          {
+            seq,
+            expectedEventJson: JSON.stringify({
+              ...tail,
+              message: { ...tail.message, content: from },
+            }),
+            event: { ...tail, message: { ...tail.message, content: to } },
+          },
+        ],
+      });
+    vi.spyOn(
+      transcriptIndex,
+      "shouldRebuildSessionTranscriptIndexSynchronously",
+    ).mockReturnValueOnce(false);
+    const first = await rewrite(cached.generation, "draft", "published");
+    assert(first && first.generation !== cached.generation);
+    const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");
+    expectActiveBranch(await listSessionBranches(scope), "next", "published", 5);
+    expect(reads.mock.calls[0]?.[0].previous).toMatchObject({
+      generation: first.generation,
+      maxSeq: cached.maxSeq,
+    });
+
+    const second = await rewrite(first.generation, "published", "corrected");
+    assert(second && second.generation !== first.generation);
+    expectActiveBranch(await listSessionBranches(scope), "next", "corrected", 5);
   });
 
   it("returns detached summaries to concurrent viewers", async () => {

@@ -35,8 +35,9 @@ structured vault that your agent reads, updates, and cites automatically:
   conversation.
 - **Scribes for ongoing capture:** Start built-in [Scribes](/plugins/knowledge/scribes)
   from the **Scribes** tab to learn from conversations, ingest Granola meetings
-  or Slack channels, import existing `memory-core` notes and Dreams (`DREAMS.md`),
-  or run scheduled claim consolidation.
+  or Slack channels, or import existing `memory-core` notes and historical `DREAMS.md` files.
+  Knowledge schedules weekly consolidation for the default agent when an
+  administrator connects to the Control UI.
 - **Automatic recall and optional recall gate:** Agents get a compact standing
   index of active pages and recent unfiled claims, can inject owner-approved
   summaries (`knowledge_recall`), and can optionally enable a Decision-model
@@ -51,7 +52,32 @@ structured vault that your agent reads, updates, and cites automatically:
 
 ## Turn it on in one minute
 
-Select Knowledge for the memory slot in your OpenClaw configuration:
+If you use Memory Core, open **Settings → Memory → Overview** and select
+**Switch to Knowledge**. This changes memory search for all agents and
+leaves your other memory settings alone. Knowledge doesn't support automatic
+recall from past private chats through **Remember across conversations**.
+
+The guided switch keeps Memory Core on if changes require a restart, or if
+any agent uses extra search paths, file exclusions, conversation search, or
+notes outside the supported file names. This keeps those sources searchable
+and prevents excluded notes from being imported. Profile
+instructions in `USER.md` still load separately at the start of a session.
+
+Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
+runs in a new conversation for each agent, using its default model. Existing
+import conversations keep their model settings. Each agent reads its own
+`MEMORY.md`, daily notes and reset notes. Changing the selected agent while
+the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
+Each import goes to the agent's configured Knowledge store. If agents share a
+store, they can see memories copied into it.
+
+If an import fails, OpenClaw tries to restore Memory Core without overwriting
+newer settings. Original files and any facts already imported stay in place.
+Retry the switch to pick up unfinished work. If the browser closes or loses
+its connection, check each agent under **Knowledge → Scribes**. Run **Learn
+from Memory** there to finish an import or include a historical `DREAMS.md` diary.
+
+To switch without importing, select Knowledge for the memory slot in your configuration:
 
 ```json5
 {
@@ -88,8 +114,7 @@ and the **Knowledge** page in the Control UI:
   turn on **Learn from conversations** (once or daily), **Learn from Granola**
   (meetings and transcripts), **Learn from Slack** (channels and threads),
   **Learn from Memory** (one-time import of `MEMORY.md`, daily notes, and
-  `DREAMS.md`), or **Knowledge Consolidation** (weekly or nightly linking and
-  page cleanup).
+  `DREAMS.md`), or change **Knowledge Consolidation** from weekly to nightly.
 - **Explore projects and timelines:** Open **Knowledge** in the sidebar to
   search by keyword, view entity pages with linked claims and dated
   **Timelines**, download retained original files, or click **Ask** on any
@@ -112,7 +137,7 @@ Knowledge is a `kind: "memory"` plugin. Only one plugin owns
 
 | Plugin                                      | Role                                                                                                                                             |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `memory-core` (default)                     | `MEMORY.md` and daily notes, semantic and hybrid search, dreaming, `memory_search`/`memory_get`.                                                 |
+| `memory-core` (default)                     | `MEMORY.md` and daily notes, semantic and hybrid search, `memory_search`/`memory_get`.                                                           |
 | [`memory-wiki`](/plugins/memory-wiki)       | Companion plugin. Compiles a wiki beside the active memory plugin; does not own the slot.                                                        |
 | [`memory-lancedb`](/plugins/memory-lancedb) | External memory provider with LanceDB vector search and auto-capture.                                                                            |
 | `knowledge`                                 | Memory provider with typed records, mandatory evidence on claims, keyword retrieval, journaled writes, local Git history, and a native explorer. |
@@ -397,7 +422,7 @@ See [Scribes](/plugins/knowledge/scribes).
 | Git remotes, push, or sync                               | Not implemented                                                   |
 | Full backup/restore                                      | Not implemented                                                   |
 
-Knowledge does not replace workspace bootstrap files, dreaming, standing intents,
+Knowledge does not replace workspace bootstrap files, standing intents,
 `memory-core` tools and CLI, or the file-oriented Memory UI.
 
 ## Moving from a linked or path install

@@ -171,9 +171,28 @@ describe("createTelegramIngressMonitor", () => {
     { kind: "edited_channel_post", field: "text", command: "/new", cancelled: false },
     { kind: "edited_channel_post", field: "caption", command: "/reset", cancelled: false },
     { kind: "message", field: "text", command: "/reset", cancelled: true },
+    { kind: "message", field: "text", command: "/reset", entity: "code", cancelled: false },
+    { kind: "message", field: "caption", command: "/new", entity: "pre", cancelled: false },
+    {
+      kind: "message",
+      field: "text",
+      command: "/reset",
+      entity: "bold",
+      native: true,
+      cancelled: true,
+    },
+    {
+      kind: "message",
+      field: "text",
+      command: "/reset",
+      entity: "bold",
+      native: false,
+      cancelled: false,
+    },
   ])(
     "keeps deferred input replayable unless a fresh command cancels it: $kind $field $command",
-    async ({ kind, field, command, cancelled }) => {
+    async (entry) => {
+      const { kind, field, command, cancelled } = entry;
       await withTempState(async ({ stateDir, queue }) => {
         const channelPost = kind === "edited_channel_post";
         const message = {
@@ -191,8 +210,18 @@ describe("createTelegramIngressMonitor", () => {
           [kind]: {
             ...message,
             message_id: 11,
-            ...(cancelled ? {} : { edit_date: 2 }),
+            ...(kind.startsWith("edited_") ? { edit_date: 2 } : {}),
             [field]: command,
+            ...("entity" in entry
+              ? {
+                  [field === "text" ? "entities" : "caption_entities"]: [
+                    ...("native" in entry
+                      ? [{ type: "bot_command", offset: 0, length: command.length }]
+                      : []),
+                    { type: entry.entity, offset: 0, length: command.length },
+                  ],
+                }
+              : {}),
           },
         };
         const config: OpenClawConfig = {
@@ -210,6 +239,8 @@ describe("createTelegramIngressMonitor", () => {
         const monitor = createTelegramIngressMonitor({
           queue,
           accountId: "default",
+          nativeCommandNames:
+            "native" in entry && entry.native ? new Map([["reset", "reset"]]) : undefined,
           getConfig: () => config,
           dispatch: async (update, lifecycle) => {
             if ((update as { update_id: number }).update_id === 1) {

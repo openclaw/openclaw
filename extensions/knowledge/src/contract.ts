@@ -51,7 +51,7 @@ import {
   SavePage,
   ClaimInput,
   RelationshipInput,
-  CorrectToolInput,
+  CorrectAgentInput,
   WithdrawInput,
   MergeInput,
   UnmergeInput,
@@ -403,7 +403,7 @@ export const contract = defineFeatureContract({
     remember: {
       kind: "action",
       description:
-        "Save 1–20 claims supported by one verbatim passage. For user quotes, attribution is the speaker. For file quotes, attribution is an object with filePath and inclusive start_line/end_line. This save retains and verifies the original. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
+        "Save 1–20 new claims from one verbatim passage. If the user updates an earlier assignment or other saved fact, correct the current claim; saving it here leaves both active. For user quotes, attribution is the speaker. For file quotes, attribution is an object with filePath and inclusive start_line/end_line. This save retains and verifies the original. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
       input: RememberInput,
       output: Type.Union([LeanRememberOutput, RememberOutput]),
       tool: { name: "knowledge_remember", label: "Remember knowledge" },
@@ -435,8 +435,8 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Correct a claim or relationship with authorization, reason, record revision/hash and ontology fingerprint (knowledge_status). For a claim date change send only kind and occurred_at in replacement. Its body and evidence are retained; supply evidence only to change citations. Other corrections require a complete same-kind create payload. Read authored text at offset 0; omit excerpt, excerptTruncated and verified from forwarded citations. Missing assertionOrigin means source. One publication supersedes the original. Exact retries recover its receipt.",
-      input: CorrectToolInput,
+        "Correct one active claim or relationship with authorization. Copy its search correctionRef unchanged and omit id and expected fields, or supply verified fields individually. A verbatim userExcerpt keeps kind and subjects. A date edit keeps text and evidence unless replaced. Use a full replacement for beliefs or structured fields. Read authored text at offset 0. Strip excerpt, excerptTruncated and verified from citations. Missing assertionOrigin means source. One write supersedes the original. Exact retries recover the receipt.",
+      input: CorrectAgentInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },
     },

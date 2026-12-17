@@ -120,4 +120,58 @@ describe("update config failure guidance", () => {
       ).not.toContain(rejectedValue);
     },
   );
+
+  it("names unrecognized keys in the local refusal but not in failure facts", () => {
+    const issues = [
+      { path: "tools.web", message: 'Unrecognized key: "x_search"' },
+      { path: "gateway", message: 'Unrecognized keys: "controlUi", "tailscale"' },
+      { path: "gateway.port", message: "Rejected synthetic-private-rejected-value" },
+    ];
+    const snapshot = createConfigFileSnapshot({
+      path: "/fixture/openclaw.json",
+      exists: true,
+      raw: "{}",
+      parsed: {},
+      sourceConfig: {},
+      runtimeConfig: {},
+      valid: false,
+      issues,
+      warnings: [],
+      legacyIssues: [],
+    });
+
+    const failure = createUpdateConfigFailure(snapshot);
+
+    expect(failure.reason).toBe("invalid-config");
+    expect(failure.message).toContain('- tools.web: Unrecognized key: "x_search"');
+    expect(failure.message).toContain('- gateway: Unrecognized keys: "controlUi", "tailscale"');
+    expect(failure.message).toContain("- gateway.port: Invalid configuration field");
+    expect(failure.message).not.toContain("synthetic-private-rejected-value");
+    expect(failure.failureFacts.map((fact) => [fact.affectedKey, fact.message])).toEqual([
+      ["tools.web", "unrecognized key <key>"],
+      ["gateway", "unrecognized key <key>"],
+      ["gateway.port", "Invalid configuration field"],
+    ]);
+    expect(JSON.stringify(failure.failureFacts)).not.toMatch(/x_search|controlUi|tailscale/);
+  });
+
+  it("strips terminal control sequences from unrecognized key names", () => {
+    const snapshot = createConfigFileSnapshot({
+      path: "/fixture/openclaw.json",
+      exists: true,
+      raw: "{}",
+      parsed: {},
+      sourceConfig: {},
+      runtimeConfig: {},
+      valid: false,
+      issues: [{ path: "tools", message: 'Unrecognized key: "bad\u001b[31mkey"' }],
+      warnings: [],
+      legacyIssues: [],
+    });
+
+    const failure = createUpdateConfigFailure(snapshot);
+
+    expect(failure.message).toContain('tools: Unrecognized key: "badkey"');
+    expect(failure.message).not.toContain("\u001b");
+  });
 });

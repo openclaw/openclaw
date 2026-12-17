@@ -18,10 +18,7 @@ import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import { servingGitReleaseSlot } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
 import { readPackageVersion } from "../infra/package-json.js";
-import {
-  readPackageReleaseSlotSync,
-  resolvePackageReleaseSlotForRootSync,
-} from "../infra/package-release-slot-path.js";
+import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { sameFsObject } from "../infra/path-case.js";
 import { realpathOrResolve } from "../infra/path-existence.js";
 import { readInstalledPackageTarget } from "../infra/update-check-package-target.js";
@@ -50,6 +47,7 @@ import { ignoreNonCleanupCommandError } from "../process/exec-result.js";
 import { runCommandWithTimeout } from "../process/exec.js";
 import { defaultRuntime } from "../runtime.js";
 import { VERSION } from "../version.js";
+import { usesProfileLauncher } from "./attach-launcher.js";
 import { acquireUpdateLock, readTrial, removeTrial, resolvePrefix, type Trial } from "./store.js";
 
 type CheckoutIdentity = NonNullable<UpdateRunParams["checkout"]>;
@@ -111,13 +109,7 @@ export async function updateInstallationMismatch(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<string | undefined> {
   const installed = await resolveUpdateInstallationIdentity(installedRoot, env);
-  const matches =
-    "gitCommonDir" in checkout && "gitCommonDir" in installed
-      ? checkout.gitCommonDir === installed.gitCommonDir
-      : "packageRoot" in checkout &&
-        "packageRoot" in installed &&
-        checkout.packageRoot === installed.packageRoot;
-  if (matches) {
+  if (isDeepStrictEqual(checkout, installed)) {
     return undefined;
   }
   const entry = installedRoot.startsWith(path.join(resolvePrefix(env), "releases") + path.sep)
@@ -381,47 +373,39 @@ export async function resolveInstalledPackageFrontend(
   action?: "start" | "restart",
 ) {
   const prefix = resolvePrefix();
-  const selected = await fs.realpath(path.join(prefix, "openclaw")).catch(ignoreMissingPath);
-  if (!selected || !(await fs.stat(root)).isDirectory()) {
-    return undefined;
-  }
+  const active = readPackageReleaseSlotSync(path.join(prefix, "openclaw"));
+  const installed = active && (await fs.stat(root));
   if (
-    opts.serviceRoot &&
-    (selected !== (await realpathOrResolve(opts.serviceRoot)) ||
-      !resolvePackageReleaseSlotForRootSync(selected))
-  ) {
-    return undefined;
-  }
-  const [frontend, resident] = await Promise.all([
-    resolveUpdateInstallationIdentity(root),
-    resolveUpdateInstallationIdentity(selected),
-  ]);
-  if (
-    !("packageRoot" in frontend) ||
-    !("packageRoot" in resident) ||
-    frontend.packageRoot === resident.packageRoot ||
-    !selected.startsWith(path.join(await fs.realpath(prefix), "releases") + path.sep) ||
-    (await resolveUpdateInstallKind(root)) !== "package"
+    !active ||
+    !installed?.isDirectory() ||
+    (opts.serviceRoot && (await realpathOrResolve(opts.serviceRoot)) !== active.releaseRoot) ||
+    (await resolveUpdateInstallKind(root)) !== "package" ||
+    (await resolveUpdateGitCommonDir(active.releaseRoot)) ||
+    isDeepStrictEqual(await resolveUpdateInstallationIdentity(root), { packageRoot: active.slot })
   ) {
     return undefined;
   }
   const manager = await detectGlobalInstallManagerForRoot(runCommandWithTimeout, root, 10_000);
-  if (manager !== "npm" && manager !== "bun") {
+  const scoped = await usesProfileLauncher(path.join(prefix, "openclaw-launcher.mjs"));
+  const followSelection =
+    scoped &&
+    (manager === "pnpm" || installed.birthtimeMs <= (await fs.lstat(active.slot)).ctimeMs);
+  if (!manager || (manager === "pnpm" && !scoped) || (action && followSelection)) {
     return undefined;
   }
   const [target, selectedVersion, buildId, selectedBuildId] = await Promise.all([
     readInstalledPackageTarget(root),
-    readPackageVersion(selected),
+    readPackageVersion(active.releaseRoot),
     readBuiltGatewayBuildId(root),
-    readBuiltGatewayBuildId(selected),
+    readBuiltGatewayBuildId(active.releaseRoot),
   ]);
   if (!target || !selectedVersion) {
     return undefined;
   }
   const order = compareSemverStrings(target.version, selectedVersion);
   const sameBuild = order === 0 && Boolean(buildId) && buildId === selectedBuildId;
-  const explicit = opts.tag || opts.channel || opts.sha;
-  const useInstalled = order === 1 || (order === 0 && !sameBuild && !action);
-  const installedTarget = !explicit && useInstalled ? `file:${path.resolve(root)}` : undefined;
+  const automatic = !followSelection && !opts.tag && !opts.channel && !opts.sha;
+  const newer = order === 1 || (order === 0 && !sameBuild && !action);
+  const installedTarget = automatic && newer ? `file:${path.resolve(root)}` : undefined;
   return { root, ...target, selectedVersion, buildId, order, sameBuild, installedTarget };
 }

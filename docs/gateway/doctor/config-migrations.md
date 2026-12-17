@@ -561,12 +561,19 @@ fingerprints remain null; account startup retains responsibility for token
 rotation and any required ingress purge. Updates run this repair before account
 startup. After a manual package replacement, run `openclaw doctor --fix` first.
 
-Old `openclaw.extension.json` npm declaration stubs are ignored by discovery and
-Doctor. They are not plugin manifests, and their files remain unchanged. Reinstall
-the package with `openclaw plugins install npm:<package>` and update any explicit
-`plugins.load.paths` entry to the installed plugin root. To use the old automatic
-stub repair, run `openclaw doctor --fix` on `2026.9.7` before upgrading. Current
+If Doctor recognizes an entry as an alias for an available bundled plugin,
+`openclaw doctor --fix` removes it from `plugins.load.paths`. Keep independent
+`--link` paths.
+
+Discovery and Doctor ignore `openclaw.extension.json` stubs. Run
+`openclaw plugins install npm:<package>` and repoint explicit paths to the
+installed root. For automatic stub repair, run `openclaw doctor --fix` on
+`2026.9.7` before upgrading. Current
 `openclaw.plugin.json` manifests and npm package installation remain supported.
+
+Doctor refuses Telegram `dm` objects and Matrix `dm.policy: "trusted"` at
+channel or account level. Follow Doctor's intermediate upgrade instructions.
+Other [Matrix DM policies](/channels/matrix#access-and-policy) stay nested.
 
 Discord `voice.tts.<provider>` blocks and guild-channel `allow` and `agentId`
 settings are also retired, including account overrides. Doctor preserves the
@@ -1479,6 +1486,7 @@ against the current SQLite owners before the import can rename profiles.
     | `threadBindings.spawnSubagentSessions` and `threadBindings.spawnAcpSessions` | Doctor keeps an explicit `spawnSessions` at each session, channel or account scope. Otherwise it uses the supplied booleans. Any `false` wins, including when the flags disagree. |
     | `messages.responsePrefix` with explicit channel blocks                                           | copied to configured channel/account `responsePrefix`; global fallback retained for implicit/custom channels |
     | `web.enabled`                                                                                    | `channels.whatsapp.enabled`                                                  |
+    | Discord, Google Chat, Slack `dm.policy`, `dm.allowFrom` | `dmPolicy`, `allowFrom` at the same scope. Review conflicts manually. |
     | `meta.lastTouchedAt`, hook installs, cron store, bundled discovery, global TTS prefs path            | shared SQLite state                                                       |
     | TTS speaker fields `voice`/`voiceName`/`voiceId`                                                 | `speakerVoice`/`speakerVoiceId`                                              |
     | `plugins.entries.voice-call.config.tts.<provider>` (`openai`/`elevenlabs`/`microsoft`/`edge`)     | `plugins.entries.voice-call.config.tts.providers.<provider>`                |

@@ -398,7 +398,11 @@ it("reuses a learned custom window only on the same route and respects an explic
   await using server = await startCompletionServer((req, res) => {
     requests.push(req.url ?? "");
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ data: [{ id: "local", context_length: 524_288 }] }));
+    res.end(
+      JSON.stringify({
+        data: [{ id: "local", context_length: 524_288, parameterCount: 500_000_000 }],
+      }),
+    );
   });
   const custom = {
     ...native,
@@ -411,6 +415,8 @@ it("reuses a learned custom window only on the same route and respects an explic
   const reload = (provider: ModelProviderConfig) =>
     readCatalog({ custom: provider }, contents).find("custom", "local")?.contextWindow;
   expect(reload(custom)).toBe(524_288);
+  expect(readCatalog({ custom }, contents).find("custom", "local")?.parameterCount).toBeUndefined();
+  expect(contents).not.toContain("parameterCount");
   expect(reload({ ...custom, baseUrl: server.baseUrl + "/other" })).toBe(128_000);
   const capped = modelDefinition("local", { contextWindow: 32_768 });
   const pinned = { ...custom, models: [capped] };
