@@ -16,7 +16,10 @@ type SourceReplyDeliveryProjection = {
 type SourceReplyDeliveryRuntime = {
   readonly origin: SourceReplyDeliveryModeOrigin;
   readonly currentMode: SourceReplyDeliveryMode;
-  track: (owner: SourceReplyDeliveryProjection) => void;
+  trackTurn: (
+    run: SourceReplyDeliveryProjection,
+    options?: SourceReplyDeliveryProjection,
+  ) => Disposable;
   applyMode: (owner: SourceReplyDeliveryProjection, mode: SourceReplyDeliveryMode) => void;
   applyPreparedMode: (owner: SourceReplyDeliveryProjection, mode: SourceReplyDeliveryMode) => void;
 };
@@ -47,7 +50,17 @@ export function createSourceReplyDeliveryRuntime(params: {
   promptComponentOffset: number | undefined;
   onModeResolved?: (mode: SourceReplyDeliveryMode) => void;
 }): SourceReplyDeliveryRuntime {
-  const projections = new Set(params.projections);
+  const turns = new Set([params.projections.slice()]);
+  const projectionsFor = (owner: SourceReplyDeliveryProjection) => {
+    const projections = new Set<SourceReplyDeliveryProjection>();
+    for (const turn of turns) {
+      for (const projection of turn) {
+        projections.add(projection);
+      }
+    }
+    projections.add(owner);
+    return projections;
+  };
   let currentMode = params.initialMode;
   const applyMode = (
     owner: SourceReplyDeliveryProjection,
@@ -55,7 +68,7 @@ export function createSourceReplyDeliveryRuntime(params: {
     updatePrompt: boolean,
   ) => {
     currentMode = mode;
-    for (const projection of new Set([...projections, owner])) {
+    for (const projection of projectionsFor(owner)) {
       projection.sourceReplyDeliveryMode = mode;
       if (!updatePrompt) {
         continue;
@@ -111,7 +124,15 @@ export function createSourceReplyDeliveryRuntime(params: {
     get currentMode() {
       return currentMode;
     },
-    track: (owner) => projections.add(owner),
+    trackTurn(run, options) {
+      const turn = options ? [run, options] : [run];
+      turns.add(turn);
+      return {
+        [Symbol.dispose]() {
+          turns.delete(turn);
+        },
+      };
+    },
     applyMode: (owner, mode) => applyMode(owner, mode, false),
     applyPreparedMode: (owner, mode) => applyMode(owner, mode, true),
   };

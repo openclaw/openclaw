@@ -73,10 +73,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
       promptComponentOffset: undefined,
       onModeResolved: sourceReplyDeliveryRuntimeOptions?.onSourceReplyDeliveryModeResolved,
     });
-  sourceReplyDeliveryRuntime.track(turn.followupRun.run);
-  if (turn.opts) {
-    sourceReplyDeliveryRuntime.track(turn.opts);
-  }
+  using _ = sourceReplyDeliveryRuntime.trackTurn(turn.followupRun.run, turn.opts);
   bindSourceReplyDeliveryRuntime(turn.followupRun.run, sourceReplyDeliveryRuntime);
   const sourceReplyDeliveryModeOrigin = sourceReplyDeliveryRuntime.origin;
   const preserveProgressCallbackStartOrder = turn.opts?.preserveProgressCallbackStartOrder === true;
@@ -166,7 +163,7 @@ export async function runAgentFallbackCandidates(params: AgentFallbackCycleParam
         cfg: params.runtimeConfig,
       }),
     ).useCliExecution;
-  return params.timing.measure("model_fallback", () =>
+  return await params.timing.measure("model_fallback", () =>
     runEmbeddedAgentEntry<EmbeddedAgentRunResult>({
       preparedRunAdmission: params.preparedRunAdmission,
       modelResolve: {

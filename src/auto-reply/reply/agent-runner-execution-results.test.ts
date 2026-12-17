@@ -24,6 +24,10 @@ import { accountAgentTurn } from "./agent-runner-result-accounting.js";
 import { resolveFollowupDeliveryDecision } from "./followup-delivery.js";
 import { createTurn } from "./followup-delivery.test-helpers.js";
 import { createReplyDispatcher } from "./reply-dispatcher.js";
+import {
+  bindSourceReplyDeliveryRuntime,
+  createSourceReplyDeliveryRuntime,
+} from "./source-reply-delivery-runtime.js";
 import { createMockReplyOperation } from "./test-helpers.js";
 const { state, runTurn } = await setupExecutionSuite();
 
@@ -55,6 +59,43 @@ async function classifyPrimary(params: FallbackRunnerParams) {
   });
   return { result, classification };
 }
+
+it.each([false, true])(
+  "releases follow-up projections after provider settlement (reject=%s)",
+  async (reject) => {
+    const source: GetReplyOptions = { sourceReplyDeliveryMode: "automatic" };
+    const runtime = createSourceReplyDeliveryRuntime({
+      origin: "runtime_default",
+      initialMode: "automatic",
+      projections: [source],
+      promptComponentByMode: { automatic: "", message_tool_only: "" },
+      promptComponentOffset: undefined,
+    });
+    const followupRun = primaryRun();
+    const opts: GetReplyOptions = {
+      runId: "source-delivery-turn",
+      sourceReplyDeliveryMode: "automatic",
+      onToolResult: vi.fn(),
+    };
+    bindSourceReplyDeliveryRuntime(followupRun.run, runtime);
+    state.runEmbeddedAgentMock.mockImplementationOnce(async () => {
+      await Promise.resolve();
+      runtime.applyPreparedMode(source, "message_tool_only");
+      if (reject) {
+        throw new Error("synthetic provider failure");
+      }
+      return { payloads: [{ text: "done" }], meta: {} };
+    });
+    const { replyOperation } = createMockReplyOperation();
+    const result = await runTurn({ followupRun, opts, replyOperation });
+    expect(result.kind).toBe(reject ? "final" : "success");
+    expect(opts.sourceReplyDeliveryMode).toBe("message_tool_only");
+    runtime.applyPreparedMode(source, "automatic");
+    expect(source.sourceReplyDeliveryMode).toBe("automatic");
+    expect(followupRun.run.sourceReplyDeliveryMode).toBe("message_tool_only");
+    expect(opts.sourceReplyDeliveryMode).toBe("message_tool_only");
+  },
+);
 
 it.each([
   { stopReason: "error", failureText: GENERIC_EXTERNAL_RUN_FAILURE_TEXT },
