@@ -3,6 +3,7 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
+import pLimit from "p-limit";
 import type {
   ModelChoice,
   ModelRuntimeChoice,
@@ -230,6 +231,7 @@ export async function sessionsCommand(
     })),
   });
   const catalogs = new Map<string, Promise<ModelCatalogSnapshot | undefined>>();
+  const limitSavedCatalog = pLimit(1);
   let catalogWarningShown = false;
   const warnCatalogUnavailable = () => {
     if (!catalogWarningShown) {
@@ -283,13 +285,18 @@ export async function sessionsCommand(
       let pendingCatalog = catalogs.get(catalogKey);
       if (!pendingCatalog) {
         const readSavedCatalog = () =>
-          loadPreparedModelCatalogSnapshot({
-            config: cfg,
-            agentId,
-            workspaceDir: entry.spawnedWorkspaceDir,
-            readOnly: true,
-            providerDiscoveryProviderIds: [modelRef.provider],
-          }).catch(() => undefined);
+          limitSavedCatalog(() => {
+            if (signal?.aborted) {
+              return undefined;
+            }
+            return loadPreparedModelCatalogSnapshot({
+              config: cfg,
+              agentId,
+              workspaceDir: entry.spawnedWorkspaceDir,
+              readOnly: true,
+              providerDiscoveryProviderIds: [modelRef.provider],
+            }).catch(() => undefined);
+          });
         const useGatewayCatalog =
           gatewayOwner &&
           (!entry.spawnedWorkspaceDir ||
