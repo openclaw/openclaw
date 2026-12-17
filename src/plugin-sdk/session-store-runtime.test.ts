@@ -502,11 +502,12 @@ describe("session-store-runtime", () => {
   it("ignores source edits from an untitled SDK view after a manual rename", async () => {
     const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
     await seedMirroredTopic(scope.sessionKey);
-    const read = () => getSessionEntryAsync({
-      ...scope,
-      readConsistency: "latest",
-      threadTitleFor: { channel: "telegram", accountId: "alerts", peerId: "456", threadId: 77 },
-    });
+    const read = () =>
+      getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: { channel: "telegram", accountId: "alerts", peerId: "456", threadId: 77 },
+      });
     await applySessionEntryPatch({ ...scope, patch: { topicName: undefined } });
     const blank = await read();
     if (!blank || blank.topicName || !blank.topicNameSnapshot?.requestedRoute) {

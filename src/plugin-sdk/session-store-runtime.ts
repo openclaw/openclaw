@@ -350,7 +350,10 @@ export function resolveTranscriptSessionKeyBySessionId(
 
 export { resolveTranscriptSessionKeyBySessionIdAsync } from "../config/sessions/session-accessor.js";
 
-function applyPluginSessionFields(entry: InternalSessionEntry, input: Partial<SessionEntry> | null) {
+function applyPluginSessionFields(
+  entry: InternalSessionEntry,
+  input: Partial<SessionEntry> | null,
+) {
   if (!input) {
     return null;
   }
