@@ -190,10 +190,18 @@ export function createOpenClawIdService(params: {
             });
             const stopReset = owner.api.reset.subscribe(peopleChanged);
             const enrolling = new AbortController();
+            let serving = false;
             const enrollTimer = setInterval(() => {
+              if (serving) {
+                return;
+              }
+              serving = true;
               void owner.api.enrollment
                 .serve(enrolling.signal)
-                .catch(() => params.log.warn("openclaw-id: relayed enrollment failed"));
+                .catch(() => params.log.warn("openclaw-id: relayed enrollment failed"))
+                .finally(() => {
+                  serving = false;
+                });
             }, 1_000);
             enrollTimer.unref?.();
             stopRegistrationChanges = () => {

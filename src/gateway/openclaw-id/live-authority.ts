@@ -788,8 +788,8 @@ export async function createLiveAuthority(
               operationId: request.operationId,
               expiresAtMs: request.expiresAtMs,
             };
-            enrollments.set(item.requestId, open);
             await ceremony.relay.postChallenge(clawId, holder, item.requestId, request, signal);
+            enrollments.set(item.requestId, open);
           }
           if (Date.now() >= open.expiresAtMs) {
             enrollments.delete(item.requestId);
