@@ -373,6 +373,7 @@ async function runCronIsolatedAgentTurnInTrace(
 
             let outcome: "completed" | "error" = "completed";
             let outcomeError: string | undefined;
+            let interruptedByRestart = false;
             let finalModelResponse: string | undefined;
             let cronRunSessionCleanupHandled = false;
             let completedPromptRuns: readonly CronCompletedPromptRun[] = [];
@@ -381,6 +382,7 @@ async function runCronIsolatedAgentTurnInTrace(
               | undefined;
             let usage: RunCronAgentTurnResult["usage"];
             let usageSettlement: Promise<void> | undefined;
+            let basePersisted = false;
             const settleUsage = async (contextTokens?: number) => {
               usageSettlement ??= (async () => {
                 usage = applyCronRunUsage(prepared.context, completedPromptRuns);
@@ -390,6 +392,7 @@ async function runCronIsolatedAgentTurnInTrace(
                   contextTokens,
                 });
                 await prepared.context.persistSessionEntry();
+                basePersisted = true;
               })();
               await usageSettlement;
               return usage;
@@ -567,7 +570,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 signal: abortSignal,
               });
               lifecycle.emit("error", err, resolveUnstartedTerminalMetadata());
-              const interruptedByRestart =
+              interruptedByRestart =
                 resolveAgentRunErrorLifecycleFields(err, abortSignal).stopReason === "restart";
               await promptAdmission?.finish();
               consumeCronNextCheckProposal(runId, params.job.id);
@@ -657,12 +660,14 @@ async function runCronIsolatedAgentTurnInTrace(
               });
             } finally {
               await promptAdmission?.finish();
+              const retainForRestart =
+                (interruptedByRestart ||
+                  resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason ===
+                    "restart") &&
+                !params.job.state?.restartRetryConsumed;
               try {
                 await prepared.context.runContinuationSession?.seal({
-                  basePersisted:
-                    usageSettlement !== undefined &&
-                    resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason !==
-                      "restart",
+                  basePersisted: basePersisted && !retainForRestart,
                 });
               } catch (sealError) {
                 logWarn(
@@ -693,11 +698,7 @@ async function runCronIsolatedAgentTurnInTrace(
                 });
               } finally {
                 try {
-                  if (
-                    !cronRunSessionCleanupHandled &&
-                    resolveAgentRunErrorLifecycleFields(undefined, abortSignal).stopReason !==
-                      "restart"
-                  ) {
+                  if (!cronRunSessionCleanupHandled && !retainForRestart) {
                     await cleanupCronRunSessionAfterRun({
                       job: params.job,
                       agentSessionKey: prepared.context.agentSessionKey,

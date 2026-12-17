@@ -174,6 +174,8 @@ describe("worker-owned startup recovery", () => {
     "disable",
     "remove",
     "change owner",
+    "disable queued",
+    "defer",
   ] as const)("keeps one bounded logical run across restart: %s", async (action) => {
     const entry = job("resume-original", {
       ownerProfileId: "original-owner",
@@ -197,14 +199,14 @@ describe("worker-owned startup recovery", () => {
         ],
       },
     });
-    const drain = () =>
+    const drain = (nowMs = now + 2_000) =>
       executeOpenClawStateWorker(store.context, {
         type: "cron.drainQueue",
-        input: { storeKey: store.storeKey, nowMs: now + 2_000, maxConcurrentRuns: 1, requests: [] },
+        input: { storeKey: store.storeKey, nowMs, maxConcurrentRuns: 1, requests: [] },
       });
     const first = (await drain()).launches[0]!;
     const runId = `cron:${entry.id}:${first.runReceipt.startedAtMs}:${receiptId}`;
-    const settle = (launch: typeof first, interruptedByRestart: boolean) =>
+    const settle = (launch: typeof first, interruptedByRestart: boolean, deferred = false) =>
       executeOpenClawStateWorker(store.context, {
         type: "cron.finalizeRuns",
         input: {
@@ -219,7 +221,14 @@ describe("worker-owned startup recovery", () => {
                 taskRunId: runId,
                 startedAt: launch.runReceipt.startedAtMs,
                 endedAt: now + 3_000,
-                status: interruptedByRestart ? "error" : "ok",
+                status: deferred ? "skipped" : interruptedByRestart ? "error" : "ok",
+                ...(deferred
+                  ? {
+                      admissionDeferred: true,
+                      executionStarted: false,
+                      admissionDeferredReason: "busy" as const,
+                    }
+                  : {}),
                 errorReason: undefined,
                 completionStatus: interruptedByRestart ? "failed" : "succeeded",
                 error: interruptedByRestart
@@ -255,9 +264,19 @@ describe("worker-owned startup recovery", () => {
       jobs: action === "remove" ? [] : [saved],
     });
     await store.recover();
+    if (action === "disable queued") {
+      await update(makeCronRecoveryState(logger, store.storePath, now), entry.id, {
+        enabled: false,
+      });
+    }
     await store.recover();
     const resumed = (await drain()).launches;
-    if (action === "finish" || action === "restart again" || action === "crash during resume") {
+    if (
+      action === "finish" ||
+      action === "restart again" ||
+      action === "crash during resume" ||
+      action === "defer"
+    ) {
       expect(resumed).toHaveLength(1);
       expect(resumed[0]!.runReceipt).toMatchObject(first.runReceipt);
       expect(resumed[0]!.job.ownerProfileId).toBe("original-owner");
@@ -271,7 +290,17 @@ describe("worker-owned startup recovery", () => {
       expect(
         (await readCronRunHistoryCandidates(store.storeKey)).records[0]?.endedAt,
       ).toBeUndefined();
-      if (action !== "crash during resume") {
+      if (action === "defer") {
+        await settle(resumed[0]!, false, true);
+        const deferred = (await loadCronStore(store.storePath)).jobs[0]!;
+        expect(deferred.state.restartResume?.phase).toBe("pending");
+        expect(store.receiptStatus(receiptId)).toMatchObject({ status: "running" });
+        expect((await drain()).launches).toEqual([]);
+        const retried = (await drain(deferred.state.admissionDeferred!.retryAtMs)).launches;
+        expect(retried).toHaveLength(1);
+        expect(retried[0]!.runReceipt).toEqual(first.runReceipt);
+        await settle(retried[0]!, false);
+      } else if (action !== "crash during resume") {
         await settle(resumed[0]!, action === "restart again");
       }
       await store.recover();
@@ -286,7 +315,7 @@ describe("worker-owned startup recovery", () => {
     expect(final).toHaveLength(1);
     expect(final[0]).toMatchObject({ id: suspended[0]!.id, runId });
     expect(final[0]!.endedAt).toBeDefined();
-    if (action === "finish") {
+    if (action === "finish" || action === "defer") {
       expect(final[0]!.status).toBe("succeeded");
       expect((await store.history())[0]!.summary).toContain("Resumed after restart");
     }

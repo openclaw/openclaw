@@ -211,14 +211,14 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
       forceNew: usesDetachedRunSession,
       resumeSessionId:
         usesDetachedRunSession && input.trigger === "cron" && !input.manualRun
-          ? (input.job.state.restartResume?.sessionId ??
+          ? (input.job.state?.restartResume?.sessionId ??
             (retry !== true ? retry?.sessionId : undefined))
           : undefined,
       exactRunSession: usesExactRunSession,
       hookExternalContentSource,
     });
     if (
-      input.job.state.restartResume &&
+      input.job.state?.restartResume &&
       cronSession.sessionEntry.sessionId !== input.job.state.restartResume.sessionId
     ) {
       throw new Error(
@@ -451,13 +451,13 @@ export async function resolveCronRunPreparation(params: CronRunPreparationParams
         const explicitTimeoutSeconds =
           input.job.payload.kind === "agentTurn" ? input.job.payload.timeoutSeconds : undefined;
         const timeoutMs =
-          input.job.state.restartResume?.remainingTimeoutMs ??
+          input.job.state?.restartResume?.remainingTimeoutMs ??
           resolveAgentTimeoutMs({
             cfg: cfgWithAgentDefaults,
             overrideSeconds: explicitTimeoutSeconds,
           });
         const runTimeoutOverrideMs =
-          input.job.state.restartResume?.remainingTimeoutMs ??
+          input.job.state?.restartResume?.remainingTimeoutMs ??
           resolveCronRunTimeoutOverrideMs(explicitTimeoutSeconds);
         const agentPayload =
           input.job.payload.kind === "agentTurn"

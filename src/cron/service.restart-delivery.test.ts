@@ -405,7 +405,7 @@ it.for([
           }
           if (attempt === 0 && scenario === "metadata edit") {
             const pending = (await current.cron.readJob(job.id))?.state.nextRunAtMs;
-            expect(pending).toBeGreaterThan(clock.clock.now());
+            expect(pending).toBe(clock.clock.now());
             const metadata = {
               name: "renamed job",
               displayName: "new display name",
@@ -437,7 +437,7 @@ it.for([
           }
           if (attempt === 0 && scenario === "manual before retry") {
             const pending = await current.cron.readJob(job.id);
-            expect(pending?.state.nextRunAtMs).toBeGreaterThan(clock.clock.now());
+            expect(pending?.state.nextRunAtMs).toBe(clock.clock.now());
             await current.cron.run(job.id, "force");
             expect(await current.cron.readJob(job.id)).toMatchObject({
               enabled: true,
@@ -447,7 +447,9 @@ it.for([
           current.cron.stop();
           await current.cron.waitForIdle();
         }
+        current.cron.pauseScheduling();
         await current.cron.start();
+        current.state.schedulingPaused = false;
       }
       expect(run).toHaveBeenCalledTimes(expectedRuns);
       const ended = await current.cron.readJob(job.id);

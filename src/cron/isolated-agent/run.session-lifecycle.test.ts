@@ -106,52 +106,81 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     mockRunCronFallbackPassthrough();
   });
 
-  it("resumes the original detached session after a restart abort and intervening manual run", async () => {
-    const actualSession = await vi.importActual<typeof import("./session.js")>("./session.js");
-    resolveCronSessionMock.mockImplementation(actualSession.prepareCronSession);
-    loadSessionEntryMock.mockImplementation(actualSession.loadCronSessionEntryLatest);
-    const storePath = path.join(sessionDirs.make(), "openclaw-agent.sqlite");
-    const jobId = "restart-resume";
-    const baseKey = `agent:main:cron:${jobId}`;
-    const run = (state?: Record<string, unknown>, manualRun?: boolean) =>
-      runCronIsolatedAgentTurn(
-        makeIsolatedAgentParamsFixture({
-          agentId: "main",
-          cfg: { session: { store: storePath } },
-          sessionKey: `cron:${jobId}`,
-          trigger: "cron",
-          manualRun,
-          job: makeIsolatedAgentJobFixture({
-            id: jobId,
-            deleteAfterRun: true,
-            delivery: { mode: "none" },
-            ...(state ? { state: state as never } : {}),
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+  ] as const)(
+    "resumes and settles cleanup (restart again: %s, after prompt: %s)",
+    async (restartAgain, afterPrompt) => {
+      const actualSession = await vi.importActual<typeof import("./session.js")>("./session.js");
+      resolveCronSessionMock.mockImplementation(actualSession.prepareCronSession);
+      loadSessionEntryMock.mockImplementation(actualSession.loadCronSessionEntryLatest);
+      const storePath = path.join(sessionDirs.make(), "openclaw-agent.sqlite");
+      const jobId = "restart-resume";
+      const baseKey = `agent:main:cron:${jobId}`;
+      const run = (state?: Record<string, unknown>, manualRun?: boolean) =>
+        runCronIsolatedAgentTurn(
+          makeIsolatedAgentParamsFixture({
+            agentId: "main",
+            cfg: { session: { store: storePath } },
+            sessionKey: `cron:${jobId}`,
+            trigger: "cron",
+            manualRun,
+            job: makeIsolatedAgentJobFixture({
+              id: jobId,
+              deleteAfterRun: true,
+              delivery: { mode: "none" },
+              ...(state ? { state: state as never } : {}),
+            }),
           }),
-        }),
+        );
+      runEmbeddedAgentMock.mockResolvedValue({
+        payloads: [{ text: "ok" }],
+        meta: { durationMs: 1 },
+      });
+      if (afterPrompt) {
+        dispatchCronDeliveryMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
+      } else {
+        runEmbeddedAgentMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
+      }
+
+      const aborted = await run();
+      expect(aborted.interruptedByRestart).toBe(true);
+      expect(aborted.sessionId).toBeTruthy();
+      expect(
+        accessor.loadSessionEntry({
+          agentId: "main",
+          storePath,
+          sessionKey: `${baseKey}:run:${aborted.sessionId}`,
+        })?.cronRunContinuation,
+      ).toMatchObject({ phase: "ready", basePersisted: false });
+      expect(callGatewayMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ method: "sessions.delete" }),
       );
-    runEmbeddedAgentMock
-      .mockRejectedValueOnce(createAgentRunRestartAbortError())
-      .mockResolvedValue({ payloads: [{ text: "ok" }], meta: { durationMs: 1 } });
 
-    const aborted = await run();
-    expect(aborted.interruptedByRestart).toBe(true);
-    expect(aborted.sessionId).toBeTruthy();
+      const manual = await run({ restartRetryConsumed: true }, true);
+      expect(manual.status).toBe("ok");
+      expect(manual.sessionId).not.toBe(aborted.sessionId);
 
-    const manual = await run({ restartRetryConsumed: true }, true);
-    expect(manual.status).toBe("ok");
-    expect(manual.sessionId).not.toBe(aborted.sessionId);
-
-    const resumed = await run({
-      restartRetryConsumed: { sessionId: aborted.sessionId! },
-    });
-    expect(resumed.status).toBe("ok");
-    expect(resumed.sessionId).toBe(aborted.sessionId);
-    expect(resumed.sessionKey).toBe(`${baseKey}:run:${aborted.sessionId}`);
-    expect(
-      accessor.loadSessionEntry({ agentId: "main", storePath, sessionKey: baseKey })
-        ?.cronRunContinuation,
-    ).toBeUndefined();
-  });
+      if (restartAgain) {
+        runEmbeddedAgentMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
+      }
+      const resumed = await run({
+        restartRetryConsumed: { sessionId: aborted.sessionId! },
+      });
+      expect(resumed.status).toBe(restartAgain ? "error" : "ok");
+      expect(callGatewayMock).toHaveBeenCalledWith(
+        expect.objectContaining({ method: "sessions.delete" }),
+      );
+      expect(resumed.sessionId).toBe(aborted.sessionId);
+      expect(resumed.sessionKey).toBe(`${baseKey}:run:${aborted.sessionId}`);
+      expect(
+        accessor.loadSessionEntry({ agentId: "main", storePath, sessionKey: baseKey })
+          ?.cronRunContinuation,
+      ).toBeUndefined();
+    },
+  );
 
   it("persists current-session CLI prompt provenance in the detached transcript", async () => {
     const dir = sessionDirs.make();
