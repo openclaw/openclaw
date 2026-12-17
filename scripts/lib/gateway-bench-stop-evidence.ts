@@ -3,6 +3,11 @@ import { Socket } from "node:net";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { Client, type QueryResultRow } from "pg";
+import {
+  isGatewayRestartUnavailableError,
+  isGatewaySuspendUnavailableError,
+} from "../../packages/gateway-protocol/src/restart-unavailable.ts";
+import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { GatewayBenchResponseError } from "./gateway-bench-probes.ts";
 
 export type StopRead<T> = {
@@ -61,6 +66,19 @@ export async function pollStopEvidence<T>(options: {
     await delay(20, undefined, { signal: options.signal });
   }
   throw new Error("Stop observation deadline exceeded");
+}
+
+export function isStopInjectAdmissionRefusal(error: unknown): boolean {
+  if (!(error instanceof GatewayBenchResponseError) || !isRecord(error.cause)) {
+    return false;
+  }
+  const wire = error.cause;
+  return (
+    wire.code === "UNAVAILABLE" &&
+    isRecord(wire.details) &&
+    wire.details.method === "chat.inject" &&
+    (isGatewayRestartUnavailableError(wire) || isGatewaySuspendUnavailableError(wire))
+  );
 }
 
 export type StopReply = {
@@ -292,14 +310,25 @@ export async function releaseStopLock(options: {
   scheduledAt: number;
   signal: AbortSignal;
   timestamps: Record<string, number>;
-  release(): Promise<void>;
+  holder: Pick<StopDatabase, "queries"> & {
+    query(operation: string, sql: string): Promise<unknown>;
+  };
 }) {
   await delay(Math.max(0, options.scheduledAt - performance.now()), undefined, {
     signal: options.signal,
   });
-  options.timestamps.releaseIssued = performance.now();
-  await options.release();
-  options.timestamps.releaseCompleted = performance.now();
+  const index = options.holder.queries.length;
+  const pending = options.holder.query("release-holder", "ROLLBACK");
+  const record = options.holder.queries[index];
+  if (record) {
+    options.timestamps.releaseIssued = record.issuedAt;
+  }
+  await pending;
+  assert(
+    record?.operation === "release-holder" && record.outcome === "ok",
+    "Rollback acknowledgment missing",
+  );
+  options.timestamps.releaseCompleted = record.completedAt;
 }
 
 export function classifyStopProviderClose(issue: number | undefined, at: number, cleanup: boolean) {

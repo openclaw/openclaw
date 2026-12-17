@@ -2447,6 +2447,28 @@ it.skipIf(process.platform !== "linux")(
   },
 );
 
+function testReleaseHolder(onRollback: () => Promise<void>) {
+  const queries: StopQueryRecord[] = [];
+  return {
+    queries,
+    async query(operation: string, sql: string) {
+      expect([operation, sql]).toEqual(["release-holder", "ROLLBACK"]);
+      const record: StopQueryRecord = {
+        operation,
+        connection: "holder",
+        issuedAt: performance.now(),
+        completedAt: 0,
+        outcome: "pending",
+        cleanup: false,
+      };
+      queries.push(record);
+      await onRollback();
+      record.outcome = "ok";
+      record.completedAt = performance.now();
+    },
+  };
+}
+
 describe("Stop benchmark evidence validity", () => {
   it("reports missing counter and worker classes instead of measured zero", () => {
     const empty = normalizePostgresWork(1, "reset", 0, []);
@@ -2562,9 +2584,9 @@ describe("Stop benchmark evidence validity", () => {
       scheduledAt: performance.now(),
       signal: new AbortController().signal,
       timestamps,
-      release: async () => {
+      holder: testReleaseHolder(async () => {
         released = true;
-      },
+      }),
     });
     expect(released).toBe(true);
     expect(readSettled).toBe(false);
@@ -2963,7 +2985,7 @@ it("admits warmup from the release helper's completed acknowledgment", async () 
     scheduledAt: timestamps.releaseScheduled!,
     signal: new AbortController().signal,
     timestamps,
-    release,
+    holder: testReleaseHolder(release),
   });
   expect(release).toHaveBeenCalledTimes(1);
   expect(() =>

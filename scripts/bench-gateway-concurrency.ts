@@ -1405,7 +1405,19 @@ async function connectGateway(
         response.error && typeof response.error === "object" && "message" in response.error
           ? String(response.error.message)
           : JSON.stringify(response.error);
-      throw new GatewayBenchResponseError(`${method} failed: ${message}`);
+      const failure = new GatewayBenchResponseError(`${method} failed: ${message}`);
+      if (
+        method === "chat.inject" &&
+        isRecord(response.error) &&
+        typeof response.error.code === "string" &&
+        isRecord(response.error.details)
+      ) {
+        const { method: refusedMethod, reason } = response.error.details;
+        if (typeof refusedMethod === "string" && typeof reason === "string") {
+          failure.cause = { code: response.error.code, details: { method: refusedMethod, reason } };
+        }
+      }
+      throw failure;
     }
     return response.payload as T;
   };
@@ -3740,15 +3752,30 @@ async function main(): Promise<void> {
   }
   const options = parseOptions(argv);
   if (options.stopCancellation) {
-    const { runGatewayStopBenchmark } = await import("./lib/gateway-bench-stop.ts");
-    const protocolVersion = await readGatewayProtocolVersion(options.entry);
-    const result = await runGatewayStopBenchmark({
-      ...options,
-      ...options.stopCancellation,
-      profileOutput: options.stopCancellation.cpuProfile ? `${options.output}.profiles` : undefined,
-      connect: ({ port, token, deadlineAt, onEvent }) =>
-        connectGateway(port, deadlineAt, protocolVersion, false, onEvent, false, token),
-    });
+    const stop = options.stopCancellation;
+    const result = await readGatewayProtocolVersion(options.entry).then(
+      async (protocolVersion) => {
+        const { runGatewayStopBenchmark } = await import("./lib/gateway-bench-stop.ts");
+        return runGatewayStopBenchmark({
+          ...options,
+          ...stop,
+          profileOutput: stop.cpuProfile ? `${options.output}.profiles` : undefined,
+          connect: ({ port, token, deadlineAt, onEvent }) =>
+            connectGateway(port, deadlineAt, protocolVersion, false, onEvent, false, token),
+        });
+      },
+      (error: unknown) => ({
+        schemaVersion: 2,
+        scenario: "postgres-stop-cancel",
+        valid: false,
+        failedPhase: "protocol-discovery",
+        errors: [error instanceof Error ? error.message : String(error)],
+        samples: [],
+        performanceQualification: false,
+        stopSucceeded: false,
+        attributionComplete: false,
+      }),
+    );
     const resultJson = `${redactLiveBenchmarkText(JSON.stringify(result, null, 2))}\n`;
     if (options.output) {
       mkdirSync(path.dirname(options.output), { recursive: true });

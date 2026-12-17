@@ -275,3 +275,43 @@ it
     await withBenchmark("workload", profile);
   },
 );
+
+it("writes a failed Stop report when protocol discovery fails before setup", () => {
+  const root = tempDirs.make("openclaw-stop-cli-protocol-");
+  const output = path.join(root, "attempt.json");
+  const entry = path.join(root, "entry.mjs");
+  writeFileSync(entry, "throw new Error('fixture must not launch');");
+  const result = spawnSync(
+    testNodeExecPath,
+    [
+      "--import",
+      "./scripts/tsx.mjs",
+      "scripts/bench-gateway-concurrency.ts",
+      "--entry",
+      entry,
+      "--postgres",
+      "--stop-cancel",
+      "--runs",
+      "1",
+      "--warmup",
+      "0",
+      "--output",
+      output,
+      "--json",
+    ],
+    { encoding: "utf8", timeout: 15_000 },
+  );
+  expect([result.error, result.status]).toEqual([undefined, 1]);
+  expect(existsSync(output), result.stderr).toBe(true);
+  const report = JSON.parse(readFileSync(output, "utf8"));
+  expect(JSON.parse(result.stdout)).toEqual(report);
+  expect(report).toMatchObject({
+    scenario: "postgres-stop-cancel",
+    valid: false,
+    failedPhase: "protocol-discovery",
+    samples: [],
+    performanceQualification: false,
+  });
+  expect(report.errors[0]).toMatch(/protocol/);
+  expect(report).not.toHaveProperty("cleanup");
+});

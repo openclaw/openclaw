@@ -6,6 +6,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { rawDataToString } from "../../packages/gateway-client/src/websocket-data.ts";
 import { testing } from "../../scripts/bench-gateway-concurrency.ts";
 import { GatewayBenchResponseError } from "../../scripts/lib/gateway-bench-probes.ts";
+import { isStopInjectAdmissionRefusal } from "../../scripts/lib/gateway-bench-stop-evidence.ts";
 
 type Request = { id: string; method: string };
 let server: WebSocketServer | undefined;
@@ -138,6 +139,32 @@ describe("benchmark RPC failure timing", () => {
       remainingAtRejectionMs: 240_000,
     });
   });
+
+  it.each([
+    ["UNAVAILABLE", "chat.inject", "gateway-suspending", true],
+    ["UNAVAILABLE", "chat.inject", "gateway-restarting", true],
+    ["UNAVAILABLE", "health", "gateway-suspending", false],
+    ["INVALID_REQUEST", "chat.inject", "gateway-suspending", false],
+    ["UNAVAILABLE", "chat.inject", "unknown", false],
+  ] as const)(
+    "distinguishes a pre-dispatch inject refusal (%s, %s, %s)",
+    async (code, method, reason, expected) => {
+      const socket = await connect((frame, peer) =>
+        peer.send(
+          JSON.stringify({
+            type: "res",
+            id: frame.id,
+            ok: false,
+            error: { code, message: "same message", details: { method, reason } },
+          }),
+        ),
+      );
+      const refusal = await socket.client
+        .request("chat.inject", {})
+        .catch((error: unknown) => error);
+      expect(isStopInjectAdmissionRefusal(refusal)).toBe(expected);
+    },
+  );
 
   it("preserves successful payloads and server rejections", async () => {
     const socket = await connect((frame, peer) => {
