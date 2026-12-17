@@ -17,6 +17,31 @@ import {
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import { createSharedWorkspaceMigration } from "./shared-workspace-retirement.js";
 
+const receiptReads = vi.hoisted(() => ({ enabled: false, current: 0, target: 0 }));
+
+vi.mock("./registry.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./registry.js")>();
+  return {
+    ...actual,
+    readSharedWorkspaceMigrations: async (
+      ...args: Parameters<typeof actual.readSharedWorkspaceMigrations>
+    ) => {
+      const entries = await actual.readSharedWorkspaceMigrations(...args);
+      if (!receiptReads.enabled || !args[2]?.current) {
+        return entries;
+      }
+      receiptReads.current++;
+      return entries.map((entry) => ({
+        ...entry,
+        get engineTarget() {
+          receiptReads.target++;
+          return entry.engineTarget;
+        },
+      }));
+    },
+  };
+});
+
 vi.mock("./container-engine.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./container-engine.js")>()),
   execContainer: vi.fn(),
@@ -44,6 +69,9 @@ const runtimes = new Map<
 >();
 
 beforeEach(() => {
+  receiptReads.enabled = false;
+  receiptReads.current = 0;
+  receiptReads.target = 0;
   runtimes.clear();
   vi.stubEnv("DOCKER_HOST", target.globalArgs[1]);
   vi.stubEnv("DOCKER_CONTEXT", "");
@@ -289,6 +317,36 @@ it("keeps a concurrently retained disjoint workspace outside admission", async (
   expect(retainedId).toBeDefined();
   expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args.at(-1) === retainedId)).toBe(
     false,
+  );
+});
+
+it("indexes concurrently retained runtimes in one bounded receipt pass", async () => {
+  using owner = acquireSandboxGatewayOwner(state.root);
+  const rootDir = path.join(state.root, "requested");
+  const otherRoot = path.join(state.root, "unrelated");
+  const count = 16;
+  const inspect = vi.mocked(execContainer).getMockImplementation()!;
+  let listed = false;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "ps" && !listed) {
+      listed = true;
+      for (let index = 0; index < count; index++) {
+        await retain({
+          index: 100 + index,
+          rootDir: otherRoot,
+          mountSources: [otherRoot],
+          unavailable: true,
+        });
+      }
+    }
+    return inspect(engine, args, options);
+  });
+  receiptReads.enabled = true;
+  await admit(rootDir, owner.assertCurrent);
+  expect(receiptReads.current).toBe(2);
+  expect(receiptReads.target).toBeLessThanOrEqual(count * 2);
+  expect(vi.mocked(execContainer).mock.calls.filter(([, args]) => args[0] === "ps")).toHaveLength(
+    1,
   );
 });
 

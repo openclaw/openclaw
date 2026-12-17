@@ -611,25 +611,44 @@ export async function assertLegacySharedWorkspaceRetired(
       }
       continue;
     }
-    let currentMigrations: Promise<SharedWorkspaceMigration[]> | undefined;
+    const runtimeKey = (
+      kind: SharedWorkspaceRuntime["kind"],
+      entry: Pick<SharedWorkspaceMigration, "containerName" | "createdAtMs">,
+    ) => JSON.stringify([kind, entry.containerName, entry.createdAtMs]);
+    let currentMigrations:
+      | Promise<{
+          byId: Map<string, SharedWorkspaceMigration>;
+          byRuntime: Map<string, SharedWorkspaceMigration>;
+        }>
+      | undefined;
     const reconcileRetirement = async (
-      matches: (migration: SharedWorkspaceMigration) => boolean,
+      selected: { id: string } | { runtime: SharedWorkspaceRuntime },
     ): Promise<boolean> => {
       currentMigrations ??= (async () => {
         const pending = await readSharedWorkspaceMigrations(undefined, false, { current: true });
         const retained = await readSharedWorkspaceMigrations(undefined, true, { current: true });
-        return [...new Map([...pending, ...retained].map((entry) => [entry.key, entry])).values()];
+        const byId = new Map<string, SharedWorkspaceMigration>();
+        const byRuntime = new Map<string, SharedWorkspaceMigration>();
+        for (const entry of [...pending, ...retained]) {
+          if (
+            entry.runtime &&
+            entry.engineId === engine.id &&
+            entry.engineStore === store &&
+            entry.engineTarget?.key === target.key &&
+            (engine.id === "docker" ||
+              JSON.stringify(entry.engineTarget.globalArgs) === JSON.stringify(target.globalArgs))
+          ) {
+            byId.set(entry.id, entry);
+            byRuntime.set(runtimeKey(entry.kind, entry), entry);
+          }
+        }
+        return { byId, byRuntime };
       })();
-      const migration = (await currentMigrations).find(
-        (entry) =>
-          entry.runtime &&
-          entry.engineId === engine.id &&
-          entry.engineStore === store &&
-          entry.engineTarget?.key === target.key &&
-          (engine.id === "docker" ||
-            JSON.stringify(entry.engineTarget.globalArgs) === JSON.stringify(target.globalArgs)) &&
-          matches(entry),
-      );
+      const indexed = await currentMigrations;
+      const migration =
+        "id" in selected
+          ? indexed.byId.get(selected.id)
+          : indexed.byRuntime.get(runtimeKey(selected.runtime.kind, selected.runtime.entry));
       if (!migration?.runtime) {
         return false;
       }
@@ -685,14 +704,7 @@ export async function assertLegacySharedWorkspaceRetired(
       ) {
         continue;
       }
-      if (
-        await reconcileRetirement(
-          (migration) =>
-            migration.kind === runtime.kind &&
-            migration.containerName === runtime.entry.containerName &&
-            migration.createdAtMs === runtime.entry.createdAtMs,
-        )
-      ) {
+      if (await reconcileRetirement({ runtime })) {
         continue;
       }
       const recordedTarget = runtime.kind === "container" ? runtime.entry.backendTarget : undefined;
@@ -718,11 +730,7 @@ export async function assertLegacySharedWorkspaceRetired(
         continue;
       }
       let runtime = reconciledOwners.get(id)?.runtime ?? (name ? owners.get(name) : undefined);
-      if (
-        !runtime &&
-        (await reconcileRetirement((migration) => migration.id === id)) &&
-        inventory.isRetired(engine, id)
-      ) {
+      if (!runtime && (await reconcileRetirement({ id })) && inventory.isRetired(engine, id)) {
         continue;
       }
       const reconciled = reconciledOwners.get(id);
