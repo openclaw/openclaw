@@ -121,8 +121,23 @@ it.skipIf(process.platform === "win32")(
     const requests: string[] = [];
     const providerErrors: unknown[] = [];
     const observationFailure = createDeferred<never>();
-    const checkpoint = (promise: PromiseLike<void>) =>
-      withinTest(Promise.race([promise, observationFailure.promise]), signal);
+    let describeStall: (() => Promise<string>) | undefined;
+    const checkpoint = async (promise: PromiseLike<void>, label: string) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const stalled = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          void (describeStall?.() ?? Promise.resolve("")).then(
+            (state) => reject(new Error(`stalled at ${label}: ${state}`)),
+            (error: unknown) => reject(new Error(`stalled at ${label}: ${String(error)}`)),
+          );
+        }, 120_000);
+      });
+      try {
+        await withinTest(Promise.race([promise, observationFailure.promise, stalled]), signal);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
     let onNativeRequest: ((marker: string) => void) | undefined;
     let nativeServer: ReturnType<typeof createServer> | undefined;
     let node: PairedNodeWorkerHost | undefined;
@@ -343,6 +358,32 @@ it.skipIf(process.platform === "win32")(
             let finishReleased = false;
             let sawClear = false;
             const observedPhases = { acquire: false, release: false };
+            describeStall = async () =>
+              JSON.stringify({
+                settlement: readSettlement(gateway, key),
+                observedPhases,
+                aClaim,
+                aRun,
+                bRun,
+                requests,
+                runs: await Promise.all(
+                  [markers.A, markers.B, bRun].flatMap((runId) =>
+                    runId
+                      ? [
+                          operator!
+                            .request("agent.wait", { runId, timeoutMs: 1 })
+                            .catch((error: unknown) => String(error)),
+                        ]
+                      : [],
+                  ),
+                ),
+                pending: (await history(key)).pendingInputs.items,
+                logs: gateway
+                  .logs()
+                  .split("\n")
+                  .filter((line) => /error|fail|abort|lost|refus|disabled|changed/iu.test(line))
+                  .slice(-40),
+              });
             const observeSettlement = () => {
               const current = readSettlement(gateway, key);
               if (current.placement?.state !== "active") {
@@ -444,7 +485,7 @@ it.skipIf(process.platform === "win32")(
             };
             await send(key, markers.A);
             const aWait = wait(markers.A);
-            await checkpoint(atQuiesce.promise);
+            await checkpoint(atQuiesce.promise, `${creation} ${timing} atQuiesce`);
             const settlement = readSettlement(gateway, key);
             const placed = settlement.placement!;
             expect(settlement).toMatchObject({
@@ -492,13 +533,13 @@ it.skipIf(process.platform === "win32")(
               );
             }
             continueQuiesce.resolve();
-            await checkpoint(atResume.promise);
+            await checkpoint(atResume.promise, `${creation} ${timing} atResume`);
             finishReleased = true;
             continueResume.resolve();
             const aSnapshot = await aWait;
             expect(aSnapshot, JSON.stringify(aSnapshot)).toMatchObject({ status: "ok" });
             observeSettlement();
-            await checkpoint(changedClear.promise);
+            await checkpoint(changedClear.promise, `${creation} ${timing} changedClear`);
             if (timing === "after-agent-wait") {
               const settled = readSettlement(gateway, key);
               expect(settled.pending).toBeUndefined();
@@ -509,11 +550,11 @@ it.skipIf(process.platform === "win32")(
               retained = settled.placement;
               await send(key, markers.B);
             }
-            await checkpoint(bEntered.promise);
+            await checkpoint(bEntered.promise, `${creation} ${timing} bEntered`);
             const bSnapshot = await wait(bRun!);
             expect(bSnapshot, JSON.stringify(bSnapshot)).toMatchObject({ status: "ok" });
             observeSettlement();
-            await checkpoint(bWorkspaceSettled.promise);
+            await checkpoint(bWorkspaceSettled.promise, `${creation} ${timing} bWorkspaceSettled`);
             const final = readSettlement(gateway, key);
             expect(final.pending).toBeUndefined();
             expect(final.placement).toMatchObject({
