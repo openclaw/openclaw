@@ -110,7 +110,7 @@ describe("Code Mode nested TTS delivery", () => {
     ]);
   });
 
-  it("does not publish a raw speech result that completes after cancellation", async () => {
+  it.each([true, false])("blocks late TTS delivery (honors abort: %s)", async (honorsAbort) => {
     const started = createDeferred();
     const releaseSpeech = createDeferred();
     vi.spyOn(ttsRuntime, "textToSpeech").mockImplementation(async () => {
@@ -119,6 +119,10 @@ describe("Code Mode nested TTS delivery", () => {
       return speechResult;
     });
     const target = createTtsTool({ config: {} });
+    if (!honorsAbort) {
+      const run = target.execute;
+      target.execute = (id, args) => run(id, args);
+    }
     const execute = vi.spyOn(target, "execute");
     const harness = createTtsHarness("late-abort", target);
     const lifecycle = vi.spyOn(harness.subscription, "runToolLifecycle");
@@ -130,7 +134,13 @@ describe("Code Mode nested TTS delivery", () => {
       await rejected;
       await expect(lifecycle.mock.results[0]?.value).rejects.toMatchObject({ name: "AbortError" });
       releaseSpeech.resolve();
-      await expect(execute.mock.results[0]?.value).rejects.toThrow("cancel nested speech");
+      if (honorsAbort) {
+        await expect(execute.mock.results[0]?.value).rejects.toThrow("cancel nested speech");
+      } else {
+        await expect(execute.mock.results[0]?.value).resolves.toMatchObject({
+          details: { audioPath },
+        });
+      }
       await finishReply(harness);
       expect(harness.delivered).toEqual([]);
     } finally {
