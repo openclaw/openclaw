@@ -110,6 +110,10 @@ type NodeAllowAlwaysCoverage = {
   patterns: AllowAlwaysPattern[];
 };
 
+function hasUnparsedSource({ authorizationPlan }: NodePolicyCommandEval["allowlistEval"]) {
+  return authorizationPlan?.ok === false && authorizationPlan.reason === "unparsed-source";
+}
+
 function extractPreparedNodeShellPayload(argv: readonly string[]): string | null {
   const extracted = extractShellCommandFromArgv([...argv]);
   if (extracted) {
@@ -439,7 +443,11 @@ export async function analyzeNodeApprovalRequirement(params: {
     params.target.argv[0] === "/bin/sh" &&
     params.target.argv.length === params.prepared.argv.length &&
     params.target.argv.every((arg, index) => arg === params.prepared.argv[index]);
-  const approvalEval = exactPosixTransport ? autoReviewBindingEval : baseAllowlistEval;
+  const displayHasGap = hasUnparsedSource(baseAllowlistEval);
+  const approvalEval =
+    exactPosixTransport && (displayHasGap || hasUnparsedSource(autoReviewBindingEval))
+      ? autoReviewBindingEval
+      : baseAllowlistEval;
   let analysisOk = approvalEval.analysisOk;
   let allowlistSatisfied = false;
   let remoteAllowlistSatisfied = false;
@@ -607,10 +615,8 @@ export async function analyzeNodeApprovalRequirement(params: {
   const autoReviewBlockedByShellStartup = autoReviewBindingEval.segments.some((segment) =>
     hasPosixShellStartupBeforeInlineCommand(segment.argv),
   );
-  const displayPlan = baseAllowlistEval.authorizationPlan;
   const persistenceEval =
-    displayPlan?.ok === false &&
-    displayPlan.reason === "unparsed-source" &&
+    displayHasGap &&
     params.prepared.allowAlwaysCoverage?.complete &&
     params.prepared.allowAlwaysCoverage.patterns.length > 0
       ? approvalEval

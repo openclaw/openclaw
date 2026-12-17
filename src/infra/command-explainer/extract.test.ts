@@ -316,6 +316,12 @@ describe("command explainer tree-sitter runtime", () => {
     "env --split-string='sh -c echo\\_demo'",
     "env -S 'sh -c \"echo\\_demo\"'",
     "env -S 'env -S \"sh -c echo\\\\_demo\"'",
+    "env -S 'sh -c echo\\tdemo'",
+    "env --split-string='sh -c \"echo\\ndemo\"'",
+    "env -S 'sh -c echo\\rdemo'",
+    "env -S 'sh -c echo\\fdemo'",
+    "env -S 'sh -c echo\\vdemo'",
+    "env -S 'sh -c echo\\cdemo'",
   ])("omits the nested highlight for an unsupported split separator in %s", async (source) => {
     const explanation = await expectSourceRisk(source, { kind: "shell-wrapper-through-carrier" });
     expect(formatCommandSpans(explanation)).toEqual([{ startIndex: 0, endIndex: 3 }]);
@@ -335,6 +341,8 @@ describe("command explainer tree-sitter runtime", () => {
   it.each([
     ["env -S \"sh -c 'echo\\_demo'\"", "echo\\_demo"],
     ["env -S 'sh -c echo\\\\_demo'", "echo\\\\_demo"],
+    ["env -S \"sh -c 'echo\\tdemo'\"", "echo\\tdemo"],
+    ["env -S 'sh -c echo\\\\tdemo'", "echo\\\\tdemo"],
   ])("keeps a literal backslash distinct from a split separator in %s", async (source, word) => {
     const explanation = await explainShellCommand(source);
     const startIndex = source.indexOf(word);

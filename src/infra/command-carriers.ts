@@ -22,6 +22,7 @@ const ENV_OPTIONS_WITH_VALUE = new Set([
   "--unset",
 ]);
 const ENV_SPLIT_STRING_OPTIONS = new Set(["-S", "-s", "--split-string"]);
+const ENV_SPLIT_BOUNDARY_ESCAPES = new Set(["_", "c", "f", "n", "r", "t", "v"]);
 const ENV_STANDALONE_OPTIONS = new Set(["-0", "-i", "--ignore-environment", "--null"]);
 const SUDO_OPTIONS_WITH_VALUE = new Set([
   "-C",
@@ -173,7 +174,11 @@ function resolveEnvSplitPayload(
             separatorStart: parent?.separatorStart,
           });
           const sourceStart = parent?.start[offset + start] ?? offset + start;
-          if (!singleQuoted && payload.startsWith("\\_", start)) {
+          if (
+            !singleQuoted &&
+            payload[start] === "\\" &&
+            ENV_SPLIT_BOUNDARY_ESCAPES.has(payload[start + 1] ?? "")
+          ) {
             token.separatorStart = Math.min(token.separatorStart ?? sourceStart, sourceStart);
           }
           token.start.push(sourceStart);

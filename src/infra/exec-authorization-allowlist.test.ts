@@ -11,6 +11,7 @@ import {
   revalidateApprovedExecutionPaths,
 } from "../node-host/invoke-system-run-plan.js";
 import { explainShellCommand } from "./command-explainer/extract.js";
+import { applyAllowAlwaysDecision } from "./exec-approvals-allow-always.js";
 import { analyzeArgvCommand } from "./exec-approvals-analysis.js";
 import {
   makeExecutable,
@@ -18,6 +19,7 @@ import {
   makeExecApprovalsTempDir,
 } from "./exec-approvals-test-helpers.js";
 import {
+  createExecApprovalPolicySnapshot,
   evaluateShellAllowlistWithAuthorization,
   requiresExecApproval,
   resolveAllowAlwaysPatternCoverage,
@@ -365,6 +367,36 @@ describe.skipIf(process.platform === "win32")("authorization-backed exec allowli
         allowlistSatisfied: allowed,
         autoReviewArgv: expected,
       });
+    },
+  );
+
+  it.each([
+    { command: "echo $HOME", lookup: true },
+    { command: "true \\ # note", lookup: false },
+  ])(
+    "checks prepared exact-command policy only with source coverage for $command",
+    async ({ command, lookup }) => {
+      const params = await prepareNodePreflight("darwin", command);
+      const agentId = "main";
+      const file = applyAllowAlwaysDecision({
+        file: { version: 1, defaults: { security: "allowlist", ask: "on-miss" } },
+        agentId,
+        decision: { kind: "exact-command", commandText: params.prepared.plan.commandText },
+      });
+      if (!file) {
+        throw new Error("Expected an exact-command rule");
+      }
+      params.prepared.agentId = agentId;
+      params.prepared.plan.policySnapshot = createExecApprovalPolicySnapshot({ file, agentId });
+      const result = await analyzeNodeApprovalRequirement(params);
+      expect(result).toMatchObject({
+        analysisOk: lookup,
+        nodeApprovalPolicyKnown: lookup,
+        allowlistSatisfied: false,
+      });
+      if (!lookup) {
+        expect(result.durableApprovalSatisfied).toBe(false);
+      }
     },
   );
 
