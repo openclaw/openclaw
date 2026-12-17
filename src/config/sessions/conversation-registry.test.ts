@@ -214,14 +214,23 @@ describe("conversation registry", () => {
       firstSeenAt: 100,
       lastSeenAt: 100,
     });
-    expect(await save(120, "first")).toMatchObject({ threadOwnerId: "first", label: "Invoices", firstSeenAt: 100, lastSeenAt: 120 });
+    expect(await save(120, "first")).toMatchObject({
+      threadOwnerId: "first",
+      label: "Invoices",
+      firstSeenAt: 100,
+      lastSeenAt: 120,
+    });
     expect(await save(200, "second", "Orders")).toMatchObject({
       threadOwnerId: "second",
       label: "Orders",
       firstSeenAt: 200,
       lastSeenAt: 200,
     });
-    expect(await save(300, "third")).toMatchObject({ threadOwnerId: "third", firstSeenAt: 300, lastSeenAt: 300 });
+    expect(await save(300, "third")).toMatchObject({
+      threadOwnerId: "third",
+      firstSeenAt: 300,
+      lastSeenAt: 300,
+    });
     expect((await read(base.conversationRef))?.label).toBeUndefined();
   });
 
