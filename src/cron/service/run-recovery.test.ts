@@ -194,6 +194,7 @@ describe("worker-owned startup recovery", () => {
       input: {
         storeKey: store.storeKey,
         nowMs: now,
+        defaultAgentId: "main",
         requests: [
           {
             jobId: entry.id,

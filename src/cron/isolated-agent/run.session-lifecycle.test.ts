@@ -113,7 +113,7 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
     [false, false, true],
   ] as const)(
     "settles restart cleanup (restart again: %s, after prompt: %s, manual: %s)",
-    async (restartAgain, afterPrompt, manualRun) => {
+    async (restartAgain, afterPrompt, manualInterruption) => {
       const actualSession = await vi.importActual<typeof import("./session.js")>("./session.js");
       dispatchCronDeliveryMock.mockImplementation(
         (await vi.importActual<typeof import("./delivery-dispatch.js")>("./delivery-dispatch.js"))
@@ -150,10 +150,10 @@ describe("runCronIsolatedAgentTurn session lifecycle", () => {
         runEmbeddedAgentMock.mockRejectedValueOnce(createAgentRunRestartAbortError());
       }
 
-      const aborted = await run(undefined, manualRun);
+      const aborted = await run(undefined, manualInterruption);
       expect(aborted.interruptedByRestart).toBe(true);
       expect(aborted.sessionId).toBeTruthy();
-      if (manualRun) {
+      if (manualInterruption) {
         expect(callGatewayMock).toHaveBeenCalledWith(
           expect.objectContaining({
             method: "sessions.delete",
