@@ -88,6 +88,7 @@ docs/concepts/session-controller.md	37
 docs/concepts/session-tool.md	113
 docs/concepts/session.md	49
 docs/concepts/streaming.md	45
+docs/concepts/subagent-yield-handoff.md	44
 docs/concepts/system-prompt.md	46
 docs/concepts/usage-tracking.md	49
 docs/concepts/user-model.md	106
@@ -121,7 +122,7 @@ docs/gateway/operator-scopes.md	132
 docs/gateway/pairing.md	40
 docs/gateway/portals.md	46
 docs/gateway/postgresql.md	125
-docs/gateway/prometheus.md	139
+docs/gateway/prometheus.md	142
 docs/gateway/protocol/operator-methods.md	36
 docs/gateway/protocol/rpc-bootstrap-and-events.md	65
 docs/gateway/protocol/rpc-session-control.md	105
@@ -148,6 +149,7 @@ docs/install/installer.md	70
 docs/install/standalone.md	59
 docs/install/update-troubleshooting.md	70
 docs/install/updating.md	224
+docs/install/updating/implementation-background.md	148
 docs/install/updating/rollback-and-recovery.md	49
 docs/install/updating/update-methods.md	69
 docs/logging.md	127
@@ -241,11 +243,10 @@ docs/reference/database-schemas/versioning.md	101
 docs/reference/full-release-validation/dispatch.md	31
 docs/reference/memory-config.md	67
 docs/reference/prompt-caching.md	137
-docs/reference/scripts/merge-recovery.md	38
-docs/reference/scripts/pr-preparation.md	45
-docs/reference/scripts/pr-tooling.md	83
 docs/reference/session-management-compaction/maintenance.md	41
+docs/reference/team-immutable-update-design.md	60
 docs/reference/transcript-hygiene.md	35
+docs/specs/codex-supervision.md	55
 docs/start/multiplayer.md	77
 docs/start/wizard-cli-reference.md	42
 docs/tools/acp-agents-setup.md	63
@@ -283,6 +284,7 @@ docs/web/control-ui/offline-and-reconnect.md	88
 docs/web/control-ui/panels.md	59
 docs/web/control-ui/sessions-and-sidebar.md	209
 docs/web/control-ui/settings.md	162
+docs/web/dashboard-architecture.md	59
 docs/web/dashboards.md	40
 docs/web/notifications.md	53
 docs/web/tui.md	36
