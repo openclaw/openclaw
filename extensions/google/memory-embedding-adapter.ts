@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import {
   DEFAULT_GEMINI_EMBEDDING_MODEL,
   isGeminiEmbedding2Model,
+  normalizeGeminiModel,
 } from "openclaw/plugin-sdk/embedding-native-runtime";
 import {
   hasNonTextEmbeddingParts,
@@ -16,6 +17,7 @@ export const geminiMemoryEmbeddingProviderAdapter: MemoryEmbeddingProviderAdapte
   id: "gemini",
   aliases: ["google"],
   defaultModel: DEFAULT_GEMINI_EMBEDDING_MODEL,
+  resolveIndexModel: normalizeGeminiModel,
   transport: "remote",
   authProviderId: "google",
   autoSelectPriority: 30,
