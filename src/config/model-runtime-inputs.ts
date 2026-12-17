@@ -4,7 +4,7 @@ import { hasConfiguredProviderModelRef } from "../agents/configured-provider-mod
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import {
-  resolveConfiguredModelFallbacks,
+  resolvePreparedModelFallbackRefs,
   resolveFallbackModelSelection,
   resolveImageModelSelection,
   resolveModelRefFromString,
@@ -14,6 +14,7 @@ import {
   resolveConfiguredModelRef,
   resolveModelRefWithConfiguredAliases,
 } from "../agents/model-selection-shared.js";
+import { readUtilityModelSetting } from "../agents/utility-model-setting.js";
 import { resolveAgentModelFallbackValues } from "./model-input.js";
 import type { AgentDefaultsConfig } from "./types.agent-defaults.js";
 import type { AgentEntryConfig } from "./types.agents.js";
@@ -53,8 +54,7 @@ function catalogInputs(config: OpenClawConfig) {
   };
 }
 
-function fallbackTargets(cfg: OpenClawConfig, agentId?: string) {
-  const rawRefs = resolveConfiguredModelFallbacks({ cfg, agentId });
+function fallbackTargets(cfg: OpenClawConfig, agentId: string | undefined, rawRefs: string[]) {
   if (!rawRefs.length) {
     return [];
   }
@@ -83,15 +83,41 @@ function imageTargets(cfg: OpenClawConfig) {
   ].map((raw) => resolveModelRefFromString({ cfg, raw, defaultProvider, aliasIndex })?.ref);
 }
 
+function modelTargets(cfg: OpenClawConfig, agentId?: string) {
+  const params = { cfg, agentId, defaultProvider: DEFAULT_PROVIDER };
+  const primary = resolveConfiguredModelRef(params);
+  const utility = readUtilityModelSetting(cfg, agentId);
+  const fallbacks = resolvePreparedModelFallbackRefs(cfg, agentId);
+  if (utility.kind !== "disabled") {
+    fallbacks.push(...utility.fallbacks);
+  }
+  return {
+    primary,
+    acp:
+      agentId && cfg.agents?.entries?.[agentId]?.runtime?.type === "acp"
+        ? resolveConfiguredModelRef(params, "acp")
+        : undefined,
+    utility:
+      utility.kind === "explicit"
+        ? resolveModelRefWithConfiguredAliases({
+            cfg,
+            agentId,
+            defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
+            raw: splitTrailingAuthProfile(utility.modelRef).model,
+          })?.ref
+        : undefined,
+    fallbacks: fallbackTargets(cfg, agentId, fallbacks),
+    image: !agentId && cfg.agents?.defaults?.imageModel ? imageTargets(cfg) : undefined,
+  };
+}
+
 function aliasSelectionChanged(
   before: OpenClawConfig,
   after: OpenClawConfig,
   refs: ReturnType<typeof collectConfiguredModelRefs>,
 ): boolean {
-  const scope = () => ({ primary: false, fallbacks: false, other: new Set<string>() });
-  const shared = scope();
-  let image = false;
-  const local = new Map<string, ReturnType<typeof scope>>();
+  const scopes = new Set<string | undefined>();
+  const unverified = new Set<string | undefined>();
   for (const { kind, path, value } of refs) {
     if (kind !== "selector") {
       continue;
@@ -104,28 +130,18 @@ function aliasSelectionChanged(
       continue;
     }
     const agentId = /^agents\.entries\.([^.]+)\./.exec(path)?.[1];
-    const target = agentId ? (local.get(agentId) ?? scope()) : shared;
-    if (agentId) {
-      local.set(agentId, target);
-    }
-    if (/^agents\.(defaults|entries\.[^.]+)\.model(\.|$)/.test(path)) {
-      if (path.includes(".model.fallbacks.")) {
-        target.fallbacks = true;
-      } else {
-        target.primary = true;
-      }
-    } else if (/^agents\.defaults\.imageModel(\.|$)/.test(path)) {
-      image = true;
-    } else {
-      target.other.add(value);
+    scopes.add(agentId);
+    if (
+      !/^agents\.(defaults|entries\.[^.]+)\.(model|utilityModel|subagents\.model)(\.|$)/.test(
+        path,
+      ) &&
+      !/^agents\.defaults\.imageModel(\.|$)/.test(path)
+    ) {
+      unverified.add(agentId);
     }
   }
   const changed = (agentId?: string) => {
-    const entry = agentId ? local.get(agentId) : undefined;
-    const primary = shared.primary || entry?.primary;
-    const fallbacks = shared.fallbacks || entry?.fallbacks;
-    const imageModel = !agentId && image;
-    if (!primary && !fallbacks && !imageModel && !shared.other.size && !entry?.other.size) {
+    if (!scopes.has(undefined) && !scopes.has(agentId)) {
       return false;
     }
     if (
@@ -136,24 +152,11 @@ function aliasSelectionChanged(
     ) {
       return false;
     }
-    const selectors = new Set([...shared.other, ...(entry?.other ?? [])]);
-    const resolved = (cfg: OpenClawConfig) => {
-      const params = { cfg, agentId, defaultProvider: DEFAULT_PROVIDER };
-      return {
-        primary: primary ? resolveConfiguredModelRef(params) : undefined,
-        fallbacks: fallbacks ? fallbackTargets(cfg, agentId) : undefined,
-        image: imageModel ? imageTargets(cfg) : undefined,
-        acp:
-          primary && agentId && cfg.agents?.entries?.[agentId]?.runtime?.type === "acp"
-            ? resolveConfiguredModelRef(params, "acp")
-            : undefined,
-        other: Array.from(
-          selectors,
-          (raw) => resolveModelRefWithConfiguredAliases({ ...params, raw })?.ref,
-        ),
-      };
-    };
-    return !isDeepStrictEqual(resolved(before), resolved(after));
+    return (
+      unverified.has(undefined) ||
+      unverified.has(agentId) ||
+      !isDeepStrictEqual(modelTargets(before, agentId), modelTargets(after, agentId))
+    );
   };
   return changed() || Object.keys(after.agents?.entries ?? {}).some(changed);
 }

@@ -3,13 +3,17 @@ import {
   resolveAgentModelPrimaryValue,
 } from "../config/model-input.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveAgentModelFallbacksOverride } from "./agent-scope.js";
+import {
+  resolveAgentModelFallbacksOverride,
+  resolveSubagentSpawnModelFallbacksOverride,
+} from "./agent-scope.js";
 import { DEFAULT_PROVIDER } from "./defaults.js";
 import {
   type ModelManifestNormalizationContext,
   type ModelRef,
   normalizeProviderId,
 } from "./model-ref-shared.js";
+import { resolveSubagentConfiguredModelSelection } from "./model-selection-config.js";
 import {
   buildModelAliasIndex,
   getModelRefStatus,
@@ -131,4 +135,19 @@ export function resolveFallbackModelSelection(
     manifestPlugins: params.manifestPlugins,
   });
   return { primary, defaultProvider, allowPluginModelAliases, aliasIndex };
+}
+
+export function resolvePreparedModelFallbackRefs(cfg: OpenClawConfig, agentId?: string) {
+  const subagent = cfg.agents?.defaults?.subagents?.model;
+  const primary = agentId
+    ? resolveSubagentConfiguredModelSelection({ cfg, agentId, includeAgentPrimary: false })
+    : resolveAgentModelPrimaryValue(subagent);
+  const fallbacks = agentId
+    ? resolveSubagentSpawnModelFallbacksOverride(cfg, agentId)
+    : resolveAgentModelFallbackValues(subagent);
+  return [
+    ...resolveConfiguredModelFallbacks({ cfg, agentId }),
+    ...(primary ? [primary] : []),
+    ...(fallbacks ?? []),
+  ];
 }

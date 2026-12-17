@@ -163,6 +163,41 @@ it.each(["explicit", "inherited", "cleared", "image"] as const)(
   },
 );
 
+it.each(["utility", "subagent"] as const)(
+  "tracks effective %s routes across an alias rename and recovery",
+  (route) => {
+    const config = (alias: string, cleared: boolean): OpenClawConfig => ({
+      agents: {
+        defaults: {
+          model: "audit/one",
+          ...(route === "utility"
+            ? { utilityModel: "audit/quick" }
+            : { subagents: { model: { fallbacks: ["audit/quick"] } } }),
+        },
+        entries: {
+          worker: {
+            models: { backup: { alias } },
+            ...(cleared
+              ? route === "utility"
+                ? { utilityModel: "" }
+                : { subagents: { model: { fallbacks: [] } } }
+              : {}),
+          },
+        },
+      },
+    });
+    const active = config("quick", false);
+    const renamed = config("other", false);
+    for (const reload of [prepareReload(active, renamed), prepareReload(renamed, active)]) {
+      expect(reload.refreshContextWindows).toBe(true);
+      expect(reload.scope.preservePluginGenerations).not.toBe(true);
+    }
+    const inactive = prepareReload(config("quick", true), config("other", true));
+    expect(inactive.refreshContextWindows).toBe(false);
+    expect(inactive.scope.preservePluginGenerations).toBe(true);
+  },
+);
+
 it("retains native inventory when a worker shadows the renamed default alias", () => {
   const config = (alias: string): OpenClawConfig => ({
     agents: {
