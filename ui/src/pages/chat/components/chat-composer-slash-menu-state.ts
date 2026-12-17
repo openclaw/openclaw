@@ -100,6 +100,7 @@ export function getActiveSlashMenuOptionLabel(state: SlashMenuState): string {
 
 export function createSlashMenu() {
   let refreshPending = false;
+  let pendingCommandSelection: string | undefined;
   let refreshGeneration = 0;
   let currentHost: SlashMenuHost | undefined;
   const [presentation, setState] = createStore<SlashMenuState>({
@@ -114,6 +115,7 @@ export function createSlashMenu() {
   });
 
   function resetSlashMenuState(state: SlashMenuState): void {
+    pendingCommandSelection = undefined;
     state.slashMenuOpen = false;
     state.slashMenuMode = "command";
     state.slashMenuCommand = null;
@@ -258,7 +260,7 @@ export function createSlashMenu() {
       completion.end === previousCompletion.end &&
       completion.inline === previousCompletion.inline &&
       completion.skillOnly === previousCompletion.skillOnly
-        ? state.slashMenuItems[state.slashMenuIndex]?.name
+        ? (state.slashMenuItems[state.slashMenuIndex]?.name ?? pendingCommandSelection)
         : undefined;
     state.slashMenuCompletion = completion;
     state.slashMenuItems = [
@@ -273,10 +275,9 @@ export function createSlashMenu() {
       ).flat();
     }
     state.slashMenuOpen = items.length > 0;
-    state.slashMenuIndex = Math.max(
-      0,
-      state.slashMenuItems.findIndex((item) => item.name === selectedCommand),
-    );
+    const selectedIndex = state.slashMenuItems.findIndex((item) => item.name === selectedCommand);
+    pendingCommandSelection = refreshPending && selectedIndex < 0 ? selectedCommand : undefined;
+    state.slashMenuIndex = pendingCommandSelection ? -1 : Math.max(0, selectedIndex);
     state.slashMenuMode = "command";
     state.slashMenuCommand = null;
     state.slashMenuArgItems = [];
@@ -477,7 +478,7 @@ export function createSlashMenu() {
       if (host) {
         setState((draft) => {
           if (draft.slashMenuOpen || draft.slashMenuCompletion) {
-            updateSlashMenu(host.getDraft(), draft, host, { skipSlashIntent: true });
+            updateSlashMenu(host.getDraft(), draft, host);
           }
         });
       }
@@ -487,6 +488,7 @@ export function createSlashMenu() {
       refreshGeneration += 1;
       refreshPending = false;
       currentHost = undefined;
+      pendingCommandSelection = undefined;
     },
     handleKeydown(event: KeyboardEvent, host: SlashMenuHost, sendShortcut?: ChatSendShortcut) {
       let handled = false;
@@ -501,12 +503,13 @@ export function createSlashMenu() {
           draft.slashMenuMode === "args" ? draft.slashMenuArgItems : draft.slashMenuItems;
         handled = handleComposerMenuKeydown(event, {
           count: items.length,
-          index: draft.slashMenuIndex,
+          index: event.key === "ArrowUp" ? Math.max(0, draft.slashMenuIndex) : draft.slashMenuIndex,
           consumeEmpty: false,
           close: () => {
             resetSlashMenuState(draft);
           },
           move: (index) => {
+            pendingCommandSelection = undefined;
             draft.slashMenuIndex = index;
             return getActiveSlashMenuOptionId(draft, host.paneId);
           },
@@ -533,6 +536,7 @@ export function createSlashMenu() {
       setState((draft) => selectSlashArg(arg, draft, host, true)),
     hover: (index: number) =>
       setState((draft) => {
+        pendingCommandSelection = undefined;
         draft.slashMenuIndex = index;
       }),
   };

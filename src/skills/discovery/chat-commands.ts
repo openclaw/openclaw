@@ -133,7 +133,7 @@ export async function prepareSkillCommandsForWorkspace(
     assertCurrent,
   );
   assertCurrent?.();
-  return commands;
+  return mergeSkillCommandCatalogs([commands]);
 }
 
 export async function prepareBundledSkillCommandForWorkspace(

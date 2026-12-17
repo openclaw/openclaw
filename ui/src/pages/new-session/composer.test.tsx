@@ -355,8 +355,8 @@ describe("new-session composer keyboard submission", () => {
     expect(request).toHaveBeenCalledTimes(3);
 
     hello.mockReturnValue(gatewayHelloForMethods(["commands.list"]));
-    clearSlashCommandCache(client);
     request.mockResolvedValue({ commands: [skillEntry("harbor_reconnected")] });
+    clearSlashCommandCache(client);
     typeDraft(textarea, "/harbor");
     await waitForSolid(() => expect(menu()).toContain("/harbor_reconnected"));
     expect(menu()).not.toContain("/harbor_reopened");
@@ -412,6 +412,53 @@ describe("new-session composer keyboard submission", () => {
     });
     flush();
     expect(selected()).toBe(selectedBefore);
+    await Promise.all(
+      refresh.mock.results.flatMap((result) =>
+        result.type === "return" && result.value ? [result.value] : [],
+      ),
+    );
+    request.mockResolvedValue({
+      commands: [skillEntry("harbor_other"), skillEntry("harbor_updated")],
+    });
+    typeDraft(textarea, "");
+    typeDraft(textarea, "/");
+    await waitForSolid(() => expect(menu()).toContain("/harbor_updated"));
+    textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    flush();
+    const remoteSelection = selected();
+    expect(remoteSelection).toContain("harbor_updated");
+    const refreshed = createDeferred<CommandsListResult>();
+    request.mockReturnValueOnce(refreshed.promise);
+    const invalidate = () =>
+      handleShellMetadataEvent(context, {
+        type: "event",
+        event: "chat.metadata.changed",
+        payload: {
+          agentId: "main",
+          modelCatalogChanged: false,
+          authChanged: false,
+          commandsChanged: true,
+        },
+      });
+    invalidate();
+    flush();
+    expect(menu()).not.toContain("/harbor_updated");
+    enter(textarea);
+    expect(textarea.value).toBe("/");
+    refreshed.resolve({
+      commands: [skillEntry("harbor_other"), skillEntry("harbor_updated"), skillEntry("unrelated")],
+    });
+    await waitForSolid(() => expect(selected()).toBe(remoteSelection));
+
+    const removed = createDeferred<CommandsListResult>();
+    request.mockReturnValueOnce(removed.promise);
+    invalidate();
+    flush();
+    expect(menu()).not.toContain("/harbor_updated");
+    removed.resolve({ commands: [skillEntry("harbor_other")] });
+    await waitForSolid(() => expect(menu()).toContain("/harbor_other"));
+    expect(menu()).not.toContain("/harbor_updated");
+    expect(getSkillCommandCompletions("harbor_updated")).toEqual([]);
   });
 
   it("requests the new project's slash catalog while the previous project's is pending", async () => {

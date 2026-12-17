@@ -253,7 +253,7 @@ test.each([
       await fs.mkdir(commandsDir, { recursive: true });
       await fs.writeFile(
         path.join(manifestDir, "plugin.json"),
-        '{name: "review-bundle", commands: "actions",}',
+        JSON.stringify({ name: "review-bundle", commands: ["actions", `./${commandRoot}`] }),
       );
       await fs.mkdir(path.join(bundle, "actions"));
       await fs.writeFile(path.join(bundle, "actions", "triage.md"), "Triage $ARGUMENTS");
@@ -269,6 +269,9 @@ test.each([
       expect(result.ok).toBe(true);
       const commands = (result.payload as CommandsListResult).commands;
       expect(commands.map((command) => command.name)).toContain("triage");
+      expect(commands.filter((command) => command.name.startsWith("bundle_review"))).toHaveLength(
+        1,
+      );
       expect(commands.find((command) => command.name === "manual_review")).toMatchObject({
         source: "skill",
         skillModelVisible: false,
