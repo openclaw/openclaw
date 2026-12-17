@@ -901,6 +901,28 @@ describe("compactEmbeddedAgentSessionDirect hooks", () => {
     });
   });
 
+  it.each([
+    ["list", ["read", "tts"]],
+    ["exact", { mode: "exact", allow: ["read", "tts"] }],
+  ] as const)(
+    "prepares the %s grant before Lean filters compaction tools",
+    async (_name, toolsAllow) => {
+      const result = await compactWorkspace({
+        config: { agents: { defaults: { experimental: { localModelLean: true } } } },
+        toolsAllow,
+      });
+      expect(result.ok, result.reason).toBe(true);
+      expect(mockCallArg(createOpenClawCodingToolsMock)).toMatchObject({
+        runtimeToolAllowlist: ["read", "tts"],
+        conversationCapabilityProfile: {
+          policy: {
+            explicitToolOverrideAllowlist: expect.arrayContaining(["tts"]),
+          },
+        },
+      });
+    },
+  );
+
   it("keeps manifest-profiled plugin tools executable during compaction", async () => {
     const toolName = "profiled_plugin_tool";
     const metadataSnapshot = {

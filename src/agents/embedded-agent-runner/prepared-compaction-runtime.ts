@@ -8,7 +8,7 @@ import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-h
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
 import { transformProviderSystemPrompt } from "../../plugins/provider-runtime.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
-import { toolGrantPolicy } from "../../shared/tool-grant.js";
+import { toolGrantNames, toolGrantPolicy } from "../../shared/tool-grant.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
 import { createBundleMcpToolRuntime } from "../agent-bundle-mcp-tools.js";
@@ -305,6 +305,9 @@ export async function buildPreparedCompactionRuntime(
       cwd: effectiveCwd,
       spawnWorkspaceDir,
       skillsSnapshot: skillsSnapshotForRun,
+      // Lean filters tools during construction. Applying the grant only to the
+      // finished prompt cannot recover a tool already removed from that list.
+      runtimeToolAllowlist: toolGrantNames(params.toolsAllow),
     };
     const runtimeCapabilityProfile = await prepareConversationCapabilityProfile({
       ...conversationContext,
