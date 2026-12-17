@@ -1,6 +1,7 @@
 import type { ModelCostConfig } from "@openclaw/llm-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { unmeasuredCacheInput } from "../agents/usage.js";
 import { sha256Base64Url } from "./crypto-digest.js";
 import {
   selectBilledUsageEntries,
@@ -52,11 +53,8 @@ export function usageEntryTotals(entry: ParsedTranscriptEntry): CostUsageTotals 
   const usageTotals: CostUsageTotals = {
     ...emptyTotals(),
     ...computeUsageTokenTotals(entry.usage),
+    cacheUnmeasuredInput: unmeasuredCacheInput(entry.usage),
   };
-  if (entry.usage.cacheTelemetry?.state === "unavailable") {
-    usageTotals.cacheUnmeasuredInput =
-      entry.usage.cacheUnmeasuredInput ?? usageTotals.input + usageTotals.cacheWrite;
-  }
   const cost = entry.costBreakdown;
   if (cost?.total !== undefined) {
     usageTotals.totalCost += cost.total;
