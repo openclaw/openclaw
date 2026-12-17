@@ -15,10 +15,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
-import {
-  readActionDestinationFields,
-  resolveActionDeliveryTargetAlias,
-} from "./message-action-spec.js";
+import { readActionDestinationFields, resolveNativeActionTarget } from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.js";
 
@@ -153,12 +150,10 @@ export function resolveActionContextTarget(params: ActionTargetContext, currentT
   const threading = plugin?.threading;
   const preferChannel = resolveChannelMessageActionFacts(action)?.preferChannelId;
   const requested = readActionDestinationFields(args, preferChannel);
-  const aliasSpec = plugin?.actions?.messageActionTargetAliases?.[action];
-  let native: string | undefined;
-  if (aliasSpec) {
-    const { target: _target, to: _to, ...aliases } = args;
-    native = resolveActionDeliveryTargetAlias(action, aliases, { channel, aliasSpec });
-  }
+  const native = resolveNativeActionTarget(action, args, {
+    channel,
+    aliasSpec: plugin?.actions?.messageActionTargetAliases?.[action],
+  });
   const threadTarget = resolveActionThreadTarget(action, threading);
   const project = (to?: string) => {
     // Creation starts a sibling under the parent. Use the same parent for

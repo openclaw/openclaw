@@ -110,7 +110,7 @@ describe("plugin session writer claim projection", () => {
       sessionId,
       updatedAt,
     });
-    expect(projectPluginSessionEntryPatch(patch)).toEqual(publicFields);
+    expect(projectPluginSessionEntryPatch(patch)).toEqual({ patch: publicFields });
   });
 
   it("preserves private generation fields when patches and upserts omit lifecycle revision", async () => {

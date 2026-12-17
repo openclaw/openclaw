@@ -23,6 +23,7 @@ import {
   actionRequiresTarget,
   readActionDestinationFields,
   resolveActionDeliveryTargetAlias,
+  resolveNativeActionTarget,
   type ActionDeliveryTargetAliasSpec,
 } from "./message-action-spec.js";
 import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
@@ -253,7 +254,7 @@ export function normalizeMessageActionInput(params: {
   ) {
     resolveAndApplyOutboundThreadId(normalizedArgs, {
       ...params.route,
-      to: target,
+      to: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions) ?? target,
       toolContext,
       resolveAutoThreadId: params.threading.resolveAutoThreadId,
     });

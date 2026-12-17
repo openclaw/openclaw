@@ -109,15 +109,6 @@ export function preserveGenerationPrivateFields(
       ? { ...persistedEntry, displayName: publicPatch.displayName }
       : persistedEntry;
   const keepTitle = scopedSnapshot || (!writesTitle && (topicName || topicNameRoute !== undefined));
-  // Attribution belongs to the title that was read. A concurrent rename,
-  // clear or account switch invalidates a copied source edit.
-  const writesSource =
-    Object.hasOwn(publicPatch, "topicNameSource") &&
-    (!scopedSnapshot ||
-      (editCopiedTitleSource &&
-        topicName &&
-        topicName === publicPatch.topicName &&
-        sessionThreadTitleRoute(persistedEntry) === (publicPatch.topicNameRoute ?? undefined)));
   const editTitle = editScopedTitle || (writesTitle && publicPatch.topicName !== topicName);
   const nextDelivery = editTitle
     ? deliveryWithoutMirroredTitle({ topicName, topicNameRoute, delivery })
@@ -134,7 +125,7 @@ export function preserveGenerationPrivateFields(
           topicName,
           topicNameRoute,
           displayName: presentation.displayName,
-          topicNameSource: writesSource ? publicPatch.topicNameSource : topicNameSource,
+          topicNameSource,
         }
       : {}),
   };
@@ -159,6 +150,23 @@ export function preserveGenerationPrivateFields(
     Object.assign(patch, projectSessionDeliveryChange(presentation, nextDelivery));
   }
   if (!editTitle) {
+    // A delivery change may have restored a saved title. Compare the read
+    // identity to that selection so a stale copy cannot relabel a newer title.
+    const matchesSelection =
+      editCopiedTitleSource &&
+      patch.topicName === publicPatch.topicName &&
+      sessionThreadTitleRoute({
+        topicName: patch.topicName,
+        topicNameRoute: patch.topicNameRoute,
+        delivery: nextDelivery,
+      }) === (publicPatch.topicNameRoute ?? undefined);
+    if (
+      patch.topicName &&
+      Object.hasOwn(publicPatch, "topicNameSource") &&
+      (!scopedSnapshot || matchesSelection)
+    ) {
+      patch.topicNameSource = publicPatch.topicNameSource;
+    }
     return patch;
   }
   return {
