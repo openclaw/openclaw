@@ -94,6 +94,31 @@ describe("chat history terminal recovery", () => {
     },
   );
 
+  it.each([
+    { stopReason: "stop", retired: true },
+    { stopReason: "toolUse", retired: false },
+  ])(
+    "recovers a status-only row from a saved $stopReason reply without a terminal flag",
+    async ({ stopReason, retired }) => {
+      const runId = "native";
+      const state = createState({
+        sessionInfo: { key: "main", kind: "direct", updatedAt: 2, status: "done" },
+        messages: [
+          {
+            role: "assistant",
+            content: "Working on the request.",
+            stopReason,
+            __openclaw: { id: "saved-answer", runId },
+          },
+          { role: "system", __openclaw: { kind: "compaction", id: "boundary" } },
+        ],
+      });
+      state.chatRunId = runId;
+      await loadChatHistory(state);
+      expect(state.chatRunId).toBe(retired ? null : runId);
+    },
+  );
+
   it("does not retire a run from another run's durable terminal", async () => {
     const runId = "run-still-active-locally";
     const active = activeHistory(runId);

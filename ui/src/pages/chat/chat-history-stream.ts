@@ -3,6 +3,7 @@ import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-disp
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { isHiddenAssistantStreamText } from "../../lib/chat/message-visibility.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
+import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import { dictationSizeGuidance, hasPendingDictationTurn } from "./chat-dictation.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
@@ -73,7 +74,8 @@ function latestHistoryTerminalRunId(state: ChatState) {
   return identity?.role === "assistant" &&
     !identity.isImported &&
     (identity.id !== null || identity.sequence !== null) &&
-    asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.runTerminal === true
+    identity.runId &&
+    hasTerminalRunOutcome(message, identity.runId)
     ? identity.runId
     : undefined;
 }
