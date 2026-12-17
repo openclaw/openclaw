@@ -38,11 +38,11 @@ export async function retireStandaloneGitWrapper(params: {
     pathApi.join(checkoutRoot, "dist", "entry.js"),
     pathApi.join(resolveGitReleasePrefix(), GIT_RELEASE_LAUNCHER),
   ];
-  const wrapperPaths = searchDirs.flatMap((directory) =>
-    directory ? [path.resolve(directory, wrapperName)] : [],
+  const wrapperPaths = new Set(
+    searchDirs.filter(Boolean).map((directory) => path.resolve(directory, wrapperName)),
   );
 
-  for (const wrapperPath of new Set(wrapperPaths)) {
+  for (const wrapperPath of wrapperPaths) {
     let stat;
     let contents: string;
     try {

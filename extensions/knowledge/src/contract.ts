@@ -403,7 +403,7 @@ export const contract = defineFeatureContract({
     remember: {
       kind: "action",
       description:
-        "Save 1–20 claims supported by one verbatim passage. For user quotes, attribution is the speaker. For file quotes, attribution is an object with filePath and inclusive start_line/end_line. This save retains and verifies the original. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
+        "Save 1–20 new claims supported by one verbatim passage. An explicit replacement needs a correction to the saved claim. For user quotes, attribution is the speaker. For file quotes, attribution is an object with filePath and inclusive start_line/end_line. This save retains and verifies the original. Exact repeats return the saved claim. Skip guesses and work in progress. Commitments do not schedule actions.",
       input: RememberInput,
       output: Type.Union([LeanRememberOutput, RememberOutput]),
       tool: { name: "knowledge_remember", label: "Remember knowledge" },
@@ -435,7 +435,7 @@ export const contract = defineFeatureContract({
     correct: {
       kind: "action",
       description:
-        "Correct a claim or relationship with authorization, reason, record revision/hash and ontology fingerprint (knowledge_status). For a claim date change send only kind and occurred_at in replacement. Its body and evidence are retained; supply evidence only to change citations. Other corrections require a complete same-kind create payload. Read authored text at offset 0; omit excerpt, excerptTruncated and verified from forwarded citations. Missing assertionOrigin means source. One publication supersedes the original. Exact retries recover its receipt.",
+        "Correct a claim or relationship with authorization, reason, record revision/hash and ontology fingerprint (knowledge_status). For a plain source statement, replacement {kind:'claim',userExcerpt} saves the current user's exact words and carries only the old kind and subject links. Use a full replacement for a belief, owner, deadline or other structured fields. For a claim date change send only kind and occurred_at in replacement. Its body and evidence are retained; supply evidence only to change citations. Other corrections require a complete same-kind create payload. Read authored text at offset 0; omit excerpt, excerptTruncated and verified from forwarded citations. Missing assertionOrigin means source. One publication supersedes the original. Exact retries recover its receipt.",
       input: CorrectToolInput,
       output: receipt,
       tool: { name: "knowledge_correct", label: "Correct knowledge" },

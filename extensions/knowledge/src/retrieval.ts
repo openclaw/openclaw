@@ -28,6 +28,7 @@ import type { ScanResult } from "./scan-result.js";
 import type { StorageTables } from "./storage-tables.js";
 import { temporalPredicate } from "./temporal-query.js";
 import { activeNow } from "./temporal.js";
+import { snippetBounds } from "./text-window.js";
 
 type Snapshot = ScanResult;
 type Hit = SearchOutput["hits"][number];
@@ -118,17 +119,7 @@ function hit(
 ): Hit {
   const value =
     field === "body" ? r.body : field === "title" ? r.title : (r.metadata.aliases ?? []).join("\n");
-  let start = Math.max(0, at - 100),
-    end = Math.min(value.length, start + 480);
-  if (start && /[\uDC00-\uDFFF]/.test(value[start] ?? "")) {
-    start--;
-  }
-  if (end < value.length && /[\uDC00-\uDFFF]/.test(value[end] ?? "")) {
-    end--;
-  }
-  if (end - start > 480) {
-    end--;
-  }
+  const { start, end } = snippetBounds(value, Math.max(0, at - 100), 480);
   const bodyStart = r.raw.length - r.body.length;
   const line = (offset: number) => r.raw.slice(0, bodyStart + offset).split("\n").length;
   const { metadata, body: _body, raw: _raw, hash, ...record } = r;
