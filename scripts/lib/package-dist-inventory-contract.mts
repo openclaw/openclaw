@@ -34,6 +34,8 @@ export function comparePackageDistInventory(params: {
 export const PACKAGE_DIST_CONTENT_INVENTORY_RELATIVE_PATH =
   "dist/postinstall-content-inventory.json";
 
+export const BUNDLED_DEVELOPMENT_FILE_PATTERN = /\.(?:d\.[cm]?ts|map)$/u;
+
 export const PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH =
   "dist/bundled-content-inventory.json";
 

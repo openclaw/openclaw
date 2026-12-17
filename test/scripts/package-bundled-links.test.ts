@@ -351,6 +351,40 @@ process.send('staged');`,
     },
   );
 
+  it("omits bundled development files unless required by the source repair inventory", async () => {
+    const { source } = await pnpmLinkedBundle({ storeLeftovers: false });
+    const bundle = "node_modules/fixture-bundle";
+    await fs.writeFile(
+      path.join(source, "package.json"),
+      JSON.stringify({
+        name: "fixture-root",
+        version: "1.0.0",
+        dependencies: { "fixture-bundle": "1.0.0" },
+        bundleDependencies: ["fixture-bundle"],
+      }),
+    );
+    await fs.mkdir(path.join(source, "dist"));
+    await fs.writeFile(path.join(source, "dist/index.d.ts"), "export {};");
+    await fs.writeFile(
+      path.join(source, "dist/bundled-content-inventory.json"),
+      JSON.stringify([{ path: `${bundle}/legacy.d.ts` }]),
+    );
+    const omitted = ["index.d.ts", "index.d.cts", "index.d.mts", "index.js.map"];
+    for (const file of [...omitted, "legacy.d.ts"]) {
+      await fs.writeFile(path.join(source, bundle, file), "fixture");
+    }
+    await withNpmPackSource(source, async (directory) => {
+      const files = await fs.readdir(path.join(directory, bundle));
+      expect(files).toContain("legacy.d.ts");
+      expect(files).toContain("index.js");
+      expect(await fs.readdir(path.join(directory, "dist"))).toContain("index.d.ts");
+      for (const file of omitted) {
+        expect(files).not.toContain(file);
+      }
+    });
+    expect(await fs.readdir(path.join(source, bundle))).toEqual(expect.arrayContaining(omitted));
+  });
+
   it("restages a linked bundle whose dependencies npm left under its pnpm store entry", async () => {
     const f = await pnpmLinkedBundle({ storeLeftovers: true });
     await expect(

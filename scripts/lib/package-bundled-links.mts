@@ -8,6 +8,10 @@ import { resolveNpmRunner } from "../npm-runner.mts";
 import { collectNpmPackInventory } from "./npm-pack-inventory.mts";
 import { listBundleDependencies } from "./package-bundle-dependencies.mts";
 import {
+  BUNDLED_DEVELOPMENT_FILE_PATTERN,
+  PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
+} from "./package-dist-inventory-contract.mts";
+import {
   hasInstalledPackageAncestor,
   installedPackageDependencies,
   installedPackagePath,
@@ -53,6 +57,22 @@ export async function withNpmPackSource<T>(
       await fs.copyFile(path.join(sourceDir, file), destination, fs.constants.COPYFILE_FICLONE);
     }
     await materializeMissingBundledDependencies(sourceDir, stage, timeoutMs, bundleOwners);
+    // Older sources may still require declarations and maps for offline repair.
+    const inventory = path.join(stage, PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH);
+    if (await lstatIfPresent(inventory)) {
+      const listed: { path: string }[] = JSON.parse(await fs.readFile(inventory, "utf8"));
+      const required = new Set(listed.map((entry) => entry.path));
+      const modules = path.join(stage, "node_modules");
+      for (const { relativePath, dirent } of await listDirectoryTreeStrict(modules)) {
+        if (
+          dirent.isFile() &&
+          BUNDLED_DEVELOPMENT_FILE_PATTERN.test(relativePath) &&
+          !required.has(`node_modules/${relativePath.split(path.sep).join("/")}`)
+        ) {
+          await fs.unlink(path.join(modules, relativePath));
+        }
+      }
+    }
     return await pack(stage);
   } finally {
     await fs.rm(stage, { recursive: true, force: true });
