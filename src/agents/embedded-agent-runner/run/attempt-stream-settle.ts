@@ -503,11 +503,13 @@ export async function prepareEmbeddedAttemptTransport(input: {
     streamFn,
     audioInputApi,
     strategy: streamStrategy,
+    resolveOutputTokens: transportOutputTokens,
     wrapApiKey,
   } = selectEmbeddedAgentStream({
     currentStreamFn: defaultSessionStreamFn,
     hasTools: session.agent.state?.tools?.length !== 0,
     providerStreamFn,
+    providerOutputTokens: input.getProviderRuntimeHandle().plugin?.resolveRequestOutputTokens,
     sessionId: attempt.sessionId,
     promptCacheKey: attempt.promptCacheKey,
     signal: input.abortSignal,
@@ -684,7 +686,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
         : undefined,
     );
   }
-  const { nativeWebSearchAllowedByToolPolicy } = await withPreparedSessionCapabilityRead(() =>
+  const applied = await withPreparedSessionCapabilityRead(() =>
     applyExtraParamsToAgent(
       session.agent,
       attempt.config,
@@ -698,6 +700,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       input.agentDir,
       resolvedTransport,
       {
+        resolveOutputTokens: transportOutputTokens,
         preparedExtraParams: effectiveExtraParams,
         cachePreference: attempt.runtimePlan?.transport?.resolveCachePreference?.({
           provider: attempt.provider,
@@ -712,6 +715,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
       },
     ),
   );
+  const { nativeWebSearchAllowedByToolPolicy, resolveOutputTokens } = applied;
   if (input.codeModeControlsEnabled) {
     session.agent.streamFn = createCodexNativeWebSearchWrapper(session.agent.streamFn, {
       config: attempt.config,
@@ -759,6 +763,7 @@ export async function prepareEmbeddedAttemptTransport(input: {
     effectivePromptCacheRetention,
     providerTextTransforms,
     streamStrategy,
+    ...(resolveOutputTokens ? { resolveOutputTokens } : {}),
     ultrafastFallback,
   };
 }

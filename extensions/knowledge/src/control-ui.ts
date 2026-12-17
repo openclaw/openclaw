@@ -14,6 +14,7 @@ import { createPageState, type RecentCursor } from "./page-state.js";
 import { captureReadingState } from "./reading-state.js";
 import { recent } from "./recent-view.js";
 import { showDetail } from "./record-view.js";
+import { importAgentMemories } from "./scribes-actions.js";
 import { scribes } from "./scribes-view.js";
 import { temporalFilterForm, type TemporalSelection } from "./search-date-filters.js";
 import { searchForm, searchResults } from "./search-view.js";
@@ -35,6 +36,18 @@ export default defineControlUiPlugin({
       label: t("knowledge.common.knowledge"),
       page: { id: "overview" },
       icon: "knowledge",
+    });
+    const removeImport = host.ui.registerAction({
+      id: "import-memory",
+      placement: "memory",
+      label: t("knowledge.scribes.catalog.memory.start"),
+      async run({ host: actionHost }) {
+        if (!actionHost.connection.canWrite) {
+          throw new Error(t("knowledge.scribes.needsWrite"));
+        }
+        const base = createFeatureClient<FullOutputContract>(browserContract, actionHost);
+        await importAgentMemories(actionHost, base);
+      },
     });
     const removePage = host.ui.registerPage({
       id: "overview",
@@ -683,6 +696,7 @@ export default defineControlUiPlugin({
       },
     });
     return () => {
+      removeImport();
       removeSessionPanel();
       removePage();
       removeNavigation();

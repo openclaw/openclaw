@@ -83,7 +83,10 @@ export function resolveAudioInputApi(
   return typeof route === "function" ? route(model, hasTools) : route;
 }
 
-export function inheritAudioInputStream(wrapper: StreamFn, source: object | undefined): StreamFn {
+export function inheritAudioInputStream<T extends StreamFn>(
+  wrapper: T,
+  source: object | undefined,
+): T {
   const streams = store[audioStreamsKey];
   const route = source && streams?.get(source);
   if (route && !streams?.has(wrapper)) {

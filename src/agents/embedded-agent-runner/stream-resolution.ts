@@ -2,7 +2,7 @@ import type { LlmRuntime } from "@openclaw/ai";
 import { resolveAudioInputApi, type AudioInputApi } from "@openclaw/ai/internal/model-request-body";
 import { notifyLlmRequestActivity, onLlmRequestActivity } from "@openclaw/ai/internal/runtime";
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
-import { createBoundaryAwareStreamFnForModel } from "@openclaw/ai/transports";
+import { createBoundaryAwareStreamFnForModel, type TransportStream } from "@openclaw/ai/transports";
 import { hasNonEmptyString as hasResolvedRuntimeApiKey } from "@openclaw/normalization-core/string-coerce";
 import { getStreamLlmRuntime } from "../../llm/model-runtime-binding.js";
 import { admitProviderRateLimitStream } from "../../llm/provider-rate-limit-stream.js";
@@ -72,7 +72,8 @@ export async function resolveEmbeddedAgentApiKey(params: {
 }
 
 type EmbeddedAgentStreamParams = EmbeddedStreamRuntimeOwner & {
-  providerStreamFn?: StreamFn;
+  providerStreamFn?: TransportStream;
+  providerOutputTokens?: TransportStream["resolveOutputTokens"];
   hasTools?: boolean;
   sessionId: string;
   promptCacheKey?: string;
@@ -97,6 +98,7 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
   audioInputApi?: AudioInputApi;
   streamFn: StreamFn;
   strategy: string;
+  resolveOutputTokens?: TransportStream["resolveOutputTokens"];
   wrapApiKey: (streamFn: StreamFn) => StreamFn;
 } {
   configureAiTransportRuntimeHost();
@@ -120,11 +122,12 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
       assertCurrent: params.assertCurrent,
     });
   const wrapCredentialedStream = (
-    streamFn: StreamFn,
+    streamFn: TransportStream,
     options: Parameters<typeof wrapEmbeddedAgentStreamFn>[1],
     strategy: string,
   ) => ({
     audioInputApi: resolveAudioInputApi(streamFn, params.model, params.hasTools),
+    resolveOutputTokens: streamFn.resolveOutputTokens,
     streamFn: wrapEmbeddedAgentStreamFn(streamFn, options),
     strategy,
     wrapApiKey: wrapRunApiKey,
@@ -146,6 +149,7 @@ export function selectEmbeddedAgentStream(params: EmbeddedAgentStreamParams): {
             })
           : vertexStreamFn,
       strategy: "anthropic-vertex",
+      resolveOutputTokens: params.providerOutputTokens,
       wrapApiKey: keepStreamAuth,
     };
   }

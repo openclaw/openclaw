@@ -3,13 +3,8 @@ import {
   getDefaultAiTransportHost,
   type AiProviderRequestCapabilities,
 } from "@openclaw/ai";
-import { inheritAudioInputStream } from "@openclaw/ai/internal/model-request-body";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { configureAiTransportBaseHost } from "../llm/ai-transport-host.js";
-import {
-  getPluginOriginalValue,
-  getPluginValueInstance,
-} from "../plugins/plugin-instance-scope.js";
 import {
   attachProviderAuthAuthority,
   getProviderAuthAuthority,
@@ -44,14 +39,6 @@ import {
 } from "./provider-request-config.js";
 import { transformTransportMessages } from "./transport-message-transform.js";
 
-export function resolveAgentProviderStream(params: Parameters<typeof resolveProviderStreamFn>[0]) {
-  const stream = resolveProviderStreamFn(params);
-  const instance = stream && getPluginValueInstance(stream);
-  return stream && instance
-    ? inheritAudioInputStream(stream, getPluginOriginalValue(stream, instance))
-    : stream;
-}
-
 export function configureAiTransportRuntimeHost(): void {
   const installation = configureAiTransportBaseHost();
   if (installation.runtime) {
@@ -63,7 +50,7 @@ export function configureAiTransportRuntimeHost(): void {
     plugin: {
       ...host.plugin,
       resolveProviderStream: (params) =>
-        resolveAgentProviderStream({
+        resolveProviderStreamFn({
           ...params,
           config: params.config as OpenClawConfig | undefined,
           runtimeHandle: getModelProviderRuntimePluginHandle(params.context.model),
