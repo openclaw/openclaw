@@ -318,18 +318,22 @@ export function ApprovalContent(props: {
       </div>
       <Show when={systemAgentPresentation()}>
         {(value) => (
-          <>
-            <div class="approval-page__preview-label">{t("approvalPage.summaryLabel")}</div>
-            <div class="approval-page__preview approval-page__preview--prose">
-              {value().description}
-            </div>
-            <Show when={props.page.read().systemAgentEvidence !== null}>
-              <div class="approval-page__preview-label">{t("approvalPage.requestLabel")}</div>
-              <pre class="approval-page__preview mono" dir="ltr" data-system-agent-evidence>
-                {escapeApprovalReviewJson(props.page.read().systemAgentEvidence ?? "")}
-              </pre>
-            </Show>
-          </>
+          <Show
+            when={props.page.read().systemAgentEvidence !== null}
+            fallback={
+              <>
+                <div class="approval-page__preview-label">{t("approvalPage.summaryLabel")}</div>
+                <div class="approval-page__preview approval-page__preview--prose">
+                  {value().description}
+                </div>
+              </>
+            }
+          >
+            <div class="approval-page__preview-label">{t("approvalPage.requestLabel")}</div>
+            <pre class="approval-page__preview mono" dir="ltr" data-system-agent-evidence>
+              {escapeApprovalReviewJson(props.page.read().systemAgentEvidence ?? "")}
+            </pre>
+          </Show>
         )}
       </Show>
       <Show when={otherPresentation()}>
