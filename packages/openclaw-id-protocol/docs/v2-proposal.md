@@ -776,3 +776,71 @@ only: member kit secret bytes 0 through 31, Ed25519 and device ML-DSA seeds and 
 respectively 32 copies of 0x02, 0x03 and 0x04. The synthetic request is the UTF-8 string
 `synthetic enrollment request`. Compare transcript SHA-256 values and verify signatures;
 randomized signatures need not reproduce byte for byte.
+
+## Ceremony relay through Discovery (local proposal)
+
+Setup, reset approval and client enrollment need the owner's client and the Gateway to
+exchange public ceremony messages before either can reach the other directly. Discovery
+relays them. It never holds a kit, private key or session credential of the other party,
+and relaying grants nothing: every message is an existing signed statement or public key
+that the receiving side verifies itself. Discovery additionally enforces account ownership
+and reauthentication where this document requires independent approval.
+
+**Authentication.** The Gateway side sends `x-openclaw-registration-holder: <holder>` from
+its live [registration lease](#portable-identity-and-active-registration); a stale holder
+gets `409 conflict`. The client side sends `authorization: Bearer <credential>` for the
+owning account. A _fresh_ credential is a raw OpenClaw ID ID token (not a `ds_` session)
+whose `auth_time` is at most 300 seconds old; requests marked fresh refuse anything else.
+
+**Reset approval session** (one active request per claw; a new one replaces the old):
+
+1. Gateway, local operator only: `POST /v2/claws/:clawId/reset-requests` (holder)
+   `{gatewayKeyId, impact, expiresAtMs}`. `gatewayKeyId` names the fresh successor Gateway
+   key; `impact` holds the nullable totals of `resetInventory`. Discovery caps expiry at
+   ten minutes and answers `201 {requestId, code}`. `code` is eight characters from
+   `23456789ABCDEFGHJKMNPQRSTUVWXYZ`, shown once and stored only as a hash.
+2. Client: `POST /v2/reset-requests/lookup` (session of the claw's owning account)
+   `{code}` → `{requestId, clawId, hostname, gatewayKeyId, impact, expiresAtMs}`. Any
+   other account, a spent or expired code, or more than five failed lookups per request
+   gets `404`.
+3. Client, after the user confirms the impact and saves a new kit for
+   `{clawId, accountId, generation: fresh, gatewayKeyId}`: `POST
+   /v2/reset-requests/:requestId/keys` (fresh) `{generation, ownerKey, rootPin,
+   recoveryKey, acknowledged: {impact: true, savedKit: true}}` → `204`. Once only.
+4. Gateway: `GET /v2/claws/:clawId/reset-requests/:requestId` (holder) →
+   `{state, keys?, approval?}` with `state` one of `waiting_keys`, `keys`, `planned`,
+   `approved`, `published`, `expired`, `cancelled`.
+5. Gateway, with those keys as `PublicationResetOwner.inputs()`: `POST
+   /v2/claws/:clawId/reset-requests/:requestId/plan` (holder) `{plan}`, where `plan` is the
+   exact `prepareClawReset` request JSON → `204`.
+6. Client: `GET /v2/reset-requests/:requestId` (session) → `{plan}`. It reconstructs the
+   plan, checks its own keys, the claw, hostname and predecessor, and signs `proof.owner`.
+   `POST /v2/reset-requests/:requestId/approve` (fresh) `{operationId, resetDigest,
+   owner}` → `204`. Discovery records the account, `auth_time`, operation and digest.
+7. Gateway, after the local commit: `POST /v2/claws/:clawId/reset-requests/:requestId/publish`
+   (holder) `{proof, publication, projection, route}`. Discovery verifies the full reset
+   evidence against its current pin and the recorded approval (same operation and digest,
+   unexpired), then atomically replaces the pin, installs the successor checkpoints and
+   route, clears the holder and marks the request `published` → `201 {checkpoints}`.
+8. Anyone: `GET /v2/reset-outcomes/:operationId` → `{resetDigest, checkpoints}` once
+   published, else `404`. It holds only public evidence; the operation ID is 32 random bytes.
+
+The successor Gateway then acquires a new lease against the new pin.
+
+**Client enrollment session** (first device after setup or reset, and kit recovery):
+
+1. Client: `POST /v2/claws/:clawId/enroll-requests` (fresh) `{keys: {ed25519, mlDsa87}}`
+   → `201 {requestId}`. Discovery attests the account that asked; at most one per account.
+2. Gateway: `GET /v2/claws/:clawId/enroll-requests` (holder) →
+   `[{requestId, accountId, keys}]`. It treats `accountId` as the authenticated account
+   for `clientRecovery.prepare` and posts the resulting request:
+   `POST /v2/claws/:clawId/enroll-requests/:requestId/challenge` (holder) `{request}`.
+3. Client: `GET /v2/claws/:clawId/enroll-requests/:requestId` (session) →
+   `{request?, result?}`. It checks the request and posts
+   `proveClientRecoveryEnrollment` output: `POST .../:requestId/proof` (session) `{proof}`.
+4. Gateway: reads the proof, runs `clientRecovery.complete`, then
+   `POST .../:requestId/result` (holder) `{ok, route?}`; the client reads it and connects.
+
+The kit signature authorizes enrollment; Discovery's account attestation is a second,
+independent check, never a substitute. Requests expire after two minutes like the
+Gateway's pending request.
