@@ -109,6 +109,7 @@ export async function runOpenAiCompatibleAgentCommand(params: {
   extraSystemPrompt?: string;
   modelOverride?: string;
   streamParams?: AgentStreamParams;
+  agentId: string;
   sessionKey: string;
   runId: string;
   messageChannel: string;
@@ -178,6 +179,9 @@ export async function runOpenAiCompatibleAgentCommand(params: {
         extraSystemPrompt: params.extraSystemPrompt || undefined,
         model: params.modelOverride,
         streamParams: params.streamParams,
+        // A caller-supplied key can be unscoped. Keep the agent selected for
+        // this request so command preparation resolves that agent's session.
+        agentId: params.agentId,
         sessionKey: params.sessionKey,
         runId: params.runId,
         deliver: false,

@@ -390,6 +390,7 @@ export async function handleOpenResponsesHttpRequest(
         extraSystemPrompt,
         modelOverride,
         streamParams,
+        agentId: resolved.agentId,
         sessionKey,
         runId: responseId,
         messageChannel,
