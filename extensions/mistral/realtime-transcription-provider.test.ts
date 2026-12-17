@@ -293,3 +293,17 @@ it.each<[string, Record<string, unknown>[], number, string | number]>([
   expect(typeof last === "number" ? lastPartial.length : lastPartial).toBe(last);
   expect(onTranscript).not.toHaveBeenCalled();
 });
+
+it("offers Realtime 3 without changing the Voxtral default", async () => {
+  const model = "voxtral-mini-transcribe-realtime-3-0";
+  expect(provider.defaultModel).toBe("voxtral-mini-transcribe-realtime-2602");
+  expect(provider.models).toContain(model);
+  const { requests, onPartial, onTranscript, waitClosed } = await createRealtimeServer(
+    [[delta("bonjour"), segment("bonjour"), done("bonjour")]],
+    { model },
+  );
+  await waitClosed();
+  expect(requests[0]?.searchParams.get("model")).toBe(model);
+  expect(texts(onPartial)).toEqual(["bonjour"]);
+  expect(texts(onTranscript)).toEqual(["bonjour"]);
+});
