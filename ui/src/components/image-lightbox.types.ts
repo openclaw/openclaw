@@ -21,6 +21,7 @@ export type ImageLightboxItem = {
 export type ImageLightboxGallery = {
   index: number;
   items: readonly ((retryFailed?: boolean) => Promise<ImageLightboxItem | null>)[];
+  thumbnails?: readonly { title: string; load: () => Promise<ImageLightboxItem | null> }[];
 };
 export type ImageLightboxProps = {
   connectVideo?: ImageLightboxItem["connectVideo"];
