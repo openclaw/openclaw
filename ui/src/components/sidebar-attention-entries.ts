@@ -31,6 +31,7 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system"> & {
     | { kind: "navigate"; routeId: NavigationRouteId; search?: string }
     | { kind: "askCustodian"; alert: CustodianAlert }
     | { kind: "openClawIdRecovery"; label: string }
+    | { kind: "openClawIdStandby" }
     | { kind: "openClawIdBrowserApproval"; remote: boolean; label: string };
   inlineAction?: { label: string; routeId: "model-providers"; agentId: string | null };
   signature: string;

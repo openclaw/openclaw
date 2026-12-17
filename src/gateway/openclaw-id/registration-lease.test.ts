@@ -358,4 +358,26 @@ describe("registration lease", () => {
     expect(lease.status()).toEqual({ state: "held_elsewhere" });
     await lease.stop();
   });
+
+  it("stays stale through refusals and lost answers until Discovery's state matches", async () => {
+    const { lease, changes } = harness([
+      { status: "granted", holder, validForMs: 30_000, current: "newer" },
+      { status: "released" },
+      new Error("timeout"),
+      { status: "refused" },
+      { status: "granted", holder, validForMs: 30_000, current: "head" },
+    ]);
+    lease.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(lease.status()).toEqual({ state: "stale" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(lease.status()).toEqual({ state: "stale" });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(lease.status()).toEqual({ state: "stale" });
+    expect(changes).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(lease.status()).toMatchObject({ state: "held" });
+    expect(changes).toHaveBeenCalledTimes(2);
+    await lease.stop();
+  });
 });

@@ -171,6 +171,7 @@ it.each([
         requiresAction: true,
         dismissal: null,
         label,
+        action: { kind: "openClawIdStandby" },
       },
     ]),
   );

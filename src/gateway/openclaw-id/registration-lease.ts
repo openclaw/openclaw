@@ -85,9 +85,9 @@ export function createRegistrationLease(params: {
     timer.unref?.();
   };
   const live = () => (held && now() < held.deadline ? held : null);
+  /** Staleness compares this run's state with Discovery's, so a refusal or lost answer keeps it. */
   const wait = (next: typeof waiting) => {
-    const changed = stale || waiting !== next;
-    stale = false;
+    const changed = !stale && waiting !== next;
     waiting = next;
     if (changed && !held) {
       notify();

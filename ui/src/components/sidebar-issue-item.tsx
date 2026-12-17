@@ -291,7 +291,9 @@ export function SidebarIssueItem(props: {
         ? props.item.detail.split("\n")
         : action.kind === "openClawIdRecovery"
           ? [props.item.detail]
-          : [];
+          : action.kind === "openClawIdStandby"
+            ? props.item.detail.split("\n")
+            : [];
   });
   return (
     <Show
@@ -321,34 +323,36 @@ export function SidebarIssueItem(props: {
                 <For each={visibleFacts()}>{(fact) => <li>{fact}</li>}</For>
               </ul>
             ) : null}
-            <div class="sidebar-issues-panel__actions">
-              <Show when={props.item.inlineAction}>
-                {(action) => (
-                  <button
-                    ref={sidebarAttentionFocusRef()}
-                    type="button"
-                    class="sidebar-issues-panel__action sidebar-issues-panel__action--primary"
-                    onClick={() => props.handlers.onNavigate(action().routeId)}
-                  >
-                    {action().label}
-                  </button>
-                )}
-              </Show>
-              <button
-                ref={sidebarAttentionFocusRef()}
-                type="button"
-                class={[
-                  "sidebar-issues-panel__action",
-                  { "sidebar-issues-panel__action--primary": !props.item.inlineAction },
-                ]}
-                onClick={() => props.handlers.onOpen(props.item)}
-              >
-                {props.item.action.kind === "openClawIdRecovery" ||
-                props.item.action.kind === "openClawIdBrowserApproval"
-                  ? props.item.action.label
-                  : askBrandLabel()}
-              </button>
-            </div>
+            <Show when={props.item.action.kind !== "openClawIdStandby"}>
+              <div class="sidebar-issues-panel__actions">
+                <Show when={props.item.inlineAction}>
+                  {(action) => (
+                    <button
+                      ref={sidebarAttentionFocusRef()}
+                      type="button"
+                      class="sidebar-issues-panel__action sidebar-issues-panel__action--primary"
+                      onClick={() => props.handlers.onNavigate(action().routeId)}
+                    >
+                      {action().label}
+                    </button>
+                  )}
+                </Show>
+                <button
+                  ref={sidebarAttentionFocusRef()}
+                  type="button"
+                  class={[
+                    "sidebar-issues-panel__action",
+                    { "sidebar-issues-panel__action--primary": !props.item.inlineAction },
+                  ]}
+                  onClick={() => props.handlers.onOpen(props.item)}
+                >
+                  {props.item.action.kind === "openClawIdRecovery" ||
+                  props.item.action.kind === "openClawIdBrowserApproval"
+                    ? props.item.action.label
+                    : askBrandLabel()}
+                </button>
+              </div>
+            </Show>
           </div>
         </details>
       }
