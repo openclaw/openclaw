@@ -120,7 +120,7 @@ still applies there.
 
 The overview shows recent **Work sessions** on this Gateway. Open **All work
 sessions** to page through them. Each entry links to the conversation and shows
-its current owner, run status, and project. Each person's history page and
+its current owner and run status, plus the project when present. Each person's history page and
 member section also shows **Current work / owned sessions**, with **All owned
 sessions** for the full list.
 

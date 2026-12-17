@@ -65,8 +65,8 @@ section.
 
 Pull requests show check runs and commit statuses for the exact head commit.
 The collapsed summary counts failed, in-progress, passed, and skipped or neutral
-runs and names the failed ones. Partial responses never imply that all checks
-passed. These results describe CI, not approval or merge readiness. **Refresh**
+runs and names up to two failed checks. Expand the summary to see the available
+checks. Partial responses never imply that all checks passed. These results describe CI, not approval or merge readiness. **Refresh**
 fetches the current PR and its checks again. Sections label previous results
 during refresh. When the PR head changes, the reader discards the old checks and diffs. Retryable errors
 appear in the affected section. Loss of access or identity clears the document.
