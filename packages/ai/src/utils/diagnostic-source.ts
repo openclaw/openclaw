@@ -18,7 +18,24 @@ const SOURCE_TYPES = [
   "None",
 ];
 
-function isSourceAnnotation(value: string, parameters: boolean): boolean {
+function isSourceAnnotation(
+  value: string,
+  parameters: boolean,
+  offset: number,
+  parameterResults: Map<number, boolean> | undefined,
+): boolean {
+  const cached = parameterResults?.get(offset);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const parameterStarts = [offset];
+  const finish = (valid: boolean) => {
+    // Each visited parameter starts the same validated suffix; return types do not.
+    for (const start of parameterStarts) {
+      parameterResults?.set(start, valid);
+    }
+    return valid;
+  };
   let cursor = 0;
   const whitespace = () => {
     while (value[cursor] === " " || value[cursor] === "\t") {
@@ -35,7 +52,7 @@ function isSourceAnnotation(value: string, parameters: boolean): boolean {
   };
   whitespace();
   if (!type()) {
-    return false;
+    return finish(false);
   }
   whitespace();
   while (value[cursor] === ",") {
@@ -45,18 +62,19 @@ function isSourceAnnotation(value: string, parameters: boolean): boolean {
       break;
     }
     if (!parameters || !/[A-Za-z_]/u.test(value[cursor] ?? "")) {
-      return false;
+      return finish(false);
     }
     while (/[A-Za-z0-9_]/u.test(value[cursor] ?? "")) {
       cursor++;
     }
     whitespace();
     if (value[cursor++] !== ":") {
-      return false;
+      return finish(false);
     }
+    parameterStarts.push(offset + cursor);
     whitespace();
     if (!type()) {
-      return false;
+      return finish(false);
     }
     whitespace();
   }
@@ -67,16 +85,16 @@ function isSourceAnnotation(value: string, parameters: boolean): boolean {
       cursor += 2;
       whitespace();
       if (!type()) {
-        return false;
+        return finish(false);
       }
       whitespace();
     }
     if (value[cursor++] !== ":") {
-      return false;
+      return finish(false);
     }
     whitespace();
   }
-  return cursor === value.length;
+  return finish(cursor === value.length);
 }
 const normalizedDiagnosticFieldNames = new Map<string, string>();
 const NORMALIZED_DIAGNOSTIC_FIELD_NAMES_MAX_ENTRIES = 4_096;
@@ -109,6 +127,7 @@ type SourceLineContext = {
   parameterStart: number;
   parameterEnd: number;
   firstMappingOpener: number;
+  parameterAnnotations?: Map<number, boolean>;
 };
 
 function sourceLineContexts(text: string): SourceLineContext[] {
@@ -180,7 +199,15 @@ function isSourceCredentialValue(
   if (possibleAnnotation && (line.parentAllowsAnnotation || parameters)) {
     // Logging captures only the first word; validate the complete signature tail.
     const colon = text.indexOf(":", offset);
-    if (colon < line.end && isSourceAnnotation(text.slice(colon + 1, line.end), parameters)) {
+    if (
+      colon < line.end &&
+      isSourceAnnotation(
+        text.slice(colon + 1, line.end),
+        parameters,
+        colon + 1,
+        parameters ? (line.parameterAnnotations ??= new Map()) : undefined,
+      )
+    ) {
       return true;
     }
   }

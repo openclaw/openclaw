@@ -70,6 +70,31 @@ describe("default pattern table", () => {
     expect(result.stdout).toBe("masked");
   }, 10_000);
 
+  it("bounds annotation parsing inside a dictionary default", () => {
+    const entries = 1_000;
+    const input = `token = 0\ndef decode(value={${"token: int, ".repeat(entries)}}): pass`;
+    // oxlint-disable-next-line typescript/unbound-method -- Every call supplies the original string receiver below.
+    const original = String.prototype.startsWith;
+    let typeChecks = 0;
+    // Count parser work through the real logger instead of timing machine speed.
+    const scan = vi.spyOn(String.prototype, "startsWith").mockImplementation(function (
+      this: string,
+      search,
+      position,
+    ) {
+      if (search === "int") {
+        typeChecks++;
+      }
+      return original.call(this, search, position);
+    });
+    try {
+      expect(redactSensitiveText(input, { mode: "tools" })).not.toContain("token: int");
+    } finally {
+      scan.mockRestore();
+    }
+    expect(typeChecks).toBeLessThanOrEqual(entries * 8);
+  });
+
   it.each(["\n", "\r\n"])("bounds line scans across repeated assignments with %j", (newline) => {
     for (const line of [
       "token = opaque-credential-1234567890",
