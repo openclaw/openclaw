@@ -18,6 +18,7 @@ export const BUILT_IN_MODEL_PROFILE_IDS = [
   "openclaw/anthropic-haiku-5-5",
   "openclaw/anthropic-opus-sonnet-5",
   "openclaw/anthropic-fable-5",
+  "openclaw/anthropic-mythos-5",
   "openclaw/vercel-claude-opus-4-6",
   "openclaw/moonshot-kimi-k3",
   "openclaw/moonshot-kimi-k3-1-pro",

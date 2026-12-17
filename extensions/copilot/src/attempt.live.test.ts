@@ -19,7 +19,8 @@ import { createCopilotTestHostCapabilities } from "./host-capability.test-suppor
 type SettledTurnFinalizationAttemptParams = Parameters<
   NonNullable<AgentHarnessV2["finalizeSettledTurn"]>
 >[0]["attempt"];
-import { buildCopilotClientOptions, type CopilotClientPool } from "./runtime.js";
+import { buildCopilotClientOptions } from "./client-options.js";
+import type { CopilotClientPool } from "./runtime.js";
 
 const liveToolState = vi.hoisted(() => ({
   calls: [] as string[],

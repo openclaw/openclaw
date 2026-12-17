@@ -21,6 +21,7 @@ import { KeyedAsyncQueue } from "openclaw/plugin-sdk/keyed-async-queue";
 import type { CopilotAttemptParams } from "./src/attempt-types.js";
 import { sessionAuthFields, sessionAuthMatches } from "./src/auth-bridge.js";
 import { createCopilotByokProxy } from "./src/byok-proxy.js";
+import type { ClientCreateOptions } from "./src/client-options.js";
 import {
   buildCopilotCompactionHookContext,
   compactTrackedSdkSession,
@@ -34,7 +35,6 @@ import {
   supportsCopilotByokProviderShape,
 } from "./src/provider-bridge.js";
 import type {
-  ClientCreateOptions,
   CopilotClientPool,
   CopilotClientPoolOptions,
   PooledClient,

@@ -382,6 +382,8 @@ const DOCTOR_DEPRECATION_COMPAT_RECORDS = [
     migration: "src/commands/doctor/shared/bundled-plugin-load-paths.ts",
     replacement: "packaged bundled plugins and the persisted plugin registry",
     docsPath: "/cli/plugins#registry",
+    notes:
+      "The v2026.6.35 updater wrote bundled paths for explicit path installs. Keep the repair while direct upgrades can carry these aliases. Preserve unrelated paths from plugins install --link.",
   }),
   compatRecord("doctor-bundled-provider-discovery-allowlist", "removal-pending", {
     owner: "plugin",

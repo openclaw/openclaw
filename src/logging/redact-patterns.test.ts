@@ -10,6 +10,24 @@ import {
 } from "./redact.js";
 
 describe("default pattern table", () => {
+  it("preserves spaced equality comparisons while masking credential assignments", () => {
+    for (const input of ["token == self.unk_token", "token === other"]) {
+      expect(redactSensitiveText(input, { mode: "tools" })).toBe(input);
+    }
+    for (const input of [
+      "token = opaque-secret-1234567890",
+      "token = =opaque-secret-1234567890",
+      "token ==opaque-secret-1234567890",
+      "token ===opaque-secret-1234567890",
+      "token\t=opaque-secret-1234567890",
+      "token==opaque-secret-1234567890",
+    ]) {
+      expect(redactSensitiveText(input, { mode: "tools" })).not.toContain(
+        "opaque-secret-1234567890",
+      );
+    }
+  });
+
   it.each([
     { mediaType: "application/json", indent: undefined },
     { mediaType: "application/json", indent: 2 },

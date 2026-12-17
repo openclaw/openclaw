@@ -81,6 +81,8 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   personalToolParticipant?: ReplyTurnParticipantInput;
   inputRequesterDeviceId?: string;
   assertCurrent?: () => void;
+  /** A supervised child's report to its completion owner joins the owner's turn even when narrowed. */
+  childReport?: true;
 };
 
 export type ReplyToolAuthorityRoute = Readonly<{

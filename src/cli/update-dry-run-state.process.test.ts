@@ -11,6 +11,8 @@ import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { LegacyStateMigrationPlan } from "../infra/state-migrations.types.js";
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../infra/update-control-plane-sentinel.js";
 import { getUpdateRun } from "../infra/update-run-ledger.js";
+import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
+import { createIndex } from "../plugins/manifest-registry-installed.test-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -289,6 +291,39 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
       expect(await snapshotTree(root)).toEqual(before);
     },
   );
+
+  it("resolves bridge manifests only for installable bundled plugins during startup maintenance", async () => {
+    const { root, stateDir } = await createStateFixture(
+      "openclaw-plugin-maintenance-bridges-",
+      JSON.stringify({ plugins: { enabled: false } }),
+    );
+    const index = createIndex(path.join(root, "previous-install"));
+    await writePersistedInstalledPluginIndex(
+      {
+        ...index,
+        plugins: index.plugins.flatMap((record) => [
+          record,
+          { ...record, origin: "bundled", pluginId: "qqbot" },
+        ]),
+      },
+      { stateDir },
+    );
+
+    const result = await runUpdateProcess(
+      root,
+      ["update", "plugins", "--channel", "stable", "--timeout", "5", "--json"],
+      { OPENCLAW_PLUGIN_LIFECYCLE_TRACE: "1" },
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "ok",
+      changed: false,
+      npm: { outcomes: [] },
+    });
+    expect(result.stderr, result.stderr).toMatch(
+      /phase="manifest registry"[^\n]* includeDisabled=true pluginIdCount=1 indexPluginCount=2/u,
+    );
+  });
 
   it("keeps installer implementations out of fresh startup plugin maintenance", async () => {
     const { root } = await createStateFixture("openclaw-plugin-maintenance-imports-");
