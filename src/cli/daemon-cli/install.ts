@@ -257,8 +257,18 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
     return;
   }
 
-  let { snapshot: configSnapshot, writeOptions: configWriteOptions } =
-    await readConfigFileSnapshotForWrite();
+  const readInstallConfig = async () => {
+    if (!loaded || !opts.force || opts.stageOnly) {
+      return await readConfigFileSnapshotForWrite();
+    }
+    const { readServiceStartupState } = await import("./service-start-maintenance.js");
+    return await readServiceStartupState(
+      readConfigFileSnapshotForWrite,
+      "repair",
+      (result) => result.snapshot,
+    );
+  };
+  let { snapshot: configSnapshot, writeOptions: configWriteOptions } = await readInstallConfig();
   const futureBlock = resolveFutureConfigActionBlock({
     action: "install or rewrite the gateway service",
     snapshot: configSnapshot,
@@ -575,7 +585,7 @@ export async function runDaemonInstall(opts: DaemonInstallOptions) {
       },
       afterWrite: { mode: "auto" },
     });
-    const refreshed = await readConfigFileSnapshotForWrite();
+    const refreshed = await readInstallConfig();
     configSnapshot = refreshed.snapshot;
     configWriteOptions = refreshed.writeOptions;
     cfg = configSnapshot.valid ? configSnapshot.sourceConfig : configSnapshot.config;
