@@ -80,15 +80,54 @@ function acquireAgentDatabaseWriter<T, Prepared>(
   return pending.then(({ operation }) => operation);
 }
 
-function observeBlockingWriter(storePath: string, observed: ReservationTiming): void {
-  const holder = admission.queues.get(storePath)?.holder;
-  if (!holder || observed.holderAtEnqueue) {
+const reservationScopes = new WeakMap<
+  AgentDatabaseWriteTiming,
+  {
+    keys?: ReadonlySet<string>;
+    sharedKeys?: ReadonlySet<string>;
+  }
+>();
+const reportingReservations = new WeakSet<AgentDatabaseWriteTiming>();
+
+function observeBlockingWriter(
+  storePath: string,
+  observed: ReservationTiming,
+  keys?: readonly string[],
+  sharedKeys?: readonly string[],
+): void {
+  const scope = {
+    keys: keys?.length ? new Set(keys) : undefined,
+    sharedKeys: sharedKeys?.length ? new Set(sharedKeys) : undefined,
+  };
+  reservationScopes.set(observed, scope);
+  const queue = admission.queues.get(storePath);
+  if (!queue || observed.holderAtEnqueue) {
     return;
   }
-  observed.blockingOperation = holder?.operation;
-  observed.blockingCaller = holder?.caller;
-  observed.blockingWorker = holder?.worker;
-  if (holder?.startedAt !== undefined) {
+  const holders = [...(queue.holders ?? (queue.holder ? [queue.holder] : []))].filter((holder) => {
+    const held = reservationScopes.get(holder);
+    if (!held) {
+      return false;
+    }
+    if (!scope.keys || !held.keys) {
+      return true;
+    }
+    return (
+      [...scope.keys].some((key) => held.keys?.has(key) || held.sharedKeys?.has(key)) ||
+      [...(scope.sharedKeys ?? [])].some((key) => held.keys?.has(key))
+    );
+  });
+  if (holders.filter((holder) => holder.reentrant !== true).length !== 1) {
+    return;
+  }
+  const holder = holders.at(-1);
+  if (!holder) {
+    return;
+  }
+  observed.blockingOperation = holder.operation;
+  observed.blockingCaller = holder.caller;
+  observed.blockingWorker = holder.worker;
+  if (holder.startedAt !== undefined) {
     const active = holder.worker?.active;
     observed.holderAtEnqueue = {
       operation:
@@ -113,7 +152,7 @@ type DirectReservationCaller =
   | "history.model-context"
   | "history.hydration";
 
-function observeWriteAdmission<T>(
+async function observeWriteAdmission<T>(
   operation: "direct" | "worker" | "ordered-read",
   timing: AgentDatabaseWriteTiming | undefined,
   run: (timing: ReservationTiming) => Promise<T>,
@@ -124,9 +163,10 @@ function observeWriteAdmission<T>(
   observed.operation ??= operation;
   observed.caller ??= caller;
   observed.worker ??= worker;
-  if (timing) {
+  if (reportingReservations.has(observed)) {
     return run(observed);
   }
+  reportingReservations.add(observed);
   const enqueuedAt = performance.now();
   const report = (outcome: "ok" | "error") => {
     if (
@@ -140,6 +180,7 @@ function observeWriteAdmission<T>(
     const completedAt = performance.now();
     const fields = {
       operation,
+      ...(observed.operationLabel ? { operationLabel: observed.operationLabel } : {}),
       ...(caller ? { caller } : {}),
       ...(worker
         ? {
@@ -178,16 +219,20 @@ function observeWriteAdmission<T>(
       );
     } catch {}
   };
-  return run(observed).then(
-    (value) => {
-      report("ok");
-      return value;
-    },
-    (error: unknown) => {
-      report("error");
-      throw error;
-    },
-  );
+  try {
+    return await run(observed).then(
+      (value) => {
+        report("ok");
+        return value;
+      },
+      (error: unknown) => {
+        report("error");
+        throw error;
+      },
+    );
+  } finally {
+    reportingReservations.delete(observed);
+  }
 }
 
 export function hasOpenClawAgentExclusiveWriteAdmission(pathname: string): boolean {
@@ -293,6 +338,19 @@ async function runAgentDatabasePathWriteAdmission<T>(
     hasSqliteDatabaseSchemaAdmissionForIdentity(admitted)
       ? retainSqliteDatabaseAdmissionForPath(pathname)
       : undefined;
+  const lane = sessionWrite?.lane;
+  const keys =
+    targetReadKeys ??
+    (lane && sessionWrite
+      ? [
+          `pg-session-id:${sessionWrite.sessionId}`,
+          `pg-session-key:${sessionWrite.sessionKey.toLowerCase()}`,
+        ]
+      : concurrentBoardReads
+        ? getDatabaseEngineInput("agent")
+          ? ["transcript", "pg-session-lane:0", "pg-session-lane:1"]
+          : ["transcript"]
+        : undefined);
   const reserve = (identity: DatabasePathIdentity, observed: ReservationTiming) => {
     const storePath = identity.canonicalPath;
     let currentIdentity = identity;
@@ -315,20 +373,12 @@ async function runAgentDatabasePathWriteAdmission<T>(
         throw new Error("Agent database target changed before write admission");
       }
     };
-    const lane = sessionWrite?.lane;
-    const keys =
-      targetReadKeys ??
-      (lane && sessionWrite
-        ? [
-            `pg-session-id:${sessionWrite.sessionId}`,
-            `pg-session-key:${sessionWrite.sessionKey.toLowerCase()}`,
-          ]
-        : concurrentBoardReads
-          ? getDatabaseEngineInput("agent")
-            ? ["transcript", "pg-session-lane:0", "pg-session-lane:1"]
-            : ["transcript"]
-          : undefined);
-    observeBlockingWriter(storePath, observed);
+    observeBlockingWriter(
+      storePath,
+      observed,
+      keys,
+      targetReadKeys ? targetReadBarriers : undefined,
+    );
     return runWithSqliteDatabaseAdmissionTurn(
       [pathname],
       () =>
@@ -423,7 +473,12 @@ async function runAgentDatabasePathWriteAdmission<T>(
       "direct",
       timing,
       (observed) => {
-        observeBlockingWriter(pathname, observed);
+        observeBlockingWriter(
+          pathname,
+          observed,
+          keys,
+          targetReadKeys ? targetReadBarriers : undefined,
+        );
         const reentrantIdentity =
           reentrant &&
           retained &&
@@ -655,7 +710,12 @@ export async function runOpenClawAgentWriteAdmissions<T>(
                 if (option.readIdentity.canonicalPath !== pathname) {
                   throw new Error("Prepared session read lost its physical FIFO target");
                 }
-                observeBlockingWriter(pathname, timing);
+                observeBlockingWriter(
+                  pathname,
+                  timing,
+                  targetReadKeys,
+                  targetReadKeys ? targetReadBarriers : undefined,
+                );
                 return runQueuedStoreWrite({
                   queues: admission.queues,
                   storePath: pathname,
