@@ -642,53 +642,73 @@ describe("session roster event traffic", () => {
     },
   );
 
-  it("uses displayed membership for expanded sidebar renames without changing worker reads", async () => {
-    const child = makeRow("moved", 1, {
-      sidebarParentKey: "agent:main:target",
-      isMain: false,
-      childOwnerSessionKeys: [],
-    });
-    const parent = makeRow("target", 1, {
-      isMain: false,
-      childOwnerSessionKeys: [],
-      sidebarMoves: { added: [child.key], removed: [] },
-    });
-    const worker = { spawnedBy: parent.key, includeGlobal: false, includeUnknown: false };
-    const branch = { ...worker, source: "sidebar" as const, sidebarChildren: true as const };
-    let removed = false;
-    const reads = { branch: 0, worker: 0 };
-    const { sessions, watch, emit, listRows } = fixture(async (_, params) => {
-      if (!Reflect.get(params ?? {}, "spawnedBy")) {
-        return sessionsResult([parent, child]);
+  it.each([false, true])(
+    "uses displayed membership for expanded sidebar renames without changing worker reads (original parent: %s)",
+    async (nested) => {
+      const original = "agent:main:original";
+      const child = makeRow("moved", 1, {
+        sidebarParentKey: "agent:main:target",
+        isMain: false,
+        childOwnerSessionKeys: nested ? [original] : [],
+        ...(nested ? { parentSessionKey: original } : {}),
+      });
+      const parent = makeRow("target", 1, {
+        isMain: false,
+        childOwnerSessionKeys: [],
+        sidebarMoves: { added: [child.key], removed: [] },
+      });
+      const origin = makeRow("original", 1, {
+        isMain: false,
+        childOwnerSessionKeys: [],
+        childSessions: [child.key],
+        sidebarMoves: { added: [], removed: [child.key] },
+      });
+      const worker = {
+        spawnedBy: nested ? original : parent.key,
+        includeGlobal: false,
+        includeUnknown: false,
+      };
+      const branch = {
+        ...worker,
+        spawnedBy: parent.key,
+        source: "sidebar" as const,
+        sidebarChildren: true as const,
+      };
+      let removed = false;
+      const reads = { branch: 0, worker: 0 };
+      const { sessions, watch, emit, listRows } = fixture(async (_, params) => {
+        if (!Reflect.get(params ?? {}, "spawnedBy")) {
+          return sessionsResult(nested ? [parent, child, origin] : [parent, child]);
+        }
+        const displayed = Reflect.get(params ?? {}, "sidebarChildren");
+        reads[displayed ? "branch" : "worker"]++;
+        const rows = (displayed ? !removed : nested) ? [child] : [];
+        return { ...sessionsResult(rows), hasMore: false, totalCount: rows.length };
+      });
+      for (const query of [branch, worker]) {
+        watch(query);
+        await sessions.refreshList(query);
       }
-      const displayed = Reflect.get(params ?? {}, "sidebarChildren");
-      reads[displayed ? "branch" : "worker"]++;
-      const rows = displayed && !removed ? [child] : [];
-      return { ...sessionsResult(rows), hasMore: false, totalCount: rows.length };
-    });
-    for (const query of [branch, worker]) {
-      watch(query);
-      await sessions.refreshList(query);
-    }
-    emit(snapshot({ ...parent, updatedAt: 2, label: "New parent name" }));
-    await advance(6000);
-    expect(reads).toEqual({ branch: 1, worker: 1 });
-    emit(
-      snapshot(
-        { ...child, updatedAt: 3, label: "New child name" },
-        { ancestorSessions: [{ ...parent, updatedAt: 3 }] },
-      ),
-    );
-    await advance(6000);
-    expect(reads.branch).toBe(1);
-    expect(listRows(branch)?.[0]?.label).toBe("New child name");
-    expect(listRows(worker)).toEqual([]);
-    removed = true;
-    emit(snapshot({ ...child, sidebarParentKey: undefined, sidebarRoot: true, updatedAt: 4 }));
-    await advance(6000);
-    expect(reads.branch).toBe(2);
-    expect(listRows(branch)).toEqual([]);
-  });
+      emit(snapshot({ ...parent, updatedAt: 2, label: "New parent name" }));
+      await advance(6000);
+      expect(reads).toEqual({ branch: 1, worker: 1 });
+      emit(
+        snapshot(
+          { ...child, updatedAt: 3, label: "New child name" },
+          { ancestorSessions: [{ ...parent, updatedAt: 3 }, ...(nested ? [origin] : [])] },
+        ),
+      );
+      await advance(6000);
+      expect(reads).toEqual({ branch: 1, worker: 1 });
+      expect(listRows(branch)?.[0]?.label).toBe("New child name");
+      expect(listRows(worker)?.map((row) => row.key)).toEqual(nested ? [child.key] : []);
+      removed = true;
+      emit(snapshot({ ...child, sidebarParentKey: undefined, sidebarRoot: true, updatedAt: 4 }));
+      await advance(6000);
+      expect(reads.branch).toBe(2);
+      expect(listRows(branch)).toEqual([]);
+    },
+  );
   it("keeps child windows on row events but refills when the Gateway retires an owner", async () => {
     const parent = makeRow("parent", 1, {
       isMain: false,

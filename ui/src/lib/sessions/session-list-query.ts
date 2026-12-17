@@ -206,12 +206,6 @@ export function canApplySessionListSnapshot(
     if (!existing && matchesSidebarDestination(options, source.sidebarParentKey)) {
       return false;
     }
-    if (
-      (existing?.sidebarMoves || source.sidebarMoves) &&
-      (!complete || JSON.stringify(existing?.sidebarMoves) !== JSON.stringify(source.sidebarMoves))
-    ) {
-      return false;
-    }
     const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
@@ -333,6 +327,9 @@ export function canApplySessionListSnapshot(
     if (
       !existing ||
       !next ||
+      ((existing.sidebarMoves || source.sidebarMoves) &&
+        (!complete ||
+          JSON.stringify(existing.sidebarMoves) !== JSON.stringify(source.sidebarMoves))) ||
       activity?.some(
         ({ reply }) =>
           reply?.key === info.key && (rosterReply(next)?.timestamp ?? -Infinity) < reply.timestamp,
