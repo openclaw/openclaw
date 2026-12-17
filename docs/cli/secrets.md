@@ -258,20 +258,15 @@ What `apply` may update:
 
 - `openclaw.json` (SecretRef targets + provider upserts/deletes)
 - auth profile store (explicit targets and provider-target scrubbing of profiles with valid replacement refs)
-- legacy `auth.json` residues
 - `.env` files in the effective state and active-config directories, for known secret keys whose values were migrated
 
 Plan contract details (allowed target paths, validation rules, failure semantics): [Secrets Apply Plan Contract](/gateway/secrets-plan-contract).
 
-<a id="why-no-rollback-backups" />
+### Why no rollback backups
 
-### Recovery after applying a plan
+`secrets apply` skips config backups so it doesn't save another copy of the old key. This also applies to files loaded with `$include`. OpenClaw checks the plan before writing and tries to restore changes if a write fails. If OpenClaw can't confirm that it restored the config, it keeps the account and `.env` changes that the new config may need.
 
-When `secrets apply` writes a config or included file, the new `.bak` recovery copy uses the plan’s references in place of the migrated plaintext. Restoring that copy requires access to the referenced secrets.
-
-If apply fails before saving the config, or config rollback succeeds, OpenClaw attempts to undo account and `.env` changes. Otherwise, it keeps those changes because the new config may still need them. Inspect the current config before retrying when rollback fails or cannot be confirmed.
-
-Older backups rotate normally and may still contain plaintext. Check them separately, along with manual copies and pre-update snapshots. `secrets audit` does not scan backups.
+After applying the plan, OpenClaw lists existing `.bak`, numbered `.bak`, and `.last-good` files that still contain a migrated value. It leaves those files unchanged. Rotate the affected keys with your provider and update the secrets that your references use. Check manual copies and archives separately. `secrets audit` doesn't scan these backups.
 
 <a id="example" />
 

@@ -258,7 +258,7 @@ export async function withConfigMutationExclusive<T>(
   );
 }
 
-export function resolveIncludeOwnedWriteCandidate(params: {
+function resolveIncludeOwnedWriteCandidate(params: {
   snapshot: ConfigFileSnapshot;
   nextConfig: OpenClawConfig;
   writeOptions?: ConfigWriteOptions;
@@ -575,7 +575,6 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             expectedTargetPath: expectedIncludeTarget,
             value: includedValueToWrite,
             expectedRaw: previousIncludeRaw,
-            prepareBackup: params.writeOptions?.prepareBackup,
             includeGraph: {
               hashes: {
                 ...params.writeOptions?.includeFileHashesForWrite,
@@ -598,6 +597,7 @@ async function tryWriteIncludeOwnedConfigMutation(params: {
             beforeCommit: params.writeOptions?.beforeCommit,
             assertBeforePublish: params.writeOptions?.assertBeforePublish,
             skipOutputLogs: params.writeOptions?.skipOutputLogs,
+            skipBackup: params.writeOptions?.skipBackup,
             preCommitRuntimePreflight: async () => {
               await callerPreCommit?.(runtimeConfigToWrite);
             },

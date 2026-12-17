@@ -1,4 +1,3 @@
-import fsNode from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -31,8 +30,6 @@ import {
 } from "../agents/auth-profiles/store-runtime.js";
 import { getRuntimeAuthProfileStoreSnapshot } from "../agents/auth-profiles/store.js";
 import type { AuthProfileStore } from "../agents/auth-profiles/types.js";
-import { setRuntimeConfigSnapshotRefreshHandler } from "../config/runtime-snapshot.js";
-import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveSecretInputRef, type SecretRef } from "../config/types.secrets.js";
 import * as pluginManifestRegistry from "../plugins/manifest-registry.js";
 import {
@@ -55,7 +52,6 @@ import {
   writeJsonFile,
   type ApplyFixture,
 } from "./apply.test-support.js";
-import { createChannelSecretTargetRegistryEntries } from "./channel-secret-basic-runtime.js";
 import { buildConfigureCandidatesForScope, buildSecretsConfigurePlan } from "./configure-plan.js";
 import type { SecretsApplyPlan } from "./plan.js";
 import { createPluginSecretProviderFixture } from "./plugin-secret-provider.test-support.js";
@@ -150,7 +146,7 @@ function createPluginProviderPlan(): SecretsApplyPlan {
   });
 }
 
-async function writeOpenAiExecResolver(fixture: ApplyFixture, execLogPath: string) {
+async function writeOpenAiExecResolverConfig(fixture: ApplyFixture, execLogPath: string) {
   const execScriptPath = path.join(fixture.rootDir, "resolver.sh");
   await fs.writeFile(
     execScriptPath,
@@ -163,13 +159,20 @@ async function writeOpenAiExecResolver(fixture: ApplyFixture, execLogPath: strin
     { encoding: "utf8", mode: 0o700 },
   );
 
-  return {
-    source: "exec" as const,
-    command: execScriptPath,
-    jsonOnly: true,
-    timeoutMs: 20_000,
-    noOutputTimeoutMs: 10_000,
-  };
+  await writeJsonFile(fixture.configPath, {
+    secrets: {
+      providers: {
+        execmain: {
+          source: "exec",
+          command: execScriptPath,
+          jsonOnly: true,
+          timeoutMs: 20_000,
+          noOutputTimeoutMs: 10_000,
+        },
+      },
+    },
+    models: { providers: { openai: createOpenAiProviderConfig() } },
+  });
 }
 
 const SCRUB_OPTIONS = {
@@ -261,7 +264,6 @@ describe("secrets apply", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
-    setRuntimeConfigSnapshotRefreshHandler(null);
     clearRuntimeAuthProfileStoreSnapshots();
     await closeOpenClawAgentDatabasesAsync();
     await closeOpenClawStateDatabaseAsync();
@@ -372,143 +374,20 @@ describe("secrets apply", () => {
     expect(await readJsonFile(fixture.configPath)).toMatchObject(configFor(OPENAI_API_KEY_ENV_REF));
   });
 
-  it("keeps selected references usable when replacing their provider", async () => {
-    const previous = { source: "env", provider: "saved", id: "OLD_KEY" };
-    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "saved" };
-    const saved = { source: "env" as const, allowlist: [ref.id] };
-    await writeConfig({
-      secrets: { providers: { saved: { source: "env", allowlist: [previous.id] } } },
-      models: {
-        providers: {
-          openai: { ...createOpenAiProviderConfig(), headers: { Cookie: previous } },
-        },
-      },
-    });
-    await apply({
-      ...targetPlan(
-        createOpenAiProviderTarget({ ref }),
-        createOpenAiProviderTarget({
-          type: "models.providers.headers",
-          path: "models.providers.openai.headers.Cookie",
-          ref,
-        }),
-      ),
-      providerUpserts: { saved },
-    });
-    expect(await readJsonFile(`${fixture.configPath}.bak`)).toMatchObject({
-      secrets: { providers: { saved } },
-      models: { providers: { openai: { apiKey: ref, headers: { Cookie: ref } } } },
-    });
-  });
-
-  it("keeps an unchanged reference provider in its include when restoring the root", async () => {
-    const saved = { source: "env" as const, allowlist: [OPENAI_API_KEY_ENV_REF.id] };
-    const secrets = { $include: "providers.json" };
-    await writeJsonFile(path.join(fixture.stateDir, "providers.json"), { providers: { saved } });
-    await writeConfig({ secrets, models: { providers: { openai: createOpenAiProviderConfig() } } });
-    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "saved" };
-    await apply({
-      ...targetPlan(createOpenAiProviderTarget({ ref })),
-      providerUpserts: { saved },
-    });
-    const backup = await readJsonFile(`${fixture.configPath}.bak`);
-    expect(backup.secrets).toEqual(secrets);
-    expect(backup).toHaveProperty("models.providers.openai.apiKey", ref);
-  });
-
-  it.skipIf(process.platform === "win32")(
-    "keeps inherited arguments out of a changed provider override in the recovery copy",
-    async () => {
-      const provider = await writeOpenAiExecResolver(fixture, path.join(fixture.rootDir, "calls"));
-      const inherited = { ...provider, args: ["inherited"] };
-      await writeJsonFile(path.join(fixture.stateDir, "providers.json"), {
-        providers: { execmain: inherited },
-      });
-      await writeConfig({
-        secrets: { $include: "providers.json", providers: { execmain: { timeoutMs: 15_000 } } },
-        models: { providers: { openai: createOpenAiProviderConfig() } },
-      });
-      const plan = createOpenAiExecProviderPlan();
-      plan.providerUpserts = { execmain: { ...inherited, timeoutMs: 12_000 } };
-
-      await apply(plan, true, true);
-
-      const backup = await readJsonFile(`${fixture.configPath}.bak`);
-      expect(backup.secrets).toEqual({
-        $include: "providers.json",
-        providers: { execmain: { timeoutMs: 12_000 } },
-      });
-    },
-  );
-
-  it.each([false, true])(
-    "restores sibling refs from recovery copies (include: %s)",
-    async (include) => {
-      const pluginDir = path.join(fixture.stateDir, "extensions", "sibling");
-      await fs.mkdir(pluginDir, { recursive: true });
-      await writeJsonFile(path.join(pluginDir, "openclaw.plugin.json"), {
-        id: "sibling",
-        channels: ["sibling"],
-        configSchema: { type: "object", properties: {}, additionalProperties: false },
-        channelConfigs: {
-          sibling: {
-            schema: {
-              type: "object",
-              properties: { token: { type: "string" }, tokenRef: { type: "object" } },
-              additionalProperties: false,
-            },
-          },
-        },
-      });
-      await fs.writeFile(path.join(pluginDir, "index.js"), "module.exports = {};\n");
-      const entries = createChannelSecretTargetRegistryEntries({
-        channelKey: "sibling",
-        channel: [{ path: "token", refPath: "tokenRef", secretShape: "sibling_ref" }],
-      });
-      await fs.writeFile(
-        path.join(pluginDir, "secret-contract-api.cjs"),
-        `module.exports = { secretTargetRegistryEntries: ${JSON.stringify(entries)} };\n`,
-      );
-      const channel = { token: "synthetic-channel-token" };
-      const file = include ? path.join(fixture.stateDir, "channel.json") : fixture.configPath;
-      if (include) {
-        await writeJsonFile(file, channel);
-      }
-      await writeConfig({
-        plugins: { allow: ["sibling"], load: { paths: [pluginDir] } },
-        channels: { sibling: include ? { $include: "channel.json" } : channel },
-      });
-      const plan = targetPlan({
-        type: "channels.sibling.token",
-        path: "channels.sibling.token",
-        ref: OPENAI_API_KEY_ENV_REF,
-      });
-      await apply(plan);
-      const recovery = await readText(`${file}.bak`);
-      expect(recovery).not.toContain(channel.token);
-      await fs.writeFile(file, recovery);
-      await expect(apply(plan, false)).resolves.toMatchObject({ changed: false, refsChecked: 1 });
-    },
-  );
-
-  it("scrubs a selected header in the include recovery copy only", async () => {
+  it("migrates an included key without creating a backup of the include", async () => {
     const file = path.join(fixture.stateDir, "models.json");
-    const root = { models: { $include: "models.json" } };
-    const openai = {
-      ...createOpenAiProviderConfig(),
-      headers: { Cookie: "synthetic-cookie", "X-Client": "keep" },
-    };
-    await writeConfig(root);
-    await writeJsonFile(file, { providers: { openai } });
-    const target = createOpenAiProviderTarget({
-      type: "models.providers.headers",
-      path: "models.providers.openai.headers.Cookie",
-    });
-    await apply(targetPlan(target));
-    expect(await readJsonFile(`${file}.bak`)).toEqual({
-      providers: { openai: { ...openai, headers: { ...openai.headers, Cookie: target.ref } } },
-    });
-    expect(await readJsonFile(fixture.configPath)).toEqual(root);
+    await writeConfig({ models: { $include: "models.json" } });
+    await writeJsonFile(file, { providers: { openai: createOpenAiProviderConfig() } });
+    await fs.copyFile(file, `${file}.bak.2`);
+
+    const result = await apply(targetPlan(createOpenAiProviderTarget()));
+
+    expect(await readJsonFile(file)).toHaveProperty(
+      "providers.openai.apiKey",
+      OPENAI_API_KEY_ENV_REF,
+    );
+    await expect(fs.stat(`${file}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(result.warnings.join(" ")).toContain("models.json.bak.2");
   });
 
   it("preflights and applies one-way scrub without plaintext backups", async () => {
@@ -516,25 +395,20 @@ describe("secrets apply", () => {
       fixture.envPath,
       "GH_TOKEN=sk-openai-plaintext\nGITHUB_TOKEN=unmigrated-github-token\nNOTE=合法 😀 �\n", // pragma: allowlist secret
     );
-    const ref = { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" };
-    const openai = { ...createOpenAiProviderConfig(), headers: { Cookie: OPENAI_API_KEY_ENV_REF } };
-    await writeConfig({ models: { providers: { openai } } });
     const plan = createPlan({
       targets: [
-        createOpenAiProviderTarget({ ref }),
         createOpenAiProviderTarget({
-          type: "models.providers.headers",
-          path: "models.providers.openai.headers.Cookie",
-          ref,
+          ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
         }),
-        { ...createAuthTarget(), ref },
+        { ...createAuthTarget(), ref: { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" } },
       ],
       options: SCRUB_OPTIONS,
     });
-    const before = await snapshot();
     const backup = `${fixture.configPath}.bak`;
-    await fs.writeFile(backup, "older recovery copy");
-    await fs.writeFile(`${backup}.manual`, before.config);
+    await fs.writeFile(backup, "{}");
+    await fs.copyFile(fixture.configPath, `${backup}.1`);
+    await fs.copyFile(fixture.configPath, `${fixture.configPath}.last-good`);
+    const before = await snapshot();
 
     const dryRun = await apply(plan, false);
     expect(dryRun).toMatchObject({
@@ -544,7 +418,6 @@ describe("secrets apply", () => {
       checks: { resolvabilityComplete: true },
     });
     expect(await snapshot()).toEqual(before);
-    expect(await readText(backup)).toBe("older recovery copy");
 
     prepareSecretsRuntimeSnapshotMock.mockImplementationOnce(async ({ loadAuthStore }) => {
       const store = await expectDefined(
@@ -560,16 +433,22 @@ describe("secrets apply", () => {
       return undefined;
     });
 
-    expect(await apply(plan)).toMatchObject({ mode: "write", changed: true });
+    const result = await apply(plan);
+    expect(result).toMatchObject({ mode: "write", changed: true, warningCount: 1 });
+    expect(result.warnings[0]).toMatch(
+      /openclaw\.json\.bak\.1.*openclaw\.json\.last-good.*rotate/i,
+    );
+    expect(result.warnings[0]).not.toMatch(/openclaw\.json\.bak(?!\.)/);
+    expect(result.warnings[0]).not.toContain("sk-openai-plaintext");
+    expect(await readText(backup)).toBe("{}");
+    expect(await readText(`${backup}.1`)).toBe(before.config);
+    expect(await readText(`${fixture.configPath}.last-good`)).toBe(before.config);
     expect(prepareSecretsRuntimeSnapshotMock).toHaveBeenCalledTimes(1);
 
-    const migrated = { ...openai, apiKey: ref, headers: { Cookie: ref } };
-    expect(await readJsonFile(fixture.configPath)).toMatchObject({
-      models: { providers: { openai: migrated } },
-    });
-    expect(await readJsonFile(backup)).toEqual({ models: { providers: { openai: migrated } } });
-    expect(await readText(`${backup}.1`)).toBe("older recovery copy");
-    expect(await readText(`${backup}.manual`)).toBe(before.config);
+    expect(await readJsonFile(fixture.configPath)).toHaveProperty(
+      "models.providers.openai.apiKey",
+      { ...OPENAI_API_KEY_ENV_REF, id: "OPENAI_KEY_NEXT" },
+    );
 
     const profile = (await readAuthStore(fixture)).profiles["openai:default"];
     expect(profile).toEqual({
@@ -945,11 +824,7 @@ describe("secrets apply", () => {
       return;
     }
     const execLogPath = path.join(fixture.rootDir, "exec-calls.log");
-    const execmain = await writeOpenAiExecResolver(fixture, execLogPath);
-    await writeConfig({
-      secrets: { providers: { execmain } },
-      models: { providers: { openai: createOpenAiProviderConfig() } },
-    });
+    await writeOpenAiExecResolverConfig(fixture, execLogPath);
 
     const plan = createOpenAiExecProviderPlan();
     const dryRunSkipped = await apply(plan, false);
@@ -1047,114 +922,6 @@ describe("secrets apply", () => {
     expect(await readText(file)).toBe(original);
     await expect(fs.stat(`${file}.bak`)).rejects.toMatchObject({ code: "ENOENT" });
   });
-
-  it.each([
-    ["root", "unknown"],
-    ["include", "restored"],
-    ["include", "not-restored"],
-    ["include", "unknown"],
-  ] as const)(
-    "keeps accounts and env consistent after %s rollback is %s",
-    async (owner, status) => {
-      const previous = { ...OPENAI_API_KEY_ENV_REF, provider: "old" };
-      const ref = { ...previous, provider: "saved", id: "OPENAI_KEY_NEXT" };
-      const secrets = { providers: { old: { source: "env", allowlist: [previous.id] } } };
-      const file =
-        owner === "root" ? fixture.configPath : path.join(fixture.stateDir, "secrets.json");
-      await writeConfig(owner === "root" ? { secrets } : { secrets: { $include: "secrets.json" } });
-      if (owner === "include") {
-        await writeJsonFile(file, secrets);
-      }
-      await writeProfiles({
-        "openai:default": { type: "api_key", provider: "openai", keyRef: previous },
-        "openai:plaintext": apiKey(fixture.env.OPENAI_API_KEY!),
-      });
-      const originalEnv = `OPENAI_API_KEY=${fixture.env.OPENAI_API_KEY}\nUNRELATED=value\n`;
-      await fs.writeFile(fixture.envPath, originalEnv);
-      const before = persisted();
-      if (owner === "root") {
-        const rename = fsNode.renameSync;
-        vi.spyOn(fsNode, "renameSync").mockImplementation((source, destination) => {
-          rename(source, destination);
-          if (destination === file) {
-            const raw = fsNode.readFileSync(file);
-            rename(file, `${file}.owned`);
-            fsNode.writeFileSync(file, raw, { mode: 0o600 });
-          }
-        });
-      } else {
-        const readFile = fs.readFile.bind(fs);
-        setRuntimeConfigSnapshotRefreshHandler({
-          preflight: () => undefined,
-          refresh: async () => {
-            if (status === "not-restored") {
-              await fs.appendFile(file, "\n");
-            } else if (status === "unknown") {
-              vi.spyOn(fs, "readFile").mockImplementation((...args) => {
-                if (args[0] === file) {
-                  return Promise.reject(
-                    Object.assign(new Error("injected rollback read failure"), { code: "EIO" }),
-                  );
-                }
-                return readFile(...args);
-              });
-            }
-            throw new Error("injected post-publication failure");
-          },
-        });
-      }
-      const failure = await apply(
-        createPlan({
-          targets: [
-            { ...createAuthTarget(), ref },
-            { ...createAuthTarget("main", "openai:plaintext"), ref },
-          ],
-          providerUpserts: { saved: { source: "env", allowlist: [ref.id] } },
-          providerDeletes: [previous.provider],
-          options: { ...NO_SCRUB, scrubEnv: true },
-        }),
-      ).catch((error: unknown) => error);
-      vi.restoreAllMocks();
-      expect(failure).toMatchObject({
-        cause: {
-          name: "ConfigWritePostCommitError",
-          rollbackStatus: status,
-          publication: "complete",
-        },
-      });
-      if (owner === "root") {
-        expect(await readText(file)).toBe(await readText(`${file}.owned`));
-      } else {
-        expect(failure).toHaveProperty(
-          "cause.message",
-          expect.stringContaining("injected post-publication failure"),
-        );
-      }
-      const saved = await readJsonFile(file);
-      const config = (owner === "root" ? saved : { secrets: saved }) as OpenClawConfig;
-      const profile = (await readAuthStore(fixture)).profiles["openai:default"];
-      expect(profile?.type).toBe("api_key");
-      if (profile?.type !== "api_key") {
-        throw new Error("saved API-key profile is missing");
-      }
-      await expect
-        .soft(
-          resolveSecretRefValue(expectDefined(profile.keyRef, "saved account reference"), {
-            config,
-            env: fixture.env,
-          }),
-        )
-        .resolves.toBe(fixture.env.OPENAI_API_KEY);
-      expect
-        .soft(await readText(fixture.envPath))
-        .toBe(status === "restored" ? originalEnv : "UNRELATED=value\n");
-      if (status === "restored") {
-        expect(persisted()).toEqual(before);
-      } else {
-        expect(profile).toEqual({ type: "api_key", provider: "openai", keyRef: ref });
-      }
-    },
-  );
 
   it("atomically deletes a newly created auth store when a later auth write fails", async () => {
     const firstAgentDir = path.join(fixture.rootDir, "custom-first-agent");
@@ -1297,64 +1064,45 @@ describe("secrets apply", () => {
     );
   });
 
-  it("keeps the provider needed by a migrated account in the included recovery file", async () => {
-    const file = path.join(fixture.stateDir, "secrets.json");
-    await writeConfig({ secrets: { $include: "secrets.json" } });
-    await writeJsonFile(file, { providers: { existing: { source: "env" } } });
-    const ref = { ...OPENAI_API_KEY_ENV_REF, provider: "saved" };
-    await apply({
-      ...targetPlan({ ...createAuthTarget(), ref }),
-      providerUpserts: { saved: { source: "env" } },
-    });
-    expect(await readJsonFile(`${file}.bak`)).toHaveProperty("providers.saved.source", "env");
-  });
-
-  it("applies provider edits and restores a key through the built-in provider", async () => {
-    const filemain = { source: "file", path: "/tmp/new-secrets.json", mode: "json" } as const;
+  it("applies provider upserts and deletes from plan", async () => {
+    const { apiKey: _key, ...openai } = createOpenAiProviderConfig();
     await writeConfig({
       secrets: {
         providers: {
-          default: { source: "env", allowlist: ["OLD_KEY"] },
+          envmain: { source: "env" },
           fileold: { source: "file", path: "/tmp/old-secrets.json", mode: "json" },
         },
       },
-      models: { providers: { openai: createOpenAiProviderConfig() } },
+      models: { providers: { openai } },
     });
 
-    await apply({
-      ...targetPlan(createOpenAiProviderTarget()),
-      providerUpserts: { filemain },
-      providerDeletes: ["default", "fileold"],
+    const plan = createPlan({
+      providerUpserts: {
+        filemain: { source: "file", path: "/tmp/new-secrets.json", mode: "json" },
+      },
+      providerDeletes: ["fileold"],
+      targets: [],
     });
-    const config = await readJsonFile(fixture.configPath);
-    expect(config).toHaveProperty("secrets.providers", { filemain });
-    const backup = await readJsonFile(`${fixture.configPath}.bak`);
-    expect(backup).toHaveProperty("secrets.providers.fileold.path", "/tmp/old-secrets.json");
-    await expect(
-      resolveSecretRefValue(OPENAI_API_KEY_ENV_REF, { config: backup, env: fixture.env }),
-    ).resolves.toBe(fixture.env.OPENAI_API_KEY);
+
+    const nextConfig = await project(plan);
+    expect(nextConfig.secrets?.providers?.fileold).toBeUndefined();
+    expect(nextConfig.secrets?.providers?.filemain).toEqual({
+      source: "file",
+      path: "/tmp/new-secrets.json",
+      mode: "json",
+    });
   });
 
-  it("enables a plugin allowed through an include without copying the allowlist", async () => {
-    const hooks = { allowConversationAccess: false };
-    const plugins = { $include: "plugins.json", allow: ["openai"] };
-    await writeJsonFile(path.join(fixture.stateDir, "plugins.json"), { allow: ["vault"] });
+  it("enables plugin owners for plugin-managed exec provider upserts", async () => {
     await writeConfig({
-      plugins: { ...plugins, entries: { vault: { hooks } } },
-      models: { providers: { openai: createOpenAiProviderConfig() } },
+      plugins: { entries: { vault: { hooks: { allowConversationAccess: false } } } },
     });
-    const plan = createPluginProviderPlan();
-    const ref = { source: "exec" as const, provider: "vault", id: "providers/openai/apiKey" };
-    plan.targets = [createOpenAiProviderTarget({ ref })];
-    vi.spyOn(await import("./resolve.js"), "resolveSecretRefValue").mockResolvedValue("synthetic");
 
-    await apply(plan, true, true);
-
-    const vault = { hooks, enabled: true };
-    expect(await readJsonFile(fixture.configPath)).toHaveProperty("plugins.entries.vault", vault);
-    const backup = await readJsonFile(`${fixture.configPath}.bak`);
-    expect(backup.plugins).toEqual({ ...plugins, entries: { vault } });
-    expect(backup).toHaveProperty("secrets.providers", plan.providerUpserts);
+    const nextConfig = await project(createPluginProviderPlan());
+    expect(nextConfig.plugins?.entries?.vault).toEqual({
+      hooks: { allowConversationAccess: false },
+      enabled: true,
+    });
   });
 
   it.each([

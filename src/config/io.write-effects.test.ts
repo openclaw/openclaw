@@ -199,10 +199,6 @@ it("finishes Windows fallback partial writes through the same descriptor", async
 
 it("does not swallow a transient assertion failure during awaited backup preparation", async () => {
   const f = fixture();
-  for (const suffix of ["", ".1", ".2", ".3", ".4"]) {
-    fs.writeFileSync(`${f.target}.bak${suffix}`, `history${suffix}`);
-  }
-  const history = f.backups();
   let failNext = false;
   const refusal = new Error("transient owner read failed");
   const assertCurrent = () => {
@@ -222,7 +218,7 @@ it("does not swallow a transient assertion failure during awaited backup prepara
   });
   await expect(prepare(f, fs, f.options, assertCurrent, {})).rejects.toBe(refusal);
   expect(fs.readFileSync(f.target, "utf8")).toBe(original);
-  expect(f.backups()).toEqual(history);
+  expect(f.backups()).toEqual([null, null, null, null, null]);
 });
 it.each(["replacement", "unlink-failure"] as const)(
   "private stage cleanup retains identity and original failure: %s",
