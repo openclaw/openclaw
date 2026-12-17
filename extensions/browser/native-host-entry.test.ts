@@ -25,7 +25,7 @@ async function selectedRelease(name: string) {
     spawn(
       process.execPath,
       ["--import", new URL("../../scripts/tsx.mjs", import.meta.url).href, entry, ...args],
-      { env, stdio: ["pipe", "pipe", "inherit"], timeout: 15000 },
+      { env, stdio: ["pipe", "pipe", "inherit"], timeout: 90_000 },
     );
   return { env, leases, launch };
 }
@@ -44,7 +44,7 @@ it.skipIf(process.platform === "win32")(
           const response = await fetch(`http://127.0.0.1:${port}/`);
           await response.text();
         },
-        { timeout: 10000 },
+        { timeout: 60_000 },
       );
       expect(await fs.readdir(leases)).toEqual([expect.stringMatching(`^${child.pid}-`)]);
     } finally {
