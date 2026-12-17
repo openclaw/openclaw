@@ -49,7 +49,7 @@ type Receipt = {
   agentPath: string;
   result?: string;
   requiresResult: boolean;
-  candidates?: ReadonlySet<ReceiptPosition>;
+  candidates?: readonly ReceiptPosition[];
 };
 type Outcome = {
   result?: string;
@@ -76,16 +76,15 @@ export class CodexNativeSubagentDeliveryReceipts {
         next.positions.set(id, position);
       }
     }
+    const unresolved = new Set(next.positions.values());
     for (const receipt of this.pending) {
-      const candidates = new Set(
-        [...next.positions.values()].filter(
-          (position) =>
-            position.paths.has(receipt.agentPath) &&
-            (!receipt.candidates || receipt.candidates.has(position)),
-        ),
-      );
-      if (candidates.size) {
+      const candidates =
+        receipt.candidates ??
+        [...unresolved].filter((position) => position.paths.has(receipt.agentPath));
+      if (candidates.some((position) => unresolved.has(position))) {
         next.pending.push({ ...receipt, candidates });
+      } else if (!candidates.length && unresolved.size && receipt.agentPath.startsWith("/")) {
+        next.pending.push({ ...receipt, candidates: [...unresolved], requiresResult: true });
       }
     }
     return next;
@@ -161,7 +160,15 @@ export class CodexNativeSubagentDeliveryReceipts {
   }
 
   addAlias(threadId: string, agentPath: string): string[] {
-    for (const position of this.positions.values()) {
+    const positions = new Set(this.positions.values());
+    for (const receipt of this.pending) {
+      if (receipt.agentPath === agentPath) {
+        for (const candidate of receipt.candidates ?? []) {
+          positions.add(candidate);
+        }
+      }
+    }
+    for (const position of positions) {
       if (position.paths.has(threadId)) {
         position.paths.add(agentPath);
       }
@@ -171,27 +178,39 @@ export class CodexNativeSubagentDeliveryReceipts {
 
   private match(): string[] {
     const received: string[] = [];
+    if (this.pending.length === 0) {
+      return received;
+    }
+    const live = new Map<ReceiptPosition, string>();
+    for (const [id, position] of this.positions) {
+      live.set(position, id);
+    }
     for (let index = 0; index < this.pending.length;) {
       const receipt = this.pending[index]!;
-      const matches = [...this.positions].filter(
-        ([, position]) =>
-          position.paths.has(receipt.agentPath) &&
-          (!receipt.candidates || receipt.candidates.has(position)),
+      const matches = (receipt.candidates ?? [...live.keys()]).filter((position) =>
+        position.paths.has(receipt.agentPath),
       );
-      if (receipt.candidates && !matches.length) {
-        this.pending.splice(index, 1);
-        continue;
-      }
       receipt.requiresResult ||= matches.length > 1;
+      if (matches.length > 1 && matches.every(({ outcome }) => outcome?.result === undefined)) {
+        receipt.candidates ??= matches;
+      }
       const match = matches.find(
-        ([, { outcome }]) =>
+        ({ outcome }) =>
           outcome?.result === undefined ||
           outcome.result === receipt.result ||
           outcome.receiptResults.has(receipt.result),
       );
-      const outcome = match?.[1].outcome;
+      const id = match && live.get(match);
       if (
-        !match ||
+        receipt.candidates &&
+        (match ? !id : !receipt.candidates.some((position) => live.has(position)))
+      ) {
+        this.pending.splice(index, 1);
+        continue;
+      }
+      const outcome = match?.outcome;
+      if (
+        !id ||
         !outcome ||
         (outcome.result === undefined &&
           !outcome.receiptResults.has(receipt.result) &&
@@ -203,7 +222,7 @@ export class CodexNativeSubagentDeliveryReceipts {
       outcome.receiptResults.add(receipt.result);
       if (!outcome.received) {
         outcome.received = true;
-        received.push(match[0]);
+        received.push(id);
       }
       this.pending.splice(index, 1);
     }

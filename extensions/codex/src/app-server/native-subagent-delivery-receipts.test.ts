@@ -122,6 +122,55 @@ describe("native subagent delivery receipts", () => {
     expect(next.record("unrelated", ["unrelated"], "different")).toEqual([]);
   });
 
+  it.each(["missing", "missing before alias", "different", "same"])(
+    "keeps the original receipt order when a predecessor is %s across releases",
+    (prior) => {
+      const childThreadId = "child-thread";
+      const first = { runId: "first", childThreadId };
+      const second = { runId: "second", childThreadId };
+      const receipts = new CodexNativeSubagentDeliveryReceipts();
+      receipts.reserve([first, second]);
+      const path = "/root/worker";
+      expect(
+        receipts.observe(
+          prior === "missing before alias"
+            ? [{ id: "final", agentPath: path, result: "same" }]
+            : waitReceipt("same"),
+        ),
+      ).toEqual([]);
+      const retained = receipts.retainUnresolved();
+      if (prior === "same" || prior === "different") {
+        expect(retained.record("first", [childThreadId], prior)).toEqual(
+          prior === "same" ? ["first"] : [],
+        );
+      }
+      expect(retained.reserve([second])).toEqual([]);
+      const again = retained.retainUnresolved();
+      again.reserve([second]);
+      expect(again.addAlias(childThreadId, path)).toEqual([]);
+      expect(again.record("second", [childThreadId], "same")).toEqual(
+        prior === "different" ? ["second"] : [],
+      );
+    },
+  );
+
+  it("limits delayed path receipts to the original assignment", () => {
+    const receipts = new CodexNativeSubagentDeliveryReceipts();
+    const first = { runId: "first", childThreadId: "child-thread" };
+    const other = { runId: "other", childThreadId: "other-thread" };
+    receipts.reserve([first]);
+    const path = "/root/worker";
+    expect(receipts.observe([{ id: "final", agentPath: path, result: "same" }])).toEqual([]);
+    const retired = receipts.retainUnresolved();
+    retired.reserve([other]);
+    expect(retired.record("other", [path], "same")).toEqual([]);
+    const resumed = receipts.retainUnresolved().retainUnresolved();
+    resumed.reserve([first, other]);
+    expect(resumed.record("other", [path], "same")).toEqual([]);
+    expect(resumed.addAlias(first.childThreadId, path)).toEqual([]);
+    expect(resumed.record("first", [first.childThreadId], "same")).toEqual(["first"]);
+  });
+
   it("remembers accepted native renderings", () => {
     const receipts = new CodexNativeSubagentDeliveryReceipts();
     receipts.track("first-run", ["child-thread"]);

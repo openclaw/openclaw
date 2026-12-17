@@ -14,6 +14,7 @@ import {
   agentMessage,
   createClient,
   createNativeModelSourceFixture,
+  deliveredNativeCompletion,
   notifyChildStarted,
   threadRead,
 } from "./native-subagent-monitor.test-support.js";
@@ -1341,6 +1342,81 @@ describe("native pending assignment inventory through registered monitor admissi
       }
     },
   );
+
+  it.each(["consumed predecessor", "unbound fork"])(
+    "delivers the exact follow-up after a wait for an identical %s",
+    async (scenario) => {
+      const f = await detachedAssignment(false);
+      const [first] = (await f.assignments()) ?? [];
+      assert(first && !first.nativeTurnId);
+      const next = { ...first, runId: first.runId + ":turn:later", nativeTurnId: "later" };
+      await f.record(next);
+      const client = createClient();
+      client.setThreadRead("child-thread", new Error("history not ready"));
+      const parent = await f.register(client);
+      const full = prependHistory(
+        finalHistory("later", "Same result"),
+        finalHistory("earlier", "Same result"),
+      );
+      try {
+        await parent.ready;
+        parent.bindTurn("parent-turn");
+        assert(await retainCodexAppServerLiveThread(client.client, "child-thread", async () => {}));
+        await client.item(
+          collabItem("wait", ["child-thread"], {
+            id: "earlier",
+            agentsStates: { "child-thread": { status: "completed", message: "Same result" } },
+          }),
+        );
+        if (scenario === "consumed predecessor") {
+          await parent.unregister();
+          await f.store.mutate(
+            f.identity,
+            { kind: "consume-native-subagent-assignment", owner: first.owner, assignment: first },
+            () => {},
+          );
+          expect(await f.assignments()).toEqual([next]);
+        } else {
+          full.thread.forkedFromId = "parent-thread";
+        }
+        client.setThreadRead("child-thread", full);
+        await vi.advanceTimersByTimeAsync(2_000);
+        await parent.unregister();
+        expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual([next.runId]);
+        expect(await f.assignments()).toEqual(scenario === "unbound fork" ? [first] : []);
+      } finally {
+        await closeAssignment(parent, client);
+      }
+      const restart = createClient();
+      restart.setThreadRead("child-thread", full);
+      await f.settle(restart);
+      expect(f.deliver).toHaveBeenCalledOnce();
+      restart.close();
+    },
+  );
+
+  it("recognizes a final answer when the worker path is learned after release", async () => {
+    const f = await detachedAssignment(false);
+    const client = createClient();
+    client.setThreadRead("child-thread", new Error("history not ready"));
+    const parent = await f.register(client);
+    try {
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      assert(await retainCodexAppServerLiveThread(client.client, "child-thread", async () => {}));
+      await client.notify(deliveredNativeCompletion());
+      await parent.unregister();
+      client.setThreadRead(
+        "child-thread",
+        finalHistory("child-turn", "The build passed.", { agentPath: "/root/worker" }),
+      );
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(await f.assignments()).toEqual([]);
+      expect(f.deliver).not.toHaveBeenCalled();
+    } finally {
+      await closeAssignment(parent, client);
+    }
+  });
 
   it.each(["wait", "early receipt", "exact alias", "warm release"])(
     "binds an unbound first turn across a %s during backoff",

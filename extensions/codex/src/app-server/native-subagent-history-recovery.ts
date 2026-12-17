@@ -116,7 +116,7 @@ export class CodexNativeSubagentHistoryRecovery {
       if (!initialTurnId) {
         return {
           parentThreadId: readThreadParentThreadId(thread),
-          awaitingTurn: "history",
+          awaitingTurn: forkedFromId ? "fork" : "history",
           resumable: false,
           threadState: "unavailable",
           observedPendingTurns: [],

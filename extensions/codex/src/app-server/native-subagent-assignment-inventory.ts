@@ -380,7 +380,7 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           if (recovery.awaitingTurn) {
-            defer(assignment, recovery.awaitingTurn !== "submission");
+            defer(assignment, recovery.awaitingTurn === "history");
             continue;
           }
           const surviving = findPendingAssignment(pending, assignment, recovery);

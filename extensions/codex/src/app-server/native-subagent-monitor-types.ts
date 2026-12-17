@@ -274,7 +274,7 @@ export type RecoveredCompletion = CodexNativeSubagentCompletion & {
 
 export type ThreadRecovery = {
   parentThreadId?: string;
-  awaitingTurn?: "history" | "submission";
+  awaitingTurn?: "history" | "submission" | "fork";
   followsTurnId?: string;
   interruptedTurnIds?: ReadonlySet<string>;
   agentPath?: string;
