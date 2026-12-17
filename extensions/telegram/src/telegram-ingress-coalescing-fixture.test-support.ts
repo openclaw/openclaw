@@ -33,7 +33,6 @@ import {
   createBotApiTransport,
   configureTelegramModuleMocks,
   photoUpdate,
-  type TelegramTestSkillCommands,
 } from "./telegram-ingress-coalescing.test-support.js";
 import { createTelegramTransportIngressMonitor } from "./telegram-ingress-drain-factory.js";
 import { openTelegramIngressQueue, telegramQueueEventId } from "./telegram-ingress-spool.js";
@@ -168,7 +167,6 @@ export function resetTelegramIngressRuntime() {
 
 export type TelegramIngressMonitorOptions = {
   config?: OpenClawConfig;
-  skillCommands?: TelegramTestSkillCommands;
   telegramTransport?: TelegramTransport;
   adoptionStallTimeoutMs?: number;
   pollIntervalMs?: number;
@@ -183,7 +181,7 @@ export async function createIngressMonitor(
   setRuntimeConfigSnapshot(cfg);
   const telegramTransport = options.telegramTransport ?? createBotApiTransport();
   const abortController = new AbortController();
-  configureTelegramModuleMocks(stateDir, cfg, options.skillCommands);
+  configureTelegramModuleMocks(stateDir, cfg);
   const { createTelegramBot } = await import("./bot.js");
   const bot = await createTelegramBot({
     buildContext: buildChannelInboundEventContext,

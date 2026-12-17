@@ -1,6 +1,5 @@
 import path from "node:path";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
-import type * as SkillRuntime from "openclaw/plugin-sdk/skill-commands-runtime";
 import { assert, vi } from "vitest";
 import {
   holdTelegramMediaTimeouts,
@@ -28,22 +27,12 @@ export function createBotApiTransport() {
   return { fetch: fetchImpl, sourceFetch: fetchImpl, close: async () => {} };
 }
 
-export type TelegramTestSkillCommands = Awaited<
-  ReturnType<typeof SkillRuntime.prepareSkillCommandsForAgents>
->;
-
 let runtimeConfig: OpenClawConfig;
 let sessionStateDir: string;
-let nativeSkillCommands: TelegramTestSkillCommands = [];
 
-export function configureTelegramModuleMocks(
-  stateDir: string,
-  cfg: OpenClawConfig,
-  skillCommands: TelegramTestSkillCommands = [],
-): void {
+export function configureTelegramModuleMocks(stateDir: string, cfg: OpenClawConfig): void {
   runtimeConfig = cfg;
   sessionStateDir = stateDir;
-  nativeSkillCommands = skillCommands;
 }
 
 vi.mock("openclaw/plugin-sdk/channel-outbound", async (importOriginal) => ({
@@ -89,7 +78,7 @@ vi.mock("openclaw/plugin-sdk/models-provider-runtime", async (importOriginal) =>
 
 vi.mock("openclaw/plugin-sdk/skill-commands-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/skill-commands-runtime")>()),
-  prepareSkillCommandsForAgents: async () => nativeSkillCommands,
+  prepareSkillCommandsForAgents: async () => [],
 }));
 
 vi.mock("./sent-message-cache.js", async (importOriginal) => ({

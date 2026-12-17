@@ -42,55 +42,52 @@ export async function hasExecutableCommand(
     channel: string;
     agentId?: string;
     groupContext?: MsgContext;
-    sessionContext?: MsgContext;
-    skillContext?: Pick<Parameters<typeof prepareSkillCommandsForWorkspace>[0], "skillFilter">;
+    skillContext?: { sessionKey: string; storePath: string };
   },
 ): Promise<boolean> {
-  let commandAgentId = options.agentId;
   let workspaceSkills: ReturnType<typeof prepareSkillCommandsForWorkspace> | undefined;
-  let allWorkspaceSkills: Awaited<ReturnType<typeof prepareSkillCommandsForWorkspace>> | undefined;
-  let inlineModelMatcher: Promise<(raw: string) => boolean> | undefined;
   const getWorkspaceSkills = () => {
     workspaceSkills ??= (async () => {
-      const [scope, skills, filters, agentFilters] = await Promise.all([
+      const [scope, skills, sessions, rollover] = await Promise.all([
         import("../agents/agent-scope-config.js"),
         import("../skills/discovery/chat-commands.runtime.js"),
-        import("./reply/skill-filter.js"),
-        import("../skills/discovery/agent-filter.js"),
+        import("../config/sessions/session-entry-read-runtime.js"),
+        import("./reply/session-rollover-state.js"),
       ]);
-      const session = options.sessionContext
-        ? await (
-            await import("./reply/session-initialization-admission.js")
-          ).resolveReplySessionSkillContext({ cfg, ctx: options.sessionContext })
+      const agentId = options.agentId ?? scope.resolveDefaultAgentId(cfg);
+      const sessionKey = options.skillContext?.sessionKey;
+      const sessionEntry = options.skillContext
+        ? await sessions.readSessionEntryReadOnlyInWorker({
+            agentId,
+            storePath: options.skillContext.storePath,
+            sessionKey: options.skillContext.sessionKey,
+          })
         : undefined;
-      const agentId = session?.agentId ?? options.agentId ?? scope.resolveDefaultAgentId(cfg);
-      commandAgentId = agentId;
-      const replyRuntime = options.sessionContext
+      const replyRuntime = sessionKey
         ? await (
             await import("../agents/prepared-model-runtime.js")
           ).loadPublishedGatewayReplyDispatchRuntime({ agentId })
         : undefined;
-      const skillParams = {
-        cfg,
-        agentId,
-        workspaceDir: replyRuntime?.workspaceDir ?? scope.resolveAgentWorkspaceDir(cfg, agentId),
-        sessionEntry: session?.sessionEntry,
-        sessionKey: session?.sessionKey,
-        skillFilter: filters.mergeSkillFilters(
-          options.skillContext?.skillFilter,
-          agentFilters.resolveEffectiveAgentSkillFilter(cfg, agentId),
+      const contexts =
+        sessionEntry && sessionKey
+          ? [sessionEntry, rollover.resolveReplySessionRolloverState(sessionEntry, sessionKey)]
+          : [undefined];
+      const catalogs = await Promise.all(
+        contexts.map((entry) =>
+          skills.prepareSkillCommandsForWorkspace({
+            cfg,
+            agentId,
+            workspaceDir:
+              replyRuntime?.workspaceDir ?? scope.resolveAgentWorkspaceDir(cfg, agentId),
+            sessionKey,
+            sessionEntry: entry
+              ? { ...entry, toolOverrides: { ...entry.toolOverrides, skills: undefined } }
+              : undefined,
+            includeAllowlistHidden: true,
+          }),
         ),
-      };
-      const prepared = skills.prepareSkillCommandsForWorkspace(skillParams);
-      if (skillParams.skillFilter !== undefined) {
-        const [commands, allCommands] = await Promise.all([
-          prepared,
-          skills.prepareSkillCommandsForWorkspace({ ...skillParams, includeAllowlistHidden: true }),
-        ]);
-        allWorkspaceSkills = allCommands;
-        return commands;
-      }
-      return prepared;
+      );
+      return catalogs.flat();
     })();
     return workspaceSkills;
   };
@@ -149,53 +146,19 @@ export async function hasExecutableCommand(
     ) {
       return true;
     }
-    const skillCommands = await getWorkspaceSkills();
     const directiveText = options.groupContext
       ? normalizeCommandBody(raw, { ...options, preserveArguments: true })
       : body;
-    const modelAliases = aliases.filterCommandModelAliases(
-      aliases.listCommandModelAliases(cfg, commandAgentId, directiveText),
-      skillCommands,
-    );
-    let parsed = directives.parseInlineSessionDirectives(directiveText, { modelAliases });
-    if (parsed.hasModelDirective && parsed.modelDirectiveSource === "model") {
-      const model = await import("./reply/model-selection-directive.js");
-      if (
-        model.needsInlineModelDirectiveMatcher({
-          directives: parsed,
-          ctx: options.groupContext ?? {},
-          cfg,
-          agentId: commandAgentId,
-          isGroup: Boolean(options.groupContext),
-        })
-      ) {
-        inlineModelMatcher ??= (async () => {
-          const [scope, defaults] = await Promise.all([
-            import("../agents/agent-scope-config.js"),
-            import("./reply/directive-handling.defaults.js"),
-          ]);
-          const agentId = commandAgentId ?? scope.resolveDefaultAgentId(cfg);
-          return (
-            await model.prepareInlineModelDirectiveMatcher({
-              cfg,
-              agentId,
-              ...defaults.resolveDefaultModel({ cfg, agentId }),
-            })
-          ).isKnownInlineModel;
-        })();
-        parsed = directives.parseInlineSessionDirectives(directiveText, {
-          modelAliases,
-          isKnownInlineModel: await inlineModelMatcher,
-        });
-      }
-    }
+    const parsed = directives.parseInlineSessionDirectives(directiveText, {
+      modelAliases: aliases.listCommandModelAliases(cfg, options.agentId, directiveText),
+    });
     if (
       directives.hasSessionDirectives(parsed) ||
       parsed.hasStatusDirective ||
       inline.extractInlineSimpleCommand(parsed.cleaned) !== null ||
       skills.resolveSkillCommandInvocation({
         commandBodyNormalized: body,
-        skillCommands: allWorkspaceSkills ?? skillCommands,
+        skillCommands: await getWorkspaceSkills(),
       }) !== null
     ) {
       return true;

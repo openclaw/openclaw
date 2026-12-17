@@ -41,28 +41,14 @@ import {
 } from "./bot/body-helpers.js";
 import { resolveMedia } from "./bot/delivery.resolve-media.js";
 import {
-  buildTelegramGroupFrom,
-  buildTelegramInboundOriginTarget,
-  buildTelegramParentPeer,
   describeReplyTarget,
   getTelegramTextParts,
-  resolveTelegramBotHasTopicsEnabled,
   resolveTelegramMessageThreadSpec,
   resolveTelegramPrimaryMedia,
-  type TelegramThreadSpec,
 } from "./bot/helpers.js";
 import { renderTelegramTextEntities } from "./bot/inbound-text-entities.js";
 import type { TelegramContext } from "./bot/types.js";
-import {
-  applyTelegramTargetSession,
-  inspectTelegramConversationRouteAsync,
-} from "./conversation-route.js";
-import { resolveTelegramDirectPeerId } from "./dm-session-key.js";
-import { isTelegramForumTopicTitleUpdate } from "./forum-service-message.js";
-import {
-  resolveTelegramGroupPromptSettings,
-  resolveTelegramScopedGroupConfig,
-} from "./group-config-helpers.js";
+import { resolveTelegramScopedGroupConfig } from "./group-config-helpers.js";
 import { selectTelegramSenderMediaMessageIds } from "./group-history-window.js";
 import { resolveTelegramNativeCommandBody } from "./ingress.js";
 import type { TelegramCachedMessageNode, TelegramReplyChainEntry } from "./message-cache-codec.js";
@@ -78,7 +64,7 @@ import {
   resolveTelegramPromptMediaPath,
 } from "./prompt-media-path.js";
 import { getTelegramRuntime } from "./runtime.js";
-import { buildTelegramConversationId } from "./topic-conversation.js";
+import type { TelegramRuntime } from "./runtime.types.js";
 
 const mediaLog = createSubsystemLogger("telegram/media");
 
@@ -127,9 +113,10 @@ function resolveRetainedTelegramMedia(params: {
     : undefined;
 }
 
-export type TelegramBufferedCommandContext = {
-  threadSpec: TelegramThreadSpec;
-};
+export type TelegramBufferedCommandContext = Pick<
+  Parameters<NonNullable<TelegramRuntime["channel"]["commands"]["hasExecutableCommand"]>>[2],
+  "agentId" | "skillContext"
+>;
 
 export function createTelegramMessagePipeline({
   nativeCommandNames,
@@ -264,76 +251,16 @@ export function createTelegramMessagePipeline({
         return entries;
       }
     }
-    const { msg, ctx } = entries[0]!;
-    const runtimeCfg = readConfig();
-    const chatId = msg.chat.id;
-    const senderId = msg.from?.id;
-    const isGroup = msg.chat.type === "group" || msg.chat.type === "supergroup";
-    const threadSpec = commandContext?.threadSpec ?? resolveTelegramMessageThreadSpec(msg);
-    const { groupConfig, topicConfig } = resolveTelegramGroupConfig(
-      chatId,
-      threadSpec.id,
-      runtimeCfg,
-    );
-    const inspected = await inspectTelegramConversationRouteAsync({
-      cfg: runtimeCfg,
-      accountId,
-      chatId,
-      isGroup,
-      threadSpec,
-      senderId,
-      topicAgentId: topicConfig?.agentId,
-    });
-    const route = applyTelegramTargetSession({
-      cfg: runtimeCfg,
-      ...inspected,
-      chatId,
-      isGroup,
-      senderId,
-      dmThreadId: threadSpec.scope === "dm" ? threadSpec.id : undefined,
-      botHasTopicsEnabled:
-        (threadSpec.scope === "dm" &&
-          (msg.is_topic_message === true || isTelegramForumTopicTitleUpdate(msg))) ||
-        resolveTelegramBotHasTopicsEnabled(ctx.me),
-    });
-    const sessionContext = await opts.buildContext({
-      channel: "telegram",
-      accountId: route.accountId,
-      from: isGroup ? buildTelegramGroupFrom(chatId, threadSpec) : `telegram:${chatId}`,
-      sender: { id: senderId != null ? String(senderId) : undefined },
-      conversation: {
-        kind: isGroup ? "group" : "direct",
-        id: String(chatId),
-        routePeer: {
-          kind: isGroup ? "group" : "direct",
-          id: isGroup
-            ? buildTelegramConversationId({ chatId, thread: threadSpec })
-            : resolveTelegramDirectPeerId({ chatId, senderId }),
-        },
-        parentId: buildTelegramParentPeer({ isGroup, resolvedThreadId: threadSpec.id, chatId })?.id,
-        threadId: threadSpec.id != null ? String(threadSpec.id) : undefined,
-      },
-      route: { ...route, routeSessionKey: route.sessionKey },
-      reply: {
-        to: buildTelegramInboundOriginTarget(chatId, threadSpec),
-        messageThreadId: threadSpec.id,
-      },
-      message: { rawBody: "" },
-    });
     const commandOptions = {
       botUsername,
       channel: "telegram",
-      agentId: route.agentId,
-      sessionContext,
-      skillContext: {
-        skillFilter: resolveTelegramGroupPromptSettings({ groupConfig, topicConfig }).skillFilter,
-      },
+      ...commandContext,
       groupContext:
-        msg.chat.type === "private"
+        entries[0]?.msg.chat.type === "private"
           ? undefined
           : { Provider: "telegram", AccountId: accountId, BotUsername: botUsername },
     };
-    return (await hasExecutableCommand(commandTexts, runtimeCfg, commandOptions))
+    return (await hasExecutableCommand(commandTexts, readConfig(), commandOptions))
       ? entries
       : refreshed;
   };

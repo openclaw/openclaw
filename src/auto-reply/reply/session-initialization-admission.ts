@@ -20,16 +20,14 @@ import { captureSessionTarget } from "../../sessions/session-controller.lifecycl
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { getReplyOperationSessionReader } from "../../sessions/session-controller.state.js";
 import { cancelSelfSnooze } from "../../sessions/session-self-snooze.js";
-import type { FinalizedRuntimeMsgContext, MsgContext } from "../templating.js";
+import type { FinalizedRuntimeMsgContext } from "../templating.js";
 import { shouldBypassAcpDispatchForCommand } from "./dispatch-acp-command-bypass.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
-import { finalizeInboundContext } from "./inbound-context.js";
 import { resolveSessionConversationBinding } from "./session-conversation-binding.js";
 import type { resolveSessionConversationBindingContext } from "./session-conversation-binding.js";
 import { resolveSessionInputDeliveryKey } from "./session-delivery.js";
 import type { SessionEventExecution } from "./session-event-contract.js";
 import type { ReplySessionPreprocessingState } from "./session-init.types.js";
-import { resolveReplySessionReuseState } from "./session-rollover-state.js";
 
 export type InitSessionStateParams = {
   operatorAuthority?: InternalGetReplyOptions["operatorAuthority"];
@@ -272,40 +270,5 @@ export async function resolveReplySessionPreprocessingState(
     sessionEntry,
     sessionKey,
     storePath: attemptContext.storePath,
-  };
-}
-
-export async function resolveReplySessionSkillContext(params: {
-  cfg: OpenClawConfig;
-  ctx: MsgContext;
-}) {
-  const ctx = finalizeInboundContext({ ...params.ctx });
-  const attemptContext = await resolveInitSessionStateAttemptContext(
-    { cfg: params.cfg, ctx },
-    "preprocessing",
-  );
-  const { agentId, sessionKey, storePath } = attemptContext;
-  const snapshot = await loadReplySessionInitializationSnapshot(
-    { agentId, sessionKey, storePath },
-    { includeLifecycle: true },
-  );
-  const contextError = resolveAgentHarnessSessionContextError(sessionKey, snapshot.currentEntry);
-  if (contextError) {
-    throw new Error(contextError);
-  }
-  const { baseEntry, preservedState } = await resolveReplySessionReuseState({
-    cfg: params.cfg,
-    ctx,
-    attemptContext,
-    entry: snapshot.currentEntry,
-    lifecycleTimestamps: snapshot.lifecycleTimestamps,
-    now: Date.now(),
-    resetTriggered: false,
-    softResetAllowed: false,
-  });
-  return {
-    agentId,
-    sessionKey,
-    sessionEntry: baseEntry ? { ...baseEntry, ...preservedState } : preservedState,
   };
 }

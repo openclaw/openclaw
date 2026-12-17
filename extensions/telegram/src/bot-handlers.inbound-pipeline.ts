@@ -204,7 +204,13 @@ export function createTelegramInboundPipeline({
       }
       dispatchDedupeClaims = dispatchDedupe.claims;
       await recordMessageForReplyChain(normalizedMsg, gate.context.threadSpec, botUserId);
-      const commandContext = { threadSpec };
+      const commandContext = {
+        agentId: sessionState.agentId,
+        skillContext: {
+          sessionKey: sessionState.sessionKey,
+          storePath: sessionState.storePath,
+        },
+      };
       const mediaInput = {
         commandContext,
         authorizationCfg: gate.context.cfg,

@@ -294,7 +294,7 @@ describe("getReplyFromConfig configOverride", () => {
     const options = {
       channel: "telegram",
       agentId: "main",
-      sessionContext: buildCtx({ SessionKey: session.sessionKey }),
+      skillContext: { sessionKey: session.sessionKey, storePath: session.storePath },
     };
     await expect(hasExecutableCommand("/launchskill", cfg, options)).resolves.toBe(true);
     await expect(hasExecutableCommand("/tmp is the working directory", cfg, options)).resolves.toBe(

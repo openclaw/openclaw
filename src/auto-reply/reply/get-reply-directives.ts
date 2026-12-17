@@ -27,6 +27,7 @@ import {
 } from "../command-source.js";
 import { isAuthorizedTextSlashCommandTurn } from "../command-turn-context.js";
 import { normalizeCommandBody, resolveCommandTargetRange } from "../commands-registry-normalize.js";
+import { listReservedChatSlashCommandNames } from "../commands-registry.data.js";
 import { shouldHandleTextCommands } from "../commands-text-routing.js";
 import { markCommandReplyForDelivery } from "../reply-payload.js";
 import type {
@@ -57,15 +58,12 @@ import {
 } from "./get-reply-directives-utils.js";
 import { resolveReplyExecOverrides } from "./get-reply-exec-overrides.js";
 import { shouldUseReplyFastTestRuntime } from "./get-reply-fast-path.js";
-import { filterCommandModelAliases, listCommandModelAliases } from "./get-reply-model-aliases.js";
+import { listCommandModelAliases } from "./get-reply-model-aliases.js";
 import type { InternalGetReplyOptions } from "./get-reply.types.js";
 import { defaultGroupActivation, resolveGroupRequireMention } from "./groups.js";
 import { HISTORY_CONTEXT_MARKER, RECENT_HISTORY_CONTEXT_MARKER } from "./history.js";
 import { stripMentions } from "./mentions.js";
-import {
-  needsInlineModelDirectiveMatcher,
-  prepareInlineModelDirectiveMatcher,
-} from "./model-selection-directive.js";
+import { prepareInlineModelDirectiveMatcher } from "./model-selection-directive.js";
 import { createModelSelectionState } from "./model-selection.js";
 import type { PreparedReplyConversation } from "./prompt-session-context.js";
 import { formatElevatedUnavailableMessage, resolveElevatedPermissions } from "./reply-elevated.js";
@@ -175,7 +173,10 @@ export async function resolveReplyDirectives(params: {
     command.isAuthorizedSender &&
     ctx.CommandInterpretationSuppressed !== true &&
     matchSlashCommandToken(command.commandBodyNormalized, "/followup") === null;
-  const aliases = filterCommandModelAliases(listCommandModelAliases(cfg, agentId, commandText));
+  const aliases = listCommandModelAliases(cfg, agentId, commandText);
+  const reservedCommands = aliases.length ? listReservedChatSlashCommandNames() : new Set<string>();
+  const isAvailableAlias = (alias: string) =>
+    !reservedCommands.has(normalizeLowercaseStringOrEmpty(alias));
   const hasSkillReferences =
     canInterpretTextDirectives && hasSkillReferenceCandidate(command.commandBodyNormalized);
   const skillCommandContext = {
@@ -188,7 +189,7 @@ export async function resolveReplyDirectives(params: {
 
   const skillCommands =
     canInterpretTextDirectives &&
-    (hasSkillReferences || (/(?:^|\s)\//u.test(commandText) && aliases.length > 0))
+    (hasSkillReferences || (/(?:^|\s)\//u.test(commandText) && aliases.some(isAvailableAlias)))
       ? await (
           await skillCommandsLoader.load()
         ).prepareSkillCommandsForWorkspace({
@@ -196,6 +197,9 @@ export async function resolveReplyDirectives(params: {
           skillFilter,
         })
       : [];
+  for (const skill of skillCommands) {
+    reservedCommands.add(normalizeLowercaseStringOrEmpty(skill.name));
+  }
 
   const allSkillCommands =
     hasSkillReferences && skillFilter !== undefined
@@ -224,7 +228,7 @@ export async function resolveReplyDirectives(params: {
   const canInterpretMessageDirectives =
     startsWithSlash && canInterpretTextDirectives && !hasExplicitSkillInvocation;
 
-  const configuredAliases = filterCommandModelAliases(aliases, skillCommands);
+  const configuredAliases = aliases.filter(isAvailableAlias);
   const commandTurn = ctx.CommandTurn;
   let commandKey: string | undefined;
   if (commandTurn.kind === "native" && command.isAuthorizedSender && commandTurn.commandName) {
@@ -275,9 +279,15 @@ export async function resolveReplyDirectives(params: {
   const cleanStatus = (text: string, onRemove?: DirectiveRemoval) =>
     canInterpretMessageDirectives ? stripInlineStatus(text, onRemove).cleaned : text;
   let directives = parseDirectives(directiveCommandText);
+  const rawModel = directives.rawModelDirective?.trim();
   if (
     canInterpretMessageDirectives &&
-    needsInlineModelDirectiveMatcher({ directives, ctx, cfg, agentId, isGroup })
+    directives.hasModelDirective &&
+    directives.modelDirectiveSource === "model" &&
+    rawModel &&
+    !rawModel.includes("/") &&
+    !["default", "list", "status"].includes(rawModel.toLowerCase()) &&
+    !isDirectiveOnly({ directives, cleanedBody: directives.cleaned, ctx, cfg, agentId, isGroup })
   ) {
     ({ preparedModelCatalog, isKnownInlineModel } = await prepareInlineModelDirectiveMatcher({
       cfg,
