@@ -21,7 +21,7 @@ import { loadTelegramSendModule } from "./send-runtime.js";
 import {
   loadBindingsFromStore,
   persistBindingMutation,
-  removeStoredTelegramBinding,
+  removeStoredTelegramBindings,
   updateStoredBindingSync,
 } from "./thread-bindings-persistence.js";
 import { reconcileTelegramAcpBindingsOnStartup } from "./thread-bindings-reconcile.js";
@@ -44,7 +44,7 @@ import {
   type TelegramThreadBindingRecord,
 } from "./thread-bindings-store.js";
 import { resolveTelegramToken } from "./token.js";
-import { buildTelegramConversationId } from "./topic-conversation.js";
+import { buildTelegramConversationId,parseTelegramTopicConversation,telegramTargetForAccount } from "./topic-conversation.js";
 
 const DEFAULT_THREAD_BINDING_IDLE_TIMEOUT_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_THREAD_BINDING_MAX_AGE_MS = 0;
@@ -520,20 +520,26 @@ async function initializeThreadBindingManager(
 }
 
 export async function unbindDeletedTelegramTopic(accountId: string, conversationId: string) {
+  const matches=(raw:string)=>{
+    const address=telegramTargetForAccount(raw,accountId);
+    return address!==undefined && parseTelegramTopicConversation({conversationId:address})?.canonicalConversationId===conversationId;
+  };
   const active = await queueBindingWork(accountId, async () => {
     const manager = getTelegramThreadBindingManager(accountId);
-    const bound = manager?.getByConversationId(conversationId) ? manager : undefined;
-    if (!bound?.shouldPersistMutations()) {
-      await removeStoredTelegramBinding(getTelegramRuntime(), accountId, conversationId);
-    }
-    return bound;
+    const live = new Set(manager?.listBindings().map(binding=>binding.conversationId).filter(matches));
+    await removeStoredTelegramBindings(getTelegramRuntime(),accountId,id=>
+      !(manager?.shouldPersistMutations() && live.has(id)) && matches(id)
+    );
+    return {manager, live};
   });
-  await active?.unbindConversation({
-    conversationId,
-    reason: "topic-deleted",
-    sendFarewell: false,
-    throwOnPersistError: true,
-  });
+  for(const id of active.live){
+    await active.manager?.unbindConversation({
+      conversationId:id,
+      reason:"topic-deleted",
+      sendFarewell:false,
+      throwOnPersistError:true,
+    });
+  }
 }
 
 export function getTelegramThreadBindingManager(
