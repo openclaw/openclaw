@@ -23,7 +23,11 @@ import { excludeComposerAttachments } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { chatAttachmentDraftSignature } from "./composer-draft.ts";
-import { resetChatInputHistoryNavigation } from "./input-history.ts";
+import {
+  activeChatInputRecall,
+  resetChatInputHistoryNavigation,
+  type ChatInputRecall,
+} from "./input-history.ts";
 import { isPastedTextAttachment } from "./pasted-text-card.ts";
 
 export function chatSubmitKey(
@@ -59,8 +63,11 @@ export function clearSubmittedComposerState(
   submittedMentions: readonly HumanMention[] | undefined,
   submittedReplyTarget: ChatReplyTarget | null | undefined,
   retainAttachments: ChatComposerRetention = "none",
+  submittedRecall?: ChatInputRecall,
 ) {
+  const currentRecall = host.chatInputRecall;
   if (
+    (currentRecall && currentRecall.index >= 0 ? currentRecall : undefined) !== submittedRecall ||
     chatAttachmentDraftSignature(
       host.chatMessage,
       host.chatAttachments,
@@ -68,18 +75,21 @@ export function clearSubmittedComposerState(
       host.chatMentions,
       host.chatReplyTarget,
     ) !==
-    chatAttachmentDraftSignature(
-      submittedDraft,
-      submittedAttachments,
-      undefined,
-      submittedMentions,
-      submittedReplyTarget,
-    )
+      chatAttachmentDraftSignature(
+        submittedDraft,
+        submittedAttachments,
+        undefined,
+        submittedMentions,
+        submittedReplyTarget,
+      )
   ) {
     return {};
   }
-  host.chatMessage = "";
-  host.chatMentions = [];
+  const recall = activeChatInputRecall(host);
+  const previousRecall =
+    recall && recall.index >= 0 ? { ...recall, pending: undefined } : undefined;
+  host.chatMessage = previousRecall?.draft.chatMessage ?? "";
+  host.chatMentions = previousRecall?.draft.chatMentions ?? [];
   host.chatReplyTarget = null;
   const consumed = host.chatAttachments.filter(isPastedTextAttachment);
   host.chatAttachments = host.chatAttachments.filter((attachment) =>
@@ -94,6 +104,7 @@ export function clearSubmittedComposerState(
     previousDraft: submittedDraft,
     previousMentions: submittedMentions,
     previousReplyTarget: submittedReplyTarget,
+    previousRecall,
   };
 }
 
@@ -323,11 +334,19 @@ export type PendingComposerSnapshot = {
   previousMentions?: readonly HumanMention[];
   previousReplyTarget?: ChatReplyTarget | null;
   previousGoalDraftMode?: ChatGoalDraftMode | null;
+  previousRecall?: ChatInputRecall;
 };
 
 function strictComposerRestore(host: ChatHost, snapshot: PendingComposerSnapshot) {
-  const composerBlank =
-    !host.chatMessage.trim() &&
+  const reserved = snapshot.previousRecall?.draft;
+  const reservedDraftUnchanged = Boolean(
+    !host.chatInputRecall &&
+    reserved &&
+    chatAttachmentDraftSignature(host.chatMessage, [], undefined, host.chatMentions) ===
+      chatAttachmentDraftSignature(reserved.chatMessage, [], undefined, reserved.chatMentions),
+  );
+  const composerUnchanged =
+    (snapshot.previousRecall ? reservedDraftUnchanged : !host.chatMessage.trim()) &&
     !host.chatReplyTarget &&
     (!host.chatGoalDraftMode || host.chatGoalDraftMode === snapshot.previousGoalDraftMode) &&
     (host.chatAttachments.length === 0 ||
@@ -336,8 +355,8 @@ function strictComposerRestore(host: ChatHost, snapshot: PendingComposerSnapshot
         snapshot.previousAttachments,
         snapshot.retainedAttachments,
       ));
-  const attachments = Boolean(snapshot.previousAttachments?.length && composerBlank);
-  const draft = snapshot.previousDraft != null && composerBlank;
+  const attachments = Boolean(snapshot.previousAttachments?.length && composerUnchanged);
+  const draft = snapshot.previousDraft != null && composerUnchanged;
   return {
     attachments,
     complete:
@@ -348,6 +367,9 @@ function strictComposerRestore(host: ChatHost, snapshot: PendingComposerSnapshot
         host.chatMessage = snapshot.previousDraft ?? "";
         host.chatMentions = snapshot.previousMentions ?? [];
         host.chatReplyTarget = snapshot.previousReplyTarget ?? null;
+        if (snapshot.previousRecall) {
+          host.chatInputRecall = { ...snapshot.previousRecall, sessionKey: host.sessionKey };
+        }
       }
       if (attachments) {
         host.chatAttachments = snapshot.previousAttachments ?? [];

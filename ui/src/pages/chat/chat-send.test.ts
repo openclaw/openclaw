@@ -98,6 +98,11 @@ import {
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { loadChatComposerState } from "./composer-draft-storage.ts";
 import { getChatSessionProjection, publishChatSessionProjection } from "./history-merge.ts";
+import {
+  chatDraftForPersistence,
+  handleChatDraftChange,
+  handleChatInputHistoryKey,
+} from "./input-history.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
 import {
@@ -3152,6 +3157,9 @@ describe("handleSendChat", () => {
     "retains rejected %s input when durable storage is unavailable",
     async (kind) => {
       installQuotaExceededStorage();
+      const draft = "@Alex keep this draft";
+      const mentions = [{ profileId: "profile-alex", start: 0, end: 5 }];
+      const caret = { selectionStart: 0, selectionEnd: 0 };
       const offline = kind === "offline command" || kind === "cold file";
       const attachment =
         kind === "file"
@@ -3189,6 +3197,11 @@ describe("handleSendChat", () => {
         chatAttachments: attachments,
         ...(kind === "file" || kind === "offline command" ? { chatReplyTarget: replyTarget } : {}),
       });
+      if (kind === "offline command") {
+        host.chatMessages = [{ role: "user", content: message, timestamp: 1 }];
+        handleChatDraftChange(host, draft, mentions);
+        expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowUp" })).toBe(true);
+      }
       await handleSendChat(host);
       expect(host.chatMessage).toBe(message);
       expect(host.chatQueue).toStrictEqual([]);
@@ -3208,6 +3221,15 @@ describe("handleSendChat", () => {
       }
       if (kind === "file") {
         expect(host.chatRunId).toBeNull();
+      }
+      if (kind === "offline command") {
+        expect(chatDraftForPersistence(host)).toMatchObject({
+          chatMessage: draft,
+          chatMentions: mentions,
+        });
+        expect(handleChatInputHistoryKey(host, { ...caret, key: "ArrowDown" })).toBe(true);
+        expect(host.chatMessage).toBe(draft);
+        expect(host.chatMentions).toEqual(mentions);
       }
     },
   );
