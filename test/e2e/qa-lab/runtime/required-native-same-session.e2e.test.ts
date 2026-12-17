@@ -446,8 +446,8 @@ it.skipIf(process.platform === "win32")(
               placement: {
                 state: "active",
                 execution_mode: "remote-exec",
-                turn_claim_owner: "worker",
-                turn_claim_owner_epoch: placed.active_owner_epoch,
+                turn_claim_owner: "local",
+                turn_claim_owner_epoch: null,
                 turn_claim_id: aClaim,
                 turn_claim_run_id: aRun,
               },
