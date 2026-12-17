@@ -24,10 +24,6 @@ import type { ExecApprovalRecord } from "./exec-approval-manager.js";
 import { prepareIosApprovalPushAuthority } from "./ios-approval-push-authority.js";
 import { APPROVALS_SCOPE, READ_SCOPE } from "./operator-scopes.js";
 
-// iOS approval push delivery targets paired operator devices with APNs
-// registrations. Request pushes require approval scope plus identity-read access
-// so the client can validate gateway ownership before presenting or resolving.
-// Cleanup pushes reuse original targets so badges can clear after scope changes.
 const OPERATOR_ROLE = "operator";
 
 type GatewayLikeLogger = {
@@ -169,8 +165,6 @@ async function sendApprovalPushes(params: {
   isCurrent?: (nodeId: string) => Promise<boolean>;
 }): Promise<{ attempted: number; delivered: number }> {
   const gatewayDeviceId = (await loadOrCreateProcessDeviceIdentityAsync()).deviceId;
-  // Stale registrations are cleared on both direct and relay failures so future
-  // approval prompts do not keep targeting dead APNs device tokens.
   const isCurrent = params.isCurrent;
   const results = await Promise.allSettled(
     params.plan.targets.map(async (target) => {
@@ -215,8 +209,6 @@ function createApprovalIosPushDelivery<TRequest extends ApprovalRequestLike>(par
   const sendCleanupPushForApproval = async ({
     id: approvalId,
   }: Pick<ApprovalRequestLike, "id">): Promise<void> => {
-    // A resolve/expire event can arrive before the request push plan finishes;
-    // wait for the pending state so cleanup reaches the same target set.
     const deliveryState =
       approvalDeliveriesById.get(approvalId) ?? (await pendingDeliveryStateById.get(approvalId));
     approvalDeliveriesById.delete(approvalId);
@@ -247,7 +239,6 @@ function createApprovalIosPushDelivery<TRequest extends ApprovalRequestLike>(par
   };
 
   return {
-    /** Sends the initial approval notification to visible iOS operator devices. */
     async handleRequested(request: TRequest): Promise<boolean> {
       const deliveryStatePromise = (async (): Promise<ApprovalDeliveryState | null> => {
         using authority = await prepareIosApprovalPushAuthority(request);
@@ -304,12 +295,6 @@ function createApprovalIosPushDelivery<TRequest extends ApprovalRequestLike>(par
         params.log.warn?.(
           `${params.driver.approvalKind} approvals: iOS request push reached no devices approvalId=${request.id} attempted=${attempted}`,
         );
-        if (
-          approvalDeliveriesById.get(request.id)?.requestPushPromise ===
-          deliveryState.requestPushPromise
-        ) {
-          approvalDeliveriesById.delete(request.id);
-        }
         return false;
       }
       return true;
@@ -337,7 +322,6 @@ export function createPluginApprovalIosPushDelivery(params: { log: GatewayLikeLo
     driver: {
       approvalKind: "plugin",
       sendRequested: (request, push) =>
-        // Keep reviewer-only detail out of size-constrained lock-screen push payloads.
         sendApnsPluginApprovalAlert({
           ...push,
           title: request.request.title,

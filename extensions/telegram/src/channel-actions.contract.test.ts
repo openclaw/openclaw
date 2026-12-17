@@ -78,6 +78,20 @@ describe("telegram actions contract", () => {
     const schema = describeActions(cfg, "default")?.schema;
     const contributions = Array.isArray(schema) ? schema : schema ? [schema] : [];
     expect(contributions.some((entry) => Object.hasOwn(entry.properties, "emoji"))).toBe(false);
+    const sendFields = contributions.find((entry) => Object.hasOwn(entry.properties, "location"));
+    expect(sendFields).toMatchObject({
+      visibility: "all-configured",
+      properties: { effectId: { type: "string" }, effect: { type: "string" }, quoteText: {} },
+    });
+    const workSchema = describeActions(cfg, "work")?.schema;
+    const workContributions = Array.isArray(workSchema)
+      ? workSchema
+      : workSchema
+        ? [workSchema]
+        : [];
+    expect(workContributions.some((entry) => Object.hasOwn(entry.properties, "effectId"))).toBe(
+      false,
+    );
   });
 
   it("discovers SecretRef actions and account-scoped reaction guidance without hiding healthy siblings", () => {
@@ -137,7 +151,6 @@ describe("telegram actions contract", () => {
     expect(rich?.rules.join("\n")).not.toContain("<ul>");
     expect(plain?.text_markup).toBe("markdown");
     expect(plain?.rules[0]).toMatch(/^Telegram rich OFF\./);
-    // `<details>` guidance lives only in the contract, not in a second capability route.
     for (const accountId of ["rich", "plain"]) {
       const capabilities = agentPrompt?.messageToolCapabilities?.({ cfg, accountId });
       expect(capabilities).not.toContain("markdownDetails");

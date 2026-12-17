@@ -98,7 +98,6 @@ function listLegacyWorktreeSessionEntries(params: {
         return [];
       }
       const worktree = entry.worktree;
-      // PostgreSQL leaves JSON parsing to the existing reader; missing and null differ.
       const needsWorkspace =
         worktree !== null &&
         typeof worktree === "object" &&
@@ -132,8 +131,6 @@ export async function migrateManagedWorktreeCanonicalWorkspaces(params: {
   const worktrees = listRegistryWorktreesForMigration(env);
   let repaired = 0;
   for (const { databasePath, entry, sessionKey } of entries) {
-    // Select the workspace by logical owner, but keep writes in the source database:
-    // resolving a custom store selector for another agent can choose a sibling partition.
     const agentId = resolveAgentIdFromSessionKey(sessionKey, params.agentId);
     const canonicalWorkspaceDir = await resolveLegacyCanonicalWorkspace({
       agentId,

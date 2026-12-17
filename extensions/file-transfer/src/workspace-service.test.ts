@@ -88,7 +88,6 @@ function captureOutput() {
   return output;
 }
 
-/** Complete real dispatch, then emulate node.invoke's pairing-generation refusal. */
 function fenceSkillInvocations(changes: number, error: Error) {
   let invocations = 0;
   const transport = createTransport(f.api, f.remote);
@@ -504,7 +503,6 @@ describe("workspace service", () => {
       canonicalPath: remote("AGENTS.md"),
       workspaceRelativePath: "AGENTS.md",
     });
-    // Ordinary document access keeps its stricter no-alias behavior.
     await expect(bridge.readFile({ filePath: "alias/MEMORY.md" })).rejects.toThrow();
   });
 
@@ -512,7 +510,6 @@ describe("workspace service", () => {
     f.nodePolicy.followSymlinks = kind !== "policy";
     const outside = await fs.realpath(tempDirs.make("node-workspace-read-outside-"));
     await fs.writeFile(path.join(outside, "AGENTS.md"), "Outside instructions");
-    // Even a broader node grant must not let the workspace reader escape.
     f.nodePolicy.allowReadPaths.push(`${outside}/**`);
     const target = kind === "outside" ? outside : f.remote;
     const alias = remote("alias");
@@ -555,13 +552,18 @@ describe("workspace service", () => {
   it("stops pending and new reads without local fallback", async () => {
     const bridge = (await f.start()).bridge;
     const response = createDeferred<unknown>();
-    f.invoke.mockImplementationOnce(async () => response.promise);
+    const invoked = createDeferred<AbortSignal | undefined>();
+    f.invoke.mockImplementationOnce(async (params) => {
+      invoked.resolve(params.signal);
+      return response.promise;
+    });
     const pending = bridge.readFile({ filePath: "AGENTS.md" });
-    const signal = f.invoke.mock.calls[0]?.[0]?.signal;
+    const rejected = expect(pending).rejects.toThrow(/stopped/);
+    const signal = await invoked.promise;
     await f.service.stop?.(f.context());
     expect(signal?.aborted).toBe(true);
     response.resolve({ payload: {} });
-    await expect(pending).rejects.toThrow(/stopped/);
+    await rejected;
     f.invoke.mockClear();
     await expect(bridge.readFile({ filePath: "AGENTS.md" })).rejects.toThrow(/stopped/);
     expect(() => getAccess(f.local)).toThrow(/not ready/);
@@ -692,7 +694,6 @@ describe("workspace Skill lifecycle", () => {
       extractedRoot: source,
       mode: "install" as const,
     };
-    // The real worker reaches publication only after the Gateway answers this checkpoint.
     const denied = await apply({
       ...install,
       beforeInstall: async () => ({
@@ -715,7 +716,6 @@ describe("workspace Skill lifecycle", () => {
     expect(
       JSON.parse(await textFile(path.join(targetDir, ".openclaw/source-origin.json"))),
     ).toMatchObject({ slug });
-    // ClawHub metadata lives with the real workspace and drives native update/removal guards.
     const record = async (version: string) => {
       const files = await tracking.readInstalledClawHubSkillFiles({ skillDir: targetDir });
       await tracking.recordClawHubSkillInstall({
@@ -757,8 +757,6 @@ describe("workspace Skill lifecycle", () => {
     const guard = await tracking.guardTrackedSkillLocalState(guardRequest);
     assert(guard.ok, JSON.stringify(guard));
     await fs.writeFile(path.join(source, "SKILL.md"), skill("v2"));
-    // Revoke after the old target has moved to backup, before publishing its replacement.
-    // Native rollback must preserve the old Skill even though the initial policy check passed.
     publicationsBeforeRevocation = 2;
     const update = {
       ...install,

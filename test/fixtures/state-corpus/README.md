@@ -48,3 +48,8 @@ The startup suite copies each snapshot into a temporary directory and crosses
 it with the config corpus. It runs explicit Doctor repair, startup admission,
 session maintenance, credential loading, and static catalog preparation. It
 checks record preservation and SQLite integrity twice to cover repeat repair.
+
+The `2026.9.3-95f3ed9` snapshot omits active `openclaw.json`: the startup
+matrix writes its selected config before reading it. `2026.9.2` retains its
+active config for the container-image upgrade proof. Both snapshots keep their
+setup backups for config recovery.

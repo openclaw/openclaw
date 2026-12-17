@@ -40,6 +40,17 @@ it.each(cases)(
   },
 );
 
+it("detaches scalar sharing facts without deep-copying an already fresh record", () => {
+  const entry = { sessionId, updatedAt: 1, archivedAt: 2, visibility: "shared" as const };
+  using clone = vi.spyOn(globalThis, "structuredClone");
+  const retained = projectSessionSharingEntry(entry);
+  expect(clone).not.toHaveBeenCalled();
+  expect(sessionSharingEntriesEqual(entry, retained)).toBe(true);
+  retained.archivedAt = 3;
+  expect(entry.archivedAt).toBe(2);
+  expect(sessionSharingEntriesEqual(entry, retained, "session-access")).toBe(false);
+});
+
 it("retains independent nested lifecycle records after the source entry changes", () => {
   const review = {
     ...providerReview,
@@ -95,7 +106,6 @@ it("captures inherited tool policy once and keeps both sides independently mutab
     inheritedToolAllow: ["read", "write"],
     inheritedToolDeny: ["exec"],
   };
-  // Array spreads iterate; the snapshot's structured clone already copies these arrays.
   using allowCopies = vi.spyOn(entry.inheritedToolAllow!, Symbol.iterator);
   using denyCopies = vi.spyOn(entry.inheritedToolDeny!, Symbol.iterator);
   const retained = projectSessionSharingEntry(entry);

@@ -7,7 +7,7 @@ import { resolveGoogleVertexConfigApiKey } from "./vertex-adc-config.js";
 
 const googleProviderDiscovery: ProviderPlugin = {
   id: "google",
-  label: "Google AI Studio",
+  label: "Google",
   docsPath: "/providers/models",
   auth: [],
   resolveConfigApiKey: ({ provider, env }) =>

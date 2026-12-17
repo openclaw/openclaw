@@ -27,7 +27,6 @@ export function createDiscordSendReceiptFromResults(params: {
     results: attachChannelToResults("discord", params.results),
     threadId: params.threadId,
   });
-  // The SDK returns fresh parts; aggregate indexing belongs to Discord.
   receipt.parts.forEach((part, index) => {
     Object.assign(part, {
       index,
@@ -58,8 +57,6 @@ export function createDiscordSendReceipt(params: {
       result.channelId = params.channelId;
     }
     if (params.reply?.scope === "first" && index === 0) {
-      // A top-level replyToId would be copied onto every receipt part. Nest the
-      // first receipt so persisted metadata matches Discord's one message_reference.
       result.receipt = createMessageReceiptFromOutboundResults({
         results: [{ ...result }],
         kind: params.kind,
@@ -84,8 +81,6 @@ export function createDiscordSendResult(params: {
   threadId?: string | number;
   reply?: DiscordReplyReference;
 }): DiscordSendResult {
-  // A missing Discord ID is ambiguous, not an acknowledgement. Leave it empty
-  // so shared delivery custody cannot mistake a placeholder for platform evidence.
   const messageId = params.result.id ?? "";
   const channelId = params.result.channel_id ?? params.fallbackChannelId;
   return {

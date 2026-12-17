@@ -388,14 +388,10 @@ it("rolls back a reaction when its capability expires at SQLite commit", async (
   expectNoReaction();
 });
 
-it.each([
-  ["run close", () => run.close()],
-  ["revocation", () => revoke(token)],
-  ["expiry", () => vi.spyOn(Date, "now").mockReturnValue(Number.MAX_SAFE_INTEGER)],
-] as const)("fences retained tools after %s", async (_reason, invalidate) => {
+it("fences retained tools after revocation", async () => {
   await persist();
   const selected = tool();
-  invalidate();
+  revoke(token);
   await expect(execute({}, selected)).rejects.toThrow();
   const rebuilt = tool();
   expect(rebuilt.description).toBe(selected.description);

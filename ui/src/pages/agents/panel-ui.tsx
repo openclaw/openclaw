@@ -2,7 +2,6 @@ import type { JSX } from "@solidjs/web";
 import { For } from "solid-js";
 import { t } from "../../lib/reactive/i18n.ts";
 
-/** What a config-editing panel reads; edits save themselves through the config owner. */
 export type AgentConfigState = {
   configLoading: boolean;
   configSaving: boolean;
@@ -20,9 +19,10 @@ export function AgentPanelAction(props: { label: string; disabled: boolean; onCl
 
 export function renderAgentPanelFacts(
   facts: ReadonlyArray<readonly [string, string | JSX.Element] | null>,
+  className?: string,
 ) {
   return (
-    <dl class="settings-kv">
+    <dl class={["settings-kv", className]}>
       <For each={facts}>
         {(fact) =>
           fact ? (

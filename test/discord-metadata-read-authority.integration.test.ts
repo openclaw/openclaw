@@ -18,7 +18,6 @@ import { createTestPluginRegistry } from "../src/plugins/registry-runtime.test-h
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../src/plugins/runtime.js";
 import { createPluginRecord } from "../src/plugins/status.test-fixtures.js";
 
-// Discord API v10 GuildPublicThread channel type.
 const guildPublicThreadType = 11;
 const guildId = "100000000000000001";
 const current = "100000000000000002";
@@ -134,7 +133,6 @@ async function createFixture() {
   };
   const cfg: OpenClawConfig = { channels: { discord } };
   const owner = createTestPluginRegistry();
-  // Installer provenance is covered separately; this exercises the real registrar and adapter.
   const record = createPluginRecord({
     id: "discord",
     origin: "global",
@@ -578,7 +576,7 @@ describe("registered Discord metadata reads", () => {
     };
     await expectRejected(
       dispatch("permissions", { channelId: sibling }),
-      "no longer active",
+      "Plugin discord was reloaded during the read. Retry the action.",
       `/channels/${sibling}`,
     );
   });
@@ -594,7 +592,11 @@ describe("registered Discord metadata reads", () => {
       fixture.transport.onRequest = () => {
         fixture.record.enabled = false;
       };
-      await expectRejected(dispatch(), "no longer active", `${guildPath}/roles`);
+      await expectRejected(
+        dispatch(),
+        "Plugin discord was reloaded during the read. Retry the action.",
+        `${guildPath}/roles`,
+      );
     },
   );
 });

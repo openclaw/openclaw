@@ -23,7 +23,6 @@ function group(): UsageGroup {
   };
 }
 
-/** A bounded, read-only projection of cleanup's inventory, never a deletion policy. */
 export async function collectRecoveryDiskUsage(params: {
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
@@ -34,8 +33,6 @@ export async function collectRecoveryDiskUsage(params: {
   let artifacts: RecoveryCleanupArtifact[] = [];
   try {
     const database = resolveDatabasePath({ env: params.env });
-    // Artifact-preserving ledger reads can copy DB/WAL bytes. Do not turn a cheap
-    // status scan into a multi-GB snapshot; unknown eligibility stays protected.
     const readHistory =
       !isStatePostgres() &&
       !hasSymbolicLinkInDirectoryPath(database) &&
@@ -61,12 +58,12 @@ export async function collectRecoveryDiskUsage(params: {
       continue;
     }
     const kind =
-      item.kind !== "update-capture"
+      item.kind !== "update-capture" && item.kind !== "database-snapshot"
         ? "migrationOriginals"
         : item.captureSource === "doctor"
           ? "doctorCaptures"
           : "updateCaptures";
-    const category = /^(?:unmanifested-|orphan-)/u.test(item.reason)
+    const category = /^(?:unmanifested-|unreceipted-|orphan-)/u.test(item.reason)
       ? "unmanifestedOrOrphan"
       : item.outcome === "candidate"
         ? "retirable"

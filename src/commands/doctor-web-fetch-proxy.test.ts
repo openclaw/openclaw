@@ -37,7 +37,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-async function diagnose(options: Partial<Options> = {}) {
+async function diagnose(options: Partial<Options>) {
   await noteWebFetchProxyDiagnostic({ cfg: {}, env: {}, ...options });
   return noteFn.mock.calls[0]?.[0] ?? null;
 }

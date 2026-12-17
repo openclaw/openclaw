@@ -1,6 +1,5 @@
 /// <reference lib="es2024.string" />
 
-/** Remove unpaired surrogates rejected by providers; preserve valid Unicode pairs. */
 export function sanitizeSurrogates(text: string): string {
   if (text.isWellFormed()) {
     return text;

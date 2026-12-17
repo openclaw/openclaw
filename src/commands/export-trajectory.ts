@@ -54,7 +54,6 @@ function decodeExportTrajectoryRequest(encoded: string): Partial<ExportTrajector
   }
   const opts: Partial<ExportTrajectoryCommandOptions> = {};
   for (const key of ["sessionKey", "output", "store", "agent", "workspace"] as const) {
-    // Blank selectors must reach command validation instead of choosing a default owner.
     const value =
       key === "store" || key === "agent"
         ? readStringValue(decoded[key])
@@ -121,7 +120,6 @@ export async function exportTrajectoryCommand(
       throwExpectedCliError(formatErrorMessage(error));
     }
   }
-  // CLI reads must not join the Gateway's writable SQLite lifecycle (#101290).
   const entry = loadSessionEntryReadOnly({
     agentId: targetAgentId,
     sessionKey,
@@ -184,7 +182,6 @@ export async function exportTrajectoryCommand(
       if (!isPathStrictlyInside(resolvedBase, outputDir)) {
         throw new Error("Output path must stay inside the workspace trajectory exports directory");
       }
-      // Prefix with `./` so normalized literal `~/...` names do not expand to HOME.
       await (await root(prepared.path)).resolve(`.${path.sep}${relative}`);
     }
     const bundle = await exportTrajectoryBundle({

@@ -3,10 +3,6 @@ import Foundation
 public enum DashboardRouteMap {
     public static let settingsPath = "/settings"
     public static let appearanceSettingsPath = "/settings/appearance"
-    public static let deviceSettingsPath = "/settings/device"
-    public static let devicePermissionsSettingsPath = "/settings/device/permissions"
-    public static let channelsSettingsPath = "/settings/channels"
-    public static let skillsPagePath = "/skills"
     public static let cronJobsPagePath = "/automations"
     public static let activityPagePath = "/activity"
     public static let workboardPagePath = "/workboard"
@@ -17,7 +13,6 @@ public enum DashboardRouteMap {
     public static let systemsPagePath = "/systems"
     public static let devicesSettingsPath = "/settings/devices"
     public static let custodianPagePath = "/custodian"
-    /// Control UI query that renders /custodian with onboarding chrome.
     public static let custodianOnboardingSearch = "?onboarding=1"
 
     public static func isValidSameAppPath(_ path: String) -> Bool {
@@ -32,11 +27,8 @@ public enum DashboardRouteMap {
             components.fragment == nil
     }
 
-    /// A same-app search must stay a plain query: no scheme/host smuggling and
-    /// no fragment, which the dashboard URL reserves for the auth token.
     public static func isValidSameAppSearch(_ search: String) -> Bool {
         guard search.hasPrefix("?"), !search.contains("#") else { return false }
-        // Parse bridge input: assigning an invalid percentEncodedQuery traps.
         return URLComponents(string: search, encodingInvalidCharacters: false)?.percentEncodedQuery != nil
     }
 

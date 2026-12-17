@@ -92,6 +92,28 @@ plugin behavior. For the native tool and permission bridge, OpenClaw injects
 per-thread Codex config for `PreToolUse`, `PostToolUse`, `PermissionRequest`,
 and `Stop`.
 
+The Codex plugin owns one table that maps Codex hook tool names to OpenClaw
+tool ids: `Bash` is `exec`, `write_stdin` is `process`, and `spawn_agent` under
+the configured multi-agent V2 namespace (`collaborationspawn_agent` by default,
+or `<tool_namespace>spawn_agent`) is `spawn_agent`. Every relayed event uses
+this table, and the installed Codex hook matchers are built from it. A Codex tool
+name outside the table reaches plugin hooks under its own lowercased name, so
+hooks without a matcher still see it.
+
+Codex runs no `PreToolUse` hook for `write_stdin`, the input it types into a
+command that is still running, such as an interactive shell or REPL started
+with a terminal. Codex treats that input as part of the command that started
+the session. A `before_tool_call` policy therefore sees the start command as
+`exec`, but is not consulted for later input, even when its matcher names
+`process`. To keep the model from typing into running processes on a Codex
+agent, deny the tool in configuration with `tools.deny: ["process"]` (globally
+or per agent). That turns off the Codex native shell for the agent; on a
+Gateway-hosted or sandboxed turn, shell commands then run through OpenClaw's
+own execution tools, which run `before_tool_call` for every call. Placements that require
+native execution, such as node-backed `remote-exec` or a native-owned attached
+thread, reject a turn without the native shell instead; see
+[Codex harness](/plugins/codex-harness) for those placements.
+
 Before starting or resuming a thread, OpenClaw prepares the native relay's
 stored MCP approval snapshot and direct publication attempt, then rechecks the
 current run's authority. For local app-servers, if the listener or SQLite locator is unavailable, hook
@@ -165,6 +187,11 @@ Replacement and Gateway restart invalidate old tokens even if a remote file
 cannot be removed. The directory is not a security boundary against compromised
 Harness code running as the same OS user: the callback's restricted authority is
 still required. TLS verification remains enabled and redirects are refused.
+If hook processes can reach the Gateway only through an explicit HTTP proxy, set
+Node's `NODE_USE_ENV_PROXY=1` with `HTTPS_PROXY` (and `NO_PROXY` as needed) in
+their environment. The callback then connects through the proxy's CONNECT
+tunnel on its own unpooled socket; TLS stays end to end, so the proxy sees only
+the Gateway host and port.
 
 When Codex app-server approvals are enabled (`approvalPolicy` is not
 `"never"`), the default injected native hook config omits `PermissionRequest`

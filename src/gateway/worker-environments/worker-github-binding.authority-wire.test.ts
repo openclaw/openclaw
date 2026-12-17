@@ -47,8 +47,6 @@ import {
   claimService,
 } from "./worker-turn-rpc-fixtures.test-support.js";
 
-// Only the external GitHub account/repository is synthetic. Request authority, its
-// retain owner, placement claims, exact worker admission, RPC and sockets are real.
 const github = vi.hoisted(() => ({ token: "synthetic-launch-token" }));
 vi.mock("../github-publication-availability.js", async (original) => {
   const actual = await original<typeof import("../github-publication-availability.js")>();
@@ -84,7 +82,7 @@ function preparedIdentity(token: string): PreparedGitHubPublicationIdentity {
 
 support.setupWorkerEnvironmentServiceSuite();
 
-it.each(["original caller revoked", "turn reassigned"] as const)(
+it.each(["role changed then grant released", "turn reassigned"] as const)(
   "delivers launch and heartbeat credentials after request completion, but not after %s",
   async (revocation) => {
     const { claim, store } = await seedClaim("github-authority-worker", "github-authority-session");
@@ -166,8 +164,6 @@ it.each(["original caller revoked", "turn reassigned"] as const)(
         },
       ),
     );
-    // The request wrapper has now released its original source reference.
-    // The turn receipt scope deliberately does not retain it; the grant must.
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await once(server, "listening");
     const address = server.address();
@@ -251,8 +247,6 @@ it.each(["original caller revoked", "turn reassigned"] as const)(
     let installed: Awaited<ReturnType<typeof prepareWorkerGitHubEnvironment>>;
     try {
       await connection.start();
-      // Initial launch credential crosses a real local transport before the
-      // production worker credential owner installs it on disk.
       admitted.grant.assertCurrent();
       const launchSocket = new WebSocket("ws://127.0.0.1:" + address.port);
       await once(launchSocket, "open");
@@ -286,8 +280,15 @@ it.each(["original caller revoked", "turn reassigned"] as const)(
       assert(heartbeat.github);
       await installed.refresh(heartbeat.github, () => {});
       expect(await fs.readFile(tokenFile, "utf8")).toContain("synthetic-refreshed-token");
-      if (revocation === "original caller revoked") {
+      if (revocation === "role changed then grant released") {
         await setCanonicalUserProfileRole(profile.id, "revoked");
+        const continued = await connection.rpc.request("heartbeat", {
+          sentAtMs: Date.now(),
+          status: "busy",
+          githubGeneration: 1,
+        });
+        expect(continued.ok).toBe(true);
+        await admitted.grant.revoke();
       } else {
         await store.releaseTurn(claim);
         await replaceClaim(store, claim, "replacement-claim");

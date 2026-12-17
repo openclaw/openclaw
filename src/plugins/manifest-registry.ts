@@ -19,8 +19,6 @@ export function loadPluginManifestRegistryCore(
     installRecords?: Record<string, PluginInstallRecord>;
   } = {},
 ): PluginManifestRegistry {
-  // Explicit candidates belong to startup/install inspection. Ordinary runtime
-  // readers use the boot descriptors, including when config policy changes.
   if (!params.candidates && !params.discovery && !params.installRecords) {
     const gatewaySnapshot = getGatewayPluginMetadataSnapshot();
     if (gatewaySnapshot) {
@@ -32,8 +30,6 @@ export function loadPluginManifestRegistryCore(
   return buildPluginManifestRegistry({
     ...params,
     env,
-    // Candidate validation can finish without consulting persisted state. Keep
-    // acquisition lazy and shared by discovery, trust and duplicate precedence.
     getInstallRecords: () =>
       (installRecords ??= loadInstalledPluginIndexInstallRecordsSync({ env })),
   });

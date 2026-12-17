@@ -75,6 +75,31 @@ bound to an agent run or an execution approval are not deferred to a later pull.
 - `exec.approvals.node.get` and `exec.approvals.node.set` manage node-local exec approval policy via node relay commands.
 - `plugin.approval.request`, `plugin.approval.list`, `plugin.approval.waitDecision`, and `plugin.approval.resolve` cover plugin-defined approval flows.
 
+Plugin requests can include optional `reviewEvidence` for complete action evidence.
+An authorized `approval.get` with the exact ID and `includeReviewEvidence: true`
+returns it while the originating plugin request remains pending. The ordinary
+approval projection, events, lists, history, and legacy `detail` bounds stay unchanged.
+
+A session creator's approval for an invited participant's call adds fields
+only for clients that ask for them, so clients with strict decoders keep
+receiving the shape they already understand. The added fields are `hasReviewEvidence`
+and, when the tool can be allowed for the session, the
+`participant-session-grant` scope with the `allow-always` decision
+(**Allow for this session**):
+
+- `approval.get` with `includeParticipation: true` adds a top-level
+  `canDecide` and these presentation fields.
+- Clients that connect with the `approval-review-evidence` capability receive
+  them in `plugin.approval.requested` and `plugin.approval.resolved` events,
+  `plugin.approval.list` results, `approval.resolve` replies,
+  `session.approval` events, session approval replay, and `approval.history`.
+
+Only the Gateway issues the `participant-session-grant` scope;
+`plugin.approval.request` and `exec.approval.request` refuse it.
+
+Without either, a pending request offers only Allow once and Deny, and a
+recorded session grant appears as an `allow-always` decision without its scope.
+
 Approval lookup, history, waits, and resolution retain their original device and
 account authority while storage work is pending. Disconnecting the socket alone does not cancel an admitted request.
 Revoking that authority before commit admission prevents the verdict and withholds
@@ -109,6 +134,7 @@ exec policy, standing-grant, or execution-authorization semantics.
 ## Automation, skills, and tools
 
 - Automation: `wake` schedules an immediate or next-heartbeat wake text injection; `cron.get`, `cron.list`, `cron.status`, `cron.add`, `cron.update`, `cron.remove`, `cron.run`, `cron.runs` manage scheduled work; `cron.bind` records the current incarnation of a key-only job's parent conversation and accepts only an owner agent turn in that conversation.
+- `cron.add` may omit `name`. In the Control UI's **New automation** form, the Gateway tries the agent's session-title models (utility first, then primary) with the requester's model permissions and one five-second budget. If no title is available, it keeps the prompt-derived name. Other clients and requests with a `declarationKey` keep deterministic names without calling a naming model. You can rename a saved automation or change a copy's suggested name before saving it.
 - `cron.run` enqueues a manual run and acknowledges with `{ ok: true, enqueued: true, runId }`. Pass `waitTimeoutMs` to hold the response until that run records its outcome: the acknowledgement then also carries `run`, the same entry `cron.runs` returns for that `runId`, or `finished: true` when the run ended but its history is not visible to the caller. If the wait ends first, neither is set and the run continues. Agent-runtime callers get the plain acknowledgement immediately for main-session jobs and jobs that run in their own session, because those runs start only after the calling turn.
 - `cron.runs` accepts an optional non-empty `runId` filter so clients can follow one queued manual run without racing against other history entries for the same job.
 - `cron.runs` defaults to `view: "full"`. The Control UI requests `view: "summary"` to omit `diagnostics`, `delivery`, and `failureNotificationDelivery` from each entry. Summary pages retain full summaries, status, usage, and run/session links. Search still matches diagnostic text and delivery channels, and filtering, visibility, totals, and pagination are unchanged.

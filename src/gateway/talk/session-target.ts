@@ -17,7 +17,6 @@ export function requirePreparedTalkSessionTarget(
   return target;
 }
 
-/** Resolve Talk ownership before aliases collapse, then retain the exact storage target. */
 export async function prepareTalkSessionTarget(
   cfg: OpenClawConfig,
   requestedSessionKey?: string,

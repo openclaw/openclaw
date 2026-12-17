@@ -1,7 +1,7 @@
 import type { ToolAccessDiagnostics } from "../../packages/gateway-protocol/src/schema/tools-catalog.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEffectiveToolPolicy } from "./agent-tools.policy.js";
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from "./defaults.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import { resolveConfiguredModelRef } from "./model-selection-shared.js";
 import { listCoreToolSections } from "./tool-catalog.js";
 import { createToolPolicyMatcher } from "./tool-policy-match.js";
@@ -10,6 +10,7 @@ import {
   buildDefaultToolPolicyPipelineSteps,
   type ToolPolicyFilterEvent,
 } from "./tool-policy-pipeline.js";
+import { findConfiguredToolAlias } from "./tool-policy-shared.js";
 import {
   mergeAlsoAllowPolicy,
   normalizeToolPolicyName,
@@ -20,7 +21,6 @@ export type { ToolAccessDiagnostics };
 type ToolAccess = ToolAccessDiagnostics["tools"][number];
 type Reason = ToolAccess["reasons"][number];
 
-/** Observe the same expanded policies that filter tools, including later blockers. */
 export function createToolAccessDiagnostics(params: {
   profiles: ToolAccessDiagnostics["profiles"];
   toolNames?: readonly string[];
@@ -61,12 +61,13 @@ export function createToolAccessDiagnostics(params: {
       const path = source?.path
         ? `${source.path}${source.kind === "config" ? (denied ? ".deny" : ".allow") : ""}`
         : undefined;
+      const alias = denied && findConfiguredToolAlias(event.step.policy?.deny, id);
       candidate.reasons.push({
         kind,
         label:
           kind === "profile"
             ? `${source?.profile ?? "Selected"} profile`
-            : `${denied ? "Denied by" : "Not included in"} ${path ?? event.step.label}`,
+            : `${denied ? "Denied by" : "Not included in"} ${path ?? event.step.label}${alias ? ` (alias ${JSON.stringify(alias)})` : ""}`,
         ...(path ? { source: path } : {}),
         ...(source?.profile ? { profile: source.profile } : {}),
       });
@@ -84,7 +85,6 @@ export function createToolAccessDiagnostics(params: {
         checked: available ? "live-session" : "local-config",
         profiles: params.profiles,
         tools: [...candidates].map(([id, candidate]): ToolAccess => {
-          // Final presence wins: host-owned tools can intentionally survive policy filtering.
           if (available?.has(id)) {
             return { id, status: "available", reasons: [] };
           }
@@ -112,7 +112,6 @@ export function createToolAccessDiagnostics(params: {
   };
 }
 
-/** Local policy can prove exclusion; it cannot prove a live tool was constructed. */
 export function resolveConfiguredToolAccess(params: {
   config: OpenClawConfig;
   agentId: string;
@@ -122,13 +121,12 @@ export function resolveConfiguredToolAccess(params: {
     cfg: params.config,
     agentId: params.agentId,
     defaultProvider: DEFAULT_PROVIDER,
-    defaultModel: DEFAULT_MODEL,
   });
   const policy = resolveEffectiveToolPolicy({
     config: params.config,
     agentId: params.agentId,
-    modelProvider: model.provider,
-    modelId: model.model,
+    modelProvider: model?.provider,
+    modelId: model?.model,
   });
   const toolNames = params.toolNames ?? ["exec", "process"];
   const diagnostics = createToolAccessDiagnostics({ profiles: policy.profiles, toolNames });

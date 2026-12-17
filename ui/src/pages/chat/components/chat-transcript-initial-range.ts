@@ -5,17 +5,11 @@ import { createTranscriptEndSettlement } from "./chat-transcript-end-anchor.ts";
 import * as forecast from "./chat-transcript-forecast.ts";
 import type { TranscriptRow } from "./chat-transcript-layout.ts";
 
-// A few viewports avoid repeat mounts without making every scroll restyle a
-// large parked subtree. Geometry and prepared Markdown outlive DOM eviction.
 const PREPARED_ROW_LIMIT = 12;
 const SCROLL_PREPARE_ROW_LIMIT = 8;
-// Use idle time before a fast sweep reaches distant rows. The shared HTML cache
-// still bounds admission; DOM and pristine-fragment limits stay unchanged.
 const IDLE_PREWARM_ROW_LIMIT = 2048;
-// Cover the first gesture without parsing the entire untouched transcript on open.
 const INITIAL_PREWARM_ROW_LIMIT = 128;
 
-/** Own initial tail placement and bounded preparation ahead of the visible range. */
 export class TranscriptInitialRange {
   pending = true;
   preparingEnd = false;
@@ -27,11 +21,8 @@ export class TranscriptInitialRange {
   private hasIdleDomRows = false;
   private hasRetainedRows = false;
   private hasPrewarmRows = false;
-  // Completed text rows have no widget custody. Retain their keyed DOM while
-  // keeping inactive rows outside the visible range's flow.
   readonly preparedRowKeys = new Set<string>();
   private preparingRowKey: string | undefined;
-  // Rows waiting out of the flow for known sizes, and rows outside it not yet painted.
   private hold: ReturnType<typeof forecast.hold> = { held: new Set(), unsettled: new Set() };
   readonly rowIndexes = new Map<string, number>();
   private cancelPreparation?: () => void;
@@ -48,7 +39,6 @@ export class TranscriptInitialRange {
     return !this.pending && !this.viewportOnly;
   }
 
-  // Medium histories pair messages in each retained row; keep the same content budget.
   private get preparedRowLimit(): number {
     return this.hasRetainedRows && !this.hasIdleDomRows ? 6 : PREPARED_ROW_LIMIT;
   }
@@ -104,7 +94,6 @@ export class TranscriptInitialRange {
         indexes = this.normalRange({ ...cachedRange, overscan: 0 }, this.rowIndexes);
       }
       if (indexes.length && indexes.every((index) => this.cachedRowSize(index) > 0)) {
-        // Exact-width footprints cover the viewport and overscan; no measurement ladder is needed.
         if (this.tailRows) {
           this.tailRows = range.count - indexes[0]!;
         }
@@ -136,12 +125,10 @@ export class TranscriptInitialRange {
         this.scrollPrepareRowLimit,
       )) {
         indexes.add(index);
-        // Keep the forecast alive until arrival instead of remounting it a frame later.
         const key = this.rows[index]!.key;
         this.preparedRowKeys.delete(key);
         this.preparedRowKeys.add(key);
       }
-      // Keep the active and paced preparation windows; spend remaining slots on recent history.
       for (const key of this.retentionKeys(range)) {
         const index = this.rowIndexes.get(key);
         if (index !== undefined && (indexes.has(index) || indexes.size < limit)) {
@@ -175,8 +162,7 @@ export class TranscriptInitialRange {
     const active = this.activeIndexes();
     const virtualizer = this.virtualizer();
     const keys = forecast.rowKeys(virtualizer, this.forecastViewport(), rows, this.preparedRowKeys);
-    // Arriving rows wait out of the flow only while the reader moves through laid-out content.
-    const arriving = this.reading && !this.preparingEnd ? active : [];
+    const arriving = !this.pending && !this.preparingEnd ? active : [];
     this.hold = forecast.hold(virtualizer, arriving, keys, this.rowsMeasured);
     return {
       activeRowKeys: new Set([...active, ...this.endIndexes()].map((index) => rows[index]!.key)),
@@ -224,9 +210,6 @@ export class TranscriptInitialRange {
       this.isReaderMoving() &&
       this.scrollSample.distance >= (this.virtualizer().scrollRect?.height ?? 600)
     ) {
-      // The first row starts at its cached offset. Shorter arriving rows leave
-      // space after the window, so retain following overscan without mounting
-      // the already-skipped preceding neighbour during a large jump.
       return this.normalRange(
         {
           ...range,
@@ -279,14 +262,11 @@ export class TranscriptInitialRange {
       if (!this.preparingEnd || !this.canPrepare() || !isCurrent()) {
         return;
       }
-      // Native sizes can expand the destination window without moving the current range.
       if (native) {
         this.refresh();
       }
       if (native ? !this.rowsMeasured(this.endIndexes()) : this.measureRows()) {
         this.invalidate();
-        // A measurement can mount another row. Let the browser present before
-        // its next pass instead of draining every correction in one task.
         this.afterCommit(this.queueEndWork);
         return;
       }
@@ -297,7 +277,6 @@ export class TranscriptInitialRange {
     this.afterCommit(begin);
   };
 
-  // Keep the destination in flow until its real size and native endpoint agree.
   readonly finishEndWhenSettled = (): void => {
     this.pendingWheel = undefined;
     if (!this.preparingEnd) {
@@ -327,7 +306,6 @@ export class TranscriptInitialRange {
   }
 
   private viewportRowHeight(element: HTMLDivElement | null): number {
-    // Bottom padding fills the same part of the viewport for cached and measured rows.
     return element
       ? element.clientHeight - (Number.parseFloat(getComputedStyle(element).paddingBottom) || 0)
       : 0;
@@ -337,7 +315,6 @@ export class TranscriptInitialRange {
     const virtualizer = this.virtualizer();
     virtualizer.setOptions({
       ...virtualizer.options,
-      // Range extraction is memoized by function identity, independently of row measurements.
       rangeExtractor: (range) => this.extract(range),
     });
   }
@@ -354,7 +331,6 @@ export class TranscriptInitialRange {
     ) {
       return false;
     }
-    // One preceding row avoids preparing and discarding expensive Markdown on estimates.
     this.tailRows += 1;
     this.refresh();
     return true;
@@ -363,13 +339,10 @@ export class TranscriptInitialRange {
   finish(viewportOnly = false): void {
     const changed = this.viewportOnly !== viewportOnly;
     this.pending = false;
-    // Boot placement can precede the native extent; only reader navigation
-    // releases its anchor to subsequent native-offset measurements.
     this.viewportOnly = viewportOnly;
     if (!this.tailRows && !changed) {
       return;
     }
-    // The measured viewport stays adaptive; offscreen rows wait for reader navigation.
     this.tailRows = 0;
     this.refresh();
     this.invalidate();
@@ -400,12 +373,10 @@ export class TranscriptInitialRange {
   }
 
   private isReaderMoving(): boolean {
-    // Size compensation also sets isScrolling; only reader input interrupts idle preparation.
     return this.scrollSample.time > 0 && performance.now() - this.scrollSample.time < 100;
   }
 
   didCommit(): void {
-    // Revealing a parked pane resumes its current end stage without hidden polling.
     if (this.endWork && this.canPrepare()) {
       this.queueEndWork();
     }
@@ -474,7 +445,6 @@ export class TranscriptInitialRange {
   ): number => {
     const size = this.measure(element, entry);
     const key = element.dataset.virtualRowKey;
-    // A size equal to its estimate changes nothing virtual-core reports; admit the row anyway.
     if (key !== undefined && entry && this.hold.held.has(key)) {
       queueMicrotask(() => this.hold.held.has(key) && this.invalidate());
     }
@@ -510,8 +480,6 @@ export class TranscriptInitialRange {
         this.preparedRowKeys.add(row.key);
       }
     }
-    // During a fling, keep approaching rows before the viewport we just
-    // left. Geometry survives eviction in virtual-core's size cache.
     for (const key of this.retentionKeys(range).slice(this.preparedRowLimit)) {
       this.preparedRowKeys.delete(key);
     }
@@ -557,8 +525,6 @@ export class TranscriptInitialRange {
       const direction = inward ? -sampledDirection : sampledDirection;
       const remaining =
         direction > 0 ? this.rows.length - 1 - idleRange.endIndex : idleRange.startIndex;
-      // Commits must not re-arm callbacks after the permitted sweep.
-      // Reader movement and structural changes reset the existing cursors.
       if (this.idleStep > Math.min(idlePrewarmLimit, remaining)) {
         return;
       }
@@ -586,19 +552,13 @@ export class TranscriptInitialRange {
       }
       const rows = this.rows;
       const sampledDirection = this.scrollSample.direction;
-      // Initial placement and size compensation can point beyond an edge.
-      // Idle work there prepares inward, where the reader can actually go.
       const inward =
         (sampledDirection > 0 && range.endIndex === rows.length - 1) ||
         (sampledDirection < 0 && range.startIndex === 0);
       const direction = inward ? -sampledDirection : sampledDirection;
       const viewport = virtualizer.scrollRect?.height ?? 600;
       const moving = !inward && this.isReaderMoving();
-      // Large steps need the arriving viewport, including its interior rows.
-      // Retained rows already forecast their DOM; this queue warms ordinary Markdown.
       const prewarm = prewarmRequested || (moving && this.scrollSample.distance >= viewport);
-      // HTML warming is synchronous: predict one observed scroll step and walk
-      // into that viewport, rather than beyond its leading edge.
       const distance = moving ? this.scrollSample.distance : 0;
       const { predictedTop, predicted, overscan, origin } = forecast.preparation(
         virtualizer,
@@ -607,15 +567,10 @@ export class TranscriptInitialRange {
         distance,
       );
       const rendered = new Set(virtualizer.getVirtualItems().map((row) => row.key));
-      // Before reader navigation, keep warming out of the native scroll geometry.
       const nearGeometryPending =
         this.hasIdleDomRows && !this.viewportOnly && this.idleMeasureStep <= PREPARED_ROW_LIMIT;
       if (prewarm && !moving) {
-        // Measure nearby prepared rows before spending idle slices on distant HTML.
         const warmLimit = nearGeometryPending ? PREPARED_ROW_LIMIT : idlePrewarmLimit;
-        // Resume the sweep rather than charging every slice for its cached prefix.
-        // A row can contain several messages; false means ready or not admitted
-        // by the bounded cache, so even an oversized row eventually advances.
         while (this.idleStep <= warmLimit) {
           if (performance.now() >= deadline) {
             queueNext();
@@ -626,7 +581,6 @@ export class TranscriptInitialRange {
           if (!row) {
             break;
           }
-          // Ordinary rows warm data only; retaining their trees doubled mixed-session DOM.
           const mode =
             row.retainDom && !row.prewarm && this.idleStep <= PREPARED_ROW_LIMIT
               ? "fragment"
@@ -644,13 +598,9 @@ export class TranscriptInitialRange {
           this.idleStep++;
         }
       }
-      // Distant DOM measurements continuously change the native extent while
-      // a reader rests. Keep nearby geometry ready and warm only HTML farther out.
       if (!moving && !nearGeometryPending) {
         return;
       }
-      // Warming covers the predicted viewport, whose row count varies with
-      // measured heights. A fixed candidate cap left its last rows cold.
       const opposite = distance
         ? virtualizer.getVirtualItemForOffset(predictedTop + (direction > 0 ? viewport : 0))
         : undefined;
@@ -682,8 +632,6 @@ export class TranscriptInitialRange {
         }
         const canPrepareRow =
           !moving && row.retainDom && !rendered.has(row.key) && !this.preparedRowKeys.has(row.key);
-        // Idle admission skips retained DOM and live/widget rows to keep
-        // measuring beyond a cached prefix after the reader changes direction.
         if (moving || warmOnly || canPrepareRow) {
           candidates++;
         }
@@ -695,7 +643,6 @@ export class TranscriptInitialRange {
           !rendered.has(row.key) &&
           this.prewarmRow
         ) {
-          // Warm one message at a time; an unloaded module or spent slice yields.
           let warming: boolean | undefined;
           while ((warming = this.prewarmRow(index, "html")) !== false) {
             if (warming === undefined || !warmOnly || performance.now() >= deadline) {
@@ -705,8 +652,6 @@ export class TranscriptInitialRange {
           }
         }
         if (canPrepareRow && !this.preparingRowKey) {
-          // Keep nearby DOM hot; farther idle rows live only until their
-          // measurement enters the virtualizer's geometry cache.
           if (this.preparedRowKeys.size < PREPARED_ROW_LIMIT) {
             this.preparedRowKeys.add(row.key);
           }
@@ -717,22 +662,16 @@ export class TranscriptInitialRange {
       if (admitted) {
         this.refresh();
         this.invalidate();
-        // Markdown can keep warming while the single admitted DOM row is measured.
         queueNext();
       } else if (prewarm && !moving && this.idleMeasureStep > PREPARED_ROW_LIMIT) {
-        // Ordinary rows need no DOM admission; resume their remaining HTML sweep.
         queueNext();
       }
     };
     if (this.isReaderMoving() && this.prewarmRow && typeof requestIdleCallback === "function") {
       const queueTask = () => {
-        // Rendering can delay this timer beyond six milliseconds. Budget its
-        // own work so a busy frame cannot starve the next viewport's preparation.
         const task = setTimeout(() => prepare(performance.now() + 6, true, true), 0);
         this.cancelPreparation = () => clearTimeout(task);
       };
-      // Start without waiting for another frame. Subsequent slices stay
-      // frame-paced so preparation cannot form a timer loop.
       if (afterFrame) {
         const frame = requestAnimationFrame(queueTask);
         this.cancelPreparation = () => cancelAnimationFrame(frame);
@@ -747,8 +686,6 @@ export class TranscriptInitialRange {
       );
       this.cancelPreparation = () => cancelIdleCallback(idleRequest);
     } else {
-      // Admit one atomic fragment early in the frame, then await its measurement.
-      // The fragment itself can overrun this six-millisecond admission budget.
       const frame = requestAnimationFrame((time) => prepare(time + 6));
       this.cancelPreparation = () => cancelAnimationFrame(frame);
     }

@@ -97,7 +97,6 @@ describeWithLanNodePairingServer("gateway trusted CIDR node pairing auto-approve
     },
     {
       identityName: "trusted-cidr-default-off",
-      // Disable SSH so the CIDR default never probes the runner itself.
       configure: () => configurePairing(undefined, false),
       run: async ({ loaded, connectNode }) => {
         const { deviceId } = loaded.identity;
@@ -148,7 +147,6 @@ describeWithLanNodePairingServer("gateway trusted CIDR node pairing auto-approve
         const paired = await getPairedDevice(loaded.identity.deviceId);
         expect(paired).toMatchObject({ role: "node", approvedVia: "trusted-cidr" });
         expect(paired?.approvedScopes ?? []).toStrictEqual([]);
-        // Network-origin approval leaves capabilities pending for an operator (#128446).
         expectPendingSurface(paired);
       },
     },

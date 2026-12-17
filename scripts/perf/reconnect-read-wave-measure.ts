@@ -1,5 +1,3 @@
-// Build the Gateway first (pnpm build); this measures dist/entry.js, never a dev server.
-// Synthetic state only. Run with node --enable-source-maps --import ./scripts/tsx.mjs.
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID } from "node:crypto";
@@ -108,7 +106,6 @@ async function observeGateway() {
     "private benchmark child required",
   );
   writeFileSync(path.join(output, "gateway.pid"), `${process.pid}\n`);
-  // The existing IPC profiler tracks workers without exposing a debug listener or product RPC.
   await import("../lib/gateway-bench-profile-preload.ts");
   const { onInternalDiagnosticEvent, waitForDiagnosticEventsDrained } =
     await import("../../src/infra/diagnostic-events.ts");
@@ -488,7 +485,6 @@ async function observeGateway() {
       });
   });
   process.channel?.unref();
-  // An awaited probe in a preload would prevent the CLI entry from starting.
   void waitForInitialProbe({
     port,
     path: "/readyz",
@@ -702,7 +698,6 @@ async function runController() {
       caps: [
         "agent-kind",
         "approvals",
-        "task-suggestions",
         "terminal-offset-seq",
         "terminal-session-metadata",
         "terminal-upload-path-style",
@@ -836,7 +831,6 @@ async function runController() {
     peers.clear();
   };
   try {
-    // Pair devices and seed boards outside the measured process, then restart with all workers cold.
     await launch("pairing");
     for (let index = 0; index <= clientCount; index++) {
       const peer = await connect(index, "setup");
@@ -1011,7 +1005,6 @@ async function runController() {
         release();
         throw error;
       });
-      // Observe rejection immediately; the final await below remains the verdict.
       void writing.catch(() => {});
       const connections = await Promise.allSettled(
         Array.from({ length: clientCount }, async (_, index) => {
@@ -1075,7 +1068,6 @@ async function runController() {
       writers.delete(writer);
       writerLifetimes.delete(writerLifetime);
       if (values.retention) {
-        // Existing five-second shared-response retention is allowed to settle outside timings.
         await delay(5100);
         await command(gateway, { action: "retain", point: "settled", window: label });
       }

@@ -27,6 +27,10 @@ export const sessionManagerReadInitialContext: unique symbol = Symbol.for(
   "openclaw.session-manager.read-initial-context",
 );
 
+export const sessionManagerInheritedMessages: unique symbol = Symbol.for(
+  "openclaw.session-manager.inherited-messages",
+);
+
 /** @internal Committed manager facts for the current execution boundary. */
 export const sessionManagerReadTranscriptStart: unique symbol = Symbol.for(
   "openclaw.session-manager.read-transcript-start",

@@ -1,10 +1,12 @@
 // @vitest-environment node
+
 import { expect, it } from "vitest";
 import type { PluginInlineViewBlock } from "../../../../src/shared/plugin-inline-view.js";
 import { extractTextCached } from "../../lib/chat/message-extract.ts";
 import { normalizeMessage } from "../../lib/chat/message-normalizer.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
 import { createProps } from "./chat-thread.test-support.ts";
+import { compileTranscriptSearch } from "./chat-transcript-query.ts";
 
 const block = (id: string): PluginInlineViewBlock => ({
   type: "plugin_view",
@@ -32,9 +34,9 @@ const liveResult = (id: string, timestamp: number, runId = "run") => ({
   runId,
   content: [{ type: "toolresult", name: "show_incident", details: { pluginView: block(id) } }],
 });
-const savedResult = (id: string, timestamp: number, runId = "run") => ({
+const savedResult = (id: string, timestamp: number) => ({
   ...result(id, timestamp),
-  __openclaw: { id: "saved-" + id, runId },
+  __openclaw: { id: "saved-" + id, runId: "run" },
 });
 function inlineRows(props: Props) {
   return buildChatItems(createProps({ showToolCalls: false, ...props }))
@@ -75,9 +77,9 @@ it.each([false, true])(
       });
       const unfiltered = inlineRows(props);
       expect(unfiltered).toHaveLength(2);
-      expect(unfiltered.map(({ message }) => normalizeMessage(message).content[1])).toEqual([
-        block("Cafe\u0301-one"),
-        block("Café-two"),
+      expect(unfiltered.map(({ message }) => normalizeMessage(message).content)).toEqual([
+        [block("Cafe\u0301-one")],
+        [block("Café-two")],
       ]);
       for (const [searchOpen, searchQuery, indexes] of [
         [true, " SHOWING CAFÉ-ONE ", [0]],
@@ -87,7 +89,11 @@ it.each([false, true])(
         [true, "   ", [0, 1]],
         [false, "unrelated", [0, 1]],
       ] as const) {
-        const rows = inlineRows({ ...props, searchOpen, searchQuery });
+        const rows = inlineRows({
+          ...props,
+          searchOpen,
+          searchQuery: compileTranscriptSearch(searchQuery),
+        });
         expect(
           rows.map(({ message }) => extractTextCached(message)),
           source + ": " + searchQuery,
@@ -225,4 +231,25 @@ it("preserves explicitly projected fields and rejects user-authored inline block
       ],
     }),
   ).toEqual([]);
+});
+
+it("shows one approval note as the live result enters history with tool cards hidden", () => {
+  const details = { approvalNote: { decision: "deny", text: "Use a copy." } };
+  const live = {
+    ...liveResult("command", 2),
+    content: [{ type: "toolresult", name: "gateway_exec", details }],
+  };
+  const saved = { ...savedResult("command", 2), toolName: "gateway_exec", details };
+  for (const source of ["live", "settling", "saved"]) {
+    const items = buildChatItems(
+      createProps({
+        showToolCalls: false,
+        messages: source === "live" ? [] : [saved],
+        toolMessages: source === "saved" ? [] : [live],
+      }),
+    );
+    expect(items.filter((item) => item.kind === "notice")).toEqual([
+      expect.objectContaining({ text: expect.stringContaining("Use a copy.") }),
+    ]);
+  }
 });

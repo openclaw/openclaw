@@ -3,6 +3,7 @@ import "../modal-dialog.tsx";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { startOpenClawIdFeatureLifetime } from "../../lib/openclaw-id/feature-lifetime.ts";
+import "../../lib/toast-host.tsx";
 import { cleanupSolid } from "../../test-helpers/mount-solid.ts";
 import { installSafeLocalStorageForTesting } from "../../test-helpers/storage.ts";
 import * as confirmDialogs from "../confirm-dialog.ts";
@@ -16,16 +17,13 @@ const signedIn = {
   idToken: "synthetic",
 };
 
-// Dialogs open only while the enabled feature's lifetime runs.
 let endFeature = () => {};
 beforeEach(() => {
   endFeature = startOpenClawIdFeatureLifetime();
 });
 afterEach(() => endFeature());
 
-// Records when the owner device key is stored and announced, relative to the commit.
 const keyEvents = vi.hoisted(() => [] as string[]);
-// Replace browser key custody, not the dialog's linking sequence or publication messages.
 // mock-isolation: key generation and the root ceremony are replaced so the dialog's step flow runs deterministically.
 vi.mock("../../lib/openclaw-id/device-key.ts", () => ({
   ensureOwnerDeviceSigner: async () => {
@@ -44,12 +42,10 @@ vi.mock("../../lib/openclaw-id/link.ts", () => ({
   }),
 }));
 
-// The device sign-in behind Link your profile; it has its own dialog and tests.
 const showDeviceSignInDialog = vi.hoisted(() => vi.fn());
 // mock-isolation: the device sign-in dialog is replaced so the setup dialog's outcome handling runs alone.
 vi.mock("./device-sign-in-dialog.tsx", () => ({ showDeviceSignInDialog }));
 
-// Click only enabled controls, so assertions follow the actual wizard gates.
 async function click(label: string) {
   await vi.waitFor(() => {
     const button = [...document.querySelectorAll("button")].findLast(
@@ -61,11 +57,9 @@ async function click(label: string) {
   });
 }
 
-// The relay step's state on the progress card.
 const relayState = () =>
   document.querySelectorAll<HTMLElement>(".openclaw-id-steps__item")[3]?.dataset.state;
 
-// Signs in this tab as `signedIn`, the way a completed sign-in publishes the account.
 function signIn() {
   installSafeLocalStorageForTesting().setItem(
     "openclaw.openclawId.account",
@@ -79,7 +73,6 @@ function signIn() {
   );
 }
 
-// Walks the name and recovery-kit steps, then waits for the completed progress card.
 async function completeSetup() {
   await click("Continue");
   await vi.waitFor(() => expect(document.querySelector('input[type="checkbox"]')).not.toBeNull());
@@ -96,19 +89,29 @@ describe("Make reachable publication outcome", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: "openclaw.openclawId.account" }));
   });
 
+  const publicationStopped =
+    "OpenClaw couldn’t publish this Claw’s address. Check the remote access settings on the computer running OpenClaw.";
+
   it.each([
     { code: "unavailable", retryable: true, expected: "will keep trying", online: true },
     { code: "internal", retryable: true, expected: "will keep trying", online: true },
     {
       code: "registration_mismatch",
       retryable: false,
-      expected: "does not match the saved ownership details",
+      expected:
+        "OpenClaw couldn’t match this Claw to its registration in OpenClaw ID. Ask the person who manages this Claw to check its setup.",
       online: false,
     },
     {
       code: "unavailable",
       retryable: false,
-      expected: "Remote access setup could not finish",
+      expected: publicationStopped,
+      online: true,
+    },
+    {
+      code: "registration_unavailable",
+      retryable: false,
+      expected: publicationStopped,
       online: true,
     },
   ])(
@@ -162,7 +165,6 @@ describe("Make reachable publication outcome", () => {
       (document.querySelector('input[type="checkbox"]') as HTMLInputElement).click();
       await click("Continue");
       await vi.waitFor(() => expect(document.body.textContent).toContain("HTTP 503"));
-      // The admitted device key is stored before the irreversible commit is sent.
       expect(keyEvents).toEqual(["stored", "commit", "announced"]);
       expect(submitted).toHaveBeenCalledOnce();
       form.removeEventListener("submit", submitted);
@@ -172,9 +174,7 @@ describe("Make reachable publication outcome", () => {
       if (online && !retryable) {
         expect(document.body.textContent).not.toContain("will keep trying");
       }
-      // A relay that isn't up yet keeps its step running instead of warning at once.
       expect(relayState()).toBe(online ? "done" : "running");
-      expect(document.body.textContent).not.toContain("Remote access is not connected yet");
       const warning = document.querySelector<HTMLButtonElement>(
         '.openclaw-id-steps__item[data-state="warning"] button',
       );
@@ -197,8 +197,6 @@ describe("Make reachable over a personal sign-in", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: "openclaw.openclawId.account" }));
   });
 
-  // A Gateway that answers setup, reporting `profileLink` at commit and `online` in turn for
-  // each relay status read (the last answer repeats).
   function gateway(profileLink: string | null, online: boolean[] = [true]) {
     let reads = 0;
     return vi.fn(async (method: string, params: { action?: string }) => {
@@ -217,6 +215,10 @@ describe("Make reachable over a personal sign-in", () => {
   }
 
   const notice = () => document.querySelector(".openclaw-id-setup__profile");
+  const profileSignInCopy =
+    "OpenClaw can’t use your previous sign-in to link this profile. Choose Link your profile to sign in again.";
+  const profileInviteHandoff =
+    "Ask the owner to send you the invite link privately. Open the link and sign in with this OpenClaw ID. Ask the Claw owner to choose Approve under People.";
   const pin = () =>
     document.querySelectorAll<HTMLElement>(".openclaw-id-steps__item")[1]?.dataset.state;
   const close = () =>
@@ -224,24 +226,83 @@ describe("Make reachable over a personal sign-in", () => {
       .querySelector("openclaw-modal-dialog")!
       .dispatchEvent(new CustomEvent("modal-cancel", { cancelable: true }));
 
+  it("toasts failed kit export and unknown link outcome without losing recovery controls", async () => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const request = gateway(null);
+    const respond = request.getMockImplementation()!;
+    request.mockImplementation(async (method, params) => {
+      if (params.action === "commit") {
+        throw new Error("Connection interrupted");
+      }
+      return respond(method, params);
+    });
+    signIn();
+    const done = showMakeReachableDialog({
+      client: { request } as unknown as GatewayBrowserClient,
+      loaderDomain: "claws.test",
+      signedIn,
+    });
+    const messages = () => [...toast.querySelectorAll('[role="alert"]')];
+    try {
+      await click("Continue");
+      await click("Print or save as PDF");
+      await vi.waitFor(() =>
+        expect(messages().map((message) => message.textContent)).toEqual(
+          expect.arrayContaining([
+            "Couldn’t save the recovery kit that way. Choose another option, such as Download as text file.",
+          ]),
+        ),
+      );
+      const saved = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      expect(saved.checked).toBe(false);
+      saved.click();
+      await click("Continue");
+      await vi.waitFor(() =>
+        expect(messages().map((message) => message.textContent)).toEqual(
+          expect.arrayContaining([
+            expect.stringContaining("Could not confirm that setup finished."),
+          ]),
+        ),
+      );
+      expect(toast.querySelector("details")).toBeNull();
+      expect(
+        document.querySelector('.openclaw-id-steps__item[data-state="failed"]'),
+      ).not.toBeNull();
+      expect(document.body.textContent).not.toContain("Connection interrupted");
+      close();
+      expect(await done).toBe(false);
+    } finally {
+      open.mockRestore();
+      toast.remove();
+    }
+  });
+
   it.each([
     { linkProfile: true, profileLink: "linked", expected: null, canLink: false },
     {
       linkProfile: true,
       profileLink: "sign_in_not_held",
-      expected: "Sign in again to link it",
+      expected: profileSignInCopy,
       canLink: true,
     },
     {
       linkProfile: true,
       profileLink: "not_admin",
-      expected: "Link it in Settings → Profile",
+      expected: "Your OpenClaw ID isn't linked to your profile yet.",
+      canLink: false,
+    },
+    {
+      linkProfile: true,
+      profileLink: "link_approval_required",
+      expected: profileInviteHandoff,
       canLink: false,
     },
     {
       linkProfile: true,
       profileLink: "profile_linked",
-      expected: "already linked to an OpenClaw ID",
+      expected:
+        "use Unlink in Settings → Profile to remove this profile’s existing OpenClaw ID links",
       canLink: false,
     },
     { linkProfile: false, profileLink: null, expected: null, canLink: false },
@@ -258,16 +319,17 @@ describe("Make reachable over a personal sign-in", () => {
       });
       await completeSetup();
       const commit = request.mock.calls.find(([, params]) => params.action === "commit")?.[1];
-      // The ID token leaves the browser only when the admin's setup links the profile.
       if (linkProfile) {
         expect(commit).toMatchObject({ idToken: "synthetic" });
       } else {
         expect(commit).not.toHaveProperty("idToken");
       }
-      // The claw's access is set up either way; the profile link is a separate note.
       expect(pin()).toBe("done");
       if (expected) {
         expect(notice()?.textContent).toContain(expected);
+        expect(notice()?.textContent?.includes("Invite someone")).toBe(
+          profileLink === "link_approval_required",
+        );
       } else {
         expect(notice()).toBeNull();
       }
@@ -284,7 +346,11 @@ describe("Make reachable over a personal sign-in", () => {
   it.each([
     { outcome: "linked", expected: null },
     { outcome: "linked_elsewhere", expected: "already linked to another profile" },
-    { outcome: null, expected: "Sign in again to link it" },
+    {
+      outcome: "link_approval_required",
+      expected: profileInviteHandoff,
+    },
+    { outcome: null, expected: profileSignInCopy },
   ])(
     "links the profile with a fresh sign-in after sign_in_not_held (outcome $outcome)",
     async ({ outcome, expected }) => {
@@ -308,7 +374,6 @@ describe("Make reachable over a personal sign-in", () => {
         (button) => button.textContent?.trim() === "Link your profile",
       );
       expect(action?.disabled).toBe(true);
-      // A closed sign-in dialog resolves null and keeps the note.
       linking.resolve(outcome === null ? null : { signedIn, link: outcome });
       if (expected) {
         await vi.waitFor(() => expect(notice()?.textContent).toContain(expected));
@@ -354,7 +419,6 @@ describe("Make reachable over a personal sign-in", () => {
     });
     await completeSetup();
     await click("Link your profile");
-    // The sign-in failure replaces the note, mapped like any other sign-in error.
     await vi.waitFor(() => expect(notice()?.textContent).toContain("Start sign-in again"));
     await click("Link your profile");
     await vi.waitFor(() => expect(showDeviceSignInDialog).toHaveBeenCalledTimes(2));
@@ -362,28 +426,40 @@ describe("Make reachable over a personal sign-in", () => {
     expect(await done).toBe(true);
   });
 
-  it("turns the relay step done once the relay comes up after the commit", async () => {
-    const request = gateway("linked", [false, true]);
-    signIn();
-    const done = showMakeReachableDialog({
-      client: { request } as unknown as GatewayBrowserClient,
-      loaderDomain: "claws.test",
-      signedIn,
-      linkProfile: true,
-    });
-    await completeSetup();
-    expect(relayState()).toBe("running");
-    // The setup is done, so the dialog can close while the relay step still runs.
-    expect(
-      [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Done")
-        ?.disabled,
-    ).toBe(false);
-    await vi.waitFor(() => expect(relayState()).toBe("done"), { timeout: 5_000 });
-    expect(
-      request.mock.calls.filter(([method]) => method === "openclawId.status").length,
-    ).toBeGreaterThanOrEqual(2);
-    await click("Done");
-    expect(await done).toBe(true);
+  it("describes an unconfirmed relay check until the relay comes online", async () => {
+    vi.useFakeTimers();
+    try {
+      const request = gateway("linked", [...Array<boolean>(16).fill(false), true]);
+      signIn();
+      const done = showMakeReachableDialog({
+        client: { request } as unknown as GatewayBrowserClient,
+        loaderDomain: "claws.test",
+        signedIn,
+        linkProfile: true,
+      });
+      await completeSetup();
+      expect(relayState()).toBe("running");
+      expect(
+        [...document.querySelectorAll("button")].find((b) => b.textContent?.trim() === "Done")
+          ?.disabled,
+      ).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(relayState()).toBe("warning");
+      const warning = document.querySelector(
+        '.openclaw-id-steps__item[data-state="warning"] button',
+      );
+      expect(warning?.getAttribute("aria-label")).toBe(
+        "OpenClaw hasn’t confirmed that remote access is connected. This dialog will keep checking while it’s open.",
+      );
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(relayState()).toBe("done");
+      await click("Done");
+      expect(await done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -393,6 +469,53 @@ describe("Make reachable preparation", () => {
     vi.restoreAllMocks();
     localStorage.removeItem("openclaw.openclawId.account");
     window.dispatchEvent(new StorageEvent("storage", { key: "openclaw.openclawId.account" }));
+  });
+
+  it.each([
+    {
+      failure: "blocked",
+      expected:
+        "Couldn’t save the recovery kit that way. Choose another option, such as Download as text file.",
+    },
+    {
+      failure: "thrown",
+      expected:
+        "OpenClaw couldn’t save the recovery kit this way. Choose one of the other options.",
+    },
+  ])("keeps the recovery kit unsaved when printing is $failure", async ({ failure, expected }) => {
+    const toast = document.body.appendChild(document.createElement("openclaw-toast-host"));
+    vi.spyOn(window, "open").mockImplementation(() => {
+      if (failure === "thrown") {
+        throw new Error("Synthetic browser failure");
+      }
+      return null;
+    });
+    const request = vi.fn(async (_method: string, params: { action: string }) => {
+      if (params.action === "account_link_code") {
+        return { code: "synthetic-code" };
+      }
+      return { available: true, hostname: "fixture.claws.test" };
+    });
+    signIn();
+    void showMakeReachableDialog({
+      client: { request } as unknown as GatewayBrowserClient,
+      loaderDomain: "claws.test",
+      signedIn,
+    });
+
+    try {
+      await click("Continue");
+      await click("Print or save as PDF");
+
+      const kit = document.querySelector("#openclaw-recovery-kit")!;
+      expect(kit.querySelector<HTMLInputElement>('input[type="checkbox"]')?.checked).toBe(false);
+      expect(kit.querySelector<HTMLButtonElement>('button[type="submit"]')?.disabled).toBe(true);
+      await vi.waitFor(() => {
+        expect(toast.querySelector('[role="alert"]')?.textContent).toBe(expected);
+      });
+    } finally {
+      toast.remove();
+    }
   });
 
   it.each([false, true])(
@@ -418,7 +541,6 @@ describe("Make reachable preparation", () => {
         "openclaw.openclawId.account",
         JSON.stringify(signedIn),
       );
-      // The link code is requested only for the account this tab has published.
       window.dispatchEvent(
         new StorageEvent("storage", {
           key: "openclaw.openclawId.account",

@@ -6,6 +6,7 @@ import { createSubsystemLogger } from "../logging/subsystem.js";
 import { resolveLoadedProviderRuntimePlugin } from "../plugins/provider-hook-runtime.js";
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { indexFirstByKey } from "../shared/dedupe-by-key.js";
+import { DEFAULT_PROVIDER } from "./defaults.js";
 import {
   normalizeConfiguredProviderModel,
   resolveExplicitModelWithRegistry,
@@ -46,8 +47,6 @@ export async function completeConfiguredRuntimeModels(
   }
   const { input, configuredModelRefs, configuredRuntimeModels, env } = agentFacts;
   const { config, agentDir, workspaceDir } = input;
-  // Both startup and full discovery complete static misses from their captured registry;
-  // borrowing an ambient plugin generation would change configured model ownership.
   return withPluginRuntimeGenerationScope(
     {
       metadataSnapshot: pluginGeneration.pluginMetadataSnapshot,
@@ -74,7 +73,6 @@ export async function completeConfiguredRuntimeModels(
             workspaceDir,
             env,
           });
-          // Complete only the synchronous fallback owners already used by this path.
           if (!runtimeProvider?.resolveDynamicModel) {
             continue;
           }
@@ -113,7 +111,6 @@ export async function completeConfiguredRuntimeModels(
   );
 }
 
-/** Prepare prompt aliases without promoting execution defaults into catalog metadata. */
 export function prepareConfiguredModelAliases(
   agentFacts: PreparedModelRuntimeAgentFacts,
   pluginGeneration: PreparedModelRuntimePluginGeneration,
@@ -142,7 +139,7 @@ export function prepareConfiguredModelAliases(
       });
       const policy = createModelVisibilityPolicyWithFallbacks({
         ...selection,
-        defaultProvider: defaults.provider,
+        defaultProvider: defaults?.provider ?? DEFAULT_PROVIDER,
         defaultModel: defaults,
         catalog: [
           ...modelRegistry.getAll().map(modelCatalogRowToEntry),

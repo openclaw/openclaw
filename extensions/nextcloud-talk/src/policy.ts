@@ -1,4 +1,5 @@
 import { resolveAllowlistMatchByCandidates } from "openclaw/plugin-sdk/allow-from";
+import type { StableChannelIngressIdentityParams } from "openclaw/plugin-sdk/channel-ingress-runtime";
 import {
   resolveScopeRequireMention,
   resolveScopeToolsPolicy,
@@ -19,11 +20,18 @@ export function normalizeNextcloudTalkAllowEntry(raw: string): string {
     .replace(/^(nextcloud-talk|nc-talk|nc):/i, "")
     .trim()
     .toLowerCase();
-  // Keep typed actors (including users/*) intact; only bare IDs acquire the user kind.
   return normalized && normalized !== "*" && !normalized.includes("/")
     ? `users/${normalized}`
     : normalized;
 }
+
+export const nextcloudTalkIngressIdentity = {
+  key: "nextcloud-talk-user-id",
+  authentication: "verified",
+  normalize: (value: string) => normalizeNextcloudTalkAllowEntry(value) || null,
+  sensitivity: "pii",
+  entryIdPrefix: "nextcloud-talk-entry",
+} satisfies StableChannelIngressIdentityParams;
 
 export function normalizeNextcloudTalkAllowlist(
   values: Array<string | number> | undefined,
@@ -88,8 +96,6 @@ function buildNextcloudTalkRoomScope(
 ) {
   const { "*": defaults, ...scopes } = rooms ?? {};
   const tree: ScopeTree = { defaults, scopes };
-  // Mentions use exact room tokens; tools retain legacy slug matching.
-  // Separate paths prevent one question from widening the other.
   const exactPath = Object.hasOwn(scopes, roomToken) ? [roomToken] : [];
   const toolsMatch = resolveChannelEntryMatchWithFallback({
     entries: scopes,

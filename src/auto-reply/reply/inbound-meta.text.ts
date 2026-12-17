@@ -1,6 +1,3 @@
-// Text normalization for inbound prompt metadata: null-byte stripping, head+tail
-// truncation, and the transcript sanitizer. Extracted from inbound-meta.ts so the
-// Current-message module can reuse these without importing back into it.
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import {
   sliceUtf16Safe,
@@ -32,18 +29,33 @@ export function sanitizePromptBody(value: unknown): string | undefined {
 }
 
 const HEAD_TAIL_OMISSION_MARKER = "…[omitted]…";
+const available = MAX_CONTEXT_JSON_STRING_CHARS - HEAD_TAIL_OMISSION_MARKER.length;
+const headChars = Math.floor(available * 0.6);
+const tailChars = available - headChars;
 
-// Retain actionable tail content within the downstream JSON string cap.
-export function truncateBodyHeadTail(body: string): string {
-  if (body.length <= MAX_CONTEXT_JSON_STRING_CHARS) {
-    return body;
+export function clipHistoryPart(body: string, start: number, total: number) {
+  if (total <= MAX_CONTEXT_JSON_STRING_CHARS) {
+    return { body };
   }
-  const available = MAX_CONTEXT_JSON_STRING_CHARS - HEAD_TAIL_OMISSION_MARKER.length;
-  const headChars = Math.floor(available * 0.6);
-  const tailChars = available - headChars;
-  const head = truncateUtf16Safe(body, headChars);
-  const tail = sliceUtf16Safe(body, -tailChars);
-  return `${head}${HEAD_TAIL_OMISSION_MARKER}${tail}`;
+  const tail = total - tailChars;
+  const marked = start <= headChars && start + body.length >= headChars;
+  return {
+    body:
+      truncateUtf16Safe(body, Math.max(0, headChars - start)) +
+      (marked ? HEAD_TAIL_OMISSION_MARKER : "") +
+      sliceUtf16Safe(body, Math.max(0, tail - start)),
+    omission: marked
+      ? ("marked" as const)
+      : start > headChars && start < tail
+        ? ("hidden" as const)
+        : undefined,
+  };
+}
+
+export function truncateBodyHeadTail(body: string): string {
+  return body.length <= MAX_CONTEXT_JSON_STRING_CHARS
+    ? body
+    : clipHistoryPart(body, 0, body.length).body;
 }
 
 export function sanitizeTranscriptText(

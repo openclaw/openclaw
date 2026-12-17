@@ -1,5 +1,6 @@
 import path from "node:path";
 import { afterAll, describe, expect, it, vi } from "vitest";
+import { createDeferred, nextEventLoopTurn, withinTest } from "../../../test/helpers/promise.js";
 import { AgentHarnessSessionCleanupError } from "../../agents/harness/errors.js";
 import { registerAgentHarness } from "../../agents/harness/registry.js";
 import {
@@ -7,6 +8,8 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
+import { WRITER_QUEUES } from "../../config/sessions/store-writer-state.js";
+import { runExclusiveSessionStoreWrite } from "../../config/sessions/store-writer.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import { withPluginRuntimeRegistryScope } from "../../plugins/runtime/gateway-request-scope.js";
@@ -76,35 +79,27 @@ vi.mock("../../config/sessions/session-accessor.js", async (importOriginal) => {
 
 const SESSION_KEY = "agent:main:dashboard:test";
 
-function conflictingAttempt(failures: number) {
-  const state = { calls: 0 };
-  const attempt = async () => {
-    state.calls += 1;
-    if (state.calls <= failures) {
-      throw new ReplySessionInitConflictError(SESSION_KEY);
+function conflictingAttempt(
+  failures: number,
+  error: unknown = new ReplySessionInitConflictError(SESSION_KEY),
+) {
+  let calls = 0;
+  return vi.fn(async () => {
+    if (++calls <= failures) {
+      throw error;
     }
     return "ok" as const;
-  };
-  return { attempt, state };
+  });
 }
 
 const instantSleep = async (_ms: number) => {};
 
 describe("runWithSessionInitConflictRetry", () => {
-  it("retries conflict messages rejected as strings", async () => {
-    const attempt = vi
-      .fn<() => Promise<string>>()
-      .mockRejectedValueOnce(`reply session initialization conflicted for ${SESSION_KEY}`)
-      .mockResolvedValue("ok");
-
-    await expect(runWithSessionInitConflictRetry(attempt, { sleep: instantSleep })).resolves.toBe(
-      "ok",
-    );
-    expect(attempt).toHaveBeenCalledTimes(2);
-  });
-
-  it("executes an attempt after every caller-provided retry delay", async () => {
-    const { attempt, state } = conflictingAttempt(3);
+  it.each([
+    new ReplySessionInitConflictError(SESSION_KEY),
+    `reply session initialization conflicted for ${SESSION_KEY}`,
+  ])("executes every retry delay for typed and serialized conflicts: %s", async (error) => {
+    const attempt = conflictingAttempt(3, error);
     const delays: number[] = [];
     await expect(
       runWithSessionInitConflictRetry(attempt, {
@@ -114,7 +109,7 @@ describe("runWithSessionInitConflictRetry", () => {
         },
       }),
     ).resolves.toBe("ok");
-    expect(state.calls).toBe(4);
+    expect(attempt).toHaveBeenCalledTimes(4);
     expect(delays).toEqual([1, 2, 3]);
   });
 
@@ -149,7 +144,7 @@ describe("runWithSessionInitConflictRetry", () => {
 
   it("applies capped exponential backoff between attempts", async () => {
     const delays: number[] = [];
-    const { attempt, state } = conflictingAttempt(Number.POSITIVE_INFINITY);
+    const attempt = conflictingAttempt(Number.POSITIVE_INFINITY);
     using _ = vi.spyOn(Math, "random").mockReturnValue(0);
 
     await expect(
@@ -159,13 +154,68 @@ describe("runWithSessionInitConflictRetry", () => {
         },
       }),
     ).rejects.toBeInstanceOf(ReplySessionInitConflictError);
-    expect(state.calls).toBe(5);
+    expect(attempt).toHaveBeenCalledTimes(5);
     expect(delays).toEqual([250, 500, 1_000, 2_000]);
   });
 });
 
 describe("initSessionState conflict retry wiring", () => {
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-session-late-conflict-");
+  it("cancels reply initialization waiting for a store writer without releasing the active writer", async ({
+    signal,
+  }) => {
+    const storePath = path.join(sessionDirs.make(), "sessions.json");
+    const cfg = { session: { store: storePath } };
+    const controller = new AbortController();
+    const started = createDeferred();
+    const release = createDeferred();
+    const order: string[] = [];
+    const readSession = () =>
+      loadSessionEntry({ readConsistency: "latest", sessionKey: SESSION_KEY, storePath });
+    const original = readSession();
+    const active = runExclusiveSessionStoreWrite(
+      storePath,
+      async () => {
+        started.resolve();
+        await release.promise;
+        order.push("active finished");
+      },
+      { signal: controller.signal },
+    );
+    let next: Promise<void> | undefined;
+    let initialization: Promise<unknown> | undefined;
+    try {
+      await withinTest(started.promise, signal);
+      initialization = initSessionState({
+        cfg,
+        commandAuthorized: true,
+        ctx: { Body: "hello", SessionKey: SESSION_KEY },
+        signal: controller.signal,
+      });
+      const observed = initialization.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.waitFor(() => expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(1));
+      const reason = new Error("turn canceled before writer admission");
+      controller.abort(reason);
+      expect(WRITER_QUEUES.get(storePath)?.pending).toHaveLength(0);
+      await expect(withinTest(observed, signal)).resolves.toBe(reason);
+      next = runExclusiveSessionStoreWrite(storePath, async () => {
+        order.push("next entered");
+      });
+      await withinTest(nextEventLoopTurn(), signal);
+      expect(order).toEqual([]);
+      release.resolve();
+      await withinTest(Promise.all([active, next]), signal);
+      expect(order).toEqual(["active finished", "next entered"]);
+      expect(readSession()).toEqual(original);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([active, initialization, next]);
+    }
+  });
+
   it("preserves the session generation when registered mandatory cleanup fails, then retries", async () => {
     const storePath = path.join(sessionDirs.make(), "sessions.json");
     const registry = createEmptyPluginRegistry();
@@ -249,8 +299,6 @@ describe("initSessionState conflict retry wiring", () => {
     try {
       await upsertSessionEntryCore(
         { sessionKey: SESSION_KEY, storePath },
-        // No display name seeded: the derived thread label may only initialize an
-        // unnamed session, and this test tracks the init write surviving retries.
         {
           sessionId: "existing-session",
           updatedAt: Date.now(),

@@ -102,7 +102,6 @@ export async function resolveBareSessionResetPromptState(params: {
   });
   return {
     bootstrapMode,
-    // Reset turns need today's date to select the daily memory files.
     prompt: appendCronStyleCurrentTimeLine(
       bootstrapMode === "full"
         ? BARE_SESSION_RESET_PROMPT_BOOTSTRAP_PENDING

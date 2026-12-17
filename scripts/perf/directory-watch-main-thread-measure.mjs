@@ -1,16 +1,3 @@
-// Real watch owner on a synthetic workspace; bundle owner + helper siblings first.
-// node --expose-gc directory-watch-main-thread-measure.mjs --root /fixture --seed
-// node --expose-gc directory-watch-main-thread-measure.mjs --root /fixture \
-//   --owner /candidate/directory-watch-host.mjs --hosted [--counts | --allocations]
-// Bundle all three src/infra/directory-watch-{host,host.worker,parent.worker}.ts
-// entrypoints with esbuild --bundle --platform=node --format=esm and
-// --out-extension:.js=.mjs --outdir=<owner-directory> on each pinned revision.
-// --interval-ms 1000 gives a 60-second event window; default 0 measures a burst.
-// Run counts, timing (default), and sampled allocation in separate processes.
-// Only counts mode patches fs; timing and allocation restore spawn after warmup.
-// Warm helper admission and 60 actual file edits. Counts are JS fs API calls,
-// including Node's Linux recursive fallback, not direct-native system calls.
-// The fixture has 62,000 files / 1.116 GB; 1,350 are under 135 skill directories.
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import fs from "node:fs";
@@ -21,6 +8,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { countSyncFsCalls } from "../lib/sync-fs-counters.mjs";
 const { values } = parseArgs({
   options: {
     root: { type: "string" },
@@ -105,40 +93,29 @@ const readChildCpu = async () => {
       .split(" ");
     ticks += Number(fields[11]) + Number(fields[12]);
   }
-  return ticks * 10; // Linux fixture CLK_TCK is 100, verified with getconf.
+  return ticks * 10;
 };
 const counters = {};
-const originalFs = new Map();
-if (values.counts) {
-  for (const name of [
-    "accessSync",
-    "existsSync",
-    "statSync",
-    "lstatSync",
-    "fstatSync",
-    "readdirSync",
-    "openSync",
-    "closeSync",
-    "readFileSync",
-    "readlinkSync",
-    "realpathSync",
-  ]) {
-    const original = fs[name];
-    originalFs.set(name, original);
-    const wrapped = (...args) => {
-      counters[name] = (counters[name] ?? 0) + 1;
-      return original(...args);
-    };
-    if (original.native) {
-      wrapped.native = (...args) => {
-        counters[`${name}.native`] = (counters[`${name}.native`] ?? 0) + 1;
-        return original.native(...args);
-      };
-    }
-    fs[name] = wrapped;
-  }
-  syncBuiltinESMExports();
-}
+const restoreFs = values.counts
+  ? countSyncFsCalls(
+      [
+        "accessSync",
+        "existsSync",
+        "statSync",
+        "lstatSync",
+        "fstatSync",
+        "readdirSync",
+        "openSync",
+        "closeSync",
+        "readFileSync",
+        "readlinkSync",
+        "realpathSync",
+      ],
+      (name) => {
+        counters[name] = (counters[name] ?? 0) + 1;
+      },
+    )
+  : undefined;
 const inspector = values.allocations ? new Session() : undefined;
 inspector?.connect();
 let watch;
@@ -221,12 +198,7 @@ try {
     helperCpuMs,
   };
 } finally {
-  for (const [name, original] of originalFs) {
-    fs[name] = original;
-  }
-  if (values.counts) {
-    syncBuiltinESMExports();
-  }
+  restoreFs?.();
   watch?.close();
   anchor.close();
   inspector?.disconnect();

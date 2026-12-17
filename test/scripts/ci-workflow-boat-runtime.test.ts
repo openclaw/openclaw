@@ -29,22 +29,16 @@ it("spends a mixed Boat allowance on the longest rows without dropping overflow"
         predictedSeconds: 600,
       },
       {
-        checkName: "short",
-        shardName: "short",
+        checkName: "medium",
+        shardName: "medium",
         runner: "blacksmith-8vcpu-ubuntu-2404",
-        predictedSeconds: 20,
+        predictedSeconds: 100,
       },
       {
         checkName: "long",
         shardName: "long",
         runner: "blacksmith-16vcpu-ubuntu-2404",
         predictedSeconds: 500,
-      },
-      {
-        checkName: "medium",
-        shardName: "medium",
-        runner: "blacksmith-8vcpu-ubuntu-2404",
-        predictedSeconds: 100,
       },
     ].map((row) =>
       Object.assign(row, {
@@ -64,7 +58,6 @@ it("spends a mixed Boat allowance on the longest rows without dropping overflow"
   ).toEqual([
     ["long", "boat-large"],
     ["medium", "blacksmith-8vcpu-ubuntu-2404"],
-    ["short", "blacksmith-8vcpu-ubuntu-2404"],
   ]);
 });
 
@@ -129,10 +122,11 @@ it.each(["extensions-batch", "extension-file-shard"])(
     ];
     const step = requiredWorkflowStep(job.steps, "Run extension shard");
     for (const route of [
-      { eventName: "schedule", runner: "boat", boat: true },
-      { eventName: "schedule", runner: "boat-large", boat: true },
-      { eventName: "schedule", runner: "blacksmith-4vcpu-ubuntu-2404", boat: false },
-      { eventName: "workflow_dispatch", runner: "boat", boat: false },
+      { eventName: "schedule", runner: "boat", attempt: 1, boat: true },
+      { eventName: "schedule", runner: "boat", attempt: 2, boat: false },
+      { eventName: "schedule", runner: "boat-large", attempt: 1, boat: true },
+      { eventName: "schedule", runner: "blacksmith-4vcpu-ubuntu-2404", attempt: 1, boat: false },
+      { eventName: "workflow_dispatch", runner: "boat", attempt: 1, boat: false },
     ] as const) {
       const root = dirs.make("openclaw-hourly-boat-step-");
       const bin = path.join(root, "bin");
@@ -153,11 +147,13 @@ it.each(["extensions-batch", "extension-file-shard"])(
       const context = {
         eventName: route.eventName,
         repository: "openclaw/openclaw",
-        runAttempt: 1,
+        runAttempt: route.attempt,
         matrix: { runner: route.runner, runner_label: route.runner },
       };
       expect(evaluateWorkflowExpression(job["runs-on"], context)).toBe(
-        route.eventName === "workflow_dispatch" ? "ubuntu-24.04" : route.runner,
+        route.eventName === "workflow_dispatch" || route.attempt > 1
+          ? "ubuntu-24.04"
+          : route.runner,
       );
       const selected = evaluateWorkflowExpression(
         step.env.BOAT_TEST_RUNNER ?? "${{ false }}",
@@ -242,7 +238,6 @@ it.each(routes)("preserves Android build JVM options for $name", (route) => {
       BOAT_TEST_RUNNER: String(
         evaluateWorkflowExpression(step.env.BOAT_TEST_RUNNER ?? "${{ false }}", context),
       ),
-      CI_RUNNER_BACKEND: String(evaluateWorkflowExpression(step.env.CI_RUNNER_BACKEND, context)),
       JAVA_TOOL_OPTIONS: "-Dfixture=true",
       TASK: "test-third-party",
       RUN_LINT: "false",
@@ -296,10 +291,6 @@ it.each([
   ["boat", 1, 25],
   ["boat", 2, 15],
   ["github", 1, 15],
-  ["hybrid", 1, 15],
-  ["blacksmith", 1, 15],
-  ["runson", 1, 15],
-  ["", 1, 15],
 ] as const)("budgets core lint for %s attempt %s", (backend, attempt, minutes) => {
   const timeout = readCiWorkflow().jobs["check-lint-hosted-core-shard"]["timeout-minutes"];
   expect(

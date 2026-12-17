@@ -3,6 +3,7 @@ import { registerPluginManagementEnglish } from "../../i18n/locales/en-plugin-ma
 import type {
   PluginCatalogItem,
   PluginDiscoveryDetailResult,
+  PluginDiscoveryEntry,
   PluginListResult,
   PluginInstallRequest,
   PluginsInspectResult,
@@ -25,7 +26,17 @@ export type PluginsPageDetail = {
 
 export type PluginsPageCatalogDetail = {
   id: string;
+  preview?: PluginCatalogIdentity;
   result: PluginDiscoveryDetailResult | null;
+  error?: string;
+};
+
+export type PluginCatalogIdentity = {
+  id: string;
+  catalog: Pick<
+    PluginDiscoveryEntry["catalog"],
+    "name" | "summary" | "author" | "official" | "imageUrl"
+  >;
 };
 
 export function createPluginsPageState(): {
@@ -88,6 +99,22 @@ export function pluginMutationBlockedReason(params: {
     );
   }
   return params.mutationAllowed === false ? t("pluginsPage.changesDisabled") : null;
+}
+
+export function dictationInstall(result: PluginDiscoveryDetailResult | null | undefined) {
+  const contracts = result?.detail.contracts;
+  const ids = contracts?.selectDictationOnInstall;
+  const provider = ids?.length === 1 ? ids[0] : undefined;
+  if (!provider || !contracts?.realtimeTranscriptionProviders?.includes(provider)) {
+    return undefined;
+  }
+  const download = contracts.downloadDictationModelOnInstall?.includes(provider) ?? false;
+  return {
+    approval: { provider, download },
+    notice: t(download ? "pluginsPage.installDictationDownload" : "pluginsPage.installDictation", {
+      provider,
+    }),
+  };
 }
 
 export function installRequestForDiscoveryDetail(

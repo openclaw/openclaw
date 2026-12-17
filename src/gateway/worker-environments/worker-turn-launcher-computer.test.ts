@@ -201,10 +201,15 @@ describe("worker launch capabilities", () => {
       });
       const tunnel: WorkerTunnelHandle = fx.createWorkerTurnTunnel({
         launchTurn,
-        readLaunchToolNames: async () =>
-          (await fx.readLaunchToolNames()).filter(
-            (name) => supervisorAdmitsComputer || name !== "computer",
-          ),
+        readLaunchCapabilities: async () => {
+          const capabilities = await fx.readLaunchCapabilities();
+          return {
+            ...capabilities,
+            toolNames: capabilities.toolNames.filter(
+              (name) => supervisorAdmitsComputer || name !== "computer",
+            ),
+          };
+        },
         stageAttachments: vi.fn(async () => {}),
         syncWorkspace: vi.fn(),
         reconcileWorkspace: vi.fn(fx.reconcileUnchangedLocalWorkspace),
@@ -295,7 +300,7 @@ describe("worker launch capabilities", () => {
           ? Object.assign(new Error("provider request failed"), { status: 507 })
           : new FailoverError("provider failed", providerFailure)
         : primary === "abort"
-          ? createAgentRunDirectAbortError()
+          ? createAgentRunDirectAbortError("rpc")
           : primary === "timeout"
             ? await abortable(
                 AbortSignal.abort(new DOMException("turn timed out", "TimeoutError")),
@@ -443,7 +448,7 @@ describe("worker launch capabilities", () => {
                 }),
               ),
             ]) {
-              expect(() => assertCurrent!(changed)).toThrow("no longer current");
+              expect(() => assertCurrent!(changed)).toThrow("placement changed");
             }
             const original = environments.get(fx.ENVIRONMENT_ID)!;
             if (original.state !== "attached") {
@@ -455,7 +460,7 @@ describe("worker launch capabilities", () => {
             ]) {
               vi.mocked(environments.get).mockReturnValueOnce(changed);
               await Promise.resolve();
-              expect(retainedNodeAuthority).toThrow("no longer current");
+              expect(retainedNodeAuthority).toThrow("placement changed");
             }
           }
           if (primaryError) {
@@ -488,7 +493,7 @@ describe("worker launch capabilities", () => {
         if (resourceCleanup) {
           await resourceCleanup.entered.promise;
           expect(fx.placements.get(fx.SESSION_ID)?.turnClaim).not.toBeNull();
-          expect(retainedNodeAuthority).toThrow("no longer current");
+          expect(retainedNodeAuthority).toThrow("placement changed");
           expect(closeComputer).not.toHaveBeenCalled();
           resourceCleanup.release.resolve();
           await expect(operation).rejects.toBe(skillCleanupError);
@@ -619,7 +624,7 @@ describe("worker launch capabilities", () => {
       const placement = fx.placements.get(fx.SESSION_ID);
       expect([placement?.state, placement?.turnClaim]).toEqual(["active", null]);
       if (retainedNodeAuthority) {
-        expect(retainedNodeAuthority).toThrow("no longer current");
+        expect(retainedNodeAuthority).toThrow("placement changed");
       }
     },
   );

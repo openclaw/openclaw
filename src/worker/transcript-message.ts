@@ -5,15 +5,20 @@ import {
   WorkerRuntimeContextMessageSchema,
   WORKER_PROVIDER_REPLAY_MAX_DATA_BYTES,
   WORKER_PROTOCOL_MAX_IDENTIFIER_LENGTH,
-  WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
 import type {
   WorkerTranscriptCommitRequestFrame,
   WorkerTranscriptMessage,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
+import { WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { isWorkerTranscriptFrameWithinBudget } from "../../packages/gateway-protocol/src/worker-transcript-budget.js";
 import { redactAgentDiagnosticPayload } from "../agents/diagnostic-redaction.js";
-import type { AssistantMessage, ProviderReplayState } from "../llm/types.js";
+import { getSteeringMessageIdentity } from "../agents/sessions/steering-message-identity.js";
+import type {
+  AssistantHistoryMessage,
+  AssistantMessage,
+  ProviderReplayState,
+} from "../llm/types.js";
 import {
   projectWorkerAssistantContent,
   projectWorkerTextOrImageContent,
@@ -136,17 +141,19 @@ export function projectWorkerProviderReplay<
     return { kind: "complete", message: candidate };
   }
   const frameBytes = workerTranscriptMessageFrameBytes(candidate);
-  if (frameBytes === undefined || frameBytes > WORKER_PROTOCOL_MAX_PAYLOAD_BYTES) {
+  if (frameBytes === undefined || frameBytes > WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES) {
     return providerReplayUnavailable({
-      bytes: frameBytes ?? WORKER_PROTOCOL_MAX_PAYLOAD_BYTES + 1,
-      limitBytes: WORKER_PROTOCOL_MAX_PAYLOAD_BYTES,
+      bytes: frameBytes ?? WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES + 1,
+      limitBytes: WORKER_PROTOCOL_MAX_MEDIA_PAYLOAD_BYTES,
       reason: "transcript-commit-frame-budget",
     });
   }
   return { kind: "complete", message: candidate };
 }
 
-function toWorkerAssistantMessage(message: AssistantMessage): WorkerTranscriptAssistantMessage {
+function toWorkerAssistantMessage(
+  message: AssistantHistoryMessage,
+): WorkerTranscriptAssistantMessage {
   return {
     role: "assistant",
     content: message.content.map(projectWorkerAssistantContent),
@@ -204,6 +211,8 @@ export function toWorkerTranscriptMessage(
       typeof message.content === "string"
         ? [{ type: "text" as const, text: message.content }]
         : message.content.map(projectWorkerTextOrImageContent);
+    const steerIdentity =
+      purpose === "transcript" ? getSteeringMessageIdentity(message) : undefined;
     return {
       kind: "complete",
       message: {
@@ -211,6 +220,7 @@ export function toWorkerTranscriptMessage(
         content,
         timestamp: message.timestamp,
         ...(message.operatorMessage ? { operatorMessage: message.operatorMessage } : {}),
+        ...(steerIdentity ? { steerIdentity } : {}),
       },
     };
   }

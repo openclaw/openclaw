@@ -1,8 +1,33 @@
+import fs from "node:fs/promises";
 import path from "node:path";
-import { gitReleaseSlot, resolveGitReleasePrefix } from "./git-release-paths.js";
-import { collectGitReleases, createGitReleaseDirs, publishGitRelease } from "./git-release.js";
+import {
+  gitReleaseSlot,
+  resolveGitReleasePrefix,
+  servingGitReleaseSlot,
+} from "./git-release-paths.js";
+import {
+  collectGitReleases,
+  createGitReleaseDirs,
+  gitReleaseId,
+  publishGitRelease,
+  findVerifiedGitRelease,
+  readGitReleasePlacement,
+  verifiesAsGitRelease,
+  supersedeUnservedGitRelease,
+} from "./git-release.js";
 import { readPackageVersion } from "./package-json.js";
-import { readPackageReleaseSlotSync } from "./package-release-slot-path.js";
+import {
+  PACKAGE_RELEASES_DIR,
+  packageReleaseGlobalRoot,
+  packageReleasePrefixOfRoot,
+  readPackageReleaseSlotSync,
+} from "./package-release-slot-path.js";
+import {
+  capturePackageReleaseSlot,
+  packageReleaseLinkTarget,
+  switchPackageReleaseLink,
+} from "./package-release-slot.js";
+import { isPathStrictlyInside } from "./path-guards.js";
 import { DEV_BRANCH, type UpdateChannel } from "./update-channels.js";
 import {
   readBuiltGatewayBuildId,
@@ -28,28 +53,47 @@ import type {
 } from "./update-runner-types.js";
 import type { UpdateStepResult } from "./update-step-result.js";
 
-/**
- * Update a Git checkout install by building the target as a new release (a
- * detached worktree of the checkout) and switching the release link to it. The
- * checkout and the running release are never written; the Gateway that starts
- * from the new release upgrades state at boot. The first update also builds the
- * current HEAD as the first release, so a failed trial has somewhere to go back to.
- */
-export async function updateGitRelease(params: {
+class PlacedReleaseMatch extends Error {}
+
+type GitReleaseParams = {
   opts: UpdateRunnerOptions;
   gitRoot: string;
+  previousPackageRoot?: string;
   runCommand: CommandRunner;
   defaultCommandEnv: NodeJS.ProcessEnv | undefined;
   timeoutMs: number;
   startedAt: number;
-}): Promise<UpdateRunResult> {
+};
+
+type BuiltGitWorktree = { releaseRoot: string; sha: string; version: string; buildId: string };
+
+export function updateGitRelease(params: GitReleaseParams): Promise<UpdateRunResult>;
+export function updateGitRelease(
+  params: GitReleaseParams,
+  prepareOnly: true,
+): Promise<UpdateRunResult | BuiltGitWorktree>;
+export async function updateGitRelease(params: GitReleaseParams, prepareOnly?: true) {
   const { opts, timeoutMs, startedAt, runCommand } = params;
   const defaultCommandEnv = resolveGitUpdateCommandEnv(params.defaultCommandEnv);
   const channel: UpdateChannel = opts.channel ?? "dev";
   const steps: UpdateStepResult[] = [];
   const prefix = resolveGitReleasePrefix();
   const slot = gitReleaseSlot(prefix);
-  const converting = !readPackageReleaseSlotSync(slot);
+  const selected = prepareOnly ? null : readPackageReleaseSlotSync(slot);
+  const converting = !selected;
+  let placement = selected ? await readGitReleasePlacement(selected, params.gitRoot) : null;
+  const deferredLeftover = opts.deferReleaseActivation ? placement?.unserved : undefined;
+  if (deferredLeftover && selected) {
+    placement = { serving: selected.releaseRoot, fallback: selected.releaseRoot };
+  }
+  const unserved = opts.deferReleaseActivation ? undefined : placement?.unserved;
+  const packageFallback =
+    params.previousPackageRoot ??
+    (placement &&
+    !placement.unsafeFallback &&
+    !isPathStrictlyInside(path.join(prefix, PACKAGE_RELEASES_DIR), placement.serving)
+      ? placement.serving
+      : undefined);
   let stepIndex = 0;
   const forRunner =
     (deadline: number | undefined) =>
@@ -62,25 +106,26 @@ export async function updateGitRelease(params: {
       env,
       progress: opts.progress,
       stepIndex: stepIndex++,
-      totalSteps: converting ? 12 : 9,
+      totalSteps: converting ? 10 : 8,
       results: steps,
     });
   const step = forRunner(timeoutMs);
   const workStep = forRunner(opts.timeoutMs);
-  // A release is a worktree of the developer's checkout; Git work happens there.
-  // The selected release serves, even when this CLI runs from the preserved checkout.
-  const running = converting ? params.gitRoot : slot;
+  const serving = servingGitReleaseSlot(prefix);
+  const running =
+    packageFallback ??
+    placement?.serving ??
+    (readPackageReleaseSlotSync(serving) ? serving : params.gitRoot);
   const git = (root: string, ...args: string[]) =>
     runCommand(["git", "-C", root, ...args], { cwd: root, timeoutMs });
+  const runningGit = packageFallback ? params.gitRoot : running;
   const commonDir = (
-    await git(running, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    await git(runningGit, "rev-parse", "--path-format=absolute", "--git-common-dir")
   ).stdout.trim();
   const gitRoot = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : params.gitRoot;
-  // A checkout serves what its dist was built from, which can trail a pulled HEAD; the
-  // first release, the trial's fallback, must be that serving commit.
-  const builtCommit = converting ? await readBuiltRuntimeCommit(running) : null;
+  const builtCommit = converting && !packageFallback ? await readBuiltRuntimeCommit(running) : null;
   const runningHead = await git(
-    running,
+    runningGit,
     "rev-parse",
     "--verify",
     `${builtCommit ?? "HEAD"}^{commit}`,
@@ -97,8 +142,10 @@ export async function updateGitRelease(params: {
     version: beforeVersion,
     ...(beforeBuildId ? { buildId: beforeBuildId } : {}),
   };
-  // The running release and the checkout stay untouched until the link moves.
-  const recovery = await verifyGitUpdateRecovery({ root: running, sha: runningSha });
+  const recovery: UpdateRunResult["recovery"] =
+    placement?.unsafeFallback && unserved
+      ? { serviceRestartSafe: false, reason: "runtime-verification-failed" }
+      : await verifyGitUpdateRecovery({ root: running, sha: runningSha });
   const result = (status: UpdateRunResult["status"], reason?: string): UpdateRunResult => ({
     status,
     mode: "git",
@@ -106,7 +153,6 @@ export async function updateGitRelease(params: {
     ...(reason ? { reason } : {}),
     before,
     recovery,
-    // A release is built where it stays; nothing regenerates runtime inside it later.
     sourceRuntimePrepared: true,
     steps,
     durationMs: Date.now() - startedAt,
@@ -130,8 +176,12 @@ export async function updateGitRelease(params: {
     return result("error", fetched.reason ?? "fetch-failed");
   }
 
-  // Node refuses to strip types under node_modules, and the build runs .mts
-  // scripts, so a release is built beside its final path and moved into place.
+  const treeOf = async (sha: string) =>
+    (await git(gitRoot, "rev-parse", `${sha}^{tree}`)).stdout.trim() || sha;
+  let placedSha = "";
+  let placedTree: string | null = null;
+  let rebuiltFallback = false;
+
   const buildRelease = async (
     select: (
       release: Parameters<typeof runGitCandidatePreflight>[0]["release"] & {},
@@ -148,10 +198,10 @@ export async function updateGitRelease(params: {
       gitRoot,
       artifactRoot: prefix,
       frozenLockfile: true,
+      sourceRuntimePrepared: prepareOnly ? false : undefined,
       refreshedRemotes: fetched.refreshedRemotes,
       devSource: fetched.devSource,
       beforeSha,
-      sourceRuntimePrepared: opts.sourceRuntimePrepared,
       needsCheckoutMain: false,
       runCommand,
       timeoutMs,
@@ -162,7 +212,7 @@ export async function updateGitRelease(params: {
       workTimeoutMs: opts.timeoutMs,
     };
     const built = await select(
-      { prefix: dirs.releasePrefix, worktreeDir: dirs.buildDir },
+      { prefix: dirs.releasePrefix, worktreeDir: dirs.releaseRoot },
       common,
       (retained) => {
         cleanup = retained;
@@ -170,45 +220,165 @@ export async function updateGitRelease(params: {
       },
     ).catch(async (error: unknown) => {
       await cleanup?.();
+      if (
+        error instanceof PlacedReleaseMatch ||
+        (error instanceof Error && error.cause instanceof PlacedReleaseMatch)
+      ) {
+        return { status: "placed" as const };
+      }
+      if (prepareOnly && !cleanup) {
+        await fs.rmdir(dirs.releasePrefix).catch(() => undefined);
+      }
       throw error;
     });
+    if (built.status === "placed") {
+      await fs.rm(dirs.releasePrefix, { recursive: true, force: true });
+      steps.push(...((await opts.validateCandidate(unserved!.root)) ?? []));
+      return {
+        status: "ok" as const,
+        candidateSha: placedSha,
+        selectedDevUpstream: null,
+        selectedDevSource: null,
+        localDevBranchExists: null,
+        releaseRoot: unserved!.root,
+        cleanup: undefined,
+      };
+    }
     if (built.status !== "ok") {
       await cleanup?.();
       return built;
     }
-    // Replayed local commits get new IDs on every rebuild; the same tree is the same release.
-    const [builtTree, runningTree] = await Promise.all(
-      [built.candidateSha, runningSha].map(
-        async (sha) => (await git(gitRoot, "rev-parse", `${sha}^{tree}`)).stdout.trim() || sha,
-      ),
-    );
-    if (!converting && recovery.serviceRestartSafe && builtTree === runningTree) {
+    if (
+      !converting &&
+      !packageFallback &&
+      recovery.serviceRestartSafe &&
+      (await treeOf(built.candidateSha)) === (await treeOf(runningSha))
+    ) {
       await cleanup?.();
       return { status: "skipped" as const, reason: "already-current" as const };
     }
-    const moved = await runStep(
-      step(
-        "git-release-place",
-        ["git", "-C", gitRoot, "worktree", "move", dirs.buildDir, dirs.releaseRoot],
-        gitRoot,
-      ),
-    );
-    if (isFailedUpdateStep(moved)) {
-      await cleanup?.();
-      return { status: "error" as const, reason: "git-release-place-failed" };
-    }
-    return { ...built, releaseRoot: dirs.releaseRoot };
+    return { ...built, releaseRoot: dirs.releaseRoot, cleanup };
   };
 
-  // The first release is the code that runs now. It is not a candidate: it runs already.
-  let previousRelease: string | undefined;
-  if (converting) {
+  const prune = () =>
+    runCommand(["git", "-C", gitRoot, "worktree", "prune"], { cwd: gitRoot, timeoutMs });
+  const reportPlacement = async (message: string, context = true) => {
+    const placed = unserved ? gitReleaseId(unserved.root) : "";
+    const fallback = gitReleaseId(placement!.fallback);
+    const note: UpdateStepResult = {
+      name: "git-release-placement",
+      command: "reconcile release link",
+      cwd: prefix,
+      durationMs: 0,
+      exitCode: 0,
+      advisory: {
+        kind: "recoverable-maintenance",
+        message:
+          unserved && context
+            ? `Release ${placed} was placed by an earlier update and never started. Release ${fallback} is the fallback. ${message}`
+            : message,
+      },
+    };
+    steps.push(note);
+    const { progress, stepIndex: index, totalSteps: total } = step(note.name, [], prefix);
+    await progress?.onStepComplete?.({ ...note, index, total });
+  };
+  const supersedeUnserved = async () => {
+    if (!unserved || !placement) {
+      return true;
+    }
+    const superseded = await supersedeUnservedGitRelease({ prefix, placement });
+    await reportPlacement(
+      superseded
+        ? "The link is back on the fallback; the release collection of a later update that publishes a release removes the placed release once it has been deselected for 24 hours."
+        : "It started or ended its trial during this update, so the link and trial stay with the launcher.",
+    );
+    return superseded;
+  };
+  if (deferredLeftover) {
+    await reportPlacement(
+      `Release ${gitReleaseId(deferredLeftover.root)} was placed by an earlier update and never started. With --no-restart this update does not repair it; the link and trial are handled as an earlier updater would.`,
+      false,
+    );
+  }
+  if (placement?.unsafeFallback && unserved) {
+    const { previous, reason, commit } = placement.unsafeFallback;
+    const lost = `Release ${gitReleaseId(unserved.root)} on the release link never passed its trial, and its fallback ${gitReleaseId(path.resolve(path.dirname(slot), previous))} ${reason === "missing" ? "no longer exists" : reason === "unproven" ? "has no record that it is the build the Gateway serves" : "does not verify as a complete build"}.`;
+    const earlier = commit
+      ? await findVerifiedGitRelease({
+          prefix,
+          commit,
+          exclude: [unserved.root, placement.fallback],
+        })
+      : null;
+    const rebuilt = earlier
+      ? {
+          status: "ok" as const,
+          candidateSha: commit!,
+          selectedDevUpstream: null,
+          selectedDevSource: null,
+          localDevBranchExists: null,
+          releaseRoot: earlier,
+        }
+      : commit
+        ? await buildRelease((release, common, retainCleanup) =>
+            runGitCandidatePreflight({
+              ...common,
+              release,
+              retainCleanup,
+              targetRevision: commit,
+              beforeRuntimeVerified: false,
+              validateCandidate: async () => [],
+              beforeCandidate: async () => {},
+            }),
+          )
+        : undefined;
+    const verified = rebuilt?.status === "ok" && (await verifiesAsGitRelease(rebuilt.releaseRoot));
+    if (!verified || rebuilt?.status !== "ok") {
+      if (rebuilt?.status === "ok" && !earlier) {
+        await fs.rm(packageReleasePrefixOfRoot(rebuilt.releaseRoot) ?? rebuilt.releaseRoot, {
+          recursive: true,
+          force: true,
+        });
+        await prune();
+      }
+      steps.push({
+        name: "git-release-fallback",
+        command: "establish a fallback release",
+        cwd: prefix,
+        durationMs: 0,
+        exitCode: 1,
+        stderrTail: `${lost} ${commit ? `Rebuilding the commit it was built from (${commit.slice(0, 12)}) did not produce a verified release` : "The commit that serves is not recorded"}, so a switch could not back out to a working Gateway. This update changed nothing; do not restart the Gateway into the release link. Run \`openclaw triage\` to have an agent rebuild a fallback from the serving commit, then run \`openclaw update\` again.`,
+      });
+      return {
+        ...result("error", "git-release-fallback-unavailable"),
+        recovery: { serviceRestartSafe: false, reason: "runtime-verification-failed" },
+      };
+    }
+    await reportPlacement(
+      `${lost} ${earlier ? "An earlier attempt rebuilt" : "This update rebuilt"} the commit it was built from (${commit!.slice(0, 12)}) as release ${gitReleaseId(rebuilt.releaseRoot)}, which becomes the fallback when the update switches.`,
+      false,
+    );
+    placement = { ...placement, fallback: rebuilt.releaseRoot };
+    rebuiltFallback = true;
+  }
+  const status = unserved
+    ? await git(unserved.root, "status", "--porcelain", "--untracked-files=no")
+    : null;
+  const placedClean = status?.code === 0 && status.stdout.trim() === "";
+  placedSha =
+    unserved && placedClean && (await verifiesAsGitRelease(unserved.root))
+      ? (await git(unserved.root, "rev-parse", "HEAD")).stdout.trim()
+      : "";
+  placedTree = placedSha ? await treeOf(placedSha) : null;
+
+  let previousRelease = converting ? packageFallback : undefined;
+  if (converting && !previousRelease) {
     const current = await buildRelease((release, common, retainCleanup) =>
       runGitCandidatePreflight({
         ...common,
         release,
         retainCleanup,
-        // The fallback is the code that serves now, which can differ from the checkout's HEAD.
         targetRevision: runningSha,
         beforeRuntimeVerified: false,
         validateCandidate: async () => [],
@@ -218,7 +388,6 @@ export async function updateGitRelease(params: {
     if (current.status !== "ok") {
       return result("error", `git-release-current-failed: ${current.reason}`);
     }
-    await publishGitRelease({ prefix, releaseRoot: current.releaseRoot, trial: false });
     previousRelease = current.releaseRoot;
   }
 
@@ -230,40 +399,88 @@ export async function updateGitRelease(params: {
       retainCleanup,
       channel,
       devTarget: opts.devTarget,
-      // Same source is current only when the running release's artifacts verify (#158931).
-      // A conversion from a linked worktree can serve a different commit than the checkout.
-      beforeRuntimeVerified: recovery.serviceRestartSafe && beforeSha === runningSha,
-      beforeGitStaging: opts.beforeGitStaging,
+      beforeRuntimeVerified:
+        !packageFallback && recovery.serviceRestartSafe && beforeSha === runningSha,
       validateCandidate: opts.validateCandidate,
       needsCheckoutMain: channel === "dev" && !opts.devTarget && branch !== DEV_BRANCH,
-      beforeCandidate: (revision) =>
-        prepareGitMutation({
+      beforeCandidate: async (revision, cursor) => {
+        await prepareGitMutation({
           runCommand,
           root: gitRoot,
           revision,
           timeoutMs,
-          beforeGitMutation: opts.inspectGitTarget,
-        }),
+          beforeGitMutation: (metadata) => opts.inspectGitTarget(metadata, cursor),
+        });
+        const checkedOut = placedTree
+          ? (
+              await runCommand(["git", "-C", release.worktreeDir, "rev-parse", "HEAD"], {
+                cwd: gitRoot,
+                timeoutMs,
+              })
+            ).stdout.trim()
+          : "";
+        if (placedTree && checkedOut === revision && (await treeOf(revision)) === placedTree) {
+          throw new PlacedReleaseMatch();
+        }
+      },
     }),
   );
+  if (
+    target.status === "skipped" &&
+    target.reason === "already-current" &&
+    !previousRelease &&
+    unserved !== undefined
+  ) {
+    steps.push(...((await opts.validateCandidate(placement!.serving)) ?? []));
+    await prepareGitMutation({
+      runCommand,
+      root: gitRoot,
+      revision: runningSha,
+      timeoutMs,
+      beforeGitMutation: opts.beforeGitMutation,
+    });
+    if (!(await supersedeUnserved())) {
+      return {
+        ...result("error", "git-release-selection-changed"),
+        recovery: { serviceRestartSafe: false, reason: "runtime-verification-failed" },
+      };
+    }
+  }
   if (target.status !== "ok" && (!previousRelease || target.reason !== "already-current")) {
     return result(target.status, target.reason);
   }
-  // A converted install that is already current keeps its first release.
   const releaseRoot = target.status === "ok" ? target.releaseRoot : previousRelease!;
   const afterSha = target.status === "ok" ? target.candidateSha : beforeSha;
-  const version = await readPackageVersion(releaseRoot);
-  // The service's Node must load the release before the link names it.
-  const smoke = await runStep(
-    step(
-      "git-release-smoke",
-      [opts.releaseNode ?? process.execPath, path.join(releaseRoot, "openclaw.mjs"), "--version"],
-      releaseRoot,
-      defaultCommandEnv,
-    ),
-  );
-  if (isFailedUpdateStep(smoke) || (version && !smoke.stdoutTail?.includes(version))) {
-    return result("error", "git-release-smoke-failed");
+  let version: string | null;
+  let discard = prepareOnly && target.status === "ok" ? target.cleanup : undefined;
+  try {
+    version = await readPackageVersion(releaseRoot);
+    const smoke = await runStep(
+      step(
+        "git-release-smoke",
+        [opts.releaseNode ?? process.execPath, path.join(releaseRoot, "openclaw.mjs"), "--version"],
+        releaseRoot,
+        defaultCommandEnv,
+      ),
+    );
+    if (isFailedUpdateStep(smoke) || (version && !smoke.stdoutTail?.includes(version))) {
+      return result("error", "git-release-smoke-failed");
+    }
+    if (prepareOnly) {
+      const buildId = await readBuiltGatewayBuildId(releaseRoot);
+      if (
+        !version ||
+        !afterSha ||
+        !buildId ||
+        (await readBuiltRuntimeCommit(releaseRoot)) !== afterSha
+      ) {
+        return result("error", "git-release-identity-unavailable");
+      }
+      discard = undefined;
+      return { releaseRoot, sha: afterSha, version, buildId };
+    }
+  } finally {
+    await discard?.();
   }
   await prepareGitMutation({
     runCommand,
@@ -272,7 +489,24 @@ export async function updateGitRelease(params: {
     timeoutMs,
     beforeGitMutation: opts.beforeGitMutation,
   });
+  if (previousRelease) {
+    await publishGitRelease({ prefix, releaseRoot: previousRelease, trial: false });
+  }
   if (target.status === "ok") {
+    if (releaseRoot !== unserved?.root) {
+      await supersedeUnserved();
+    } else {
+      await reportPlacement(
+        opts.deferReleaseActivation
+          ? "It is the target; the next service start activates it."
+          : "It is the target, so this update finishes activating it instead of rebuilding it.",
+      );
+      const current = readPackageReleaseSlotSync(slot);
+      const fresh = current ? (await readGitReleasePlacement(current)).unserved : undefined;
+      if (rebuiltFallback && placement && fresh?.root === releaseRoot && fresh.selected) {
+        await publishGitRelease({ prefix, releaseRoot: placement.fallback, trial: false });
+      }
+    }
     await publishGitRelease({
       prefix,
       releaseRoot,
@@ -280,11 +514,26 @@ export async function updateGitRelease(params: {
       pending: opts.deferReleaseActivation,
     });
   }
+  const legacySlot = path.join(packageReleaseGlobalRoot(prefix), "openclaw");
+  const legacyTarget = packageReleaseLinkTarget(legacySlot, slot);
+  const legacyEntry = await fs.lstat(legacySlot).catch(() => null);
+  if (!opts.deferReleaseActivation && legacyEntry?.isSymbolicLink()) {
+    const legacy = await capturePackageReleaseSlot(legacySlot);
+    if (legacy.kind === "link" && legacy.target !== legacyTarget) {
+      await switchPackageReleaseLink({
+        slot: legacySlot,
+        expected: { identity: legacy.identity, target: legacy.target },
+        target: legacyTarget,
+        assertCurrent: () => {},
+      });
+    }
+  }
   const collected = await collectGitReleases({
     prefix,
-    keep: [releaseRoot, ...(previousRelease ? [previousRelease] : [])],
-    prune: () =>
-      runCommand(["git", "-C", gitRoot, "worktree", "prune"], { cwd: gitRoot, timeoutMs }),
+    keep: [releaseRoot, previousRelease ?? placement?.fallback, placement?.serving].filter(
+      (root) => root !== undefined,
+    ),
+    prune,
   }).catch((error: unknown) => ({ removed: [], warnings: [String(error)] }));
   if (collected.warnings.length > 0) {
     steps.push({
@@ -299,7 +548,6 @@ export async function updateGitRelease(params: {
   const afterBuildId = await readBuiltGatewayBuildId(releaseRoot);
   return {
     ...result("ok"),
-    // The new release's own verdict; the previous runtime's belongs to failure recovery only.
     recovery: await verifyGitUpdateRecovery({ root: releaseRoot, sha: afterSha }),
     root: slot,
     gitRuntime: await readGitRuntimeArtifactIdentity(releaseRoot),

@@ -124,10 +124,7 @@ export class ZaloCredentialPersistence {
           ) {
             this.credentialSignaturesByProfile.set(profile, signature);
           }
-        } catch {
-          // Do not fail an already-successful Zalo operation only because the
-          // best-effort session refresh could not be persisted.
-        }
+        } catch {}
       },
     });
   }

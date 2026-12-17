@@ -1,8 +1,11 @@
 import type { Static } from "typebox";
 import { Type } from "typebox";
 import { closedObject } from "./closed-object.js";
-import { NonEmptyString } from "./primitives.js";
-import { SetupInferenceActivationRejectionSchema } from "./setup-inference.js";
+import { ChatSendSessionKeyString, NonEmptyString } from "./primitives.js";
+import {
+  SetupInferenceActivationRecoverySchema,
+  SetupInferenceActivationRejectionSchema,
+} from "./setup-inference.js";
 
 const WizardRunStatusSchema = Type.Union([
   Type.Literal("running"),
@@ -15,17 +18,18 @@ export const WizardStartParamsSchema = closedObject({
   mode: Type.Optional(Type.Union([Type.Literal("local"), Type.Literal("remote")])),
   workspace: Type.Optional(Type.String()),
   installDaemon: Type.Optional(Type.Boolean()),
-  // "setup" (default) runs full onboarding; "channels" runs the guided
-  // channel-setup flow (openclaw channels add) over the same step protocol.
   flow: Type.Optional(Type.Union([Type.Literal("setup"), Type.Literal("channels")])),
-  // Preselected channel id for flow "channels" (e.g. "telegram").
   channel: Type.Optional(NonEmptyString),
 });
 
+const McpBrowserLogin = { sessionId: NonEmptyString, serverName: NonEmptyString };
+
 export const McpAuthLoginParamsSchema = Type.Union([
+  closedObject(McpBrowserLogin),
   closedObject({
-    sessionId: NonEmptyString,
-    serverName: NonEmptyString,
+    ...McpBrowserLogin,
+    sessionKey: ChatSendSessionKeyString,
+    agentId: NonEmptyString,
   }),
   closedObject({
     serverName: NonEmptyString,
@@ -47,7 +51,6 @@ const McpAuthLoginLinkResultSchema = Type.Union([
   }),
 ]);
 
-/** Clears the shared operator OAuth credentials of one MCP server. */
 export const McpAuthLogoutParamsSchema = closedObject({
   serverName: NonEmptyString,
 });
@@ -57,13 +60,11 @@ export const WizardAnswerSchema = closedObject({
   value: Type.Optional(Type.Unknown()),
 });
 
-/** Advances a wizard session, with an answer when the previous step requested input. */
 export const WizardNextParamsSchema = closedObject({
   sessionId: NonEmptyString,
   answer: Type.Optional(WizardAnswerSchema),
 });
 
-/** Cancels a wizard or closes input when its client view is discarded. */
 export const WizardCancelParamsSchema = closedObject({
   sessionId: NonEmptyString,
   closeInput: Type.Optional(Type.Boolean()),
@@ -99,6 +100,7 @@ export const WizardStepSchema = closedObject({
   title: Type.Optional(Type.String()),
   message: Type.Optional(Type.String()),
   progressMessage: Type.Optional(Type.String()),
+  reason: Type.Optional(NonEmptyString),
   format: Type.Optional(Type.Union([Type.Literal("plain")])),
   options: Type.Optional(Type.Array(WizardStepOptionSchema)),
   initialValue: Type.Optional(Type.Unknown()),
@@ -109,7 +111,6 @@ export const WizardStepSchema = closedObject({
   deviceCode: Type.Optional(WizardDeviceCodeSchema),
 });
 
-/** Channel/account pair the channels flow actually configured. */
 const WizardConfiguredAccountSchema = closedObject({
   channel: NonEmptyString,
   accountId: NonEmptyString,
@@ -120,17 +121,10 @@ const WizardResultFields = {
   step: Type.Optional(WizardStepSchema),
   status: Type.Optional(WizardRunStatusSchema),
   error: Type.Optional(Type.String()),
-  // What the flow actually configured; set on the terminal result of
-  // wizard.start flow "channels" sessions so clients run channel-specific
-  // completion (e.g. WhatsApp QR linking for the right account) from the
-  // real outcome rather than the preselection.
+  reason: Type.Optional(NonEmptyString),
   channels: Type.Optional(Type.Array(NonEmptyString)),
   accounts: Type.Optional(Type.Array(WizardConfiguredAccountSchema)),
-  // Exact model prepared by provider-owned setup. Clients must still run the
-  // live activation step before presenting the route as ready.
   preparedModelRef: Type.Optional(NonEmptyString),
-  // Successful terminal auth flows report the exact live-verified activation;
-  // provider sign-in or model preparation alone does not establish readiness.
   modelActivation: Type.Optional(
     closedObject({
       modelRef: NonEmptyString,
@@ -139,9 +133,8 @@ const WizardResultFields = {
       gatewayRestartRequired: Type.Optional(Type.Literal(true)),
     }),
   ),
-  // Only a finalized activation rejection may release recovery. Generic terminal
-  // errors can follow committed writes; the top-level error retains their detail.
   activationRejection: Type.Optional(SetupInferenceActivationRejectionSchema),
+  activationRecovery: Type.Optional(SetupInferenceActivationRecoverySchema),
 };
 
 export const WizardNextResultSchema = closedObject(WizardResultFields);
@@ -156,14 +149,11 @@ export const McpAuthLoginResultSchema = Type.Union([
   McpAuthLoginLinkResultSchema,
 ]);
 
-/** Minimal status poll result used when the client does not need the next step. */
 export const WizardStatusResultSchema = closedObject({
   status: WizardRunStatusSchema,
   error: Type.Optional(Type.String()),
 });
 
-// Wire types derive directly from local schema consts so public d.ts graphs never
-// pull in the ProtocolSchemas registry.
 export type WizardStartParams = Static<typeof WizardStartParamsSchema>;
 export type McpAuthLoginParams = Static<typeof McpAuthLoginParamsSchema>;
 export type McpAuthLoginLinkResult = Static<typeof McpAuthLoginLinkResultSchema>;

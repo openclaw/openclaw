@@ -27,31 +27,27 @@ import type { DecisionBatch } from "./types.js";
 
 const routes = [
   {
-    // Only the injected Platform key is eligible: no desktop subscription/profile
-    // discovery or endpoint override.
     plugin: "openai",
     model: "gpt-6-luna",
     keyEnv: "OPENAI_API_KEY",
     providers: { openai: { baseUrl: "https://api.openai.com/v1", models: [] } },
     env: { OPENAI_BASE_URL: undefined },
   },
-  {
+  ...["gemini-decision-1", "gemini-decision-2"].map((model) => ({
     plugin: "google",
-    model: "gemini-decision-1",
+    model,
     keyEnv: "GEMINI_API_KEY",
     providers: undefined,
     env: { GOOGLE_API_KEY: undefined },
-  },
+  })),
 ].filter(
   (route) => process.env.OPENCLAW_LIVE_TEST === "1" && Boolean(process.env[route.keyEnv]?.trim()),
 );
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
-// Unlike adapter mocks, this covers discovery, registration, tool dispatch, scoped auth,
-// guarded HTTPS, wire translation, and host validation.
 describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
   it.each(routes)(
-    "evaluates text and each image MIME through $plugin decision_evaluate",
+    "evaluates text and each image MIME through $plugin/$model decision_evaluate",
     async ({ plugin, model: modelId, providers, env: routeEnv }) => {
       const state = await createOpenClawTestState({ applyEnv: false });
       const workspaceDir = tempDirs.make("openclaw-decisions-live-");
@@ -176,7 +172,6 @@ describe.skipIf(routes.length === 0)("registered Decision live flow", () => {
               expect(urgency.probabilities).toHaveLength(3);
               expect(usage?.inputTokens).toBeGreaterThan(0);
               expect(usage?.outputTokens).toBe(0);
-              // Synthetic evidence only; never print credentials or provider request headers.
               console.log(JSON.stringify({ scenario: scenario.route, model, answers, usage }));
             }
             const png = Buffer.from(renderSolidColorPngBase64({ r: 255, g: 0, b: 0 }), "base64");

@@ -1,8 +1,4 @@
-// Authority checks at final platform handoff and restart-only transport cancellation.
-import {
-  CommandOwnerRevokedError,
-  type CommandOwnerAssertion,
-} from "../../auto-reply/command-owner-authority.js";
+import type { CommandOwnerAssertion } from "../../auto-reply/command-owner-authority.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import {
   prepareSessionSourceScope,
@@ -51,15 +47,12 @@ export function createAgentCommandDeliveryGuard(
     }
   };
   const rethrowDeliveryError = (error: unknown): never => {
-    // Only known restart retirement transfers custody. Recovery cannot repeat
-    // an unreadable or changed source assertion after its live closure is gone.
     const retryable =
       isAgentRunRestartAbortReason(error) ||
       (isAgentRunRestartAbortReason(params.opts.abortSignal?.reason) &&
         completion?.commandOwnerReference != null &&
-        (error instanceof CommandOwnerRevokedError ||
-          (isSessionWorkStartInvalidatedError(error) &&
-            error.code === SESSION_WORK_START_INVALIDATED_ERROR_CODE)));
+        isSessionWorkStartInvalidatedError(error) &&
+        error.code === SESSION_WORK_START_INVALIDATED_ERROR_CODE);
     throw new PlatformMessageNotDispatchedError(
       error instanceof Error ? error.message : "Agent final delivery source check failed",
       { cause: error, retryable },
@@ -80,7 +73,6 @@ export function createAgentCommandDeliveryGuard(
     prepare: async () => {
       await release();
       try {
-        // Queue receipts precede this hook, so each dispatch prepares its own source facts.
         prepared = await prepareSessionSourceScope(params.assertDeliveryCurrent);
       } catch (error) {
         rethrowDeliveryError(error);

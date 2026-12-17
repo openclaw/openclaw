@@ -35,7 +35,11 @@ import {
 import { applySessionGroupCategoryMutation } from "./session-group-categories.kernel.js";
 import { readSessionGroupCategoryKeys } from "./session-group-categories.read.js";
 import { prepareSessionParticipantContribution } from "./session-participant-contribution.worker.js";
-import { addSessionMember, removeSessionMember } from "./session-sharing-store.native.js";
+import {
+  addSessionMember,
+  removeSessionMember,
+  setSessionMemberAccess,
+} from "./session-sharing-store.native.js";
 import type {
   MembershipPublication,
   SessionCollaborationFact,
@@ -50,7 +54,6 @@ import {
 } from "./session-suggestion-store.kernel.js";
 export type { SessionSharingWorkerOperations } from "./session-sharing-store.types.js";
 
-/** The canonical agent executor retains the connection and both live admission checks. */
 export function bindSqliteWorkerBackend(
   _input: undefined,
   context: Omit<SqliteWorkerDatabaseContext, "admit"> & {
@@ -239,12 +242,19 @@ export function bindSqliteWorkerBackend(
                 membershipResult = result;
                 return result;
               }
+              if (command.type === "set-access") {
+                const value = setSessionMemberAccess(scope, command.input.params);
+                const result: SessionSharingWorkerOperations["set-access"]["output"] = { value };
+                membershipResult = result;
+                return result;
+              }
               const value = removeSessionMember(
                 scope,
                 command.input.identityId,
                 command.input.expected,
                 command.input.expectedSessionId,
                 command.input.expectedEntry,
+                command.input.revokedProfileId,
               );
               const result: SessionSharingWorkerOperations["remove"]["output"] = { value };
               membershipResult = result;
@@ -287,7 +297,6 @@ export function bindSqliteWorkerBackend(
                 recordFact(change.sessionKey, { kind: "unchanged" });
               }
             }
-            // Incognito's actor supplies its own receipt and session authority.
             if (typeof source.identity === "string") {
               const publication = createSqliteCommitReceipt<
                 readonly SessionCollaborationFact[],

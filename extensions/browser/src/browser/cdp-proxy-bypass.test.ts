@@ -101,8 +101,10 @@ describe("cdp-proxy-bypass", () => {
 
   const configured = `${loopback},myhost.internal`;
   const lookalikes = "notlocalhost,127.0.0.10,[::1].example";
+  const managed = "127.0.0.1,localhost,localhost.,::1,127.0.0.0/8";
   it.each([
     ["preserves complete entries", configured, configured, false],
+    ["preserves the managed proxy loopback list", managed, managed, false],
     ["extends both casings when one is stale", configured, "myhost.internal", true],
     ["mirrors lowercase-only entries", undefined, "corp.internal", true],
     ["rejects substring matches", lookalikes, lookalikes, true],

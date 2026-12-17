@@ -7,16 +7,17 @@ import {
   reapChild,
 } from "@openclaw/proc-safe/reaper";
 import { runtimeHasSourceLoader } from "../../../cli-invocation.mjs";
-import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../../infra/errno.ts";
 
 function childPids(): number[] {
   const children = new Set<number>();
+  let sawChildrenFile = false;
   for (const thread of readdirSync("/proc/self/task")) {
     let value: string;
     try {
       value = readFileSync("/proc/self/task/" + thread + "/children", "utf8");
+      sawChildrenFile = true;
     } catch (error) {
-      // A thread can retire during enumeration. This is not extinction evidence.
       ignoreMissingPath(error);
       continue;
     }
@@ -27,10 +28,60 @@ function childPids(): number[] {
       children.add(Number(pid));
     }
   }
+  if (!sawChildrenFile) {
+    return childPidsFromProcStat();
+  }
   return [...children];
 }
 
-/** One dedicated process acquires adoption before launching any application work. */
+function childPidsFromProcStat(): number[] {
+  const children: number[] = [];
+  let sawStatFile = false;
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/u.test(entry)) {
+      continue;
+    }
+    let stat: string;
+    try {
+      stat = readFileSync("/proc/" + entry + "/stat", "utf8");
+    } catch (error) {
+      if (
+        Number(entry) !== process.pid &&
+        (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ESRCH"))
+      ) {
+        continue;
+      }
+      throw error;
+    }
+    sawStatFile = true;
+    const [, parentText] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    const parent = Number(parentText);
+    if (!/^\d+$/u.test(parentText ?? "") || !Number.isSafeInteger(parent)) {
+      throw new Error("Linux process owner could not enumerate its children");
+    }
+    if (parent === process.pid) {
+      children.push(Number(entry));
+    }
+  }
+  if (!sawStatFile) {
+    throw new Error("Linux process owner could not enumerate its children");
+  }
+  return children;
+}
+
+function outsideProcessGroup(pid: number, group: number): boolean {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const pgid = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[2]);
+    return Number.isSafeInteger(pgid) && pgid > 0 && pgid !== group;
+  } catch (error) {
+    if (hasErrnoCode(error, "ENOENT") || hasErrnoCode(error, "ESRCH")) {
+      return false;
+    }
+    throw error;
+  }
+}
+
 export function acquireLinuxChildSubreaper() {
   if (process.platform !== "linux") {
     throw new Error("Linux child ownership requires Linux");
@@ -54,31 +105,23 @@ export function acquireLinuxChildSubreaper() {
       process.on("SIGCHLD", reapExitedChildren);
       observingChildExits = true;
     }
-    // The runtime reaps before emitting exit, in this same event-loop turn. Retire the
-    // signal reservation here so a newly adopted reuse of this PID gets its own signal.
     child.once("exit", () => {
       spawnedChildren.delete(pid);
       signaledChildren.delete(pid);
     });
   };
-  // A loader thread can reap its compiler concurrently with this thread. That
-  // would invalidate numeric-PID pinning. Admit only the dedicated built owner,
-  // before its one runtime-owned application root has been spawned.
   if (childPids().length > 0) {
     throw new Error("Linux child ownership requires a dedicated owner without existing children");
   }
   let closed = false;
   const owner = {
     retainSpawnedChild,
-    /** Current direct and adopted children; observation only, never signal authority. */
     children: childPids,
-    /** Discovery selects candidates; a retained kernel wait pins every signal target. */
-    drain(signal?: "SIGTERM" | "SIGKILL"): boolean {
+    drain(signal?: "SIGTERM" | "SIGKILL", gracefulGroup?: number): boolean {
       if (closed) {
         return true;
       }
       for (const pid of childPids()) {
-        // WNOWAIT retains wait ownership until the synchronous signal/reap completes.
         const state = inspectChildWaitState(pid);
         if (state.kind === "none") {
           continue;
@@ -88,10 +131,12 @@ export function acquireLinuxChildSubreaper() {
           state.kind === "running" &&
           signal &&
           previousSignal !== signal &&
-          previousSignal !== "SIGKILL"
+          previousSignal !== "SIGKILL" &&
+          (signal === "SIGKILL" ||
+            gracefulGroup === undefined ||
+            outsideProcessGroup(pid, gracefulGroup))
         ) {
           try {
-            // No await, reap, or event-loop callback may cross this ownership/signal pair.
             process.kill(pid, signal);
           } catch (error) {
             if (!hasErrnoCode(error, "ESRCH")) {
@@ -104,7 +149,6 @@ export function acquireLinuxChildSubreaper() {
           signaledChildren.delete(pid);
         }
       }
-      // Only ECHILD proves extinction; running and retained exit statuses do not.
       if (inspectChildWaitState().kind !== "none") {
         return false;
       }
@@ -113,13 +157,10 @@ export function acquireLinuxChildSubreaper() {
       return true;
     },
   };
-  // The live root can itself be waiting for an adopted child's process group to disappear.
   const reapExitedChildren = () => {
     try {
       owner.drain();
-    } catch {
-      // The final explicit drain remains authoritative if this observation fails.
-    }
+    } catch {}
   };
   return owner;
 }

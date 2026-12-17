@@ -1,4 +1,5 @@
 import type { WorkerOptions } from "node:worker_threads";
+import { withWorkerPreload } from "../../../test/helpers/runtime-preload.js";
 
 export function cleanupFaultWorker(actual: typeof import("node:worker_threads")) {
   return {
@@ -26,7 +27,6 @@ function withCleanupDeleteFault(options: WorkerOptions | undefined): WorkerOptio
   const trigger = `CREATE TEMP TRIGGER IF NOT EXISTS fail_cleanup_session_window_delete
     BEFORE DELETE ON main.session_windows WHEN OLD.session_id = ${quote(fault.sessionId)}
     BEGIN SELECT RAISE(ABORT, ${quote(fault.message)}); END;`;
-  // Install on the deleting connection after admission, preserving the canonical main schema.
   const preload = `
     import { realpathSync } from "node:fs";
     import { DatabaseSync } from "node:sqlite";
@@ -39,12 +39,5 @@ function withCleanupDeleteFault(options: WorkerOptions | undefined): WorkerOptio
       return prepare.call(this, sql);
     };
   `;
-  return {
-    ...options,
-    execArgv: [
-      ...(options?.execArgv ?? []),
-      "--import",
-      `data:text/javascript,${encodeURIComponent(preload)}`,
-    ],
-  };
+  return withWorkerPreload(options, preload);
 }

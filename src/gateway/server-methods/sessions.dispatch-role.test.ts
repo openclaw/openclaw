@@ -22,7 +22,7 @@ import {
 } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
-import { handleGatewayRequest } from "../server-methods.js";
+import { dispatchAuthorizationRequest } from "../server-methods.authorization.test-support.js";
 import { resolveGatewaySessionStoreTargetInWorker } from "../session-utils-store-worker.js";
 import { bindDeviceWorkerAvailability } from "../worker-environments/device-provider.js";
 import { createNodeWorkerBundleTestNode } from "../worker-environments/node-worker-bundle.test-support.js";
@@ -55,8 +55,6 @@ afterEach(() => {
   }
 });
 
-// Keep the RPC, profile/session admission, dispatch, intent, and allocation owners real.
-// Only installation artifacts, provider allocation, and remote worker I/O are synthetic.
 it.each([
   "allowed",
   "legacy writer",
@@ -177,7 +175,6 @@ it.each([
           },
         },
       });
-      // A pass-through observation verifies setup authority without replacing the owner.
       const createEnvironment = vi.spyOn(environmentService, "createWithRequest");
       const harness: Awaited<ReturnType<typeof createHarness>> = await createHarness(
         database,
@@ -195,47 +192,41 @@ it.each([
         workerPlacementDispatchService: harness.service,
         workerSessionPlacementService: placements,
       });
-      const request = async (
+      const request = (
         scope: "operator.read" | "operator.write" | "operator.admin",
         method = "sessions.dispatch",
       ) => {
-        const respond = vi.fn();
-        await handleGatewayRequest({
-          req: {
-            type: "req",
-            id: "dispatch-provider-authority",
-            method,
-            params:
-              method === "environments.list"
-                ? { projection: "profiles" }
-                : { key: sessionKey, profileId: scenario === "ungranted" ? "other" : "test" },
-          },
-          respond,
-          client: {
-            connId: "writer-connection",
-            authenticatedUserProfile: {
-              profileId: person.id,
-              displayName: null,
-              hasAvatar: false,
-              updatedAt: person.updatedAt,
+        return dispatchAuthorizationRequest(
+          method,
+          method === "environments.list"
+            ? { projection: "profiles" }
+            : { key: sessionKey, profileId: scenario === "ungranted" ? "other" : "test" },
+          {
+            client: {
+              connId: "writer-connection",
+              authenticatedUserProfile: {
+                profileId: person.id,
+                displayName: null,
+                hasAvatar: false,
+                updatedAt: person.updatedAt,
+              },
+              preparedSessionProfile: readResidentUserProfileIdentity(person.id),
+              connect: {
+                role: "operator",
+                scopes: [scope],
+                client: { id: "test", version: "1", platform: "test", mode: "test" },
+                minProtocol: 1,
+                maxProtocol: 1,
+              },
             },
-            preparedSessionProfile: readResidentUserProfileIdentity(person.id),
-            connect: {
-              role: "operator",
-              scopes: [scope],
-              client: { id: "test", version: "1", platform: "test", mode: "test" },
-              minProtocol: 1,
-              maxProtocol: 1,
+            context,
+            extraHandlers: {
+              ...environmentsHandlers,
+              "sessions.dispatch": getSessionDispatchHandler(),
             },
           },
-          isWebchatConnect: () => false,
-          context,
-          extraHandlers: {
-            ...environmentsHandlers,
-            "sessions.dispatch": getSessionDispatchHandler(),
-          },
-        });
-        return respond;
+          "dispatch-provider-authority",
+        );
       };
       const dispatch = request(
         scenario === "legacy admin"
@@ -252,8 +243,6 @@ it.each([
             "dispatch never reached preparation",
           );
           expect(allocate).not.toHaveBeenCalled();
-          // Revoke only the role's profile grant; connection scopes, session ownership,
-          // provider settings, and the synthetic node's transport authority stay valid.
           cfg = {
             ...cfg,
             gateway: {
@@ -292,7 +281,6 @@ it.each([
             }
           }
         } else {
-          // Cleanup after an unauthorized allocation is too late: no provider effect is allowed.
           expect(allocate).not.toHaveBeenCalled();
           expect(destroy).not.toHaveBeenCalled();
           expect(respond).toHaveBeenCalledWith(

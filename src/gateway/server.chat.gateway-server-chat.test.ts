@@ -1,5 +1,3 @@
-// Gateway server chat tests cover WebSocket chat flow, history construction,
-// NO_REPLY handling, agent events, and connected control-UI delivery.
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -247,7 +245,7 @@ describe("gateway server chat", () => {
               key: "agent:main:main",
               hasActiveRun: true,
               activeRunIds: [runId],
-              status: "queued",
+              status: "running",
             }),
           ]),
         );
@@ -345,7 +343,6 @@ describe("gateway server chat", () => {
           idempotencyKey: runId,
         });
         expect(res.ok).toBe(true);
-        // Direct operator input commits history before the ACK.
         expectRecordFields(res.payload, { runId, status: "started", messageSeq: 1 });
         await waitForAgentRunDrained(runId);
 
@@ -362,7 +359,6 @@ describe("gateway server chat", () => {
         });
         expect(collectHistoryTextValues(users)).toEqual([message]);
       } finally {
-        // A failed ACK assertion must not retire storage before detached work finishes.
         await settleGatewayFixture();
         testState.sessionStorePath = undefined;
         await removeTempDir(dir);
@@ -381,7 +377,6 @@ describe("gateway server chat", () => {
         });
       }
       producer.cancelled = true;
-      // The gate holds the real producer after cancellation, through replacement acknowledgement.
       if (settlementGate) {
         await settlementGate;
       }
@@ -473,9 +468,9 @@ describe("gateway server chat", () => {
           interruptedActiveRun: true,
         },
       });
-      await waitForFast(() => expect(getSessionControllerWorkCount()).toBe(0));
       await gatewaySuite.requestExecution.waitForCompletion("idem-chat-interrupt-throw-old");
       await gatewaySuite.requestExecution.waitForCompletion("idem-chat-interrupt-throw-new");
+      expect(getSessionControllerWorkCount()).toBe(0);
       expect(getActiveGatewayRootWorkCount()).toBe(0);
 
       const reset = await rpcReq(ws, "sessions.reset", { key: "main", reason: "new" });
@@ -788,7 +783,6 @@ describe("gateway server chat", () => {
           await withinTest(dispatchStarted.promise, signal);
           rejectDispatch.resolve();
           await withinTest(persistenceEntered.promise, signal);
-          // Begin draining with the failure write already held.
           markGatewayRestartDraining();
           const restartInspectors = {
             getQueueSize: () => 0,

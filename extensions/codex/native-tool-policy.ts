@@ -1,4 +1,3 @@
-/** Capabilities exposed together by Codex native code mode. */
 export const CODEX_NATIVE_TOOL_REQUIREMENTS = [
   "exec",
   "process",
@@ -8,58 +7,118 @@ export const CODEX_NATIVE_TOOL_REQUIREMENTS = [
   "apply_patch",
 ] as const;
 
-/** OpenClaw tools whose denial is enforced by disabling Codex native delegation. */
-const CODEX_NATIVE_DELEGATION_DENY_NAMES = [
+const CODEX_NATIVE_GOAL_DENY_NAMES = ["get_goal", "create_goal", "update_goal"] as const;
+
+const CODEX_SAFE_DENY_NATIVE_FEATURES: ReadonlyMap<string, readonly string[]> = new Map<
+  string,
+  readonly string[]
+>([
+  ["image_generate", ["image_generation"]],
+  ...CODEX_NATIVE_GOAL_DENY_NAMES.map((name): [string, readonly string[]] => [name, ["goals"]]),
+  ["plugins", ["tool_suggest", "recommended_plugins"]],
+  ["ask_user", ["default_mode_request_user_input"]],
+  ["web_search", ["standalone_web_search", "web_search_cached", "web_search_request"]],
+]);
+
+export function deniesCodexNativeWebSearch(
+  safeDeniedTools: readonly string[] | undefined,
+): boolean {
+  return safeDeniedTools?.includes("web_search") === true;
+}
+
+export function deniesCodexNativeAskUser(safeDeniedTools: readonly string[] | undefined): boolean {
+  return safeDeniedTools?.includes("ask_user") === true;
+}
+
+export function buildCodexSafeDenyThreadConfigPatch(
+  safeDeniedTools: readonly string[] | undefined,
+): Record<string, boolean | string> | undefined {
+  if (!safeDeniedTools?.length) {
+    return undefined;
+  }
+  const patch: Record<string, boolean | string> = {};
+  if (safeDeniedTools.includes("image_generate")) {
+    patch["features.image_generation"] = false;
+  }
+  if (deniesCodexNativeAskUser(safeDeniedTools)) {
+    patch["features.default_mode_request_user_input"] = false;
+    patch["tools.experimental_request_user_input.enabled"] = false;
+  }
+  if (deniesCodexNativeWebSearch(safeDeniedTools)) {
+    patch.web_search = "disabled";
+    patch["features.standalone_web_search"] = false;
+    patch["features.web_search_cached"] = false;
+    patch["features.web_search_request"] = false;
+  }
+  return Object.keys(patch).length > 0 ? patch : undefined;
+}
+
+export function collectCodexSafeDenyRequiredDisabledFeatures(
+  safeDeniedTools: readonly string[] | undefined,
+): string[] {
+  return [
+    ...new Set(safeDeniedTools?.flatMap((name) => CODEX_SAFE_DENY_NATIVE_FEATURES.get(name) ?? [])),
+  ];
+}
+
+export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
+  "web_search",
+  "web_fetch",
+  "x_search",
+  "code_execution",
+  "memory_search",
+  "memory_get",
+  "intent",
+  "memory_forget",
+  "memory_recall",
+  "memory_store",
+  "wiki_apply",
+  "wiki_get",
+  "wiki_lint",
+  "wiki_search",
+  "wiki_status",
+  "dashboard",
+  "canvas",
+  "show_widget",
+  "screen",
+  "theme",
+  "terminal",
+  "portal",
+  "message",
+  "automations",
+  "gateway",
+  "nodes",
+  "mobile_ui",
+  "presence",
+  "computer",
+  "plugins",
+  "agents_list",
+  "openclaw",
+  "secrets",
+  "github_identity_status",
+  "github_publish",
+  "suggest_task",
+  "dismiss_task",
+  "session_status",
+  "progress_card",
+  "ask_user",
+  "skill_workshop",
+  "skill_library",
+  ...CODEX_NATIVE_GOAL_DENY_NAMES,
+  "image_generate",
+  "music_generate",
+  "video_generate",
+  "tts",
+  "agents_wait",
+  "sessions",
   "sessions_send",
   "sessions_list",
   "sessions_history",
   "sessions_search",
   "sessions_spawn",
+  "sessions_yield",
   "subagents",
   "conversations_list",
   "conversations_send",
   "conversations_turn",
-] as const;
-
-const CODEX_NATIVE_DELEGATION_DENY_SET: ReadonlySet<string> = new Set(
-  CODEX_NATIVE_DELEGATION_DENY_NAMES,
-);
-
-/** True when a safe-denied tool requires native delegation to be disabled for the run. */
-export function deniesCodexNativeDelegation(
-  safeDeniedTools: readonly string[] | undefined,
-): boolean {
-  return safeDeniedTools?.some((name) => CODEX_NATIVE_DELEGATION_DENY_SET.has(name)) === true;
-}
-
-// Audited against @openai/codex 0.160.0. These exact denies
-// either have no Codex-native equivalent or are enforced by the harness. Keep
-// the list positive and conservative: an omitted tool isolates the native surface.
-export const CODEX_TOOL_POLICY_SAFE_DENY_NAMES = [
-  "web_fetch",
-  "x_search",
-  "memory_search",
-  "memory_get",
-  "dashboard",
-  "canvas",
-  "show_widget",
-  "message",
-  "automations",
-  "gateway",
-  // OpenClaw admin/status tools have no native counterpart.
-  "agents_list",
-  "openclaw",
-  "session_status",
-  "progress_card",
-  "skill_workshop",
-  "skill_library",
-  "image_generate",
-  "music_generate",
-  "video_generate",
-  "tts",
-  // Session, conversation and delegation tools. Their native counterparts are
-  // Codex collaboration tools (spawn_agent, send_input, resume_agent, v2), which
-  // can address other threads. A deny here is enforced by disabling native
-  // delegation for the run instead of the whole native surface.
-  ...CODEX_NATIVE_DELEGATION_DENY_NAMES,
 ] as const;

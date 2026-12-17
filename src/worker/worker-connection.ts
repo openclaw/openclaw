@@ -24,9 +24,16 @@ import type {
   WorkerGatewayToolCancelResponseFrame,
 } from "../../packages/gateway-protocol/src/schema/worker-gateway-tool.js";
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
+import {
+  WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+  WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE,
+  type WorkerToolAdmissionParams,
+  type WorkerToolAdmissionResponseFrame,
+} from "../../packages/gateway-protocol/src/schema/worker-tool-admission.js";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
 import { computeBackoff, sleepWithAbort, type BackoffPolicy } from "../infra/backoff.js";
 import { DEFAULT_EXEC_APPROVAL_TIMEOUT_MS } from "../infra/exec-approvals-core.js";
+import { WORKER_TOOL_ADMISSION_TIMEOUT_MS } from "../infra/plugin-approvals.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { createPendingPromiseTracker } from "../shared/pending-promises.js";
@@ -65,19 +72,24 @@ const DEFAULT_RECONNECT_BACKOFF: BackoffPolicy = {
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 export class WorkerConnection {
-  readonly rpc: Pick<WorkerConnectionFrameDispatcher, "request" | "onInferenceFrame">;
+  readonly rpc: Pick<
+    WorkerConnectionFrameDispatcher,
+    "request" | "onInferenceFrame" | "sendModelObservation" | "sendTurnSteerReceipt"
+  >;
   private stateValue: WorkerConnectionState = { kind: "idle" };
   private readiness: Deferred<WorkerHelloOk> | undefined;
   private readonly readyListeners = new Set<(hello: WorkerHelloOk) => void>();
   private readonly stateListeners = new Set<(state: WorkerConnectionState) => void>();
   private readonly frames: WorkerConnectionFrameDispatcher;
   private readonly gatewayToolSlots = pLimit(WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS);
+  private readonly toolAdmissionSlots = pLimit(WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS);
   private readonly reconnectAbort = new AbortController();
   private readonly exit = createDeferredCore<WorkerConnectionExit>();
   private generation = 0;
   private socket: WebSocket | undefined;
   private startPromise: Promise<WorkerHelloOk> | undefined;
   private reconnectPromise: Promise<void> | undefined;
+  private retryWindow: { startedAt: number; attempt: number; lastFailure?: Error } | undefined;
   private heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly heartbeatWork = new Set<Promise<void>>();
   private readonly trackHeartbeat = createPendingPromiseTracker(this.heartbeatWork);
@@ -160,12 +172,16 @@ export class WorkerConnection {
 
   async stop(): Promise<void> {
     this.finishTerminal({ kind: "stopped" });
-    // Fence first, then settle callback writes before the runtime removes its state.
     await Promise.allSettled(this.heartbeatWork);
   }
 
   fence(reason: WorkerFencedReason): void {
     this.finishTerminal({ kind: "fenced", reason });
+  }
+
+  /** Steering input for the connection's active turn; the caller filters by run identity. */
+  onTurnSteer(listener: Parameters<WorkerConnectionFrameDispatcher["onTurnSteer"]>[0]): () => void {
+    return this.frames.onTurnSteer(listener);
   }
 
   async invokeGatewayTool(
@@ -216,21 +232,22 @@ export class WorkerConnection {
   }
 
   requestComputer(params: WorkerComputerParams): Promise<WorkerComputerResponseFrame> {
-    // Desktop input is not a durable session operation. A lost response cannot
-    // automatically replay clicks or typing on a reconnected transport.
     return this.frames.request("computer", params, undefined, params.timeoutMs);
   }
 
-  captureExecApprovalAuthority(): () => void {
-    const generation = this.generation;
+  private captureFeatureAuthority(feature: string, operation: string): () => void {
+    const readyState = this.stateValue;
+    const socket = this.socket;
     const assertCurrent = () => {
       if (
-        this.stateValue.kind !== "ready" ||
-        this.generation !== generation ||
-        !this.stateValue.hello.protocolFeatures.includes(WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE)
+        readyState.kind !== "ready" ||
+        this.stateValue !== readyState ||
+        this.socket !== socket ||
+        socket?.readyState !== WebSocket.OPEN ||
+        !readyState.hello.protocolFeatures.includes(feature)
       ) {
         throw new WorkerConnectionInterruptedError(
-          "Worker exec approval lost Gateway admission. Reconnect to an updated Gateway and retry.",
+          `Worker ${operation} lost Gateway admission. Reconnect to an updated Gateway and retry.`,
         );
       }
     };
@@ -238,14 +255,51 @@ export class WorkerConnection {
     return assertCurrent;
   }
 
+  captureExecApprovalAuthority(): () => void {
+    return this.captureFeatureAuthority(WORKER_EXEC_APPROVAL_PROTOCOL_FEATURE, "exec approval");
+  }
+
   requestExecApproval(params: WorkerExecApprovalParams): Promise<WorkerExecApprovalResponseFrame> {
-    // Decisions never replay across connection replacement; the caller must start a new exec.
     this.captureExecApprovalAuthority()();
     return this.frames.request(
       "exec-approval",
       params,
       undefined,
       Math.max(this.requestTimeoutMs, DEFAULT_EXEC_APPROVAL_TIMEOUT_MS + 10_000),
+    );
+  }
+
+  captureToolAdmissionAuthority(): () => void {
+    return this.captureFeatureAuthority(WORKER_TOOL_ADMISSION_PROTOCOL_FEATURE, "tool admission");
+  }
+
+  admitToolCall(
+    params: WorkerToolAdmissionParams,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<WorkerToolAdmissionResponseFrame> {
+    const assertAuthority = this.captureToolAdmissionAuthority();
+    const interactive =
+      this.stateValue.kind === "ready" &&
+      this.stateValue.hello.admitToolCallsInteractive === true &&
+      this.stateValue.hello.protocolFeatures.includes(
+        WORKER_TOOL_ADMISSION_INTERACTIVE_PROTOCOL_FEATURE,
+      );
+    return racePromiseWithAbortSignal(
+      this.toolAdmissionSlots(() => {
+        options.signal?.throwIfAborted();
+        assertAuthority();
+        return interactive
+          ? this.frames.request(
+              "tool-admission",
+              params,
+              undefined,
+              WORKER_TOOL_ADMISSION_TIMEOUT_MS + this.requestTimeoutMs,
+              undefined,
+              options.signal,
+            )
+          : this.frames.request("tool-admission", params);
+      }),
+      options.signal,
     );
   }
 
@@ -262,28 +316,27 @@ export class WorkerConnection {
         if (!(error instanceof WorkerConnectionInterruptedError) || this.isTerminal()) {
           throw error;
         }
-        // Only tools whose owner retains settlement may replay a lost response.
-        // Reuse the call identity so reconnect cannot elect another operation.
         await racePromiseWithAbortSignal(this.waitForReady(), signal);
       }
     }
   }
 
   private async connectUntilReady(): Promise<WorkerHelloOk> {
-    const startedAt = performance.now();
-    let attempt = 0;
-    let lastFailure: Error | undefined;
+    const retry = (this.retryWindow ??= { startedAt: performance.now(), attempt: 0 });
     while (!this.isTerminal()) {
-      let remainingMs = this.admissionDeadlineMs - (performance.now() - startedAt);
+      let remainingMs = this.admissionDeadlineMs - (performance.now() - retry.startedAt);
       if (remainingMs <= 0) {
-        throw this.failAdmissionDeadline(attempt, lastFailure);
+        throw this.failAdmissionDeadline(retry.attempt, retry.lastFailure);
       }
-      if (attempt > 0) {
-        this.transition({ kind: "reconnecting", attempt });
+      if (retry.attempt > 0) {
+        this.transition({ kind: "reconnecting", attempt: retry.attempt });
         try {
           await sleepWithAbort(
             Math.min(
-              computeBackoff(this.options.reconnectBackoff ?? DEFAULT_RECONNECT_BACKOFF, attempt),
+              computeBackoff(
+                this.options.reconnectBackoff ?? DEFAULT_RECONNECT_BACKOFF,
+                retry.attempt,
+              ),
               remainingMs,
             ),
             this.reconnectAbort.signal,
@@ -291,14 +344,14 @@ export class WorkerConnection {
         } catch (error) {
           throw this.isTerminal() ? this.terminalError() : toStructuredErrorObject(error);
         }
-        remainingMs = this.admissionDeadlineMs - (performance.now() - startedAt);
+        remainingMs = this.admissionDeadlineMs - (performance.now() - retry.startedAt);
         if (remainingMs <= 0) {
-          throw this.failAdmissionDeadline(attempt, lastFailure);
+          throw this.failAdmissionDeadline(retry.attempt, retry.lastFailure);
         }
       }
       try {
         const hello = await this.connectOnce(
-          attempt,
+          retry.attempt,
           Math.min(this.admissionTimeoutMs, remainingMs),
         );
         this.reportConnectionFailure(undefined);
@@ -310,13 +363,13 @@ export class WorkerConnection {
         if (this.isTerminal()) {
           throw this.terminalError();
         }
-        lastFailure = toStructuredErrorObject(error);
+        retry.lastFailure = toStructuredErrorObject(error);
         this.reportConnectionFailure(
-          new Error(formatWorkerConnectionFailure(this.options, lastFailure)),
+          new Error(formatWorkerConnectionFailure(this.options, retry.lastFailure)),
         );
         if (error instanceof WorkerAdmissionError) {
           if (error.retryable) {
-            attempt += 1;
+            retry.attempt += 1;
             continue;
           }
           this.finishTerminal(
@@ -330,7 +383,7 @@ export class WorkerConnection {
           this.finishTerminal({ kind: "failed", error });
           throw error;
         }
-        attempt += 1;
+        retry.attempt += 1;
       }
     }
     throw this.terminalError();
@@ -351,7 +404,6 @@ export class WorkerConnection {
         this.transition({ kind: "admitting", attempt });
       },
       onReady: (hello) => {
-        // Arm before notifying owners so a synchronous stop cancels the heartbeat.
         this.startHeartbeat(hello.policy.heartbeatIntervalMs);
         this.transition({ kind: "ready", hello });
         this.readiness?.resolve(hello);
@@ -384,6 +436,9 @@ export class WorkerConnection {
       return;
     }
     if (!this.reconnectPromise) {
+      const retry = (this.retryWindow ??= { startedAt: performance.now(), attempt: 0 });
+      retry.attempt += 1;
+      retry.lastFailure = new WorkerConnectionInterruptedError();
       this.reconnectPromise = this.reconnectAfterClose();
     }
   }
@@ -404,7 +459,6 @@ export class WorkerConnection {
     this.stopHeartbeat();
     this.heartbeatTimer = setTimeout(() => {
       this.heartbeatTimer = undefined;
-      // Reconnect can start a newer heartbeat while an older callback still settles writes.
       void this.trackHeartbeat(this.sendHeartbeat());
     }, intervalMs);
     this.heartbeatTimer.unref?.();
@@ -426,9 +480,9 @@ export class WorkerConnection {
       });
       if (response.ok) {
         if (response.payload.ownerEpoch !== this.options.connectParams.admission.ownerEpoch) {
-          // Fenced: state is now terminal, so the trailing kind==="ready" guard skips re-arming.
           this.finishTerminal({ kind: "fenced", reason: "owner-epoch-mismatch" });
         } else if (generation === this.generation && this.stateValue.kind === "ready") {
+          this.retryWindow = undefined;
           const assertCurrent = () => {
             if (generation !== this.generation || this.stateValue.kind !== "ready") {
               throw new WorkerConnectionInterruptedError();
@@ -480,9 +534,7 @@ export class WorkerConnection {
   private reportConnectionFailure(error: Error | undefined): void {
     try {
       this.options.onConnectionFailure?.(error);
-    } catch {
-      // Diagnostics must never change connection retry or admission behavior.
-    }
+    } catch {}
   }
 
   private finishTerminal(state: WorkerConnectionExit): void {
@@ -492,10 +544,8 @@ export class WorkerConnection {
     const error = this.terminalError(state);
     const socket = this.socket;
     this.socket = undefined;
-    // Fence ownership before listeners or socket cleanup can reenter. The first exit stays final.
     this.exit.resolve(state);
     this.transition(state);
-    // Clearing the live set also ends readiness delivery if one of its observers stopped us.
     this.readyListeners.clear();
     this.reconnectAbort.abort(error);
     this.stopHeartbeat();

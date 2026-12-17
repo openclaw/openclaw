@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { stopChildProcess } from "../../test/helpers/stop-child-process.js";
 import { createSystemdCommandQuery } from "../daemon/systemd-command-query.js";
+import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import {
   runSqliteReadOnlyWorker,
   withSqliteReadOnlyWorkerScope,
@@ -39,7 +40,6 @@ it("observes readonly worker requests without adding IPC listeners to other chil
 }) => {
   using context = fixture();
   await closeOpenClawStateDatabaseAsync();
-  // Complete the real session first so fixture disposal can verify its recorded requests.
   await withSqliteReadOnlyWorkerScope(async () => {
     const snapshot = await runSqliteReadOnlyWorker(context.database, {
       mode: "sync",
@@ -68,7 +68,6 @@ it("observes readonly worker requests without adding IPC listeners to other chil
     ],
     { env: process.env, stdio: ["ignore", "ignore", "inherit", "ipc"] },
   );
-  // An error can reject readiness, but cleanup still joins the actual close event.
   const closed = new Promise<[number | null, NodeJS.Signals | null]>((resolve) => {
     child.once("close", (code, exitSignal) => resolve([code, exitSignal]));
   });
@@ -247,8 +246,6 @@ it.each(warmSources)(
         db.exec("BEGIN IMMEDIATE");
         try {
           db.exec(runningSql);
-          // Policy sees committed rows through its independent reader even when
-          // the original native source is holding the caller's write transaction.
           maintenance.assertAdmission();
         } finally {
           db.exec("ROLLBACK");
@@ -288,7 +285,6 @@ it.each(["cached-writer", "admitted-read-only", "cold-read-only"] as const)(
               let pendingCommit = true;
               using _ = vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
                 const observed = observe(...args);
-                // Commit after the last file observation used to select a cached revision.
                 if (pendingCommit && args[0] === `${database}-journal`) {
                   pendingCommit = false;
                   peer.exec("COMMIT");
@@ -323,6 +319,32 @@ it("refuses committed WAL updates while preserving all live source artifacts", (
   const committed = family();
   expect(() => admission()).toThrow(competing.runId);
   expect(family()).toEqual(committed);
+});
+
+it("rechecks admission beside a live Gateway without copying or hashing the database", async () => {
+  using context = fixture(true);
+  const { env, admission } = context;
+  const gateway = await acquireGatewayLock({
+    env,
+    role: "gateway",
+    listenerMode: "supervised",
+    supervisor: { kind: "systemd", name: "synthetic-supervisor" },
+    port: 1,
+    allowInTests: true,
+  });
+  try {
+    const copies = vi.spyOn(snapshots, "prepareSqliteReadOnlyLocationSync");
+    const hashes = vi.spyOn(snapshots, "readSqliteSourceContentVersionSync");
+    for (let check = 0; check < 3; check += 1) {
+      admission();
+    }
+    const competing = createUpdateRun({ trigger: "cli" }, { env });
+    expect(() => admission()).toThrow(competing.runId);
+    expect(copies).not.toHaveBeenCalled();
+    expect(hashes).not.toHaveBeenCalled();
+  } finally {
+    await gateway!.release();
+  }
 });
 
 it("refuses a competing run after replacement of an already admitted source", async () => {

@@ -3,16 +3,17 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { Socket } from "node:net";
 import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
+import type { OpenClawConfig } from "../src/config/types.openclaw.js";
 import type { DecisionProviderContextV2 } from "../src/decisions/provider-context.js";
 import type { ProviderDecisionOutcomeV2 } from "../src/decisions/provider-outcomes.js";
 import type { DecisionProviderV2 } from "../src/decisions/provider-types.js";
 import type { DecisionBatchV2 } from "../src/decisions/types-v2.js";
 import type { DecisionBatch, DecisionBatchResult } from "../src/decisions/types.js";
+import { decideTurnGrant } from "../src/gateway/operator-admission.js";
 import type { OpenClawPluginApi } from "../src/plugins/types.js";
 import { parseBenchmarkInteger, runBenchmarkEntrypoint } from "./lib/benchmark-harness.mts";
+import { listenOnLoopback } from "./lib/loopback-listen.ts";
 
-// Builds and selected-case imports precede measurement. The first evaluation and total
-// CPU include lazy client/validator initialization; warm timings exclude it.
 export async function benchmarkDecisionTransport(requests: number) {
   parseBenchmarkInteger(String(requests), "requests", 2, 1000);
   const [{ default: plugin }, { default: manifest }, { closeProviderTransportDispatcherPool }] =
@@ -72,17 +73,13 @@ export async function benchmarkDecisionTransport(requests: number) {
       response.writeHead(500).end();
     });
   });
-  // Idle expiry must not make a broken pool close look like lifecycle cleanup.
   server.keepAliveTimeout = 30_000;
   server.on("connection", (socket) => {
     connections++;
     sockets.add(socket);
     socket.once("close", () => sockets.delete(socket));
   });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
+  await listenOnLoopback(server);
   let result: Record<string, unknown> | undefined;
   let active = true;
   try {
@@ -110,11 +107,8 @@ export async function benchmarkDecisionTransport(requests: number) {
       runtime: { config: Pick<OpenClawPluginApi["runtime"]["config"], "current"> };
       registerDecisionProvider: OpenClawPluginApi["registerDecisionProvider"];
     };
-    // This fixture supplies only the host surfaces used by TypeSafe registration.
     plugin.register(fixtureApi as unknown as OpenClawPluginApi);
     assert(provider);
-    // Prepare component facts before measurement through the actual manifest and
-    // registered hooks; do not invent a local credential or measure Gateway startup.
     const catalog = normalizeModelCatalog(manifest.modelCatalog, {
       ownedProviders: new Set(manifest.providers),
     });
@@ -195,8 +189,6 @@ export async function benchmarkDecisionTransport(requests: number) {
     };
   } finally {
     active = false;
-    // Idle sockets are deliberate reuse, not leaks. Exercise the lifecycle owner
-    // before closing the fixture so server teardown cannot hide client leaks.
     const closed = [...sockets].map((socket) => once(socket, "close"));
     let timer: ReturnType<typeof setTimeout> | undefined;
     const deadline = new Promise<never>((_resolve, reject) => {
@@ -214,7 +206,6 @@ export async function benchmarkDecisionTransport(requests: number) {
       }
     } finally {
       clearTimeout(timer);
-      // Failure cleanup happens only after the measured teardown has failed.
       server.closeAllConnections();
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
@@ -295,7 +286,6 @@ async function benchmarkDecisionConversion(evaluations: number) {
   const cpuBefore = process.cpuUsage();
   let peakRssBytes = memoryBefore.rss;
   let validatedOutputs = 0;
-  // Setup never calls a converter or validator: index zero is the cold first entry.
   for (let index = 0; index < evaluations; index++) {
     const started = performance.now();
     const converted = decisionResultV1ToV2(batch, reported);
@@ -331,15 +321,238 @@ async function benchmarkDecisionConversion(evaluations: number) {
   };
 }
 
+async function benchmarkRegisteredV1(evaluations: number, fixture: string, mode: string) {
+  assert(fixture === "small" || fixture === "near-limit");
+  assert(mode === "cost" || mode === "work");
+  const [
+    { createPluginRegistry },
+    { createPluginRecord },
+    { runPluginRegisterSyncInRegistry },
+    { createPluginRuntime },
+    { setActivePluginRegistry },
+    { getPluginInstance },
+    { prepareDecisionProviderReload },
+    { evaluateDecisionInRegistry },
+    { setRuntimeConfigSnapshot, clearRuntimeConfigSnapshot },
+    { createAdmittedRunOperatorAuthority },
+    { prepareOperatorModelPolicy },
+    { withOperatorToolGatewayAuthority },
+    { decisionJsonLimits },
+    { isRecord },
+  ] = await Promise.all([
+    import("../src/plugins/registry.js"),
+    import("../src/plugins/loader-records.js"),
+    import("../src/plugins/loader-module-runtime.js"),
+    import("../src/plugins/runtime/index.js"),
+    import("../src/plugins/runtime.js"),
+    import("../src/plugins/plugin-instance-scope.js"),
+    import("../src/decisions/provider-reload.js"),
+    import("../src/decisions/runtime.js"),
+    import("../src/config/runtime-snapshot.js"),
+    import("../src/agents/admitted-run-context.js"),
+    import("../src/agents/operator-model-policy.js"),
+    import("../src/gateway/server-plugin-in-process-authority.js"),
+    import("../src/decisions/validation-common.js"),
+    import("../packages/normalization-core/src/record-coerce.js"),
+  ]);
+  const state = {
+    evidence: "x".repeat(fixture === "small" ? 32 : decisionJsonLimits.maxBytes - 2048),
+  };
+  const batch: DecisionBatch = { state, questions: { truth: { type: "boolean" } } };
+  const inputJsonBytes = Buffer.byteLength(JSON.stringify(batch));
+  const stateEvidenceBytes = Buffer.byteLength(state.evidence);
+  const reported: DecisionBatchResult = {
+    model: "fixture-v1",
+    answers: { truth: { type: "boolean", probabilityTrue: 0.7 } },
+  };
+  const config: OpenClawConfig = {
+    agents: { defaults: { decisionModel: "fixture/fixture-v1" } },
+  };
+  setRuntimeConfigSnapshot(config);
+  const lifetime = new AbortController();
+  const authority = createAdmittedRunOperatorAuthority({
+    canonicalIdentity: null,
+    profileId: "benchmark-operator",
+    scopes: ["operator.write"],
+    grant: decideTurnGrant(["operator.write"]),
+    signal: lifetime.signal,
+    modelPolicy: prepareOperatorModelPolicy({
+      cfg: config,
+      policy: { sourceAgent: "main", allow: ["fixture/fixture-v1"] },
+      manifestPlugins: [],
+    }),
+  });
+  const builder = createPluginRegistry({
+    runtime: createPluginRuntime(),
+    logger: { info() {}, warn() {}, error() {}, debug() {} },
+    activateGlobalSideEffects: false,
+  });
+  const record = createPluginRecord({
+    id: "benchmark-owner",
+    source: "/synthetic/decision-benchmark.ts",
+    origin: "global",
+    enabled: true,
+    configSchema: false,
+    contracts: { decisionProviders: ["fixture"] },
+  });
+  const api = builder.createApi(record, { config });
+  let dispatched = 0;
+  runPluginRegisterSyncInRegistry(
+    (registration) =>
+      registration.registerDecisionProvider({
+        id: "fixture",
+        contractVersion: 1,
+        async evaluate(input, context) {
+          context.signal.throwIfAborted();
+          assert(context.isAdmissible?.());
+          assert.notEqual(input, batch);
+          assert.notEqual(input.state, state);
+          assert(isRecord(input.state));
+          assert.equal(input.state.evidence, state.evidence);
+          assert.deepEqual(input.questions, { truth: { type: "boolean" } });
+          assert(Reflect.set(input.state, "evidence", "provider mutation"));
+          assert(
+            Reflect.set(input.questions, "truth", { type: "choice", criteria: { other: "other" } }),
+          );
+          dispatched++;
+          return { status: "ok", result: reported };
+        },
+      }),
+    api,
+    builder.registry,
+    record.id,
+  );
+  builder.registry.plugins.push(record);
+  setActivePluginRegistry(builder.registry);
+  const instance = getPluginInstance(record);
+  assert(instance);
+  const nativeClone = globalThis.structuredClone;
+  const clones = { calls: 0, stateBearingBatches: 0, questions: 0, results: 0 };
+  let coldClones: typeof clones | undefined;
+  let admittedBatch: unknown;
+  let admittedQuestions: unknown;
+  function observeClone<T>(...args: [T, StructuredSerializeOptions?]): T {
+    clones.calls++;
+    if (args[0] === batch || (admittedBatch !== undefined && args[0] === admittedBatch)) {
+      clones.stateBearingBatches++;
+    }
+    if (admittedQuestions !== undefined && args[0] === admittedQuestions) {
+      clones.questions++;
+    }
+    if (args[0] === reported) {
+      clones.results++;
+    }
+    const result = nativeClone(...args);
+    if (args[0] === batch) {
+      admittedBatch = result;
+      assert(isRecord(result));
+      admittedQuestions = result.questions;
+    }
+    return result;
+  }
+  const timingsMs: number[] = [];
+  const memoryBefore = process.memoryUsage();
+  let peakRssBytes = memoryBefore.rss;
+  const cpuBefore = process.cpuUsage();
+  try {
+    if (mode === "work") {
+      globalThis.structuredClone = observeClone;
+    }
+    for (let index = 0; index < evaluations; index++) {
+      const started = performance.now();
+      const outcome = await withOperatorToolGatewayAuthority(
+        { scopes: ["operator.write"], operatorRunAuthority: authority },
+        () =>
+          evaluateDecisionInRegistry(
+            batch,
+            {
+              purpose: "benchmark",
+              rubricVersion: "1",
+              timeoutMs: 10_000,
+              signal: lifetime.signal,
+              assertCurrent: () => lifetime.signal.throwIfAborted(),
+            },
+            builder.registry,
+            config,
+          ),
+      );
+      timingsMs.push(performance.now() - started);
+      assert.equal(outcome.status, "ok");
+      assert(outcome.status === "ok");
+      assert.deepEqual(outcome.result, {
+        model: "fixture-v1",
+        answers: { truth: { type: "boolean", probabilityTrue: 0.7 } },
+      });
+      assert.notEqual(outcome.result, reported);
+      assert.equal(outcome.provenance.providerId, "fixture");
+      assert.deepEqual(batch.questions, { truth: { type: "boolean" } });
+      assert.equal(
+        state.evidence.length,
+        fixture === "small" ? 32 : decisionJsonLimits.maxBytes - 2048,
+      );
+      peakRssBytes = Math.max(peakRssBytes, process.memoryUsage().rss);
+      if (mode === "work" && index === 0) {
+        coldClones = { ...clones };
+      }
+    }
+  } finally {
+    globalThis.structuredClone = nativeClone;
+    assert.equal(globalThis.structuredClone, nativeClone);
+    prepareDecisionProviderReload(builder.registry, new Set([record.id]));
+    await instance.dispose();
+    lifetime.abort("benchmark settled");
+    clearRuntimeConfigSnapshot();
+  }
+  const cpu = process.cpuUsage(cpuBefore);
+  assert.equal(dispatched, evaluations);
+  const processCpu = process.cpuUsage();
+  return {
+    case: "runtime-v1",
+    fixture,
+    mode,
+    evaluations,
+    validatedOutputs: dispatched,
+    inputJsonBytes,
+    stateEvidenceBytes,
+    questionCount: Object.keys(batch.questions).length,
+    ...(coldClones
+      ? {
+          clones,
+          coldClones,
+          warmClones: {
+            calls: clones.calls - coldClones.calls,
+            stateBearingBatches: clones.stateBearingBatches - coldClones.stateBearingBatches,
+            questions: clones.questions - coldClones.questions,
+            results: clones.results - coldClones.results,
+          },
+        }
+      : {}),
+    firstEvaluationMs: timingsMs[0],
+    warmTimingsMs: timingsMs.slice(1),
+    cpuMs: (cpu.user + cpu.system) / 1000,
+    peakRssBytes,
+    memoryBefore,
+    memoryAfter: process.memoryUsage(),
+    processCpuMs: (processCpu.user + processCpu.system) / 1000,
+    processPeakRssBytes: process.resourceUsage().maxRSS * 1024,
+  };
+}
+
 if (import.meta.main) {
   await runBenchmarkEntrypoint("bench-decision-transport-worker", async () => {
     const requests = parseBenchmarkInteger(process.argv[2] ?? "50", "requests", 2, 1000);
     const workload = process.argv[3] ?? "http";
-    assert(workload === "http" || workload === "conversion", "Unknown benchmark case");
+    assert(["http", "conversion", "runtime-v1"].includes(workload), "Unknown benchmark case");
     const result =
       workload === "http"
         ? await benchmarkDecisionTransport(requests)
-        : await benchmarkDecisionConversion(requests);
+        : workload === "conversion"
+          ? await benchmarkDecisionConversion(requests)
+          : await benchmarkRegisteredV1(
+              requests,
+              process.argv[4] ?? "small",
+              process.argv[5] ?? "cost",
+            );
     console.log(`[bench-decision-transport-result] ${JSON.stringify(result)}`);
   });
 }
