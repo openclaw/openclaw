@@ -79,7 +79,9 @@ function projectThreadPage(
       lastSeenAt: row.lastSeenAt,
       thread: {
         source: entry.source ?? (row.observedFromSession ? "session" : "registry"),
-        observedAt: entry.observedAt ?? (row.observedFromSession ? row.lastSeenAt : undefined),
+        observedAt: row.observedFromSession
+          ? Math.max(row.lastSeenAt, entry.observedAt ?? row.lastSeenAt)
+          : entry.observedAt,
         closed: entry.closed,
         hidden: entry.hidden,
       },

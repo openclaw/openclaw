@@ -232,7 +232,7 @@ describe("runGatewayConversationList", () => {
             entries: [],
             resolve: ({ target, threadId }) =>
               (target === parent && threadId === "77") || target === parent + "/77"
-                ? { target: parent + "/77", threadId: "77" }
+                ? { target: parent + "/77", threadId: "77", observedAt: sessionFirst ? 15 : 25 }
                 : undefined,
           }),
         },
@@ -270,7 +270,7 @@ describe("runGatewayConversationList", () => {
           target: "chat/77",
           label: "Invoices",
           lastSeenAt: 20,
-          thread: { source: "session", observedAt: 20 },
+          thread: { source: "session", observedAt: sessionFirst ? 20 : 25 },
         },
       ]);
     },

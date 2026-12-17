@@ -357,7 +357,11 @@ export async function recordTopicCreation(
   if (owner && creatorUserId !== undefined) {
     const creator = updateTopicMetadata(chatId, threadId, { creatorUserId }, owner, "creation");
     if (origin === "outbound") {
-      await creator.finally(recordDetails);
+      try {
+        await creator;
+      } finally {
+        await recordDetails();
+      }
       return;
     }
     await creator;
