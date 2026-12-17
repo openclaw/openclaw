@@ -8,6 +8,7 @@ import { canRequestCronFailureRepair, resolveFailureAlert } from "./failure-aler
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
+  cronNotificationJob,
   resolveCronNotificationQueueOwner,
   type CronNotificationIntent,
   type CronNotificationRouting,
@@ -51,24 +52,27 @@ async function requestFailureRepair(
 ): Promise<void> {
   const jobId = notification.job.id;
   const currentJob = state.store?.jobs.find((candidate) => candidate.id === jobId);
+  const alertConfig = currentJob && resolveFailureAlert(state, currentJob);
   if (
     !currentJob ||
+    !alertConfig ||
     currentJob.state.lastFailureNotificationId !==
       notification.job.state.lastFailureNotificationId ||
     (notification.job.state.lastRunAtMs !== undefined &&
       (currentJob.state.scheduleActivatedAtMs ?? 0) > notification.job.state.lastRunAtMs) ||
-    !canRequestCronFailureRepair(
-      currentJob,
-      resolveFailureAlert(state, currentJob),
-      notification.terminal === true,
-    )
+    !canRequestCronFailureRepair(currentJob, alertConfig, notification.terminal === true)
   ) {
     return;
   }
+  const fallback = {
+    ...notification.fallback,
+    job: cronNotificationJob(currentJob),
+    route: alertConfig,
+    routing: notification.routing,
+  };
   if (state.handedOver) {
     await dispatchCronNotification(state, {
-      ...notification.fallback,
-      routing: notification.routing,
+      ...fallback,
       skipRepairAfterPost: true,
     });
     return;
@@ -88,10 +92,7 @@ async function requestFailureRepair(
     if (current && current.lastFailureNotificationId !== cycle.notificationId) {
       return;
     }
-    await dispatchCronNotification(state, {
-      ...notification.fallback,
-      routing: notification.routing,
-    });
+    await dispatchCronNotification(state, fallback);
   };
   if (!sessionKey || !cycle.notificationId || !state.deps.runCronFailureRepair) {
     await failed(new Error("Missing failure repair runner, owner session, or notice ID"));

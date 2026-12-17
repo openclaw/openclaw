@@ -244,6 +244,9 @@ describe("cron outcome receipt finalization", () => {
     "best-effort",
     "reschedule",
     "handover-off",
+    "handover-keep",
+    "handover-route",
+    "repair-route",
   ] as const)("honors a changed repair policy before settlement (%s)", async (policy) => {
     const { storePath } = fixtures.makeStorePath();
     const startedAt = Date.now();
@@ -258,8 +261,16 @@ describe("cron outcome receipt finalization", () => {
     job.state.consecutiveErrors = 3;
     await saveCronStore(storePath, { version: 1, jobs: [job] });
     const receipt = claimReceipt(storePath, job, startedAt);
-    const repair = vi.fn(async () => {});
-    const state = createState(storePath, startedAt + 10, { runCronFailureRepair: repair });
+    const repair = vi.fn(async () => {
+      if (policy === "repair-route") {
+        throw new Error("synthetic repair failure");
+      }
+    });
+    const send = vi.fn(async () => {});
+    const state = createState(storePath, startedAt + 10, {
+      runCronFailureRepair: repair,
+      sendCronFailureAlert: send,
+    });
     const settled = createDeferred<{ hadPotentialSideEffects: boolean }>();
     const settlements: Promise<unknown>[] = [];
     await finalizeCompletedCronRunOutcomes(
@@ -274,10 +285,20 @@ describe("cron outcome receipt finalization", () => {
       { onReceiptSettlement: (settlement) => settlements.push(settlement) },
     );
     expect(repair).not.toHaveBeenCalled();
-    if (policy === "handover-off") {
+    if (policy.startsWith("handover-")) {
       handOver(state);
       const replacement = createState(storePath, startedAt + 20);
-      await update(replacement, job.id, { failureAlert: false });
+      if (policy === "handover-off") {
+        await update(replacement, job.id, { failureAlert: false });
+      } else if (policy === "handover-route") {
+        await update(replacement, job.id, {
+          delivery: { mode: "announce", channel: "telegram", to: "synthetic-new-owner" },
+        });
+      }
+    } else if (policy === "repair-route") {
+      await update(state, job.id, {
+        delivery: { mode: "announce", channel: "telegram", to: "synthetic-new-owner" },
+      });
     } else if (policy === "reschedule") {
       await update(state, job.id, {
         schedule: { kind: "at", at: new Date(startedAt + 120_000).toISOString() },
@@ -303,7 +324,21 @@ describe("cron outcome receipt finalization", () => {
     }
     settled.resolve({ hadPotentialSideEffects: false });
     await Promise.all(settlements);
-    expect(repair).toHaveBeenCalledTimes(policy === "keep" ? 1 : 0);
+    expect(repair).toHaveBeenCalledTimes(policy === "keep" || policy === "repair-route" ? 1 : 0);
+    if (policy === "handover-off") {
+      expect(send).not.toHaveBeenCalled();
+    } else if (policy.startsWith("handover-") || policy === "repair-route") {
+      await vi.waitFor(() =>
+        expect(send).toHaveBeenCalledWith(
+          expect.objectContaining({
+            to:
+              policy === "handover-route" || policy === "repair-route"
+                ? "synthetic-new-owner"
+                : "synthetic-owner",
+          }),
+        ),
+      );
+    }
   });
 
   it("keeps a pending alert fallback notice-only before side effects settle", async () => {

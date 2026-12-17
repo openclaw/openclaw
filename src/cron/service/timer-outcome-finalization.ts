@@ -197,17 +197,22 @@ export async function finalizeCompletedCronRunOutcomes(
             const current =
               state.handedOver === true ||
               (!state.stopped && state.lifecycleGeneration === lifecycleGeneration);
-            if (current && settledResult.changed) {
-              applyCronRuntimeRowsToState(state, settledResult.upsertedJobs, [], {
+            if (current) {
+              applyCronRuntimeRowsToState(state, settledResult.settledJobs ?? [], [], {
                 publish: false,
               });
-              noteLoadedCronStoreCommit(state, settlementRevision);
-              publishDurableNextRunChanges({ state, storeJobs: state.store?.jobs ?? [] });
+              if (settledResult.changed) {
+                noteLoadedCronStoreCommit(state, settlementRevision);
+                publishDurableNextRunChanges({ state, storeJobs: state.store?.jobs ?? [] });
+              }
             }
             return current
               ? [
                   ...settledResult.notifications,
-                  ...(hadPotentialSideEffects ? [] : (heldRepairs.get(outcome.jobId) ?? [])),
+                  ...(!hadPotentialSideEffects &&
+                  settledResult.settledJobs?.some((job) => job.id === outcome.jobId)
+                    ? (heldRepairs.get(outcome.jobId) ?? [])
+                    : []),
                 ]
               : [];
           });
