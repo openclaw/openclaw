@@ -791,24 +791,34 @@ describe("Browser panel streaming", () => {
   });
 
   it.each([
-    { target: "host" as const, profile: "openclaw", targetId: "raw-tab-a" },
-    { ...otherRoute, targetId: "other-profile-tab" },
-  ])("keeps an address started while the sign-in status was pending on $profile", async (tab) => {
-    const { controller, host } = setup();
-    host.sessionKey = "agent:main:chat";
-    await start(controller);
-    const request = { id: "request", tab };
-    controller.beginNewTab();
-    controller.setState("urlDraft", "https://example.test/new");
-    await controller.showLogin(request, true);
-    expect(controller.login?.id).toBe("request");
-    expect(controller.loginUnavailable).toBe(false);
-    expect(controller.pendingNewTab).toBe(true);
-    expect(controller.urlDraft).toBe("https://example.test/new");
-    controller.setState("pendingNewTab", false);
-    await controller.showLogin(request);
-    expect(controller.operations.route?.profile).toBe(tab.profile);
-  });
+    { tab: signIn.tab, newTab: true },
+    { tab: { ...otherRoute, profile: "openclaw" }, newTab: false },
+    { tab: { ...otherRoute, targetId: "other-profile-tab" }, newTab: false },
+  ])(
+    "keeps the draft during sign-in on $tab.profile (new tab: $newTab)",
+    async ({ tab, newTab }) => {
+      const { controller, host } = setup();
+      host.sessionKey = "agent:main:chat";
+      if (newTab) {
+        controller.beginNewTab();
+      } else {
+        await start(controller);
+        controller.urlDraftEditing = true;
+      }
+      const request = { id: "request", tab };
+      controller.setState("urlDraft", "https://example.test/new");
+      await controller.showLogin(request, true);
+      expect(controller.login?.id).toBe("request");
+      expect(controller.loginUnavailable).toBe(false);
+      expect(controller.pendingNewTab).toBe(newTab);
+      expect(controller.login?.waitingFor).toBe("address");
+      expect(controller.urlDraft).toBe("https://example.test/new");
+      controller.urlDraftEditing = false;
+      controller.setState("pendingNewTab", false);
+      await controller.showLogin(request);
+      expect(controller.operations.route?.profile).toBe(tab.profile);
+    },
+  );
 
   it.each(["confirmed", "lost reply"])(
     "reconciles the sign-in after an alias close (%s)",
