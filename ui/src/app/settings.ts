@@ -10,6 +10,7 @@ import {
   loadSettings as readSettings,
   loadUiPreferences as readPreferences,
   readSettingsForGateway,
+  settingsKeyForGateway,
   bindUiPreferences as bindPreferences,
   saveSettings as writeSettings,
   type UiSettings,
@@ -67,12 +68,9 @@ const pendingDictationAudio = new Map<string, Map<string, boolean>>();
 let dictationConsent: { scope: string; controller: AbortController } | undefined;
 
 export function reconcileStoredDictationChoice(
-  gatewayUrl: string,
-  event: Pick<StorageEvent, "oldValue" | "newValue">,
+  event: Pick<StorageEvent, "key" | "oldValue" | "newValue">,
 ) {
-  const scope = gatewayCredentialScope(gatewayUrl);
-  const changes = pendingDictationAudio.get(scope);
-  if (!changes) {
+  if (!event.key || !pendingDictationAudio.size) {
     return;
   }
   const profiles = (value: string | null) =>
@@ -81,15 +79,23 @@ export function reconcileStoredDictationChoice(
         asOptionalRecord(safeParseJson(value ?? ""))?.dictationAudioProfiles,
       ),
     );
-  const before = profiles(event.oldValue);
-  const after = profiles(event.newValue);
-  for (const [profile, enabled] of changes) {
-    if (before.has(profile) !== after.has(profile) && (enabled || !after.has(profile))) {
-      changes.delete(profile);
+  let before: Set<string> | undefined;
+  let after: Set<string> | undefined;
+  for (const [scope, changes] of pendingDictationAudio) {
+    if (settingsKeyForGateway(scope) !== event.key) {
+      continue;
     }
-  }
-  if (!changes.size) {
-    pendingDictationAudio.delete(scope);
+    before ??= profiles(event.oldValue);
+    after ??= profiles(event.newValue);
+    for (const [profile, enabled] of changes) {
+      const saved = after.has(profile);
+      if (before.has(profile) !== saved && (enabled || !saved)) {
+        changes.delete(profile);
+      }
+    }
+    if (!changes.size) {
+      pendingDictationAudio.delete(scope);
+    }
   }
 }
 

@@ -10,6 +10,7 @@ import {
   reconcileStoredDictationChoice,
   bindUiPreferences,
   setDictationAudioEnabled,
+  settingsKeyForGateway,
   loadSettings,
   patchSettings,
 } from "./settings.ts";
@@ -170,7 +171,7 @@ it.each(["local save", "other tab"])(
     } else {
       const after = JSON.stringify({ ...JSON.parse(before), talkChimeStart: false });
       localStorage.setItem(settingsKey, after);
-      reconcileStoredDictationChoice(scope, { oldValue: before, newValue: after });
+      reconcileStoredDictationChoice({ key: settingsKey, oldValue: before, newValue: after });
     }
     expect(dictationAudioConsent()).toBeUndefined();
     expect(loadSettings().dictationAudioEnableFailed).toBe(true);
@@ -193,7 +194,7 @@ it("retires a failed disable when another tab saves it before enabling again", (
   const saveInOtherTab = (newValue: string) => {
     const oldValue = localStorage.getItem(settingsKey);
     localStorage.setItem(settingsKey, newValue);
-    reconcileStoredDictationChoice(scope, { oldValue, newValue });
+    reconcileStoredDictationChoice({ key: settingsKey, oldValue, newValue });
   };
   saveInOtherTab(JSON.stringify(stableSettings));
   expect(dictationAudioConsent()).toBeUndefined();
@@ -206,6 +207,45 @@ it("retires a failed disable when another tab saves it before enabling again", (
   });
   setDictationAudioEnabled(false);
 });
+
+it.each([`${scope}/rpc?account=personal`, "wss://personal.example"])(
+  "settles work consent while the active Gateway is %s",
+  (personal) => {
+    const work = `${scope}/rpc?account=work`;
+    const key = settingsKeyForGateway(work);
+    let gateway = work;
+    onTestFinished(bindUiPreferences({ gatewayUrl: () => gateway, refresh: vi.fn() }));
+    setDictationAudioEnabled(true);
+    const enabled = localStorage.getItem(key);
+    if (!enabled) {
+      throw new Error("Expected saved work settings");
+    }
+    const blocked = vi.spyOn(localStorage, "setItem").mockImplementation(() => {
+      throw new Error("Storage full");
+    });
+    try {
+      expect(setDictationAudioEnabled(false).dictationAudioSavePending).toBe(true);
+    } finally {
+      blocked.mockRestore();
+    }
+    gateway = personal;
+    const disabled = JSON.stringify({ ...JSON.parse(enabled), dictationAudioProfiles: [] });
+    for (const newValue of [disabled, enabled]) {
+      const oldValue = localStorage.getItem(key);
+      localStorage.setItem(key, newValue);
+      reconcileStoredDictationChoice({ key, oldValue, newValue });
+      expect(loadSettings().dictationAudioEnabled).toBe(false);
+    }
+    gateway = work;
+    patchSettings({ navWidth: 340 });
+    expect(loadSettings()).toMatchObject({
+      dictationAudioEnabled: true,
+      dictationAudioSavePending: false,
+    });
+    expect(loadSettings(personal).dictationAudioEnabled).toBe(false);
+    setDictationAudioEnabled(false);
+  },
+);
 
 it("never grants or persists a failed opt-in through an unrelated save", () => {
   rememberProfileAppearanceIdentity(scope, "first");
