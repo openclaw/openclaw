@@ -997,7 +997,7 @@ has verified that no live work or required changes remain. The broader
 not establish disposal authority. Put future disposable landing clones under
 `.openclaw/tmp/` to opt into automatic expiry.
 
-Gateway idle cleanup starts at most one removal attempt per minute, including
+Gateway idle cleanup starts at most one removal attempt every four seconds, including
 across archive-triggered sweeps. On Linux, a current or newly observed Btrfs
 commit of at least one second, Btrfs commits totaling at least one second and
 accounting for at least half the time between samples, a one-second delay in the
@@ -1008,10 +1008,12 @@ responsiveness, and sustained host stalls; background PSI-full and short spikes
 alone do not stop reclaim. Scratch checks the same brake before its pass and
 after each paced deletion batch, deferring its remaining slice under pressure so
 capacity eviction can still proceed. Missing kernel
-counters retain the minute pacing. Waiting releases no snapshots and holds no
+counters retain the four-second pacing. Waiting releases no snapshots and holds no
 checkout or session mutation custody; the existing live checks still run after
 the wait. Capacity eviction and explicit single-worktree removal retain their
 existing policies.
+
+Orphan-branch cleanup failures only log a warning. Optional branch scans and Git maintenance skip scratch repositories under `.openclaw/tmp/`. After two passes without progress while actionable failures or deferrals remain, or an hour of backlog growth, the Gateway logs one error naming the top reason.
 
 Cleanup progress and JSON output report `eligibleCount` (removal candidates that passed initial policy and checkout checks), `deferredCount`, and `failedCount`. These are running totals for the current sweep, not a prediction of the next sweep: final authority checks can still defer an eligible removal. Deferred and failed totals count dispositions across all cleanup stages, even when the 64-entry issue detail list is full. The list keeps the first 64 failures and fills any remaining slots with other issues. Protected checkouts contribute to deferred totals. Retiring an orphan record while preserving its files is reported separately in `orphansRetired` and `retiredCheckoutPaths`; it does not count as a successful checkout deletion.
 
@@ -1029,11 +1031,11 @@ A rejected local workspace checkpoint or archive overlay is terminal for automat
 
 If removal reports a pending integration, finish the original `github_publish prepare_pr` or `refresh_base` action before archiving. If it names a file above the 64 MiB workspace result limit, move the file outside the workspace or reduce its size before retrying. Use `openclaw sandbox recover` when the error gives you the command for an eligible guest file.
 
-Missing or corrupt Git objects and permission failures retry after two hours, then four hours, and stop after the third failed attempt. Nested Git repositories stop automatic retries immediately: the outer snapshot cannot preserve the inner repository losslessly. The checkout remains on disk, with its typed refusal reason and attempt count in the existing cleanup receipt. Terminal preservation survives restarts and skips further snapshot work. It does not reclaim the retained disk space.
+Missing or corrupt Git objects and permission failures defer only the checkout that failed; they retry after two hours, then four hours, and stop after the third failed attempt. Nested Git repositories stop automatic retries immediately: the outer snapshot cannot preserve the inner repository losslessly. The checkout remains on disk, with its typed refusal reason and attempt count in the existing cleanup receipt. Terminal preservation survives restarts and skips further snapshot work. It does not reclaim the retained disk space.
 
 Administrators can inspect the preservation reason with `openclaw worktrees list` (or `--json`) and in cleanup job results. Repair missing objects or permissions, or inspect and preserve the inner repository manually, then run `openclaw worktrees gc --retry-deferred`. Explicit retry still requires a complete recovery snapshot; it does not authorize data loss. `worktrees remove --force` also refuses these preservation failures. Owner activity or a new registry lifecycle invalidates the prior receipt.
 
-A missing-object failure pauses further idle snapshots for the shared repository for the rest of that sweep and during the two- or four-hour backoff. After the third failure, only the checkout that failed waits for explicit retry. Siblings can try their own snapshots on the next sweep; a new failure starts that checkout’s own retry count. Pack consolidation independently verifies only the bounded batch it may retire; missing snapshot objects do not force a full repository integrity scan or block healthy packs. Capacity eviction honors recorded backoff and terminal preservation, and refuses removal when snapshot capture fails. No database migration is required.
+A missing-object failure never pauses siblings in the same repository; each checkout keeps its own retry count. Pack consolidation independently verifies only the bounded batch it may retire; missing snapshot objects do not force a full repository integrity scan or block healthy packs. Capacity eviction honors recorded backoff and terminal preservation, and refuses removal when snapshot capture fails. No database migration is required.
 
 Listing and cleanup mark a missing checkout as removed only if its recorded path, activity, and repository identity still match the earlier check. A restore or repository repair that completes during that check preserves the newer live record.
 
@@ -1253,8 +1255,7 @@ Git index/ref locks alone cannot make deleting those bytes safe. The recovery
 path is not an active workspace. Snapshot expiration deletes this retained
 checkout and retires its managed branch once no other checkout or recovery owner
 needs it, so do not continue working there or treat it as permanent storage.
-If branch deletion fails, cleanup records the failure and keeps the registry entry
-for retry. A checkout retired because its Git metadata is missing keeps its branch
+If branch deletion fails, the snapshot still expires and the branch remains. A checkout retired because its Git metadata is missing keeps its branch
 and registry recovery ownership while source files remain, even after the normal
 snapshot retention period.
 
@@ -1407,8 +1408,8 @@ preserve all branch candidates in that repository. Other local branches and
 remote-tracking refs are outside this cleanup's scope.
 
 Cleanup holds the existing allocation lease and revalidates its live authority
-immediately before each native Git deletion. Successful deletion counts appear in
-the worktree log; failures appear in the GC receipt and are retried on a later pass.
+immediately before each native Git deletion. Successful deletions and failures appear
+in the worktree log; a failed branch is retried on a later pass while its repository has records.
 No new persisted cleanup flag is required: existing recovery records protect their
 branches until their recovery obligations expire. Repositories with no remaining
 registry or pending records are not discovered by this sweep.
