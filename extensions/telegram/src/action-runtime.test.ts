@@ -1064,11 +1064,20 @@ describe("Telegram registered action authority and input contracts", () => {
         lastActivityAt: Date.now(),
       },
     });
-    const manager = await createTelegramThreadBindingManager({ cfg, accountId, enableSweeper: false });
+    const manager = await createTelegramThreadBindingManager({
+      cfg,
+      accountId,
+      enableSweeper: false,
+    });
     try {
-      const list = () => prepareTelegramThreadListing({
-        cfg, accountId, agentId: "main", parent: "456", ...directoryContext,
-      });
+      const list = () =>
+        prepareTelegramThreadListing({
+          cfg,
+          accountId,
+          agentId: "main",
+          parent: "456",
+          ...directoryContext,
+        });
       telegram.botToken = "123456:rotated";
       expect((await list()).entries).toMatchObject([{ id: conversationId }]);
       telegram.botToken = "654321:replacement";
@@ -1076,8 +1085,14 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(replacement.entries).toEqual([]);
       expect(replacement.resolve({ target: conversationId })?.source).toBeUndefined();
       expect(manager.getByConversationId(conversationId)?.botUserId).toBe(123456);
-      await updateTopicMetadata(456, 77, { name: "New" },
-        resolveTelegramTopicNameCacheScope({ cfg, accountId }), "edit", "observe");
+      await updateTopicMetadata(
+        456,
+        77,
+        { name: "New" },
+        resolveTelegramTopicNameCacheScope({ cfg, accountId }),
+        "edit",
+        "observe",
+      );
       const fresh = await list();
       expect(fresh.entries).toMatchObject([{ id: conversationId, name: "New" }]);
       expect(fresh.resolve({ target: conversationId })?.source).toBe("observed");
