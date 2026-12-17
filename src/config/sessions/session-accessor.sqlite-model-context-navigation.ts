@@ -168,8 +168,8 @@ export function readCompactedModelContextNavigation(
                     eb.exists(
                       eb
                         .selectFrom("session_transcript_active_events as previous")
-                        .innerJoin("transcript_event_identities as parent", (join) =>
-                          join
+                        .innerJoin("transcript_event_identities as parent", (parentJoin) =>
+                          parentJoin
                             .onRef("parent.session_id", "=", "previous.session_id")
                             .onRef("parent.seq", "=", "previous.event_seq"),
                         )
