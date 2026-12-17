@@ -893,9 +893,24 @@ async function runUnifiedQaSuite(params: {
         resolveQaScenarioRuntimeRoute(scenario, providerMode, params.runParams),
       );
       const runtimeScenarioSet = new Set(runtimeFlowScenarios.map(({ scenario }) => scenario));
-      const ordinaryIsolatedFlowScenarios = isolatedFlowScenarios.filter(
-        (scenario) => !runtimeScenarioSet.has(scenario),
-      );
+      // A cold Gateway restart competes with the other isolated workers' bootstraps.
+      // Reserve the suite budget for this live replay proof, not for all Matrix flows.
+      const replayScenarios: QaSeedScenarioWithSource[] = [];
+      const ordinaryIsolatedFlowScenarios = isolatedFlowScenarios.filter((scenario) => {
+        if (runtimeScenarioSet.has(scenario)) {
+          return false;
+        }
+        if (
+          concurrency > 1 &&
+          params.runParams?.channelDriver === "live" &&
+          channelGroup.channel === "matrix" &&
+          scenario.id === "matrix-stale-sync-replay-dedupe"
+        ) {
+          replayScenarios.push(scenario);
+          return false;
+        }
+        return true;
+      });
       const flowExclusiveKey = channelGroup.exclusiveKey;
       const sharedFlowPartitions = failFast
         ? sharedFlowScenarios.map((scenario) => [scenario])
@@ -933,6 +948,11 @@ async function runUnifiedQaSuite(params: {
           concurrency: 1,
         })),
         ...isolatedFlowPartitions,
+        ...replayScenarios.map((scenario, index) => ({
+          kind: `isolated-replay-${index + 1}`,
+          scenarios: [scenario],
+          concurrency: 1,
+        })),
         ...runtimeFlowScenarios.map(({ runtime, scenario }, index) => ({
           kind: `runtime-${runtime}-${index + 1}`,
           scenarios: [scenario],
@@ -975,7 +995,9 @@ async function runUnifiedQaSuite(params: {
         const task = {
           exclusiveKey: flowExclusiveKey,
           evidenceOwners: [owner],
-          weight: partition.concurrency,
+          weight: partition.kind.startsWith("isolated-replay-")
+            ? concurrency
+            : partition.concurrency,
           run: async () => {
             const unavailableDetails = channelGroup.channel
               ? unavailableChannelCredentialDetails.get(channelGroup.channel)
