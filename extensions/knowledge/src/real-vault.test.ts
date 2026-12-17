@@ -7,7 +7,6 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
-import { sampleVaultRoot } from "./plugin-files.js";
 import { RealVault } from "./real-vault.js";
 import { createKnowledgeService } from "./service.js";
 import {
@@ -15,6 +14,7 @@ import {
   apiFor,
   createVault,
   operatorContext,
+  sampleVaultFixturePath,
   toolContext,
   useTestTempDirs,
 } from "./test-support.js";
@@ -35,7 +35,7 @@ async function fixture() {
   async function partition(relative: any, scope: any, title: any) {
     const target = path.join(root, relative);
     await mkdir(target, { recursive: true });
-    await cp(sampleVaultRoot(), target, { recursive: true });
+    await cp(sampleVaultFixturePath, target, { recursive: true });
     for (const { relativePath: file } of await listDirectoryTreeStrict(target)) {
       if (file.endsWith(".md")) {
         const full = path.join(target, file),

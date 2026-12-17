@@ -2,7 +2,7 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { connections } from "./connections.js";
 import { contract } from "./contract.js";
-import { jsonRoundTrip } from "./test-support.js";
+import { jsonRoundTrip, sampleVaultFixturePath } from "./test-support.js";
 import { SampleVault } from "./vault.js";
 
 const ids = (rows: any[]) => rows.map((r) => r.id);
@@ -15,7 +15,7 @@ const checked = (op: keyof typeof contract.operations, result: any) => {
 };
 
 async function listFixture() {
-  const vault = new SampleVault(),
+  const vault = new SampleVault(sampleVaultFixturePath),
     data = await vault.scan();
   let count = 0;
   vault.scan = async () => {
@@ -121,7 +121,7 @@ it("relationship browse batches deduplicated eligible endpoints in one scan per 
 });
 
 it("connection pages batch only current unambiguous endpoints on the requested page", async () => {
-  const data = await new SampleVault().scan();
+  const data = await new SampleVault(sampleVaultFixturePath).scan();
   const edge = data.records.find((r) => r.kind === "relationship");
   const input = {
     id: edge!.metadata.from!,

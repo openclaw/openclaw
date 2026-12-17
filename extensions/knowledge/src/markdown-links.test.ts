@@ -4,7 +4,7 @@ import { linkSpans, markdown, resolveLinks } from "./markdown-links.js";
 import { effectiveRecord } from "./merge.js";
 import type { Envelope, LoadedRecord } from "./model.js";
 import { recordPath } from "./record-path.js";
-import { afterTest, useTestTempDirs } from "./test-support.js";
+import { afterTest, sampleVaultFixturePath, useTestTempDirs } from "./test-support.js";
 import type { ScanResult } from "./vault.js";
 
 const tempDirs = useTestTempDirs();
@@ -73,9 +73,8 @@ it("shares link extraction with merged projections before their first parse", ()
 it("revalidates unsettled files while reusing links only for unchanged bytes", async () => {
   const { cp, readFile, writeFile } = await import("node:fs/promises");
   const { SampleVault } = await import("./vault.js");
-  const { sampleVaultRoot } = await import("./plugin-files.js");
   const root = tempDirs.make("knowledge-unsettled-links-");
-  await cp(sampleVaultRoot(), root, { recursive: true });
+  await cp(sampleVaultFixturePath, root, { recursive: true });
   const cache: import("./vault.js").ScanCache = {};
   const vault = new SampleVault(root, { visibility: "sample" }, false, undefined, cache);
   vi.spyOn(Date, "now").mockReturnValue(0);
@@ -244,10 +243,9 @@ it("descriptive filenames are safe, Unicode-aware and collision preserving", () 
 it("real scans expose scoped link resolutions and diagnostics without invalidating authored pages; renames rebuild navigation", async () => {
   const { cp, readFile, writeFile, rename } = await import("node:fs/promises");
   const { SampleVault } = await import("./vault.js");
-  const { sampleVaultRoot } = await import("./plugin-files.js");
   const { inspectRecord } = await import("./inspection.js");
   const root = tempDirs.make("knowledge-links-");
-  await cp(sampleVaultRoot(), root, { recursive: true });
+  await cp(sampleVaultFixturePath, root, { recursive: true });
   const file = root + "/people/alex-rivera.md";
   const before = await readFile(file, "utf8");
   await writeFile(

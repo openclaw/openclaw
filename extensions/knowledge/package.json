@@ -42,46 +42,6 @@
         {
           "source": "./ontologies/knowledge-default.yaml",
           "output": "ontologies/knowledge-default.yaml"
-        },
-        {
-          "source": "./fixtures/sample-vault/README.md",
-          "output": "fixtures/sample-vault/README.md"
-        },
-        {
-          "source": "./fixtures/sample-vault/RESOLVER.md",
-          "output": "fixtures/sample-vault/RESOLVER.md"
-        },
-        {
-          "source": "./fixtures/sample-vault/artifacts/planning-meeting.txt",
-          "output": "fixtures/sample-vault/artifacts/planning-meeting.txt"
-        },
-        {
-          "source": "./fixtures/sample-vault/claims/pilot-decision.md",
-          "output": "fixtures/sample-vault/claims/pilot-decision.md"
-        },
-        {
-          "source": "./fixtures/sample-vault/companies/harbor-collective.md",
-          "output": "fixtures/sample-vault/companies/harbor-collective.md"
-        },
-        {
-          "source": "./fixtures/sample-vault/meetings/planning.md",
-          "output": "fixtures/sample-vault/meetings/planning.md"
-        },
-        {
-          "source": "./fixtures/sample-vault/people/alex-rivera.md",
-          "output": "fixtures/sample-vault/people/alex-rivera.md"
-        },
-        {
-          "source": "./fixtures/sample-vault/projects/community-garden.md",
-          "output": "fixtures/sample-vault/projects/community-garden.md"
-        },
-        {
-          "source": "./fixtures/sample-vault/relationships/alex-leads-garden.md",
-          "output": "fixtures/sample-vault/relationships/alex-leads-garden.md"
-        },
-        {
-          "source": "./fixtures/sample-vault/relationships/harbor-supports-garden.md",
-          "output": "fixtures/sample-vault/relationships/harbor-supports-garden.md"
         }
       ]
     },

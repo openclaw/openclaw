@@ -9,6 +9,10 @@ import { featurePrincipal, pinPrincipal, type Partition, type VaultAccess } from
 import { sdkUrls } from "./storage-client.js";
 import { StoreRegistry } from "./store-registry.js";
 
+export const sampleVaultFixturePath = fileURLToPath(
+  new URL("../fixtures/sample-vault", import.meta.url),
+);
+
 type Cleanup = () => unknown;
 const pendingCleanups: Cleanup[] = [];
 

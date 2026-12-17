@@ -219,25 +219,48 @@ describe("runtime postbuild static assets", () => {
     expect(f.read("dist/bundled/session-memory/handler.js")).toBe("export default () => {};\n");
   });
 
-  it("ships the PostgreSQL schema read by the packaged Logbook port descriptor", async () => {
-    const rootDir = createTempDir("openclaw-logbook-port-assets-");
-    const pluginPath = "extensions/logbook";
-    const schemaPath = `${pluginPath}/src/logbook-schema.postgres.sql`;
-    for (const relativePath of [`${pluginPath}/package.json`, schemaPath]) {
-      const destination = path.join(rootDir, relativePath);
-      await fs.mkdir(path.dirname(destination), { recursive: true });
-      await fs.copyFile(path.join(MODULE_ROOT, relativePath), destination);
-    }
-    await fs.mkdir(path.join(rootDir, "dist-runtime/extensions"), { recursive: true });
+  it.each([
+    {
+      plugin: "logbook",
+      asset: "src/logbook-schema.postgres.sql",
+      testFixture: undefined,
+    },
+    {
+      plugin: "knowledge",
+      asset: "ontologies/knowledge-default.yaml",
+      testFixture: "fixtures/sample-vault",
+    },
+  ])(
+    "ships the $plugin runtime asset without test fixtures",
+    async ({ plugin, asset, testFixture }) => {
+      const rootDir = createTempDir("openclaw-plugin-static-assets-");
+      const pluginPath = `extensions/${plugin}`;
+      const assetPath = path.join(pluginPath, asset);
+      for (const relativePath of [path.join(pluginPath, "package.json"), assetPath]) {
+        const destination = path.join(rootDir, relativePath);
+        await fs.mkdir(path.dirname(destination), { recursive: true });
+        await fs.copyFile(path.join(MODULE_ROOT, relativePath), destination);
+      }
+      if (testFixture) {
+        const fixturePath = path.join(pluginPath, testFixture);
+        await fs.cp(path.join(MODULE_ROOT, fixturePath), path.join(rootDir, fixturePath), {
+          recursive: true,
+        });
+      }
+      await fs.mkdir(path.join(rootDir, "dist-runtime/extensions"), { recursive: true });
 
-    copyStaticExtensionAssets({ rootDir });
-    copyStaticExtensionAssetsToRuntimeOverlay({ rootDir });
+      copyStaticExtensionAssets({ rootDir });
+      copyStaticExtensionAssetsToRuntimeOverlay({ rootDir });
 
-    const schema = await readText(MODULE_ROOT, schemaPath);
-    for (const outputRoot of ["dist", "dist-runtime"]) {
-      await expect(readText(rootDir, path.join(outputRoot, schemaPath))).resolves.toBe(schema);
-    }
-  });
+      const source = await readText(MODULE_ROOT, assetPath);
+      for (const outputRoot of ["dist", "dist-runtime"]) {
+        await expect(readText(rootDir, path.join(outputRoot, assetPath))).resolves.toBe(source);
+        if (testFixture) {
+          await expectPathMissing(path.join(rootDir, outputRoot, pluginPath, testFixture));
+        }
+      }
+    },
+  );
 
   it.each([
     { name: "normal root build", params: {}, included: false },

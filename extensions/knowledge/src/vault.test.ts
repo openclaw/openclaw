@@ -5,14 +5,13 @@ import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { inspectRecord, inspectOntology } from "./inspection.js";
-import { sampleVaultRoot } from "./plugin-files.js";
-import { useTestTempDirs } from "./test-support.js";
+import { sampleVaultFixturePath, useTestTempDirs } from "./test-support.js";
 import { SampleVault, digest } from "./vault.js";
 
 const tempDirs = useTestTempDirs();
 async function fixture() {
   const root = tempDirs.make("knowledge-test-");
-  await cp(sampleVaultRoot(), root, { recursive: true });
+  await cp(sampleVaultFixturePath, root, { recursive: true });
   await mkdir(path.join(root, "notes"), { recursive: true });
 
   return { root, vault: new SampleVault(root) };
@@ -29,8 +28,8 @@ async function hashes(root: any) {
   return found;
 }
 it("representative vault: records, ontology, diagnostics, citations, and zero writes", async () => {
-  const before = await hashes(sampleVaultRoot()),
-    vault = new SampleVault(),
+  const before = await hashes(sampleVaultFixturePath),
+    vault = new SampleVault(sampleVaultFixturePath),
     data = await vault.scan();
   expect(data.records.length).toBe(7);
   expect(data.records.filter((r) => r.valid).length).toBe(7);
@@ -43,7 +42,7 @@ it("representative vault: records, ontology, diagnostics, citations, and zero wr
   expect(result.references.some((r) => r.id === "sample_person_alex")).toBeTruthy();
   const inspected = await inspectRecord(vault, { id: "sample_claim_pilot" });
   expect(Check(contract.operations.record_detail.output, inspected)).toBe(true);
-  expect(await hashes(sampleVaultRoot())).toStrictEqual(before);
+  expect(await hashes(sampleVaultFixturePath)).toStrictEqual(before);
 });
 it.each(["München", "Mu\u0308nchen"])("lists canonical %s titles", async (title) => {
   const { root, vault } = await fixture();

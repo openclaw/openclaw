@@ -33,14 +33,14 @@ separately. The report lists the largest contributors by entry count and adds th
 totals to the GitHub step summary.
 
 Published 2026.9.3–2026.9.8 updaters freeze caps of **50,000 entries / 1 GiB**. The release budgets
-are **48,094 entries / 900 MiB**. The 94-entry allowance retains the required OpenAI SDK 7.68.0
-distribution and its streamed function-argument citation fix. The entry budget reserves 1,906
-entries below the shipped cap for npm-version, hoisting, and optional-dependency variance.
-The byte budget keeps roughly 12% in reserve for changes such as native prebuild selection.
+are **48,000 entries / 900 MiB**. The entry budget reserves 2,000 entries below the shipped cap
+for npm-version, hoisting, and per-platform optional-dependency variance. The byte budget keeps
+roughly 12% in reserve for changes such as native prebuild selection.
 
 Compatibility facades exclude imports used only by read-only update status commands. Shared
 updater requirements, native runtime files, and every recorded release’s qualification metadata
 remain intact. Old status-only generated facades are removed when the build is refreshed.
+The Knowledge package includes its default ontology but leaves the sample vault in source for tests.
 
 The CI published-driver update cell, which runs on scheduled main validation,
 applies the same budget to the tree its published driver installed. That driver

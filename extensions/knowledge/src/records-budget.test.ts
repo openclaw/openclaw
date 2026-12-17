@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { hostJsonBoundary } from "./host-json-test-support.js";
 import type { LoadedRecord } from "./model.js";
+import { sampleVaultFixturePath } from "./test-support.js";
 import { SampleVault } from "./vault.js";
 const isHostJson = hostJsonBoundary();
 it("real host JSON boundary is checked", async () => {
@@ -19,7 +20,7 @@ const evidenceList = (count: number, quote = "") =>
     ...(quote ? { quote } : {}),
   }));
 async function fixture(count: any, evidenceCount: any, body: any, quote = "") {
-  const vault = new SampleVault(),
+  const vault = new SampleVault(sampleVaultFixturePath),
     data = await vault.scan();
   const template = data.records.find((r) => r.id === "sample_claim_pilot");
   const evidence = evidenceList(evidenceCount, quote);
@@ -91,7 +92,7 @@ it("single oversized Browse claim retains a clickable summary and attribution un
   expect(last.records[0].id).not.toBe(first.records[0].id);
 });
 it("relationship endpoint payload participates in the Browse budget", async () => {
-  const vault = new SampleVault(),
+  const vault = new SampleVault(sampleVaultFixturePath),
     data = await vault.scan();
   vault.scan = async () => data;
   const endpoints = data.records.filter((r) => r.kind === "page").slice(0, 2);

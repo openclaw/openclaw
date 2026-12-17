@@ -6,8 +6,7 @@ import { expect, it } from "vitest";
 import { contract } from "./contract.js";
 import { loadVocabulary } from "./inspection-client.js";
 import { inspectRecord, inspectOntology, RECORD_RESPONSE_BYTES } from "./inspection.js";
-import { sampleVaultRoot } from "./plugin-files.js";
-import { useTestTempDirs, jsonRoundTrip } from "./test-support.js";
+import { useTestTempDirs, jsonRoundTrip, sampleVaultFixturePath } from "./test-support.js";
 import { SampleVault } from "./vault.js";
 
 const tempDirs = useTestTempDirs();
@@ -26,12 +25,12 @@ const checked = (operation: keyof typeof contract.operations, result: any) => {
 async function fixture() {
   const root = tempDirs.make("knowledge-inspection-");
 
-  await cp(sampleVaultRoot(), root, { recursive: true });
+  await cp(sampleVaultFixturePath, root, { recursive: true });
   return { root, vault: new SampleVault(root) };
 }
 
 it("record defaults return content once and compact metadata without evidence", async () => {
-  const vault = new SampleVault(),
+  const vault = new SampleVault(sampleVaultFixturePath),
     result = checked("record_detail", await inspectRecord(vault, { id: "sample_claim_pilot" }));
   expect(result.record.body).toBeTruthy();
   expect(result.record.raw).toBe(undefined);
@@ -94,7 +93,7 @@ it("record text and raw pages reassemble the exact observed content within the b
 });
 
 it("evidence budgets disclose truncation; references are paginated separately", async () => {
-  const vault = new SampleVault();
+  const vault = new SampleVault(sampleVaultFixturePath);
   const small = checked(
     "record_detail",
     await inspectRecord(vault, {
@@ -130,7 +129,7 @@ it("evidence budgets disclose truncation; references are paginated separately", 
 });
 
 it("ontology catalog is concise; definition detail is structured and filtered", async () => {
-  const vault = new SampleVault(),
+  const vault = new SampleVault(sampleVaultFixturePath),
     result = checked("ontology", await inspectOntology(vault, {}));
   expect(result.total).toBe(38);
   expect(result.definitions.length).toBe(38);
@@ -158,7 +157,7 @@ it("ontology catalog is concise; definition detail is structured and filtered", 
 });
 
 it("ontology definition pages are exhaustive and JSON-safe; the UI follows all pages", async () => {
-  const vault = new SampleVault();
+  const vault = new SampleVault(sampleVaultFixturePath);
   let offset = 0;
   const names = [];
   do {
@@ -243,7 +242,7 @@ it("inspection inputs reject invalid budgets and authority selectors", () => {
 });
 
 it("byte-bounded evidence pages preserve every locator and make progress", async () => {
-  const vault = new SampleVault(),
+  const vault = new SampleVault(sampleVaultFixturePath),
     detail = await vault.detail("sample_claim_pilot");
   const evidence = Array.from({ length: 30 }, (_, i) => ({
     ...detail.evidence[0],

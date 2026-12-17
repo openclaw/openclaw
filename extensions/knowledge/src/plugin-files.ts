@@ -19,5 +19,3 @@ export function usePluginFilesLocation(next: PluginFilesLocation): void {
 export const pluginFilesLocation = (): PluginFilesLocation => location;
 
 export const ontologyRoot = (): string => path.join(location.root, "ontologies");
-
-export const sampleVaultRoot = (): string => path.join(location.root, "fixtures", "sample-vault");

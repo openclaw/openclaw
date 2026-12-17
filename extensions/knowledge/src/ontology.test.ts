@@ -7,8 +7,8 @@ import { stringify } from "yaml";
 import { contract } from "./contract.js";
 import { inspectOntology } from "./inspection.js";
 import { parseOntology, resolveOntology, expandTypes, inferType } from "./ontology.js";
-import { pluginFilesLocation, sampleVaultRoot, usePluginFilesLocation } from "./plugin-files.js";
-import { useTestTempDirs, defaultOrder } from "./test-support.js";
+import { pluginFilesLocation, usePluginFilesLocation } from "./plugin-files.js";
+import { useTestTempDirs, defaultOrder, sampleVaultFixturePath } from "./test-support.js";
 import { SampleVault, digest } from "./vault.js";
 
 const tempDirs = useTestTempDirs();
@@ -52,7 +52,7 @@ function resolve(...manifests: any[]) {
 }
 async function fixture() {
   const root = tempDirs.make("knowledge-ontology-");
-  await cp(sampleVaultRoot(), root, { recursive: true });
+  await cp(sampleVaultFixturePath, root, { recursive: true });
   await mkdir(path.join(root, "notes"), { recursive: true });
 
   return { root, vault: new SampleVault(root) };

@@ -35,7 +35,6 @@ import {
   type OntologySource,
 } from "./ontology.js";
 import { documentLinkReader } from "./page-citations.js";
-import { sampleVaultRoot } from "./plugin-files.js";
 import { REMEMBER_EXCERPT_MAX_BYTES } from "./remember-contract.js";
 import { eligible } from "./retrieval.js";
 import {
@@ -247,7 +246,7 @@ export type Overlay = {
 
 export class VaultScanner {
   constructor(
-    protected readonly root = sampleVaultRoot(),
+    protected readonly root: string,
     private readonly scope: Scope = { visibility: "sample" },
     private readonly empty = false,
     private readonly observe?: (
