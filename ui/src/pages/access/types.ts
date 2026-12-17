@@ -85,6 +85,12 @@ type RoleSandboxReadiness =
       doctorBuilds: boolean;
     };
 
+export type GuestCodeModeAgent =
+  | { agentId: string; reason: "node_executor"; quickjsUnavailable?: string }
+  | { agentId: string; reason: "quickjs_unavailable"; detail: string };
+
+type RoleCodeModeReadiness = { ready: true } | { ready: false; agents: GuestCodeModeAgent[] };
+
 export type Role = { name: string; requiresSandbox: boolean } & (
   | { defined: false }
   | {
@@ -94,6 +100,7 @@ export type Role = { name: string; requiresSandbox: boolean } & (
       invitedPermission?: "read-only" | "guarded" | "workspace" | "full";
       admin: boolean;
       sandbox?: RoleSandboxReadiness;
+      codeMode?: RoleCodeModeReadiness;
     }
 );
 

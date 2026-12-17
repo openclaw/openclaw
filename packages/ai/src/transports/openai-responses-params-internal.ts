@@ -206,6 +206,14 @@ export function prepareCompactedInput(
   };
 }
 
+export function resolveResponsesMaxTokens(
+  model: Model,
+  options?: Pick<OpenAIResponsesOptions, "maxTokens">,
+) {
+  const limit = options?.maxTokens || model.maxTokens;
+  return limit ? clampMaxTokensToModel(model, Math.max(limit, 16)) : undefined;
+}
+
 export function buildOpenAIResponsesParams(
   model: Model,
   context: Context,
@@ -279,9 +287,9 @@ export function buildOpenAIResponsesParams(
     ...(instructions ? { instructions } : {}),
     ...(metadata ? { metadata } : {}),
   };
-  const effectiveMaxTokens = options?.maxTokens || model.maxTokens;
-  if (effectiveMaxTokens) {
-    params.max_output_tokens = clampMaxTokensToModel(model, Math.max(effectiveMaxTokens, 16));
+  const maxOutputTokens = resolveResponsesMaxTokens(model, options);
+  if (maxOutputTokens !== undefined) {
+    params.max_output_tokens = maxOutputTokens;
   }
   if (options?.temperature !== undefined && supportsOpenAITemperature(model)) {
     params.temperature = options.temperature;

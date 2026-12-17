@@ -1365,12 +1365,16 @@ describe("session tool surface", () => {
       await persistSessionSystemPrompt(fixture.state, (type, data) =>
         sessionManager.appendCustomEntryAsync(type, data),
       );
-      const flush = (currentLean: boolean) =>
-        searchFlush(sessionManager, searchAttempt(currentLean));
+      const flush = (currentLean: boolean, supportsTools = true) =>
+        searchFlush(sessionManager, {
+          ...searchAttempt(currentLean),
+          model: { ...searchModel, compat: { ...searchModel.compat, supportsTools } },
+        });
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
       fixture.reload();
       expect(flush(lean)?.memoryFlushPin.prefix).toBe("Base.");
       expect(flush(!lean)).toBeUndefined();
+      expect(flush(lean, false)).toBeUndefined();
     },
   );
 
