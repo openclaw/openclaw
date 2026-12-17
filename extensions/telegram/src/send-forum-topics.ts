@@ -1,4 +1,5 @@
 import { recordChannelActivity } from "openclaw/plugin-sdk/channel-activity-runtime";
+import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import {
   recordSessionMetaFromInbound,
@@ -249,7 +250,7 @@ async function requestTopicMutation<T>(
       return send();
     }, method);
   } catch (error) {
-    if (!dispatched || isTelegramClientRejection(error) || isSafeToRetrySendError(error)) {
+    if (!dispatched || error instanceof PlatformMessageNotDispatchedError || isTelegramClientRejection(error) || isSafeToRetrySendError(error)) {
       throw error;
     }
     const operation = method === "createForumTopic" ? "creation" : "deletion";
