@@ -46,6 +46,10 @@ Select the [Decision model](/concepts/decision-models) explicitly:
 }
 ```
 
+Nace retired Drex Max v1.1 on 2026-11-25. If a config still selects
+`nace/drex-max-v1.1`, run `openclaw doctor --fix` to replace it with
+`nace/drex-max-v2`. Until then, that selection returns `unsupported-input`.
+
 ## Supported decisions
 
 Use `decision_evaluate` with `contractVersion: 2`, or an owned plugin operation
