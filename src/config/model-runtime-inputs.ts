@@ -4,7 +4,10 @@ import { resolveNativeModelPrimary } from "../agents/agent-scope-config.js";
 import { hasConfiguredProviderModelRef } from "../agents/configured-provider-model.js";
 import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
-import { resolveConfiguredSubagentSpawnModelSelection } from "../agents/model-selection-config.js";
+import {
+  resolveConfiguredSubagentSpawnModelSelection,
+  resolveSubagentSpawnModelSelection,
+} from "../agents/model-selection-config.js";
 import {
   resolvePreparedModelFallbackRefs,
   resolveFallbackModelSelection,
@@ -94,13 +97,12 @@ function modelTargets(cfg: OpenClawConfig, agentId?: string) {
   const native = agentId
     ? resolveNativeModelPrimary(cfg, agentId)
     : resolveAgentModelPrimaryValue(cfg.agents?.defaults?.model);
-  const spawn = agentId
-    ? resolveConfiguredSubagentSpawnModelSelection({
-        cfg,
-        agentId,
-        defaultProvider: primary?.provider ?? DEFAULT_PROVIDER,
-      })
-    : undefined;
+  const spawn =
+    agentId && primary
+      ? resolveSubagentSpawnModelSelection({ cfg, agentId }).model
+      : agentId
+        ? resolveConfiguredSubagentSpawnModelSelection({ cfg, agentId })
+        : undefined;
   const utility = readUtilityModelSetting(cfg, agentId);
   const fallbacks = resolvePreparedModelFallbackRefs(cfg, agentId);
   const utilityRefs = utility.kind === "disabled" ? [] : utility.fallbacks;
@@ -163,13 +165,13 @@ function declaredUtilityTargets(cfg: OpenClawConfig, agentId?: string) {
         const raw = `${provider}/${id.trim()}`;
         if (!hasConfiguredProviderModelRef(cfg, raw, true)) {
           targets.push(
-            resolveSimpleCompletionRef({
+            resolveUtilityRefs({
               cfg,
               agentId,
-              defaultProvider: provider,
-              raw,
-              manifestPlugins: snapshot,
-            }).resolved?.ref,
+              raws: [raw],
+              plugins: snapshot?.plugins,
+              providerFallback: provider,
+            })[0]?.resolved?.ref,
           );
         }
       }

@@ -231,25 +231,28 @@ it.each(["native", "explicit", "automatic"] as const)(
   },
 );
 
-it("refreshes the expanded model selected for a subagent spawn", () => {
-  const config = (alias: string): OpenClawConfig => ({
-    agents: {
-      defaults: { model: "audit/one" },
-      entries: {
-        worker: {
-          subagents: { model: "quick" },
-          models: { "audit/backup": { alias: "quick" }, "audit/alternate": { alias } },
+it.each(["configured", "inherited"] as const)(
+  "refreshes the expanded model for a %s subagent spawn",
+  (mode) => {
+    const config = (alias: string): OpenClawConfig => ({
+      agents: {
+        defaults: { model: mode === "inherited" ? "quick" : "audit/one" },
+        entries: {
+          worker: {
+            ...(mode === "configured" ? { subagents: { model: "quick" } } : {}),
+            models: { "audit/backup": { alias: "quick" }, "audit/alternate": { alias } },
+          },
         },
       },
-    },
-  });
-  const before = config("backup");
-  const after = config("other");
-  for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
-    expect(reload.refreshContextWindows).toBe(true);
-    expect(reload.scope.preservePluginGenerations).not.toBe(true);
-  }
-});
+    });
+    const before = config("backup");
+    const after = config("other");
+    for (const reload of [prepareReload(before, after), prepareReload(after, before)]) {
+      expect(reload.refreshContextWindows).toBe(true);
+      expect(reload.scope.preservePluginGenerations).not.toBe(true);
+    }
+  },
+);
 
 it.each(["fixture/main", "another/main"])(
   "checks provider-declared session routes with primary %s",
@@ -268,7 +271,10 @@ it.each(["fixture/main", "another/main"])(
         entries: {
           worker: {
             ...(disabled ? { utilityModel: "" } : {}),
-            models: { "fixture/backup": { alias } },
+            models: {
+              "fixture/backup": { alias },
+              ...(primary === "another/main" ? { backup: { alias: "" } } : {}),
+            },
           },
         },
       },
