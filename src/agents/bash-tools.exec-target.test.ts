@@ -182,6 +182,11 @@ describe("SSH machine selection", () => {
     const list = async () => (await tool.execute("lookup", lookup)).content;
     expect(await list()).toEqual([{ type: "text", text: "Saved SSH machines: []" }]);
     machines.Cedar = lab;
+    for (const target of [{ host: "gateway" }, { node: "desk" }]) {
+      await expect(
+        tool.execute("conflict", { machine: "Cedar", command: "exit 99", ...target }),
+      ).rejects.toThrow("Use machine without host or node.");
+    }
     expect(await list()).toEqual([{ type: "text", text: 'Saved SSH machines: ["Cedar"]' }]);
     delete machines.Cedar;
     machines.Pine = lab;

@@ -139,7 +139,7 @@ The baseline ask mode is derived from `tools.exec.mode` and host approvals. For 
 </ParamField>
 
 <ParamField path="machine" type="string">
-Run one foreground command on a [saved SSH machine](/nodes/node-exec#ssh-machines). Use the exact name, such as `Lab`. Omit `host` and `node`.
+Run one foreground command on a [saved SSH machine](/nodes/node-exec#ssh-machines). Use the exact name, such as `Lab`. Omit `node` and leave `host` unset or set to `auto`. Selecting a specific host or node conflicts with the machine.
 An unknown name returns the available names without running the command.
 </ParamField>
 

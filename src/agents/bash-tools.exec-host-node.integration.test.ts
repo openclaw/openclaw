@@ -359,7 +359,7 @@ it("asks once for the named SSH machine without using a paired device or its gra
   });
   resolveDecision({ decision: "deny" });
   await expect(
-    tool.execute("remote", { machine: "lab", command: request.command }),
+    tool.execute("remote", { machine: "lab", host: "auto", command: request.command }),
   ).rejects.toThrow("exec denied: user-denied");
   expect(rpc.mock.calls.map(([method]) => method)).toEqual([
     "exec.approval.request",

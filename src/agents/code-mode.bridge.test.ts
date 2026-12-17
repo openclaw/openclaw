@@ -80,11 +80,15 @@ it.each([false, true])("exec timing/detachment (%s)", async (awaitResults) => {
       await exec({ command: "default" }),
       await exec({ command: "explicit", yieldMs: 4_000 }),
       await exec({ command: "background", background: true }),
+      await exec({ action: "list_machines" }),
+      await exec({ command: "hostname", machine: "Lab" }),
     ];`);
   expectCompleted(details, [
     { command: "default", ...(awaitResults ? { awaitResults: true } : { yieldMs: 9_500 }) },
     { command: "explicit", yieldMs: 4_000, ...(awaitResults ? { awaitResults: true } : {}) },
     { command: "background", background: true },
+    { action: "list_machines", ...(awaitResults ? { awaitResults: true } : {}) },
+    { command: "hostname", machine: "Lab", ...(awaitResults ? { awaitResults: true } : {}) },
   ]);
 });
 

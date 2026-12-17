@@ -392,6 +392,8 @@ export async function runBridgeRequest(params: {
           binding.input?.includes("yieldMs") === true &&
           isRecord(input) &&
           input.background !== true &&
+          input.machine === undefined &&
+          input.action !== "list_machines" &&
           input.yieldMs === undefined
         ) {
           input = {

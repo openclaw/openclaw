@@ -83,12 +83,18 @@ const baseExecSchema = Type.Object({
   ),
 });
 
-export const execSchema = Type.Object({
-  action: optionalStringEnum(["run", "list_machines"] as const),
-  machine: Type.Optional(Type.String()),
-  ...baseExecSchema.properties,
-  command: Type.Optional(baseExecSchema.properties.command),
-});
+export const execSchema = Type.Object(
+  {
+    action: optionalStringEnum(["run", "list_machines"] as const),
+    machine: Type.Optional(Type.String()),
+    ...baseExecSchema.properties,
+    command: Type.Optional(baseExecSchema.properties.command),
+  },
+  {
+    if: { required: ["action"], properties: { action: { const: "list_machines" } } },
+    else: { required: ["command"] },
+  },
+);
 
 export function createExecSchema(defaults?: ExecTargetDefaults) {
   return execSchemas(defaults).standard;
