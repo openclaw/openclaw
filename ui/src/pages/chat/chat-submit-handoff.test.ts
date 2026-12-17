@@ -215,8 +215,8 @@ describe("chat submission handoff", () => {
     expect(findChatSendPayload(host)).not.toHaveProperty("queueMode");
   });
 
-  it.each(["server", "reconnect"] as const)(
-    "queues by default while an earlier message waits for %s",
+  it.each(["server", "reconnect", "startup"] as const)(
+    "keeps ordinary sends separate from explicit Steer during %s",
     (source) => {
       const host = createTestPageState(makeChatHost({ chatRunId: "active-run" }));
       host.chatEffectiveQueueMode = "steer";
@@ -237,6 +237,10 @@ describe("chat submission handoff", () => {
             },
           ],
         });
+      } else if (source === "startup") {
+        host.chatRunId = null;
+        host.currentSessionId = null;
+        host.chatLoading = true;
       } else {
         host.chatQueue = [
           {
@@ -248,7 +252,9 @@ describe("chat submission handoff", () => {
           },
         ];
       }
-      expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe("followup");
+      expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe(
+        source === "startup" ? undefined : "followup",
+      );
       host.settings.chatFollowUpMode = "steer";
       expect(resolveChatPaneFollowUpMode(host, undefined, config)).toBe("steer");
     },

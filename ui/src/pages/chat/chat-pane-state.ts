@@ -15,11 +15,12 @@ import type {
   SessionRowObservation,
 } from "../../lib/sessions/session-capability.ts";
 import { chatGoalResumeBusy } from "./chat-goals.ts";
-import { getChatHistoryLoadState } from "./chat-history-state.ts";
+import { getChatHistoryLoadState, isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { chatSendPendingReason } from "./chat-send-support.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import type { ChatProps } from "./chat-view.tsx";
+import { hasDirectSessionRun } from "./run-lifecycle.ts";
 
 registerChatSessionEnglish();
 registerChatComposerEnglish();
@@ -235,10 +236,14 @@ export function resolveChatPaneFollowUpMode(
       sessionMode: state.chatQueueModeOverride,
     }),
   );
-  return mode === "steer" &&
-    !state.settings.chatFollowUpMode &&
-    (state.chatQueue.some((item) => item.sendState !== "failed") ||
-      getChatPendingInputs(state)?.queuedCount)
+  if (mode !== "steer" || state.settings.chatFollowUpMode) {
+    return mode;
+  }
+  if (isInitialChatHistoryUnavailable(state) && !hasDirectSessionRun(state)) {
+    return undefined;
+  }
+  return state.chatQueue.some((item) => item.sendState !== "failed") ||
+    getChatPendingInputs(state)?.queuedCount
     ? "followup"
     : mode;
 }
