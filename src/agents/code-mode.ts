@@ -9,10 +9,13 @@ import { getAgentToolAssistantTurnId } from "../../packages/agent-core/src/tool-
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../infra/map-size.js";
 import { truncateUtf8Prefix, truncateUtf8Suffix } from "../utils/utf8-truncate.js";
-import { finalizeAgentToolAvailability } from "./agent-tool-availability.js";
+import {
+  finalizeAgentToolAvailability,
+  isAgentToolExecutionAvailable,
+} from "./agent-tool-availability.js";
 import type { HookContext } from "./agent-tools.before-tool-call.js";
 import { CODE_MODE_NODES_TOOL_ID, isCodeModeSwarmAvailable } from "./code-mode-bridge.js";
-import type { CodeModeCatalogBinding } from "./code-mode-catalog.js";
+import type { CodeModeConfig } from "./code-mode-config.types.js";
 import {
   CODE_MODE_EXEC_TOOL_NAME,
   CODE_MODE_WAIT_TOOL_NAME,
@@ -32,6 +35,7 @@ import { markCodeModePermissionChangeResult } from "./code-mode-permission-chang
 import { getPreparedCodeModeCatalogBindings } from "./code-mode-prepared-catalog.js";
 import {
   isCodeModeEngagedForModel,
+  projectCodeModeExecBudget,
   readCode,
   readRunId,
   resolveCodeModeConfig,
@@ -43,7 +47,12 @@ import { executionTitleSchema } from "./schema/typebox.js";
 import { isCoreCodingSurfaceToolName } from "./tool-catalog.js";
 import { describeRequiredHumanActionTool } from "./tool-description-presets.js";
 import { resolveToolResultBudget } from "./tool-result-limits.js";
-import { applyToolCatalogCompaction, isDirectVisibleCatalogTool } from "./tool-search-catalog.js";
+import {
+  applyToolCatalogCompaction,
+  isDirectVisibleCatalogTool,
+  toolSearchCatalogInputHint,
+  toolSearchCatalogOutputHint,
+} from "./tool-search-catalog.js";
 import { getToolSearchCatalogDescriptors } from "./tool-search-prepared-catalog.js";
 import {
   TOOL_CALL_RAW_TOOL_NAME,
@@ -123,64 +132,90 @@ function renderCodeModeCatalogIndex(lines: readonly string[], total: number): st
 }
 
 function formatCodeModeCatalogIndex(
-  bindings: readonly CodeModeCatalogBinding[],
+  bindings: ReturnType<typeof getPreparedCodeModeCatalogBindings>,
   usageRanking?: ToolUsageRankingSnapshot,
 ): string {
-  const priority = (entry: CodeModeCatalogBinding) =>
-    entry.id === `openclaw:core:${entry.name}` &&
-    (isCoreCodingSurfaceToolName(entry.name) ||
-      entry.name === AUTOMATIONS_TOOL_NAME ||
-      entry.name === "progress_card")
-      ? 0
-      : entry.output
-        ? 1
-        : 2;
-  const rows = bindings
-    .toSorted((a, b) => priority(a) - priority(b) || a.callableName.localeCompare(b.callableName))
-    .map((entry) => ({
-      id: entry.id,
-      line: `- ${entry.callableName} ${entry.input ?? "unknown"} -> ${entry.output ?? "?"}`,
-      pinned: priority(entry) === 0,
-    }));
-  const lines = rows.map((row) => row.line);
-  if (lines.length === 0) {
+  if (bindings.length === 0) {
     return "";
   }
-  const fullIndex = renderCodeModeCatalogIndex(lines, lines.length);
-  if (fullIndex.length <= MAX_CODE_MODE_CATALOG_INDEX_CHARS) {
-    return fullIndex;
+  const rows = bindings
+    .map(({ entry, callableName }) => {
+      const pinned =
+        entry.id === `openclaw:core:${entry.name}` &&
+        (isCoreCodingSurfaceToolName(entry.name) ||
+          entry.name === AUTOMATIONS_TOOL_NAME ||
+          entry.name === "progress_card");
+      const output = pinned ? undefined : toolSearchCatalogOutputHint(entry);
+      let line: string | undefined;
+      return {
+        id: entry.id,
+        callableName,
+        pinned,
+        priority: pinned ? 0 : output ? 1 : 2,
+        minLineChars: `- ${callableName}  -> ${output ?? "?"}`.length,
+        get line() {
+          return (line ??= `- ${callableName} ${toolSearchCatalogInputHint(entry)} -> ${(pinned ? toolSearchCatalogOutputHint(entry) : output) ?? "?"}`);
+        },
+      };
+    })
+    .toSorted((a, b) => a.priority - b.priority || a.callableName.localeCompare(b.callableName));
+  const overheadChars = (included: number) =>
+    CODE_MODE_CATALOG_INDEX_HEADING.length +
+    2 +
+    codeModeCatalogIndexFooter(included, rows.length).length;
+  const full: string[] = [];
+  let fullChars = overheadChars(rows.length);
+  for (const row of rows) {
+    if (fullChars + 1 + row.minLineChars > MAX_CODE_MODE_CATALOG_INDEX_CHARS) {
+      break;
+    }
+    fullChars += 1 + row.line.length;
+    if (fullChars > MAX_CODE_MODE_CATALOG_INDEX_CHARS) {
+      break;
+    }
+    full.push(row.line);
+  }
+  if (full.length === rows.length) {
+    return renderCodeModeCatalogIndex(full, rows.length);
   }
   if (hasToolUsageRanking(usageRanking)) {
     const selected = selectUsageRankedToolRows(
       rows,
       usageRanking,
       MAX_CODE_MODE_CATALOG_INDEX_CHARS,
-      (included) =>
-        CODE_MODE_CATALOG_INDEX_HEADING.length +
-        2 +
-        codeModeCatalogIndexFooter(included, lines.length).length,
+      overheadChars,
     );
     return renderCodeModeCatalogIndex(
       selected.map((row) => row.line),
-      lines.length,
+      rows.length,
     );
   }
 
   const included: string[] = [];
   let includedLineLength = 0;
-  for (const line of lines) {
-    const candidateLineLength = includedLineLength + 1 + line.length;
-    const candidateLength =
-      CODE_MODE_CATALOG_INDEX_HEADING.length +
-      candidateLineLength +
-      2 +
-      codeModeCatalogIndexFooter(included.length + 1, lines.length).length;
-    if (candidateLength <= MAX_CODE_MODE_CATALOG_INDEX_CHARS) {
-      included.push(line);
-      includedLineLength = candidateLineLength;
+  for (const row of rows) {
+    const remaining =
+      MAX_CODE_MODE_CATALOG_INDEX_CHARS -
+      overheadChars(included.length + 1) -
+      includedLineLength -
+      1;
+    if (row.minLineChars <= remaining && row.line.length <= remaining) {
+      included.push(row.line);
+      includedLineLength += 1 + row.line.length;
     }
   }
-  return renderCodeModeCatalogIndex(included, lines.length);
+  return renderCodeModeCatalogIndex(included, rows.length);
+}
+
+const CODE_MODE_SHELL_ID = "openclaw:core:exec";
+export function hasCallableCodeModeShell(
+  catalog: readonly ToolSearchCatalogEntry[] | undefined,
+): boolean {
+  return (
+    catalog?.some(
+      (entry) => entry.id === CODE_MODE_SHELL_ID && isAgentToolExecutionAvailable(entry.tool),
+    ) ?? false
+  );
 }
 
 export function buildCodeModeCatalogPrompt(
@@ -189,8 +224,13 @@ export function buildCodeModeCatalogPrompt(
   usageRanking?: ToolUsageRankingSnapshot,
 ): string {
   const { descriptors, prompts } = getToolSearchCatalogDescriptors(catalog);
+  // The catalog can outlive a turn's execution policy. Keep its bytes stable
+  // and let the guest report whether the swarm declarations are present.
   const swarmEnabled = isCodeModeSwarmAvailable({ ...ctx, toolExecutionAllow: undefined }, catalog);
-  const cacheKey = `code-mode:${swarmEnabled}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
+  // A pinned schema can describe an inert shell. Keep those descriptors
+  // reusable without sharing command guidance across permission changes.
+  const shellAvailable = hasCallableCodeModeShell(catalog);
+  const cacheKey = `code-mode:${swarmEnabled}:${shellAvailable}:${hasToolUsageRanking(usageRanking) ? JSON.stringify(usageRanking) : ""}`;
   const cached = prompts.get(cacheKey);
   if (cached !== undefined) {
     return cached;
@@ -205,7 +245,7 @@ export function buildCodeModeCatalogPrompt(
     ? " MCP tools use the `MCP` namespace or callable `catalog.search` handles."
     : "";
   const swarmGuidance = swarmEnabled
-    ? " Swarm globals `agents.run`, `phase`, and `log` support orchestration when this run permits spawning; read `agents.d.ts` for types and orchestration idioms."
+    ? ' Swarm globals are optional. If `(await API.list("agents.d.ts")).files.length`, read `agents.d.ts` for `agents.run`, `phase`, and `log`.'
     : "";
   const hasNodes = catalog.some((entry) => entry.id === CODE_MODE_NODES_TOOL_ID) ?? false;
   const nodesGuidance = hasNodes
@@ -222,17 +262,17 @@ export function buildCodeModeCatalogPrompt(
       : "");
   const bindings = getPreparedCodeModeCatalogBindings(catalog);
   const catalogIndex = formatCodeModeCatalogIndex(bindings, usageRanking);
-  const shellTool = bindings.find((entry) => entry.id === "openclaw:core:exec");
+  const shellTool = shellAvailable && bindings.find(({ entry }) => entry.id === CODE_MODE_SHELL_ID);
   const shellGuidance = shellTool
     ? ` Use the shell tool \`${shellTool.callableName}\` for commands and heavier computation. For multiline commands, join JavaScript strings with \`"\\n"\`, e.g. \`${shellTool.callableName}({command:["pwd","git diff --check"].join("\\n")})\`; never put literal newlines inside ordinary quoted strings.`
     : "";
   const editTools = bindings.filter(
-    (entry) => entry.id === "openclaw:core:edit" || entry.id === "openclaw:core:apply_patch",
+    ({ entry }) => entry.id === "openclaw:core:edit" || entry.id === "openclaw:core:apply_patch",
   );
   const editGuidance = editTools.length
     ? ` Prefer ${editTools.map((entry) => `\`${entry.callableName}\``).join(" or ")} for file changes instead of shell/Python rewriting with nested escaping.`
     : "";
-  const askUserTool = bindings.find((entry) => entry.id === "openclaw:core:ask_user");
+  const askUserTool = bindings.find(({ entry }) => entry.id === "openclaw:core:ask_user");
   const humanActionGuidance = askUserTool
     ? describeRequiredHumanActionTool(askUserTool.callableName)
     : "";
@@ -259,19 +299,30 @@ export function buildCodeModeCatalogPrompt(
   return prompt;
 }
 
-function createCodeModeExecDescription(config: ReturnType<typeof resolveCodeModeConfig>): string {
-  const { maxOutputBytes, timeoutMs } = config;
+function createCodeModeExecDescription(config: CodeModeConfig): string {
+  const [timeoutMs, maxOutputBytes, inboxBytes] = projectCodeModeExecBudget(config);
   return (
     `Run JavaScript in OpenClaw. Each \`exec\` runs in a fresh JavaScript context; variables, functions and imports never carry over between cells. Use the optional \`title\` for a 3–7 word purpose. Guest work and inline tool waits share a ${timeoutMs} ms wall-clock budget per \`exec\`/\`wait\`; approvals pause it. Guest computation over this budget times out. awaitResults:true keeps needed results owned and pauses only off-VM tool waits; run/tool deadlines still apply. Other pending tools may return \`waiting\` for \`wait\`.` +
-    ` Enabled tools are async global functions. Await dependent calls in order; independent calls may run with Promise.all. Declared output fields may feed later calls in the same program; avoid extra inspection calls. Emit output with \`text(value)\` or \`json(value)\`. Return the final value, otherwise \`null\`. Oversized final objects/arrays may return \`value.reference\`. \`-> ?\` means unknown output: do not feed it into guessed field-dependent logic in the same program. Return it raw or \`await results.save(value)\`; use a later \`exec\` for dependent composition. Save returns \`{id,bytes,count,shape,preview,previewTruncated}\`: emit that descriptor directly; full JSON stays stored. Load/delete with \`results.load(id)\`/\`results.delete(id)\`. Saved results references expire when the current reply ends; never reuse reference ids from earlier turns; use \`store\` for data needed later. \`await store(key, value)\`/\`await load(key)\` keep small JSON values across cells and turns in this session (survive restarts); contract: \`API.read("results.d.ts")\`. For omitted tools, use \`catalog.search(query)\`; results are callable: \`const [tool] = await catalog.search("..."); return await tool({...});\`. Use handle \`describe()\` for schemas. \`setTimeout\` and \`clearTimeout\` work. \`TextEncoder\`/\`TextDecoder\` convert local text and bytes. Console log/info/warn/error/debug emit bounded text. Nested calls enforce normal tool policy and approvals. Thrown tool errors are catchable. Returned values may instead report failure. Follow the tool's result contract, and inspect possible effects before retrying. Nested results are intact or throw resource errors. Cell reply inbox: ${Math.min(config.memoryLimitBytes, config.maxSnapshotBytes)} bytes; consume replies or paginate if full. Output/value/errors share ${maxOutputBytes} bytes across waits. Other truncation reports original JSON prefixes/omitted bytes; rerun with narrower args. Output is incremental; changed cumulative summaries replace earlier ones. Node.js modules and \`require\`/\`import\` are NOT available; use tools for external actions.` +
+    ` Enabled tools are async global functions. Await dependent calls in order; independent calls may run with Promise.all. Declared output fields may feed later calls in the same program; avoid extra inspection calls. Emit output with \`text(value)\` or \`json(value)\`. Return the final value, otherwise \`null\`. Oversized final objects/arrays may return \`value.reference\`. \`-> ?\` means unknown output: do not feed it into guessed field-dependent logic in the same program. Return it raw or \`await results.save(value)\`; use a later \`exec\` for dependent composition. Save returns \`{id,bytes,count,shape,preview,previewTruncated}\`: emit that descriptor directly; full JSON stays stored. Load/delete with \`results.load(id)\`/\`results.delete(id)\`. Saved results references expire when the current reply ends; never reuse reference ids from earlier turns; use \`store\` for data needed later. \`await store(key, value)\`/\`await load(key)\` keep small JSON values across cells and turns in this session (survive restarts); contract: \`API.read("results.d.ts")\`. For omitted tools, use \`catalog.search(query)\`; results are callable: \`const [tool] = await catalog.search("..."); return await tool({...});\`. Use handle \`describe()\` for schemas. \`setTimeout\` and \`clearTimeout\` work. \`TextEncoder\`/\`TextDecoder\` convert local text and bytes. Console log/info/warn/error/debug emit bounded text. Nested calls enforce normal tool policy and approvals. Thrown tool errors are catchable. Returned values may instead report failure. Follow the tool's result contract, and inspect possible effects before retrying. Nested results are intact or throw resource errors. Cell reply inbox: ${inboxBytes} bytes; consume replies or paginate if full. Output/value/errors share ${maxOutputBytes} bytes across waits. Other truncation reports original JSON prefixes/omitted bytes; rerun with narrower args. Output is incremental; changed cumulative summaries replace earlier ones. Node.js modules and \`require\`/\`import\` are NOT available; use tools for external actions.` +
     " `code` is JavaScript, never a shell command; do not retry failed shell source."
   );
 }
 
+function outputValue(entry: unknown): unknown {
+  return isRecord(entry) && entry.type === "text"
+    ? entry.text
+    : isRecord(entry) && entry.type === "json"
+      ? entry.value
+      : entry;
+}
+
+const RETRY_WARNING =
+  "The cell called tools but returned no result. Check for effects before retrying.";
+
 function renderCompletedText(
   result: { output?: unknown[]; value?: unknown; warnings?: string[] },
   runtime: ToolSearchRuntime | undefined,
-): string {
+) {
   const render = (value: unknown) => {
     if (isCodeModeTruncationMarker(value)) {
       return `${value.prefix}\n… ${value.omittedBytes} bytes cut; ${value.guidance} …\n${value.suffix}`;
@@ -294,25 +345,43 @@ function renderCompletedText(
     const text = typeof value === "string" ? value : JSON.stringify(value);
     return runtime?.ownToolText(text) ?? text;
   };
-  const parts = (result.output ?? []).map((entry) =>
-    render(
-      isRecord(entry) && entry.type === "text"
-        ? entry.text
-        : isRecord(entry) && entry.type === "json"
-          ? entry.value
-          : entry,
-    ),
-  );
+  const parts = (result.output ?? []).map((entry) => render(outputValue(entry)));
   if (result.value !== null && result.value !== undefined) {
     parts.push(render(result.value));
   }
+  const warnBeforeRetry =
+    runtime?.codeModeToolCallStarted &&
+    !runtime.hasCodeModeOutput &&
+    !parts.some((part) => part.trim());
   parts.push(...(result.warnings ?? []));
-  return parts.join("\n") || "(no output)";
+  return {
+    text: parts.join("\n") || "(no output)",
+    retryWarnings: warnBeforeRetry ? [...(result.warnings ?? []), RETRY_WARNING] : undefined,
+  };
 }
 
-export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
+function renderFailedText(
+  result: {
+    code: string;
+    failurePhase: string;
+    bridgeDispatchStarted: boolean;
+    error?: string;
+    output?: unknown[];
+  },
+  runtime: ToolSearchRuntime | undefined,
+): string {
+  const header = `exec failed (${result.code}, ${result.failurePhase} phase, ${result.bridgeDispatchStarted ? "tools may have run" : "no tools ran"}): ${result.error ?? "no error message"}`;
+  return result.output?.length
+    ? `${header}\nOutput before the failure:\n${renderCompletedText({ output: result.output }, runtime).text}`
+    : header;
+}
+
+export function createCodeModeTools(
+  ctx: CodeModeToolContext & { codeModeConfig?: CodeModeConfig },
+): AnyAgentTool[] {
   const runtimeRefresh = captureAgentPluginRuntimeRefresh();
-  const config = resolveCodeModeConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId);
+  const config =
+    ctx.codeModeConfig ?? resolveCodeModeConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId);
   const resultBudget = resolveToolResultBudget(ctx.modelContextWindowTokens);
   const formatResult = (
     rawResult: Awaited<ReturnType<typeof runCodeModeExec | typeof runWait>>,
@@ -322,23 +391,30 @@ export function createCodeModeTools(ctx: CodeModeToolContext): AnyAgentTool[] {
   ) => {
     const result = normalizeCodeModeTimeoutResult(rawResult);
     markCodeModePermissionChangeResult(result, signal);
+    if (runtime && result.status === "waiting") {
+      runtime.hasCodeModeOutput ||= result.output.some((entry) => {
+        const part = outputValue(entry);
+        return typeof part !== "string" || part.trim().length > 0;
+      });
+    }
+    const completed =
+      result.status === "completed" ? renderCompletedText(result, runtime) : undefined;
+    const modelText =
+      result.status === "failed" ? renderFailedText(result, runtime) : completed?.text;
+    const details = runtime ? { ...result, telemetry: telemetry(runtime) } : result;
     const controlResult = formatToolSearchControlResult(
-      runtime ? { ...result, telemetry: telemetry(runtime) } : result,
+      completed?.retryWarnings ? { ...details, warnings: completed.retryWarnings } : details,
       runtime,
       {
         terminalBatchStatus: result.status,
-        ...(result.status === "completed"
-          ? {
-              modelContent: [
-                {
-                  type: "text" as const,
-                  text: renderCompletedText(result, runtime),
-                },
-              ],
-            }
-          : { modelPayload: result }),
+        ...(modelText === undefined
+          ? { modelPayload: result }
+          : { modelContent: [{ type: "text" as const, text: modelText }] }),
       },
     );
+    if (completed?.retryWarnings) {
+      controlResult.content.push({ type: "text", text: RETRY_WARNING });
+    }
     if (result.status === "completed") {
       runtime?.clearToolText();
     }

@@ -9,6 +9,7 @@ import { resolveSendPolicy } from "../sessions/send-policy.js";
 import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-status.js";
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
+import { isSessionWorking } from "../shared/session-run-state.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { serializedJsonArrayBytes } from "./serialized-json.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -64,7 +65,11 @@ import {
   type SessionSharingTarget,
 } from "./session-sharing-policy.js";
 import { isTitlePending } from "./session-title-state.js";
-import { matchesSessionArchiveFilter, resolveSessionChildOwners } from "./session-utils-core.js";
+import {
+  matchesSessionArchiveFilter,
+  prepareGatewaySessionBackgroundProcessScope,
+  resolveSessionChildOwners,
+} from "./session-utils-core.js";
 import {
   applyGatewaySessionRowMode,
   projectGatewaySessionActiveRun,
@@ -394,26 +399,41 @@ export function prepareProjectedSessionPresentation(
       ),
     };
   };
-  const listView = (
+  const listViewKey = (
     opts: SessionsListParams,
-    selection = false,
+    kind: "rows" | "selection" | "partitions" | "activity-facets",
     personalPins?: PersonalPinOrder,
-  ): SessionListView => {
+  ) => {
     const { source: _source, ifRowsRevision: _ifRowsRevision, ...query } = opts;
-    if (selection) {
+    if (kind !== "rows") {
       delete query.rowMode;
       delete query.includeDerivedTitles;
       delete query.includeLastMessage;
       delete query.includeActivitySummary;
     }
-    const key = JSON.stringify([
+    if (kind === "partitions") {
+      delete query.limit;
+      delete query.offset;
+    }
+    if (kind === "activity-facets") {
+      delete query.involvingProfileId;
+    }
+    return JSON.stringify([
       client === undefined,
       sharing.getCacheKey(),
       personalPins === null ? false : personalPins && [...personalPins.keys()],
       presentFastMode("ultrafast"),
       // oxlint-disable-next-line unicorn/no-array-sort -- Object.entries creates a private array.
       Object.entries(query).sort(([left], [right]) => left.localeCompare(right)),
+      ...(kind === "activity-facets" ? [kind] : []),
     ]);
+  };
+  const listView = (
+    opts: SessionsListParams,
+    kind: "rows" | "selection" | "activity-facets",
+    personalPins?: PersonalPinOrder,
+  ): SessionListView => {
+    const key = listViewKey(opts, kind, personalPins);
     return publicationState?.lists.get(key) ?? { key, refs: 0, bytes: 0, historyRefs: 0 };
   };
   const viewerFacts: Partial<GatewaySessionRow> = {};
@@ -757,6 +777,19 @@ export function prepareProjectedSessionPresentation(
     rowContext: preparedRowContext,
     subagentDescendants,
     active,
+    working(record: Parameters<typeof active>[0]) {
+      return isSessionWorking({
+        hasActiveRun: active(record)?.active,
+        waitingForBackgroundProcess: readBackgroundActivity(
+          prepareGatewaySessionBackgroundProcessScope({ cfg, ...record }),
+        ).waiting,
+      });
+    },
+    workingCandidateSessionIdsOrKeys() {
+      const candidates = executionCandidates();
+      const waiting = readBackgroundActivity.candidateSessionIdsOrKeys();
+      return candidates && (waiting.size ? new Set([...candidates, ...waiting]) : candidates);
+    },
     activeCandidate(record: Parameters<typeof active>[0]) {
       return isExecutionCandidate(record) ? active(record) : INACTIVE_RUN;
     },
@@ -779,6 +812,7 @@ export function prepareProjectedSessionPresentation(
       select: (retained?: SessionListPartitionStore, invited?: boolean) => SessionEntrySelection,
       personalPins?: PersonalPinOrder,
       activityFacetRevision?: object,
+      partitionsAvailable?: boolean,
     ) {
       if (
         (opts.search && !opts.searchTitlesOnly) ||
@@ -788,42 +822,74 @@ export function prepareProjectedSessionPresentation(
       ) {
         return select();
       }
-      const view = listView(opts, true, personalPins);
+      const view = listView(opts, "selection", personalPins);
       if (
         view.selectedAt !== undefined &&
         (now < view.selectedAt || now > (view.activityExpiresAt ?? Infinity))
       ) {
         view.selection = undefined;
-        if (now < view.selectedAt) {
-          view.partitions = undefined;
-        }
       }
-      if (!view.selection || view.activityFacetRevision !== activityFacetRevision) {
+      const rosterFactsRevision = opts.includeAgentActivity
+        ? publicationState?.factsRevision
+        : undefined;
+      if (
+        !view.selection ||
+        view.activityFacetRevision !== activityFacetRevision ||
+        view.rosterFactsRevision !== rosterFactsRevision
+      ) {
         view.selection = undefined;
         view.invited = entryFilter !== undefined && sharing.sessionCap === "invited";
-        view.selectedAt = now;
-        let result: SessionEntrySelection;
-        try {
-          result = select(publicationState?.lists.partitions(view), view.invited);
-        } catch (error) {
-          publicationState?.lists.update(view);
-          throw error;
+        const sharedPartitions =
+          partitionsAvailable &&
+          !opts.search &&
+          !activityFacetRevision &&
+          !opts.includeOwnerSessionCounts &&
+          publicationState !== undefined;
+        const partitionView = sharedPartitions
+          ? publicationState.lists.partitionOwner(
+              view,
+              listViewKey(opts, "partitions", personalPins),
+            )
+          : activityFacetRevision
+            ? listView(opts, "activity-facets", personalPins)
+            : view;
+        const partitionsAt = sharedPartitions
+          ? partitionView.partitionsAt
+          : partitionView.selectedAt;
+        if (partitionsAt !== undefined && now < partitionsAt) {
+          partitionView.partitions = undefined;
         }
-        const { entries, ownerSessionProfiles, ...facets } = result;
-        Object.freeze(entries);
-        view.selection = Object.freeze({
-          ...freezeTrustedJsonSnapshot(facets),
-          ownerSessionProfiles,
-          entries,
-        });
-        view.activityFacetRevision = activityFacetRevision;
-        view.activityExpiresAt = view.selection.activityExpiresAt;
-        publicationState?.lists.update(view);
+        if (sharedPartitions) {
+          partitionView.partitionsAt = now;
+        } else {
+          partitionView.selectedAt = now;
+        }
+        view.selectedAt = now;
+        try {
+          const { entries, ownerSessionProfiles, ...facets } = select(
+            publicationState?.lists.partitions(partitionView),
+            view.invited,
+          );
+          Object.freeze(entries);
+          view.selection = Object.freeze({
+            ...freezeTrustedJsonSnapshot(facets),
+            ownerSessionProfiles,
+            entries,
+          });
+          view.rosterFactsRevision = rosterFactsRevision;
+          view.activityFacetRevision = activityFacetRevision;
+          view.activityExpiresAt = view.selection.activityExpiresAt;
+        } finally {
+          if (partitionView !== view) {
+            publicationState?.lists.update(partitionView);
+          }
+          publicationState?.lists.update(view);
+        }
       }
       return view.selection;
     },
     list(rows: GatewaySessionRow[], opts: SessionsListParams, personalPins?: PersonalPinOrder) {
-      const view = listView(opts, false, personalPins);
+      const view = listView(opts, "rows", personalPins);
       const conditional =
         view.conditional === true ||
         opts.rowMode === "sidebar" ||

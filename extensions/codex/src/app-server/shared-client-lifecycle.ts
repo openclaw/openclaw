@@ -13,6 +13,7 @@ export type SharedCodexAppServerClientEntry = {
   activeLeases: number;
   anonymousLeases: number;
   pendingAcquires: number;
+  privateAcquireGuards?: Set<() => void>;
   closeWhenIdle: boolean;
   idleTimer?: ReturnType<typeof setTimeout>;
   hasOwnedThreads?: () => boolean;

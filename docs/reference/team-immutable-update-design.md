@@ -146,7 +146,7 @@ The CLI entry is `src/cli/update-cli.ts` and `src/cli/update-cli/*`, rather than
 `src/commands/update*` implementation. The maintained user references are
 [Update](/cli/update), [How updates run](/cli/update/how-updates-run),
 [Status and history](/cli/update/status-and-history), and
-[Update and plugin testing](/help/testing-updates-plugins). There is no matching
+[Update and plugin testing](https://github.com/openclaw/openclaw/blob/main/contributing/help/testing-updates-plugins.md). There is no matching
 `docs/help/update*` family at this revision.
 
 ### Installation, preparation, and activation
@@ -319,7 +319,7 @@ families. Generalizing the independent activation owner must explicitly cover
 that interruption boundary before claiming immutable migration recovery. Existing
 package journal readers remain versioned: do not silently reinterpret an old
 pending operation with a new descriptor. The new type/schema and recovery/retention
-semantics need the [storage design checkpoint](/reference/database-schemas/storage-changes#review-checkpoint-for-material-changes)
+semantics need the [storage design checkpoint](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/storage-changes.md#review-checkpoint-for-material-changes)
 before implementation; this draft records the proposed decision, not acceptance.
 
 On restart of the updater, reconcile the durable intent against the actual

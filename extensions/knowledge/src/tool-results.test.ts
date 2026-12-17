@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
+import { Check } from "typebox/value";
 import { expect, it } from "vitest";
 import { HASH_PREFIX_CHARS, hashMatches } from "./hash-fence.js";
 import { KnowledgeStorage } from "./storage.js";
@@ -188,6 +189,38 @@ it("keeps scribe progress in the private store's database, not the vault", async
   await expect(
     tool("knowledge_scribe_checkpoint", { operation: "read", scribe: "slack" }),
   ).rejects.toThrow(/private store/);
+});
+
+it("replays one claim call and gives an independent save its own receipt", async () => {
+  const { actions, attach, call, context, registeredTools, tool } = await registered();
+  const input = {
+    ...sourcedEvent,
+    expectedOntologyFingerprint: (await tool("knowledge_status")).ontologyFingerprint,
+    title: "Opening",
+    body: "The workshop opened.",
+    attribution: "Minutes",
+    evidence: [await attach("The workshop opened.", "Minutes")],
+  };
+  const save = async (callId: string, extra = {}) =>
+    (await call("knowledge_create_claim", { ...input, ...extra }, callId)).value;
+  await expect(save("invalid", { requestId: "invalid" })).rejects.toMatchObject({
+    code: "INVALID_INPUT",
+  });
+  const first = await save("first");
+  context.toolBindings = { knowledge_remember: () => "first" };
+  expect(await save("redelivered")).toEqual(first);
+  context.toolBindings = {};
+  await expect(save("first", { body: "Changed." })).rejects.toThrow(/different payload/);
+  expect((await save("retry", { requestId: first.requestId })).id).toBe(first.id);
+  expect((await save("new")).id).not.toBe(first.id);
+  const request = { requestId: randomUUID() };
+  const saved = await save("original", request);
+  expect(await save("lost-receipt", request)).toEqual(saved);
+  const claim = registeredTools().find((t) => t.name === "knowledge_create_claim");
+  expect(Check(claim!.parameters, input)).toBe(true);
+  const schema = actions.get("create_claim").schema;
+  expect(Check(schema, { ...input, ...request })).toBe(true);
+  expect(Check(schema, input)).toBe(false);
 });
 
 it("distinguishes redelivery, receipt replay and a fresh save after withdrawal", async () => {
@@ -619,7 +652,7 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
   expect(claimHit).toMatchObject({ kind: "claim", type: "decision", hash: prefix(s.claim.hash) });
   expect(claimHit.title).toBeUndefined();
   expect(claimHit.snippet).not.toContain("<!--");
-  expect(Object.keys(grep).toSorted()).toEqual(["hits", "resultCount", "total"]);
+  expect(Object.keys(grep).toSorted()).toEqual(["hits", "resultCount", "total", "writeFences"]);
   const fullGrep = await s.ui("grep", { query: "option" });
   expect(fullGrep.hits[0]).toMatchObject({
     citation: expect.any(Object),
@@ -712,6 +745,64 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
     text: "Alex: We chose option B.\n",
     range: { startLine: 1, endLine: 2 },
   });
+});
+
+it("corrects an active claim with fences copied from one scoped search", async () => {
+  const s = await seeded();
+  const query = { query: "option", kind: "claim" };
+  const search = await s.tool("knowledge_grep", query);
+  expect(search.hits).toHaveLength(1);
+  const [hit] = search.hits;
+  expect(search.writeFences).toEqual({
+    expectedVaultId: s.status.vault,
+    expectedOntologyFingerprint: s.status.ontologyFingerprint,
+  });
+  expect((await s.ui("grep", query)).writeFences).toEqual(search.writeFences);
+  expect(
+    (await s.tool("knowledge_grep", { ...query, lifecycle: "all" })).writeFences,
+  ).toBeUndefined();
+  const correct = (overrides = {}) =>
+    s.write("knowledge_correct", {
+      ...search.writeFences,
+      ...fence(hit),
+      reason: "The meeting was a day later.",
+      replacement: { kind: "claim", occurred_at: "2026-09-24" },
+      ...overrides,
+    });
+  const requestId = randomUUID();
+  await expect(correct({ id: "Named task", requestId })).rejects.toMatchObject({
+    name: "ToolArgumentValidationError",
+    message: expect.stringMatching(/one current.*expectedRevision.*expectedHash.*writeFences/),
+  });
+  expect(
+    (await s.tool("knowledge_mutation", { requestId, includeFiles: false })).receipt,
+  ).toBeNull();
+  await expect(correct({ expectedVaultId: randomUUID() })).rejects.toThrow(/different vault/);
+  await expect(correct({ expectedOntologyFingerprint: "0".repeat(64) })).rejects.toThrow(
+    /Ontology changed/,
+  );
+  await expect(correct({ expectedRevision: hit.revision + 1 })).rejects.toThrow(
+    /Lifecycle conflict/,
+  );
+
+  const privateAudience = s.context.memoryAudience;
+  s.context.memoryAudience = {
+    kind: "conversation",
+    agentId: "main",
+    sessionKey: "agent:main:discord:channel:test",
+    sessionId: "test-session",
+  };
+  const other = await s.tool("knowledge_grep", query);
+  expect(other.hits).toEqual([]);
+  expect(other.writeFences).toBeUndefined();
+  await expect(correct()).rejects.toThrow(/Lifecycle conflict|different vault/);
+
+  s.context.memoryAudience = privateAudience;
+  await correct({ requestId });
+  expect((await s.tool("knowledge_record", { id: hit.id })).record.lifecycle).toBe("superseded");
+  const historical = await s.tool("knowledge_grep", { ...query, lifecycle: "superseded" });
+  expect(historical.hits.map((row: ClaimRevision) => row.id)).toEqual([hit.id]);
+  expect(historical.writeFences).toBeUndefined();
 });
 
 it("write fences accept a 16+ character hash prefix and reject short, wrong or stale fences", async () => {

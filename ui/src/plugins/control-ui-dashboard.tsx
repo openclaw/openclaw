@@ -35,7 +35,7 @@ const DashboardBoard = lazy(() => import("./control-ui-dashboard-board.tsx"), {
   export: "PluginSessionDashboardBoard",
 });
 
-export type PluginSessionDashboardProps = {
+type PluginSessionDashboardProps = {
   session: BoardGetParams | null;
   client: GatewayBrowserClient | null;
   connected: boolean;

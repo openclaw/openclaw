@@ -281,7 +281,7 @@ For a chosen cover image, supply a `poster` containing an embedded `data:` image
 Widgets do not generate thumbnails automatically, and HTTPS poster images are
 blocked by the image policy. With `preload="none"` and no poster, browsers may
 show a black player until playback starts. YouTube page URLs are not direct video
-files, and YouTube iframes remain blocked inside widgets. In the Control UI, use a
+files, and YouTube iframes remain blocked inside widgets. In the Control UI and on iOS, use a
 dedicated [YouTube card](/web/control-ui/chat#youtube-videos) instead:
 
 ```text

@@ -120,7 +120,7 @@ Use `setup --team` for the same small-team onboarding as `onboard --team`.
 | `--baseline`                   | Create baseline config/workspace/session folders without onboarding.                                 |
 | `--wizard`                     | Force interactive onboarding.                                                                        |
 | `--classic`                    | Run the classic multi-step onboarding wizard; not valid with `--non-interactive`.                    |
-| `--agent-name <name>`          | Name for the first agent (default: `main`).                                                          |
+| `--agent-name <name>`          | Name for the first agent or team coordinator.                                                        |
 | `--tui`                        | Use the terminal hatch instead of the browser handoff.                                               |
 | `--non-interactive`            | Run onboarding without prompts.                                                                      |
 | `--accept-risk`                | Acknowledge full-system agent access risk; required with `--non-interactive`.                        |

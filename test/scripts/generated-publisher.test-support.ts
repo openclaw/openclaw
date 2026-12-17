@@ -22,6 +22,7 @@ export const CONTROL_UI_LOCALE_REFRESH_WORKFLOW = ".github/workflows/control-ui-
 export const CREATE_GENERATED_PR_TOKENS_ACTION =
   ".github/actions/create-generated-pr-tokens/action.yml";
 export const PUBLISH_GENERATED_PR_ACTION = ".github/actions/publish-generated-pr/action.yml";
+export const CI_TEST_TIMINGS_REFIT_ACTION = ".github/actions/ci-test-timings-refit/action.yml";
 export const PUBLISH_GENERATED_PR_POLICY = ".github/actions/publish-generated-pr/policy.py";
 export const PUBLISHER_PREFLIGHT_FILES = [
   CREATE_GENERATED_PR_TOKENS_ACTION,
@@ -55,10 +56,11 @@ function copyGeneratedPublisherFixture(root: string, workspaceName: string) {
     writeFixture(worktree, "generated/a.txt", "old-a\n");
     writeFixture(worktree, "generated/b.txt", "old-b\n");
     writeFixture(worktree, "source/input.txt", "old-input\n");
+    writeFixture(worktree, "config/ci-test-timings.json", "{}\n");
     for (const file of PUBLISHER_PREFLIGHT_FILES) {
       writeFixture(worktree, file, readFileSync(file, "utf8"));
     }
-    runGit(worktree, ["add", "generated", "source", ...PUBLISHER_PREFLIGHT_FILES]);
+    runGit(worktree, ["add", "generated", "source", "config", ...PUBLISHER_PREFLIGHT_FILES]);
     runGit(worktree, ["commit", "-m", "base"]);
     runGit(worktree, ["remote", "add", "origin", "../origin.git"]);
     runGit(worktree, ["push", "-u", "origin", "main"]);
@@ -92,6 +94,7 @@ export type GeneratedPublisherOptions = {
   expectFailure?: boolean;
   failGeneratedPush?: boolean;
   generatedFiles?: Record<string, string>;
+  generatedPaths?: string;
   invalidationPaths?: string;
   malformedAutoMergeRecord?: boolean;
   unknownMergeabilityOnce?: boolean;
@@ -120,6 +123,7 @@ export function prepareGeneratedPublisherFixture(
   const stalePrHeadOnce = path.join(root, "stale-pr-head-once");
   const stalePrViewHeadOnce = path.join(root, "stale-pr-view-head-once");
   const summary = path.join(root, "summary.md");
+  const output = path.join(root, "outputs");
 
   const initialMain = copyGeneratedPublisherFixture(root, workspaceName);
   let initialBranch = "";
@@ -306,7 +310,7 @@ export function prepareGeneratedPublisherFixture(
       FAKE_PR_STATE: prState,
       FAKE_STALE_HEAD_ONCE: stalePrHeadOnce,
       FAKE_STALE_PR_VIEW_HEAD_ONCE: stalePrViewHeadOnce,
-      GENERATED_PATHS: "generated",
+      GENERATED_PATHS: options.generatedPaths ?? "generated",
       INVALIDATION_PATHS: options.invalidationPaths ?? "source",
       OVERLAP_POLICY: options.overlapPolicy ?? "defer",
       PUBLISH_MODE: options.mode ?? "publish",
@@ -316,6 +320,7 @@ export function prepareGeneratedPublisherFixture(
       PUBLISH_REPOSITORY: options.repository ?? "openclaw/openclaw",
       GITHUB_REPOSITORY_OWNER: "openclaw",
       GITHUB_STEP_SUMMARY: summary,
+      GITHUB_OUTPUT: output,
       HEAD_BRANCH: headBranch,
       PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
       PR_BODY: "Generated test body",
@@ -367,6 +372,7 @@ export function prepareGeneratedPublisherFixture(
         mergeCalls: existsSync(mergeCalls) ? readFileSync(mergeCalls, "utf8") : "",
         publishOutput,
         summary: readFileSync(summary, "utf8"),
+        outputs: existsSync(output) ? readFileSync(output, "utf8") : "",
       };
     },
   };
@@ -385,10 +391,11 @@ export function runGeneratedPublisherScenario(
   }
 }
 
-function runPreparedGeneratedPublisher(
+export function runPreparedGeneratedPublisher(
   fixture: ReturnType<typeof prepareGeneratedPublisherFixture>,
   expectFailure: boolean,
 ) {
+  writeFileSync(fixture.env.GITHUB_OUTPUT, "");
   const actionPath = path.join(fixture.worktree, PUBLISH_GENERATED_PR_ACTION);
   const action = parse(readFileSync(actionPath, "utf8"));
   const run = action.runs.steps.find(

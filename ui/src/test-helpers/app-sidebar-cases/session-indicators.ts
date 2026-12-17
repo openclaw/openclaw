@@ -445,7 +445,6 @@ describe("AppSidebar session indicators", () => {
     expect(pinnedLead).not.toBeNull();
     expect(pinnedLead?.innerHTML).toBe(runningLead?.innerHTML);
     expect(pinnedLead?.querySelector("[data-pull-request-state]")).toBeNull();
-    expect(pinnedRow?.querySelector(".session-row-state")).toBeNull();
 
     for (const [key, label] of [
       [pinnedKey, "Active run"],
@@ -542,7 +541,6 @@ describe("AppSidebar session indicators", () => {
     ).toHaveLength(1);
     const plain = sidebar.querySelector(`[data-session-key="${keys.plain}"]`);
     expectEmptyLead(plain);
-    expect(plain?.querySelector(".session-row-state")).toBeNull();
 
     const forked = sidebar.querySelector(`[data-session-key="${keys.forked}"]`);
     expectEmptyLead(forked);
@@ -552,11 +550,9 @@ describe("AppSidebar session indicators", () => {
     expect(forkIndicator).not.toBeNull();
     expect(forkIndicator?.getAttribute("aria-label")).toBe("Forked session");
     expect(forkIndicator?.hasAttribute("title")).toBe(false);
-    expect(forked?.querySelector(".session-row-state")).toBeNull();
 
     const unread = sidebar.querySelector(`[data-session-key="${keys.unread}"]`);
     expect(unread?.querySelector(".sidebar-session-indicator .session-unread-dot")).not.toBeNull();
-    expect(unread?.querySelector(".session-row-state")).toBeNull();
     expect(unread?.querySelector("a")?.hasAttribute("aria-describedby")).toBe(false);
 
     const runningUnread = sidebar.querySelector(`[data-session-key="${keys.runningUnread}"]`);
@@ -564,7 +560,6 @@ describe("AppSidebar session indicators", () => {
     expect(
       runningUnread?.querySelector(".sidebar-session-indicator .session-glyph__ring"),
     ).not.toBeNull();
-    expect(runningUnread?.querySelector(".session-row-state")).toBeNull();
     expect(runningUnread?.querySelector(".session-unread-dot")).toBeNull();
     expect(runningUnread?.querySelector(".session-glyph__badge--unread")).toBeNull();
 

@@ -1,7 +1,11 @@
 import { isRecord, isStringArray } from "@openclaw/normalization-core/record-coerce";
 import { isKnownCoreToolId } from "../agents/core-tool-facts.js";
 import { compileGlobPatterns, matchesAnyGlobPattern } from "../agents/glob-pattern.js";
-import { boundToolOperations, toolPolicyNames } from "../agents/tool-operation-identity.js";
+import {
+  boundToolOperations,
+  clearToolOperationResolver,
+  toolPolicyNames,
+} from "../agents/tool-operation-identity.js";
 import { restrictToolOperations } from "../agents/tool-operation-policy.js";
 import { normalizeToolPolicyName } from "../agents/tool-policy.js";
 import type { AnyAgentTool } from "../agents/tools/common.js";
@@ -737,6 +741,9 @@ function* resolvePluginToolsFromRegistry(
         for (const id of operationNames.map(normalizeToolPolicyName)) {
           existingNormalized.add(id);
           pluginToolOwnersByName.set(id, entry.pluginId);
+        }
+        if (manifestPlugin?.origin !== "bundled") {
+          clearToolOperationResolver(tool);
         }
         const metadata = manifestPlugin?.toolMetadata?.[name];
         setPluginToolMeta(tool, {

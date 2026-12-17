@@ -177,7 +177,6 @@ describe("session activity semantics", () => {
     });
     expect(text('[role="alert"]')).toBe(message);
     expect(find("[data-activity-identity]")).toBeNull();
-    expect(find(".activity-pulse")).toBeNull();
     expect(find("[data-activity-session]")).toBeNull();
     expect(container.textContent).not.toContain("No sessions");
   });
@@ -643,54 +642,58 @@ describe("session activity people filter", () => {
   });
 });
 
-describe("session activity automation grouping", () => {
-  it("groups bound automation separately from cron provenance and bypasses grouping for filters", () => {
-    const now = new Date().setHours(12, 0, 0, 0);
-    const owner = { id: "owner", label: "Owner" };
-    const regular = row("Scheduled report", owner, now, { createdVia: "cron" });
-    const automationOne = row("Automation one", owner, now - 1_000, { hasAutomation: true });
-    const automationTwo = row("Automation two", owner, now - 2_000, { hasAutomation: true });
-    const onAutomationDayToggle = vi.fn();
-
-    show({ rows: [regular, automationOne, automationTwo], onAutomationDayToggle });
-
-    const group = container.querySelector<HTMLButtonElement>("[data-activity-automation-group]");
-    expect(group?.textContent).toContain("2 automation sessions");
-    expect(group?.getAttribute("aria-expanded")).toBe("false");
-    expect(all("[data-activity-session]")).toHaveLength(1);
-    const dayKey = group?.dataset.activityAutomationGroup;
-    expect(dayKey).toBeTruthy();
-    group?.click();
-    expect(onAutomationDayToggle).toHaveBeenCalledWith(dayKey);
-
-    show({
-      rows: [regular, automationOne, automationTwo],
-      expandedAutomationDays: new Set([dayKey!]),
-    });
-    expect(all("[data-activity-session]")).toHaveLength(3);
-    expect(
-      text('[data-activity-session="Scheduled report"] .activity-feed__session-meta'),
-    ).toContain("via automation");
-
-    show({ rows: [regular, automationOne] });
-    expect(find("[data-activity-automation-group]")).toBeNull();
-    expect(all("[data-activity-session]")).toHaveLength(2);
-
-    for (const filteredProps of [
-      { filters: { personId: null, query: "Automation", time: "7d" as const } },
-      {
-        filters: { personId: "owner", query: "", time: "7d" as const },
-        presenceViewers: [profile("owner", { name: "Owner" })],
-      },
-    ]) {
-      show({ rows: [automationOne, automationTwo], ...filteredProps });
-      expect(find("[data-activity-automation-group]")).toBeNull();
-      expect(all("[data-activity-session]")).toHaveLength(2);
-    }
-  });
+it("keeps chats with attached automations visible as ordinary sessions", () => {
+  const owner = { id: "owner", label: "Owner" };
+  const rows = ["Plan reports", "Check schedules"].map((label) =>
+    row(label, owner, Date.now(), { hasAutomation: true }),
+  );
+  show({ rows });
+  expect(all("[data-activity-session]")).toHaveLength(2);
+  expect(container.textContent).not.toContain("via automation");
 });
 
 describe("session activity live status", () => {
+  it("keeps awaited commands in Running without promoting detached or descendant work", () => {
+    const owner = { id: "owner" };
+    const waiting = row("agent:main:awaited", owner, 1, {
+      hasActiveRun: false,
+      activeRunIds: [],
+      backgroundProcessCount: 1,
+      waitingForBackgroundProcess: true,
+      yieldWaitReasons: ["background-command"],
+    });
+    const detached = row("agent:main:detached", owner, 2, {
+      hasActiveRun: false,
+      backgroundProcessCount: 1,
+    });
+    const parent = row("agent:main:parent", owner, 3, {
+      hasActiveRun: false,
+      hasActiveSubagentRun: true,
+      yieldWaitReasons: ["children"],
+    });
+    show({ rows: [parent, detached, waiting] });
+    const running = find(".activity-feed__day")!;
+    expect(text("h3", running)).toBe("Running");
+    expect(
+      [...all("[data-activity-session]", running)].map((node) =>
+        node.getAttribute("data-activity-session"),
+      ),
+    ).toEqual([waiting.key]);
+    expect(find(sessionSelector(waiting.key, ".session-row__spinner"))).not.toBeNull();
+    for (const session of [detached, parent]) {
+      expect(find(sessionSelector(session.key, ".session-row__spinner"))).toBeNull();
+    }
+    show({
+      rows: [
+        parent,
+        detached,
+        { ...waiting, waitingForBackgroundProcess: undefined, yieldWaitReasons: undefined },
+      ],
+    });
+    expect([...all(".activity-feed__day h3")].map((node) => node.textContent)).toEqual(["Recent"]);
+    expect(find(sessionSelector(waiting.key, ".session-row__spinner"))).toBeNull();
+  });
+
   it("shows the live headline only for exact active observer membership", () => {
     const now = Date.now();
     const owner = { id: "owner", label: "Owner" };

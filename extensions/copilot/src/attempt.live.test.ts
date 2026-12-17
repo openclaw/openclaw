@@ -1,8 +1,8 @@
 import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { CopilotClient } from "@github/copilot-sdk";
-import type { SessionConfig } from "@github/copilot-sdk";
+import { CopilotClient } from "@microsoft/copilot-sdk";
+import type { CreateSessionOptions } from "@microsoft/copilot-sdk";
 import { createOpenClawCodingTools } from "openclaw/plugin-sdk/agent-harness";
 import type {
   AgentMessage,
@@ -15,10 +15,12 @@ import { isLiveTestEnabled } from "openclaw/plugin-sdk/test-live";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createCopilotAgentHarness } from "../harness.js";
 import { createCopilotTestHostCapabilities } from "./host-capability.test-support.js";
+import { expectLiveDispatchMetadata } from "./live-dispatch.test-support.js";
 
 type SettledTurnFinalizationAttemptParams = Parameters<
   NonNullable<AgentHarnessV2["finalizeSettledTurn"]>
 >[0]["attempt"];
+import { buildCopilotClientOptions } from "./client-options.js";
 import type { CopilotClientPool } from "./runtime.js";
 
 const liveToolState = vi.hoisted(() => ({
@@ -174,24 +176,30 @@ function resolveLiveAuthMode(): LiveAuthMode | undefined {
     : undefined;
 }
 
-function wrapLiveSessionConfig(config: SessionConfig): SessionConfig {
-  const onPermissionRequest = config.onPermissionRequest;
-  const onUserInputRequest = config.onUserInputRequest;
+function wrapLiveSessionConfig(config: CreateSessionOptions): CreateSessionOptions {
+  const onPermissionRequest = config.permissions?.onRequest;
+  const onUserInputRequest = config.interaction?.onUserInputRequest;
   return {
     ...config,
     ...(onPermissionRequest
       ? {
-          onPermissionRequest: async (...args: Parameters<typeof onPermissionRequest>) => {
-            liveToolState.permissionRequests += 1;
-            return onPermissionRequest(...args);
+          permissions: {
+            ...config.permissions,
+            onRequest: async (...args: Parameters<typeof onPermissionRequest>) => {
+              liveToolState.permissionRequests += 1;
+              return onPermissionRequest(...args);
+            },
           },
         }
       : {}),
     ...(onUserInputRequest
       ? {
-          onUserInputRequest: async (...args: Parameters<typeof onUserInputRequest>) => {
-            liveToolState.userInputRequests += 1;
-            return onUserInputRequest(...args);
+          interaction: {
+            ...config.interaction,
+            onUserInputRequest: async (...args: Parameters<typeof onUserInputRequest>) => {
+              liveToolState.userInputRequests += 1;
+              return onUserInputRequest(...args);
+            },
           },
         }
       : {}),
@@ -203,8 +211,7 @@ function createLivePool(): CopilotClientPool {
 
   return {
     async acquire(key, options) {
-      const { copilotHome, ...clientOptions } = options;
-      const client = new CopilotClient({ ...clientOptions, baseDirectory: copilotHome });
+      const client = new CopilotClient(buildCopilotClientOptions(options));
       activeClients.add(client);
       return {
         key,
@@ -257,10 +264,13 @@ async function resolveLiveAttemptFacts(
     };
   }
 
-  const client = new CopilotClient({
-    baseDirectory: copilotHome,
-    gitHubToken: authMode.gitHubToken,
-  });
+  const client = new CopilotClient(
+    buildCopilotClientOptions({
+      copilotHome,
+      gitHubToken: authMode.gitHubToken,
+      useLoggedInUser: false,
+    }),
+  );
   try {
     await client.start();
     const catalog = await client.rpc.models.list({});
@@ -463,8 +473,11 @@ describeLive("copilot agent runtime live smoke", () => {
         },
         prompt,
       });
-      const settledResult = await runInHarnessToolAuthorityForTest(attempt, "copilot", (admitted) =>
-        harness.runAttempt(admitted),
+      const onAgentToolResult = vi.fn();
+      const settledResult = await runInHarnessToolAuthorityForTest(
+        { ...attempt, onAgentToolResult },
+        "copilot",
+        (admitted) => harness.runAttempt(admitted),
       );
       if (!("terminal" in settledResult)) {
         throw new Error("Copilot harness returned the deprecated attempt result shape");
@@ -475,12 +488,18 @@ describeLive("copilot agent runtime live smoke", () => {
       expect(settledResult.terminal).toEqual({ kind: "ok" });
       expect(matchingCalls).toHaveLength(1);
       const expectedToolResult = `${liveToolState.sentinelPrefix}${liveToolState.expectedText}`;
-      const dispatch = settledResult.toolMetas.find(
-        (meta) => meta.toolName === "dispatch_action" && meta.meta?.includes(expectedToolResult),
-      );
-      expect(JSON.parse(dispatch?.meta ?? "null")).toMatchObject({
-        tool: { name: liveToolState.toolName },
-        result: { content: [{ type: "text", text: expectedToolResult }] },
+      expectLiveDispatchMetadata(settledResult.toolMetas, expectedToolResult);
+      expect(onAgentToolResult).toHaveBeenCalledWith({
+        toolName: "dispatch_action",
+        isError: false,
+        result: expect.objectContaining({
+          details: expect.objectContaining({
+            tool: expect.objectContaining({ name: liveToolState.toolName }),
+            result: expect.objectContaining({
+              content: [{ type: "text", text: expectedToolResult }],
+            }),
+          }),
+        }),
       });
 
       const finalPrompt = "Reply with exactly COPILOT-SETTLED-FINALIZER-OK and nothing else.";

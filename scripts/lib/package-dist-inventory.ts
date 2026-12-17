@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import { gzipSync } from "node:zlib";
+import { constants, zstdCompressSync } from "node:zlib";
 import { walkDirectory } from "@openclaw/fs-safe/walk";
 import { sortUniqueStrings } from "@openclaw/normalization-core/string-normalization";
 import { listDirectoryTreeStrict } from "../../src/infra/directory-walk.ts";
@@ -14,6 +14,9 @@ import {
 } from "../../src/infra/package-dist-inventory.ts";
 import { listBundleDependencies } from "./package-bundle-dependencies.mts";
 import {
+  BUNDLED_REPAIR_HEADER_BYTES,
+  BUNDLED_REPAIR_MAX_BYTES,
+  LEGACY_PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_INVENTORY_RELATIVE_PATH,
   PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH,
   PACKAGE_DIST_INVENTORY_RELATIVE_PATH,
@@ -102,7 +105,7 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
       throw error;
     }
   }
-  const files: { path: string; sha256: string; base64: string; mode: number }[] = [];
+  const files: { path: string; sha256: string; bytes: Buffer; mode: number }[] = [];
   const repairPath = path.join(packageRoot, PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH);
   for (const name of listBundleDependencies(manifest)) {
     const relativeRoot = `node_modules/${name}`;
@@ -125,19 +128,24 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
         files.push({
           path: `${relativeRoot}/${normalizeRelativePath(relativePath)}`,
           sha256: createHash("sha256").update(bytes).digest("hex"),
-          base64: bytes.toString("base64"),
+          bytes,
           mode: stat.mode & 0o777,
         });
       }
     }
   }
+  await fs.rm(path.join(packageRoot, LEGACY_PACKAGE_BUNDLED_CONTENT_REPAIR_RELATIVE_PATH), {
+    force: true,
+  });
   if (files.length === 0) {
     await fs.rm(inventoryPath, { force: true });
     await fs.rm(repairPath, { force: true });
     return;
   }
   await fs.mkdir(path.dirname(inventoryPath), { recursive: true });
-  const orderedFiles = files.toSorted((left, right) => left.path.localeCompare(right.path));
+  const orderedFiles = files.toSorted((left, right) =>
+    left.path < right.path ? -1 : left.path > right.path ? 1 : 0,
+  );
   await writeJson(
     inventoryPath,
     orderedFiles.map(({ path: filePath, sha256 }) => ({ path: filePath, sha256 })),
@@ -146,10 +154,27 @@ async function writeBundledContentInventory(packageRoot: string): Promise<void> 
       trailingNewline: true,
     },
   );
-  const repair = Object.fromEntries(
-    orderedFiles.map(({ path: filePath, base64, mode }) => [filePath, { base64, mode }]),
+  const repair = Buffer.concat(
+    orderedFiles.flatMap(({ bytes, mode }) => {
+      const header = Buffer.alloc(BUNDLED_REPAIR_HEADER_BYTES);
+      header.writeUInt32LE(bytes.length);
+      header.writeUInt16LE(mode, 4);
+      return [header, bytes];
+    }),
   );
-  await fs.writeFile(repairPath, gzipSync(JSON.stringify(repair)));
+  if (repair.length > BUNDLED_REPAIR_MAX_BYTES) {
+    throw new Error("Bundled repair payload exceeds the updater's decompression limit");
+  }
+  await fs.writeFile(
+    repairPath,
+    zstdCompressSync(repair, {
+      params: {
+        [constants.ZSTD_c_compressionLevel]: 19,
+        [constants.ZSTD_c_windowLog]: 25,
+        [constants.ZSTD_c_checksumFlag]: 1,
+      },
+    }),
+  );
 }
 
 export async function writePackageDistInventory(packageRoot: string): Promise<string[]> {

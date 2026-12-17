@@ -32,6 +32,7 @@ const WorktreeRunEndCleanupSchema = Type.Union([
       ],
     }),
     at: Type.Integer({ minimum: 0 }),
+    reason: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
   }),
   closedObject({
     outcome: Type.Literal("failed"),
@@ -101,6 +102,11 @@ export const WorktreesRemoveParamsSchema = closedObject({
   force: Type.Optional(Type.Boolean()),
   retryPreserved: Type.Optional(Type.Boolean()),
   ifLossless: Type.Optional(Type.Boolean()),
+  ownerCleanup: Type.Optional(
+    closedObject({
+      terminalBefore: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+    }),
+  ),
   exactState: Type.Optional(WorktreeExactStateSchema),
   expectedOwnerId: Type.Optional(NonEmptyString),
 });
@@ -181,6 +187,14 @@ export const WorktreesGcResultSchema = closedObject({
   packsRemoved: Type.Optional(Type.Integer({ minimum: 0 })),
   orphansRetired: Type.Optional(Type.Integer({ minimum: 0 })),
   retiredCheckoutPaths: Type.Optional(Type.Array(NonEmptyString)),
+  retiredCheckoutBacklog: Type.Optional(
+    closedObject({
+      directories: Type.Integer({ minimum: 0 }),
+      directoriesComplete: Type.Boolean(),
+      bytes: Type.Integer({ minimum: 0 }),
+      bytesComplete: Type.Boolean(),
+    }),
+  ),
   outcome: Type.Optional(Type.String({ enum: ["completed", "deferred", "partial"] })),
   issues: Type.Optional(
     Type.Array(

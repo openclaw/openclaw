@@ -156,9 +156,13 @@ function changeImage(
   }
 }
 
+function pngUrls(...payloads: string[]) {
+  return payloads.map((bytes) => `data:image/png;base64,${bytes}`);
+}
+
 async function imageFixture(
   factIndexes = [0],
-  inlineUrls = ["data:image/png;base64,aW5saW5l"],
+  inlineUrls = pngUrls("aW5saW5l"),
   origin: "canonical" | "queued" | "submitted" | "initial receipt" = "canonical",
 ) {
   const requests: Array<{ resolve: (response: Response) => void; signal?: AbortSignal | null }> =
@@ -401,11 +405,7 @@ it("does not lend a displayed inline image to another pane of the same canonical
 });
 
 it("binds local previews by fact position when inline blocks reorder mixed image receipts", async () => {
-  const view = await imageFixture(
-    [0, 1],
-    ["data:image/png;base64,aW1hZ2VB", "data:image/png;base64,aW1hZ2VC"],
-    "queued",
-  );
+  const view = await imageFixture([0, 1], pngUrls("aW1hZ2VB", "aW1hZ2VC"), "queued");
   view.publish(
     {
       mediaImageLayout: {
@@ -427,19 +427,13 @@ it("binds local previews by fact position when inline blocks reorder mixed image
 });
 
 it("adopts submitted images across interleaved non-image fact slots", async () => {
-  const view = await imageFixture(
-    [1, 3],
-    ["data:image/png;base64,YQ==", "data:image/png;base64,Yg=="],
-    "submitted",
-  );
+  const view = await imageFixture([1, 3], pngUrls("YQ==", "Yg=="), "submitted");
   view.publish();
   view.expectImages();
 });
 
 it("retains sparse reordered duplicate slots through reversed completion and removal", async () => {
-  const factIndexes = [2, 0, 3];
-  const inlineUrls = ["YQ==", "Yg==", "YQ=="].map((bytes) => `data:image/png;base64,${bytes}`);
-  const view = await imageFixture(factIndexes, inlineUrls);
+  const view = await imageFixture([2, 0, 3], pngUrls("YQ==", "Yg==", "YQ=="));
   view.media[3] = view.media[2] ?? null;
   view.publish();
   const sourceOrder = [1, 0, 2];
