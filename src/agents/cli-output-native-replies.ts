@@ -15,6 +15,7 @@ export function createClaudeNativeReplies(
   textLength: () => number,
 ) {
   let messageId: string | undefined;
+  let observedExternalId: string | undefined;
   let textStart = 0;
   let rejectedAt: number | undefined;
   let hookEligible = false;
@@ -41,6 +42,7 @@ export function createClaudeNativeReplies(
     startSegment,
     reset() {
       replies.clear();
+      observedExternalId = undefined;
       start(undefined);
     },
     observeVisibleText(externalId?: string) {
@@ -159,7 +161,13 @@ export function createClaudeNativeReplies(
         const current = candidates.filter(
           (candidate) => messageId !== undefined && candidate.messageId === messageId,
         );
+        const observed = candidates.find(
+          (candidate) =>
+            candidate.reply.externalId === observedExternalId &&
+            (wholeAnswer(candidate) || preToolAnswer(candidate)),
+        );
         const candidate =
+          observed ??
           current.find(wholeAnswer) ??
           current.find(preToolAnswer) ??
           candidates.find(wholeAnswer) ??
@@ -289,6 +297,7 @@ export function createClaudeNativeReplies(
             : {}),
           sourceText: answerText + segmentText.slice(segmentText.trimEnd().length),
         });
+        observedExternalId = externalId;
       }
       return raw;
     },
@@ -300,6 +309,7 @@ export function createClaudeNativeReplies(
       }
       ids.clear();
       replies.clear();
+      observedExternalId = undefined;
       segmentHasReplies = false;
       return text.slice(0, textStart);
     },

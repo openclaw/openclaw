@@ -317,6 +317,93 @@ it.each([
   },
 );
 
+it("keeps the observed native occurrence as the held answer", async () => {
+  const { target, context } = await prepareHistoryRun("observed-native", "observed-native-run");
+  const replies = new Map<string, CliNativeReply>();
+  const parser = createClaudeParser({
+    onNativeReply: (reply) => replies.set(reply.externalId, reply),
+  });
+  const answer = { type: "text", text: "Tests pass." };
+  const note = { type: "text", text: "Checking lint." };
+  const tool = (id: string) => ({ type: "tool_use", id, name: "Read", input: {} });
+  const snapshot = (
+    uuid: string,
+    content: unknown[],
+    stopReason: string | null = null,
+    id = "M",
+  ) => ({
+    type: "assistant",
+    uuid,
+    message: { id, role: "assistant", stop_reason: stopReason, content },
+  });
+  const toolResult = (id: string) => ({
+    type: "user",
+    uuid: `${id}-result`,
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: id, content: "Read." }],
+    },
+  });
+  parser.push(
+    joinJsonlFrames(
+      { type: "system", subtype: "init", session_id: "native-observed" },
+      snapshot("A", [answer]),
+      snapshot("B", [note]),
+      snapshot("C", [answer, note, tool("first"), answer, tool("second")], "tool_use"),
+      toolResult("first"),
+      toolResult("second"),
+      { type: "result", subtype: "success", result: answer.text, openclaw_interim_result: true },
+      snapshot("F", [{ type: "text", text: "Done." }], null, "final-M"),
+      { type: "result", subtype: "success", result: "Done." },
+      "",
+    ),
+  );
+  parser.finish();
+  expect(parser.getErrorText()).toBeNull();
+  const output = parser.getOutput();
+  expect(output).not.toBeNull();
+  expect(output?.errorText).toBeUndefined();
+  execute.mockImplementationOnce(async (_context, _session, options) => {
+    for (const reply of replies.values()) {
+      options?.onNativeReply?.(reply);
+    }
+    return output;
+  });
+  await runPreparedCliAgent(context);
+  const history = await loadCliSessionHistoryMessages({ sessionTarget: target });
+  const texts = [answer.text, note.text, answer.text + note.text + answer.text, "Done."];
+  expect(history).toHaveLength(4);
+  expect(history).toMatchObject(
+    ["A", "B", "C", "F"].map((externalId, index) => ({
+      __openclaw: { cliSessionId: "native-observed", externalId },
+      content: [{ type: "text", text: texts[index] }],
+    })),
+  );
+  expect(
+    history.map((row) => projectSessionDisplayMessage(row, { view: "model-context" })?.text),
+  ).toEqual(texts);
+  expect(
+    projectChatDisplayMessages(history, { includeCommentaryFallbacks: true })
+      .map(asOptionalRecord)
+      .filter((row) => row && !row.openclawStreamFallback)
+      .map((row) => projectSessionDisplayMessage(row, { view: "display" })?.text),
+  ).toEqual([answer.text, "Done."]);
+  for (const [index, text] of [answer.text, note.text].entries()) {
+    expect(history[index]).toMatchObject({
+      openclawStreamFallback: { source: "segment", replacementText: text },
+    });
+  }
+  for (const row of history.slice(2)) {
+    expect(row).not.toHaveProperty("openclawStreamFallback");
+  }
+  expect(replies.get("C")).toMatchObject({
+    externalId: "C",
+    commentary: false,
+    answerStart: 25,
+  });
+  expect(projectSessionDisplayMessage(history[2], { view: "display" })?.text).toBe(answer.text);
+});
+
 it.each([
   { label: "identical streamed blocks", texts: ["ha", "ha"], streamed: true, answer: "haha" },
   {
