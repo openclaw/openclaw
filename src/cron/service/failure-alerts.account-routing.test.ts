@@ -385,7 +385,9 @@ it.each(["session-only", "creator-bound"] as const)(
       const creatorBound = scenario === "creator-bound";
       const slackKey = "agent:main:slack-report";
       const telegramKey = "agent:main:telegram-report";
-      const storePath = resolveSessionStorePathCore(fixture.cfg.session?.store, { agentId: "main" });
+      const storePath = resolveSessionStorePathCore(fixture.cfg.session?.store, {
+        agentId: "main",
+      });
       fixture.state.deps.resolveStoredDeliveryContext = (origin) =>
         resolveCronStoredDeliveryContext({ cfg: fixture.cfg, ...origin });
       const failureAlert = {
@@ -437,7 +439,9 @@ it.each(["session-only", "creator-bound"] as const)(
 
       await fixture.cron.update(
         job.id,
-        creatorBound ? { delivery: { channel: "telegram", to: "42" } } : { sessionKey: telegramKey },
+        creatorBound
+          ? { delivery: { channel: "telegram", to: "42" } }
+          : { sessionKey: telegramKey },
       );
       const stored = await readJob(fixture, job.id);
       expect(stored?.delivery).toEqual({
