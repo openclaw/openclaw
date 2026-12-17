@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { rename, rm } from "node:fs/promises";
 import path from "node:path";
 import { isMainThread } from "node:worker_threads";
 import { appendRegularFileSync } from "@openclaw/fs-safe/advanced";
@@ -10,6 +11,8 @@ import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import { formatConsoleDiagnosticLine } from "./json-console-line.js";
 import {
   executeFileLogIO,
+  fileLogBlocks,
+  installFileLogSync,
   prepareFileLogTarget,
   resolveDefaultFileLogTarget,
   resolveExistingDefaultFileLogTarget,
@@ -126,13 +129,41 @@ type FileLogQueueEntry = {
   targetPreparation?: FileLogTargetPreparation;
 };
 
+type FileLogBatch = { file: string; assertCurrent: () => void } & (
+  | { append: Uint8Array }
+  | { replace: Iterable<Uint8Array> }
+);
+type QueuedWrite =
+  | FileLogQueueEntry
+  | { batch: FileLogBatch; resolve: () => void; reject: (error: unknown) => void };
+
+async function writeBatch(batch: FileLogBatch) {
+  const { file, assertCurrent } = batch;
+  if ("append" in batch) {
+    assertCurrent();
+    await runFileLogIO({ type: "append", file, payload: batch.append, create: false });
+    return;
+  }
+  const temp = file + ".tmp";
+  try {
+    for (const block of fileLogBlocks(temp, batch.replace)) {
+      await runFileLogIO(block);
+    }
+    assertCurrent();
+    await rename(temp, file);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
 type FileCursor = {
   bytes: number;
 };
 
-let queue: FileLogQueueEntry[] = [];
-let queueStart = 0;
-let activeBatch: FileLogQueueEntry[] | null = null;
+const queue = new Map<number | symbol, QueuedWrite>();
+let nextRecordSlot = 0;
+let activeBatch: QueuedWrite[] | null = null;
 let activeIndex = 0;
 let droppedCount = 0;
 let droppedTarget: FileLogQueueEntry | null = null;
@@ -231,11 +262,10 @@ function clearAppendFailure(entry: FileLogQueueEntry): void {
   }
 }
 
-function claimQueuedEntries(): FileLogQueueEntry[] {
-  const entries =
-    queueStart === 0 ? queue : [...queue.slice(queueStart), ...queue.slice(0, queueStart)];
-  queue = [];
-  queueStart = 0;
+function claimQueuedEntries(): QueuedWrite[] {
+  const entries = Array.from(queue.values());
+  queue.clear();
+  nextRecordSlot = 0;
   if (droppedCount > 0 && droppedTarget) {
     entries.unshift(buildDroppedMarker(droppedTarget, droppedCount));
   }
@@ -248,7 +278,7 @@ function prepareWrite(
   entry: FileLogQueueEntry,
   currentBytes: number,
   synchronous: boolean,
-  entries: FileLogQueueEntry[],
+  entries: QueuedWrite[],
   index: number,
 ): { payload: string; payloadBytes: number; nextIndex: number } {
   let payloadBytes = Buffer.byteLength(entry.payload, "utf8");
@@ -261,6 +291,7 @@ function prepareWrite(
     const next = entries[nextIndex];
     if (
       !next ||
+      "batch" in next ||
       next.file !== entry.file ||
       next.maxFileBytes !== entry.maxFileBytes ||
       next.targetPreparation !== entry.targetPreparation
@@ -280,7 +311,7 @@ function prepareWrite(
   return { payload: payloads.join(""), payloadBytes, nextIndex };
 }
 
-async function writeEntries(entries: FileLogQueueEntry[]): Promise<void> {
+async function writeEntries(entries: QueuedWrite[]): Promise<void> {
   const cursors = new Map<string, FileCursor>();
   for (let index = 0; index < entries.length;) {
     if (processExiting) {
@@ -289,6 +320,11 @@ async function writeEntries(entries: FileLogQueueEntry[]): Promise<void> {
     const entry = entries[index];
     if (!entry) {
       return;
+    }
+    if ("batch" in entry) {
+      activeIndex = ++index;
+      await writeBatch(entry.batch).then(entry.resolve, entry.reject);
+      continue;
     }
     let file: string;
     try {
@@ -338,19 +374,26 @@ async function writeEntries(entries: FileLogQueueEntry[]): Promise<void> {
       warnAboutDroppedRecords(entry, false);
     } finally {
       for (const written of entries.slice(index, batch.nextIndex)) {
-        written.payload = "";
+        if ("payload" in written) {
+          written.payload = "";
+        }
       }
       index = batch.nextIndex;
     }
   }
 }
 
-function writeEntriesSync(entries: FileLogQueueEntry[]): void {
+function writeEntriesSync(entries: QueuedWrite[]): void {
   const cursors = new Map<string, FileCursor>();
   for (let index = 0; index < entries.length;) {
     const entry = entries[index];
     if (!entry) {
       return;
+    }
+    if ("batch" in entry) {
+      entry.reject(new Error("File log batch interrupted by synchronous shutdown"));
+      index++;
+      continue;
     }
     let file: string;
     try {
@@ -415,7 +458,7 @@ function startFlush(): void {
   flushPromise = running;
   void running.then(() => {
     flushPromise = null;
-    if (queue.length > 0 || droppedCount > 0) {
+    if (queue.size > 0 || droppedCount > 0) {
       scheduleFlush();
     }
   });
@@ -449,23 +492,25 @@ function installProcessHooks(): void {
   registerProcessExitCleanup(handleProcessExit);
 }
 
-function enqueueFileLog(entry: FileLogQueueEntry): void {
+function enqueueFileLog(entry: QueuedWrite): void {
   if (processExiting) {
     writeEntriesSync([entry]);
     return;
   }
   installProcessHooks();
-  if (queue.length >= DEFAULT_MAX_QUEUED_RECORDS) {
-    const dropped = queue[queueStart];
-    if (dropped) {
+  if ("batch" in entry) {
+    queue.set(Symbol("file log batch"), entry);
+  } else {
+    const slot = nextRecordSlot;
+    nextRecordSlot = (slot + 1) % DEFAULT_MAX_QUEUED_RECORDS;
+    const dropped = queue.get(slot);
+    if (dropped && "payload" in dropped) {
       dropped.payload = "";
       droppedTarget ??= dropped;
       droppedCount += 1;
+      queue.delete(slot);
     }
-    queue[queueStart] = entry;
-    queueStart = (queueStart + 1) % queue.length;
-  } else {
-    queue.push(entry);
+    queue.set(slot, entry);
   }
   scheduleFlush();
 }
@@ -476,7 +521,7 @@ async function flushFileLogQueue(): Promise<void> {
       clearImmediate(scheduledFlush);
       scheduledFlush = null;
     }
-    if (!flushPromise && (queue.length > 0 || droppedCount > 0)) {
+    if (!flushPromise && (queue.size > 0 || droppedCount > 0)) {
       startFlush();
     }
     const running = flushPromise;
@@ -534,7 +579,12 @@ export const fileLogTransport = resolveGlobalSingleton(
           : path.join(root.directory, target.file);
       },
       drainSync: drainFileLogQueueSync,
-      enqueue: enqueueFileLog,
+      enqueue: (entry: FileLogQueueEntry) => enqueueFileLog(entry),
+      writeBatch: (batch: FileLogBatch) =>
+        new Promise<void>((resolve, reject) => {
+          enqueueFileLog({ batch, resolve, reject });
+        }),
+      installSync: installFileLogSync,
       flush: flushFileLogQueue,
     };
   },

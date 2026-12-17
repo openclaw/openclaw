@@ -162,17 +162,21 @@ export async function resolveModelAsync(
       (entry) => matchesSelectedModel(entry) && modelTransportRoutesMatch(entry, declared ?? {}),
     );
     assertModelSupportsChat(captured?.inference?.chat ?? declared?.inference?.chat, normalizedRef);
-    const finishModel = async (resolved: Model) => {
-      // Live augmentation can fill a size after the registry was forked. Only
-      // trust the admitted count for the same physical route, never a peer API
-      // or native runtime sharing the model name.
+    const finishModel = async (resolved: Model, refreshed?: ProviderRuntimeModel) => {
+      // A fresh row for this route supersedes the admitted size even when the
+      // server stopped reporting a count. A preparation miss is not a refresh.
       let selected = resolved;
       if (
         catalog &&
         selected.parameterCount === undefined &&
         selected.api &&
         selected.baseUrl?.trim() &&
-        matchesSelectedModel(selected)
+        matchesSelectedModel(selected) &&
+        !(
+          refreshed &&
+          matchesSelectedModel(refreshed) &&
+          modelTransportRoutesPhysicallyMatch(refreshed, selected)
+        )
       ) {
         const matchesRoute = (entry: ModelCatalogEntry) =>
           entry.parameterCount !== undefined &&
@@ -298,7 +302,15 @@ export async function resolveModelAsync(
         staticCatalogModel: catalogModel,
       });
     };
-    const resolveDynamicAttempt = async () => {
+    const providerRuntimeMetadataShouldWin =
+      shouldCompareProviderRuntimeResolvedModel(registryParams) ||
+      (explicitModel?.kind === "resolved" && isCatalogDerivedRuntimeRow(explicitModel.model));
+    let model =
+      explicitModel?.kind === "resolved" && !providerRuntimeMetadataShouldWin
+        ? explicitModel.model
+        : undefined;
+    let refreshed: ProviderRuntimeModel | undefined;
+    if (!model) {
       const authProfile = await resolveDynamicModelAuthProfile(registryParams);
       options?.assertCurrent?.();
       const preparedDynamicModel = options?.deferProviderDynamicModelPreparation
@@ -320,21 +332,16 @@ export async function resolveModelAsync(
             },
           });
       options?.assertCurrent?.();
-      return resolveModelWithPreparedRegistry({
+      if (preparedDynamicModel) {
+        refreshed = preparedDynamicModel;
+      }
+      model = await resolveModelWithPreparedRegistry({
         ...registryParams,
         preparedAuthProfile: authProfile,
         ...(preparedDynamicModel ? { preparedDynamicModel } : {}),
         ...(options?.allowBundledStaticCatalogFallback ? { skipConfiguredFallback: true } : {}),
       });
-    };
-    const providerRuntimeMetadataShouldWin =
-      shouldCompareProviderRuntimeResolvedModel(registryParams) ||
-      (explicitModel?.kind === "resolved" && isCatalogDerivedRuntimeRow(explicitModel.model));
-    let model =
-      explicitModel?.kind === "resolved" && !providerRuntimeMetadataShouldWin
-        ? explicitModel.model
-        : undefined;
-    model ??= await resolveDynamicAttempt();
+    }
     options?.assertCurrent?.();
     if (!model && !explicitModel && options?.allowBundledStaticCatalogFallback) {
       model = await resolveStaticCatalogFallbackModel();
@@ -354,7 +361,7 @@ export async function resolveModelAsync(
       }
     }
     if (model) {
-      return finishModel(model);
+      return finishModel(model, refreshed);
     }
     return {
       error: buildUnknownModelError(registryParams),

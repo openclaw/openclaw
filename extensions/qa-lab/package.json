@@ -10,7 +10,7 @@
   "dependencies": {
     "@copilotkit/aimock": "1.48.1",
     "@modelcontextprotocol/client": "2.4.0",
-    "@openclaw/crabline": "0.2.0",
+    "@openclaw/crabline": "0.2.4",
     "@openclaw/fs-safe": "0.28.2",
     "json5": "2.2.3",
     "playwright-core": "1.64.1",

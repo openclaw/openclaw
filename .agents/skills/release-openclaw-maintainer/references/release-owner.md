@@ -75,6 +75,25 @@ surfaces, included/not-selected changes, and remaining risks. Approval is the fi
 human step for that prepared result, not a reason to stop early. A request to
 prepare only ends with this reviewable handoff, not a claim of publication.
 
+## Isolate diagnostic edits
+
+Before editing to test a hypothesis, use a detached worktree, not the shipping
+branch. From the candidate checkout, set `candidate_sha` to the recorded full
+Release SHA and `probe_dir` to a new absolute path outside that checkout:
+
+```bash
+test "$(git rev-parse --verify HEAD)" = "${candidate_sha:?}" &&
+  git worktree add --detach "${probe_dir:?}" "$candidate_sha"
+```
+
+Stop on failure. Run probes only in `probe_dir`; keep temporary instrumentation
+and notes out of signed commits, release refs and ledger destinations. Probe
+results are not qualification evidence. If a fix is needed, recheck the current
+candidate and admit only the reviewed repair through the normal intake and
+qualification rules below. Never promote the probe tree. If a probe already
+advanced a release ref, stop and report the old and new SHAs. Rollback needs explicit
+authorization for that ref and exact transition, and a lease on the observed tip.
+
 ## Prepare and admit backports
 
 Use [backport discovery](backport-discovery.md) for the bounded full-history
@@ -155,7 +174,8 @@ non-blocking update with a recommended reversible default while independent
 work continues. If the question remains unanswered, send one notification;
 do not re-arm a watcher that has no new transition or work.
 
-Apply the existing blocker/flake policy: diagnose first, repair the owner,
+Apply the existing blocker/flake policy: diagnose first in an
+[isolated worktree](#isolate-diagnostic-edits) if edits are needed, repair the owner,
 retry the affected surface within its budget, and retain successful exact-input
 evidence where allowed. P-only, credential, or infrastructure recovery does not
 change C/Q. A qualification-only repair may preserve C and newly admit an

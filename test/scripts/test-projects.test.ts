@@ -262,7 +262,7 @@ describe("scripts/test-projects changed-target routing", () => {
       ["scripts/ci-check-plan.mts"],
       testFiles(
         "test/scripts",
-        "ci-check-plan ci-workflow-planning check-changed-compiler-delegation ci-extension-lint-plan ci-scripts-only-lint",
+        "ci-check-plan ci-workflow-planning.capacity ci-workflow-planning.checks ci-workflow-planning.platforms ci-workflow-planning.selection check-changed-compiler-delegation ci-extension-lint-plan ci-scripts-only-lint",
       ),
     );
   });
@@ -275,12 +275,25 @@ describe("scripts/test-projects changed-target routing", () => {
         {
           [source]: "fixture\n",
           "test/scripts/android-sdk-install.test.ts": "export {};\n",
-          "test/scripts/ci-workflow-planning.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.capacity.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.checks.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.platforms.test.ts": "export {};\n",
+          "test/scripts/ci-workflow-planning.selection.test.ts": "export {};\n",
         },
         (cwd) => {
           expect(changedPlan([source], { cwd, boundedOwners: true })).toMatchObject({
             mode: "targets",
-            targets: expect.arrayContaining(["test/scripts/android-sdk-install.test.ts"]),
+            targets: expect.arrayContaining([
+              "test/scripts/android-sdk-install.test.ts",
+              ...(file === "action.yml"
+                ? [
+                    "test/scripts/ci-workflow-planning.capacity.test.ts",
+                    "test/scripts/ci-workflow-planning.checks.test.ts",
+                    "test/scripts/ci-workflow-planning.platforms.test.ts",
+                    "test/scripts/ci-workflow-planning.selection.test.ts",
+                  ]
+                : []),
+            ]),
           });
         },
       );
