@@ -1557,6 +1557,7 @@ jobs:
             --output "$RUNNER_TEMP/openclaw-release-approval/approval.json"
 
       - name: Attest release approval receipt
+        id: attest_receipt
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: ${{ runner.temp }}/openclaw-release-approval/approval.json
@@ -1568,6 +1569,11 @@ jobs:
           path: ${{ runner.temp }}/openclaw-release-approval/approval.json
           if-no-files-found: error
           retention-days: 30
+
+      - name: Report approval attestation failure
+        if: failure() && steps.attest_receipt.outcome == 'failure'
+        run: |
+          echo "Publisher ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}: receipt written; attestation failed before child dispatch. Reconcile prior attempts and npm writes before a failed-only rerun." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Retain original fast-track request and validation evidence
         if: inputs.fast_track_request != ''
