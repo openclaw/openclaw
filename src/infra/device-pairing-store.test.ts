@@ -209,7 +209,6 @@ test.each([false, true])("isolates reused snapshots (rollback=%s)", (rollback) =
             state.pairedByDeviceId.sibling = expected.sibling;
             persistState(state, undefined, "paired");
             updatePaired("node", (device) => {
-              // The callback owns a copy; unpersisted edits must not enter its receipt.
               if (device) {
                 device.publicKey = "not-persisted";
               }

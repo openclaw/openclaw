@@ -112,6 +112,10 @@ Direct generation example:
 /tool music_generate prompt="Dreamy lo-fi hip hop with vinyl texture and gentle rain" instrumental=true
 ```
 
+Exact retries reuse active or recently completed tasks. Reference images are
+loaded before duplicate detection, so replacing an image at the same path starts
+new work.
+
 ## Supported providers
 
 <!-- openclaw-plugin-inventory:music-start -->
@@ -289,9 +293,9 @@ OpenClaw does not append auto-detected providers.
     Lyrics and instrumental mode are MiniMax-model-only; the other two
     models are prompt-only.
   </Accordion>
-  <Accordion title="Google (Lyria 3)">
-    Uses Lyria 3 batch generation. The current bundled flow supports
-    prompt, optional lyrics text, and optional reference images. The
+  <Accordion title="Google (Lyria)">
+    Choose `google/lyria-4` to generate an MP3 from text and optional lyrics.
+    Use Lyria 3 for reference images. The
     default `lyria-3-clip-preview` model outputs mp3 only; the
     `lyria-3-pro-preview` model also supports wav.
   </Accordion>

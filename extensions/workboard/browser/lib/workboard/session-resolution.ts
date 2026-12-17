@@ -25,8 +25,6 @@ export function workboardCardSessionTarget(
   session?: BoardGetParams,
 ): BoardGetParams | undefined {
   const key = session?.sessionKey ?? workboardCardSessionKey(card);
-  // Provisional links need a resolved key; reserved keys also need an explicit owner.
-  // The card's current assignee does not identify the original execution.
   if (
     !key ||
     key.toLowerCase().startsWith("subagent:workboard-") ||
@@ -53,8 +51,6 @@ function resolveSession(
   if (candidates.length > 1) {
     return { key, status: "ambiguous", candidates };
   }
-  // Pending deletions can hide rows without changing pagination metadata.
-  // Neither that gap nor a partial page establishes a provisional link's owner.
   if (result.hasMore !== false || (result.totalCount ?? 0) > result.sessions.length) {
     return { key, status: "unknown", candidates };
   }
@@ -62,7 +58,6 @@ function resolveSession(
   return session ? { key, status: "resolved", session } : { key, status: "unavailable" };
 }
 
-/** One open card owns one bounded lookup; the sidebar is not a session directory. */
 export function createWorkboardSessionResolver(host: ControlUiHost, notify: () => void) {
   let key = "";
   let active = false;

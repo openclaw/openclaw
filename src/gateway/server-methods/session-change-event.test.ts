@@ -156,7 +156,6 @@ function preparePlacementProjection(
       throw new Error("missing resident placement row");
     }
     const placement = placements.get(record.entry.sessionId);
-    // Simulate committed owner facts without reading the placement store during event snapshots.
     record.materialized = replaceSessionRowFacts(record.materialized, {
       placement: placement ? projectWorkerSessionPlacement(placement) : undefined,
     });
@@ -167,7 +166,6 @@ function preparePlacementProjection(
 
 beforeEach((context) => {
   vi.useFakeTimers();
-  // Publication budgets must advance on the same clock as debounce timers.
   const clock = vi.spyOn(performance, "now").mockImplementation(() => Date.now());
   context.onTestFinished(() => {
     clock.mockRestore();

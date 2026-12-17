@@ -14,7 +14,6 @@ export function parseTelegramThreadId(threadId?: string | number | null): number
     return parseStrictInteger(threadId);
   }
   const trimmed = threadId.trim();
-  // Forum topics require a nonnegative ID; DM topic session keys also carry signed IDs.
   const scopedMatch = /^-?\d+:(?:topic:(\d+)|(-?\d+))$/.exec(trimmed);
   return parseStrictInteger(scopedMatch?.[1] ?? scopedMatch?.[2] ?? trimmed);
 }

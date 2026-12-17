@@ -50,6 +50,34 @@ function pluginReleaseKey(ref: string, version: string) {
   return `${ref}@${version}`;
 }
 
+async function readCatalogPlugin(
+  scope: GatewayConnectionScope,
+  ref: string,
+  version: string,
+): Promise<TemplatePluginPresentation | undefined> {
+  const id = "ch_" + btoa(ref).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+  const remote = await loadPluginDiscoveryDetail(scope.client, id, undefined, version).catch(
+    () => null,
+  );
+  const catalog = remote?.plugin?.catalog;
+  if (
+    !catalog?.name ||
+    remote?.detail?.origin !== "clawhub" ||
+    remote.detail.packageName !== ref ||
+    remote.detail.remoteError ||
+    remote.detail.selectedRelease?.version !== version
+  ) {
+    return undefined;
+  }
+  return {
+    name: catalog.name,
+    imageUrl: catalog.imageUrl,
+    summary: catalog.summary,
+    publisher: remote.detail.author?.handle,
+    publisherOfficial: remote.detail.author?.official,
+  };
+}
+
 class TemplatesCatalogModel {
   selected: TemplateCatalogEntry | null = null;
   detail: TemplateCatalogDetail | null = null;
@@ -59,10 +87,8 @@ class TemplatesCatalogModel {
     request: Promise<void>;
   } | null = null;
   pluginPresentations: ReadonlyMap<string, TemplatePluginPresentation | null> = new Map();
-  /** Why the last Add of a Template left nothing behind; shown with that Template. */
   addFailure: TemplatesCatalogViewProps["addFailure"] = null;
   applying = false;
-  /** ClawHub's audit of the selected release, awaiting the user's decision. */
   consentWarning: string | null = null;
   private riskAcknowledged = false;
   gateway!: ReturnType<typeof useGatewayPage>;
@@ -89,7 +115,6 @@ class TemplatesCatalogModel {
     this.cancelDetailRead();
     this.closePreview();
     this.detailRevision += 1;
-    // A retained detail keeps settled names; retired reads cannot finish pending labels.
     this.pluginPresentations = new Map(
       [...this.pluginPresentations].filter(([, presentation]) => presentation !== null),
     );
@@ -126,7 +151,6 @@ class TemplatesCatalogModel {
     const source = { packageName, ...(version ? { version } : {}) };
     this.presentDetailRequest(
       new Promise((resolve, reject) => {
-        // Disconnect stops a pending skeleton without clearing a settled receipt or error.
         this.cancelDetailRead = () => resolve(this.detail);
         void readTemplateDetail(scope.client, source).then(
           (detail) => {
@@ -183,30 +207,12 @@ class TemplatesCatalogModel {
         if (local) {
           presentation = {
             name: local.name,
+            summary: local.description,
             installed: true,
             pluginId: local.hasIcon ? local.id : undefined,
           };
         } else {
-          const id =
-            "ch_" + btoa(item.ref).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-          const remote = await loadPluginDiscoveryDetail(
-            scope.client,
-            id,
-            undefined,
-            item.version,
-          ).catch(() => null);
-          const catalog = remote?.plugin?.catalog;
-          if (
-            remote?.detail?.packageName === item.ref &&
-            !remote.detail.remoteError &&
-            remote.detail.selectedRelease?.version === item.version &&
-            catalog?.name
-          ) {
-            presentation = {
-              name: catalog.name,
-              imageUrl: catalog.imageUrl,
-            };
-          }
+          presentation = await readCatalogPlugin(scope, item.ref, item.version);
         }
         if (isCurrent()) {
           const next = new Map(this.pluginPresentations);
@@ -247,7 +253,6 @@ class TemplatesCatalogModel {
     await this.add(catalogShelf);
   }
 
-  /** The Gateway undid an Add and returned the user here; false when another Template is shown. */
   showAddFailure(failure: TemplateAddFailure): boolean {
     const viewing = this.props.initialPackageName === failure.entry.packageName;
     if (this.disposed || (this.props.initialPackageName && !viewing)) {
@@ -257,7 +262,6 @@ class TemplatesCatalogModel {
       this.resetSelection(failure.entry);
     }
     if (failure.trustWarning) {
-      // Ask before acknowledging: the audit and its decision appear with the Template.
       this.consentWarning = failure.trustWarning;
       if (!viewing) {
         this.loadDetail();
@@ -310,9 +314,6 @@ class TemplatesCatalogModel {
         return;
       }
       const detail = this.detail;
-      // Navigation is synchronous. A cold card uses a presentation-only id until
-      // the application-owned lookup resolves the release's actual agent id.
-      // This keeps catalog/detail network latency out of click-to-chat time.
       void addTemplateAgent(
         this.context,
         {
@@ -379,7 +380,6 @@ class TemplatesCatalogModel {
     }
   }
 
-  /** Reads one workspace file of the shown release for the page; a newer selection wins. */
   async readInstruction(name: string): Promise<string> {
     const source = this.source();
     const scope = this.gateway.capture();
@@ -402,6 +402,17 @@ class TemplatesCatalogModel {
       detail: this.detail,
       preview: this.preview,
       onClosePreview: () => this.closePreview(),
+      readInstalledPluginPreview: async (ref, version) => {
+        const scope = this.gateway.capture();
+        if (!scope) {
+          return undefined;
+        }
+        const revision = this.detailRevision;
+        const preview = await readCatalogPlugin(scope, ref, version);
+        return !this.disposed && this.gateway.isCurrent(scope) && revision === this.detailRevision
+          ? preview
+          : undefined;
+      },
       readPluginPresentation: (item) =>
         item.kind === "plugin" && item.source === "clawhub"
           ? presentations.get(pluginReleaseKey(item.ref, item.version))
@@ -484,7 +495,6 @@ export function TemplatesCatalogDialog(props: TemplatesDialogProps) {
     if (alreadyApplying || !model.applying || !scope || !completed) {
       return;
     }
-    // Commit owner receipts, including cleared consent, before the action holds.
     onSettled(() => {
       if (model.gateway.isCurrent(scope) && model.applying) {
         void presentMutation(completed);

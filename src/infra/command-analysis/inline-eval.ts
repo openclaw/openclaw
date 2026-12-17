@@ -72,8 +72,6 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
   {
     names: ["awk", "gawk", "mawk", "nawk"],
     exactFlags: new Set(["-e", "--source"]),
-    // gawk before 4.0 accepted "--s" for "--source"; modern releases reject it
-    // as ambiguous with "--sandbox", so the older executable case sets the floor.
     abbreviatedFlags: [{ full: "--source", min: "--s" }],
   },
   {
@@ -224,8 +222,6 @@ const FLAG_INTERPRETER_INLINE_EVAL_SPECS: readonly InterpreterFlagSpec[] = [
     names: ["make", "gmake"],
     exactFlags: new Set(["-f", "--file", "--makefile", "--eval"]),
     rawExactFlags: new Set(["-E"]),
-    // GNU make keeps "--e" ambiguous with "--environment-overrides";
-    // "--ev" is the shortest unique spelling of "--eval".
     abbreviatedFlags: [{ full: "--eval", min: "--ev" }],
     prefixFlags: [{ label: "-f", prefix: "-f" }],
   },
@@ -293,8 +289,6 @@ const INTERPRETER_ALLOWLIST_NAMES = new Set(
 
 function interpreterNameVariants(value: string): readonly string[] {
   const stripped = value.replace(VERSION_SUFFIX_PATTERN, "");
-  // Do not synthesize one-letter interpreter names: commands like r2 can use
-  // their own eval flags and must not be mistaken for R inline execution.
   return stripped === value || stripped.length < 2 ? [value] : [value, stripped];
 }
 
@@ -481,7 +475,6 @@ export function detectInterpreterInlineEvalArgv(
     return null;
   }
 
-  // These tools can execute user-provided programs once the first non-option token is reached.
   for (let idx = 1; idx < argv.length; idx += 1) {
     const token = argv[idx]?.trim();
     if (!token) {

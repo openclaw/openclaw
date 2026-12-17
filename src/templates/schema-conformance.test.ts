@@ -1,4 +1,3 @@
-// Conformance regressions for the portable Template v1 contract.
 import { describe, expect, it } from "vitest";
 import { parseTemplateManifest } from "./schema.js";
 

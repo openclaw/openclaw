@@ -68,8 +68,6 @@ function reportApprovalBindingCorrelationMismatch(binding: {
   approvalId: string;
   approvalKind: string;
 }): void {
-  // Fail closed but never silently: a pending command whose text collides with
-  // the marker lines would otherwise disable reactions with no operator signal.
   try {
     getOptionalWhatsAppRuntime()
       ?.logging.getChildLogger({ plugin: "whatsapp", feature: "approval-reaction-state" })
@@ -77,9 +75,7 @@ function reportApprovalBindingCorrelationMismatch(binding: {
         approvalId: binding.approvalId,
         approvalKind: binding.approvalKind,
       });
-  } catch {
-    // Best effort only.
-  }
+  } catch {}
 }
 
 const APPROVAL_ID_LINE_RE = /^\s*ID:\s*(\S(?:.*\S)?)\s*$/i;
@@ -89,10 +85,6 @@ function visibleApprovalBindingMatches(
   text: string | null | undefined,
   binding: ApprovalReactionDeliveryBinding,
 ): boolean {
-  // Text is only a correlation check. The typed metadata/action binding remains
-  // authoritative so transport copy can never choose an approval owner or id.
-  // Strip bold markers (**Exec approval required**, **ID:** …) the prompt
-  // builder emits so the canonical-format match still correlates.
   const lines = (text ?? "").split(/\r?\n/).map((line) => line.replace(/\*\*/g, ""));
   const kindMatches = lines
     .map((line) => line.match(APPROVAL_KIND_LINE_RE))
@@ -146,7 +138,6 @@ function visibleApprovalBindingMatches(
   return approvalReactionDecisionSetsMatch(binding.allowedDecisions, decisions);
 }
 
-/** Preserve a validated typed approval binding until the platform message id is known. */
 export function prepareWhatsAppApprovalPayloadForDelivery(params: {
   payload: ReplyPayload;
   presentation: MessagePresentation;
@@ -201,7 +192,6 @@ export async function registerWhatsAppApprovalReactionTarget(params: {
   return target;
 }
 
-/** Bind generic forwarded approvals to the exact WhatsApp messages accepted by Baileys. */
 export async function registerWhatsAppApprovalReactionTargetForDeliveredPayload(params: {
   cfg: OpenClawConfig;
   target: { channel: string; to: string; accountId?: string | null };

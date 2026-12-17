@@ -25,7 +25,6 @@ function cloneRuntimeIssue(issue: unknown): ChannelConfigRuntimeIssue {
   };
 }
 
-/** Build a channel config schema from JSON Schema with runtime validation/default support. */
 export function buildJsonChannelConfigSchema(
   schema: JsonSchemaObject,
   options?: {
@@ -59,17 +58,13 @@ export function buildJsonChannelConfigSchema(
   };
 }
 
-/** Build a channel config schema from Zod, exporting JSON Schema when available. */
 export function buildChannelConfigSchema(
   schema: ZodTypeAny,
   options?: {
     uiHints?: Record<string, ChannelConfigUiHint>;
-    /** Select input mode when transforms must expose accepted config values to editors. */
     jsonSchemaMode?: "input" | "output";
   },
 ): ChannelConfigSchema {
-  // Plugin roots can contain newer SDK schemas; the host must own their conversion context.
-  // Published Zod v3 plugins retain permissive JSON Schema with their own runtime parser.
   const jsonSchema: JsonSchemaObject =
     "_zod" in schema
       ? (z.toJSONSchema(schema, {

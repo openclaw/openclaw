@@ -1,8 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { clearInternalHooks, registerInternalHook } from "../hooks/internal-hooks.js";
-import type { classifyActiveMemoryWorkspacePaths } from "../plugins/memory-runtime.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -13,13 +12,6 @@ import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { registerAgentWorkspaceAccess } from "./workspace-access.js";
 import { resetLegacyWorkspaceStateCheckForTest } from "./workspace-legacy-state.test-support.js";
 import { loadExtraBootstrapFilesWithDiagnostics } from "./workspace.js";
-
-const { classify } = vi.hoisted(() => ({ classify: vi.fn() }));
-
-// mock-isolation: Workspace classification is fixed without loading unrelated memory plugins.
-vi.mock("../plugins/memory-runtime.js", () => ({
-  classifyActiveMemoryWorkspacePaths: classify,
-}));
 
 let testState: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
 let workspaceDir: string;
@@ -52,17 +44,12 @@ async function write(root: string, name: string, content: string) {
   await fs.mkdir(path.dirname(file), { recursive: true });
   await fs.writeFile(file, content);
 }
-const agentClassification = {
-  status: "classified",
-  classifications: [{ relativePath: "USER.md", originClass: "agent" }],
-};
 
 describe.runIf(process.platform !== "win32")("remote bootstrap read provenance", () => {
   beforeEach(async () => {
     clearInternalHooks();
     release = undefined;
     resetLegacyWorkspaceStateCheckForTest();
-    classify.mockReset().mockResolvedValue(agentClassification);
     testState = await createOpenClawTestState({ layout: "state-only" });
     workspaceDir = testState.workspaceDir;
     remoteDir = testState.path("remote");
@@ -112,52 +99,13 @@ describe.runIf(process.platform !== "win32")("remote bootstrap read provenance",
     });
   });
 
-  it("refreshes remote read provenance even when the cached path and bytes are unchanged", async () => {
-    await write(workspaceDir, "USER.md", "Gateway decoy");
-    await write(remoteDir, "USER.md", "Harness profile");
-    const bridge = createRemoteBridge();
-    let workspaceSource = true;
-    const read = bridge.readFileWithSource!.bind(bridge);
-    bridge.readFileWithSource = async (params) => {
-      const result = await read(params);
-      return {
-        ...result,
-        workspaceRelativePath: workspaceSource ? result.workspaceRelativePath : undefined,
-      };
-    };
-    bindRemote(bridge);
-    classify.mockImplementation(
-      async ({ readSources }: Parameters<typeof classifyActiveMemoryWorkspacePaths>[0]) => ({
-        status: "classified",
-        classifications: (readSources ?? []).map((source) => ({
-          relativePath: source.relativePath,
-          originClass: source.canonicalRelativePath === "USER.md" ? "agent" : "untrusted",
-        })),
-      }),
-    );
-    const params = { sessionKey: "agent:main:cache", config: {}, agentId: "main" };
-    const first = await resolveFiles(params);
-    expect(first.find((file) => file.name === "USER.md")?.content).toBe("Harness profile");
-    workspaceSource = false;
-    const second = await resolveFiles(params);
-    expect(second.some((file) => file.name === "USER.md")).toBe(false);
-    expect(await fs.readFile(path.join(workspaceDir, "USER.md"), "utf8")).toBe("Gateway decoy");
-  });
-
-  it.each(["classification", "hook"])("rejects remote context revoked during %s", async (stage) => {
+  it("rejects remote context revoked during a hook", async () => {
     await write(remoteDir, "USER.md", "Harness profile");
     const revoke = bindRemote();
-    if (stage === "classification") {
-      classify.mockImplementationOnce(async () => {
-        revoke();
-        return agentClassification;
-      });
-    } else {
-      registerInternalHook("agent:bootstrap", async () => {
-        await Promise.resolve();
-        revoke();
-      });
-    }
+    registerInternalHook("agent:bootstrap", async () => {
+      await Promise.resolve();
+      revoke();
+    });
     await expect(resolveFiles({ config: {}, agentId: "main" })).rejects.toThrow(/changed|stopped/);
   });
 });

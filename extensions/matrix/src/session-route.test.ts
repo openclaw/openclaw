@@ -198,7 +198,6 @@ describe("resolveMatrixOutboundSessionRoute", () => {
   });
 
   it("claims a room version 12 room id (no :server suffix) as canonical when DMs are room-scoped", async () => {
-    // Room version 12 (MSC4291) dropped the trailing ":server" from room IDs.
     const route = await resolveMatrixOutboundSessionRoute({
       cfg: { channels: { matrix: perRoomDmMatrixConfig } },
       agentId: "main",

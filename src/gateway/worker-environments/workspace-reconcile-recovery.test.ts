@@ -315,7 +315,6 @@ describe("worker workspace reconciliation recovery", () => {
     const journal = await applyForRecovery(base);
     expect(journal).toBeDefined();
     expect(journal?.baseTree).toMatch(/^[a-f0-9]{40}$/u);
-    // Simulate interruption after the addition but before the modification.
     await fs.writeFile(path.join(local, "file.txt"), "base");
     await recoverWorkerWorkspaceReconciliation({ root: local, journal: journal! });
     await expect(fs.readFile(path.join(local, "file.txt"), "utf8")).resolves.toBe("base");

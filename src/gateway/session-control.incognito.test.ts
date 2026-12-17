@@ -169,7 +169,7 @@ function requests(
 const read = (sessionKey: string) =>
   memorySessionActorOwners.read(location)?.readSession(sessionKey, authority)?.entry;
 
-it("returns the unbound memory Goal receipt on retry and serves suggestion mutations without host SQL", async () => {
+it("returns the unchanged memory Goal on retry and serves suggestion mutations without host SQL", async () => {
   const sessionKey = "agent:main:dashboard:incognito-controls";
   const sessionId = "controls";
   const suggest = requests(sessionSuggestionHandlers, "session.suggestions", { sessionKey });
@@ -210,7 +210,7 @@ it("returns the unbound memory Goal receipt on retry and serves suggestion mutat
       ok({ goal: expect.objectContaining({ objective: "After" }) }),
     );
     const replay = await invoke(sessionGoalHandlers, "sessions.goal.update", request);
-    result(replay, true, { ...(first.mock.calls[0]![1] as object), replayed: true }, undefined);
+    result(replay, true, first.mock.calls[0]![1], undefined);
     expect(read(sessionKey)).toMatchObject({
       label: "Keep this label",
       goal: { objective: "After", status: "paused" },

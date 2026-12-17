@@ -156,12 +156,17 @@ def desired_matches_tree(treeish):
     return all(desired_entries.get(path) == actual_entries.get(path) for path in changed_paths)
 
 
+def inputs_changed(before, after):
+    return bool(invalidation_paths) and not git_test(
+        "diff-tree", "-r", "--quiet", "--no-renames", before, after, "--", *invalidation_paths
+    )
+
+
 def stale_reason():
     fetch_base()
     if not git_test("merge-base", "--is-ancestor", source_commit, base_ref):
         fail(f"Resolved workflow source is not an ancestor of latest {base_branch}.")
-    if invalidation_paths and not git_test("diff", "--quiet", source_commit, base_ref,
-                                          "--", *invalidation_paths):
+    if inputs_changed(source_commit, base_ref):
         return "stale-input", ""
     overlap = find_owned_path_overlap()
     return ("overlap", overlap) if overlap else ("current", "")
@@ -266,12 +271,8 @@ def reconcile_stale_pr():
     commit = git("rev-list", "--parents", "-n", "1", generated_ref, capture=True).split()
     if len(commit) != 2:
         fail("Generated pull request head must have exactly one source parent.")
-    source_parent = commit[1]
-    if not invalidation_paths or git_test(
-        "diff", "--quiet", source_parent, source_commit, "--", *invalidation_paths
-    ):
-        return
-    preserve_stale_pr(stale_pr_url, stale_pr_head)
+    if inputs_changed(commit[1], source_commit):
+        preserve_stale_pr(stale_pr_url, stale_pr_head)
 
 
 def finish_nonpublication(reason):
@@ -286,6 +287,11 @@ def finish_nonpublication(reason):
     if os.environ["OVERLAP_POLICY"] == "fail":
         fail(f"Refusing stale generated output because {detail}.")
     summary(f"Deferred stale generated output because {detail}.")
+    deferred_reason = reason
+    if reason == "stale-input" and find_owned_path_overlap():
+        deferred_reason = "overlap"
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        output.write(f"deferred-reason={deferred_reason}\n")
 
 
 def prepare_branch():

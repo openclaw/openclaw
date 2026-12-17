@@ -59,7 +59,6 @@ it("updates retained agent creation menu labels when the locale changes", async 
     await i18n.setLocale("en");
     i18n.registerTranslation("de", de);
   });
-  // This new action does not have a foreign catalog translation yet.
   i18n.registerTranslation("de", {
     ...de,
     agentChip: { createAgent: "Neuen Agenten erstellen" },
@@ -182,7 +181,7 @@ function dropdown(overrides: Partial<SidebarDropdownProps>) {
       label="Sidebar actions"
       onSelect={vi.fn()}
       onClose={vi.fn()}
-      items={[{ id: "customize", label: "ClawHub" }]}
+      items={[{ id: "customize", label: "Customize" }]}
       {...overrides}
     />
   ));
@@ -275,7 +274,7 @@ it("keeps personal pinning and navigation usable in an offline session menu", as
     },
     gatewayTimeForSavedPin: () => undefined,
     findSidebarMenuSessionByKey: () => session,
-    selectedVisibleSessions: () => [],
+    selectedSessionKeys: new Set(),
     readSessionMutationAccess: () => ({ allowed: false, reason: "Reconnect" }),
     knownSessionGroups: () => [],
     sessionOrganizer: {
@@ -324,7 +323,7 @@ it("returns to the durable trigger without consuming native Tab", async () => {
   onTestFinished(() => anchor.remove());
   const close = vi.fn();
   const view = dropdown({ anchor, onClose: close });
-  const item = view.getByRole("menuitem", { name: "ClawHub", hidden: true });
+  const item = view.getByRole("menuitem", { name: "Customize", hidden: true });
   await waitForSolid(() => expect(document.activeElement).toBe(item));
   const tab = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
   item.dispatchEvent(tab);
@@ -352,12 +351,10 @@ describe("sidebar rail pin menu", () => {
           (element.hasAttribute("data-rail-more") ? "pages" : "separator"),
       );
     await sidebar.updateComplete;
-    // A new rail: Automations, ClawHub and Usage, then the "more" menu.
     expect(order()).toEqual(["route:cron", "route:plugins", "route:usage", "pages"]);
     sidebar.sidebarEntries = ["person:ada", "route:usage", "route:cron"];
     await sidebar.updateComplete;
     expect(order()).toEqual(["route:usage", "route:cron", "pages", "separator", "person:ada"]);
-    // Search lives with the footer controls, not above the pins.
     expect(sidebar.querySelector(".sidebar-rail__bottom .sidebar-brand__search")).not.toBeNull();
     sidebar.sidebarEntries = ["route:usage"];
     await sidebar.updateComplete;
@@ -417,8 +414,6 @@ describe("sidebar rail pin menu", () => {
     expect(sessions.getAttribute("aria-pressed")).toBe("true");
   });
 
-  // Section pins and person pins sit on either side of the rail separator, so
-  // moves never cross it: route:sessions cannot move down, person:ada cannot move up.
   it.each([
     ["before", 1, "route:usage"],
     ["after", 0, "route:sessions"],

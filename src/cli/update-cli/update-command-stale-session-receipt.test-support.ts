@@ -24,7 +24,6 @@ export function registerStaleSessionReceiptUpdateTest(mocks: {
     await withOpenClawTestState({ label: "update-stale-session-receipt" }, async (state) => {
       const { cfg, scope } = await seedStaleDeferredPluginSessionImport(state);
       const identity = createManagedServiceIdentityFixture(state.home);
-      // v2026.9.5 post-plugin Doctor markers: the updater retains service activation ownership.
       const env = {
         ...state.env,
         OPENCLAW_UPDATE_IN_PROGRESS: "1",

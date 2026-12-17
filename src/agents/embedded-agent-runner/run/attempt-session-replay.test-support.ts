@@ -42,6 +42,7 @@ import {
   prepareEmbeddedAttemptSessionBoundary,
   prepareEmbeddedAttemptSessionManager,
 } from "./attempt-session-prepare.js";
+import { createEmbeddedAttemptSessionResources } from "./attempt-session-settle.js";
 import { createEmbeddedAttemptTranscriptLifecycle } from "./attempt-transcript-lifecycle.js";
 import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
 import type { EmbeddedRunAttemptParams } from "./types.js";
@@ -112,6 +113,7 @@ export async function withInterruptedTurn(
     revoke: () => void;
   }) => Promise<void>,
   options: {
+    runId?: string;
     interruptedTurn?: boolean;
     partialText?: string;
     toolProgress?: boolean;
@@ -127,12 +129,13 @@ export async function withInterruptedTurn(
   } = {},
 ) {
   await withOpenClawTestState({ label: "interrupted-keyed-replay" }, async (state) => {
-    const runId = "interrupted-keyed-replay";
+    const sessionId = "interrupted-keyed-replay";
+    const runId = options.runId ?? sessionId;
     const agentId = options.sharedStore ? "ops" : "main";
     const target = {
       agentId,
-      sessionId: runId,
-      sessionKey: `agent:${agentId}:${runId}`,
+      sessionId,
+      sessionKey: `agent:${agentId}:${sessionId}`,
       storePath: options.sharedStore
         ? state.statePath("shared.sqlite")
         : path.join(state.agentDir("main"), "openclaw-agent.sqlite"),
@@ -144,7 +147,8 @@ export async function withInterruptedTurn(
       sessionId: target.sessionId,
       updatedAt: 1,
       lifecycleRevision: "current-generation",
-      activeWriterRunId: runId,
+      // The admitted writer fence normalizes its pin; the request run ID remains opaque.
+      activeWriterRunId: runId.trim(),
     });
     const makeRecorder = (retry = false) =>
       createUserTurnTranscriptRecorder({
@@ -158,7 +162,6 @@ export async function withInterruptedTurn(
         },
       });
     if (options.settledPrefix) {
-      // A completed earlier turn that fenced current-turn reads must still see.
       const seed = await SessionManager.openAsync(target, state.workspaceDir);
       await seed.appendMessageAsync({
         role: "user",
@@ -221,7 +224,6 @@ export async function withInterruptedTurn(
         payload: { text: "Still working after restart." },
         idempotencyKey: `${runId}:progress`,
       });
-      // The delivery sink appended outside the manager, as a live transcript update does.
       await original.reloadPersistedTranscriptAsync();
     }
     if (options.toolProgress) {
@@ -355,6 +357,9 @@ export async function withReplaySession(
     session: AgentSession,
     submit: () => Promise<void>,
     manager: SessionManager,
+    currentInput: ReturnType<
+      typeof createEmbeddedAttemptSessionResources
+    >["getCurrentUserMessages"],
   ) => Promise<void>,
   options: {
     beforeStart?: () => Promise<unknown>;
@@ -362,7 +367,6 @@ export async function withReplaySession(
     recovery?: "retry" | "compaction";
     compactionReserveTokens?: number;
     images?: ImageContent[];
-    /** Submit outside pending-input custody, as a scheduled run's resend does. */
     withoutPendingInput?: boolean;
     customTools?: NonNullable<Parameters<typeof createTestSession>[0]>["customTools"];
   } = {},
@@ -434,7 +438,6 @@ export async function withReplaySession(
         toolResultMaxChars: 4000,
         toolResultPromptProjectionState: promptState.toolResults,
         trajectoryRecorder: null,
-        transcriptLeafId: prepared.sessionManager.getLeafId(),
         transcriptPrompt: attempt.prompt,
         runtimeContextMessage: buildRuntimeContextCustomMessage("Current runtime context"),
         promptActiveSession: (text, opts) =>
@@ -444,7 +447,11 @@ export async function withReplaySession(
                 session.prompt(text, { ...opts, expandPromptTemplates: false }),
               ),
       });
-    await run(session, submit, prepared.sessionManager);
+    const resources = createEmbeddedAttemptSessionResources(new AbortController().signal);
+    resources.resources.session = session;
+    resources.resources.getUserTranscriptContexts =
+      prepared.userMessageBoundary.getUserTranscriptContexts;
+    await run(session, submit, prepared.sessionManager, resources.getCurrentUserMessages);
   } finally {
     session.dispose();
   }

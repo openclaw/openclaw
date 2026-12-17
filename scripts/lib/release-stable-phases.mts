@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { resolveNpmJsonString } from "./npm-json-output.mts";
 import { isRecord } from "./record-shared.mjs";
 import { buildReleasePublishDispatchCommand } from "./release-publish-preflight-interface.mts";
 import {
@@ -274,7 +275,7 @@ async function ensureFinalTag(ctx: ReleaseContext): Promise<void> {
   await ctx.run("git", ["push", "origin", `refs/tags/${state.tag}`]);
 }
 
-async function candidateInputs(ctx: ReleaseContext): Promise<Map<string, string>> {
+async function candidateInputs(ctx: ReleaseContext): Promise<Map<string, string> | undefined> {
   const { state, options } = ctx;
   const candidateDir = state.publish.candidateDir ?? join(options.stateDir, "candidate");
   state.publish.candidateDir = candidateDir;
@@ -318,6 +319,7 @@ async function candidateInputs(ctx: ReleaseContext): Promise<Map<string, string>
     );
   }
   const synthetic = {
+    tagPublished: true,
     fullReleaseValidationRunAttempt: state.validate.runAttempt,
     publishCommand: buildReleasePublishDispatchCommand(
       {
@@ -346,6 +348,9 @@ async function candidateInputs(ctx: ReleaseContext): Promise<Map<string, string>
   ) {
     throw new Error("Candidate evidence has no publish command or validation attempt.");
   }
+  if (evidence.tagPublished !== true) {
+    return undefined;
+  }
   state.validate.runAttempt = evidence.fullReleaseValidationRunAttempt;
   ctx.save();
   const inputs = parsePublishInputs(evidence.publishCommand);
@@ -369,8 +374,15 @@ async function candidateInputs(ctx: ReleaseContext): Promise<Map<string, string>
 export async function publish(ctx: ReleaseContext): Promise<void> {
   const { state, options } = ctx;
   ctx.log("publish", "validating the candidate and preparing publication");
-  const inputs = await candidateInputs(ctx);
+  const initial = await candidateInputs(ctx);
   await ensureFinalTag(ctx);
+  const inputs = initial ?? (await candidateInputs(ctx));
+  if (!inputs) {
+    throw new ReleaseRefusal(
+      `Remote signed release tag ${state.tag} is still missing after creation.`,
+      [ctx.resume("publish")],
+    );
+  }
   for (const lane of ["validate", "preflight"] as const) {
     const key = lane === "validate" ? "macosValidateRunId" : "macosPreflightRunId";
     if (state.publish[key]) {
@@ -417,7 +429,6 @@ export async function publish(ctx: ReleaseContext): Promise<void> {
         ctx.log("publish", command);
       }
     }
-    // flip-github activates the release itself; keep Docker off the activation gate.
     inputs.delete("finalize_release_before_docker");
     const dispatched = await dispatchReleaseWorkflow(ctx, {
       phase: "publish",
@@ -463,7 +474,10 @@ export async function publish(ctx: ReleaseContext): Promise<void> {
         ["view", `openclaw@${state.release}`, "version", "--json", "--prefer-online"],
         { allowFailure: true, dryRunStdout: JSON.stringify(state.release) },
       );
-      if (npm.exitCode === 0 && parseJson(npm.stdout, "npm version") === state.release) {
+      if (
+        npm.exitCode === 0 &&
+        resolveNpmJsonString(parseJson(npm.stdout, "npm version")) === state.release
+      ) {
         state.publish.npmVisibleAt = new Date().toISOString();
         ctx.save();
         return true;

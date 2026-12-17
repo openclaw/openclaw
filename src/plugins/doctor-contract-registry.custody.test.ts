@@ -16,7 +16,7 @@ import { writeArtifacts } from "./public-surface.test-support.js";
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 function fixture() {
   const rootDir = dirs.make("doctor-source-custody-");
-  const { source, input, inventory } = createDoctorGenerationFixture(rootDir, "custody");
+  const { input, inventory } = createDoctorGenerationFixture(rootDir, "custody");
   const actions = path.join(rootDir, "actions.mjs");
   writeArtifacts(rootDir, {
     "package.json": { type: "module" },
@@ -46,7 +46,7 @@ function fixture() {
     });
     return entries[0]!.migration;
   };
-  return { rootDir, source, actions, input, load };
+  return { rootDir, actions, input, load };
 }
 
 it.each(["plain", "overlapping package", "native companion", "external dependency junctions"])(
@@ -63,7 +63,6 @@ it.each(["plain", "overlapping package", "native companion", "external dependenc
       fs.symlinkSync(shared, path.join(plugin.rootDir, "node_modules", "shared"), "junction");
       writeArtifacts(plugin.rootDir, { "package.json": { dependencies: { shared: "*" } } });
     } else if (layout === "external dependency junctions") {
-      // Windows junctions are absolute even when capture supplies a relative target.
       const dependencies = dirs.make("doctor-custody-dependencies-");
       const shared = path.join(dependencies, "shared");
       const consumer = path.join(dependencies, "consumer");
@@ -121,7 +120,6 @@ it.each(["plain", "overlapping package", "native companion", "external dependenc
       }),
     );
     expect(originalBytes[0]).toBeGreaterThan(0);
-    // Each fresh host instance admits its native reference; ordinary bytes stay in custody.
     expect(originalBytes[1]).toBe(originalBytes[0]! + nativeReferenceBytes);
     expect(digests[0]).toBe(digests[1]);
     fs.writeFileSync(plugin.actions, 'export const version = "changed after capture";');

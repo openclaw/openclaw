@@ -8,7 +8,6 @@ import { createFileWatchNotifier, root } from "openclaw/plugin-sdk/file-access-r
 import {
   buildFileEntry,
   buildMultimodalChunkForIndexing,
-  captureMemoryReadSource,
   listMemoryFiles,
   readMemoryFile,
 } from "openclaw/plugin-sdk/memory-core-host-engine-fs";
@@ -50,7 +49,7 @@ type FileCommand =
       multimodal?: Parameters<MemoryWorkspaceFiles["inspectFile"]>[2];
     }
   | {
-      operation: "read" | "readForRecall";
+      operation: "read";
       params: Omit<Parameters<typeof readMemoryFile>[0], "workspaceDir">;
     }
   | { operation: "readForIndexing"; filePath: string }
@@ -59,7 +58,6 @@ type FileCommand =
       entry: Parameters<MemoryWorkspaceFiles["buildMultimodalChunk"]>[0];
     };
 
-/** Same-version file IPC; the provisioned adapter owns admission and configured roots. */
 export async function serveMemoryFiles(options: {
   workspace: string;
   input: Readable;
@@ -80,8 +78,6 @@ export async function serveMemoryFiles(options: {
       closing ??= watcher?.close();
       outputClosing ??= notifier?.close();
       void outputClosing?.catch(() => undefined);
-      // The stream can close while start awaits a directory probe. Stop new
-      // admission immediately; the finally block still joins and reports close.
       void closing?.catch(() => undefined);
     };
     notifier = createFileWatchNotifier(options.output, () => {
@@ -174,18 +170,7 @@ export async function serveMemoryFiles(options: {
       case "read":
         result = await readMemoryFile({ ...request.params, workspaceDir: workspace });
         break;
-      case "readForRecall": {
-        const { result: excerpt, source } = await captureMemoryReadSource(() =>
-          readMemoryFile({ ...request.params, workspaceDir: workspace }),
-        );
-        result = {
-          result: excerpt,
-          source: source && { relativePath: source.relativePath, fileHash: source.fileHash },
-        };
-        break;
-      }
       case "readForIndexing": {
-        // Keep source identity attached to the opened file, including parent aliases.
         const parent = await root(path.dirname(request.filePath), {
           hardlinks: "allow",
           symlinks: "reject",

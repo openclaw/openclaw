@@ -83,7 +83,6 @@ it("provisions only the ambient owner once in the selected partition without hos
       });
       expect(await readDefaultProactiveJobsAsync(undefined, ["main"])).toEqual([job]);
 
-      // A user can enable the check and create a separate job with the same name.
       const enabled = { ...job, enabled: true };
       const manual = { ...enabled, id: "manual-check" };
       await saveCronJobsStore(storePath, { version: 1, jobs: [manual, enabled] });

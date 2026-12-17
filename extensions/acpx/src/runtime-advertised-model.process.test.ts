@@ -110,7 +110,6 @@ it("preserves history when reconnect makes a model ambiguous", async () => {
     const handle = await resumed.ensureSession(input);
     expect(handle.backendSessionId).toBe(original.backendSessionId);
 
-    // session/new has one variant; session/load advertises a second on the same conversation.
     await expect(select(resumed, handle, "composer-2.5")).rejects.toMatchObject({
       code: "ACP_MODEL_UNSUPPORTED",
     });

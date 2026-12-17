@@ -78,7 +78,6 @@ it(
     await git(receiver, "fetch", "--depth=1", "origin", initial);
     await git(receiver, "checkout", "--detach", initial);
     const shallowBefore = await fs.readFile(path.join(receiver, ".git", "shallow"), "utf8");
-    // Operator fetch preferences must not widen a status check's selected upstream.
     await git(receiver, "config", "fetch.prune", "true");
     await git(receiver, "config", "fetch.pruneTags", "true");
     await git(receiver, "config", "remote.origin.tagOpt", "--tags");
@@ -275,7 +274,9 @@ it.each([
       const upstreamRef =
         mode === "local" ? "saved" : mode === "missing-short" ? "status/main" : "refs/status/main";
       const configBefore = await fs.readFile(path.join(root, ".git", "config"));
-      const result = await inspect(root, { gitSourceHint: { root, sha, upstreamRef } });
+      const result = await inspect(root, {
+        resolveGitSourceHint: async () => ({ root, sha, upstreamRef }),
+      });
       expect(result.git).toMatchObject({
         upstream: usesHint ? upstreamRef : "origin/main",
         upstreamSource: usesHint ? "receipt" : "tracking",
@@ -301,7 +302,6 @@ it("rejects an ambiguous hexadecimal receipt prefix without interpreting it as a
       return result.stdout.trim();
     };
     const tree = await writeObject("tree", "");
-    // These two synthetic commits share seven hex digits. No collision search runs in CI.
     const commitWithNonce = (nonce: number) =>
       writeObject(
         "commit",
@@ -315,7 +315,9 @@ it("rejects an ambiguous hexadecimal receipt prefix without interpreting it as a
     await git(root, "remote", "add", "upstream", root);
     const receiptSha = sha.slice(0, 7);
     const inspectReceipt = () =>
-      inspect(root, { gitSourceHint: { root, sha: receiptSha, upstreamRef: "upstream/main" } });
+      inspect(root, {
+        resolveGitSourceHint: async () => ({ root, sha: receiptSha, upstreamRef: "upstream/main" }),
+      });
     expect((await inspectReceipt()).git).toMatchObject({
       upstream: "upstream/main",
       upstreamSource: "receipt",
