@@ -93,7 +93,7 @@ function snapshot() {
     environments: Object.fromEntries(
       environments.map((row) => {
         try {
-          const parsed = JSON.parse(String(row.profile_snapshot_json)) as {
+          const parsed = JSON.parse(row.profile_snapshot_json) as {
             executionMode?: string;
           };
           return [row.environment_id, parsed.executionMode];

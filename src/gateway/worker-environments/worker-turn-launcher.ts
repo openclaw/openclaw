@@ -174,7 +174,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
           };
           let placement: ActiveWorkerPlacement;
           let turnClaim: WorkerSessionTurnClaim;
-          let recoveredAdmission = false;
+          const admissionRecovery = { recovered: false };
           let admissionReported = false;
           let preparedResultPending: boolean | undefined = Boolean(
             prepared.pendingResult &&
@@ -447,7 +447,7 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   turn.abortSignal?.throwIfAborted();
                   await initialSetup?.release();
                   initialSetup = undefined;
-                  if (!recoveredAdmission) {
+                  if (!admissionRecovery.recovered) {
                     const waitTimeoutMs = Math.min(WORKER_ADMISSION_DEADLINE_MS, turn.timeoutMs);
                     if (waitTimeoutMs <= 0) {
                       const unavailable = new WorkerRunnerUnavailableError();
@@ -528,14 +528,14 @@ export function createWorkerSessionTurnPlacementProvider(options: WorkerTurnLaun
                   reconciled.generation === placement.generation + 3;
                 if (
                   canRecoverAdmission &&
-                  !recoveredAdmission &&
+                  !admissionRecovery.recovered &&
                   (refreshedInPlace || reclaimedSameOwner) &&
                   reconciled.executionMode === placement.executionMode &&
                   reconciled.agentId === identity.agentId &&
                   reconciled.sessionKey === identity.sessionKey
                 ) {
                   assertAdmissionCurrent();
-                  recoveredAdmission = true;
+                  admissionRecovery.recovered = true;
                   routablePlacement = reconciled;
                   continue;
                 }

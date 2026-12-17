@@ -21,8 +21,8 @@ import { measureGatewayCloseStep } from "../restart-trace.js";
 import { raceNodeWorkerOperation } from "./node-worker-abort.js";
 import type { NodeWorkerWorkspaceBinding } from "./node-worker-tunnel.types.js";
 import type { WorkerEnvironmentRecord } from "./store.js";
-import { RETRYABLE_NODE_WORKER_TRANSPORT_CODES } from "./tunnel-contract.js";
 import {
+  RETRYABLE_NODE_WORKER_TRANSPORT_CODES,
   joinWorkerTunnelStops,
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTunnelStopReason,

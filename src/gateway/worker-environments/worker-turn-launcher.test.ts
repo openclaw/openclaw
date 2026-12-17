@@ -34,7 +34,6 @@ import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js"
 import { observeMainThreadSql } from "../../test-utils/main-thread-sql-spies.test-support.js";
 import {
   createLauncher,
-  executeTurn,
   expectUncalled,
   localResult,
   runIdentity,

@@ -234,21 +234,21 @@ export type WorkerWorkspaceQuiescence = {
 export type WorkerWorkspaceTunnelHandle = {
   environmentId: string;
   ownerEpoch: number;
-  runWorkspaceCommand(command: WorkerWorkspaceCommand): Promise<SpawnResult>;
-  stageAttachments?(request: {
+  runWorkspaceCommand: (command: WorkerWorkspaceCommand) => Promise<SpawnResult>;
+  stageAttachments?: (request: {
     localPath: string;
     isAuthorized: () => boolean;
     signal: AbortSignal;
-  }): Promise<void>;
-  quiesceWorkspace(
+  }) => Promise<void>;
+  quiesceWorkspace: (
     remoteWorkspaceDir: string,
     authorize?: () => void,
-  ): Promise<WorkerWorkspaceQuiescence>;
-  syncWorkspace(request: WorkerWorkspaceSyncRequest): Promise<WorkerWorkspaceSyncResult>;
-  reconcileWorkspace(
+  ) => Promise<WorkerWorkspaceQuiescence>;
+  syncWorkspace: (request: WorkerWorkspaceSyncRequest) => Promise<WorkerWorkspaceSyncResult>;
+  reconcileWorkspace: (
     request: WorkerWorkspaceReconcileRequest,
-  ): Promise<WorkerWorkspaceReconcileResult>;
-  stop(): Promise<void>;
+  ) => Promise<WorkerWorkspaceReconcileResult>;
+  stop: () => Promise<void>;
 };
 
 export type WorkerTunnelHandle = WorkerWorkspaceTunnelHandle;

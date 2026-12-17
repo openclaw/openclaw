@@ -60,8 +60,8 @@ import {
 } from "./node-worker-workspace-drain.js";
 import { readWorkerProjectPreparation } from "./preparation-identity.schema.js";
 import { WorkerEnvironmentInventoryClosedError } from "./store-errors.js";
-import { RETRYABLE_NODE_WORKER_TRANSPORT_CODES } from "./tunnel-contract.js";
 import {
+  RETRYABLE_NODE_WORKER_TRANSPORT_CODES,
   joinWorkerTunnelStops,
   WorkerTunnelOwnerDisconnectedError,
   type WorkerTunnelStopReason,

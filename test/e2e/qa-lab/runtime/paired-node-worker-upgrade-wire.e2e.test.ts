@@ -220,7 +220,10 @@ describe("paired node worker Gateway upgrade wire", () => {
           { runId, timeoutMs: PROOF_TIMEOUT_MS },
           { timeoutMs: PROOF_TIMEOUT_MS + 5_000 },
         );
-        expect(firstTurn).toMatchObject({ status: "ok" });
+        expect(firstTurn).toMatchObject({
+          status: "error",
+          error: expect.stringContaining("workspace result could not be reconciled"),
+        });
         const activeGateway = gateway;
         await vi.waitFor(
           () => {

@@ -249,12 +249,12 @@ it.each([
           name: "WorkerTunnelOwnerDisconnectedError",
           message: expect.stringContaining("Reconnect the original device"),
         });
-        const intent = await placements.getPlacementMoveAsync(active.sessionId);
-        expect(intent).toBeDefined();
-        if (!intent) {
+        const moveIntent = await placements.getPlacementMoveAsync(active.sessionId);
+        expect(moveIntent).toBeDefined();
+        if (!moveIntent) {
           throw new Error("Disconnected move lost its retry intent");
         }
-        const projected = projectWorkerPlacementMove(intent);
+        const projected = projectWorkerPlacementMove(moveIntent);
         expect(projected.error).toContain("Reconnect");
         expect(projected.retry).toEqual({
           expected: placementSource(active),

@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { BoundAgentRunSessionTarget } from "../../agents/run-session-target.types.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { requireOpenClawStateDatabaseIdentity } from "../../state/openclaw-state-db-cache.js";
@@ -37,7 +36,6 @@ const SESSION: WorkerSessionPlacementIdentity = {
 let root: string;
 let database: OpenClawStateDatabase;
 let store: WorkerSessionPlacementStore;
-let sessionTarget: BoundAgentRunSessionTarget;
 
 beforeEach(async () => {
   root = await fs.mkdtemp(
@@ -45,7 +43,6 @@ beforeEach(async () => {
   );
   database = openOpenClawStateDatabase({ env: { OPENCLAW_STATE_DIR: root } });
   store = createWorkerSessionPlacementStore({ database });
-  sessionTarget = { ...SESSION, storePath: path.join(root, "sessions.json") };
 });
 afterEach(async () => {
   await closeStateDatabaseForTest();

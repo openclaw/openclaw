@@ -136,9 +136,14 @@ export function withoutRequiredSessionPlacement<T>(task: () => T): T {
   return requiredPlacementScope.exit(task);
 }
 
-function admittedRequiredPlacementAssertion(sessionId: string): SessionSourceAssertion | undefined {
+function requiredPlacementScopeFor(sessionId: string) {
   const admitted = requiredPlacementScope.getStore();
-  return admitted?.identity.sessionId === sessionId && admitted.provider === state.provider
+  return admitted?.identity.sessionId === sessionId ? admitted : undefined;
+}
+
+function admittedRequiredPlacementAssertion(sessionId: string): SessionSourceAssertion | undefined {
+  const admitted = requiredPlacementScopeFor(sessionId);
+  return admitted && admitted.provider === state.provider
     ? admitted.assertPlacementCurrent
     : undefined;
 }
@@ -162,10 +167,9 @@ export async function withRequiredSessionPlacement<T>(
   },
   task: () => Promise<T>,
 ): Promise<T> {
-  const inherited = requiredPlacementScope.getStore();
+  const inherited = requiredPlacementScopeFor(identity.sessionId);
   if (
     inherited &&
-    inherited.identity.sessionId === identity.sessionId &&
     inherited.identity.agentId === identity.agentId &&
     inherited.identity.sessionKey === identity.sessionKey
   ) {
