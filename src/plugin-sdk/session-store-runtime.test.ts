@@ -629,6 +629,51 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(["apply", "prepare", "upsert"] as const)(
+    "keeps an independent display name supplied during a public account switch (%s)",
+    async (write) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      await seedMirroredTopic(scope.sessionKey);
+      const read = (accountId: string) =>
+        getSessionEntryAsync({
+          ...scope,
+          readConsistency: "latest",
+          threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
+        });
+      const prior = await read("alerts");
+      if (!prior) {
+        throw new Error("Missing original topic");
+      }
+      const delivery = normalizeSessionDeliveryState({
+        origin: {
+          provider: "telegram",
+          chatType: "direct",
+          accountId: "work",
+          to: "telegram:456",
+          threadId: 77,
+          label: "Taylor",
+        },
+      });
+      const patch = { delivery, displayName: "Local title" };
+      if (write === "apply") {
+        await applySessionEntryPatch({ ...scope, patch });
+      } else if (write === "prepare") {
+        await prepareSessionEntryPatch({ ...scope, prepare: () => patch });
+      } else {
+        await upsertSessionEntry({ ...scope, entry: { ...prior, ...patch } });
+      }
+      expect.soft((await read("work"))?.displayName).toBe("Local title");
+      await upsertSessionEntry({ ...scope, entry: { ...prior, delivery } });
+      const work = await read("work");
+      expect.soft(work?.displayName).toBe("Local title");
+      expect.soft(work?.topicName).toBeUndefined();
+      expect.soft((await read("alerts"))?.topicName).toBe("Budget");
+      expect.soft(resolveGatewaySessionDisplayName(scope.sessionKey, work)).toBe("Local title");
+      await applySessionEntryPatch({ ...scope, patch: { displayName: undefined } });
+      expect((await read("work"))?.displayName).toBeUndefined();
+    },
+  );
+
   function seedMirroredTopic(sessionKey: string) {
     return seedSessionEntry(sessionKey, {
       sessionId: "private-title",

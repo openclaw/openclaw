@@ -225,6 +225,7 @@ export async function executeGatewayAction(
   if (
     params.action === "thread-list" &&
     conversationReadOrigin === "direct-operator" &&
+    normalizeOptionalString(ctx.params.to) &&
     channelPlugin.directory?.prepareThreadListing
   ) {
     const { listKnownThreads } = await import("./message-thread-directory.js");
