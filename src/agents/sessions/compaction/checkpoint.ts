@@ -416,7 +416,13 @@ export function fitColdHistory(
     messages[index] = message;
     return delta;
   };
-  for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
+  const leadTokens = estimateMessageTokenPressure({
+    role: "user",
+    content: EARLIER_OMITTED,
+    timestamp: 0,
+  });
+  const historyBudget = maxTokens - (messages[0]?.role === "assistant" ? leadTokens : 0);
+  for (let index = 0; index < history.length && tokens > historyBudget; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
       continue;
@@ -429,7 +435,7 @@ export function fitColdHistory(
     };
     tokens += replaceMessage(index, stub);
   }
-  for (let index = 0; index < messages.length && tokens > maxTokens; index += 1) {
+  for (let index = 0; index < messages.length && tokens > historyBudget; index += 1) {
     const message = messages[index]!;
     if (message.role !== "assistant" || !Array.isArray(message.content)) {
       continue;
@@ -446,11 +452,6 @@ export function fitColdHistory(
       tokens += replaceMessage(index, { ...message, content });
     }
   }
-  const leadTokens = estimateMessageTokenPressure({
-    role: "user",
-    content: EARLIER_OMITTED,
-    timestamp: 0,
-  });
   const needsCut = (index: number) =>
     index < messages.length &&
     (messages[index]!.role === "toolResult" ||
