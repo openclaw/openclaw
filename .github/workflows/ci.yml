@@ -2519,10 +2519,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 pnpm ui:build
           if node -e 'process.exit(require("./package.json").scripts?.["ui:check-performance"] ? 0 : 1)'; then
+            export OPENCLAW_CONTROL_UI_RELEASE_BUILD=1 OPENCLAW_CONTROL_UI_REQUIRE_PLUGIN_DISTRIBUTIONS=1
+            node --import ./scripts/tsx.mjs scripts/build-all.mts sourcePerformance
+            pnpm ui:build
             pnpm ui:check-performance
-          elif [[ "$COMPATIBILITY_TARGET" != "true" ]]; then
+          elif [[ "$COMPATIBILITY_TARGET" == "true" ]]; then
+            pnpm ui:build
+          else
             echo "ui:check-performance is required for non-compatibility targets." >&2
             exit 1
           fi
