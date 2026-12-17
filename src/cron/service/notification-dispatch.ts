@@ -1,10 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { DEFAULT_AGENT_TIMEOUT_MS } from "../../agents/timeout.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import { noteCronJobsStoreCommit } from "../store.js";
 import type { CronFailureNotificationDelivery } from "../types.js";
-import { buildCheckFailureAlert } from "./failure-alerts.js";
 import { locked } from "./locked.js";
 import {
   captureCronNotificationRouting,
@@ -61,48 +61,37 @@ async function requestFailureRepair(
   };
   const failed = async (err: unknown) => {
     state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair request failed");
-    const current = () => state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
-    const pending = () =>
-      current()?.checkFailures?.filter(
-        ({ notice }) => notice && notice.notificationId === cycle.notificationId,
-      );
-    let unresolved = pending();
-    if (unresolved?.length) {
-      const result = await recordFailureAlertOutcome(state, cycle, {
-        fallbackAtMs: state.deps.nowMs(),
-      });
-      unresolved = pending();
-      if (result === "stale" || !unresolved?.length) {
-        return;
-      }
-    } else {
-      const job = current();
-      if (job && job.lastFailureNotificationId !== cycle.notificationId) {
-        return;
-      }
+    if (!notification.fallback) {
+      return;
+    }
+    const current = state.store?.jobs.find((candidate) => candidate.id === jobId)?.state;
+    if (current && current.lastFailureNotificationId !== cycle.notificationId) {
+      return;
     }
     await dispatchCronNotification(state, {
       ...notification.fallback,
-      ...(unresolved?.length
-        ? { payload: buildCheckFailureAlert(notification.job, unresolved) }
-        : {}),
       routing: notification.routing,
     });
   };
-  if (!sessionKey || !cycle.notificationId || !state.deps.runCronFailureRepair) {
+  const repairId = notification.fallback ? cycle.notificationId : randomUUID();
+  if (!sessionKey || !repairId || !state.deps.runCronFailureRepair) {
     await failed(new Error("Missing failure repair runner, owner session, or notice ID"));
     return;
   }
   void state.deps
     .runCronFailureRepair({
       jobId,
-      repairId: cycle.notificationId,
+      repairId,
       timeoutMs: state.deps.failureRepairTimeoutMs ?? DEFAULT_AGENT_TIMEOUT_MS,
       agentId: owner?.agentId,
       sessionKey,
       message: notification.text,
     })
-    .then(() => recordFailureAlertOutcome(state, cycle, { delivered: true, status: "delivered" }))
+    .then(async () => {
+      if (notification.fallback) {
+        await recordFailureAlertOutcome(state, cycle, { delivered: true, status: "delivered" });
+      }
+    })
     .catch(failed)
     .catch((err: unknown) =>
       state.deps.log.warn({ jobId, err: String(err) }, "cron: failure repair fallback failed"),
@@ -123,7 +112,7 @@ type FailureAlertRecordResult = "recorded" | "stale" | "persistence-failed";
 async function recordFailureAlertOutcome(
   state: CronServiceState,
   cycle: FailureAlertCycle,
-  outcome: CronFailureNotificationDelivery | { fallbackAtMs: number },
+  outcome: CronFailureNotificationDelivery,
 ): Promise<FailureAlertRecordResult> {
   let ownsCycle: boolean | undefined;
   try {
@@ -143,16 +132,12 @@ async function recordFailureAlertOutcome(
           runAtMs: cycle.runAtMs,
           alertAtMs: cycle.alertAtMs,
           notificationId: cycle.notificationId,
-          outcome:
-            "error" in outcome && outcome.error
-              ? {
-                  ...outcome,
-                  error: truncateUtf16Safe(
-                    formatErrorMessage(outcome.error),
-                    FAILURE_ALERT_ERROR_MAX_LENGTH,
-                  ),
-                }
-              : outcome,
+          outcome: {
+            ...outcome,
+            error: outcome.error
+              ? truncateUtf16Safe(formatErrorMessage(outcome.error), FAILURE_ALERT_ERROR_MAX_LENGTH)
+              : undefined,
+          },
         },
         assertCurrent() {
           if (state.stopped || state.lifecycleGeneration !== cycle.lifecycleGeneration) {

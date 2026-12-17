@@ -335,6 +335,25 @@ describe("event automation durable admission", () => {
     }
   });
 
+  it("clears a broken check when a later event verifies recovery", async () => {
+    const f = await fixture();
+    f.runIsolatedAgentJob
+      .mockResolvedValueOnce({
+        status: "ok",
+        delivered: true,
+        checks: [{ id: "replies", requestRepair: "Reader stopped" }],
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        delivered: true,
+        checks: [{ id: "replies", verified: true }],
+      });
+    await f.finish((await f.claim("broken")).options);
+    expect(f.cron.getJob(f.job.id)?.state.checkFailures).toMatchObject([{ id: "replies" }]);
+    await f.finish((await f.claim("recovered")).options);
+    expect(f.cron.getJob(f.job.id)?.state.checkFailures).toBeUndefined();
+  });
+
   it("parks the transferred event and resumes its original payload and receipt", async () => {
     mockCronAvailableMemory(1024 ** 3);
     const finish = createDeferredCore();

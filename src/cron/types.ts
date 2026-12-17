@@ -229,6 +229,7 @@ export type CronTriggerEvalOutcome = {
 export type CronJobExecutionResult = CronRunOutcome &
   CronRunTelemetry &
   CronRunDeliveryResult & {
+    manualRun?: boolean;
     hasNoticeOverflow?: true;
     unreadNoticeThroughMs?: number;
     exposedNoticeThroughMs?: number;
@@ -310,11 +311,7 @@ export type CronJobState = Omit<
   checkFailures?: {
     id: string;
     reports: number;
-    notice?: {
-      notificationId: string;
-      alertedAtMs?: number;
-      delivery?: CronFailureNotificationDelivery["status"];
-    };
+    repairRequested?: true;
   }[];
   failureAlertIncident?: {
     signature?: string;

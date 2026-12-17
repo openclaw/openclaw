@@ -333,18 +333,29 @@ describe("cron stream trigger composition", () => {
     );
   });
 
-  it("drops a fire:false batch and persists gate state", async () => {
-    const evaluateCronTrigger = vi.fn(async () => ({
-      kind: "evaluated" as const,
-      fire: false,
-      state: { seen: true },
-    }));
+  it("persists gate state and verifies recovery on a quiet stream batch", async () => {
+    const evaluateCronTrigger = vi
+      .fn<NonNullable<CronServiceDeps["evaluateCronTrigger"]>>()
+      .mockResolvedValueOnce({
+        kind: "evaluated",
+        fire: false,
+        checks: [{ id: "replies", requestRepair: "Reader stopped" }],
+      })
+      .mockResolvedValueOnce({
+        kind: "evaluated",
+        fire: false,
+        state: { seen: true },
+        checks: [{ id: "replies", verified: true }],
+      });
     const runIsolatedAgentJob = vi.fn(async () => ({ status: "ok" as const }));
     await withStream(
       { trigger: { script: "json({ fire: true })" } },
       { evaluateCronTrigger, runIsolatedAgentJob },
       async (cron, job) => {
+        await runBatch(cron, job, "broken batch");
+        expect(cron.getJob(job.id)?.state.checkFailures).toMatchObject([{ id: "replies" }]);
         await runBatch(cron, job, "quiet batch");
+        expect(cron.getJob(job.id)?.state.checkFailures).toBeUndefined();
         expect(evaluateCronTrigger).toHaveBeenCalledWith(
           expect.objectContaining({ streamBatch: "quiet batch" }),
         );

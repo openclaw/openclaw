@@ -222,12 +222,8 @@ describe("CronService failure repair", () => {
         delivered: true,
         checks: [{ id: "replies", requestRepair: "Reader stopped" }],
       };
-      const pendingRepair = Promise.withResolvers<void>();
-      f.runCronFailureRepair.mockReturnValueOnce(pendingRepair.promise);
-      f.runIsolatedAgentJob.mockResolvedValue(partial).mockResolvedValueOnce({
-        ...partial,
-        checks: [...partial.checks, { id: "posts", requestRepair: "Posts unavailable" }],
-      });
+      f.runCronFailureRepair.mockRejectedValueOnce(new Error("owner session unavailable"));
+      f.runIsolatedAgentJob.mockResolvedValue(partial);
       await f.cron.run(job.id, "force");
       expect(f.cron.getJob(job.id)?.state).toMatchObject({
         lastRunStatus: "ok",
@@ -250,43 +246,17 @@ describe("CronService failure repair", () => {
         checks: [...partial.checks, { id: "attachments", requestRepair: "Missing files" }],
       });
       await f.cron.run(job.id, "force");
-      expectNotifications(f, 2, 1);
-      expectAlertTextContaining(f.sendCronFailureAlert, "replies");
+      expectNotifications(f, 2, 0, 0);
       const next = f.runCronFailureRepair.mock.calls[1]?.[0]?.message;
       expect(next).toContain("attachments: Missing files");
       expect(next).not.toContain("replies: Reader stopped");
-      await alertCallArg(f.sendCronFailureAlert).onDeliverySettled({
-        delivered: false,
-        status: "not-delivered",
-      });
-      expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
-        expect.stringContaining("replies"),
-        expect.objectContaining({ skipRepairAfterPost: true }),
-      );
       await f.cron.run(job.id, "force");
-      expectNotifications(f, 2, 2, 1);
-      pendingRepair.reject(new Error("repair timed out"));
-      await vi.waitFor(() => expectNotifications(f, 2, 3, 1));
-      expectAlertTextContaining(f.sendCronFailureAlert, "posts");
-      expect(alertCallArg(f.sendCronFailureAlert).text).not.toContain("replies");
-      const brokenPosts = {
-        ...partial,
-        checks: [{ id: "posts", requestRepair: "Posts unavailable" }],
-      };
-      f.runIsolatedAgentJob.mockResolvedValue(brokenPosts);
-      await f.cron.run(job.id, "force");
-      expectNotifications(f, 2, 3, 1);
-      await alertCallArg(f.sendCronFailureAlert).onDeliverySettled({
-        delivered: true,
-        status: "delivered",
-      });
-      await f.cron.run(job.id, "force");
-      expectNotifications(f, 2, 3, 1);
+      expectNotifications(f, 2, 0, 0);
     }),
   );
 
   it(
-    "alerts on an incomplete check when a successful one-shot is removed before repair",
+    "keeps a completed one-shot quiet when it is removed before repair",
     repairCase(async (f) => {
       const job = await f.addJob("digest", {
         ...owned,
@@ -301,8 +271,7 @@ describe("CronService failure repair", () => {
       });
       await f.cron.run(job.id, "due");
       expect(f.cron.getJob(job.id)).toBeUndefined();
-      expectNotifications(f, 0, 1);
-      expectAlertTextContaining(f.sendCronFailureAlert, "replies");
+      expectNotifications(f, 0, 0, 0);
     }),
   );
 
@@ -333,11 +302,9 @@ describe("CronService failure repair", () => {
     expect(first.deferredNotifications).toEqual([]);
     const second = run(first.job, [failed]);
     expect(second.deferredNotifications.map((entry) => entry.kind)).toEqual(["failure-repair"]);
-    const verified = run(structuredClone(second.job), [{ id: "replies", verified: true }]);
-    expect(verified.job.state.lastFailureNotificationId).toBeUndefined();
     const healthy = run(second.job, [{ id: "posts", verified: true }]);
     const repeated = run(healthy.job, [failed]);
-    expect(repeated.deferredNotifications.map((entry) => entry.kind)).toEqual(["failure-alert"]);
+    expect(repeated.deferredNotifications).toEqual([]);
     const recovered = run(repeated.job, [{ id: "replies", verified: true }]);
     const next = run(recovered.job, [failed]);
     expect(next.deferredNotifications).toEqual([]);
@@ -354,6 +321,14 @@ describe("CronService failure repair", () => {
       await f.cron.run(job.id, "force");
       await vi.waitFor(() => expectNotifications(f, 1, 1));
       expectAlertTextContaining(f.sendCronFailureAlert, 'Automation "orphaned sync" failed');
+      await alertCallArg(f.sendCronFailureAlert).onDeliverySettled({
+        delivered: false,
+        status: "not-delivered",
+      });
+      expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
+        expect.stringContaining("orphaned sync"),
+        expect.objectContaining({ skipRepairAfterPost: true }),
+      );
     }),
   );
 

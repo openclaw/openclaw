@@ -362,21 +362,6 @@ function deliveryOutcomeLine(state: CronJob["state"], delivery?: CronDeliveryTra
   }
 }
 
-export function buildCheckFailureAlert(
-  job: Pick<CronJob, "id" | "name">,
-  checks: CheckFailure[],
-  webhookError?: string,
-): ReplyPayload {
-  const ids = checks.map(({ id }) => id).join(", ");
-  return {
-    text: [
-      `Automation "${job.name || job.id}" couldn’t complete these checks: ${ids}.`,
-      webhookError ??
-        "Results may be incomplete. Review the automation and check the missing items.",
-    ].join("\n"),
-  };
-}
-
 function buildFailureAlertPayload(params: {
   job: CronJob;
   error?: string;
@@ -384,7 +369,6 @@ function buildFailureAlertPayload(params: {
   terminalAuthRecovery?: CronAuthRecovery;
   failureNotificationDetail?: CronFailureNotificationDetail;
   consecutiveErrors: number;
-  checks?: CheckFailure[];
   delivery?: CronDeliveryTrace;
   route: ResolvedFailureAlert;
   status: "error" | "skipped";
@@ -393,13 +377,6 @@ function buildFailureAlertPayload(params: {
   userTimezone?: string;
 }) {
   const safeJobName = params.job.name || params.job.id;
-  if (params.checks) {
-    return buildCheckFailureAlert(
-      params.job,
-      params.checks,
-      params.route.mode === "webhook" ? params.error : undefined,
-    );
-  }
   const errorReason = params.status === "error" ? params.errorReason : undefined;
   const signInFailure = isSignInFailure(errorReason);
   const recovery = signInFailure
@@ -501,12 +478,11 @@ function buildFailureAlertPayload(params: {
   return payload;
 }
 
-function startFailureNotification(job: CronJob): string {
+function startFailureNotification(job: CronJob): void {
   job.state.lastFailureNotificationId = randomUUID();
   job.state.lastFailureNotificationDelivered = undefined;
   job.state.lastFailureNotificationDeliveryStatus = "unknown";
   job.state.lastFailureNotificationDeliveryError = undefined;
-  return job.state.lastFailureNotificationId;
 }
 
 function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now: number): void {
@@ -520,16 +496,6 @@ function startFailureAlertCycle(job: CronJob, incident: FailureAlertSignal, now:
   };
 }
 
-function withinAlertCooldown(
-  now: number,
-  lastAlert: number | undefined,
-  cooldownMs: number,
-  sameFailure: boolean,
-) {
-  const quietMs = sameFailure ? Math.max(SAME_FAILURE_REMINDER_MS, cooldownMs) : cooldownMs;
-  return lastAlert !== undefined && lastAlert <= now && now - lastAlert < quietMs;
-}
-
 function requestFailureNotification(
   state: CronJobPolicyContext,
   job: CronJob,
@@ -538,11 +504,15 @@ function requestFailureNotification(
   previousAlertNotDelivered = false,
 ): false | "new" | "retry" {
   const now = state.deps.nowMs();
+  const lastAlert = job.state.lastFailureAlertAtMs;
+  const sinceLastAlert =
+    typeof lastAlert === "number" && lastAlert <= now ? now - lastAlert : Infinity;
   const sameFailure =
     job.state.failureAlertIncident?.signature?.split("~")[0] === incident.signature;
-  if (
-    withinAlertCooldown(now, job.state.lastFailureAlertAtMs, alertConfig.cooldownMs, sameFailure)
-  ) {
+  const quietMs = sameFailure
+    ? Math.max(SAME_FAILURE_REMINDER_MS, alertConfig.cooldownMs)
+    : Math.max(0, alertConfig.cooldownMs);
+  if (sinceLastAlert < quietMs) {
     if (!sameFailure || !previousAlertNotDelivered) {
       return false;
     }
@@ -642,7 +612,22 @@ function recordErrorStreak(
   return count - base;
 }
 
-type CheckFailure = NonNullable<CronJob["state"]["checkFailures"]>[number];
+function canRequestOwnerRepair(job: CronJob, alertConfig: ResolvedFailureAlert, terminal: boolean) {
+  const hasJobFailureDestination = [job.failureAlert, job.delivery?.failureDestination].some(
+    (route) =>
+      route &&
+      (route.channel !== undefined ||
+        route.to !== undefined ||
+        route.threadId !== undefined ||
+        route.accountId !== undefined),
+  );
+  return (
+    !hasJobFailureDestination &&
+    (terminal || alertConfig.mode === "announce") &&
+    hasFailureRepairOwner(job) &&
+    (terminal || isJobEnabled(job))
+  );
+}
 
 export function finalizeAutomationChecks(
   state: CronJobPolicyContext,
@@ -670,37 +655,30 @@ export function finalizeAutomationChecks(
   if (params.scheduled) {
     for (const report of reports) {
       if ("verified" in report && !broken.has(report.id)) {
-        const notice = failures.get(report.id)?.notice;
-        if (notice && notice.notificationId === job.state.lastFailureNotificationId) {
-          delete job.state.lastFailureNotificationId;
-        }
         failures.delete(report.id);
       }
     }
   }
-  const alertConfig = resolveFailureAlert(state, job);
-  const fresh: CheckFailure[] = [];
-  const repeated: CheckFailure[] = [];
-  const retry: CheckFailure[] = [];
+  const terminal = params.terminalOneShot === true;
+  const config = resolveFailureAlert(state, job);
+  const eligible =
+    config &&
+    (!job.delivery?.bestEffort || job.failureAlert) &&
+    canRequestOwnerRepair(job, config, terminal);
+  const due: string[] = [];
   for (const id of broken.keys()) {
-    const failure: CheckFailure = failures.get(id) ?? { id, reports: 0 };
-    if (!failure.reports && failures.size >= MAX_AUTOMATION_CHECKS) {
+    if (!failures.has(id) && failures.size >= MAX_AUTOMATION_CHECKS) {
       continue;
     }
+    const failure = failures.get(id) ?? { id, reports: 0 };
     failures.set(id, failure);
-    failure.reports++;
-    if (!alertConfig || (!params.terminalOneShot && failure.reports < alertConfig.after)) {
+    if (failure.repairRequested) {
       continue;
     }
-    const notice = failure.notice;
-    if (!notice) {
-      fresh.push(failure);
-    } else if (
-      !withinAlertCooldown(state.deps.nowMs(), notice.alertedAtMs, alertConfig.cooldownMs, true)
-    ) {
-      repeated.push(failure);
-    } else if (notice.delivery === "not-delivered") {
-      retry.push(failure);
+    failure.reports++;
+    if (eligible && (terminal || failure.reports >= config.after)) {
+      failure.repairRequested = true;
+      due.push(id);
     }
   }
   if (failures.size) {
@@ -708,21 +686,18 @@ export function finalizeAutomationChecks(
   } else {
     delete job.state.checkFailures;
   }
-  for (const due of [retry, repeated, fresh]) {
-    if (!due.length) {
-      continue;
-    }
-    maybeEmitFailureAlert(state, {
-      job,
-      alertConfig,
-      status: "error",
-      checks: due,
-      terminalOneShot: params.terminalOneShot,
-      previousAlertNotDelivered: due === retry,
-      error: due.map(({ id }) => `${id}: ${broken.get(id)}`).join("\n"),
-      consecutiveCount: Math.min(...due.map((check) => check.reports)),
-      runAtMs: params.runAtMs,
-      deferredNotifications: params.deferredNotifications,
+  if (due.length) {
+    params.deferredNotifications.push({
+      kind: "failure-repair",
+      job: cronNotificationJob(job),
+      text: buildCronFailureRepairBrief({
+        job,
+        consecutiveErrors: 0,
+        error: due.map((id) => `${id}: ${broken.get(id)}`).join("\n"),
+        checkIds: due,
+        runAtMs: params.runAtMs,
+        terminal,
+      }),
     });
   }
 }
@@ -740,7 +715,6 @@ function maybeEmitFailureAlert(
     runAtMs: number;
     consecutiveCount: number;
     streakCount?: number;
-    checks?: CheckFailure[];
     delivery?: CronDeliveryTrace;
     terminalOneShot?: boolean;
     previousAlertNotDelivered?: boolean;
@@ -757,10 +731,7 @@ function maybeEmitFailureAlert(
   ) {
     return;
   }
-  const { checks } = params;
-  if (!checks) {
-    recordUnresolvedFailure(params.job, params.failureNotificationDetail);
-  }
+  recordUnresolvedFailure(params.job, params.failureNotificationDetail);
   const consecutiveCount = params.streakCount ?? params.consecutiveCount;
   const terminal = params.terminalOneShot === true;
   const authRunEnded =
@@ -822,68 +793,34 @@ function maybeEmitFailureAlert(
   if (params.job.delivery?.bestEffort === true && !params.job.failureAlert) {
     return;
   }
-  const hasJobFailureDestination = [
-    params.job.failureAlert,
-    params.job.delivery?.failureDestination,
-  ].some(
-    (route) =>
-      route &&
-      (route.channel !== undefined ||
-        route.to !== undefined ||
-        route.threadId !== undefined ||
-        route.accountId !== undefined),
-  );
   let plainOnly = params.failureNotificationDetail?.kind === "human-owner-unavailable";
   const ownerConversation =
-    !hasJobFailureDestination &&
-    (terminal || alertConfig.mode === "announce") &&
     params.status === "error" &&
     !plainOnly &&
-    hasFailureRepairOwner(params.job) &&
-    (terminal || isJobEnabled(params.job));
+    canRequestOwnerRepair(params.job, alertConfig, terminal);
+  const repairPending =
+    params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
   const repair =
     ownerConversation &&
     !isSignInFailure(params.errorReason) &&
-    (checks
-      ? checks[0]?.notice === undefined
-      : terminal || params.job.state.lastFailureAlertAtMs === undefined);
-  if (checks) {
-    const notificationId = startFailureNotification(params.job);
-    plainOnly = params.previousAlertNotDelivered === true;
-    for (const check of checks) {
-      check.notice = {
-        notificationId,
-        alertedAtMs: repair
-          ? undefined
-          : plainOnly
-            ? check.notice?.alertedAtMs
-            : state.deps.nowMs(),
-      };
-    }
+    (terminal || params.job.state.lastFailureAlertAtMs === undefined);
+  const incident = repair
+    ? { signature: REPAIR_SIGNATURE, scope: failureRecoveryScope(params.failureNotificationDetail) }
+    : failureIncident({ ...params, route: alertConfig });
+  if (terminal || (repairPending && !repair)) {
+    startFailureAlertCycle(params.job, incident, state.deps.nowMs());
   } else {
-    const repairPending =
-      params.job.state.failureAlertIncident?.signature?.split("~")[0] === REPAIR_SIGNATURE;
-    const incident = repair
-      ? {
-          signature: REPAIR_SIGNATURE,
-          scope: failureRecoveryScope(params.failureNotificationDetail),
-        }
-      : failureIncident({ ...params, route: alertConfig });
-    if (terminal || (repairPending && !repair)) {
-      startFailureAlertCycle(params.job, incident, state.deps.nowMs());
-    } else {
-      const notification = requestFailureNotification(
-        state,
-        params.job,
-        alertConfig,
-        incident,
-        params.previousAlertNotDelivered,
-      );
-      if (!notification) {
-        return;
-      }
-      plainOnly ||= notification === "retry";
+    const notification = requestFailureNotification(
+      state,
+      params.job,
+      alertConfig,
+      incident,
+      params.previousAlertNotDelivered,
+    );
+    if (!notification) {
+      return;
     }
+    plainOnly ||= notification === "retry";
   }
   const job = cronNotificationJob(params.job);
   const alert: Extract<CronNotificationIntent, { kind: "failure-alert" }> = {
@@ -892,9 +829,15 @@ function maybeEmitFailureAlert(
     ...(ownerConversation ? { skipRepairAfterPost: true as const } : {}),
     job,
     payload: buildFailureAlertPayload({
-      ...params,
+      job: params.job,
+      error: params.error,
+      errorReason: params.errorReason,
+      terminalAuthRecovery: params.terminalAuthRecovery,
+      failureNotificationDetail: params.failureNotificationDetail,
       consecutiveErrors: consecutiveCount,
+      delivery: params.delivery,
       route: alertConfig,
+      status: params.status,
       authRunEnded,
       localProviderUnavailable,
       userTimezone: state.deps.resolveUserTimezone?.(),
@@ -909,7 +852,6 @@ function maybeEmitFailureAlert(
       fallback: alert,
       text: buildCronFailureRepairBrief({
         job: params.job,
-        checkIds: checks?.map(({ id }) => id),
         consecutiveErrors: consecutiveCount,
         error: params.error,
         errorReason: params.errorReason,

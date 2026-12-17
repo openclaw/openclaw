@@ -94,6 +94,7 @@ export function applyJobResult(
       CronRunFinalizationOutcome,
       | "errorReason"
       | "hasNoticeOverflow"
+      | "manualRun"
       | "onceDisarmBlocked"
       | "onceIntervalChangeId"
       | "triggerEval"
@@ -108,7 +109,6 @@ export function applyJobResult(
     replaySchedule?: { nextRunAtMs?: number };
     onExitWatcherCompletion?: boolean;
     triggerOwnership?: CronTriggerOwnership;
-    manualRun?: boolean;
     deferredNotifications: DeferredCronNotifications;
   },
 ): boolean {
@@ -316,6 +316,7 @@ export function applyJobResult(
       );
     }
     if (
+      !shouldDelete &&
       result.status === "ok" &&
       completionStatus === "succeeded" &&
       !opts.replay &&
@@ -324,12 +325,11 @@ export function applyJobResult(
       finalizeAutomationChecks(state, job, {
         checks: result.checks,
         triggerChecks: result.triggerEval?.checks,
-        scheduled: !opts.manualRun && ownsSchedule,
+        scheduled: !result.manualRun && ownsSchedule,
         terminalOneShot:
-          shouldDelete ||
-          (previousScheduleState.enabled &&
-            !job.enabled &&
-            (isOneShotSchedule || job.state.oneShotEnded === true)),
+          previousScheduleState.enabled &&
+          !job.enabled &&
+          (isOneShotSchedule || job.state.oneShotEnded === true),
         runAtMs: result.startedAt,
         deferredNotifications: opts.deferredNotifications,
       });
@@ -790,7 +790,7 @@ export function applyOutcomeToAuthoritativeJob(
     if (triggerOwnership === "current") {
       finalizeAutomationChecks(state, job, {
         triggerChecks: result.triggerEval.checks,
-        scheduled: !opts.request && scheduleOwnership === "current",
+        scheduled: !result.manualRun && scheduleOwnership === "current",
         runAtMs: result.startedAt,
         deferredNotifications: opts.deferredNotifications,
       });
@@ -813,7 +813,6 @@ export function applyOutcomeToAuthoritativeJob(
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
     triggerOwnership,
-    manualRun: Boolean(opts.request),
     deferredNotifications: opts.deferredNotifications,
   });
   if (scheduleOwnership === "current" && job.schedule.kind === "at") {
