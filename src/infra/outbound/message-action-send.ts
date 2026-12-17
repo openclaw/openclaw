@@ -402,16 +402,18 @@ export async function executeMessageSend(
     agentId,
   });
 
-  const responsePrefix = gatewaySelectsAccount ? undefined : resolveResponsePrefixTemplate(
-    resolveResponsePrefix(cfg, agentId ?? "", {
-      channel,
-      accountId: accountId ?? undefined,
-    }),
-    {
-      ...input.responsePrefixContext,
-      identityName: normalizeOptionalString(resolveAgentIdentity(cfg, agentId ?? "")?.name),
-    },
-  );
+  const responsePrefix = gatewaySelectsAccount
+    ? undefined
+    : resolveResponsePrefixTemplate(
+        resolveResponsePrefix(cfg, agentId ?? "", {
+          channel,
+          accountId: accountId ?? undefined,
+        }),
+        {
+          ...input.responsePrefixContext,
+          identityName: normalizeOptionalString(resolveAgentIdentity(cfg, agentId ?? "")?.name),
+        },
+      );
   const prefixHasUnresolvedVar =
     responsePrefix !== undefined && UNRESOLVED_PREFIX_VAR_PATTERN.test(responsePrefix);
   if (

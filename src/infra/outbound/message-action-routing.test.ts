@@ -723,7 +723,11 @@ describe("runMessageAction plugin dispatch", () => {
         const rpc = requireRecord(readLastPluginCall(mocks.callGatewayLeastPrivilege).params);
         expect.soft(rpc.accountId).toBe(accountId);
         expect.soft(requireRecord(rpc.params).accountId).toBe(accountId);
-        expect(rpc).toMatchObject({ agentId: "agent-b", action: "send", params:{message:"hi"} });
+        expect(rpc).toMatchObject({
+          agentId: "agent-b",
+          action: "send",
+          params: { message: "hi" },
+        });
       }
       expect(handleAction).not.toHaveBeenCalled();
       const { prepareMessageRoute } = await import("./message-action-routing.js");
