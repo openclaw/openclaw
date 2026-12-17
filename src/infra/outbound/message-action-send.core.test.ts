@@ -14,6 +14,7 @@ import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import type { ChannelPlugin } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { mockFirstRecordArg } from "../../test-utils/mock-call-assertions.js";
 import { createTempHomeEnv } from "../../test-utils/temp-home.js";
@@ -193,31 +194,32 @@ describe("runMessageAction core send routing", () => {
   });
 
   it.each(["first", "all"] as const)(
-    "keeps the original reply target when only the delivery address is normalized (%s)",
+    "keeps the original reply target when only the LINE delivery address is normalized (%s)",
     async (replyToMode) => {
-      const sendText = vi.fn().mockResolvedValue(receipt("testchat", "m1", "room"));
-      registerTestChatPlugin(
-        { deliveryMode: "direct", sendText },
-        {
-          messaging: {
-            normalizeTarget: (value) => value.replace(/^testchat:group:/, ""),
-            targetResolver: { looksLikeId: (value) => value.endsWith("room") },
-          },
-        },
-      );
-      const target = "testchat:group:room";
+      const { linePlugin } = await loadBundledPluginFacade<{ linePlugin: ChannelPlugin }>({
+        pluginId: "line",
+        artifactBasename: "channel-plugin-api.ts",
+      });
+      const to = "C1234567890abcdef1234567890abcdef";
+      const sendText = vi.fn().mockResolvedValue(receipt("line", "m1", to));
+      registerPlugin("line", { deliveryMode: "direct", sendText }, {
+        messaging: linePlugin.messaging,
+        threading: linePlugin.threading,
+      });
+      const target = `line:group:${to}`;
       const hasRepliedRef = { value: false };
       await runMessageAction({
-        params: { target, message: "Update" },
+        cfg: { channels: { line: { enabled: true } } },
+        params: { channel: "line", target, message: "Update" },
         toolContext: {
-          currentChannelProvider: "testchat",
+          currentChannelProvider: "line",
           currentChannelId: target,
           currentMessageId: "123",
           replyToMode,
           hasRepliedRef,
         },
       });
-      expect(mockFirstRecordArg(sendText, "send text")).toMatchObject({ to: "room", replyToId: "123" });
+      expect(mockFirstRecordArg(sendText, "send text")).toMatchObject({ to, replyToId: "123" });
       expect(hasRepliedRef.value).toBe(replyToMode === "first");
     },
   );
