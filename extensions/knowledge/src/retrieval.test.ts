@@ -7,6 +7,7 @@ import { expect, it, vi } from "vitest";
 import { stringify } from "yaml";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
+import { COMPACT_SNIPPET_CHARS } from "./limits.js";
 import { keywordExpression, keywordSearch, verifyKeywordIndex } from "./retrieval.js";
 import { digest } from "./scan-primitives.js";
 import { createKnowledgeService } from "./service.js";
@@ -20,7 +21,6 @@ import {
   toolContext,
   operatorContext,
 } from "./test-support.js";
-import { COMPACT_SNIPPET_CHARS } from "./tool-result-contract.js";
 import { leanToolResults } from "./tool-results.js";
 
 const tempDirs = useTestTempDirs();
@@ -315,6 +315,79 @@ it("hardlinks and symlinks cannot import another scope into the keyword corpus",
   expect(result.total).toBe(0);
   expect(JSON.stringify(result)).not.toMatch(/PRIVATE/);
 });
+
+it("quotes nearby search words in full and compact previews of long pages", async () => {
+  const f = await fixture();
+  const opening = "The orchid is a flower.";
+  const answer = "The orchid deployment region is Singapore.";
+  const body = [opening, "Garden records. ".repeat(60), answer, "Field records. ".repeat(45)].join(
+    "\n",
+  );
+  await f.put("orchid_notes", "Archive", body);
+  for (const query of ["orchid deployment region", "Which orchid deployment region?"]) {
+    const [full] = (await f.service.grep({ query }, f.owner)).hits;
+    const [compact] = (await f.agent.grep({ query }, f.owner)).hits;
+    expect(full!.snippet.text).toContain(answer);
+    expect(full!.snippet.text).toBe(body.slice(full!.snippet.start, full!.snippet.end));
+    expect(compact.snippet).toContain(answer);
+  }
+  for (const input of [
+    { query: "orchid" },
+    { query: "The orchid", mode: "phrase" as const },
+    { query: "orchid garden", mode: "any" as const },
+  ]) {
+    const [hit] = (await f.service.grep(input, f.owner)).hits;
+    expect(hit!.snippet.text).toContain(opening);
+  }
+});
+
+it("keeps all query words already visible in the opening preview", async () => {
+  const f = await fixture();
+  const query = "orchid deployment region";
+  const body =
+    "orchid".padEnd(165) + "deployment".padEnd(15) + "region".padEnd(720) + "orchid deployment";
+  await f.put("orchid_notes", "Archive", body);
+  const [full] = (await f.service.grep({ query }, f.owner)).hits;
+  const [compact] = (await f.agent.grep({ query }, f.owner)).hits;
+  expect(full!.snippet.start).toBe(0);
+  for (const word of query.split(" ")) {
+    expect(full!.snippet.text).toContain(word);
+    expect(compact.snippet).toContain(word);
+  }
+});
+
+it.each([
+  { opening: "Café deployed region.", later: "The cafe region.", keepOpening: true },
+  { opening: "Café nearby.", later: "The cafe deploying region.", keepOpening: false },
+])(
+  "weighs stemmed and accented opening matches ($opening)",
+  async ({ opening, later, keepOpening }) => {
+    const f = await fixture();
+    const body = [opening, "Background. ".repeat(60), later].join("\n");
+    await f.put("cafe_notes", "Notes", body);
+    const input = { query: "cafe deploying region" };
+    const [full] = (await f.service.grep(input, f.owner)).hits;
+    const [compact] = (await f.agent.grep(input, f.owner)).hits;
+    const expected = keepOpening ? opening : later;
+    expect(full!.snippet.text).toContain(expected);
+    expect(compact.snippet).toContain(expected);
+  },
+);
+
+it.each([
+  { sourceMarkers: "\u001f", expected: "Singapore" },
+  { sourceMarkers: "\u001f\u001e", expected: "flower" },
+])(
+  "keeps marker collisions out of the excerpt ($expected)",
+  async ({ sourceMarkers, expected }) => {
+    const f = await fixture();
+    const body = `The orchid is a flower. ${"Background. ".repeat(60)}The orchid deployment is in Singapore. ${sourceMarkers}`;
+    await f.put("orchid_archive", "Notes", body);
+    const [hit] = (await f.service.grep({ query: "orchid deployment" }, f.owner)).hits;
+    expect(hit!.snippet.text).toContain(expected);
+    expect(hit!.snippet.text).toBe(body.slice(hit!.snippet.start, hit!.snippet.end));
+  },
+);
 
 it("bounded contextual snippets have truthful original Markdown lines", async () => {
   const f = await fixture(),
