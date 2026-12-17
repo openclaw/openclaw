@@ -853,6 +853,12 @@ describe("usage archive identity", () => {
     };
     moveSource(original, legacy);
     expect(sources()).toEqual([{ rollup_key: legacy }]);
+    if (scenario === "readable") {
+      expect(
+        await loadCostUsageSummaryFromCache({ ...usageRange("main"), requestRefresh: false }),
+      ).toMatchObject({ totals: { totalTokens: 17, totalCost: 0.017 } });
+      expect(sources()).toEqual([{ rollup_key: legacy }]);
+    }
     const sqlite = scenario === "overview-sqlite";
     const olderKeys = scenario.startsWith("overview-legacy");
     const withLive =
@@ -1011,7 +1017,12 @@ describe("usage archive identity", () => {
       sessionFile: alias,
       totalTokens: 46,
     });
-    expect(await overview()).toMatchObject({ staleSessionFiles: [] });
+    const restored = await overview();
+    if ("refusal" in restored || !restored.aggregate) {
+      throw new Error("Expected in-range usage from the restored primary");
+    }
+    expect(restored.staleSessionFiles).toEqual([]);
+    expect(readUsageOverviewBatch(restored.aggregate)).toMatchObject([{ totalTokens: 46 }]);
     await refreshCostUsageCacheForAgent({
       ...main,
       sessionFiles: [newestArchive],

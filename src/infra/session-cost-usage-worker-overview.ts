@@ -6,6 +6,7 @@ import { createUsageCalendar } from "../shared/usage-calendar.js";
 import { hasSessionUsageTables } from "../state/openclaw-agent-session-usage-schema.js";
 import type { SessionCostUsageRollupRow } from "./session-cost-usage-cache.kernel.js";
 import {
+  createUsageArchiveIndex,
   resolveUsageCostTranscriptFiles,
   resolveUsageCostTranscriptPaths,
   type UsageCostCollectionAccess,
@@ -175,7 +176,9 @@ export async function projectUsageCostQuartersInWorker(params: {
         if (!canUseUsageCostRollupForPartial({ checkpoint, file })) {
           return { state: "pending" };
         }
-        fresh = isUsageCostRollupFresh({ checkpoint, file });
+        fresh =
+          (operation.kind !== "summary" || path === file.filePath) &&
+          isUsageCostRollupFresh({ checkpoint, file });
       }
       if (operation.kind === "overview" && !facts.includesTimedUsage) {
         fresh = false;
@@ -453,6 +456,32 @@ export async function projectUsageCostQuartersInWorker(params: {
           const reportSources = isPostgresSqlConnection(db)
             ? undefined
             : readSessionUsageSourcesInDatabase(db);
+          if (reportSources && jsonl.length) {
+            const archiveIndex = createUsageArchiveIndex(
+              stats.flatMap((file) =>
+                file && !reportSources.has(file.filePath) ? [[file.filePath, file] as const] : [],
+              ),
+            );
+            if (archiveIndex) {
+              let checkedSources = 0;
+              for (const [key, source] of reportSources) {
+                if (checkedSources++ % 256 === 0) {
+                  params.throwIfCancelled();
+                }
+                if (!key.startsWith("sqlite:")) {
+                  archiveIndex.remember(key, source.updatedAt);
+                }
+              }
+              for (const index of jsonl) {
+                const primary = paths[index];
+                if (primary && archiveIndex.hasPrior(primary)) {
+                  paths[index] =
+                    archiveIndex.recoveryKeys(primary).find((key) => reportSources.has(key)) ??
+                    primary;
+                }
+              }
+            }
+          }
           const kept = reportSources
             ? readKeptUsageSourcesInDatabase(db, operation, params.isCacheStore)
             : [];

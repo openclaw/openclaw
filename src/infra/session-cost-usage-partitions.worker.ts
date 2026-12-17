@@ -965,7 +965,7 @@ export function readUsageFileKeysInRange(
   db: EngineConnection,
   keys: string[],
   startMs: number,
-  checkProgress: () => void,
+  checkProgress?: () => void,
 ): Set<string> {
   const overlapping = new Set<string>();
   if (!keys.length || isPostgresSqlConnection(db) || !hasSessionUsageTables(db)) {
@@ -973,7 +973,7 @@ export function readUsageFileKeysInRange(
   }
   const kysely = getNodeSqliteKysely<UsageTablesDatabase>(db);
   for (const batch of chunkItems(keys, 200)) {
-    checkProgress();
+    checkProgress?.();
     const query = kysely
       .selectFrom("session_usage_sources as s")
       .select("s.rollup_key")

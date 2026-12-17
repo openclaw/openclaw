@@ -48,6 +48,7 @@ import {
   readSessionUsageArchiveUpdatesInDatabase,
   readSessionUsageGroupedRowsInDatabase,
   readSessionUsageSourceCheckpointsInDatabase,
+  readUsageFileKeysInRange,
   type SessionUsageGroupedRows,
   type SessionUsageSourceSelection,
 } from "./session-cost-usage-partitions.worker.js";
@@ -397,13 +398,26 @@ function overviewOwnerKeys(
 
 function readUsageFileChanges(
   db: EngineConnection,
-  files: readonly UsageCostTranscriptFile[],
+  visible: readonly UsageCostTranscriptFile[],
   covered: readonly UsageOverviewSqlFile[],
+  older: readonly UsageOverviewSqlFile[],
+  startMs: number,
 ) {
   const changed = new Set<string>();
   const excluded = new Set(covered.map((file) => file.rollupKey));
+  const candidates = readUsageFileKeysInRange(
+    db,
+    older.map((file) => file.rollupKey),
+    startMs,
+  );
+  const files = [
+    ...visible,
+    ...older.flatMap((file) =>
+      file.observed && candidates.has(file.rollupKey) ? [file.observed] : [],
+    ),
+  ];
   const retained = new Map<string, string>();
-  if (!files.length && !covered.length) {
+  if (!files.length && !covered.length && !older.length) {
     return { changedFiles: [], excludedFiles: [], retained };
   }
   const checkpoints = readSessionUsageSourceCheckpointsInDatabase(
@@ -428,9 +442,17 @@ function readUsageFileChanges(
       counted.add(file.filePath);
     }
   }
+  // Old files have no page row. Their matching checkpoints can still have in-range charges.
+  for (const key of candidates) {
+    if (changed.has(key) || !counted.has(key)) {
+      excluded.add(key);
+    }
+  }
   const archiveIndex = createUsageArchiveIndex([
-    ...files.map((file) => [file.filePath, file] as const),
-    ...covered.flatMap((file) => (file.observed ? [[file.rollupKey, file.observed] as const] : [])),
+    ...visible.map((file) => [file.filePath, file] as const),
+    ...[...covered, ...older].flatMap((file) =>
+      file.observed ? [[file.rollupKey, file.observed] as const] : [],
+    ),
   ]);
   if (archiveIndex) {
     const pending = new Map<string, string>();
@@ -526,9 +548,7 @@ function readUsageOverviewSqlInDatabase(
     { startMs: usageFrom, endMs: params.endMs },
     params.isCacheStore,
   );
-  const fileIds = params.files.flatMap((file) =>
-    file.mtimeMs >= params.startMs && file.sessionId ? [file.sessionId] : [],
-  );
+  const fileIds = params.files.flatMap((file) => (file.sessionId ? [file.sessionId] : []));
   const windowMtimes = new Map<string, number>();
   for (const row of iterateSqliteQuerySync(db, windowRows)) {
     windowMtimes.set(row.session_id, row.mtime_ms);
@@ -577,10 +597,15 @@ function readUsageOverviewSqlInDatabase(
           sql`SELECT value FROM ${sqliteStringSet(fileIds)} WHERE value IN (SELECT session_id FROM session_windows)`,
         ).map((row) => row.value)),
   ]);
-  const outsideReport = (file: UsageOverviewSqlFile) =>
-    file.mtimeMs < params.startMs || (file.sessionId !== undefined && covered.has(file.sessionId));
-  const files = params.files.filter((file) => !outsideReport(file));
-  const coveredFiles = params.files.filter(outsideReport);
+  const coveredByStore = (file: UsageOverviewSqlFile) =>
+    file.sessionId !== undefined && covered.has(file.sessionId);
+  const files = params.files.filter(
+    (file) => !coveredByStore(file) && file.mtimeMs >= params.startMs,
+  );
+  const coveredFiles = params.files.filter(coveredByStore);
+  const olderFiles = params.files.filter(
+    (file) => !coveredByStore(file) && file.mtimeMs < params.startMs,
+  );
   const ownerRowOf = (sessionId: string | null | undefined) => {
     if (!sessionId) {
       return undefined;
@@ -724,6 +749,8 @@ function readUsageOverviewSqlInDatabase(
     db,
     observedFiles,
     coveredFiles,
+    olderFiles,
+    usageFrom,
   );
   const fileMembers = visibleFiles.map(({ rowId, index }) => {
     const file = files[index]!;
