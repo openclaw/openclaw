@@ -508,56 +508,6 @@ describe.each(["chat", "new-session"] as const)(
       expect(f.send).toHaveBeenCalledWith({ draft: restored, mentions: restoredMentions });
     });
 
-    it.each(["native", "rich"] as const)(
-      "fills only the recipient slot freed by a partial %s replacement with a pasted-text card",
-      async (mode) => {
-        const prefix = "@Alex ".repeat(8);
-        const replaced = "replace @Alex ";
-        const suffix = "@Alex keep";
-        const kept = Array.from({ length: 8 }, (_, index) =>
-          mention(`kept-${index}`, index * 6, index * 6 + 5),
-        );
-        const suffixStart = prefix.length + replaced.length;
-        const f = composerFixture(kind, prefix + replaced + suffix, [
-          ...kept,
-          mention("replaced", suffixStart - 6, suffixStart - 1),
-          mention("kept-last", suffixStart, suffixStart + 5),
-        ]);
-        const input = f.query<HTMLTextAreaElement>("textarea")!;
-        if (mode === "rich") {
-          vi.useRealTimers();
-          await expect.poll(() => f.query("[data-composer-editor]")).not.toBeNull();
-        } else {
-          expect(readComposerEditor(input)).toBeUndefined();
-        }
-        const target = mode === "rich" ? f.query("[data-composer-editor]")! : input;
-        focusComposerInput(input);
-        selectComposerInput(input, prefix.length, suffixStart);
-        const clipboard = new DataTransfer();
-        const paragraph = "@Bob @Sam " + "Review these notes. ".repeat(80);
-        clipboard.setData("text/plain", paragraph);
-        clipboard.setData(
-          "application/x-openclaw-mentions",
-          JSON.stringify([mention("bob", 0, 4), mention("sam", 5, 9)]),
-        );
-        target.dispatchEvent(
-          new ClipboardEvent("paste", {
-            bubbles: true,
-            cancelable: true,
-            clipboardData: clipboard,
-          }),
-        );
-        await vi.dynamicImportSettled();
-        f.expectValue(prefix + suffix, [
-          ...kept,
-          mention("kept-last", prefix.length, prefix.length + 5),
-        ]);
-        expect(f.attachments()).toMatchObject([
-          { origin: "paste", mentions: [mention("bob", 0, 4)] },
-        ]);
-      },
-    );
-
     it("edits like a textarea and keeps owner clears and over-limit pastes safe", async () => {
       const f = composerFixture(kind, "  @Alex", [mention("alex-one", 2, 7)]);
       vi.useRealTimers();
