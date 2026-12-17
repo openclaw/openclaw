@@ -975,13 +975,13 @@ describe("Telegram registered action authority and input contracts", () => {
           })
         ).entries;
       expect(await list()).toMatchObject([{ id: "456:topic:77", name: old.name }]);
-      const deletion = await invoke(
+      const privateDeletion = await invoke(
         "thread-delete",
         { to: "456:topic:77", confirmDelete: "default:bot:123456:456:topic:77" },
         admin,
       );
-      expect(deletion.details).toMatchObject({ deleted: true });
-      expect(deletion.details).not.toHaveProperty("warning");
+      expect(privateDeletion.details).toMatchObject({ deleted: true });
+      expect(privateDeletion.details).not.toHaveProperty("warning");
       telegram.botToken = "654321:replacement";
       const current = resolveTelegramTopicNameCacheScope({ cfg, accountId });
       expect.soft(await list()).toEqual([]);

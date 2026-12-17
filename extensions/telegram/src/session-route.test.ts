@@ -579,10 +579,11 @@ describe("inspectTelegramConversationRouteOwner", () => {
 
   it("preserves a saved private reply when a topic with the same ID is deleted", async () => {
     const route = privateRoute(config(tokenConfig));
-    const rows = ["456", "456:topic:42"].map((peerId) => ({
+    const row = (peerId: string) => ({
       ...route,
       conversation: { ...route.conversation, target: "456", peerId },
-    }));
+    });
+    const rows = [row("456"), row("456:topic:42")];
     expect(await inspectTelegramConversationRouteOwners(rows)).toEqual([mainOwner, mainOwner]);
     await openTelegramTopicProgress().register(
       telegramTopicDeletionKey("default", "456", 42, 123456),
