@@ -1453,9 +1453,23 @@ describe("previous release update compatibility", () => {
     expect(fsSync.readFileSync(output, "utf8")).toBe(before);
   });
 
-  it("downloads, verifies, and records an exact registry release", async () => {
+  it("downloads, verifies, records, and replays an exact registry release", async () => {
     const root = createTempDir("update-compat-registry-release-");
     const version = "2026.9.4";
+    const imports = [
+      {
+        path: "service-abcdefgh.mjs",
+        owner: "src/cli/update-cli/update-command-service-command.ts",
+        module: "src/cli/update-cli/runner.ts",
+        symbol: "resolveRunner",
+      },
+      {
+        path: "status-abcdefgh.mjs",
+        owner: "src/cli/update-cli/status-recovery.ts",
+        module: "src/infra/update-recovery-backup-status.ts",
+        symbol: "inspect",
+      },
+    ];
     writeMany(root, {
       "package/package.json": JSON.stringify({
         name: "openclaw",
@@ -1467,7 +1481,18 @@ describe("previous release update compatibility", () => {
         buildId: version,
         commit: "0".repeat(40),
       }),
-      "package/dist/entry.js": "export {};\n",
+      "package/dist/entry.js": sourceLines(
+        ...imports.flatMap(({ path, owner, symbol }) => [
+          `//#region ${owner}`,
+          `export async function use_${symbol}() { return (await import("./${path}")).${symbol}(); }`,
+        ]),
+      ),
+      ...Object.fromEntries(
+        imports.map(({ path, module, symbol }) => [
+          `package/dist/${path}`,
+          sourceLines(`//#region ${module}`, `export function ${symbol}() {}`),
+        ]),
+      ),
     });
     const archive = path.join(root, "openclaw.tgz");
     await createTar({ cwd: root, file: archive, gzip: true }, ["package"]);
@@ -1477,19 +1502,47 @@ describe("previous release update compatibility", () => {
       const output = path.join(root, "inventory.json");
       const integrityArgs = ["view", `openclaw@${version}`, "dist.integrity", "--json"];
       const tarballArgs = ["view", `openclaw@${version}`, "dist.tarball", "--json"];
-      const { result, calls } = runInventoryCli(
-        ["--registry-release", version, "--output", output],
-        [
-          { args: integrityArgs, value: registryIntegrity },
-          { args: tarballArgs, value: fixture.url },
-        ],
-      );
+      const args = ["--registry-release", version, "--output", output];
+      const replies = [
+        { args: integrityArgs, value: registryIntegrity },
+        { args: tarballArgs, value: fixture.url },
+      ];
+      const { result, calls } = runInventoryCli(args, replies);
       expect(result.status, result.stderr).toBe(0);
       expect(result.stderr).toContain("Retrying openclaw@2026.9.4 registry tarball download");
       expect(calls).toEqual([integrityArgs, tarballArgs]);
-      expect(readUpdateCompatibilityInventory(output).releases).toMatchObject([
-        { version, integrity: registryIntegrity, chunks: [] },
-      ]);
+      const inventory: UpdateCompatibilityInventory = {
+        schemaVersion: 1,
+        releases: [
+          {
+            version,
+            buildId: version,
+            commit: "0".repeat(40),
+            integrity: registryIntegrity,
+            schemaVersions: { state: 1, agent: 1 },
+            chunks: imports.map(({ path, owner, module, symbol }) => ({
+              path,
+              imports: [{ importer: "entry.js", owner, exports: [symbol] }],
+              exports: [{ exported: symbol, origin: { module, symbol } }],
+            })),
+          },
+        ],
+      };
+      const historical = `${JSON.stringify(inventory, null, 2)}\n`;
+      const historicalOutput = path.join(root, "historical.json");
+      fsSync.writeFileSync(historicalOutput, historical);
+      const replayArgs = ["--check", "--registry-release", version, "--output", historicalOutput];
+      const replay = runInventoryCli(replayArgs, replies);
+      expect(replay.result.status, replay.result.stderr).toBe(0);
+      expect(fsSync.readFileSync(historicalOutput, "utf8")).toBe(historical);
+      expect(readUpdateCompatibilityInventory(output)).toEqual(inventory);
+      const missing = runInventoryCli(replayArgs, replies, (candidateRoot) => {
+        write(candidateRoot, "dist/current.mjs", "export {};\n");
+      });
+      expect(missing.result.status).toBe(1);
+      expect(missing.result.stderr).toContain(
+        "Cannot bridge service-abcdefgh.mjs export resolveRunner",
+      );
       const rejected = runInventoryCli(
         ["--registry-release", version, "--output", path.join(root, "rejected.json")],
         [

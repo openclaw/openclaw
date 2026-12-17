@@ -309,7 +309,7 @@ function isUpdateStatusOwner(owner: string): boolean {
 }
 
 function isPostSwapImport(owner: string, node: ts.CallExpression): boolean {
-  if (owner === "src/cli/update-cli/wizard.ts" || isUpdateStatusOwner(owner)) {
+  if (owner === "src/cli/update-cli/wizard.ts") {
     return false;
   }
   if (owner !== "src/cli/runtime-cleanup-scope.ts") {

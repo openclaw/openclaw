@@ -35,7 +35,7 @@ it("omits status-only facades while preserving shared update exports and native 
     'export function apply() { return "updated"; }',
     'export function inspect() { return "inspection"; }',
   ].join("\n");
-  const nativeCode = "export const native = true;";
+  const nativeCode = "//#region src/infra/native.ts\nexport const native = true;";
   write(statusPath, statusCode);
   write(sharedPath, sharedCode);
   write(nativePath, nativeCode);
@@ -43,9 +43,8 @@ it("omits status-only facades while preserving shared update exports and native 
     "entry.mjs",
     [
       "//#region src/cli/update-cli/status.ts",
-      'export async function status() { return (await import("./' +
-        statusPath +
-        '")).readStatus(); }',
+      `export async function status() { return (await import("./${statusPath}")).readStatus(); }`,
+      `export async function nativeStatus() { return (await import("./${nativePath}")).native; }`,
       "//#region src/cli/update-cli/status-recovery.ts",
       'export async function recoveryStatus() { return (await import("./' +
         sharedPath +
@@ -58,34 +57,9 @@ it("omits status-only facades while preserving shared update exports and native 
     packageDir: root,
     integrity: "sha512-" + Buffer.alloc(64).toString("base64"),
   });
-  expect(recorded.chunks.map((chunk) => chunk.path)).toEqual([sharedPath]);
-  expect(recorded.chunks[0]?.exports.map((entry) => entry.exported)).toEqual(["apply"]);
-  const [shared] = recorded.chunks;
+  const shared = recorded.chunks.find((chunk) => chunk.path === sharedPath);
   if (!shared) {
     throw new Error("Missing mutating import");
-  }
-  shared.imports.push({
-    importer: "entry.mjs",
-    owner: "src/cli/update-cli/status-recovery.ts",
-    exports: ["inspect"],
-  });
-  shared.exports.push({
-    exported: "inspect",
-    origin: { module: sharedSource, symbol: "inspect" },
-  });
-  for (const entry of [
-    { path: statusPath, exported: "readStatus", module: statusSource },
-    { path: nativePath, exported: "native", module: "src/infra/native.ts" },
-  ]) {
-    recorded.chunks.push({
-      path: entry.path,
-      imports: [
-        { importer: "entry.mjs", owner: "src/cli/update-cli/status.ts", exports: [entry.exported] },
-      ],
-      exports: [
-        { exported: entry.exported, origin: { module: entry.module, symbol: entry.exported } },
-      ],
-    });
   }
   const inventory = {
     schemaVersion: 1 as const,
