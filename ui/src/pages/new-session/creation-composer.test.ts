@@ -17,8 +17,12 @@ import { createSolidApplicationContextProvider } from "../../test-helpers/solid-
 import { waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
   getChatAttachmentDataUrl,
+  registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "../chat/attachment-payload-store.ts";
+import { findChatSendPayload, makeChatHost, requestCalls } from "../chat/chat-host.test-support.ts";
+import { admitCreatedComposerQueue } from "../chat/creation-composer-handoff.ts";
+import { installOutboxBrowserStorage } from "../chat/outbox-browser.test-support.ts";
 import { retainCreatedComposer, takeCreatedComposer } from "./creation-composer-registry.ts";
 import { CreationComposer as CreationComposerView } from "./creation-composer-render.tsx";
 import { CreationComposer } from "./creation-composer.ts";
@@ -152,6 +156,49 @@ describe("creation-owned follow-up input", () => {
     expect(JSON.stringify({ localStorage, sessionStorage })).toBe(storedBefore);
     expect(composer.message).toBe("unfinished follow-up");
     expect(canReloadControlUiDocument()).toBe(false);
+  });
+
+  it("delivers pasted card recipients in a creation follow-up without uploading the card", async () => {
+    installOutboxBrowserStorage();
+    const { composer } = fixture();
+    const pasted = "😀 @Jo for review; @Plain is just text.\n" + "More context\n".repeat(80);
+    const card = registerChatAttachmentPayload({
+      attachment: {
+        id: "follow-up-card",
+        fileName: "pasted-text-1.txt",
+        mimeType: "text/plain",
+        origin: "paste",
+        mentions: [{ profileId: "profile-jo", start: 3, end: 6 }],
+      },
+      dataUrl: `data:text/plain;base64,${Buffer.from(pasted).toString("base64")}`,
+      file: new File([pasted], "pasted-text-1.txt", { type: "text/plain" }),
+    });
+    const file = registerTextPayload("follow-up-file");
+    onTestFinished(() => releaseChatAttachmentPayloads([card, file]));
+    composer.setMessage("  @Alex please review  ", [
+      { profileId: "profile-alex", start: 2, end: 7 },
+    ]);
+    composer.attachmentDraft.replace([card, file]);
+    expect(composer.enqueue()).toBe(true);
+    composer.accept(accepted);
+    const transfer = expectDefined(composer.take(), "queued creation follow-up");
+    const host = makeChatHost({
+      sessionKey,
+      requestHandlers: { "chat.send": { status: "started" } },
+    });
+    expect(await admitCreatedComposerQueue(host, transfer)).toBe(true);
+    await expect.poll(() => requestCalls(host.request, "chat.send").length).toBe(1);
+
+    const message = `@Alex please review\n\n${pasted.trimEnd()}`;
+    expect(findChatSendPayload(host)).toMatchObject({
+      message,
+      mentions: [
+        { profileId: "profile-alex", start: 0, end: 5 },
+        { profileId: "profile-jo", start: message.indexOf("@Jo"), end: message.indexOf("@Jo") + 3 },
+      ],
+      attachments: [expect.objectContaining({ fileName: file.fileName })],
+    });
+    expect(getChatAttachmentDataUrl(card)).toBeNull();
   });
 
   it("keeps the original prompt, staged followers and unfinished draft through rejection and retry", async () => {

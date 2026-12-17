@@ -5,19 +5,29 @@ import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.t
 import type { ApplicationGateway } from "../../app/gateway.ts";
 import type { UiPreferences } from "../../app/settings.ts";
 import { t } from "../../i18n/index.ts";
+import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerNewSessionRuntimeEnglish } from "../../i18n/locales/en-new-session-runtime.ts";
 import type { ChatAttachment, HumanMention } from "../../lib/chat/chat-types.ts";
 import type { ComposerDraftSource } from "../../lib/chat/composer-draft-changes.ts";
-import { trimHumanMentions, updateHumanMentions } from "../../lib/chat/human-mentions.ts";
+import {
+  MAX_HUMAN_MENTIONS,
+  trimHumanMentions,
+  updateHumanMentions,
+} from "../../lib/chat/human-mentions.ts";
 import { MAX_STORED_QUEUE_ITEMS } from "../../lib/chat/outbox-store-codec.ts";
 import { listen } from "../../lib/reactive/listener.ts";
 import type { SessionCreateOutcome } from "../../lib/sessions/create.ts";
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
 import { generateUUID } from "../../lib/uuid.ts";
-import { releaseChatAttachmentPayloads } from "../chat/attachment-payload-store.ts";
+import {
+  releaseChatAttachmentPayloads,
+  releaseDisplacedChatAttachmentPayloads,
+} from "../chat/attachment-payload-store.ts";
+import { foldPastedTextAttachments } from "../chat/pasted-text-card.ts";
 import { NewSessionAttachmentDraft } from "./attachment-draft.ts";
 
+registerChatComposerEnglish();
 registerNewSessionRuntimeEnglish();
 
 export type CreationComposerContext = {
@@ -172,22 +182,30 @@ export class CreationComposer {
     if (!this.canDisplay() || this.attachmentDraft.reads.pendingReads) {
       return false;
     }
-    const submitted = trimHumanMentions(this.message, this.mentions);
-    if (!submitted.text && !this.attachmentDraft.attachments.length) {
+    const draft = foldPastedTextAttachments(
+      this.message,
+      this.attachmentDraft.attachments,
+      this.mentions,
+    );
+    const submitted = trimHumanMentions(draft.text, draft.mentions);
+    if (!submitted.text && !draft.attachments.length) {
       return false;
     }
     if (/^[!/]/u.test(submitted.text)) {
       this.error = t("newSession.followUpCommandsUnavailable");
     } else if (this.inputs.length >= MAX_STORED_QUEUE_ITEMS) {
       this.error = t("chat.queue.full");
-    } else if (this.attachmentDraft.attachments.length && !uploadsEnabled(this.context.config)) {
+    } else if (draft.mentions.length > MAX_HUMAN_MENTIONS) {
+      this.error = t("chat.mentions.limit");
+    } else if (draft.attachments.length && !uploadsEnabled(this.context.config)) {
       this.error = uploadsDisabledMessage();
     } else {
+      releaseDisplacedChatAttachmentPayloads(this.attachmentDraft.take(), [draft.attachments]);
       const input: CreationComposerInput = {
         id: generateUUID(),
         text: submitted.text,
         ...(submitted.mentions?.length ? { mentions: submitted.mentions } : {}),
-        attachments: this.attachmentDraft.take(),
+        attachments: draft.attachments,
         createdAt: Date.now(),
       };
       this.inputs = [...this.inputs, input];
