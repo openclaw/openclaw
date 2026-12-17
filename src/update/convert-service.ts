@@ -5,11 +5,13 @@ import {
 } from "../daemon/runtime-pin-state.js";
 import { resolveTaskName } from "../daemon/schtasks-layout.js";
 import { probeScheduledTaskExists } from "../daemon/schtasks-state-probe.js";
+import { findSystemdServiceAccountMismatch } from "../daemon/service-inspection-error.js";
 import {
   gatewayServiceCommandMatchesRoot,
   resolveServiceEntrypointIndex,
 } from "../daemon/service-layout.js";
 import { reconcileGatewayServiceDefinition } from "../daemon/service-reconciliation.js";
+import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
 import { resolveManagedGatewayServiceCommand } from "../daemon/service-types.js";
 import { resolveGatewayService } from "../daemon/service.js";
 import { createNullWriter } from "../shared/null-writer.js";
@@ -25,7 +27,28 @@ export async function stageReleaseService(params: {
   if ((await service.hasInstalledDefinition?.({ env: params.env })) === false) {
     return;
   }
-  const command = await service.readCommand(params.env, { requireEffective: true });
+  let command: GatewayServiceCommandConfig | null;
+  try {
+    command = await service.readCommand(params.env, { requireEffective: true });
+  } catch (error) {
+    const mismatch = findSystemdServiceAccountMismatch(error);
+    if (!mismatch) {
+      throw error;
+    }
+    // A system unit running as another account only blocks conversion when it
+    // serves the same installation root being updated. An unrelated foreign
+    // system unit is left untouched, so skip staging instead of failing the
+    // whole update on its account refusal.
+    const foreign: GatewayServiceCommandConfig = {
+      programArguments: mismatch.programArguments,
+      workingDirectory: mismatch.workingDirectory,
+      sourcePath: mismatch.unitPath,
+    };
+    if ((await gatewayServiceCommandMatchesRoot(params.runningRoot, foreign)) === false) {
+      return;
+    }
+    throw error;
+  }
   if (!command || (await gatewayServiceCommandMatchesRoot(params.runningRoot, command)) !== true) {
     return;
   }

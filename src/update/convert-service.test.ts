@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import * as native from "../daemon/exec-file.js";
 import type * as RuntimePinState from "../daemon/runtime-pin-state.js";
+import { SystemdServiceAccountRefusalError } from "../daemon/service-inspection-error.js";
 import type * as ServiceLayout from "../daemon/service-layout.js";
 import type * as ServiceReconciliation from "../daemon/service-reconciliation.js";
 import type { GatewayServiceCommandConfig } from "../daemon/service-types.js";
@@ -133,6 +134,38 @@ it("leaves system-owned and foreign definitions on their forwarding entries", as
   mocks.readCommand.mockResolvedValue(command);
   mocks.matches.mockResolvedValue(false);
   await stageReleaseService(params);
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(mocks.stage).not.toHaveBeenCalled();
+});
+
+const foreignMismatch = {
+  unitName: "openclaw-gateway.service",
+  unitPath: "/etc/systemd/system/openclaw-gateway.service",
+  serviceUser: "otheraccount",
+  programArguments: ["/runtime/node", "/other/openclaw/dist/index.js", "gateway"],
+  workingDirectory: "/other/openclaw",
+};
+
+it("skips staging when a foreign system unit runs as another account for a different root", async () => {
+  mockProcessPlatform("linux");
+  mocks.readCommand.mockRejectedValue(new SystemdServiceAccountRefusalError(foreignMismatch));
+  mocks.matches.mockResolvedValue(false);
+  await expect(stageReleaseService(params)).resolves.toBeUndefined();
+  expect(mocks.matches).toHaveBeenCalledWith(
+    params.runningRoot,
+    expect.objectContaining({ sourcePath: foreignMismatch.unitPath }),
+  );
+  expect(mocks.reconcile).not.toHaveBeenCalled();
+  expect(mocks.stage).not.toHaveBeenCalled();
+});
+
+it("still refuses when the foreign system unit serves the same installation root", async () => {
+  mockProcessPlatform("linux");
+  mocks.readCommand.mockRejectedValue(new SystemdServiceAccountRefusalError(foreignMismatch));
+  mocks.matches.mockResolvedValue(true);
+  await expect(stageReleaseService(params)).rejects.toMatchObject({
+    reason: "systemd-account-refused",
+  });
   expect(mocks.reconcile).not.toHaveBeenCalled();
   expect(mocks.stage).not.toHaveBeenCalled();
 });
