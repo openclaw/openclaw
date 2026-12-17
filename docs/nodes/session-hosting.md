@@ -643,6 +643,9 @@ Container isolation protects the rest of the host filesystem and separates
 the worker process, but the worker can still modify its assigned workspace
 and private HOME and connect to the Gateway.
 
+Host-side workspace commands such as disk checks keep the session's private
+HOME and use the node host's tools and search path.
+
 The container uses the engine's normal outbound networking and must be able
 to reach the Gateway worker WebSocket endpoint. A Gateway address such as
 `127.0.0.1` or `localhost` that works on the node host points back into the
