@@ -29,19 +29,19 @@ require the `node` role.
 
 ## Scope levels
 
-| Scope                     | Meaning                                                                                                                                                                         |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `operator.read`           | Read-only status, lists, catalog, logs, session reads, retained audit and execution-identity diagnostics, and other non-mutating calls.                                         |
-| `operator.sessions.read`  | Read visible sessions, history, and session metadata without general Gateway read access.                                                                                       |
-| `operator.sessions.write` | Read visible sessions, organize owned sessions, and start or continue the authenticated person's own work.                                                                      |
-| `operator.write`          | Mutating operator actions: sending messages, invoking tools, updating talk/voice settings, node command relay. Also satisfies `operator.read`.                                  |
-| `operator.cron`           | Manage owned automations in the Control UI; create conversation-owned automations through an authenticated agent turn. Included in `operator.write`; not global administration. |
-| `operator.admin`          | Administrative access. Satisfies every `operator.*` scope. Required for config mutation, updates, native hooks, reserved namespaces, and high-risk approvals.                   |
-| `operator.pairing`        | Device and node pairing management: list, approve, reject, remove, rotate, revoke.                                                                                              |
-| `operator.approvals`      | Approval APIs, with an own-request restriction for invited session access.                                                                                                      |
-| `operator.questions`      | Listing, reading, answering, and resolving interactive questions.                                                                                                               |
-| `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access. `operator.write` also satisfies this scope.                                                 |
-| `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                                                               |
+| Scope                     | Meaning                                                                                                                                                       |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `operator.read`           | Read-only status, lists, catalog, logs, session reads, retained audit and execution-identity diagnostics, and other non-mutating calls.                       |
+| `operator.sessions.read`  | Read visible sessions, history, and session metadata without general Gateway read access.                                                                     |
+| `operator.sessions.write` | Read visible sessions, organize owned sessions, and start or continue the authenticated person's own work.                                                    |
+| `operator.write`          | Mutating operator actions: sending messages, invoking tools, updating talk/voice settings, node command relay. Also satisfies `operator.read`.                |
+| `operator.cron`           | Conversation-scoped automation access through an authenticated agent turn. Included in `operator.write`; not direct human mutation or global administration.  |
+| `operator.admin`          | Administrative access. Satisfies every `operator.*` scope. Required for config mutation, updates, native hooks, reserved namespaces, and high-risk approvals. |
+| `operator.pairing`        | Device and node pairing management: list, approve, reject, remove, rotate, revoke.                                                                            |
+| `operator.approvals`      | Approval APIs, with an own-request restriction for invited session access.                                                                                    |
+| `operator.questions`      | Listing, reading, answering, and resolving interactive questions.                                                                                             |
+| `operator.talk`           | Creating, steering, and closing Talk sessions without general Gateway write access. `operator.write` also satisfies this scope.                               |
+| `operator.talk.secrets`   | Reading Talk configuration with secrets included.                                                                                                             |
 
 `config.get` answers by scope. With `operator.admin`, it returns the redacted
 snapshot, including `raw` source text. Without it, it returns only a fixed set of
@@ -56,12 +56,15 @@ requester also needs permission to start a conversation; `operator.write` alread
 includes both capabilities. Read-only and session-only scopes do not imply
 `operator.cron`.
 
-The agent runtime supplies the authenticated conversation boundary. An authenticated
-human with `operator.cron` can also edit, pause, run, or delete their own automations
-in the Control UI. The Gateway checks the stored human owner again when the change
-is committed. Other people's automations remain read-only; global creation and
-administration still require `operator.admin`. Global scheduler status requires
-`operator.read`.
+The agent runtime supplies the authenticated conversation boundary. Direct human
+owner mutations require `operator.write`, including editing, pausing, running,
+deleting, and changing scratch through the Control UI, CLI, or Gateway API.
+`operator.read` or `operator.cron` alone does not authorize these mutations.
+Existing cron-only users need `operator.write` in their role and their paired
+device grant. Ownership alone does not grant write access. The Gateway checks
+the stored human owner again when the change commits. Other people's automations
+remain read-only without `operator.admin`. Global creation and administration
+still require `operator.admin`. Global scheduler status requires `operator.read`.
 
 Fresh authenticated admin chat turns from the Control UI or a native app UI can
 manage automations across conversations. Native UI identity alone is insufficient:
@@ -534,7 +537,9 @@ waive. Those calls are never held for the creator.
 
 When the invitation is the only reason a listed tool is refused, the call is held,
 and the session creator gets an access request in their connected approval
-clients, such as the Control UI. The request names the participant, the tool, and
+clients, such as the Control UI. The participant's turn tells the agent to make
+such a call rather than refuse it in advance, so a participant gets access by
+asking for the work. The request names the participant, the tool, and
 the call's arguments. Long arguments are shortened on the request and marked as
 truncated; an allowed call still runs with the full arguments. The Control UI
 approval card and inbox show the arguments with invisible and directional
@@ -551,6 +556,23 @@ search or `dispatch_action` are refused rather than held.
 - **Allow once** runs that exact call, with those arguments, in the participant's
   turn. The participant's permission mode, file root, and other restrictions
   still apply, and the next call to the tool is held again.
+- **Allow for this session** runs that exact call and also lets this participant
+  use this tool on their later messages in this session. It takes effect from
+  the participant's next message. Inputs already queued or running, and
+  subagents already started, keep the tools they were admitted with, so a
+  further call to the tool in the same turn is refused with
+  `participation.access: "granted"` and does not open another request. The
+  grant only lifts the participant's invitation limit for that tool. Sender,
+  group, agent and owner-only tool policy still apply, as do the participant's
+  permission mode, file root and exec limits. It isn't offered for tools that
+  carry their own authority: Gateway owner-only tools, `session_project`,
+  `automations` and `github_publish`. Those requests offer only Allow once
+  and Deny. Because the grant covers the tool rather than one set of arguments,
+  a `before_tool_call` hook that changes the call's arguments doesn't open a
+  second request, but the changed call still has to fit the operations the
+  participant's other policies admit. The Control UI and the terminal UI offer
+  **Allow for this session**; the iPhone and Android apps offer Allow once and
+  Deny.
 - **Deny** returns a refusal, and the call does not run.
 - With no answer within two minutes, the call returns a refusal saying access
   was requested with no response. The expired request stays in approval history
@@ -563,8 +585,18 @@ search or `dispatch_action` are refused rather than held.
 
 These refusals have `participation.status: "requestable"` and a
 `participation.access` of `denied`, `no_response`, `no_reviewer`, `pending`,
-`cancelled`, or `unavailable`, plus the request's `approvalId` when there is
-one. Agent tool policy and each tool's authorization checks
+`granted`, `cancelled`, or `unavailable`, plus the request's `approvalId` when
+there is one.
+
+Session grants appear in Session details under People as **Allowed for this
+session**, with each tool and who allowed it. The session creator and session
+administrators can **Revoke** a grant there or with
+`session.members.revokeToolGrant`; `session.members.listEvidence` returns the
+grants as `toolGrants`. Revoking stops that participant's running work that was
+admitted with the tool, and their next message no longer has it. Grants end when the participant is removed or lowered
+below send access, when the session is reset, and when the session gets a new
+transcript. They are not copied to forks. Inviting the participant again does
+not restore them. Agent tool policy and each tool's authorization checks
 still apply. Listing a tool does not make an unavailable or agent-denied tool
 available. The `openclaw` tool is always denied, and participants cannot mutate
 Gateway configuration, roles, or membership, or restart the Gateway, even with
@@ -572,6 +604,46 @@ Gateway configuration, roles, or membership, or restart the Gateway, even with
 which change Gateway configuration. Plugin reload is also denied because it can
 approve new plugin capabilities. Tool policy belongs to the role, not the individual invitation. To give one
 person a different tool policy, duplicate the role and assign that person to it.
+
+To keep a participant's session grants beyond the session, a role administrator
+can select **Make permanent…** in the same People section. A dialog opens over
+the conversation. If the participant is the only person explicitly assigned
+their current role, and it is neither the default role nor the target of a
+GitHub login mapping, **Add to their role** adds the tools to that role in place
+with `config.patch`. Otherwise the dialog creates a copy of their current role
+with only that person selected for assignment and assigns it with
+`users.setRole`, which reconnects the participant. Either way the role keeps
+every other setting and gains only the tools in that person's grant rows, added
+to its explicit `sessions.invitedTools` list, or to `sessions.invitedAlsoAllow`
+when the role uses the default tools. After the role is saved, the dialog
+removes that person's session grants for those tools with
+`session.members.revokeToolGrant` with `coveredByRole: true`. Because the role
+now lists the tools, this does not stop their running work, unlike an ordinary
+revoke. If the copy is created but the assignment
+fails, the dialog says so and retries only the assignment. If the grants can't
+be removed after the role is saved, the dialog reports that the role was updated
+and retries only the removal; the grants stay listed and can still be revoked.
+`session.members.listEvidence` offers this as the `makePermanent` grant action
+only to viewers who can call `config.patch` and `users.setRole`.
+
+Participant turns use Code Mode only when the agent's
+[Code Mode executor](/tools/code-mode/executors) is QuickJS and that executor
+is available. A QuickJS cell has no host access, so every tool call it makes
+is checked like a direct call: a call outside the participant's access never
+runs and returns the same refusal a direct call would. The cell's discovery
+globals follow the participant's discovery tools: `catalog.search` needs
+`tool_search`, `API.read` of a tool declaration needs `tool_describe`, and
+`skills.list` needs a `skills_search` the turn can call. Participant turns
+can't use saved Code Mode values: `store` and `load` return a refusal, and the
+conversation carries context between turns instead. A participant turn
+reuses the Code Mode tool list an owner turn started when that list covers
+every tool the participant's turn built. Under the default `node` executor, or
+when QuickJS is unavailable, participant turns run without Code Mode because
+Node cells run in the Gateway process. A participant's `wait` cannot resume a
+cell from another turn, including the owner's. The **Remote access** page names
+the agents whose guests would run without Code Mode, and why, for every role
+whose guests can send. Administrators can switch those agents to QuickJS there;
+see [Code Mode executors](/tools/code-mode/executors).
 
 Participant skill tools read only installed skills eligible for that agent, including
 text companions bounded to each skill directory. `invitedTools` can remove these
@@ -1022,7 +1094,10 @@ image. The **Access** page runs the same check when it loads: unready roles are
 disabled in the role pickers, and **Ask OpenClaw to set it up** starts a chat
 beside the page where your default agent sets up the sandbox it reports
 missing. Choose **Check again** when it is done. Backends the Gateway cannot check, such as SSH or plugin backends, do not
-block. Existing members keep their role; `openclaw doctor` reports a missing
+block. Beside it, an advisory notice names agents whose invited guests would
+run without Code Mode; it does not block invites. Administrators can choose
+**Turn on for guests…**, review the config change under **Show config change**,
+confirm with **Turn on**, and the page checks readiness again after saving. Existing members keep their role; `openclaw doctor` reports a missing
 engine or image for them and offers to build the default image.
 
 The Gateway records the authenticated creator and their sandbox requirement

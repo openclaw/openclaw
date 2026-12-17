@@ -41,7 +41,9 @@ import {
 import type { LocalWorkspaceStore, LocalWorkspaceProjection } from "./local-workspace-store.js";
 import type {
   LocalWorkspaceCapture,
+  LocalWorkspaceManifestAction,
   LocalWorkspacePreparedEntry,
+  LocalWorkspacePreparedUpdate,
   LocalWorkspaceManifestCheckpoint,
   LocalWorkspaceManifestScan,
 } from "./local-workspace-store.types.js";
@@ -51,10 +53,7 @@ import {
   captureWorkspaceManifestDocument,
   workspaceManifestPaths,
 } from "./workspace-manifest-worker.js";
-import {
-  parseWorkerWorkspaceManifest,
-  serializeWorkerWorkspaceManifest,
-} from "./workspace-manifest.js";
+import { parseWorkerWorkspaceManifest } from "./workspace-manifest.js";
 import { buildCacheInputPaths } from "./workspace-path-exclusions.js";
 import { isLocalWorkspaceBaseRefreshRef } from "./workspace-result-inventory.js";
 import {
@@ -178,6 +177,8 @@ export function projectionOperations(
     const root = sourcePath(target);
     await assertLocalWorkspaceDirectory(root);
     const paths = await canonicalPaths();
+    signal.throwIfAborted();
+    current();
     const snapshot = await captureWorkspaceManifestDocument({
       root,
       baseCommit: current().base_commit,
@@ -667,46 +668,27 @@ export function projectionOperations(
       ) {
         throw new Error("Local sandbox has pending edits; restore its worktree before cleanup");
       }
-      const baseline = selected.baseline_ref ? await baselineDocument() : undefined;
-      let accepted = baseline
-        ? { raw: baseline.rawManifest, ref: baseline.manifestRef }
-        : undefined;
-      if (selected.pending_ref) {
-        if (!retireSnapshot || owner.worktree.removedAt === undefined) {
-          throw new Error("Archive receipt still owns its restore data");
-        }
-        if (selected.pending_target) {
-          const receipt = await loadStagedWorkspaceManifest(
-            owner.worktree.repoRoot,
-            selected.pending_ref,
-            undefined,
-            await buildCacheInputs(),
-          );
-          current();
-          if (
-            receipt.baseManifestRef !== baseline?.manifestRef &&
-            receipt.currentManifestRef !== baseline?.manifestRef
-          ) {
-            throw new Error("Archive retention receipt changed");
-          }
-          accepted = {
-            raw: receipt.currentManifestRaw,
-            ref: receipt.currentManifestRef,
-          };
-        }
+      const { removedAt, path: checkoutPath, repoRoot, snapshotRef } = owner.worktree;
+      if (selected.pending_ref && (!retireSnapshot || removedAt === undefined)) {
+        throw new Error("Archive receipt still owns its restore data");
       }
-      if (accepted) {
-        const acceptedManifest = parseWorkerWorkspaceManifest(
-          accepted.raw,
-          accepted.ref,
-          await buildCacheInputs(),
-        );
-        const actual = await capture("canonical", new Set(acceptedManifest.directories));
-        if (actual.rawManifest !== serializeWorkerWorkspaceManifest(acceptedManifest)) {
-          throw new Error(
-            "Local sandbox has unaccepted edits; restore its worktree before cleanup",
-          );
+      let accepted: LocalWorkspacePreparedUpdate | undefined;
+      if (selected.baseline_ref || (selected.pending_ref && selected.pending_target)) {
+        await assertLocalWorkspaceDirectory(selected.projection_path);
+        const action: LocalWorkspaceManifestAction = {
+          kind: "expire",
+          worktree: { removedAt, path: checkoutPath, repoRoot, snapshotRef },
+          checkReceipt: Boolean(selected.pending_target),
+        };
+        let checked = await readManifest(action, assertCurrent);
+        if (checked.kind === "replace") {
+          row = await store.accept(checked.update, owner.workerAuthority);
+          checked = await readManifest(action, assertCurrent);
         }
+        if (checked.kind !== "expire") {
+          throw new Error("Local workspace expiration check is missing");
+        }
+        accepted = checked.accepted;
       }
       const { readLocalWorkspaceRuntimes } =
         await import("../../agents/sandbox/local-workspace-quiescence.js");
@@ -719,10 +701,7 @@ export function projectionOperations(
       await retireSnapshot?.(assertCurrent);
       current();
       if (selected.pending_ref && accepted) {
-        await replaceBaseline(accepted.raw, accepted.ref, {
-          pending_target: null,
-          checkpoint_json: null,
-        });
+        row = await store.accept(accepted, owner.workerAuthority);
         await cleanupAccepted();
       }
       await nativeWorktreeFilesystem.remove(parent, {

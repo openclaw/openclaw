@@ -640,7 +640,6 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
         nativeHeader: header.header.header,
         headerDetails,
         state,
-        currentAgentId,
         sidebarLayout,
         panelDefinitions,
         catalog,

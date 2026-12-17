@@ -5,6 +5,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { readRunExecutionGrant } from "../../agents/admitted-run-context.js";
 import { prepareAgentRunTerminalReply } from "../../agents/agent-run-terminal-reply.js";
 import type { RunEmbeddedAgentParams } from "../../agents/embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "../../agents/embedded-agent.js";
@@ -308,7 +309,7 @@ it.for([
           const { tools, close } = await openEventToolHost(params, "ordinary reply admission");
           let restoreDatabase: (() => void) | undefined;
           try {
-            observedMode = params.permissionMode;
+            observedMode = readRunExecutionGrant(params)?.permissionMode;
             const read = expectDefined(
               tools.find((tool) => tool.name === "read"),
               "read tool",
@@ -726,9 +727,9 @@ it.for([
             expect(runEmbeddedAgentMock.mock.calls[1]?.[0].terminalReplyExpectation).toBe(
               "optional",
             );
-            expect(runEmbeddedAgentMock.mock.calls[1]?.[0].permissionMode).toBe(
-              watchCount === 2 ? "read-only" : "full",
-            );
+            expect(
+              readRunExecutionGrant(runEmbeddedAgentMock.mock.calls[1]?.[0] ?? {})?.permissionMode,
+            ).toBe(watchCount === 2 ? "read-only" : "full");
           }
           expect(starts[0]).toContain("First admitted work");
           for (const noticeState of observed) {

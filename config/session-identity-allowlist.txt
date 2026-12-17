@@ -1430,7 +1430,6 @@ src/snapshot/openclaw-snapshot-copy.ts	1
 src/state/agent-creation-claim.ts	2
 src/state/agent-database-admission-error.ts	1
 src/state/agent-database-admission.ts	1
-src/state/agent-database-startup-integrity.ts	1
 src/state/agent-database-startup.ts	1
 src/state/agent-deletion-cleanup.ts	2
 src/state/agent-deletion-journal.ts	1
@@ -1485,7 +1484,6 @@ src/templates/gateway-add-apply.ts	1
 src/templates/provenance-runtime-read.ts	1
 src/templates/setup-continuation.ts	9
 src/trajectory/export.ts	20
-src/trajectory/runtime-retention.sqlite.ts	4
 src/trajectory/runtime-store-memory.ts	2
 src/trajectory/runtime-store-writer.ts	8
 src/trajectory/runtime-window-facts.ts	2

@@ -18,6 +18,7 @@ import {
 } from "../shared/session-list-limits.js";
 import { isUnfinishedSubagent } from "../shared/session-run-state.js";
 import { sessionToolListPages } from "../shared/session-tool-list-page.js";
+import type { SessionAgentActivity } from "../shared/session-types.js";
 import { resolveAssistantIdentityName } from "./assistant-identity.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -34,6 +35,7 @@ import { getSessionListBaseMiss, retainSessionListBaseMiss } from "./session-lis
 import type { SessionListDiagnostics } from "./session-list-diagnostics.types.js";
 import {
   filterSessionEntries,
+  addAgentActivity,
   resolveIndexedSessionListProfile,
   type SessionEntrySelection,
   type SessionListFilterParams,
@@ -186,14 +188,21 @@ export function selectSessionEntries(
     }
   };
   if (incremental) {
+    const sharedPageWindows = params.retained!.sharedPageWindows;
     const activityFacets = profile && hasStableActivityFacets(params);
     const partitions = params.partitions!;
     const revisionFor = (partition: (typeof partitions)[number]) =>
       activityFacets
         ? (params.invited && partition.invitedActivityFacetRevision) ||
           partition.activityFacetRevision
-        : (params.invited && partition.invitedRevision) || partition.revision;
+        : params.opts.includeAgentActivity
+          ? (partition.rosterRevision ??= {})
+          : (params.invited && partition.invitedRevision) || partition.revision;
     retainCurrentSessionListPartitions(params.retained!, partitions, revisionFor);
+    const activity = params.opts.includeAgentActivity
+      ? new Map<string, SessionAgentActivity>()
+      : undefined;
+    const unread = params.opts.unreadAgentsOnly ? new Set<string>() : undefined;
     const pages: SessionEntryPair[][] = [];
     const ownerPages: SessionEntryPair[][] = [];
     const owners = new Map<string, SessionListFilteredEntries["ownerFacet"][number]>();
@@ -212,7 +221,13 @@ export function selectSessionEntries(
       }
       const revision = revisionFor(partition);
       let part = params.retained!.get(revision);
-      if (!part || params.now > (part.activityExpiresAt ?? Infinity)) {
+      if (
+        !part ||
+        params.now > (part.activityExpiresAt ?? Infinity) ||
+        (sharedPageWindows &&
+          !profile &&
+          part.entries.length < Math.min(pageEnd ?? Infinity, part.totalCount))
+      ) {
         if (profile && misses > 0 && performance.now() > facetDeadline) {
           recordSessionRowPartitionCache(0, misses, getMainThreadTaskName());
           throw new SessionListFacetsPending("Activity facets are still being prepared");
@@ -231,7 +246,7 @@ export function selectSessionEntries(
           );
           part.ownerEntries = sortAndLimitSessionEntries(
             part.ownerEntries,
-            ownerLimit,
+            sharedPageWindows ? SESSIONS_LIST_OWNER_LIMIT : ownerLimit,
             params.opts.sortBy,
             rank,
           );
@@ -242,6 +257,14 @@ export function selectSessionEntries(
       }
       mergePeople(part);
       if (!profile) {
+        if (activity) {
+          for (const item of part.agentActivity ?? []) {
+            addAgentActivity(activity, item.agentId, item.reply);
+          }
+        }
+        for (const id of part.unreadAgentIds ?? []) {
+          unread?.add(id);
+        }
         countParts?.push(part);
         pages.push(part.entries);
         ownerPages.push(part.ownerEntries);
@@ -259,6 +282,8 @@ export function selectSessionEntries(
       ownerEntries: mergeSessionEntryPages(ownerPages, ownerLimit, params.opts.sortBy, rank),
       totalCount,
       ownerFacet: sortSessionOwnerFacet(owners),
+      ...(activity ? { agentActivity: [...activity.values()] } : {}),
+      ...(unread ? { unreadAgentIds: [...unread].toSorted() } : {}),
       ...(countParts ? mergeSessionListOwnerCounts(countParts) : {}),
       ...(facet
         ? {
@@ -343,6 +368,45 @@ export function selectSessionEntries(
   };
 }
 
+function withRunningAgents(
+  selection: SessionEntrySelection,
+  projection: SessionRowProjection,
+  { filters, presentation, prepared }: ReturnType<typeof prepareProjectedSessionList>,
+) {
+  if (!selection.agentActivity || filters.opts.activeOnly || filters.opts.archived === true) {
+    return selection;
+  }
+  const candidates = presentation.workingCandidateSessionIdsOrKeys();
+  if (!candidates?.size) {
+    return selection;
+  }
+  const rows = projection.selectEntries(
+    { candidateSessionIdsOrKeys: candidates, sortBy: null },
+    true,
+  );
+  const visible = filterSessionEntries({
+    ...filters,
+    opts: { ...filters.opts, includeAgentActivity: false, unreadAgentsOnly: false },
+    *entries() {
+      for (const row of rows) {
+        const target = prepared.getTarget(row.key);
+        if (
+          target?.entry === row.entry &&
+          row.entry.archivedAt === undefined &&
+          presentation.working(target)
+        ) {
+          yield [row.key, row.entry];
+        }
+      }
+    },
+  });
+  const activity = new Map(selection.agentActivity.map((item) => [item.agentId, { ...item }]));
+  for (const [key] of visible.entries) {
+    addAgentActivity(activity, prepared.getTarget(key)!.agentId, undefined, key);
+  }
+  return { ...selection, agentActivity: [...activity.values()] };
+}
+
 function buildSessionsListResult(
   params: Pick<SessionListFilterParams, "cfg" | "opts" | "modelCatalog">,
   list: SessionEntrySelection & { now: number; storePath: string },
@@ -388,6 +452,8 @@ function buildSessionsListResult(
     nextOffset: list.nextOffset,
     hasMore: list.hasMore,
     owners: list.ownerFacet,
+    ...(list.agentActivity ? { agentActivity: list.agentActivity } : {}),
+    ...(list.unreadAgentIds ? { unreadAgentIds: list.unreadAgentIds } : {}),
     ...(list.ownerSessionCounts ? { ownerSessionCounts: list.ownerSessionCounts } : {}),
     involvingProfileId: list.involvingProfileId,
     ...(list.activityExpiresAt !== undefined ? { activityExpiresAt: list.activityExpiresAt } : {}),
@@ -435,7 +501,7 @@ export function prepareSessionRowSelection(
   const parentSessionKey = !keyed && !opts.involvingProfileId ? opts.spawnedBy : undefined;
   const broad = !keyed && !parentSessionKey;
   const activeOnly = opts.activeOnly === true;
-  const scopes = sessionRowSelectionScopes(projection);
+  const { scopes, roster } = sessionRowSelectionScopes(projection);
   const retained = broad && selectedScope.paths.size > 0;
   let selection = retained ? scopes.get(selectedScope)?.get(activeOnly) : undefined;
   const rows =
@@ -467,6 +533,9 @@ export function prepareSessionRowSelection(
       }
       variants.set(activeOnly, selection);
     }
+  }
+  if (retained && opts.includeAgentActivity && !activeOnly) {
+    roster.add(selection);
   }
   const candidates =
     prepared?.candidateSessionIdsOrKeys &&
@@ -566,7 +635,7 @@ export function prepareProjectedSessionList(params: {
     throw new Error("Session identity configuration changed while reading; retry the request");
   }
   const projectRun =
-    context || opts.includeOwnerSessionCounts
+    context || opts.includeOwnerSessionCounts || opts.includeAgentActivity
       ? createVisibleActiveSessionRunProjector(
           projection.state.rowContext.projectedAgentRuns,
           undefined,
@@ -592,7 +661,7 @@ export function prepareProjectedSessionList(params: {
     ordered: true,
     ignoreSharedPins,
     candidateSessionIdsOrKeys: opts.activeOnly
-      ? projectRun?.candidateSessionIdsOrKeys()
+      ? presentation.workingCandidateSessionIdsOrKeys()
       : undefined,
   });
   const identity = gatewayClientSessionCreator(client ?? null)?.id;
@@ -677,6 +746,17 @@ export function prepareProjectedSessionList(params: {
     ownerFirstActorId: opts.ownerFirst ? identity : undefined,
     restrictProfileReferences: client !== undefined,
     viewerProfileId: identity,
+    agentReplyFor(key) {
+      const target = prepared.getTarget(key)!;
+      const row = projection.capture({
+        key: target.key,
+        agentId: target.agentId,
+        storePath: target.storeTarget.storePath,
+      });
+      const facts = row?.retainedDatabaseFacts;
+      const reply = facts ? facts.transcriptAssistantMessage : row?.lastAssistantMessage;
+      return reply && reply !== "unknown" ? { key: target.key, ...reply } : undefined;
+    },
     projectActiveRun: projectRun
       ? (key) => presentation.active(prepared.getTarget(key)!)!
       : undefined,
@@ -702,7 +782,7 @@ export function prepareProjectedSessionList(params: {
             return (
               visible !== false &&
               (opts.hasBoard === undefined || row.hasBoard === opts.hasBoard) &&
-              (!opts.activeOnly || Boolean(presentation.active(prepared.getTarget(key)!)?.active))
+              (!opts.activeOnly || presentation.working(prepared.getTarget(key)!))
             );
           },
   };
@@ -785,20 +865,19 @@ export async function listProjectedSessions(params: {
       try {
         diagnostics?.mark("storeLoad");
         const now = Date.now();
-        const { presentation, prepared, filters, ownerRunningCounts } = prepareProjectedSessionList(
-          {
-            projection,
-            opts,
-            key: exactKey,
-            context,
-            client,
-            now,
-            searchIdentities,
-            personalPins: params.personalPins,
-            metadataPrepared: true,
-            pageOnly,
-          },
-        );
+        const list = prepareProjectedSessionList({
+          projection,
+          opts,
+          key: exactKey,
+          context,
+          client,
+          now,
+          searchIdentities,
+          personalPins: params.personalPins,
+          metadataPrepared: true,
+          pageOnly,
+        });
+        const { presentation, prepared, filters, ownerRunningCounts } = list;
         diagnostics?.mark("filterSetup");
         const select = (retained?: SessionListPartitionStore, invited?: boolean) =>
           withAgentRosterFactsBatch(prepared.cfg, () =>
@@ -821,6 +900,7 @@ export async function listProjectedSessions(params: {
                 opts.involvingProfileId && hasStableActivityFacets(filters)
                   ? filters.profileIndex?.activityFacetRevision
                   : undefined,
+                prepared.partitions !== undefined,
               )
             : select();
         return {
@@ -828,7 +908,7 @@ export async function listProjectedSessions(params: {
           now,
           presentation,
           prepared,
-          selection: ownerRunningCounts(selection),
+          selection: withRunningAgents(ownerRunningCounts(selection), projection, list),
         };
       } finally {
         diagnostics?.finishSyncCpu("prepareThreadCpuMs", syncCpu);

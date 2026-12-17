@@ -91,6 +91,9 @@ export type McpLoopbackRequestContext = {
   taskSuggestionDeliveryMode?: TaskSuggestionDeliveryMode;
   requireExplicitMessageTarget?: boolean;
   toolsAllow?: string[];
+  toolsAllowCatalogOnly?: true;
+  /** Present only for native agent runs. Empty still opts into the agent's Lean policy. */
+  localModelLeanPreserveToolNames?: string[];
   webSearchDisabled?: true;
   excludedToolNames?: string[];
   toolSurfacePresentation?: AgentToolSurfacePresentation;

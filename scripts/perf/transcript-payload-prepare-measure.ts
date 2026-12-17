@@ -7,6 +7,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { GCProfiler, serialize } from "node:v8";
+import { activateBenchmarkBaseline } from "../lib/benchmark-baseline.ts";
 import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
@@ -25,10 +26,7 @@ const source = values["baseline-dir"]
   ? path.resolve(values["baseline-dir"], ownerPath)
   : fileURLToPath(new URL(`../../${ownerPath}`, import.meta.url));
 const sourceDigest = createHash("sha256").update(readFileSync(source)).digest("hex");
-if (values["baseline-dir"]) {
-  process.env.OPENCLAW_BENCH_BASELINE_DIR = path.resolve(values["baseline-dir"]);
-  await import("./worker-retained-heap-preload.ts");
-}
+await activateBenchmarkBaseline(values["baseline-dir"]);
 const { openNodeSqliteDatabase } = await import("../../src/infra/node-sqlite.js");
 const { admitSqliteSchema } = await import("../../src/infra/sqlite-schema-facts.js");
 const { prepareTranscriptPayload, readTranscriptPayload } =

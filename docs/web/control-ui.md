@@ -459,6 +459,11 @@ Provider speed observations are tracked separately for each requested tier. Repe
 
 Metadata refreshes wait for an in-progress model-runtime replacement to publish. An agent whose model runtime is unavailable does not interrupt commands or model choices for healthy agents; its metadata becomes available when its owner publishes.
 
+In chat, Mistral Vibe, GitHub Copilot CLI, OpenCode ACP, and Qwen Code share a tab
+with their corresponding provider when both are available. Each keeps its own
+model list and settings. For models with multiple runtimes, use **Runs on** to
+choose the runtime. Opening a tab does not switch runtimes.
+
 The model picker searches across the full catalog, including models under collapsed
 providers and **All models**. Use the Up and Down arrow keys in the search field to
 move through results and Enter to select one. Large catalogs keep the same search
@@ -667,8 +672,8 @@ Files search is case-insensitive, including the Greek sigma forms `Σ`, `σ`, an
 `ς`. Search comparison leaves saved filenames and file contents unchanged;
 punctuation and spaces inside the query still match literally.
 
-When a reply file in the current session is too large to attach, its card offers **Find in Files**.
-This searches the current session's Files using the filename as a hint. Choose
+When a reply file is too large to attach, its card offers **Find in Files** if it has a filename
+and you can search the current session’s Files. This uses the filename as a search hint. Choose
 the intended file by its folder, then use **Download file**. The search does not
 select a same-named file automatically or grant access to a moved, deleted, or
 restricted file. Existing attachment limits stay in effect.
@@ -921,10 +926,11 @@ this window instead of also loading a separate sidebar list; **Involving me**
 still selects membership on the Gateway. Unchanged rows reuse the sidebar's
 revision-based responses. Each refresh reads at most 300 sessions
 across agents, loading pinned sessions first and then the most recent sessions.
-Pinned sessions count toward that limit; sessions outside the window do not appear
-in the grouped sidebar or contribute to activity summaries, except that the open
-conversation remains visible so direct links keep a selected row. When a main session
-is absent from the window, its agent's most recent session supplies the preview.
+Pinned sessions count toward that limit. The open conversation stays visible even
+when it falls outside the window. Other older chats stay out of the grouped sidebar.
+The working indicator and latest available assistant reply include visible,
+non-archived chats beyond the window. Replies from system and subagent sessions
+do not appear in the preview.
 
 ## What each page covers
 

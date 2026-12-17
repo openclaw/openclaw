@@ -37,6 +37,23 @@ async function existingAncestor(file: string): Promise<string> {
   }
 }
 
+export const runsOnBun = (node: string): boolean =>
+  isBunRuntime(node) || (node === process.execPath && Boolean(process.versions.bun));
+
+export async function checkNodeEngine(
+  node: string,
+  engine: string | undefined,
+  envOptions: { env: NodeJS.ProcessEnv } | { baseEnv: NodeJS.ProcessEnv },
+  timeoutMs: number,
+): Promise<string | undefined> {
+  const options = { ...envOptions, timeoutMs, killProcessTree: true };
+  const runtime = await runCommandWithTimeout([node, "--version"], options);
+  const version = runtime.stdout.trim();
+  return runtime.code === 0 && (!engine || satisfies(version, engine, { includePrerelease: true }))
+    ? undefined
+    : `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${version || node}. Upgrade the service's Node and retry.`;
+}
+
 export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutMs: number) {
   const command = [npm, "--version"];
   let detail: string;
@@ -59,8 +76,6 @@ export async function checkNodeNpm(npm: string, env: NodeJS.ProcessEnv, timeoutM
   };
 }
 
-const SERVICE_PIN_REASON = "service-pins-release";
-
 export async function checkGatewayReleasePin(prefix: string, env: NodeJS.ProcessEnv) {
   const location =
     process.platform === "linux"
@@ -73,7 +88,7 @@ export async function checkGatewayReleasePin(prefix: string, env: NodeJS.Process
   const pinned = await findPinnedGatewayReleaseEntry(command, path.join(prefix, "releases"));
   return pinned
     ? {
-        reason: SERVICE_PIN_REASON,
+        reason: "service-pins-release",
         message: `The effective ExecStart of ${command.sourcePath ?? "the Gateway unit"} starts ${pinned} directly. In the unit or its drop-in, restore the absolute path to ${path.join(prefix, "openclaw-launcher.mjs")} (expand ~ if shown). Keep the runtime and Gateway arguments. Reload the systemd manager and retry the update. Nothing was staged and no restart was requested.`,
       }
     : undefined;
@@ -89,11 +104,7 @@ export async function preflight(params: {
   statfs?: (file: string) => Promise<{ bavail: number | bigint; bsize: number | bigint }>;
 }): Promise<PreflightResult> {
   const env = params.env ?? process.env;
-  const refuse = (reason: string, message: string): PreflightResult => ({
-    ok: false,
-    reason,
-    message,
-  });
+  const refuse = (reason: string, message: string) => ({ ok: false as const, reason, message });
   let reason = "prefix-not-writable";
   try {
     const ancestor = await existingAncestor(params.prefix);
@@ -108,7 +119,7 @@ export async function preflight(params: {
         "This installation belongs to Homebrew. Run brew upgrade openclaw instead.",
       );
     }
-    reason = SERVICE_PIN_REASON;
+    reason = "service-pins-release";
     const pin = await checkGatewayReleasePin(params.prefix, env);
     if (pin) {
       return { ok: false, ...pin };
@@ -116,7 +127,7 @@ export async function preflight(params: {
     reason = "prefix-not-writable";
     await fs.access(ancestor, constants.W_OK);
     const node = params.node ?? process.execPath;
-    const bun = isBunRuntime(node) || (node === process.execPath && process.versions.bun);
+    const bun = runsOnBun(node);
     if (params.target.kind === "git" || bun) {
       reason = "missing-tool";
       const tool = params.target.kind === "git" ? "git" : "npm";
@@ -155,24 +166,9 @@ export async function preflight(params: {
         );
       }
     }
-    let engine = params.target.engines?.node;
-    if (params.target.kind === "package" && !params.target.engines) {
-      reason = "target-metadata-unavailable";
-      const metadata = await runCommandWithTimeout(
-        resolveNpmCommand(["view", params.target.spec, "engines", "--json"]),
-        { env, timeoutMs: 30_000, killProcessTree: true },
-      );
-      if (metadata.code !== 0) {
-        return refuse(
-          reason,
-          metadata.stderr.slice(-8192) || "Could not read the target's Node requirements.",
-        );
-      }
-      const parsed: { node?: string } = JSON.parse(metadata.stdout || "{}");
-      engine = parsed.node;
-    }
+    const engine = params.target.engines?.node;
+    reason = bun ? "bun-runtime-unsupported" : "node-engine-mismatch";
     if (bun) {
-      reason = "bun-runtime-unsupported";
       const runtime = await resolveBunRuntimeInfo(node, env);
       if (runtime.status === "probe-failed") {
         throw runtime.error;
@@ -184,19 +180,9 @@ export async function preflight(params: {
         );
       }
     } else {
-      const runtime = await runCommandWithTimeout([node, "--version"], {
-        env,
-        timeoutMs: 10_000,
-        killProcessTree: true,
-      });
-      if (
-        runtime.code !== 0 ||
-        (engine && !satisfies(runtime.stdout.trim(), engine, { includePrerelease: true }))
-      ) {
-        return refuse(
-          "node-engine-mismatch",
-          `The new release requires Node ${engine ?? "(unavailable)"}; the service uses ${runtime.stdout.trim() || node}. Upgrade the service's Node and retry.`,
-        );
+      const mismatch = await checkNodeEngine(node, engine, { env }, 10_000);
+      if (mismatch) {
+        return refuse(reason, mismatch);
       }
     }
     if (params.target.schemaVersions) {

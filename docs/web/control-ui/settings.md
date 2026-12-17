@@ -42,6 +42,9 @@ you can try again). The plugin may name the disconnect action and add a link to
 the provider's connected-apps page. Removing a provider
 also removes its saved accounts and may stop active replies; the confirmation
 explains whether shared accounts and other agents are affected.
+Administrators also see each account’s saved subscription plan beside its name,
+including plans introduced after their OpenClaw version was released. Accounts
+without a saved plan show no plan label.
 
 Model menus with more than eight choices include search. Filter by model name or provider/model reference, then choose a result to apply it. Typing or dismissing the menu leaves the current selection unchanged. Short menus stay compact. Where custom entry is supported, choose **Custom model…** to enter a provider/model reference.
 
@@ -75,7 +78,11 @@ To set one agent's utility model, open **Settings → Agents → Overview → Mo
 
 **Models → More settings → Subagent model** sets `agents.defaults.subagents.model`, the model for subagents and for sessions that agents start. **Not set** clears it: a child of the same agent then keeps the model of the session that started it, and a child started under another agent uses that agent's own model. To set it for one agent, open **Settings → Agents → Overview → More settings → Subagent model**. That choice applies to children that run as that agent, and **Inherit default** removes it. A saved fallback chain is kept as written for every choice. A model named in the request still takes priority, and ACP runtime spawns follow their own rule; see [sub-agent defaults](/tools/subagents/tool-reference).
 
-Account alerts in **Notifications** distinguish **Sign in** from **Update API key**. Accounts without a known recovery method show **Review account**. These actions open **Models** so you can repair the saved account.
+When a sign-in expires or a provider permanently rejects a model account, **Notifications** shows one alert per account. Select the alert to sign in again or replace a saved API key. Your personal default opens in **Profile**. Administrators can reconnect shared accounts in **Models**. If you manage a key elsewhere, the alert opens the provider’s settings. Replace the key where you manage it.
+
+Dismiss hides only that alert in this browser. A retry deadline does not bring it back. A new failure after a successful connection can trigger another alert. Automatic renewals and temporary errors stay quiet.
+
+Other account alerts offer **Sign in**, **Update API key**, or **Review account** in **Models**.
 
 Open panels share provider sign-in status. Configuration edits keep that status until the Gateway publishes updated authentication information; credential changes, reconnects, and expiry deadlines still refresh it.
 
@@ -577,16 +584,22 @@ one, how many GitHub logins are mapped, and each role with the people who
 currently resolve to it. Opening a role shows what it allows in the person's own
 sessions and in sessions they're invited to, then its settings: other people's
 sessions, sandboxing, agents, invited access, the agent's permission and tools
-on invited turns, and Gateway permissions. Role edits save only when you select
+on invited turns, and Gateway permissions. Tools a role allows beyond the participant
+defaults are listed after them, marked **Added**, and can be removed. Role edits save only when you select
 **Save**. Returning to the list keeps the draft and marks the role **Unsaved changes**.
 Reopen it to continue editing, save, or discard the changes. If someone else changed the role after you started editing, Save
 writes nothing and **Reload** shows their version. **New role** starts from a
 preset, **Duplicate** copies a role (optionally moving some of its people to the
 copy), **Assign people** changes each chosen person's role, and **Delete** first
 moves the role's people and GitHub mappings to another role. The default role
-can't be deleted. People whose role changes reconnect. This is the only place
-in the Control UI to change an existing person's role; Remote access shows each
-member's role and picks one only when inviting.
+can't be deleted. People whose role changes reconnect. If a copy is created but
+assigning it fails, the dialog says the role exists and retries only the
+assignment. Apart from **Make permanent…** in a session's People section, which
+opens a role dialog over the conversation that adds a participant's
+session-allowed tools to their own role or to a copy assigned to them and then
+removes those session grants, this is the only place in the Control UI to change
+an existing person's role; Remote access shows each member's role and picks one
+only when inviting.
 
 Devices node-binding controls also pause while configuration reloads, so a pending
 read cannot overwrite a new selection.

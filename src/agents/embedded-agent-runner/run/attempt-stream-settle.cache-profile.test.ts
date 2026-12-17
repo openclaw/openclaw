@@ -17,6 +17,11 @@ import {
   createAutoCompactionSettings,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
+import { AuthStorage } from "../../sessions/auth-storage.core.js";
+import { createColdCheckpointRequest } from "../../sessions/compaction/checkpoint.js";
+import { ModelRegistry } from "../../sessions/model-registry.core.js";
+import { SettingsManager } from "../../sessions/settings-manager.js";
+import { prepareCompactionSessionStream } from "../compaction-session-agent.js";
 import { prepareEmbeddedAttemptTransport } from "./attempt-stream-settle.js";
 
 const { createFixture } = await vi.hoisted(
@@ -25,11 +30,17 @@ const { createFixture } = await vi.hoisted(
 afterEach(() => vi.unstubAllEnvs());
 
 describe("attempt prepared cache preference", () => {
-  it.each(["matched", "aliased", "retargeted", "wire-only", "base-only", "absent"] as const)(
-    "composes %s preference without replacing the provider stream",
-    async (route) => {
+  it.each(
+    (["matched", "aliased", "retargeted", "wire-only", "base-only", "absent"] as const).flatMap(
+      (route) => (["none", "long"] as const).map((retention) => ({ route, retention })),
+    ),
+  )(
+    "composes $route $retention preference without replacing the provider stream",
+    async ({ route, retention }) => {
       vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
       await withOpenClawTestState({ label: "attempt-cache-preference" }, async (testState) => {
+        const thinkingExplicit = retention === "long";
+        let wrapperOptions: StreamOptions | undefined;
         let observed: StreamOptions | undefined;
         let request: ReturnType<typeof buildOpenAIResponsesParams> | undefined;
         const providerStream = vi.fn<StreamFn>((model, context, options) => {
@@ -44,6 +55,12 @@ describe("attempt prepared cache preference", () => {
             label: "Cache fixture",
             auth: [],
             createStreamFn: () => providerStream,
+            wrapStreamFn:
+              ({ streamFn }) =>
+              (model, context, options) => {
+                wrapperOptions = options;
+                return streamFn!(model, context, options);
+              },
           },
         };
         const selected = attachModelProviderRuntimePluginHandle(
@@ -69,7 +86,7 @@ describe("attempt prepared cache preference", () => {
                   common: {
                     behavior: {
                       chat: {
-                        defaults: { cache: route === "absent" ? {} : { retention: "long" } },
+                        defaults: { cache: route === "absent" ? {} : { retention } },
                       },
                     },
                   },
@@ -115,12 +132,13 @@ describe("attempt prepared cache preference", () => {
           modelId: route === "retargeted" ? model.id : canonicalModelId,
           provider: model.provider,
           resolvedApiKey: "fixture-key",
+          thinkingExplicit,
           workspaceDir: testState.workspaceDir,
           runtimePlan: plan,
         });
         const session = fixture.input.prepared.sessionRuntime.agentSession.activeSession;
         bindStreamLlmRuntime(session.agent.streamFn!, defaultLlmRuntime);
-        await prepareEmbeddedAttemptTransport({
+        const transport = await prepareEmbeddedAttemptTransport({
           attempt: fixture.input.attempt,
           session,
           settingsManager: createAutoCompactionSettings(),
@@ -140,13 +158,68 @@ describe("attempt prepared cache preference", () => {
           await session.agent.streamFn!(model, { messages: [] }, { sessionId: "cache-session" })
         ).result();
         expect(providerStream).toHaveBeenCalledOnce();
+        expect(wrapperOptions).toHaveProperty("openclawThinkingExplicit", thinkingExplicit);
+        expect(observed).toHaveProperty("openclawThinkingExplicit", thinkingExplicit);
+        expect(request).not.toHaveProperty("openclawThinkingExplicit");
+        expect(transport.effectivePromptCacheRetention).toBeUndefined();
         expect(observed?.cacheRetention).toBeUndefined();
         expect(observed?.cacheRetentionDefault).toBe(
-          route === "matched" || route === "aliased" ? "long" : undefined,
+          route === "matched" || route === "aliased" ? retention : undefined,
         );
         expect(request?.prompt_cache_options).toEqual(
-          route === "matched" || route === "aliased" ? { ttl: "30m" } : undefined,
+          retention === "long" && (route === "matched" || route === "aliased")
+            ? { ttl: "30m" }
+            : undefined,
         );
+
+        const chatDefault = observed?.cacheRetentionDefault;
+        const chatOptions = request?.prompt_cache_options;
+        const authStorage = AuthStorage.inMemory({
+          openai: { type: "api_key", key: "fixture-key" },
+        });
+        const cold = await prepareCompactionSessionStream(
+          {
+            effectiveModel: model,
+            provider: model.provider,
+            modelId: route === "retargeted" ? model.id : canonicalModelId,
+            sessionAgentId: "main",
+            effectiveWorkspace: testState.workspaceDir,
+            agentDir: testState.agentDir(),
+            contextTokenBudget: 32_768,
+            runtimePlan: plan,
+            authStorage,
+            modelRegistry: ModelRegistry.inMemory(authStorage),
+            resolvedMessageProvider: undefined,
+            hasRuntimeAuthExchange: false,
+            apiKeyInfo: { source: "fixture", mode: "api-key" },
+            params: { sessionId: "cache-session", config: {} },
+            trigger: route === "aliased" ? "overflow" : "manual",
+          },
+          SettingsManager.inMemory(),
+          () => {},
+          "off",
+          providerStream,
+        );
+        const summarize = (options: StreamOptions) =>
+          createColdCheckpointRequest({
+            model,
+            streamFn: cold.streamFn,
+            systemPrompt: "Stable instructions",
+            pathEntries: [],
+            convertToLlm: (messages) => messages.filter((message) => message.role === "user"),
+            options,
+            promptTokens: 16_384,
+          })("Summarize", new AbortController().signal);
+        await summarize({});
+        expect(providerStream).toHaveBeenCalledTimes(2);
+        expect(observed?.cacheRetention).toBeUndefined();
+        expect(observed?.cacheRetentionDefault).toBe(chatDefault);
+        expect(request?.prompt_cache_options).toEqual(chatOptions);
+        if (route === "matched" && retention === "long") {
+          await summarize({ cacheRetention: "none" });
+          expect(observed?.cacheRetention).toBe("none");
+          expect(request?.prompt_cache_options).toBeUndefined();
+        }
       });
     },
   );

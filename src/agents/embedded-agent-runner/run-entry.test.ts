@@ -10,6 +10,7 @@ import {
   bindAgentRunTerminalMessageId,
   readAgentRunTerminalMessageId,
 } from "../agent-run-terminal-message.js";
+import { LiveSessionModelSwitchError } from "../live-model-switch-error.js";
 import type { NormalizedUsage } from "../usage.js";
 import { makeModel } from "./model.test-harness.js";
 import { registerRunEntryFailureTests } from "./run-entry.failures.test-support.js";
@@ -264,6 +265,32 @@ describe("runEmbeddedAgentEntry", () => {
     expect(state.selectAgentHarness.mock.calls.map(([call]) => call.provider)).toEqual([
       "primary-provider",
     ]);
+  });
+
+  it("restarts a live CLI selection before it can inherit a paid backup", async () => {
+    const actual = await vi.importActual<typeof import("../model-fallback-runner.js")>(
+      "../model-fallback-runner.js",
+    );
+    state.runWithModelFallback.mockImplementationOnce(actual.runWithModelFallback);
+    state.cliBackends.add(fallbackRoute.provider);
+    const change = new LiveSessionModelSwitchError(fallbackRoute);
+    const runCandidate = vi
+      .fn()
+      .mockRejectedValueOnce(change)
+      .mockRejectedValueOnce(new Error("CLI offline"))
+      .mockResolvedValue(makeResult({ provider: "paid", model: "api" }));
+    await expect(
+      runEntry({
+        behavior: channelDelivery,
+        selection: {
+          cfg: {},
+          ...primaryRoute,
+          fallbacksOverride: ["fallback-provider/fallback-model", "paid/api"],
+        },
+        runCandidate,
+      }),
+    ).rejects.toBe(change);
+    expect(runCandidate).toHaveBeenCalledOnce();
   });
 
   it("registers lazy harness plugins before selecting preflight hosts", async () => {

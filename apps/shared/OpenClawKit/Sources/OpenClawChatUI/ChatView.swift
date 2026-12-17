@@ -292,6 +292,18 @@ extension OpenClawChatView {
                     .disabled(self.interactionsDisabled)
             }
         })
+        .overlayPreferenceValue(ChatSlashPanelAnchor.self) { panel in
+            if let panel {
+                GeometryReader { proxy in
+                    let editor = proxy[panel.editor]
+                    panel.composer.slashCommandPanel
+                        .frame(width: editor.width, height: max(0, editor.minY - 8), alignment: .bottom)
+                        .offset(x: editor.minX)
+                        .disabled(self.interactionsDisabled)
+                }
+                .transition(.opacity)
+            }
+        }
         .modifier(ChatSafeAreaBar(edge: .top) {
             self.floatingHeader?.padding(.top, self.statusBarInset)
         })
@@ -519,7 +531,9 @@ extension OpenClawChatView {
                         self.messageListRows(transcript: transcript)
                             .environment(\.openClawToolRepeats, transcript.repeats)
                         if self.showsComposer {
-                            ChatSubagentWaitRow(viewModel: self.viewModel, sheet: self.$activitySheet)
+                            ChatSubagentWaitRow(viewModel: self.viewModel) {
+                                self.activitySheet = .subagents
+                            }
                         }
                         if self.usesInlineProgressCard { self.progressCard }
                     }
@@ -694,6 +708,11 @@ extension OpenClawChatView {
         }
         .onChange(of: self.viewModel.currentSessionTarget) { _, _ in
             self.resetTranscriptSession()
+        }
+        .onChange(of: self.mediaPlaybackAllowed()) { _, allowed in
+            if !allowed {
+                self.speech?.stop()
+            }
         }
         .onDisappear {
             self.isOnScreen = false
@@ -1146,6 +1165,28 @@ extension OpenClawChatView {
         inputs: ChatRowPassInputs,
         showsActions: Bool) -> some View
     {
+        #if os(iOS)
+        if let messageID = msg.inlinePreviewID {
+            let request = ChatFullMessageReaderRequest(viewModel: self.viewModel, messageID: messageID)
+            ChatInlineMessageReader(preview: msg, request: request) { message in
+                self.renderedMessageRow(for: message, metadata: metadata, inputs: inputs, showsActions: showsActions)
+            }
+            .id(request.id)
+        } else {
+            self.renderedMessageRow(for: msg, metadata: metadata, inputs: inputs, showsActions: showsActions)
+        }
+        #else
+        self.renderedMessageRow(for: msg, metadata: metadata, inputs: inputs, showsActions: showsActions)
+        #endif
+    }
+
+    @ViewBuilder
+    private func renderedMessageRow(
+        for msg: OpenClawChatMessage,
+        metadata: ChatMessageMetadata?,
+        inputs: ChatRowPassInputs,
+        showsActions: Bool) -> some View
+    {
         let sources = self.viewModel.sourcePreviews(for: msg)
         #if os(iOS)
         let shown = self.shownMessage(msg)
@@ -1427,12 +1468,16 @@ extension OpenClawChatView {
     private func listenMessageButton(for message: ChatMessageActionText) -> some View {
         if let speech = self.speech, message.canListen {
             Button {
-                speech.toggle(messageID: message.id, text: message.text)
+                speech.toggle(
+                    messageID: message.id,
+                    text: message.text,
+                    playbackAllowed: self.mediaPlaybackAllowed)
             } label: {
                 Label(
                     speech.isActive(message.id) ? "Stop Listening" : "Listen",
                     systemImage: speech.isActive(message.id) ? "stop.circle" : "speaker.wave.2")
             }
+            .disabled(!speech.isActive(message.id) && !self.mediaPlaybackAllowed())
             .help(speech.isActive(message.id) ? "Stop listening" : "Listen")
         }
     }

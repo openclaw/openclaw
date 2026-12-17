@@ -418,6 +418,12 @@ export async function processGatewayAllowlist(
   }
   const mutableFileApprovalRequiresOneShot =
     mutableFileBinding?.operands.some((operand) => operand.kind === "mutable") ?? false;
+  // Saved rules and standing grants for a login-shell script were granted before its payload
+  // was pinned; they keep running. Only new prompts become one-shot for that script.
+  const savedGrantRequiresOneShot =
+    mutableFileBinding?.operands.some(
+      (operand) => operand.kind === "mutable" && (operand.executable || !operand.loginShellPayload),
+    ) ?? false;
   const cronExecutionSource =
     params.runId && params.agentId ? lookupCronRunExecSource(params.runId) : undefined;
   const cronStandingGrantEligible =
@@ -426,7 +432,7 @@ export async function processGatewayAllowlist(
     hostSecurity !== "deny" &&
     cronExecutionSource !== undefined &&
     cronExecutionSource.agentId === params.agentId &&
-    !mutableFileApprovalRequiresOneShot &&
+    !savedGrantRequiresOneShot &&
     !requiresInlineEvalApproval &&
     !requiresHeredocApproval;
   if (cronStandingGrantEligible) {
@@ -482,7 +488,7 @@ export async function processGatewayAllowlist(
     }
   }
   const requiresAsk =
-    policyRequiresAsk || (durableApprovalRequiresBinding && mutableFileApprovalRequiresOneShot);
+    policyRequiresAsk || (durableApprovalRequiresBinding && savedGrantRequiresOneShot);
   const autoReviewEnforcedCommand =
     gatewayEnforcedCommand?.ok === true ? gatewayEnforcedCommand.command : undefined;
   const autoReviewBlockedByShellStartup = allowlistEval.segments.some((segment) =>
@@ -707,7 +713,7 @@ export async function processGatewayAllowlist(
     }
 
     bindApprovalExecution(boundApprovedCommand ?? enforcedCommand);
-    const registerGatewayApproval = async (approvalId: string) =>
+    const registerGatewayApproval = async (approvalId: string, acceptsNote: boolean) =>
       await registerExecApprovalRequestForHostOrThrow({
         approvalTransport: params.approvalTransport,
         approvalId,
@@ -725,6 +731,7 @@ export async function processGatewayAllowlist(
         sessionId: params.sessionId,
         runId: params.runId,
         toolCallId: params.toolCallId,
+        approvalDetails: acceptsNote ? params.approvalDetails : undefined,
         trigger: params.trigger,
         approvalReviewerDeviceIds: params.approvalReviewerDeviceId
           ? [params.approvalReviewerDeviceId]
@@ -741,7 +748,7 @@ export async function processGatewayAllowlist(
       createApprovalSlug,
       turnSourceChannel: params.turnSourceChannel,
       turnSourceAccountId: params.turnSourceAccountId,
-      register: registerGatewayApproval,
+      register: (id, surface) => registerGatewayApproval(id, surface.kind !== "disabled"),
       askFallback,
       resolveTimedOut: applyTimedOutAllowlistFallback,
       requiresExplicitApproval: requiresInlineEvalApproval,
@@ -821,6 +828,7 @@ export async function processGatewayAllowlist(
     );
     const resolveApprovalForExecution = async (onFailure: () => void | Promise<void>) => {
       const approvalOutcome = await resolveExecApprovalWaitOutcome({
+        approvalDetails: params.approvalDetails,
         approvalTransport: params.approvalTransport,
         approvalId,
         expiresAtMs,
@@ -1038,6 +1046,7 @@ export async function processGatewayAllowlist(
               execCommand: approvalDecision.execCommandOverride,
               workdir: params.workdir,
               env: params.env,
+              shellPathBaseline: params.shellPathBaseline,
               secretEgressBindings: params.secretEgressBindings,
               durable: params.durable,
               sessionId: params.sessionId,

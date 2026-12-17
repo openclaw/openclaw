@@ -17,6 +17,7 @@ import { readToolValidationErrorSummary } from "../agents/tool-error-summary.js"
 import { normalizeVerboseLevel } from "../auto-reply/thinking.js";
 import { normalizeAgentPlanSteps } from "../channels/streaming.js";
 import { getRuntimeConfig } from "../config/io.js";
+import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { AgentEventPayload, AgentEventRuntimePayload } from "../infra/agent-events.js";
 import { getAgentRunContext, getAgentRunContextOwnerStatus } from "../infra/agent-run-registry.js";
 import { formatErrorMessage } from "../infra/errors.js";
@@ -24,6 +25,11 @@ import { boundedJsonUtf8Bytes } from "../infra/json-utf8-bytes.js";
 import { logError, logWarn } from "../logger.js";
 import type { InternalSessionTranscriptUpdate } from "../sessions/transcript-events.js";
 import { resolvePublicLifecycleErrorNotice } from "../shared/assistant-error-format.js";
+import {
+  isProviderErrorDetailsEnabled,
+  renderProviderErrorWithoutDetails,
+  stripProviderErrorDetails,
+} from "../shared/provider-run-failure-presentation.js";
 import { encodeCompletionMessageId } from "../shared/web-push-completion.js";
 import { setSafeTimeout } from "../utils/timer-delay.js";
 import { resolveAssistantTextInput } from "./agent-event-assistant-text.js";
@@ -541,6 +547,13 @@ export function createAgentEventHandler({
             const errorDetail = projectLifecycleChatErrorDetail(evt.data, publicNotice);
             const errorMessage =
               publicNotice?.text ?? (terminalError ? formatForLog(terminalError) : undefined);
+            const showProviderDetails = isProviderErrorDetailsEnabled(
+              getRuntimeConfigSnapshot() ?? undefined,
+              "direct",
+            );
+            if (!showProviderDetails && errorDetail) {
+              delete errorDetail.providerErrorMessagePreview;
+            }
             const payload = {
               ...terminalPayload,
               state: "error" as const,
@@ -552,7 +565,14 @@ export function createAgentEventHandler({
                   }
                 : {}),
               errorMessage: errorMessage
-                ? (renderCodexAppServerFailureCopy(errorMessage) ?? errorMessage)
+                ? (renderCodexAppServerFailureCopy(errorMessage) ??
+                  (showProviderDetails
+                    ? errorMessage
+                    : publicNotice
+                      ? stripProviderErrorDetails(errorMessage)
+                      : typeof evt.data.errorNotice === "string"
+                        ? stripProviderErrorDetails(evt.data.errorNotice)
+                        : renderProviderErrorWithoutDetails(errorMessage, errorDetail)))
                 : undefined,
               ...(terminalErrorKind && { errorKind: terminalErrorKind }),
               ...(terminalSuppressErrorNotice ? { suppressErrorNotice: true } : {}),
@@ -591,7 +611,9 @@ export function createAgentEventHandler({
                 return;
               }
               if (notice !== undefined) {
-                payload.errorMessage = notice;
+                payload.errorMessage = showProviderDetails
+                  ? notice
+                  : stripProviderErrorDetails(notice);
                 delete payload.errorDetail?.providerErrorMessagePreview;
               }
               sendLivePayload("chat", terminalSessionKey, payload, terminalDelivery);
@@ -917,7 +939,14 @@ export function createAgentEventHandler({
     } = resolveEventSession(evt);
     const generation = lifecyclePhase !== null && resolveActiveLifecycleGenerationForRun(evt.runId);
     transcriptPublication.observeAgentEvent(evt, clientRunId, isCurrent);
-    const eventForClients = prepareAgentWirePayload(evt, clientRunId, chatRunState, isCurrent);
+    const eventForClients = prepareAgentWirePayload(
+      evt,
+      clientRunId,
+      chatRunState,
+      isCurrent,
+      evt.stream !== "lifecycle" ||
+        isProviderErrorDetailsEnabled(getRuntimeConfigSnapshot() ?? undefined, "direct"),
+    );
     const recordsInFlightProgress = chatLink
       ? isControlUiVisible
       : isActiveEmbeddedRunId(evt.runId);

@@ -293,15 +293,17 @@ command lane and the `agents.defaults.subagents.maxConcurrent` cap with
 
 Use `api.runtime.subagent.runForkedTurn(...)` when background work must act on a
 stored session's conversation with tools, for example a reviewer that records
-what it learned. The fork reads through one transcript entry: the one `through`
-names, or the session's latest message when `through` is omitted. In an
-`agent_end` hook, `ctx.sessionKey` and `ctx.completedTurn` name the finished
-turn to fork.
+what it learned. Without `through`, the fork reads the session's current
+context, the same conversation its next turn would send: after compaction, that
+is the compaction summary plus the kept messages. With `through`, the fork
+reads the transcript up to that entry, so it stays anchored to that turn even
+if later messages arrive. In an `agent_end` hook, `ctx.sessionKey` and
+`ctx.completedTurn` name the finished turn to fork.
 
 ```typescript
 const result = await api.runtime.subagent.runForkedTurn({
   sessionKey,
-  through: { sessionId, entryId }, // optional; the latest message when omitted
+  through: { sessionId, entryId }, // optional; the current context when omitted
   prompt: "Review this conversation and record one reusable note.",
   tools: ["my_plugin_note", "read"], // this plugin's tools, plus read, ls or exec
   runId: `my-plugin-review:${reviewId}`, // optional; unique per run
@@ -403,7 +405,7 @@ const deploy = usage.get("/home/me/.openclaw/workspace/skills/deploy/SKILL.md");
 Synchronous storage compatibility calls retain their synchronous return contract.
 Managed commits install their available facts before public change notifications;
 a notification failure does not roll back the stored change. The private
-[receipt/completeness contract](/reference/database-schemas/worker-access#committed-facts-and-completeness)
+[receipt/completeness contract](https://github.com/openclaw/openclaw/blob/main/contributing/reference/database-schemas/worker-access.md#committed-facts-and-completeness)
 adds no public capability or deprecation. Plugins must still use the owning
 runtime operation and its live authority checks: a prior receipt or cached row
 does not certify raw-handle writers, foreign changes, or a later effect.
