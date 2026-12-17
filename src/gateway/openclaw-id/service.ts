@@ -271,7 +271,18 @@ export function createOpenClawIdService(params: {
     }
   }
   function refreshBrowserChannels() {
-    if (!live || !runtime || admittedBrowser?.isCurrent()) {
+    if (!live || !runtime) {
+      return;
+    }
+    if (admittedBrowser?.isCurrent()) {
+      if (admittedBrowser.seq === live.status()?.revision) {
+        return;
+      }
+      const next = live.browserMembership();
+      if (next) {
+        admittedBrowser = next;
+        runtime.pushMembership(next.seq, next.admitted);
+      }
       return;
     }
     withdrawBrowserChannels();

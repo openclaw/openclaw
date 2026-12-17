@@ -2,8 +2,6 @@ import {
   bytesToBase64url,
   deviceEnrollmentCode,
   enrollmentChallengeBytes,
-  nativeMlDsa87,
-  verifyDeviceEnrollment,
   type ClientRecoveryRequest,
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import type { OpenClawIdAuthority } from "./authority.js";
@@ -15,7 +13,7 @@ type Enrollment = {
   id: string;
   connection: object;
   request: ClientRecoveryRequest;
-  approval?: { code: string; proof: unknown };
+  code?: string;
   completing?: boolean;
   result?: boolean;
 };
@@ -42,23 +40,31 @@ export function createDeviceEnrollment(inputs: {
   }
   function pending() {
     const entry = open;
-    if (!entry?.approval || entry.completing || entry.result !== undefined || !current(entry)) {
+    if (!entry?.code || entry.completing || entry.result !== undefined || !current(entry)) {
       return null;
     }
     const { operationId, expiresAtMs } = entry.request;
     if (!inputs.trust()?.subjects.some((subject) => subject.pending?.operationId === operationId)) {
       return null;
     }
-    return { operationId, expiresAtMs, role: "owner" as const, code: entry.approval.code };
+    return { operationId, expiresAtMs, role: "owner" as const, code: entry.code };
   }
   return {
     pending,
-    async approve(operationId: string, code: string, assertCurrent: () => void) {
+    async approve(
+      operationId: string,
+      code: string,
+      assertCurrent: () => void,
+      signal?: AbortSignal,
+    ) {
       const entry = open;
       const candidate = pending();
+      const holder = inputs.holder();
       if (
-        !entry?.approval ||
+        !entry?.code ||
         !candidate ||
+        !holder ||
+        !inputs.relay ||
         candidate.operationId !== operationId ||
         candidate.code !== code
       ) {
@@ -66,20 +72,24 @@ export function createDeviceEnrollment(inputs: {
       }
       entry.completing = true;
       try {
-        entry.result = await inputs.recovery.complete(
-          entry.connection,
-          operationId,
-          entry.approval.proof,
-          {
-            request: entry.request,
-            assertCurrent() {
-              assertCurrent();
-              if (!current(entry)) {
-                throw new Error("Device request expired");
-              }
-            },
-          },
+        const proof = await inputs.relay.readProof(
+          entry.request.clawId,
+          holder,
+          entry.id,
+          signal ?? AbortSignal.timeout(10000),
         );
+        if (proof === null || !current(entry)) {
+          return false;
+        }
+        entry.result = await inputs.recovery.complete(entry.connection, operationId, proof, {
+          request: entry.request,
+          assertCurrent() {
+            assertCurrent();
+            if (!current(entry)) {
+              throw new Error("Device request expired");
+            }
+          },
+        });
         return entry.result;
       } finally {
         entry.completing = false;
@@ -109,35 +119,25 @@ export function createDeviceEnrollment(inputs: {
         }
         const signature = bytesToBase64url(await signer.sign(enrollmentChallengeBytes(request)));
         await relay.postChallenge(clawId, holder, id, request, signature, signal);
-        open = { id, connection, request };
+        const code =
+          request.method === "approval" ? await deviceEnrollmentCode(request) : undefined;
+        open = { id, connection, request, code };
       }
       const entry = open;
       if (!current(entry) || entry.completing) {
         return;
       }
       if (entry.result === undefined) {
-        if (entry.approval) {
+        if (entry.request.method === "approval") {
           return;
         }
         const proof = await relay.readProof(clawId, holder, id, signal);
         if (proof === null || !current(entry)) {
           return;
         }
-        const { request } = entry;
-        if (request.method === "approval") {
-          if (
-            request.role === "owner" &&
-            (await verifyDeviceEnrollment(request, proof, nativeMlDsa87))
-          ) {
-            entry.approval = { proof, code: await deviceEnrollmentCode(request) };
-            return;
-          }
-          entry.result = false;
-        } else {
-          entry.result = await recovery.complete(entry.connection, request.operationId, proof);
-          if (entry.result) {
-            inputs.notify();
-          }
+        entry.result = await recovery.complete(entry.connection, entry.request.operationId, proof);
+        if (entry.result) {
+          inputs.notify();
         }
       }
       const settled = inputs.trust();

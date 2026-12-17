@@ -279,15 +279,12 @@ async function setup(scheduler?: () => CronService | undefined, publication?: Gr
     signing = successor;
     return { challenge, proof, inventory };
   }
+  let endpoint = 30;
   async function request() {
     const { signer } = await createBrowserDevice(nativeMlDsa87);
-    expect(
-      await recovery.prepare({}, signer.keys, { method: "kit", peerKey: peer(19) }),
-    ).toBeNull();
-    const pending = await recovery.prepare(connection, signer.keys, {
-      method: "kit",
-      peerKey: peer(19),
-    });
+    const selection = { method: "kit" as const, peerKey: peer(++endpoint) };
+    expect(await recovery.prepare({}, signer.keys, selection)).toBeNull();
+    const pending = await recovery.prepare(connection, signer.keys, selection);
     if (!pending) {
       throw new Error("expected a request");
     }
@@ -1949,12 +1946,14 @@ it("requires live owner approval for the signed peer and reports success only af
       result = value.ok;
     };
     await api.enrollment.serve(signal);
-    expect(api.enrollment.pending()).toBeNull();
     if (!challenge) {
       throw new Error("Missing signed challenge");
     }
     const { operationId } = challenge;
     const code = await deviceEnrollmentCode(challenge);
+    expect(api.enrollment.pending()).toMatchObject({ operationId, code, role: "owner" });
+    expect(await api.enrollment.approve(operationId, code, () => {})).toBe(false);
+    expect(api.status()?.revision).toBe(2);
     deviceProof = await proveDeviceEnrollment(challenge, second);
     expect(await api.commitDevice(f.connection, operationId, deviceProof)).toBe(false);
     await api.enrollment.serve(signal);
@@ -1966,7 +1965,8 @@ it("requires live owner approval for the signed peer and reports success only af
         throw new Error("Disconnected");
       }),
     ).rejects.toThrow("Disconnected");
-    expect(api.browserMembership()?.admitted).toEqual([peer(19)]);
+    const incumbent = api.browserMembership()!;
+    expect(incumbent.admitted).toEqual([peer(19)]);
     const context = createContext([], () => ({ gateway: { openclawId: { enabled: true } } }));
     const params = { operationId, code };
     const method = "openclawId.enrollment.approve";
@@ -2001,6 +2001,7 @@ it("requires live owner approval for the signed peer and reports success only af
     };
     expect(await approve(false)).toMatchObject([false, undefined, expect.anything()]);
     expect(await approve(true)).toEqual([true, { ok: true }]);
+    expect(incumbent.isCurrent()).toBe(true);
     expect(await api.enrollment.approve(operationId, code, () => {})).toBe(false);
     await api.enrollment.serve(signal);
     expect(result).toBeUndefined();
@@ -2008,6 +2009,7 @@ it("requires live owner approval for the signed peer and reports success only af
     expect(await service.publish()).toMatchObject({ state: "published" });
     await api.enrollment.serve(signal);
     expect(result).toBe(true);
+    expect(incumbent.isCurrent()).toBe(true);
     expect(api.browserMembership()?.admitted).toEqual([peer(19), peer(20)]);
     expect((await readStoredClaw())?.client_trust?.notices).toHaveLength(1);
   } finally {

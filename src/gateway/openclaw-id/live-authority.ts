@@ -516,9 +516,13 @@ export async function createLiveAuthority(
           active() &&
           signer === key &&
           now &&
-          now.delivery === stored.delivery &&
           !now.pendingReset &&
-          now.digest === stored.digest &&
+          ((now.delivery === stored.delivery && now.digest === stored.digest) ||
+            (now.revision > stored.revision &&
+              now.delivery?.accepted?.serverKey === serverKey &&
+              equal(now.delivery.accepted.route, accepted.route) &&
+              now.delivery.accepted.checkpoint.membershipRevision >= stored.revision &&
+              subject.devices.every((device, i) => now.subjects[0]?.devices[i] === device))) &&
           now.publicBinding === binding &&
           registered() &&
           inputs.serverKey() === serverKey &&
