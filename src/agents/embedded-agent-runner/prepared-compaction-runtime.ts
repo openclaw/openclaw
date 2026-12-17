@@ -8,6 +8,7 @@ import { attachModelProviderRuntimePluginHandle } from "../../plugins/provider-h
 import { extractModelCompat } from "../../plugins/provider-model-compat.js";
 import { transformProviderSystemPrompt } from "../../plugins/provider-runtime.js";
 import { getPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { toolGrantPolicy } from "../../shared/tool-grant.js";
 import { isReasoningTagProvider } from "../../utils/provider-utils.js";
 import { createBundleLspToolRuntime } from "../agent-bundle-lsp-runtime.js";
 import { createBundleMcpToolRuntime } from "../agent-bundle-mcp-tools.js";
@@ -66,7 +67,7 @@ import { log } from "./logger.js";
 import { prepareAttemptAccessPrograms } from "./run/access-program.js";
 import { resolvePromptModeForSession } from "./run/attempt-prompt-helpers.js";
 import { resolveAttemptSpawnWorkspaceDir } from "./run/attempt-thread-helpers.js";
-import { applyEmbeddedAttemptToolsAllow } from "./run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "./run/attempt-tool-grant.js";
 import { resolveEmbeddedBootstrapWorkspace } from "./run/bootstrap-workspace.js";
 import { buildEmbeddedSandboxInfo, resolveEmbeddedSandboxInfoExecPolicy } from "./sandbox-info.js";
 import { prepareEmbeddedSkills } from "./skill-runtime.js";
@@ -422,8 +423,8 @@ export async function buildPreparedCompactionRuntime(
     const allowedToolNames = collectAllowedToolNames({
       tools: effectiveTools.filter(isAgentToolExecutionAvailable),
     });
-    const promptPolicyRestricted = toolPolicyRestrictsTools({ allow: params.toolsAllow });
-    const promptTools = applyEmbeddedAttemptToolsAllow(effectiveTools, params.toolsAllow, {
+    const promptPolicyRestricted = toolPolicyRestrictsTools(toolGrantPolicy(params.toolsAllow));
+    const promptTools = applyEmbeddedToolGrant(effectiveTools, params.toolsAllow, {
       toolMeta: (tool) => getPluginToolMeta(tool),
     });
     const promptAllowedToolNames = collectAllowedToolNames({

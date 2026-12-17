@@ -99,6 +99,31 @@ function canonicalTermForms(term: string, tokenizer?: FtsCanonicalTokenizer): st
   });
 }
 
+export function unicode61SnippetPhrase(text: string): string {
+  return (unicode61TokenizerKey(text).match(/[\p{L}\p{N}\p{Co}\p{M}]+/gu) ?? []).join(" ");
+}
+
+export function unicode61SnippetQueryPhrases(tokens: string[]): string[][] {
+  const groups = new Map<string, Set<string>>();
+  for (const token of tokens) {
+    const key = unicode61SnippetPhrase(token.normalize("NFC"));
+    if (!key) {
+      continue;
+    }
+    const alternatives = groups.get(key) ?? new Set<string>();
+    // Each quoted MATCH term is one ordered phrase, including identifiers split
+    // by unicode61. Canonical alternatives count once toward passage coverage.
+    for (const form of canonicalTermForms(token, "unicode61")) {
+      const phrase = unicode61SnippetPhrase(form);
+      if (phrase) {
+        alternatives.add(` ${phrase} `);
+      }
+    }
+    groups.set(key, alternatives);
+  }
+  return Array.from(groups.values(), (forms) => [...forms]);
+}
+
 export function buildMatchQueryFromTerms(
   terms: string[],
   canonicalTokenizer?: FtsCanonicalTokenizer,

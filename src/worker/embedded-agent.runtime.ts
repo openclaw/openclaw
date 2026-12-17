@@ -23,7 +23,7 @@ import {
   buildOutputLimitNoticeText,
   canContinueSettledTranscript,
   isEmptyLengthStop,
-  needsReplyAfterFailedModelStep,
+  resolveReplyAfterFailedModelStep,
   resolveSettledToolBatchEvidence,
   isSettledTurnCutOffByLengthLimit,
   resolveSettledToolTerminalContinuation,
@@ -656,7 +656,7 @@ export async function runWorkerEmbeddedTurn(
         if (
           isEmptyLengthStop(terminalAssistant, model.contextWindow, attempt) &&
           canContinueSettledTranscript(attempt, resolveSettledToolBatchEvidence(attempt)) &&
-          (await needsReplyAfterFailedModelStep(attempt, undefined))
+          (await resolveReplyAfterFailedModelStep(attempt, undefined)) === "owed"
         ) {
           continuedOutputLimit = true;
           await session.sendCustomMessage(

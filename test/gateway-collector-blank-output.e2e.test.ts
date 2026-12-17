@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import type { ServerResponse } from "node:http";
+import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import type { GatewayClient } from "../src/gateway/client.js";
 import {
   findSubagentRecords,
@@ -26,10 +28,13 @@ import {
 import { createOpenClawTestInstance } from "./helpers/openclaw-test-instance.js";
 import { createDeferred } from "./helpers/promise.js";
 import { runQaGatewayFixture } from "./helpers/qa-gateway-cleanup.js";
+import { createTempDirTracker } from "./helpers/temp-dir.js";
 
-const TASK = "COMPARE_CODING_AGENTS_TASK";
-const ANSWER = "COMPARISON_FROM_THREE_HELPERS_AND_ONE_GAP";
+const TASK = "COLLECT_HELPER_RESULTS_TASK";
+const ANSWER = "ANSWER_FROM_THREE_HELPERS_AND_ONE_GAP";
 const HELPERS = 4;
+const tempDirs = createTempDirTracker();
+afterEach(() => tempDirs.cleanup());
 
 function writeBlankToolCall(response: ServerResponse, name: string, ordinal: number) {
   const position = { item_id: `fc_runaway_${ordinal}`, output_index: 0 };
@@ -56,13 +61,25 @@ function writeBlankToolCall(response: ServerResponse, name: string, ordinal: num
 }
 
 it.skipIf(process.platform === "win32").for([
-  { blanks: 1, name: "answers without another user message" },
-  { blanks: 2, name: "stops after a second consecutive blank call" },
-])(
-  "after four collected helpers and a blank tool call, the parent $name",
+  {
+    stop: "blank",
+    blanks: 1,
+    name: "answers after one blank tool call",
+    recovery: ["accepted", "degenerate_output"],
+  },
+  {
+    stop: "blank",
+    blanks: 2,
+    name: "stops after a second consecutive blank tool call",
+    recovery: ["rejected", "stopped_output_retry_used"],
+  },
+  { stop: "empty", blanks: 1, name: "answers after an empty reply", recovery: undefined },
+] as const)(
+  "after four collected helpers, the parent $name",
   { timeout: 180_000 },
-  async ({ blanks }, { signal, onTestFailed }) => {
-    const rootKey = `agent:main:dashboard:collector-blank-${blanks}`;
+  async ({ stop, blanks, recovery }, { signal, onTestFailed }) => {
+    const timeline = path.join(tempDirs.make("openclaw-collector-timeline-"), "timeline.jsonl");
+    const rootKey = `agent:main:dashboard:collector-${stop}-${blanks}`;
     const failed = createDeferred<never>();
     void failed.promise.catch(() => {});
     let sequence = 0;
@@ -99,11 +116,15 @@ it.skipIf(process.platform === "win32").for([
                 ordinal,
               );
             };
-            if (!tools.length) {
+            const parentStep =
+              text.includes(TASK) &&
+              (tools.length > 0 ||
+                input.some((item) => isRecord(item) && item.type === "function_call_output"));
+            if (!tools.length && !parentStep) {
               reply("Synthetic collector blank output");
               return;
             }
-            if (text.includes(TASK)) {
+            if (parentStep) {
               parentInputs.push(input);
               const ids = input.flatMap((item) => {
                 const receipt =
@@ -122,7 +143,11 @@ it.skipIf(process.platform === "win32").for([
               );
               if (collected && blanksSent < blanks) {
                 blanksSent += 1;
-                writeBlankToolCall(response, wireName("sessions_spawn"), ordinal);
+                if (stop === "blank") {
+                  writeBlankToolCall(response, wireName("sessions_spawn"), ordinal);
+                } else {
+                  reply("");
+                }
               } else if (collected) {
                 reply(ANSWER);
               } else if (ids.length < HELPERS) {
@@ -152,13 +177,18 @@ it.skipIf(process.platform === "win32").for([
       buildMockOpenAiResponsesProvider(`http://127.0.0.1:${reservation.claim.port}/v1`),
     );
     const instance = await createOpenClawTestInstance({
-      name: `collector-blank-${blanks}`,
+      name: `collector-${stop}-${blanks}`,
       signal,
       config: {
         ...base,
+        diagnostics: { flags: ["timeline"] },
         tools: { ...base.tools, swarm: true, allow: ["sessions_spawn", "agents_wait"] },
       },
-      env: { ...restartEnv, OPENCLAW_NO_RESPAWN: "1" },
+      env: {
+        ...restartEnv,
+        OPENCLAW_NO_RESPAWN: "1",
+        OPENCLAW_DIAGNOSTICS_TIMELINE_PATH: timeline,
+      },
     });
     let client: GatewayClient | undefined;
     onTestFailed(() => {
@@ -184,6 +214,24 @@ it.skipIf(process.platform === "win32").for([
           ),
         ]);
 
+        if (recovery) {
+          await vi.waitFor(() =>
+            expect(
+              readFileSync(timeline, "utf8")
+                .trim()
+                .split("\n")
+                .map((line) => JSON.parse(line) as Record<string, unknown>)
+                .filter(
+                  (event) =>
+                    event.name === "model.recovery.decision" && event.runId === started.runId,
+                )
+                .map((event) => {
+                  const attributes = isRecord(event.attributes) ? event.attributes : {};
+                  return [attributes.decision, attributes.reason];
+                }),
+            ).toContainEqual(recovery),
+          );
+        }
         const finalInput = parentInputs.at(-1) ?? [];
         const [collected] = findSubagentRecords(
           finalInput,
