@@ -73,9 +73,10 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
   }
   const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId, ownerAgentId });
   const progress = openTelegramTopicProgress(assertCurrent);
-  const deleted = kind === "direct-messages"
-    ? new Set<number>()
-    : await readDeletedTelegramTopics(accountId, chatId, cfg);
+  const deleted =
+    kind === "direct-messages"
+      ? new Set<number>()
+      : await readDeletedTelegramTopics(accountId, chatId, cfg);
   const snapshot = await readTelegramTopicSnapshot(chatId, scope, kind);
   const allowed = (id: number) =>
     !deleted.has(id) &&

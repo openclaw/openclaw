@@ -38,7 +38,10 @@ export function telegramTopicDeletionKey(
   return deletionPrefix(accountId, chatId, botUserId) + String(threadId);
 }
 
-export async function readTelegramTopicDeletions(keys: readonly string[], assertCurrent?: () => void) {
+export async function readTelegramTopicDeletions(
+  keys: readonly string[],
+  assertCurrent?: () => void,
+) {
   const deleted = new Set<string>();
   if (keys.length === 0) {
     return deleted;

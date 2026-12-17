@@ -310,21 +310,31 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests).toEqual([]);
   });
 
-  const listCurrentTopic = async (target: string, accountId = "default", assertDirectAdapterHandoff?: () => void) => {
+  const listCurrentTopic = async (
+    target: string,
+    accountId = "default",
+    assertDirectAdapterHandoff?: () => void,
+  ) => {
     const group = target.startsWith("-");
-    return (await invoke("thread-list", {}, {
-      ...trusted,
-      accountId,
-      requesterAccountId: accountId,
-      assertDirectAdapterHandoff,
-      requesterSenderId: "456",
-      sessionKey: `agent:main:telegram:${group ? "group" : "direct"}:${target}`,
-      toolContext: {
-        ...trusted.toolContext,
-        currentChannelId: "telegram:" + target,
-        currentChatType: group ? "group" : "direct",
-      },
-    })).details;
+    return (
+      await invoke(
+        "thread-list",
+        {},
+        {
+          ...trusted,
+          accountId,
+          requesterAccountId: accountId,
+          assertDirectAdapterHandoff,
+          requesterSenderId: "456",
+          sessionKey: `agent:main:telegram:${group ? "group" : "direct"}:${target}`,
+          toolContext: {
+            ...trusted.toolContext,
+            currentChannelId: "telegram:" + target,
+            currentChatType: group ? "group" : "direct",
+          },
+        },
+      )
+    ).details;
   };
 
   const admin = { accountId: "default", gatewayClientScopes: ["operator.admin"] };
@@ -430,7 +440,9 @@ describe("Telegram registered action authority and input contracts", () => {
       creatorUserId: 654321,
     });
     cfg.channels!.telegram!.groups = { "-1001": { allowFrom: ["456"] } };
-    expect(await listCurrentTopic("-1001:topic:77")).toMatchObject({threads:[{target:"-1001:topic:77",label:"Planning"}]});
+    expect(await listCurrentTopic("-1001:topic:77")).toMatchObject({
+      threads: [{ target: "-1001:topic:77", label: "Planning" }],
+    });
     loseResponse = false;
     expect((await remove()).details).toMatchObject({
       deleted: true,
@@ -447,7 +459,7 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(requests.filter((r) => r.method === "deleteForumTopic")).toHaveLength(2);
     expect(await readDeletedTelegramTopics("default", "-1001", cfg)).toEqual(new Set([77]));
     expect(await readDeletedTelegramTopics("other", "-1001", cfg)).toEqual(new Set());
-    expect(await listCurrentTopic("-1001:topic:77")).toMatchObject({threads:[]});
+    expect(await listCurrentTopic("-1001:topic:77")).toMatchObject({ threads: [] });
   });
 
   it.each(["persistent", "transient", "stopped"] as const)(
@@ -891,11 +903,13 @@ describe("Telegram registered action authority and input contracts", () => {
       return store;
     });
     try {
-      await expect(listCurrentTopic("-1001:topic:77", "default", () => {
-        if (!current) {
-          throw new Error("Listing permission revoked");
-        }
-      })).rejects.toThrow(/Listing permission revoked/);
+      await expect(
+        listCurrentTopic("-1001:topic:77", "default", () => {
+          if (!current) {
+            throw new Error("Listing permission revoked");
+          }
+        }),
+      ).rejects.toThrow(/Listing permission revoked/);
       expect(requests).toEqual([]);
     } finally {
       spy.mockRestore();
@@ -907,17 +921,35 @@ describe("Telegram registered action authority and input contracts", () => {
     const accountId = "default";
     telegram.botToken = "123456:original";
     const original = resolveTelegramTopicNameCacheScope({ cfg, accountId });
-    const previous = await updateTopicMetadata("456", 77, {
-      name: "Original", iconColor: 7322096, creatorUserId: 123456, closed: true,
-    }, original);
+    const previous = await updateTopicMetadata(
+      "456",
+      77,
+      {
+        name: "Original",
+        iconColor: 7322096,
+        creatorUserId: 123456,
+        closed: true,
+      },
+      original,
+    );
     const captured = await observeTelegramTopicForDeletion("456", 77, original);
     telegram.botToken = "654321:replacement";
     const current = resolveTelegramTopicNameCacheScope({ cfg, accountId });
-    const record = (botUserId: number, messageId: number) => recordOutboundMessageForPromptContext({
-      cfg, account: { accountId }, botUserId, chatId: 456, messageId,
-      message: { message_id: messageId, message_thread_id: 77, chat: { id: 456, type: "private" }, text: "confirmed" },
-      successfulSendThread: { scope: "dm", id: 77 },
-    });
+    const record = (botUserId: number, messageId: number) =>
+      recordOutboundMessageForPromptContext({
+        cfg,
+        account: { accountId },
+        botUserId,
+        chatId: 456,
+        messageId,
+        message: {
+          message_id: messageId,
+          message_thread_id: 77,
+          chat: { id: 456, type: "private" },
+          text: "confirmed",
+        },
+        successfulSendThread: { scope: "dm", id: 77 },
+      });
     expect(await getTopicMetadata("456", 77, current)).toBeUndefined();
     expect((await readTelegramTopicSnapshot("456", original)).get(77)).toEqual(previous);
     expect(await record(654321, 901)).toBe(true);
@@ -925,11 +957,20 @@ describe("Telegram registered action authority and input contracts", () => {
     const snapshot = async () => (await readTelegramTopicSnapshot("456", current)).get(77);
     const fresh = await snapshot();
     expect(fresh).toEqual({
-      botUserId: 654321, observedAt: expect.any(Number), updatedAt: expect.any(Number), contentRevision: expect.any(String),
+      botUserId: 654321,
+      observedAt: expect.any(Number),
+      updatedAt: expect.any(Number),
+      contentRevision: expect.any(String),
     });
     expect(fresh?.contentRevision).not.toBe(previous?.contentRevision);
-    const listing = await prepareTelegramThreadListing({ cfg, accountId, agentId: "main", parent: "456", ...directoryContext });
-    expect(listing.entries.map(entry=>entry.id)).toEqual(["456:topic:77"]);
+    const listing = await prepareTelegramThreadListing({
+      cfg,
+      accountId,
+      agentId: "main",
+      parent: "456",
+      ...directoryContext,
+    });
+    expect(listing.entries.map((entry) => entry.id)).toEqual(["456:topic:77"]);
     expect(await record(123456, 902)).toBe(true);
     await forgetTelegramTopic("456", 77, captured);
     resetTelegramTopicNameCacheForTest();
@@ -945,10 +986,10 @@ describe("Telegram registered action authority and input contracts", () => {
     const key = telegramTopicDeletionKey("default", "-1001", 77);
     const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
     await recordTopicCreation("-1001", 77, { name: "Old label" }, scope, "inbound");
-    await openTelegramTopicProgress().register(key, {cleanup:{cache:[]}});
+    await openTelegramTopicProgress().register(key, { cleanup: { cache: [] } });
     resetTelegramTopicNameCacheForTest();
     expect(await listCurrentTopic(target)).toMatchObject({ scope: "current", threads: [] });
-    expect(await listCurrentTopic(target, "other")).toMatchObject({ threads: [{target}] });
+    expect(await listCurrentTopic(target, "other")).toMatchObject({ threads: [{ target }] });
     const inbox = "-1001:direct-topic:77";
     expect(await listCurrentTopic(inbox)).toMatchObject({ threads: [{ target: inbox }] });
     expect((await getTopicMetadata("-1001", 77, scope))?.name).toBe("Old label");
@@ -981,7 +1022,9 @@ describe("Telegram registered action authority and input contracts", () => {
       expect(peers.map((p) => p.id)).toEqual(expected);
       expect(listing.entries.map((p) => p.id)).toEqual(expected);
       expect(Boolean(listing.resolve({ target }))).toBe(visible);
-      expect(await listCurrentTopic(target)).toMatchObject({threads:visible?[{target}]:[]});
+      expect(await listCurrentTopic(target)).toMatchObject({
+        threads: visible ? [{ target }] : [],
+      });
     };
     telegram.botToken = "123456:original";
     await expect(remove(`default:${target}`)).rejects.toThrow(

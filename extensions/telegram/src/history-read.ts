@@ -234,7 +234,12 @@ export async function readTelegramHistoryAction(
     // current bot's record last, including while local cleanup is pending.
     const deletionKey =
       scope.threadId !== undefined && !scope.inbox && (!scope.direct || cacheScope.botUserId)
-        ? telegramTopicDeletionKey(scope.accountId, scope.chatId, scope.threadId, cacheScope.botUserId)
+        ? telegramTopicDeletionKey(
+            scope.accountId,
+            scope.chatId,
+            scope.threadId,
+            cacheScope.botUserId,
+          )
         : undefined;
     const deleted =
       deletionKey !== undefined &&

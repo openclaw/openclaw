@@ -379,7 +379,11 @@ export async function observeTelegramTopic(params: {
     });
     // A send can finish after the configured bot changed. Its private topic ID
     // belongs to the sending bot, even if the account ID still matches.
-    if (!String(params.chatId).startsWith("-") && params.botUserId !== undefined && params.botUserId !== scope.botUserId) {
+    if (
+      !String(params.chatId).startsWith("-") &&
+      params.botUserId !== undefined &&
+      params.botUserId !== scope.botUserId
+    ) {
       return;
     }
     await updateTopicMetadata(

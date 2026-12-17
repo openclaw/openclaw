@@ -143,7 +143,12 @@ describe("topic-name-cache", () => {
   });
 
   it("isolates a failed private observation from the previous bot and retries cleanly", async () => {
-    const original = resolveTelegramTopicNameCacheScope({ cfg: {}, ownerAgentId: "main", accountId: "work", botUserId: 123456 });
+    const original = resolveTelegramTopicNameCacheScope({
+      cfg: {},
+      ownerAgentId: "main",
+      accountId: "work",
+      botUserId: 123456,
+    });
     const current = { ...original, botUserId: 654321 };
     const open = vi.spyOn(getTelegramRuntime().state, "openKeyedStoreV2");
     try {
@@ -152,7 +157,9 @@ describe("topic-name-cache", () => {
       if (opened?.type !== "return") {
         throw new Error("Missing topic store");
       }
-      const register = vi.spyOn(opened.value, "register").mockRejectedValueOnce(new Error("write unavailable"));
+      const register = vi
+        .spyOn(opened.value, "register")
+        .mockRejectedValueOnce(new Error("write unavailable"));
       expect(await getTopicMetadata(456, 77, current, "observe")).toBeUndefined();
       expect(register).toHaveBeenCalledTimes(1);
       expect((await readTelegramTopicSnapshot("456", original)).get(77)?.name).toBe("Original");
@@ -165,13 +172,20 @@ describe("topic-name-cache", () => {
   });
 
   it("does not let an earlier bot's delayed label claim a replacement observation", async () => {
-    const original = resolveTelegramTopicNameCacheScope({ cfg: {}, ownerAgentId: "main", accountId: "work", botUserId: 123456 });
+    const original = resolveTelegramTopicNameCacheScope({
+      cfg: {},
+      ownerAgentId: "main",
+      accountId: "work",
+      botUserId: 123456,
+    });
     const current = { ...original, botUserId: 654321 };
     const replacement = await updateTopicMetadata(456, 77, {}, current, "edit", "observe");
     expect(replacement?.botUserId).toBe(654321);
-    expect(await updateTopicMetadata(456, 77, {name:"Late",nameSource:"automatic"}, original, {
-      generatedFrom: undefined,
-    })).toBeUndefined();
+    expect(
+      await updateTopicMetadata(456, 77, { name: "Late", nameSource: "automatic" }, original, {
+        generatedFrom: undefined,
+      }),
+    ).toBeUndefined();
     expect((await readTelegramTopicSnapshot("456", current)).get(77)).toEqual(replacement);
   });
 
