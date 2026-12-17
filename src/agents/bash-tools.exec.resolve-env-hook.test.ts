@@ -381,7 +381,7 @@ it.each([undefined, "/remote/node/workspace"])(
       ),
     );
 
-    const tool: AnyAgentTool = createTestExecTool(
+    const tool = createTestExecTool(
       workdir
         ? { host: "auto", sessionKey }
         : { host: "auto", agentId: "policy-agent", sessionKey: "global" },
