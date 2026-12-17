@@ -872,7 +872,9 @@ describe("worker turn launcher failure recovery", () => {
       const failedGatewayTurn = await gatewayTurn("main", mainSession);
       expect(failedGatewayTurn.status).toBe("error");
       expect(workerFailure).toBeInstanceOf(WorkerRunnerUnavailableError);
-      expect(reconcileActivePlacement).toHaveBeenCalledExactlyOnceWith(fx.ENVIRONMENT_ID);
+      expect(reconcileActivePlacement).not.toHaveBeenCalled();
+      expect(fx.placements.get(fx.SESSION_ID)).toMatchObject({ state: "active", turnClaim: null });
+      expect(await fx.placements.listPendingWorkspaceResultsAsync()).toEqual([]);
       const dispatchStarted = (workerFailure as Error & { providerDispatchStarted?: boolean })
         .providerDispatchStarted;
       expect(dispatchStarted).toBe(expectRetry ? false : undefined);
