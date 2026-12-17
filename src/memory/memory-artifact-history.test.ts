@@ -446,3 +446,69 @@ it("retains local history after physical mappings are replaced and retired", () 
       "memory/replacement/MEMORY.md",
     ]);
   }));
+
+it("projects a selected resource's old physical root after moving to its parent", () =>
+  withStateDirEnv("memory-history-", async ({ stateDir }) => {
+    const workspaceDir = path.join(stateDir, "workspace");
+    const oldRoot = path.join(workspaceDir, "memory", "old");
+    const logical = path.join(stateDir, "logical");
+    const id = `parent-remap-${stateDir}`;
+    const oldKey = resourceWorkspaceKey(oldRoot, null);
+    const newKey = resourceWorkspaceKey(workspaceDir, null);
+    declareAgentWorkspaceAccess(logical, { version: 1, id, hostRoot: oldRoot });
+    await store("workspace-files").register(
+      key(oldKey, "MEMORY.md"),
+      row(oldKey, "MEMORY.md", "old"),
+    );
+    declareAgentWorkspaceAccess(logical, { version: 1, id, hostRoot: workspaceDir });
+    await store("workspace-files").register(
+      key(newKey, "MEMORY.md"),
+      row(newKey, "MEMORY.md", "new"),
+    );
+    const history = await listHistoricalMemoryArtifactWrites({ workspaceDir: logical });
+    expect(
+      history
+        .map((entry) => [entry.relativePath, entry.provenance.sessionId])
+        .toSorted((left, right) => String(left[0]).localeCompare(String(right[0]))),
+    ).toEqual([
+      ["MEMORY.md", "new"],
+      ["memory/old/MEMORY.md", "old"],
+    ]);
+  }));
+
+it.each(["replace", "retire"] as const)(
+  "retains a persisted physical root after restart and %s",
+  (mode) =>
+    withStateDirEnv("memory-history-", async ({ stateDir }) => {
+      const workspaceDir = path.join(stateDir, "workspace");
+      const oldRoot = path.join(workspaceDir, "memory", "old");
+      const logical = path.join(stateDir, "logical");
+      const id = `persisted-remap-${stateDir}`;
+      const resourceKey = resourceWorkspaceKey("", id);
+      const oldKey = resourceWorkspaceKey(oldRoot, null);
+      await store("workspace-resource-identities").register(resourceKey, {
+        version: 1,
+        id,
+        hostRoot: oldRoot,
+      });
+      await store("workspace-files").register(
+        key(oldKey, "MEMORY.md"),
+        row(oldKey, "MEMORY.md", "persisted"),
+      );
+      declareAgentWorkspaceAccess(logical, {
+        version: 1,
+        id,
+        hostRoot: mode === "replace" ? workspaceDir : null,
+      });
+      expect(
+        await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null }),
+      ).toEqual([
+        { relativePath: "memory/old/MEMORY.md", provenance: observation("persisted") },
+      ]);
+      expect(await store("workspace-resource-identities").lookup(resourceKey)).toEqual({
+        version: 1,
+        id,
+        hostRoot: oldRoot,
+      });
+    }),
+);

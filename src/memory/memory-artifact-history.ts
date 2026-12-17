@@ -8,7 +8,7 @@ import {
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
-import { resourceWorkspaceKey } from "./memory-artifact-identity.js";
+import { canonicalWorkspaceKey, resourceWorkspaceKey } from "./memory-artifact-identity.js";
 import { normalizeMemoryArtifactRelativePath } from "./memory-artifact-path.js";
 
 type HistoricalProvenance = {
@@ -75,6 +75,25 @@ async function entries(namespace: string, workspaceKey: string, env?: NodeJS.Pro
   });
 }
 
+function resourceIdentity(key: string, value: unknown) {
+  const record = asNullableRecord(value);
+  const hostRoot = record?.hostRoot;
+  if (
+    record?.version !== 1 ||
+    typeof record.id !== "string" ||
+    !record.id.trim() ||
+    record.id.length > 4096 ||
+    record.id.includes("\0") ||
+    resourceWorkspaceKey("", record.id) !== key ||
+    (hostRoot !== undefined &&
+      hostRoot !== null &&
+      (typeof hostRoot !== "string" || !path.isAbsolute(hostRoot) || hostRoot.includes("\0")))
+  ) {
+    return undefined;
+  }
+  return { id: record.id, hostRoot };
+}
+
 export async function listHistoricalMemoryArtifactWrites(params: {
   workspaceDir: string;
   resourceId?: string | null;
@@ -83,7 +102,18 @@ export async function listHistoricalMemoryArtifactWrites(params: {
     const declared = getAgentWorkspaceMemoryResource(params.workspaceDir);
     const currentResources = getAgentWorkspaceMemoryResources();
     const resourcesById = new Map(currentResources.map((resource) => [resource.id, resource]));
+    const identities = new Map(
+      (await historyStore("workspace-resource-identities").entries()).flatMap(({ key, value }) => {
+        const identity = resourceIdentity(key, value);
+        return identity ? [[key, identity] as const] : [];
+      }),
+    );
     const physicalRootsByKey = new Map(currentResources.flatMap((resource) => resource.hostRoots));
+    for (const identity of identities.values()) {
+      if (typeof identity.hostRoot === "string") {
+        physicalRootsByKey.set(canonicalWorkspaceKey(identity.hostRoot), identity.hostRoot);
+      }
+    }
     const resourceId = params.resourceId === undefined ? declared?.id : params.resourceId;
     const resourceKey = resourceId ? resourceWorkspaceKey("", resourceId) : undefined;
     const current = resourceId ? resourcesById.get(resourceId) : undefined;
@@ -113,26 +143,17 @@ export async function listHistoricalMemoryArtifactWrites(params: {
     const legacyKeys = new Set(
       current?.legacyWorkspaceKeys ?? [resourceWorkspaceKey(params.workspaceDir, null)],
     );
-    const physicalKeys = new Set<string>();
     if (resourceKey) {
-      const stored = asNullableRecord(
-        await historyStore("workspace-resource-identities").lookup(resourceKey),
-      );
+      const stored = identities.get(resourceKey);
       const declaredHostRoot = current?.hostRoot;
-      const storedHostRoot =
-        stored?.version === 1 && stored.id === resourceId ? stored.hostRoot : undefined;
+      const storedHostRoot = stored?.hostRoot;
       const physicalRoot = declaredHostRoot === undefined ? storedHostRoot : declaredHostRoot;
-      if (
-        typeof physicalRoot === "string" &&
-        path.isAbsolute(physicalRoot) &&
-        !physicalRoot.includes("\0")
-      ) {
-        physicalKeys.add(resourceWorkspaceKey(physicalRoot, null));
-        targetRoot = resolveIdentityPathViaExistingAncestorSync(physicalRoot);
+      if (typeof physicalRoot === "string") {
+        targetRoot = physicalRoot;
       }
       for (const hostRoot of [declaredHostRoot, storedHostRoot]) {
-        if (typeof hostRoot === "string" && path.isAbsolute(hostRoot) && !hostRoot.includes("\0")) {
-          legacyKeys.add(resourceWorkspaceKey(hostRoot, null));
+        if (typeof hostRoot === "string") {
+          legacyKeys.add(canonicalWorkspaceKey(hostRoot));
         }
       }
       for (const { key, value } of await entries("workspace-resources", resourceKey)) {
@@ -143,7 +164,8 @@ export async function listHistoricalMemoryArtifactWrites(params: {
       }
     }
     for (const key of legacyKeys) {
-      await addLegacySource(key, resourceKey, undefined, !resourceKey || physicalKeys.has(key));
+      const physicalRoot = physicalRootsByKey.get(key);
+      await addLegacySource(key, resourceKey, physicalRoot, !resourceKey || Boolean(physicalRoot));
     }
     if (targetRoot) {
       const localRoots = new Set<string>();
@@ -156,44 +178,31 @@ export async function listHistoricalMemoryArtifactWrites(params: {
           localRoots.add(candidate);
         }
       };
-      addLocalRoots(path.dirname(targetRoot));
+      addLocalRoots(targetRoot);
       const contains = (root: string, target: string) => {
         const relative = path.relative(root, target);
         return (
           !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`)
         );
       };
-      for (const resource of currentResources) {
-        for (const [, root] of resource.hostRoots) {
-          if (contains(targetRoot, root) || contains(root, targetRoot)) {
-            addLocalRoots(root);
-          }
+      for (const root of physicalRootsByKey.values()) {
+        if (contains(targetRoot, root) || contains(root, targetRoot)) {
+          addLocalRoots(root);
         }
       }
-      const identities = new Map(
-        (await historyStore("workspace-resource-identities").entries()).map(({ key, value }) => [
-          key,
-          value,
-        ]),
-      );
       for (const resource of currentResources) {
         if (resource.hostRoot !== undefined) {
-          identities.set(resourceWorkspaceKey("", resource.id), resource);
+          identities.set(resourceWorkspaceKey("", resource.id), {
+            id: resource.id,
+            hostRoot: resource.hostRoot,
+          });
         }
       }
-      for (const [key, value] of identities) {
-        const record = asNullableRecord(value);
-        if (
-          record?.version !== 1 ||
-          typeof record.id !== "string" ||
-          resourceWorkspaceKey("", record.id) !== key ||
-          typeof record.hostRoot !== "string" ||
-          !path.isAbsolute(record.hostRoot) ||
-          record.hostRoot.includes("\0")
-        ) {
+      for (const [key, record] of identities) {
+        if (typeof record.hostRoot !== "string") {
           continue;
         }
-        const physicalRoot = resolveIdentityPathViaExistingAncestorSync(record.hostRoot);
+        const physicalRoot = record.hostRoot;
         if (!contains(targetRoot, physicalRoot) && !contains(physicalRoot, targetRoot)) {
           continue;
         }
@@ -207,11 +216,12 @@ export async function listHistoricalMemoryArtifactWrites(params: {
           }
         }
         for (const sourceKey of legacyWorkspaceKeys) {
-          await addLegacySource(sourceKey, key, physicalRootsByKey.get(sourceKey) ?? physicalRoot);
+          const legacyRoot = physicalRootsByKey.get(sourceKey);
+          await addLegacySource(sourceKey, key, legacyRoot ?? physicalRoot, Boolean(legacyRoot));
         }
       }
       for (const physicalRoot of localRoots) {
-        const key = resourceWorkspaceKey(physicalRoot, null);
+        const key = canonicalWorkspaceKey(physicalRoot);
         await addLegacySource(key, undefined, physicalRoot, true);
       }
     }
