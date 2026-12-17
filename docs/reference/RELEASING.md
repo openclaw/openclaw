@@ -113,7 +113,7 @@ and evidence interpretation.
 
 Repository write, organization membership, branch-policy reads, CI bypass,
 environment approval, and production deployment are separate authorities.
-Unavailable [prior-CI exceptions](/reference/scripts/prior-ci) neither block all
+Unavailable [prior-CI exceptions](https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/prior-ci.md) neither block all
 release work nor imply unavailable environment approval; MAINTAIN/CI bypass
 does not authorize approval/deployment.
 

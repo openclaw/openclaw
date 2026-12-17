@@ -1877,19 +1877,7 @@
           "group": "專案與貢獻",
           "pages": [
             "zh-TW/reference/credits",
-            "zh-TW/reference/pull-request-review-flow",
-            {
-              "group": "維護者指令碼",
-              "pages": [
-                "zh-TW/reference/scripts/pr-preparation",
-                "zh-TW/reference/scripts/pr-tooling",
-                "zh-TW/reference/scripts/remote-gates",
-                "zh-TW/reference/scripts/github-transport",
-                "zh-TW/reference/scripts/prior-ci",
-                "zh-TW/reference/scripts/merge-admission",
-                "zh-TW/reference/scripts/merge-recovery"
-              ]
-            }
+            "zh-TW/reference/pull-request-review-flow"
           ]
         }
       ]

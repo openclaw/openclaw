@@ -340,12 +340,16 @@ it("delivers batched WebSocket metrics without allocating diagnostic events and 
   }
 });
 
-it("retires registry snapshots with the trusted exporter capability", () => {
+it("retires cleanup and registry snapshots with the trusted exporter capability", () => {
   const { lease, diagnostics } = createExporterDiagnostics();
   try {
+    const cleanup = diagnostics.collectAgentCleanupMetrics?.();
+    expect(cleanup?.read()?.steps).toHaveLength(11);
     const collector = diagnostics.collectAgentRunRegistryMetrics?.();
     expect(collector?.read()?.contexts).toEqual(expect.any(Number));
     lease.revoke();
+    expect(cleanup?.read()).toBeUndefined();
+    expect(() => diagnostics.collectAgentCleanupMetrics?.()).toThrow(/no longer active/);
     expect(collector?.read()).toBeUndefined();
     expect(() => diagnostics.collectAgentRunRegistryMetrics?.()).toThrow(/no longer active/);
   } finally {

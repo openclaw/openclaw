@@ -70,6 +70,8 @@ Complete enumeration and the matching operator-wide `resolve` flow use `operator
 
 Human output shows the approval kind, agent/session attribution, request age, time until expiry, a shortened command or summary, and a shell-neutral `id64_<base64url>` id token. A `Full request text` block always follows the compact table with every complete token and a losslessly escaped request, so terminal-width shortening cannot hide a suffix or the token needed for resolution. Copy the complete token into `resolve`. Unsafe terminal characters in other fields are shown as visible Unicode escapes. JSON output returns normalized entries under `approvals`, preserving the original raw `id`, `summary`, `createdAtMs`, and `expiresAtMs` for scripts; raw ids remain accepted by `resolve` unless they use the reserved `id64_` display-token prefix.
 
+System-agent configuration descriptions preserve their existing JSON escapes in both displays, so a Windows command path or escaped control character keeps the same meaning as the Gateway's approval record. Raw terminal control characters remain visibly escaped.
+
 If a supplied `id64_` value matches both a literal raw id and the decoded display token for another approval, the CLI rejects it as ambiguous instead of risking resolution of the wrong request.
 
 Resolve one approval by its full id:
