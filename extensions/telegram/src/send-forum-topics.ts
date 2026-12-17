@@ -85,6 +85,9 @@ async function recordPrivateTopicRename(
   });
 }
 
+const TOPIC_WRITE_WARNING =
+  "Change applied. Local state may be stale. Check the topic in Telegram before retrying.";
+
 export async function editForumTopicTelegram(
   chatIdInput: string | number,
   messageThreadIdInput: string | number,
@@ -95,6 +98,7 @@ export async function editForumTopicTelegram(
   messageThreadId: number;
   name?: string;
   iconCustomEmojiId?: string;
+  warning?: string;
 }> {
   const trimmedName = opts.name?.trim();
   if (opts.name !== undefined && !trimmedName) {
@@ -153,19 +157,31 @@ export async function editForumTopicTelegram(
         ? { iconCustomEmojiId: trimmedIconCustomEmojiId }
         : {}),
     };
-    await updateTopicMetadata(chatId, messageThreadId, changes, topicScope(context, chatId)).catch(
-      (err: unknown) => {
-        logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
-      },
-    );
+    let warning: string | undefined;
+    await updateTopicMetadata(
+      chatId,
+      messageThreadId,
+      changes,
+      topicScope(context, chatId),
+    ).catch((err: unknown) => {
+      warning = TOPIC_WRITE_WARNING;
+      logVerbose(`telegram: topic metadata persistence failed after edit: ${String(err)}`);
+    });
     if (trimmedName && resolveTelegramTargetChatType(chatId) === "direct") {
       await recordPrivateTopicRename(context, chatId, messageThreadId, trimmedName).catch(
         (err: unknown) => {
+          warning = TOPIC_WRITE_WARNING;
           logVerbose(`telegram: topic session title persistence failed after edit: ${String(err)}`);
         },
       );
     }
-    return { ok: true as const, chatId, messageThreadId, ...changes };
+    return {
+      ok: true as const,
+      chatId,
+      messageThreadId,
+      ...changes,
+      ...(warning ? { warning } : {}),
+    };
   });
 }
 
@@ -174,7 +190,7 @@ export async function renameForumTopicTelegram(
   messageThreadIdInput: string | number,
   name: string,
   opts: TelegramMessageActionOpts,
-): Promise<{ ok: true; chatId: string; messageThreadId: number; name: string }> {
+): Promise<{ ok: true; chatId: string; messageThreadId: number; name: string; warning?: string }> {
   const result = await editForumTopicTelegram(chatIdInput, messageThreadIdInput, {
     ...opts,
     name,
@@ -184,6 +200,7 @@ export async function renameForumTopicTelegram(
     chatId: result.chatId,
     messageThreadId: result.messageThreadId,
     name: result.name ?? name.trim(),
+    ...(result.warning ? { warning: result.warning } : {}),
   };
 }
 

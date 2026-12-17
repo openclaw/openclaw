@@ -35,6 +35,7 @@ import {
   editMessageTelegram,
   pinMessageTelegram,
   reactMessageTelegram,
+  renameForumTopicTelegram,
   resetTelegramClientOptionsCacheForTests,
   sendLocationTelegram,
   sendMessageTelegram,
@@ -760,7 +761,7 @@ describe("Telegram physical send acceptance over HTTP", () => {
     });
   });
 
-  it.each(["accepted", "already applied", "plugin binding", "session binding"])(
+  it.each(["accepted", "already applied", "session write failure", "plugin binding", "session binding"])(
     "records a private rename only in a dedicated topic session (%s)",
     async (mode) => {
       await withOpenClawTestState({ prefix: "telegram-topic-rename-" }, async () => {
@@ -821,7 +822,28 @@ describe("Telegram physical send acceptance over HTTP", () => {
             unregisterSessionBindingAdapter({ channel: "telegram", accountId: "alerts", adapter });
           });
         }
-        await editForumTopicTelegram("123", 77, { ...opts, name: "Invoices" });
+        if (mode === "session write failure") {
+          const store = await import("openclaw/plugin-sdk/session-store-runtime");
+          const write = vi.spyOn(store, "recordSessionMetaFromInbound")
+            .mockRejectedValueOnce(new Error("session store unavailable"));
+          try {
+            const changed = await renameForumTopicTelegram("123", 77, "Invoices", opts);
+            expect(write).toHaveBeenCalledOnce();
+            expect(changed).toMatchObject({
+              ok: true,
+              name: "Invoices",
+              warning: expect.stringContaining("Check the topic in Telegram before retrying"),
+            });
+            expect(requests.map(({ method }) => method)).toEqual(["editForumTopic"]);
+            expect(await getSessionEntryAsync(scope("alerts", 77))).toEqual(before);
+          } finally {
+            write.mockRestore();
+          }
+          // An operator confirmed the current Telegram name before repeating the edit.
+          rejections.push("Bad Request: TOPIC_NOT_MODIFIED");
+        }
+        const edited = await editForumTopicTelegram("123", 77, { ...opts, name: "Invoices" });
+        expect(edited.warning).toBeUndefined();
         const saved = await getSessionEntryAsync(scope("alerts", 77));
         if (mode === "session binding") {
           expect(saved).toEqual(before);

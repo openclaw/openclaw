@@ -297,6 +297,10 @@ openclaw message emoji list --channel telegram --channel-id=-1001 --topic-icons 
 openclaw message thread edit --channel telegram --target=-1001:topic:23 --icon-custom-emoji-id ""
 ```
 
+If Telegram accepts a rename but OpenClaw warns that local state may be stale,
+check the name in Telegram. Once storage is available, repeat the same edit only
+if the name still matches. This refreshes the saved title without undoing a later rename.
+
 Use a returned icon identifier with `--icon-custom-emoji-id` on create or edit.
 Icon lookup requires reactions and either topic creation or editing to be enabled.
 General supports renaming only. Channel inbox topics support replies only.
