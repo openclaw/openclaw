@@ -66,7 +66,11 @@ type DiscordProviderDeliveryInfo = ReplyDispatchRuntimeInfo & {
 };
 
 export async function processDiscordMessage(ctx: DiscordMessagePreflightContext) {
-  if (!ctx.isGuildMessage || ctx.historyLimit <= 0 || ctx.inboundEventKind !== "user_request") {
+  if (
+    !ctx.isGuildMessage ||
+    ctx.inboundEventKind !== "user_request" ||
+    (ctx.historyLimit <= 0 && !resolveDiscordReferencedReplyMessage(ctx.message))
+  ) {
     return await processDiscordMessageWithHistory(ctx);
   }
   const historyEdits = createDiscordHistoryEditWindow(ctx.client, ctx.messageChannelId);
@@ -172,12 +176,7 @@ async function processDiscordMessageWithHistory(
     (!referenceChannel || referenceChannel === messageChannelId) &&
     referenced.id === ctxPayload.ReplyToId &&
     referenceAuthor
-      ? {
-          id: referenced.id,
-          authorId: referenceAuthor.id,
-          editedTimestamp: referenced.rawData.edited_timestamp,
-          timestamp: referenced.rawData.timestamp,
-        }
+      ? referenced
       : undefined;
   let deliverTarget = replyPlan.deliverTarget;
   const sourceReplyReference = replyPlan.replyReference;

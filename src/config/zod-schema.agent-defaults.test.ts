@@ -129,6 +129,34 @@ describe("agent defaults schema", () => {
     );
   });
 
+  it("validates contextHandoff byte-size and windowShare defaults", () => {
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: "256kb", windowShare: 0.25 },
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: 0 },
+      }).success,
+    ).toBe(true);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { maxBytes: String(Number.MAX_SAFE_INTEGER + 1) },
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { windowShare: 0 },
+      }).success,
+    ).toBe(false);
+    expect(
+      AgentDefaultsSchema.safeParse({
+        contextHandoff: { windowShare: 1.1 },
+      }).success,
+    ).toBe(false);
+  });
+
   it("rejects unsafe byte-size strings in compaction defaults", () => {
     const unsafe = String(Number.MAX_SAFE_INTEGER + 1);
     for (const compaction of [

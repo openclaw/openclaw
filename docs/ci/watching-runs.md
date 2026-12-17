@@ -240,7 +240,7 @@ failures follow the
 [failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures):
 matching signatures provide attribution; a job-name-only match still requires
 comparing the failed tests with the main run. The table does not waive a gate.
-See [failed CI test selection](/reference/scripts/pr-tooling#rerun-failed-ci-tests)
+See [failed CI test selection](https://github.com/openclaw/openclaw/blob/main/contributing/reference/scripts/pr-tooling.md#rerun-failed-ci-tests)
 for run targets, non-Vitest jobs, and options.
 
 ### Recover an existing PR run first

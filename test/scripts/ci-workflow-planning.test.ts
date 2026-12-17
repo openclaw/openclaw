@@ -193,6 +193,83 @@ function successfulNativeSetup() {
 }
 
 describe("PostgreSQL conformance selection", () => {
+  it.each([
+    "src/gateway/server.plugin-reload-product-fixture.test-support.ts",
+    "src/gateway/server.plugin-reload-send-continuation.product.test-support.ts",
+  ])("keeps private reload fixture changes out of PostgreSQL: %s", (helper) => {
+    const reloadTargets = ["src/gateway/server.plugin-reload-send-continuation.product.test.ts"];
+    if (helper.endsWith("server.plugin-reload-product-fixture.test-support.ts")) {
+      reloadTargets.push("src/gateway/server.plugin-reload-send-revocation.product.test.ts");
+    }
+    const result = runBundledManifest({
+      historicalCompatibility: false,
+      eventName: "pull_request",
+      changedPaths: [helper],
+      selectedTestTargets: reloadTargets,
+      nodeTestShards: [
+        {
+          checkName: "checks-node-reload-fixture",
+          shardName: "reload-fixture",
+          configs: ["test/vitest/vitest.gateway-server.config.ts"],
+          includePatterns: reloadTargets,
+          runner: "ubuntu-24.04",
+          requiresDist: false,
+        },
+      ],
+      targetFiles: ["scripts/test-database-conformance.mjs"],
+      changedPlannerDependencies: [
+        "scripts/lib/postgres-conformance-shards.mts",
+        "scripts/lib/changed-path-facts.mjs",
+      ],
+    });
+    const rows = readJsonOutput(result.outputs, "checks_node_core_nondist_matrix").include;
+    const row = expectDefined(
+      rows.find(
+        (candidate: { check_name: string }) =>
+          candidate.check_name === "checks-node-reload-fixture",
+      ),
+      "reload fixture row",
+    );
+    expect(resolveSelectedUiIncludes(row.groups_gzip_base64).flat()).toEqual(reloadTargets);
+    expect(result.outputs.run_postgres_conformance).toBe("false");
+  });
+
+  it.each<{ label: string; options: Partial<Parameters<typeof runCiManifestFixture>[0]> }>([
+    { label: "empty selection", options: { selectedTestTargets: [] } },
+    { label: "missing selection", options: { runNode: false } },
+    { label: "missing classifier", options: { changedPlannerDependencies: [] } },
+    { label: "unresolved target", options: { selectedTestTargets: ["src/unresolved.ts"] } },
+    {
+      label: "PostgreSQL owner",
+      options: { selectedTestTargets: ["src/gateway/reload.postgres.test.ts"] },
+    },
+    {
+      label: "mixed runtime change",
+      options: {
+        changedPaths: [
+          "src/gateway/server.plugin-reload-product-fixture.test-support.ts",
+          "src/infra/database-engine/open.ts",
+        ],
+      },
+    },
+    { label: "schedule", options: { eventName: "schedule" } },
+    { label: "release", options: { eventName: "workflow_dispatch", releaseGate: true } },
+    { label: "full UI", options: { scopeEnv: { OPENCLAW_CI_FULL: "1" } } },
+  ])("retains private reload PostgreSQL admission for $label", ({ options }) => {
+    const result = runBundledManifest({
+      eventName: "pull_request",
+      changedPaths: ["src/gateway/server.plugin-reload-product-fixture.test-support.ts"],
+      selectedTestTargets: ["src/gateway/server.plugin-reload-send-continuation.product.test.ts"],
+      targetFiles: ["scripts/test-database-conformance.mjs"],
+      changedPlannerDependencies: [
+        "scripts/lib/postgres-conformance-shards.mts",
+        "scripts/lib/changed-path-facts.mjs",
+      ],
+      ...options,
+    });
+    expect(result.outputs.run_postgres_conformance).toBe("true");
+  });
+
   it("lets every PR conformance row run in parallel under the existing aggregate gate", () => {
     const workflow = readCiWorkflow();
     const job = workflow.jobs["postgres-conformance"];
@@ -13659,6 +13736,7 @@ describe("ci workflow guards", () => {
   it.each([
     "src/agents/filesystem-tools-output-contract.test.ts",
     "test/scripts/pr-orphan-refs.test.ts",
+    "test/scripts/shrink-ratchet.test.ts",
   ])("provisions ripgrep for %s without provisioning unrelated rows", (contract) => {
     const unrelated = "src/agents/run-wait.test.ts";
     const selections = [{ targets: [contract] }, { includePatterns: [unrelated] }];
@@ -14574,6 +14652,10 @@ describe("shared test-source check execution", () => {
       ],
       graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
     },
+    {
+      changedPaths: ["scripts/lib/ci-test-native-bun-qualification.json"],
+      graphs: ["scripts", "test-root-tooling", "test-root-scripts", "test-root-other"],
+    },
   ])("selects compiler consumers for $changedPaths", ({ changedPaths, graphs }) => {
     const manifest = runManifest(changedPaths, graphs);
     expect(manifest.status, manifest.output).toBe(0);
@@ -14593,6 +14675,10 @@ describe("shared test-source check execution", () => {
     const guardTasks = (candidates: { task: string }[]) =>
       candidates.filter(({ task }) => !["prod-types", "test-types", "lint"].includes(task));
     expect(guardTasks(rows)).toEqual(guardTasks(input.checkMatrix.include));
+    if (changedPaths.includes("scripts/lib/ci-test-native-bun-qualification.json")) {
+      expect(readJsonOutput(manifest.checkPlanOutputs, "core_type_matrix").include).toEqual([]);
+      expect(rows.some(({ task }: { task: string }) => task === "prod-types")).toBe(false);
+    }
     expect(manifest.outputs.run_baseline_ratchets).toBe("true");
     expect(manifest.outputs.run_pr_madge_import_cycles).toBe("true");
     expect(manifest.outputs.run_pr_kysely_guardrails).toBe("true");
@@ -14615,6 +14701,8 @@ describe("shared test-source check execution", () => {
     ["src/shared.test-support.d.ts"],
     ["src/shared.test-support.ts", "tsconfig.json"],
     ["scripts/lib/planner.d.mts"],
+    ["scripts/lib/unowned.json"],
+    ["scripts/lib/ci-test-native-bun-qualification.json", "tsconfig.json"],
     ["scripts/lib/planner.mts", "tsconfig.json"],
     ["scripts/lib/planner.mjs"],
     ["scripts/lib/planner.mts"],
@@ -14644,12 +14732,11 @@ describe("shared test-source check execution", () => {
     ).toBe(true);
   });
 
-  it("preserves full checks when full extension lint is forced", () => {
-    const manifest = runManifest(
-      ["scripts/lib/ci-node-test-inventory.mts", "test/scripts/ci-node-test-volume.test.ts"],
-      undefined,
-      true,
-    );
+  it.each([
+    ["scripts/lib/ci-node-test-inventory.mts", "test/scripts/ci-node-test-volume.test.ts"],
+    ["scripts/lib/ci-test-native-bun-qualification.json"],
+  ])("preserves full checks when full extension lint is forced for %j", (...changedPaths) => {
+    const manifest = runManifest(changedPaths, undefined, true);
     expect(manifest.status, manifest.output).toBe(0);
     const input = readJsonOutput(manifest.outputs, "check_plan_input_json");
     expect(input.preserveFullChecks).toBe(true);

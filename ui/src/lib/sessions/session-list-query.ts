@@ -17,6 +17,7 @@ import {
   normalizeAgentId,
   areUiSessionKeysEquivalent,
   isSubagentSessionKey,
+  normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
 } from "./session-key.ts";
 import {
@@ -137,7 +138,7 @@ export function canApplySessionListSnapshot(
   const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
   let covered = false;
   for (const snapshot of snapshots) {
-    const parsedSnapshot = parseSessionChangedEvent(snapshot);
+    const parsedSnapshot = snapshot === payload ? parsed : parseSessionChangedEvent(snapshot);
     if (!parsedSnapshot) {
       return false;
     }
@@ -153,10 +154,6 @@ export function canApplySessionListSnapshot(
     if (ownerExecutionChanged) {
       return false;
     }
-    let existing =
-      result.sessions.find(
-        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
-      ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
       if (snapshot === payload) {
@@ -168,19 +165,30 @@ export function canApplySessionListSnapshot(
           !Array.isArray(source.childOwnerSessionKeys) ||
           (children !== undefined && !Array.isArray(children)) ||
           (source.isMain === true && children === undefined) ||
-          (children ?? []).length !== result.sessions.length ||
-          !result.sessions.every((row) =>
-            (children ?? []).some(
-              (key) => typeof key === "string" && areUiSessionKeysEquivalent(row.key, key),
-            ),
-          )
+          (children ?? []).length !== result.sessions.length
         ) {
           return false;
+        }
+        // Keep the raw length check above. Aliases can collapse to one lookup key.
+        const childKeys = new Set<string>();
+        for (const key of children ?? []) {
+          if (typeof key === "string" && key.trim()) {
+            childKeys.add(normalizeDefaultMainSessionAliasForUi(key));
+          }
+        }
+        for (const row of result.sessions) {
+          if (!childKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))) {
+            return false;
+          }
         }
       }
       covered = true;
       continue;
     }
+    let existing =
+      result.sessions.find(
+        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
+      ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
@@ -384,15 +392,27 @@ function crossesSharedSessionWindow(
   next: GatewaySessionRow,
   windowSize: number,
 ): boolean {
-  return (
-    next.updatedAt !== existing.updatedAt &&
-    result.hasMore !== false &&
-    result.sessions.length > windowSize &&
-    result.sessions.filter((row) => compareSessionRowsByUpdatedAt(row, existing) <= 0).length >
-      windowSize &&
-    result.sessions.filter((row) => compareSessionRowsByUpdatedAt(row, next) <= 0).length <
-      windowSize
-  );
+  if (
+    next.updatedAt === existing.updatedAt ||
+    result.hasMore === false ||
+    result.sessions.length <= windowSize
+  ) {
+    return false;
+  }
+  const rankUpperBound = (target: GatewaySessionRow) => {
+    let rank = result.sessions.length;
+    for (const row of result.sessions) {
+      if (compareSessionRowsByUpdatedAt(row, target) <= 0) {
+        continue;
+      }
+      rank -= 1;
+      if (rank < windowSize) {
+        break;
+      }
+    }
+    return rank;
+  };
+  return rankUpperBound(existing) > windowSize && rankUpperBound(next) < windowSize;
 }
 
 export function isForegroundReplacement(options: SessionRefreshOptions): boolean {
