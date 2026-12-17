@@ -144,8 +144,15 @@ export const operations = {
   search: (
     s: Storage,
     a: Access,
-    { minScore, ...input }: In<Storage["search"]> & { minScore?: number },
-  ) => s.search(input, a, minScore),
+    {
+      minScore,
+      includeMatchOffset,
+      ...input
+    }: In<Storage["search"]> & {
+      minScore?: number;
+      includeMatchOffset?: boolean;
+    },
+  ) => s.search(input, a, minScore, includeMatchOffset),
   lookup: (s: Storage, a: Access, input: In<Storage["lookup"]>) => s.lookup(input, a),
   evidenceRead: (
     s: Storage,

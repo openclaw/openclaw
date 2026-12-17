@@ -1,19 +1,14 @@
 import {
   bindsClaudeThinkingPrefix,
-  CLAUDE_FABLE_5_THINKING_PROFILE,
-  CLAUDE_HAIKU_55_THINKING_PROFILE,
-  CLAUDE_OPUS_55_THINKING_PROFILE,
-  CLAUDE_SONNET_55_THINKING_PROFILE,
   rejectsClaudeAssistantPrefill,
   requiresClaudeDefaultSampling,
   requiresClaudeMandatoryAdaptiveThinking,
   resolveClaudeFable5ModelIdentity,
+  resolveClaudeMessagesThinkingProfile,
   resolveClaudeHaiku55ModelIdentity,
   resolveClaudeModelIdentity,
   resolveClaudeNativeThinkingLevelMap,
-  resolveClaudeOpus55ModelIdentity,
   resolveClaudeOpus5ModelIdentity,
-  resolveClaudeSonnet55ModelIdentity,
   resolveClaudeSonnet5ModelIdentity,
   supportsClaudeNativeMaxEffort,
   supportsClaudeNativeXhighEffort,
@@ -27,7 +22,6 @@ import type {
   Context,
   Model,
   ModelRequestHeaders,
-  ModelThinkingLevel,
   SimpleStreamOptions,
   StopReason,
 } from "../types.js";
@@ -219,25 +213,19 @@ export function resolveAnthropicThinkingEffort(
   model: Model<"anthropic-messages">,
   level: SimpleStreamOptions["reasoning"],
 ): AnthropicEffort {
-  const requestedLevel: ModelThinkingLevel | undefined =
-    level ??
-    (resolveClaudeHaiku55ModelIdentity(model)
-      ? CLAUDE_HAIKU_55_THINKING_PROFILE.defaultLevel
-      : resolveClaudeOpus55ModelIdentity(model)
-        ? CLAUDE_OPUS_55_THINKING_PROFILE.defaultLevel
-        : resolveClaudeSonnet55ModelIdentity(model)
-          ? CLAUDE_SONNET_55_THINKING_PROFILE.defaultLevel
-          : resolveClaudeFable5ModelIdentity(model)
-            ? CLAUDE_FABLE_5_THINKING_PROFILE.defaultLevel
-            : undefined);
   const thinkingLevelMap = resolveClaudeNativeThinkingLevelMap(model);
+  const requestedLevel = level ?? resolveClaudeMessagesThinkingProfile(model)?.defaultLevel;
+  // The implicit Messages fallback applies even without a catalog reasoning
+  // ladder. Honor its remaps and exclusions without lowering unmapped defaults.
   const clampModel = {
     ...model,
-    ...(typeof model.params?.canonicalModelId === "string" ? { reasoning: true } : {}),
+    ...(requestedLevel === undefined || typeof model.params?.canonicalModelId === "string"
+      ? { reasoning: true }
+      : {}),
     ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
   };
-  const resolvedLevel = requestedLevel ? clampThinkingLevel(clampModel, requestedLevel) : undefined;
-  const mapped = resolvedLevel ? thinkingLevelMap?.[resolvedLevel] : undefined;
+  const resolvedLevel = clampThinkingLevel(clampModel, requestedLevel ?? "high");
+  const mapped = thinkingLevelMap?.[resolvedLevel];
   if (typeof mapped === "string") {
     return mapped as AnthropicEffort;
   }
