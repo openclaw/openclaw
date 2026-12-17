@@ -287,9 +287,11 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
       }
       const available = 4 * 1024 ** 3 + (mode === "small" ? 1 : 24) * 1024 ** 2;
       const stats = fsSync.statfsSync(repo);
+      // Shared admission reads statfsSync; zero-byte admission awaits fs.promises.statfs.
       vi.spyOn(fsSync, "statfsSync").mockReturnValue(
         createWorktreeCapacityStatfs(stats, available),
       );
+      vi.spyOn(fs, "statfs").mockResolvedValue(createWorktreeCapacityStatfs(stats, available));
       const result = restoreId
         ? service.restore({ id: restoreId })
         : service.create({ repoRoot: repo, name: "limited", baseRef: "HEAD" });
@@ -322,6 +324,31 @@ describe("ManagedWorktreeService filesystem acceleration", () => {
           ),
         ).toBe(false);
       }
+    },
+  );
+
+  it.each([
+    ["just above", 4096, true],
+    ["just below", -4096, false],
+  ] as const)(
+    "applies the safety reserve to a snapshot create %s it",
+    async (_label, offset, admitted) => {
+      await service.create({ repoRoot: repo, name: "seed", baseRef: "HEAD" });
+      const reserve = capacity.WORKTREE_SETUP_HEADROOM_BYTES;
+      const stats = fsSync.statfsSync(repo);
+      const statfs = vi
+        .spyOn(fs, "statfs")
+        .mockResolvedValue(createWorktreeCapacityStatfs(stats, reserve + offset));
+      const result = service.create({ repoRoot: repo, name: "limited", baseRef: "HEAD" });
+      if (admitted) {
+        const created = await result;
+        expect(await git(created.path, "status", "--porcelain")).toBe("");
+        expect(backend.cloneTemplate).toHaveBeenCalledTimes(2);
+      } else {
+        await expect(result).rejects.toThrow(/Insufficient disk space.*safety reserve/i);
+        expect(await git(repo, "branch", "--list", "openclaw/limited")).toBe("");
+      }
+      expect(statfs).toHaveBeenCalled();
     },
   );
 
