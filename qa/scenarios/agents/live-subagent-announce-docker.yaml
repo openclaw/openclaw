@@ -11,7 +11,7 @@ scenario:
   successCriteria:
     - The parent session receives the subagent announcement.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-subagent-announce-docker.sh
   execution:

@@ -13,7 +13,7 @@ scenario:
     - The selected models complete against their real providers with profile credentials.
     - Responses requests that carry tools produce a tool call.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-models-docker.sh
     - src/agents/models.profiles.live.test.ts

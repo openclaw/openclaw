@@ -14,7 +14,7 @@ scenario:
     - Agent turns, tool replay and compaction complete against the configured providers.
     - Every enabled live file in the shard executes.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-shard.mts
     - src/agents/agent-mcp-style.cache.live.test.ts

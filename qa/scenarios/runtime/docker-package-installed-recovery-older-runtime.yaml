@@ -14,7 +14,7 @@ scenario:
     - No sensitive helper file remains after recovery.
   docsRefs:
     - docs/install/updating.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
   codeRefs:
     - scripts/e2e/upgrade-survivor-docker.sh
     - scripts/e2e/lib/upgrade-survivor/installed-recovery.sh

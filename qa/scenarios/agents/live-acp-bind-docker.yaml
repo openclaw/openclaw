@@ -11,7 +11,7 @@ scenario:
   successCriteria:
     - Every selected ACP agent binds and replies.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-acp-bind-docker.sh
   execution:

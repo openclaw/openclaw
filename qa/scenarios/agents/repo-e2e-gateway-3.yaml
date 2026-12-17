@@ -12,7 +12,7 @@ scenario:
   successCriteria:
     - Every Gateway end-to-end test in the shard passes against the prebuilt candidate.
   docsRefs:
-    - docs/help/testing/suites.md
+    - contributing/help/testing/suites.md
   codeRefs:
     - test/vitest/vitest.e2e.config.ts
   execution:

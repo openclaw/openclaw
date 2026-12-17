@@ -13,7 +13,7 @@ scenario:
     - Code Mode, node execution, goal resume, knowledge and research workflows complete.
     - Every enabled live file in the shard executes.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-shard.mts
     - test/agent-exec-code-mode.live.test.ts

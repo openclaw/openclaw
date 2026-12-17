@@ -13,7 +13,7 @@ scenario:
     - The Gateway completes a turn for every selected model that has credentials.
     - Tool probes return the expected evidence through the Gateway.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-shard.mts
     - src/gateway/gateway-models.profiles.live.test.ts

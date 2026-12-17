@@ -15,7 +15,7 @@ scenario:
     - Plugin enablement and other user choices are unchanged after repair.
   docsRefs:
     - docs/cli/update.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
   codeRefs:
     - scripts/e2e/update-corrupt-plugin-docker.sh
     - scripts/e2e/lib/plugin-update/corrupt-update-scenario.sh

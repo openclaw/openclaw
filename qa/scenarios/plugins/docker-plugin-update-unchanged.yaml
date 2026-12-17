@@ -14,7 +14,7 @@ scenario:
     - The packaged CLI completes the capability consent probe against the candidate.
   docsRefs:
     - docs/cli/plugins.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
   codeRefs:
     - scripts/e2e/plugin-update-unchanged-docker.sh
     - scripts/e2e/lib/plugin-update/unchanged-scenario.sh

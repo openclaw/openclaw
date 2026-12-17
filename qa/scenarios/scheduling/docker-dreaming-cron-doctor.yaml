@@ -15,7 +15,7 @@ scenario:
     - The Gateway keeps the canonical dreaming job after startup.
   docsRefs:
     - docs/concepts/dreaming.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
   codeRefs:
     - scripts/e2e/upgrade-survivor-docker.sh
     - scripts/e2e/lib/upgrade-survivor/dreaming-cron.mjs

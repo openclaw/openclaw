@@ -15,7 +15,7 @@ scenario:
     - The updated candidate completes a second hop to a later package.
   docsRefs:
     - docs/cli/update.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
   codeRefs:
     - scripts/e2e/update-first-hop-compat-docker.sh
     - scripts/e2e/lib/update-first-hop-package-fixtures.mjs

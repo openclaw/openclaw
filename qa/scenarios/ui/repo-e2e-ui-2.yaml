@@ -11,7 +11,7 @@ scenario:
   successCriteria:
     - Every Control UI browser test in the shard passes against the prebuilt candidate.
   docsRefs:
-    - docs/help/testing/suites.md
+    - contributing/help/testing/suites.md
   codeRefs:
     - test/vitest/vitest.ui-e2e.config.ts
   execution:

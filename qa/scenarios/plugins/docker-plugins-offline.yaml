@@ -16,7 +16,7 @@ scenario:
     - A Claude bundle can be enabled and inspected, and an installed plugin is visible after an explicit restart.
   docsRefs:
     - docs/cli/plugins.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
   codeRefs:
     - scripts/e2e/plugins-docker.sh
     - scripts/e2e/lib/plugins/sweep.sh

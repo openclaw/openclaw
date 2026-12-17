@@ -14,7 +14,7 @@ scenario:
     - The Gateway completes meaningful prompts for the selected models with available credentials.
     - Exec and read tool probes return the expected evidence.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-gateway-models-docker.sh
     - src/gateway/gateway-models.profiles.live.test.ts

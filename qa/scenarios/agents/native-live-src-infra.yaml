@@ -12,7 +12,7 @@ scenario:
     - A session event wakes the agent and completes a real turn.
     - The configured external services are reachable.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-shard.mts
     - src/cli/update-cli/update-command-node-runtime.live.test.ts

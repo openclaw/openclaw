@@ -11,7 +11,7 @@ scenario:
   successCriteria:
     - The Gateway completes a turn and tool probes for the selected models.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-gateway-models-docker.sh
   execution:

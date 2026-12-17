@@ -12,7 +12,7 @@ scenario:
   successCriteria:
     - The selected provider returns generated audio when credentials are available.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-shard.mts
     - extensions/music-generation-providers.live.test.ts

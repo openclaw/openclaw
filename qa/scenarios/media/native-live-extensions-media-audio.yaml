@@ -11,7 +11,7 @@ scenario:
   successCriteria:
     - Each speech provider with credentials returns generated audio.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-shard.mts
     - extensions/minimax/minimax.live.test.ts

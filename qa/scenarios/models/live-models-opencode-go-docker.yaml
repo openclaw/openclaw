@@ -11,7 +11,7 @@ scenario:
   successCriteria:
     - Each selected model returns a completion.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-models-docker.sh
   execution:

@@ -12,7 +12,7 @@ scenario:
   successCriteria:
     - Each enabled backend completes Gateway turns with real credentials.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-shard.mts
     - src/gateway/gateway-acp-bind.live.test.ts

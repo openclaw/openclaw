@@ -13,7 +13,7 @@ scenario:
     - Gateway cron, steering, sharing and transcript workflows complete with real turns.
     - Every enabled live file in the shard executes.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-shard.mts
     - src/gateway/android-node.capabilities.live.test.ts

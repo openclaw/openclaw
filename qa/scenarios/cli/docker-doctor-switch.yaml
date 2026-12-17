@@ -16,7 +16,7 @@ scenario:
     - A configured gateway wrapper survives reinstall and repair, then disappears when it is cleared.
   docsRefs:
     - docs/cli/doctor.md
-    - docs/help/testing-updates-plugins.md
+    - contributing/help/testing-updates-plugins.md
   codeRefs:
     - scripts/e2e/doctor-install-switch-docker.sh
     - scripts/e2e/lib/doctor-install-switch/scenario.sh

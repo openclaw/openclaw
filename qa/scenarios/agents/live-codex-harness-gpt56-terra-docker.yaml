@@ -11,7 +11,7 @@ scenario:
   successCriteria:
     - The Codex harness completes its live probes for every selected target.
   docsRefs:
-    - docs/help/testing/live-workflows.md
+    - contributing/help/testing/live-workflows.md
   codeRefs:
     - scripts/test-live-codex-harness-docker.sh
   execution:
