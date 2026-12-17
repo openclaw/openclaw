@@ -5,7 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { assert, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../test/helpers/image-fixtures.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
-import { loadSessionEntry } from "../config/sessions/session-accessor.js";
+import { loadSessionEntry, updateSessionEntry } from "../config/sessions/session-accessor.js";
 import { readSessionTranscriptRunId } from "../sessions/transcript-events.js";
 import { recordAgentProvenance } from "../state/agent-provenance.js";
 import {
@@ -201,8 +201,27 @@ it.each(["", "Approved chart."])(
         tool: { name: "sessions_yield", args: { acknowledgment: "Waiting for the chart." } },
       };
     });
+    const media = await import("./server-methods/chat-reply-media.js");
+    const prepare = media.prepareWebchatReplyMediaForDisplay;
+    using preparation = vi.spyOn(media, "prepareWebchatReplyMediaForDisplay");
+    preparation.mockImplementation(async (params) => {
+      const result = await prepare(params);
+      const { agentId, sessionKey } = params.scope;
+      if (sessionKey && (sessionKey === worker || sessionKey === coordinator)) {
+        await updateSessionEntry({ agentId, sessionKey }, () => ({
+          permissionMode: sessionKey === worker ? "guarded" : "read-only",
+        }));
+      }
+      return result;
+    });
     await start(coordinator, `${marker}_START`, release.resolve);
+    expect(loadSessionEntry({ agentId: "research", sessionKey: coordinator })?.permissionMode).toBe(
+      "read-only",
+    );
     assert(worker);
+    expect(loadSessionEntry({ agentId: "main", sessionKey: worker })?.permissionMode).toBe(
+      "guarded",
+    );
     const charts = (messages: string[]) =>
       messages.filter((text) => text.includes("/api/chat/media/outgoing/"));
     expect.soft(charts(await visibleAnswers(worker))).toHaveLength(1);

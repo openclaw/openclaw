@@ -60,6 +60,11 @@ export function dispatchAgentRunWithMedia(
     const { createOutboundPayloadPlan } = await import("../../infra/outbound/payloads.js");
     const mediaParams = {
       options: ingressOpts,
+      workerPermissions:
+        admittedRunEntry?.adapter.workerContinuation ||
+        params.client?.internal?.agentToolCaller?.workerMessageOwner
+          ? { permissionMode: params.sessionEntry?.permissionMode }
+          : undefined,
       incognito: dispatch.isIncognito === true,
       session: {
         agentId: params.activeSessionAgentId,

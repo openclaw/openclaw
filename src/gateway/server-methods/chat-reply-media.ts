@@ -85,7 +85,7 @@ function resolveRequesterPolicyContext(requester?: WebchatReplyMediaRequesterCon
   };
 }
 
-function webchatReplyMediaAuthority(
+function webchatReplyMediaTarget(
   scope: WebchatReplyMediaScope,
   placement: WorkerSessionPlacementRecord | undefined,
 ) {
@@ -96,21 +96,19 @@ function webchatReplyMediaAuthority(
     key: JSON.stringify([
       entry?.sessionId,
       entry?.lifecycleRevision,
-      entry?.permissionMode,
       entry?.execNode,
       entry?.repositoryWorkspaceId,
       workspace.remote,
       workspace.workspaceDir,
-      resolveWebchatReplyWorkspaceOnly(scope),
     ]),
   };
 }
 
-export function captureWebchatReplyMediaAuthority(
+export function captureWebchatReplyMediaTarget(
   scope: WebchatReplyMediaScope,
   placement: WorkerSessionPlacementRecord | undefined,
 ) {
-  const expected = webchatReplyMediaAuthority(scope, placement);
+  const expected = webchatReplyMediaTarget(scope, placement);
   return {
     workspace: expected.workspace,
     matches: (
@@ -118,8 +116,28 @@ export function captureWebchatReplyMediaAuthority(
       currentPlacement: WorkerSessionPlacementRecord | undefined,
       cfg = scope.cfg,
     ) =>
-      webchatReplyMediaAuthority({ ...scope, sessionEntry, cfg }, currentPlacement).key ===
+      webchatReplyMediaTarget({ ...scope, sessionEntry, cfg }, currentPlacement).key ===
       expected.key,
+  };
+}
+
+export function captureWebchatReplyMediaAuthority(
+  scope: WebchatReplyMediaScope,
+  placement: WorkerSessionPlacementRecord | undefined,
+) {
+  const target = captureWebchatReplyMediaTarget(scope, placement);
+  const mode = scope.sessionEntry?.permissionMode;
+  const workspaceOnly = resolveWebchatReplyWorkspaceOnly(scope);
+  return {
+    workspace: target.workspace,
+    matches: (
+      sessionEntry: SessionEntry | undefined,
+      currentPlacement: WorkerSessionPlacementRecord | undefined,
+      cfg = scope.cfg,
+    ) =>
+      target.matches(sessionEntry, currentPlacement, cfg) &&
+      sessionEntry?.permissionMode === mode &&
+      resolveWebchatReplyWorkspaceOnly({ ...scope, sessionEntry, cfg }) === workspaceOnly,
   };
 }
 

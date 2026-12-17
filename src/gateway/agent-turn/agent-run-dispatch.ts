@@ -470,7 +470,7 @@ export function dispatchAgentRunFromGateway(params: {
         let published = false;
         const append = async (
           displayContent?: Array<Record<string, unknown>>,
-          assertMediaCurrent?: () => void,
+          assertTargetCurrent = assertCurrent,
         ) => {
           const appended = await appendAssistantMessageToSessionTranscript({
             agentId,
@@ -482,10 +482,7 @@ export function dispatchAgentRunFromGateway(params: {
             displayContent,
             runId: params.runId,
             idempotencyKey: `worker-review:${params.runId}`,
-            assertCurrent: () => {
-              assertCurrent();
-              assertMediaCurrent?.();
-            },
+            assertCurrent: assertTargetCurrent,
           });
           if (!appended.ok) {
             throw new Error(`Could not save the reviewed answer: ${appended.reason}`);

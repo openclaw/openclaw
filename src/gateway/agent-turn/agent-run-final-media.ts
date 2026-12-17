@@ -6,6 +6,7 @@ import {
   SessionTranscriptWriterClaimReboundError,
   withSessionTranscriptWriteAssertion,
 } from "../../config/sessions/transcript-write-context.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OutboundPayloadPlan } from "../../infra/outbound/reply-payload-parts.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../infra/sqlite-worker-contract.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
@@ -22,6 +23,7 @@ import {
 } from "../server-methods/chat-assistant-content.js";
 import {
   captureWebchatReplyMediaAuthority,
+  captureWebchatReplyMediaTarget,
   prepareWebchatReplyMediaForDisplay,
 } from "../server-methods/chat-reply-media.js";
 import type { createAssistantCommentaryMediaCustody } from "../server-methods/chat-send-commentary-media.js";
@@ -38,12 +40,13 @@ import {
 
 export type AppendReviewedMedia = (
   displayContent: Array<Record<string, unknown>>,
-  assertMediaCurrent: () => void,
+  assertTargetCurrent: () => void,
 ) => Promise<string>;
 
 export async function finalizeAgentRunMedia(
   params: Parameters<typeof createAssistantCommentaryMediaCustody>[0] & {
     options: AgentCommandGatewayIngressOpts;
+    workerPermissions?: Pick<SessionEntry, "permissionMode">;
   },
   reply: NonNullable<
     Parameters<NonNullable<AgentCommandGatewayIngressOpts["beforeTerminalDelivery"]>>[0]
@@ -117,16 +120,20 @@ export async function finalizeAgentRunMedia(
         const databaseIdentity = `file:${source.databaseIdentity}`;
         const scope = {
           ...session,
-          sessionEntry: selected.entry,
+          sessionEntry: params.workerPermissions
+            ? { ...selected.entry, ...params.workerPermissions }
+            : selected.entry,
           requesterContext: params.requesterContext,
           accountId: params.accountId,
         };
-        const authority = captureWebchatReplyMediaAuthority(scope, initialPlacement);
+        const media = params.workerPermissions
+          ? captureWebchatReplyMediaTarget(scope, initialPlacement)
+          : captureWebchatReplyMediaAuthority(scope, initialPlacement);
         predicate = retainPreparedSessionEntryPredicate({
           databaseIdentity,
           sessionKey: selected.legacyKey ?? selected.canonicalKey,
           entry: selected.entry,
-          matches: (_before, after) => authority.matches(after, initialPlacement),
+          matches: (_before, after) => media.matches(after, initialPlacement),
         });
         releaseSource = registerOpenClawAgentDatabaseAsyncResource({
           agentId: source.agentId,
@@ -142,7 +149,7 @@ export async function finalizeAgentRunMedia(
         return {
           ...scope,
           readSource: source,
-          workspace: authority.workspace,
+          workspace: media.workspace,
           prepareRead: predicate.prepareRead,
           release,
           assertCurrent: () => {
@@ -151,7 +158,7 @@ export async function finalizeAgentRunMedia(
             if (
               !active ||
               !predicate?.isCurrent() ||
-              !authority.matches(scope.sessionEntry, placement.current(), getRuntimeConfig())
+              !media.matches(scope.sessionEntry, placement.current(), getRuntimeConfig())
             ) {
               throw new SessionTranscriptWriterClaimReboundError();
             }
