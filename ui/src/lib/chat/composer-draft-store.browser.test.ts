@@ -253,11 +253,12 @@ it.each(pendingRecoveryCases)(
     const mentions = flow === "send after recall" ? [{ profileId: "rina", start: 0, end: 5 }] : [];
     if (flow === "completed file before released-shape reload") {
       first.persistence.stop();
+      const revision = first.persistence.draftRevision + 1;
       const saved = await draftApi.writeDurableComposerDraft(
         scope,
         {
           text: caption,
-          revision: 1,
+          revision,
           attachments: [
             { blob: new Blob(["original bytes"], { type: "image/png" }), mimeType: "image/png" },
           ],
@@ -268,7 +269,7 @@ it.each(pendingRecoveryCases)(
       expect(
         persistChatComposerState(first.state, first.state.sessionKey, {
           draft: caption,
-          draftRevision: 1,
+          draftRevision: revision,
           attachmentVersion: "released-write",
         }),
       ).toBe(true);

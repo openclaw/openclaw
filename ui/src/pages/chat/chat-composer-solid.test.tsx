@@ -300,12 +300,13 @@ it.each(["mention", "recall", "reopen", "reload", "reload during recall"])(
 );
 
 it.each([
-  { exit: "Cancel goal entry", pending: false },
-  { exit: "Save goal", pending: false },
-  { exit: "Cancel goal entry", pending: true },
+  { exit: "Cancel goal entry", pending: false, withPaste: true },
+  { exit: "Save goal", pending: false, withPaste: true },
+  { exit: "Cancel goal entry", pending: true, withPaste: true },
+  { exit: "Cancel goal entry", pending: true, withPaste: false },
 ])(
-  "restores original attachment bytes without dropping new files after $exit (pending: $pending)",
-  async ({ exit, pending }) => {
+  "restores original attachment bytes without dropping new files after $exit (pending: $pending, paste: $withPaste)",
+  async ({ exit, pending, withPaste }) => {
     let holdRead = pending;
     const held = new Map<string, () => void>();
     if (pending) {
@@ -345,8 +346,10 @@ it.each([
       expect(pending ? owner.attachmentReads.pendingReads : state.chatAttachments.length).toBe(1),
     );
     const pasted = "Deployment notes to preserve. ".repeat(40);
-    view.textarea().dispatchEvent(createPasteEvent(pasted));
-    await waitForSolid(() => expect(state.chatAttachments).toHaveLength(pending ? 1 : 2));
+    if (withPaste) {
+      view.textarea().dispatchEvent(createPasteEvent(pasted));
+      await waitForSolid(() => expect(state.chatAttachments).toHaveLength(pending ? 1 : 2));
+    }
     const original = [
       ...(pending ? ["data:text/plain;base64," + btoa("Original file bytes")] : []),
       ...state.chatAttachments.map(getChatAttachmentDataUrl),
@@ -357,9 +360,11 @@ it.each([
     findComposerButton(view.container, "Edit goal").click();
     await waitForSolid(() => expect(view.goal()).not.toBeNull());
     findComposerButton(view.container, "Remove original.txt").click();
-    await expandPaste();
+    if (withPaste) {
+      await expandPaste();
+      expect(view.textarea().value).toContain(pasted);
+    }
     await waitForSolid(() => expect(state.chatAttachments).toHaveLength(0));
-    expect(view.textarea().value).toContain(pasted);
     appendChatAttachmentFiles(
       [new File(["New file bytes"], "added.txt", { type: "text/plain" })],
       attachments,
@@ -393,9 +398,11 @@ it.each([
         getChatAttachmentDataUrl,
       ),
     ).toEqual(["data:text/plain;base64," + btoa("Original file bytes"), added]);
-    input("Continue the review");
-    await expandPaste();
-    expect(state.chatMessage).toContain(pasted);
+    if (withPaste) {
+      input("Continue the review");
+      await expandPaste();
+      expect(state.chatMessage).toContain(pasted);
+    }
   },
 );
 
