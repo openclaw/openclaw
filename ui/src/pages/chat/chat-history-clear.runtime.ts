@@ -3,13 +3,13 @@ import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import type { SessionCapability } from "../../lib/sessions/index.ts";
 import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
-import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { resetChatHistoryProjection, setChatError } from "./chat-history-state.ts";
-import { loadChatHistory } from "./chat-history.ts";
 import {
   captureChatHistoryView,
   clearCachedChatMessagesForSession,
-} from "./chat-message-cut.runtime.ts";
+} from "./chat-history-actions.ts";
+import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
+import { resetChatHistoryProjection, setChatError } from "./chat-history-state.ts";
+import { loadChatHistory } from "./chat-history.ts";
 import type { ChatHistoryHost } from "./chat-state-contract.ts";
 import { reconcileChatRunLifecycle } from "./run-lifecycle.ts";
 import { scheduleChatScroll } from "./scroll.ts";

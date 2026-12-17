@@ -11,13 +11,9 @@ import {
   scopedAgentParamsForSession,
   visibleSessionMatches,
 } from "../../lib/sessions/navigation.ts";
-import {
-  areUiSessionKeysEquivalent,
-  parseAgentSessionKey,
-} from "../../lib/sessions/session-key.ts";
+import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { restoreChatEditorDraft } from "./chat-history-actions.ts";
 import { loadOlderHistoryPage } from "./chat-history-page-visibility.ts";
 import {
   chatHistoryOlderSelector,
@@ -33,11 +29,7 @@ import {
 import { syncSelectedSessionMessageSubscription } from "./chat-history-subscription.ts";
 import { loadChatHistory, resumePendingChatHistoryLoad } from "./chat-history.ts";
 import type { StagedOlderHistory } from "./chat-older-history-page.ts";
-import {
-  CHAT_HISTORY_PREFETCH_EDGE_PX,
-  CHAT_HISTORY_INTENT_IDLE_MS,
-  preparePaneSessionHandoff,
-} from "./chat-pane-shared.ts";
+import { CHAT_HISTORY_PREFETCH_EDGE_PX, CHAT_HISTORY_INTENT_IDLE_MS } from "./chat-pane-shared.ts";
 import { ChatPaneSnapshotHydration } from "./chat-pane-snapshot-hydration.ts";
 import type { QuietRunProbe } from "./chat-quiet-run.runtime.ts";
 import { TranscriptHistoryInput } from "./chat-scroll-input.ts";
@@ -48,7 +40,6 @@ import {
   captureChatSessionScrollPosition,
   readTranscriptViewport,
 } from "./components/chat-transcript-scroll-events.ts";
-import { persistChatComposerState } from "./composer-draft-storage.ts";
 import { saveChatSessionScrollPosition } from "./scroll.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
 
@@ -522,78 +513,57 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     });
   }
 
-  private async loadHistoryActions() {
+  private async runHistoryAction(kind: "fork" | "rewind" | "switch", entryId: string) {
     const scope = this.captureConnectionScope();
     if (!scope) {
-      return undefined;
+      return false;
     }
     const { state } = scope;
     const key = state.sessionKey;
-    const { agentId } = scopedAgentParamsForSession(state, key);
+    const params = scopedAgentParamsForSession(state, key);
     const current = () =>
-      this.ownsHeaderOutcomeScope(scope) && visibleSessionMatches(state, key, agentId);
+      this.ownsHeaderOutcomeScope(scope) && visibleSessionMatches(state, key, params.agentId);
     try {
-      const actions = await retryControlUiImport(() => import("./chat-message-cut.runtime.ts"));
-      return current() ? { state, actions } : undefined;
+      const [actions, fork] = await Promise.all([
+        retryControlUiImport(() => import("./chat-history-actions.ts")),
+        kind === "fork" ? state.sessions.forkAtMessage(key, entryId, params) : undefined,
+      ]);
+      if (!current()) {
+        return false;
+      }
+      if (fork) {
+        if (this.onPaneSessionChange?.(this.paneId, fork.sessionKey) !== false) {
+          actions.restoreForkedChat(this.context, this.paneId, state, fork);
+        }
+        return false;
+      }
+      if (kind === "rewind") {
+        return Boolean(
+          await actions.rewindChatHistory(state, entryId, this.chatState.attachmentReads, () =>
+            this.showIncompleteEditorRestore(),
+          ),
+        );
+      }
+      return await actions.switchChatHistoryBranch(state, entryId);
     } catch (error) {
       if (current()) {
-        state.chatError = formatUiError(error);
+        state.lastError = formatUiError(error);
+        state.chatError = state.lastError;
       }
-      return undefined;
+      return false;
     }
   }
 
-  protected async rewindToMessage(entryId: string): Promise<boolean> {
-    const cut = await this.loadHistoryActions();
-    return Boolean(
-      cut &&
-      (await cut.actions.rewindChatHistory(cut.state, entryId, this.chatState.attachmentReads, () =>
-        this.showIncompleteEditorRestore(),
-      )),
-    );
+  protected rewindToMessage(entryId: string) {
+    return this.runHistoryAction("rewind", entryId);
   }
 
   protected async forkFromMessage(entryId: string): Promise<void> {
-    const scope = this.captureConnectionScope();
-    if (!scope) {
-      return;
-    }
-    const state = scope.state;
-    const sourceKey = state.sessionKey;
-    const agentParams = scopedAgentParamsForSession(state, sourceKey);
-    const isCurrent = () =>
-      this.ownsHeaderOutcomeScope(scope) &&
-      visibleSessionMatches(state, sourceKey, agentParams.agentId);
-    try {
-      const result = await state.sessions.forkAtMessage(sourceKey, entryId, agentParams);
-      if (!isCurrent()) {
-        return;
-      }
-      if (this.onPaneSessionChange?.(this.paneId, result.sessionKey) === false) {
-        return;
-      }
-      const draft = restoreChatEditorDraft(result);
-      persistChatComposerState(state, result.sessionKey, {
-        agentId: parseAgentSessionKey(result.sessionKey)?.agentId,
-        draft: draft.draft,
-        mentions: [],
-        replyTarget: null,
-      });
-      preparePaneSessionHandoff(this.context, this.paneId, result.sessionKey, draft);
-    } catch (error) {
-      if (!isCurrent()) {
-        return;
-      }
-      state.lastError = formatUiError(error);
-      state.chatError = state.lastError;
-    }
+    await this.runHistoryAction("fork", entryId);
   }
 
   protected async switchToBranch(leafEntryId: string): Promise<void> {
-    const cut = await this.loadHistoryActions();
-    if (cut) {
-      await cut.actions.switchChatHistoryBranch(cut.state, leafEntryId);
-    }
+    await this.runHistoryAction("switch", leafEntryId);
   }
 
   protected readonly handleCommandPaletteSlashCommand = (command: string) => {
