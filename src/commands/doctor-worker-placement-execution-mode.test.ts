@@ -16,7 +16,10 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { hasWorkerPlacementExecutionModeWork } from "./doctor-worker-placement-execution-mode.js";
+import {
+  hasWorkerPlacementExecutionModeWork,
+  migrateWorkerPlacementExecutionMode,
+} from "./doctor-worker-placement-execution-mode.js";
 
 const STEP_ID = "worker-placement-execution-mode";
 
@@ -106,17 +109,18 @@ function seed(sessionId: string, placementState: State, mode: Mode, claim?: "loc
 function seedEnvironment(
   environmentId: string,
   executionMode: "worker-turn" | "remote-exec",
-  snapshot = JSON.stringify({ provider: "node", settings: {}, executionMode }),
+  snapshot = JSON.stringify({ provider: "device", settings: {}, executionMode }),
   environmentState = "failed",
+  providerId = "device",
 ) {
   db()
     .prepare(
       `INSERT INTO worker_environments (
         environment_id, provider_id, profile_id, profile_snapshot_json, provision_operation_id,
         state, created_at_ms, updated_at_ms, state_changed_at_ms
-      ) VALUES (?, 'node', 'device', ?, ?, ?, 1, 2, 3)`,
+      ) VALUES (?, ?, 'laptop', ?, ?, ?, 1, 2, 3)`,
     )
-    .run(environmentId, snapshot, `op-${environmentId}`, environmentState);
+    .run(environmentId, providerId, snapshot, `op-${environmentId}`, environmentState);
 }
 
 function environmentModes() {
@@ -393,6 +397,77 @@ describe("Doctor worker placement execution mode migration", () => {
       "env-3": "remote-exec",
     });
     expect(await runDoctorStep()).toEqual({ changes: [], warnings: [] });
+  });
+
+  it("migrates only providers that support remote-exec and keeps the rest recoverable", async () => {
+    const snapshot = (provider: string) =>
+      JSON.stringify({ provider, settings: {}, executionMode: "worker-turn" });
+    seedEnvironment("env-1", "worker-turn");
+    seedEnvironment("env-both", "worker-turn", snapshot("cloudbox"), "failed", "cloudbox");
+    seedEnvironment("env-legacy", "worker-turn", snapshot("legacy"), "failed", "legacy");
+    seed("device", "active", "worker-turn");
+    seed("both", "active", "worker-turn");
+    seed("legacy", "active", "worker-turn");
+    db()
+      .prepare("UPDATE worker_session_placements SET environment_id = ? WHERE session_id = ?")
+      .run("env-both", "both");
+    db()
+      .prepare("UPDATE worker_session_placements SET environment_id = ? WHERE session_id = ?")
+      .run("env-legacy", "legacy");
+    const asked: string[][] = [];
+    const migrate = () =>
+      migrateWorkerPlacementExecutionMode(state.env, {
+        config: {},
+        resolveRemoteExecProviders: async (ids) => {
+          asked.push([...ids].toSorted());
+          return new Set(ids.filter((id) => id === "cloudbox"));
+        },
+      });
+    const warning =
+      "Left worker placements on provider(s) legacy at execution_mode worker-turn: the provider is not installed or does not support remote-exec, which OpenClaw sessions now require. Update or enable the provider plugin and run openclaw doctor --fix again, or move those sessions to the Gateway or another device.";
+
+    expect(await migrate()).toEqual({
+      changes: [
+        "Moved 2 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
+        "Moved 2 worker environment profile snapshot(s) from execution mode worker-turn to remote-exec.",
+      ],
+      warnings: [warning],
+      warningDisposition: "recoverable",
+    });
+    expect(asked).toEqual([["cloudbox", "legacy"]]);
+    expect(modes()).toEqual({ device: "remote-exec", both: "remote-exec", legacy: "worker-turn" });
+    expect(environmentModes()).toEqual({
+      "env-1": "remote-exec",
+      "env-both": "remote-exec",
+      "env-legacy": "worker-turn",
+    });
+    const after = rows();
+    expect(await migrate()).toEqual({
+      changes: [],
+      warnings: [warning],
+      warningDisposition: "recoverable",
+    });
+    expect(rows()).toEqual(after);
+  });
+
+  it("keeps placements on a provider no installed plugin registers", async () => {
+    seedEnvironment(
+      "env-1",
+      "worker-turn",
+      JSON.stringify({ provider: "acme", settings: {}, executionMode: "worker-turn" }),
+      "failed",
+      "acme",
+    );
+    seed("acme", "active", "worker-turn");
+    seed("local", "local", "worker-turn");
+
+    const result = await runDoctorStep();
+    expect(result.changes).toEqual([
+      "Moved 1 unclaimed worker session placement(s) from execution_mode worker-turn to remote-exec.",
+    ]);
+    expect(result.warnings).toEqual([expect.stringContaining("provider(s) acme")]);
+    expect(modes()).toEqual({ acme: "worker-turn", local: "remote-exec" });
+    expect(environmentModes()).toEqual({ "env-1": "worker-turn" });
   });
 
   it("makes no change on a second run", async () => {

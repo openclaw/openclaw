@@ -395,7 +395,7 @@ export function buildLegacyStateMigrationPreludeSteps(params: {
       sharedStep("worker-placement-execution-mode", [stateDatabase], [stateDatabase], async () => {
         const { migrateWorkerPlacementExecutionMode } =
           await import("../commands/doctor-worker-placement-execution-mode.js");
-        return await migrateWorkerPlacementExecutionMode(stateEnv);
+        return await migrateWorkerPlacementExecutionMode(stateEnv, { config: params.config });
       }),
     );
   }
