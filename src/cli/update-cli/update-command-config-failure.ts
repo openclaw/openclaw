@@ -49,6 +49,16 @@ export function resolveUpdateOwnershipFailure(
   };
 }
 
+// The refusal printed to the operator names unrecognized keys, as Doctor's config
+// warning does, so the operator can see which key to fix. Other validator messages
+// can quote rejected values, so they keep the public wording. Failure facts always
+// keep the public wording because they feed update failure reports.
+function localConfigIssueMessage(issue: { path: string; message: string }): string {
+  return /^Unrecognized keys?: /u.test(issue.message)
+    ? issue.message
+    : publicConfigIssueMessage(issue);
+}
+
 export function createUpdateConfigFailure(
   snapshot: ConfigFileSnapshot,
   cause?: unknown,
@@ -82,6 +92,7 @@ export function createUpdateConfigFailure(
       ? formatConcreteConfigPath(issue.pathSegments)
       : issue.path || "<root>",
     message: publicConfigIssueMessage(issue),
+    localMessage: localConfigIssueMessage(issue),
   }));
   const retired = findRetiredConfigUpgradeRequirement(
     snapshot.sourceConfigBeforeMigrations ?? snapshot.sourceConfig,
@@ -106,7 +117,11 @@ export function createUpdateConfigFailure(
       retired
         ? "Update refused: configuration contains retired fields that current Doctor cannot migrate."
         : `Update refused: configuration is invalid at ${snapshot.path}.`,
-      ...formatConfigIssueLines(issues, "-", { normalizeRoot: true }),
+      ...formatConfigIssueLines(
+        issues.map((issue) => ({ path: issue.path, message: issue.localMessage })),
+        "-",
+        { normalizeRoot: true },
+      ),
       nextAction,
     ].join("\n"),
     {
