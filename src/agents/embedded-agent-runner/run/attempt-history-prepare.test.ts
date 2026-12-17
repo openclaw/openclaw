@@ -1197,7 +1197,7 @@ it("honors agents.defaults.contextHandoff.maxBytes during a model switch", async
     const fixture = createFixture();
     mocks.readEntry.mockResolvedValue(undefined);
     const previous = { ...anthropicModel, id: "claude-sonnet-4-5", maxTokens: 8192 };
-    fixture.messages.splice(0, fixture.messages.length);
+    fixture.messages.splice(0);
     for (let index = 0; index < 4; index++) {
       fixture.messages.push(
         { role: "user", content: `turn ${index} ` + "u".repeat(10_000), timestamp: index * 2 + 1 },
