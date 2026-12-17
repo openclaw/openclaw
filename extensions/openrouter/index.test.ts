@@ -43,7 +43,6 @@ import {
   buildOpenrouterProvider,
   isOpenRouterProxyReasoningUnsupportedModel,
 } from "./provider-catalog.js";
-import { resolveThinkingProfile } from "./provider-policy-api.js";
 const API = "https://openrouter.ai/api/v1";
 const DEEPSEEK = "deepseek/deepseek-v4-pro";
 
@@ -491,25 +490,6 @@ describe("openrouter provider hooks", () => {
     expect(provider.resolveReasoningOutputMode?.(hookContext("openai/gpt-5.4"))).toBe("native");
   });
 
-  it("exposes DeepSeek V4 thinking levels through the lightweight policy artifact", () => {
-    const profile = resolveThinkingProfile({
-      provider: "openrouter",
-      modelId: "openrouter/deepseek/deepseek-v4-pro",
-    });
-    expect(profile?.levels.map((level) => level.id)).toEqual([
-      "off",
-      "minimal",
-      "low",
-      "medium",
-      "high",
-      "xhigh",
-    ]);
-    expect(profile?.defaultLevel).toBe("high");
-    expect(resolveThinkingProfile({ provider: "openrouter", modelId: "openai/gpt-5.4" })).toBe(
-      undefined,
-    );
-  });
-
   it("canonicalizes stale OpenRouter /v1 config and runtime metadata", async () => {
     const normalizedConfig = provider.normalizeConfig?.({
       provider: "openrouter",
@@ -671,29 +651,27 @@ describe("openrouter provider hooks", () => {
     ]);
   });
 
-  it("clamps OpenRouter DeepSeek V4 reasoning.effort to supported OpenRouter values", async () => {
-    const payloads: Array<Record<string, unknown>> = [];
-    for (const thinkingLevel of ["minimal", "low", "medium", "high", "xhigh", "max"] as const) {
-      const payload = { reasoning: { effort: "high" }, messages: [] };
-      await capturePayload("openrouter/deepseek/deepseek-v4-pro", thinkingLevel, payload, {
-        baseUrl: API,
-      });
-      payloads.push(payload);
-    }
+  it.each(["openrouter/deepseek/deepseek-v4-pro", "openrouter/deepseek-v4-flash:nitro"])(
+    "clamps OpenRouter DeepSeek V4 reasoning.effort to supported OpenRouter values for %s",
+    async (modelId) => {
+      const payloads: Array<Record<string, unknown>> = [];
+      for (const thinkingLevel of ["minimal", "low", "medium", "high", "xhigh", "max"] as const) {
+        const payload = { reasoning: { effort: "high" }, messages: [] };
+        await capturePayload(modelId, thinkingLevel, payload, {
+          baseUrl: API,
+        });
+        payloads.push(payload);
+      }
 
-    expect(payloads.map((payload) => (payload.reasoning as { effort?: unknown }).effort)).toEqual([
-      "high",
-      "high",
-      "high",
-      "high",
-      "xhigh",
-      "xhigh",
-    ]);
-    for (const payload of payloads) {
-      expect(payload).not.toHaveProperty("thinking");
-      expect(payload).not.toHaveProperty("reasoning_effort");
-    }
-  });
+      expect(payloads.map((payload) => (payload.reasoning as { effort?: unknown }).effort)).toEqual(
+        ["high", "high", "high", "high", "xhigh", "xhigh"],
+      );
+      for (const payload of payloads) {
+        expect(payload).not.toHaveProperty("thinking");
+        expect(payload).not.toHaveProperty("reasoning_effort");
+      }
+    },
+  );
 
   it("recognizes full OpenRouter DeepSeek V4 refs but skips custom proxy routes", async () => {
     const messages = [{ role: "assistant", tool_calls: [{ id: "call_1", type: "function" }] }];

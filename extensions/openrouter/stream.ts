@@ -1,6 +1,5 @@
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { rejectsClaudeAssistantPrefill } from "openclaw/plugin-sdk/claude-model-runtime";
-import { normalizeOpenRouterModelFamilyId } from "openclaw/plugin-sdk/model-ref-parse";
 import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
 import {
@@ -11,7 +10,7 @@ import {
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { asNonArrayRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { isOpenRouterDeepSeekV4ModelId } from "./models.js";
+import { isOpenRouterDeepSeekV4ModelId, resolveOpenRouterModelFamilyId } from "./models.js";
 import {
   isOpenRouterProxyReasoningUnsupportedModel,
   normalizeOpenRouterBaseUrl,
@@ -142,7 +141,7 @@ export function wrapOpenRouterProviderStream(
       ((streamFn) =>
         wrapStreamFn({
           ...ctx,
-          modelId: normalizeOpenRouterModelFamilyId(ctx.modelId) ?? ctx.modelId,
+          modelId: resolveOpenRouterModelFamilyId(ctx.modelId) ?? ctx.modelId,
           streamFn,
           thinkingLevel: isOpenRouterProxyReasoningUnsupportedModel(ctx.modelId)
             ? undefined
@@ -209,7 +208,7 @@ export function wrapOpenRouterProviderStream(
         {
           shouldPatch: ({ model }) =>
             shouldPatchOpenRouterPayload(model, sourceApi) &&
-            normalizeOpenRouterModelFamilyId(model.id)?.startsWith("anthropic/") === true,
+            resolveOpenRouterModelFamilyId(model.id)?.startsWith("anthropic/") === true,
         },
       );
     },
