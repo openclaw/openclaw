@@ -61,6 +61,7 @@ export type ResolvedCodexAppServerNetworkProxyConfig = {
 };
 
 export type CodexAppServerStartOptions = {
+  launchReason?: string;
   transport: CodexAppServerTransportMode;
   homeScope?: CodexAppServerHomeScope;
   codexHome?: string;

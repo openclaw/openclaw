@@ -381,7 +381,7 @@ describe("maintenance lease heartbeat", () => {
       }[failure];
       let changed: ReturnType<typeof readLease>;
       await expect(
-        withOpenClawStateLease({ ...options(state.env), leaseMs: 1_000 }, async (lease) => {
+        withOpenClawStateLease({ ...options(state.env), leaseMs: 5_000 }, async (lease) => {
           runOpenClawStateWriteTransaction(
             ({ db }) => {
               if (failure === "deletion") {
