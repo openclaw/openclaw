@@ -190,9 +190,7 @@ it.each(["hybrid", "blacksmith", "github"])(
     );
     expect(commands.length).toBeGreaterThan(0);
     const policy =
-      runnerBackend === "github"
-        ? /#file-parallel-2(?:#|$)/u
-        : /#file-parallel-(?:2|8)(?:#|$)/u;
+      runnerBackend === "github" ? /#file-parallel-2(?:#|$)/u : /#file-parallel-(?:2|8)(?:#|$)/u;
     for (const group of commands) {
       expect(group.timing_key).toMatch(policy);
     }
