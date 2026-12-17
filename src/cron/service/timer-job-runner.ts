@@ -490,15 +490,18 @@ async function executeJobCoreWithTimeoutUnfinalized(
             "cancelled",
             watchdog?.activeExecution() ?? untimedExecution,
           )),
+          remainingTimeoutMs: watchdog?.remainingTimeoutMs(),
           executionSettlement: runPromise,
         };
       }
-      return "status" in first
-        ? first
-        : {
-            ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
-            executionSettlement: runPromise,
-          };
+      const result =
+        "status" in first
+          ? first
+          : {
+              ...(await createInterruptionOutcome(first, watchdog?.activeExecution(), watchdog)),
+              executionSettlement: runPromise,
+            };
+      return { ...result, remainingTimeoutMs: watchdog?.remainingTimeoutMs() };
     } finally {
       watchdog?.dispose();
     }

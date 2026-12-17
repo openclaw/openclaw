@@ -6,6 +6,9 @@ const DEFAULT_JOB_TIMEOUT_MS = 10 * 60_000;
 const AGENT_TURN_SAFETY_TIMEOUT_MS = 60 * 60_000;
 
 export function resolveCronJobTimeoutMs(job: CronJob): number | undefined {
+  if (job.state.restartResume?.phase === "running") {
+    return job.state.restartResume.remainingTimeoutMs;
+  }
   const configuredTimeoutMs =
     (job.payload.kind === "agentTurn" ||
       job.payload.kind === "command" ||

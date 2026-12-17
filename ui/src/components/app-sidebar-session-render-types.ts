@@ -89,6 +89,9 @@ export interface SessionListHost {
     SessionOrganizer,
     | "draggingSidebarSection"
     | "draggingSessionKey"
+    | "dragOverSession"
+    | "leaveSession"
+    | "parentDropTarget"
     | "isDraggingChildSession"
     | "finishSessionDrag"
     | "finishSidebarSectionDrag"

@@ -50,7 +50,7 @@ so the updater can run. If the ranges have no common supported release, the
 message identifies both ranges and asks you to select a compatible target.
 After selecting the runtime, continue through the retained absolute launcher so
 the updater rechecks prefix and service ownership before installation; follow the complete
-[recovery sequence](/install/update-troubleshooting#node-and-global-install-permissions).
+[recovery sequence](/cli/update/repair-and-recovery#node-and-global-install-permissions).
 
 ## Why the floors exist
 

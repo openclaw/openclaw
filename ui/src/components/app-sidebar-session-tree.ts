@@ -215,7 +215,6 @@ export function projectSessionTree(params: {
   };
 
   const rootKeys = new Set(roots.filter((row) => row.archived !== true).map((row) => row.key));
-  const reattachedRoots = new Set<string>();
   const projectedRoots = roots
     .filter((row) => {
       if (isSubagentSessionKey(row.key)) {
@@ -231,11 +230,8 @@ export function projectSessionTree(params: {
       if (parentKey && rootKeys.has(parentKey) && !isSubagentSessionKey(parentKey)) {
         return false;
       }
-      if (row.category?.trim() || (parentKey && isSubagentSessionKey(parentKey))) {
-        reattachedRoots.add(row.key);
-      }
       return true;
     })
     .map((row) => build(row, false, new Set()));
-  return projectedRoots.filter((row) => !reattachedRoots.has(row.key) || !nestedKeys.has(row.key));
+  return projectedRoots.filter((row) => !nestedKeys.has(row.key));
 }

@@ -90,12 +90,10 @@ function heldWorkerBorrowingProbe(directory: string) {
 
 describe.concurrent("fresh compiled subprocess invocation", () => {
   it("keeps source-host SDK imports native in compiled subprocesses", ({ workerArtifacts }) =>
-    workerArtifacts.fixtureLifetime.run(async () => {
-      const { node, prepareWorkers } = workerArtifacts.createFixtureCommands();
-      const owner = workerArtifacts.createWorkerRun();
+    workerArtifacts.fixtureLifetime.run(() => {
+      const { node } = workerArtifacts.createFixtureCommands();
       const fixture = workerArtifacts.fixtureDirectory();
-      try {
-        await prepareWorkers(owner);
+      return preparedCompiler.use(async (directory, track) => {
         const probe = writeFixture(
           fixture,
           "native-sdk-worker.mjs",
@@ -116,7 +114,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
           parentPort.close();
           `,
         );
-        const result = await node(
+        const completion = node(
           [
             "--input-type=module",
             "--eval",
@@ -164,34 +162,30 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
             }
             `,
             probe,
-            owner.descriptor.directory,
+            directory,
             root,
           ],
           root,
         );
+        const result = await track(completion);
         expect(result.code, result.stderr + result.stdout).toBe(0);
-      } finally {
-        await owner.dispose();
-      }
+      });
     }));
 
   it("uses installed fs-safe packages from compiled subprocesses", ({ workerArtifacts }) =>
-    workerArtifacts.fixtureLifetime.run(async () => {
-      const { node, prepareWorkers } = workerArtifacts.createFixtureCommands();
-      const owner = workerArtifacts.createWorkerRun();
-      const directory = owner.descriptor.directory;
+    workerArtifacts.fixtureLifetime.run(() => {
+      const { node } = workerArtifacts.createFixtureCommands();
       const relocated = fs.realpathSync(
         workerArtifacts.fixtureLifetime.createTempDir("worker-package-proof-"),
       );
       const native = path.join(relocated, "node_modules/@openclaw/fs-safe/node_modules");
-      try {
-        await prepareWorkers(owner);
+      return preparedCompiler.use(async (directory, track) => {
         const { nativePackages } = await copyCompiledFsSafeRuntimeFixture(directory, relocated);
         expect(nativePackages.length).toBeGreaterThan(0);
         const probe = async (name: string, mode: string | undefined, outcome: string) => {
           const rootDir = path.join(relocated, name);
           fs.mkdirSync(rootDir);
-          const result = await node(
+          const completion = node(
             [
               "--input-type=module",
               "--eval",
@@ -249,6 +243,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
               OPENCLAW_FS_SAFE_NATIVE_MODE: mode,
             },
           );
+          const result = await track(completion);
           expect(result.code, result.stderr + result.stdout).toBe(0);
           console.log(name, result.stdout.trim());
         };
@@ -273,10 +268,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
           probe("missing-require", "require", "missing"),
           ...["off", "auto"].map((mode) => probe(`missing-${mode}`, mode, "fallback")),
         ]);
-      } finally {
-        await owner.dispose();
-      }
-      expect(fs.existsSync(directory)).toBe(false);
+      });
     }));
 
   it.for([

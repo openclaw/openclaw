@@ -662,7 +662,7 @@ describe("native app i18n inventory", () => {
         "What would you like to work on?",
         "Check OpenClaw status",
         "Summarize the current OpenClaw status and tell me what needs attention.",
-        "DIARY",
+        "Provider limits and quota health.",
         "ask OpenClaw $prompt",
         "OpenClaw is paused",
         "No threads yet",

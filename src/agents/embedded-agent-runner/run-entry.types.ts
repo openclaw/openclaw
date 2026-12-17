@@ -124,6 +124,8 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
         reconcile: (candidate: { provider: string; model: string }) => Promise<void>;
       };
   abortSignal?: AbortSignal;
+  /** Private completion exchanges stay in the model transcript but out of user-facing history. */
+  privateCompletion?: true;
   onFallbackStep?: (step: ModelFallbackStepFields) => void | Promise<void>;
   onAcceptedTerminal?: () => void | (() => void) | Promise<void | (() => void)>;
   runCandidate: (provider: string, model: string, options: RunEntryCandidateOptions) => Promise<T>;
