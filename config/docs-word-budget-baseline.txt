@@ -178,7 +178,7 @@ docs/plugins/hooks/prompt-and-session.md	59
 docs/plugins/knowledge.md	35
 docs/plugins/knowledge/memory-provider.md	33
 docs/plugins/knowledge/scribes.md	73
-docs/plugins/knowledge/tools.md	45
+docs/plugins/knowledge/tools.md	44
 docs/plugins/llama-cpp.md	62
 docs/plugins/manage-plugins.md	39
 docs/plugins/manifest.md	59
