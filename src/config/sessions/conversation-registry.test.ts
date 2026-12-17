@@ -191,6 +191,24 @@ describe("conversation registry", () => {
     expectUnbound(added);
   });
 
+  it("preserves imported details during address rediscovery across restart", async () => {
+    const base = address("reef:peer-a", "reef:peer-a/topic", { threadId: "23" })!;
+    const imported = { ...base, label: "Builds", metadata: { threadSource: "imported" } };
+    const register = (identity: typeof base, now: number) =>
+      registerConversationAddresses(registryScope(), [identity], now);
+    await register(imported, 100);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    await register(base, 200);
+    await closeOpenClawAgentDatabasesAsync(tempDir);
+    expect(await read(base.conversationRef)).toMatchObject({
+      label: "Builds", importedThread: true, firstSeenAt: 100, lastSeenAt: 200,
+    });
+    await register({ ...base, label: "Releases" }, 300);
+    const updated = await read(base.conversationRef);
+    expect(updated?.label).toBe("Releases");
+    expect(updated).not.toHaveProperty("importedThread");
+  });
+
   it("catalogs a directory address without inventing a model-context session", async () => {
     const identity = address("reef:peer-a", undefined, { nativeDirectUserId: "peer-a" });
     await registerConversationAddresses(registryScope(), [identity!], 100);

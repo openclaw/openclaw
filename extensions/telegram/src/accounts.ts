@@ -74,6 +74,12 @@ export function createTelegramActionGate(params: {
   });
 }
 
+export function telegramTopicCreationBlock(params: { cfg: OpenClawConfig; accountId: string }) {
+  return createTelegramActionGate(params)("createForumTopic")
+    ? undefined
+    : "Topic creation is off for this bot. Ask the bot administrator to enable actions.createForumTopic for this Telegram account.";
+}
+
 export function resolveTelegramMediaRuntimeOptions(params: {
   cfg: OpenClawConfig;
   accountId?: string | null;

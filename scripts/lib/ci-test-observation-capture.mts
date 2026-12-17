@@ -24,6 +24,10 @@ function readBounded(file: string) {
   return readFileSync(file, "utf8");
 }
 
+function omitDependencyReason(key: string, value: unknown) {
+  return key === "dependencyReason" ? undefined : value;
+}
+
 function digest(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
 }
@@ -241,22 +245,32 @@ export function createCiTestObservationCapture(options: {
         };
         let output = JSON.stringify(exported);
         let omittedDependencies = false;
-        if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
-          output = JSON.stringify({
-            ...exported,
-            observations: compactTestObservations(observations),
-          });
+        if (kind === "run" && Buffer.byteLength(output) >= MAX_BYTES) {
+          const compact = { ...exported, observations: compactTestObservations(observations) };
+          output = JSON.stringify(compact);
+          if (Buffer.byteLength(output) >= MAX_BYTES) {
+            output = JSON.stringify(compact, omitDependencyReason);
+          }
+          if (Buffer.byteLength(output) >= MAX_BYTES) {
+            output = JSON.stringify(exported, omitDependencyReason);
+          }
         }
-        if (kind === "run" && Buffer.byteLength(output) > MAX_BYTES) {
+        if (kind === "run" && Buffer.byteLength(output) >= MAX_BYTES) {
           for (const invocation of observations.invocations) {
             for (const file of invocation.files) {
+              if (file.dependencies !== null) {
+                file.dependencyReason = "export-limit";
+              }
               file.dependencies = null;
             }
           }
           output = JSON.stringify(exported);
+          if (Buffer.byteLength(output) >= MAX_BYTES) {
+            output = JSON.stringify(exported, omitDependencyReason);
+          }
           omittedDependencies = true;
         }
-        if (Buffer.byteLength(output) > MAX_BYTES) {
+        if (Buffer.byteLength(output) >= MAX_BYTES) {
           throw new Error("Observation export exceeds the byte limit");
         }
         const target = path.join(directory, "observations.json");

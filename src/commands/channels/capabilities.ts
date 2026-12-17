@@ -6,12 +6,8 @@ import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-t
 import { theme } from "../../../packages/terminal-core/src/theme.js";
 import { resolveChannelAccount } from "../../channels/account-resolution.js";
 import { resolveChannelDefaultAccountId } from "../../channels/plugins/helpers.js";
-import {
-  createMessageActionDiscoveryContext,
-  resolveMessageActionDiscoveryForPluginAsync,
-} from "../../channels/plugins/message-action-discovery.js";
+import { listAccountMessageActions } from "../../channels/plugins/message-action-discovery.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../../channels/plugins/read-only.js";
-import { hasChannelMessageSender } from "../../channels/message/adapter.js";
 import { resolveThreadActions } from "../../channels/plugins/thread-actions.js";
 import type { AnyChannelPlugin as ChannelPlugin } from "../../channels/plugins/types.plugin.js";
 import type {
@@ -302,24 +298,9 @@ export async function channelsCapabilitiesCommand(
               }),
           })
         : undefined;
-      const discoveredActions = (
-        await resolveMessageActionDiscoveryForPluginAsync({
-          pluginId: plugin.id,
-          actions: plugin.actions,
-          context: createMessageActionDiscoveryContext({
-            cfg,
-            accountId,
-          }),
-          includeActions: true,
-        })
-      ).actions;
-      const available = [...discoveredActions, ...(plugin.actions?.describeOperatorThreadActions?.({cfg, accountId}) ?? [])];
-      if (!plugin.actions && hasChannelMessageSender(plugin)) {
-        available.push("send");
-      }
-      const threadActions: ChannelThreadActions = configured && enabled
-        ? resolveThreadActions(available, plugin.threading?.operations)
-        : {};
+      const available = await listAccountMessageActions(plugin, { cfg, accountId }, true);
+      const threadActions: ChannelThreadActions =
+        configured && enabled ? resolveThreadActions(available, plugin.threading?.operations) : {};
       const actions = Array.from(new Set<string>(["send", "broadcast", ...available]));
 
       reports.push({

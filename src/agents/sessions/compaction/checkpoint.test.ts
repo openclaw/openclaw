@@ -49,6 +49,7 @@ const reply = (text: string, stopReason: CheckpointReply["stopReason"] = "stop")
 });
 
 function run(options: {
+  signal?: AbortSignal;
   warm?: CheckpointRequest;
   cold?: CheckpointRequest;
   previousSummary?: string;
@@ -67,7 +68,7 @@ function run(options: {
     toolNames: new Set(options.tools ?? []),
     ...(options.warm ? { warm: options.warm } : {}),
     cold: options.cold ?? vi.fn<CheckpointRequest>(async () => reply("", "error")),
-    signal: new AbortController().signal,
+    signal: options.signal ?? new AbortController().signal,
   });
 }
 
@@ -275,6 +276,33 @@ describe("checkpoint compaction", () => {
   const recentMessageOverhead = estimateStringTokenPressure(
     "## Recent messages (verbatim)\n\n(99999 more messages not quoted.)",
   );
+  it("avoids every request when even the mandatory headings cannot fit", async () => {
+    const warm = vi.fn<CheckpointRequest>(async () => reply("", "error"));
+    const cold = vi.fn<CheckpointRequest>(async () => reply(checkpointText()));
+    const compact = (room: number, signal?: AbortSignal) =>
+      run({ warm, cold, signal, summaryTokenBudget: recentMessageOverhead + room });
+
+    const reason = new Error("Cancelled before compaction");
+    await expect(compact(0, AbortSignal.abort(reason))).rejects.toBe(reason);
+    for (const room of [-1, 0, 1, 2]) {
+      const failure = compact(room);
+      await expect(failure).rejects.toThrow(CheckpointSummaryError);
+      await expect(failure).rejects.toMatchObject({
+        message: expect.stringContaining("checkpoint headings cannot fit"),
+        hasRequestFailure: false,
+      });
+    }
+    expect(warm).not.toHaveBeenCalled();
+    expect(cold).not.toHaveBeenCalled();
+
+    const target = Math.ceil(estimateStringTokenPressure(checkpointText()) / 1.5);
+    const { summary } = await compact(Math.ceil(target * 1.5));
+    expect(warm).toHaveBeenCalledOnce();
+    expect(cold).toHaveBeenCalledOnce();
+    expect(cold.mock.calls[0]?.[0]).toContain(`Budget: ${target} tokens.`);
+    expect(summary).toContain(checkpointText());
+  });
+
   it.each([
     { summaryTokenBudget: undefined, target: 6_000, limit: 9_000 },
     { summaryTokenBudget: recentMessageOverhead + 4_500, target: 3_000, limit: 4_500 },

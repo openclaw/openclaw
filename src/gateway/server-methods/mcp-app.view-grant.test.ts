@@ -87,7 +87,8 @@ vi.mock("../session-utils-model-selection.js", () => ({
 vi.mock("../session-row-projection-access.js", () => ({
   getSessionRowProjection: mocks.projection,
 }));
-vi.mock("../session-resource-tool-policy.js", () => ({
+vi.mock("../session-resource-tool-policy.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../session-resource-tool-policy.js")>()),
   resolveSessionResourceToolPolicy: mocks.policy,
 }));
 vi.mock("./session-scoped-read.js", () => ({ retainSessionScopedRead: () => undefined }));
@@ -165,7 +166,6 @@ function options(
   requesterId = "alice",
   method = "mcp.app.callTool",
 ) {
-  const controller = new AbortController();
   return {
     req: { type: "req", id: "app-call", method, params },
     params,
@@ -179,7 +179,7 @@ function options(
     context,
     sessionAccessAuthority: {
       target: { agentId: "main", sessionKey, sessionId: runtime.sessionId },
-      assertCurrent: () => controller.signal.throwIfAborted(),
+      assertCurrent: () => {},
       retain: () => {
         const lease = new AbortController();
         return {

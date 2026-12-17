@@ -1,4 +1,5 @@
 import { createSystemPromptCacheBoundaryStripper } from "@openclaw/ai/internal/shared";
+import type { TransportStream } from "@openclaw/ai/transports";
 import {
   findNormalizedProviderValue,
   normalizeProviderId,
@@ -18,7 +19,6 @@ import {
   mergePluginTextTransforms,
 } from "../agents/plugin-text-transforms.js";
 import { resolveProviderDisplayName } from "../agents/provider-display-name.js";
-import type { StreamFn } from "../agents/runtime/index.js";
 import type { ProviderSystemPromptContribution } from "../agents/system-prompt-contribution.js";
 import type { ModelProviderConfig } from "../config/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -424,7 +424,7 @@ export function resolveProviderStreamFn(
     allowRuntimePluginLoad?: boolean;
     context: ProviderCreateStreamFnContext;
   },
-): StreamFn | undefined {
+): TransportStream | undefined {
   const plugin =
     params.runtimeHandle?.provider === params.provider
       ? ensureProviderRuntimePluginHandle(params).plugin
@@ -432,11 +432,19 @@ export function resolveProviderStreamFn(
         ? resolveLoadedProviderRuntimePlugin(params)
         : resolveProviderRuntimePlugin(params);
   const streamFn = plugin?.createStreamFn?.(params.context);
-  if (!streamFn || plugin?.supportsSystemPromptCacheBoundary) {
-    return streamFn ?? undefined;
+  if (!streamFn) {
+    return undefined;
   }
-  const stripCacheBoundary = createSystemPromptCacheBoundaryStripper();
-  return (model, context, options) => streamFn(model, stripCacheBoundary(context), options);
+  const strip = plugin?.supportsSystemPromptCacheBoundary
+    ? undefined
+    : createSystemPromptCacheBoundaryStripper();
+  if (!strip && !plugin?.resolveRequestOutputTokens && !("resolveOutputTokens" in streamFn)) {
+    return streamFn;
+  }
+  const wrapped: TransportStream = (model, context, options) =>
+    streamFn(model, strip ? strip(context) : context, options);
+  wrapped.resolveOutputTokens = plugin?.resolveRequestOutputTokens;
+  return wrapped;
 }
 
 export function resolveProviderTransportTurnStateWithPlugin(

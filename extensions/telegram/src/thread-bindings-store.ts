@@ -9,6 +9,7 @@ type TelegramBindingTargetKind = "subagent" | "acp" | "session";
 
 export type TelegramThreadBindingRecord =
   AccountScopedConversationBindingRecord<TelegramBindingTargetKind> & {
+    botUserId?: number;
     idleTimeoutMs?: number;
     maxAgeMs?: number;
     metadata?: Record<string, unknown>;
@@ -28,6 +29,7 @@ export type TelegramThreadBindingManager = {
   ) => Promise<TelegramThreadBindingRecord | null>;
   unbindConversation: (params: {
     conversationId: string;
+    expected?: TelegramThreadBindingRecord;
     reason?: string;
     sendFarewell?: boolean;
     throwOnPersistError?: boolean;
@@ -49,6 +51,12 @@ export type TelegramThreadBindingManager = {
   ) => TelegramThreadBindingRecord | null;
   stop: () => Promise<void>;
 };
+
+/** Bind cleanup to the captured generation, without persisting the session key in progress. */
+export function telegramBindingRevision(record: TelegramThreadBindingRecord) {
+  const { accountId, conversationId, botUserId, boundAt, targetKind, targetSessionKey } = record;
+  return sha256Hex(JSON.stringify([accountId, conversationId, botUserId, boundAt, targetKind, targetSessionKey]));
+}
 
 export function resolveStoredBindingKey(params: {
   accountId: string;
@@ -98,6 +106,9 @@ export function sanitizeStoredBinding(
     boundAt,
     lastActivityAt,
   };
+  if (entry?.botUserId !== undefined && Number.isSafeInteger(entry.botUserId) && entry.botUserId > 0) {
+    record.botUserId = entry.botUserId;
+  }
   if (typeof entry?.idleTimeoutMs === "number" && Number.isFinite(entry.idleTimeoutMs)) {
     record.idleTimeoutMs = Math.max(0, Math.floor(entry.idleTimeoutMs));
   }

@@ -3,6 +3,7 @@ import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import type { TelegramRuntime } from "./runtime.types.js";
 import {
   resolveStoredBindingKey,
+  telegramBindingRevision,
   sanitizeStoredBinding,
   TELEGRAM_THREAD_BINDINGS_NAMESPACE,
   TELEGRAM_THREAD_BINDINGS_MAX_ENTRIES,
@@ -11,15 +12,52 @@ import {
 
 type TelegramThreadBindingStore = PluginStateKeyedStore<TelegramThreadBindingRecord, 2>;
 
-function openThreadBindingStore(runtime: TelegramRuntime): TelegramThreadBindingStore {
+function openThreadBindingStore(runtime: TelegramRuntime, assertCurrent?: () => void): TelegramThreadBindingStore {
   return runtime.state.openKeyedStoreV2<TelegramThreadBindingRecord>({
     namespace: TELEGRAM_THREAD_BINDINGS_NAMESPACE,
     maxEntries: TELEGRAM_THREAD_BINDINGS_MAX_ENTRIES,
-  });
+  }, assertCurrent && { assertCurrent });
 }
 
-export async function removeStoredTelegramBinding(runtime: TelegramRuntime, accountId: string, conversationId: string) {
-  await openThreadBindingStore(runtime).delete(resolveStoredBindingKey({accountId, conversationId}));
+export async function selectStoredTelegramBindings(
+  runtime: TelegramRuntime,
+  accountId: string,
+  matches: (binding: TelegramThreadBindingRecord) => boolean,
+) {
+  const selected: TelegramThreadBindingRecord[] = [];
+  const store = openThreadBindingStore(runtime);
+  for (const { key, value } of await store.entries()) {
+    if (
+      value.accountId === accountId &&
+      typeof value.conversationId === "string" &&
+      matches(value) &&
+      key === resolveStoredBindingKey(value)
+    ) {
+      selected.push(value);
+    }
+  }
+  return selected;
+}
+
+export async function removeDeletedTopicBinding(
+  runtime: TelegramRuntime,
+  binding: TelegramThreadBindingRecord,
+  assertCurrent?: () => void,
+) {
+  const store = openThreadBindingStore(runtime, assertCurrent);
+  const key = resolveStoredBindingKey(binding);
+  const { value, comparison } = await store.observe(key);
+  if (!value || telegramBindingRevision(value) !== telegramBindingRevision(binding)) {
+    return;
+  }
+  const removed = await store.compareAndApply(key, comparison, {
+    operation: "delete",
+    action: "delete",
+  });
+  if (removed.status === "conflict" && removed.current.value &&
+      telegramBindingRevision(removed.current.value) === telegramBindingRevision(binding)) {
+    throw new Error("Telegram topic binding changed during cleanup");
+  }
 }
 
 export async function loadBindingsFromStore(
@@ -64,6 +102,7 @@ export async function persistBindingMutation(params: {
   persist: boolean;
   binding: TelegramThreadBindingRecord;
   remove?: boolean;
+  onlyIfUnchanged?: boolean;
   reason: string;
   throwOnError?: boolean;
   assertCurrent?: () => void;
@@ -72,6 +111,10 @@ export async function persistBindingMutation(params: {
     return false;
   }
   try {
+    if (params.remove && params.onlyIfUnchanged) {
+      await removeDeletedTopicBinding(params.runtime, params.binding, params.assertCurrent);
+      return true;
+    }
     const store = openThreadBindingStore(params.runtime);
     const key = resolveStoredBindingKey(params.binding);
     if (params.remove) {

@@ -33,6 +33,7 @@ import {
   readTelegramReplyToMessageId,
   readTelegramSendMediaUrls,
   readTelegramThreadId,
+  readTelegramTopicEditThreadId,
   readTelegramThreadControlTarget,
   assertTelegramTopicDeleteConfirmation,
 } from "./action-params.js";
@@ -78,6 +79,7 @@ import {
 import { TELEGRAM_SUPPORTED_REACTION_EMOJI_LIST } from "./status-reaction-variants.js";
 import { getCacheStats, searchStickers } from "./sticker-cache.js";
 import { normalizeTelegramOutboundTarget } from "./targets.js";
+import { resolveTelegramBotUserIdFromToken } from "./token-fingerprint.js";
 import { resolveTelegramToken } from "./token.js";
 import { formatTelegramDeliveryTarget } from "./topic-conversation.js";
 
@@ -731,15 +733,26 @@ export async function handleTelegramAction(
   }
 
   if (action === "thread-delete") {
-    if (options?.conversationReadOrigin !== "direct-operator" || !options.gatewayClientScopes?.includes("operator.admin")) {
+    if (
+      options?.conversationReadOrigin !== "direct-operator" ||
+      !options.gatewayClientScopes?.includes("operator.admin")
+    ) {
       throw new Error("Deleting a Telegram topic requires a direct administrator command.");
     }
     if (!accountId || !isActionEnabled("deleteForumTopic", false)) {
-      throw new Error("Select a Telegram account and enable actions.deleteForumTopic before deleting a topic.");
+      throw new Error(
+        "Select a Telegram account and enable actions.deleteForumTopic before deleting a topic.",
+      );
     }
     const target = readTelegramThreadControlTarget(params, action);
-    assertTelegramTopicDeleteConfirmation(params, accountId, target);
-    return jsonResult(await deleteForumTopicTelegram(target, { ...apiOptions, accountId, token: requireToken() }));
+    const token = requireToken();
+    assertTelegramTopicDeleteConfirmation(
+      params,
+      accountId,
+      target,
+      resolveTelegramBotUserIdFromToken(token),
+    );
+    return jsonResult(await deleteForumTopicTelegram(target, { ...apiOptions, accountId, token }));
   }
 
   if (action === "createForumTopic" || action === "editForumTopic") {
@@ -760,14 +773,9 @@ export async function handleTelegramAction(
         iconColor,
         iconCustomEmojiId,
       });
-      return jsonResult({
-        ok: true,
-        topicId: result.topicId,
-        name: result.name,
-        chatId: result.chatId,
-      });
+      return jsonResult({ ok: true, ...result });
     }
-    const messageThreadId = readTelegramThreadId(params);
+    const messageThreadId = readTelegramTopicEditThreadId(params);
     if (typeof messageThreadId !== "number") {
       throw new Error("messageThreadId or threadId is required.");
     }

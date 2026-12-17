@@ -15,7 +15,7 @@ export async function listKnownThreads(
   ctx: ResolvedActionContext & { gateway: NonNullable<ResolvedActionContext["gateway"]> },
 ): Promise<MessageActionResult> {
   const { gateway, params, agentId, channel, cfg } = ctx;
-  const batch=ctx.input.threadImport;
+  const batch = ctx.input.threadImport;
   if (!agentId) {
     throw new Error("Select an agent before listing known threads.");
   }
@@ -33,12 +33,12 @@ export async function listKnownThreads(
     const request: ConversationListParams = {
       channel,
       agentId,
-      limit,
+      limit: notice === "acknowledge" ? 1 : limit,
       threads: {
         ...(batch ? { import: batch } : {}),
         accountId,
         parent,
-        ...(pageToken ? { pageToken } : {}),
+        ...(pageToken && notice !== "acknowledge" ? { pageToken } : {}),
         ...(notice ? { notice } : {}),
       },
     };
@@ -53,7 +53,7 @@ export async function listKnownThreads(
       ? gateway.request<ConversationListResult>(options, {})
       : callGatewayLeastPrivilege<ConversationListResult>(options));
     assertOutboundHandoffCurrent(ctx.input.assertDirectAdapterHandoff);
-    if (!result.threads || (batch && !result.threads.import)) {
+    if (notice !== "acknowledge" && (!result.threads || (batch && !result.threads.import))) {
       throw new Error(
         "This Gateway did not return a scoped thread page. Update the Gateway and retry.",
       );
@@ -70,7 +70,7 @@ export async function listKnownThreads(
     handledBy: "plugin",
     dryRun: false,
     payload: { threads: result.conversations, ...result.threads },
-    ...(ctx.input.interactiveThreadListing && result.threads?.notice
+    ...(!batch && ctx.input.interactiveThreadListing && result.threads?.notice
       ? {
           acknowledgeThreadNotice: async () => {
             await call("acknowledge");
