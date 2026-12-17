@@ -380,6 +380,13 @@ still saves its condition state, but does not disable a watcher whose run-once
 setting changed during that run. Changing the condition script or script payload
 still resets the previous script's state.
 
+On the command line, `--trigger-once` sets `once: true`. With
+`automations add|create` it requires `--trigger-script`; with
+`automations edit <job-id>` it requires an existing condition or
+`--trigger-script`. Use `automations edit <job-id> --clear-trigger` to remove the
+condition. `--clear-trigger` cannot be combined with `--trigger-script` or
+`--trigger-once`.
+
 Changing a running watcher's condition or saved state protects that edit from the
 old evaluation's state updates and `once` completion, including after a Gateway
 restart. The completed payload still retains its run history. An unchanged

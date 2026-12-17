@@ -84,6 +84,15 @@ that label with `automations add|edit --display-name`. Use
 the stable name in list and detail views. The set and clear options cannot be
 combined.
 
+Use `automations add|create --declaration-key <key>` when a script may create the
+same job more than once. If a job with that key already exists, the command
+updates its schedule, payload, delivery, and display name instead of creating a
+second job. Repeat every option you want to keep, including the trigger options.
+A run without `--trigger-script` removes the stored condition, and the job then
+runs on every scheduled tick. To change only the schedule, use
+`automations edit <job-id>`. The job keeps its original name. Omit `--disabled`
+to leave the existing enabled state unchanged.
+
 ## Schedule types
 
 For positional interval schedules, use `every <duration>`, such as `"every 10m"`.
@@ -172,6 +181,9 @@ An isolated agent-turn job created from a conversation also captures that conver
     Isolated runs reset ambient conversation context. Channel and group routing, send/queue policy, elevation, origin, and ACP runtime binding are reset for the new run. Safe preferences and explicit user-selected model or auth overrides can carry across runs.
   </Accordion>
 </AccordionGroup>
+
+Use `automations edit <job-id> --clear-session-key` to remove a job's stored
+session key. It can't be combined with `--session-key`.
 
 ### Binding older jobs to their conversation
 
