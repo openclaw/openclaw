@@ -672,7 +672,6 @@ public actor GatewayChannelActor {
             "role": ProtoAnyCodable(role),
             "scopes": ProtoAnyCodable(scopes),
         ]
-        options.applyOptionalConnectParams(to: &params)
         self.applyConnectAuth(
             selectedAuth,
             deviceId: identity?.deviceId,
@@ -682,6 +681,7 @@ public actor GatewayChannelActor {
             task: task, connectionGeneration: connectionGeneration)
         try self.requireCurrentConnection(connectionGeneration)
         self.connectFailureBackoff.receivedChallenge()
+        options.applyOptionalConnectParams(to: &params, challenge: connectChallenge)
         let signedAtMs = connectChallenge.issuedAtMs
         let connectNonce = connectChallenge.nonce
         if let identity {

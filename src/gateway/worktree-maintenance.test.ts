@@ -356,9 +356,11 @@ it("starts physical retirement while startup logical cleanup waits for I/O press
   });
   vi.spyOn(managedWorktrees, "collectArtifacts").mockImplementation(async (params) => {
     await logical.promise;
-    expect(await params.admitOrphanRemoval!(false)).toBe(false);
+    const pressured = params.admitOrphanRemoval!(false);
+    await fixture.clock.advanceBy(4_000);
+    expect(await pressured).toBe(false);
     expect(await params.admitOrphanRemoval!(true)).toBe(true);
-    fixture.clock.setTime(fixture.scheduler.now() + 4 * 60_000);
+    fixture.clock.setTime(fixture.scheduler.now() + 5 * 60_000);
     expect(await params.admitOrphanRemoval!(true)).toBe(false);
     physical.resolve();
     return completedResult();
@@ -688,7 +690,7 @@ it.each([
   },
 );
 
-it("admits only one checkout or template removal per minute across cohorts and sweeps", async () => {
+it("admits one checkout or template removal every four seconds across cohorts and sweeps", async () => {
   await using fixture = maintenanceFixture();
   const removed: number[] = [];
   vi.spyOn(managedWorktrees, "gc").mockImplementation(async (params = {}) => {
@@ -709,16 +711,16 @@ it("admits only one checkout or template removal per minute across cohorts and s
   owner.request();
   void fixture.run();
   await vi.waitFor(() => expect(removed).toHaveLength(1));
-  await fixture.clock.advanceBy(59_999);
+  await fixture.clock.advanceBy(3_999);
   expect(removed).toEqual([0]);
   await fixture.clock.advanceBy(1);
   await vi.waitFor(() => expect(removed).toHaveLength(2));
-  await fixture.clock.advanceBy(60_000);
+  await fixture.clock.advanceBy(4_000);
   await vi.waitFor(() => expect(fixture.onComplete).toHaveBeenCalledOnce());
-  expect(removed).toEqual([0, 60_000, 120_000]);
+  expect(removed).toEqual([0, 4_000, 8_000]);
   owner.request();
   void fixture.run();
-  await fixture.clock.advanceBy(59_999);
+  await fixture.clock.advanceBy(3_999);
   expect(removed).toHaveLength(3);
   await fixture.clock.advanceBy(1);
   await vi.waitFor(() => expect(removed).toHaveLength(4));

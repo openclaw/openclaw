@@ -2926,6 +2926,7 @@
     "native.apple.3897157b36e6e787": "这台 Mac 上已获批准的功能现已可用。",
     "native.apple.38a6de7f4c3afba6": "分组更改已保存。无法确认是否已取消置顶。",
     "native.apple.38baab07e07c722a": "文本转语音",
+    "native.apple.38bf2526e036bd5a": "无法读取 OpenClaw 配置",
     "native.apple.38fc42f236644f97": "OpenClaw 无法读取节点服务的归属记录。请检查节点 LaunchAgent 后重试。",
     "native.apple.390a3c24fc5c41d0": "缺少 Gateway 身份验证令牌。",
     "native.apple.3918672ed20d35be": "显示对话控件",

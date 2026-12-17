@@ -84,17 +84,20 @@ describe("worker deploy build plugin", () => {
     },
   );
 
-  it("embeds QuickJS assets regardless of line comments inside the loader", () => {
+  it("loads QuickJS assets regardless of line comments inside the loader", () => {
     const executor = fs.realpathSync(path.resolve("extensions/code-mode-quickjs/src/executor.ts"));
     const code = fs.readFileSync(executor, "utf8");
     const loaderLine = "    const binary = sourceExecution";
     expect(code).toContain(loaderLine);
     const withComment = code.replace(loaderLine, `    // Fixture comment.\n${loaderLine}`);
     const plugin = createWorkerDeployBuildPlugin();
-    const transform = (source: string) =>
-      plugin.transform.handler.call({ error: fail }, source, executor);
+    const transform = (source: string, meta?: { openclawStandaloneSource: boolean }) =>
+      plugin.transform.handler.call({ error: fail, meta }, source, executor);
     const emitted = transform(code);
-    expect(emitted).toContain("WebAssembly.compile(Buffer.from(");
+    expect(emitted).toContain('new URL("./worker-chunk-quickjs.wasm", import.meta.url)');
+    expect(transform(code, { openclawStandaloneSource: true })).toContain(
+      "WebAssembly.compile(Buffer.from(",
+    );
     expect(transform(withComment)).toBe(emitted);
   });
 
@@ -269,6 +272,24 @@ export { clearToolSearchCatalog, createToolSearchCatalogRef } from "../agents/to
         for (const bundle of bundles) {
           await bundle[Symbol.asyncDispose]();
         }
+      }
+    });
+
+    it("ships each WebAssembly file once instead of inside the code", () => {
+      const worker = path.join(preparedDist, "worker");
+      const files = fs.readdirSync(worker);
+      expect(files.filter((name) => name.endsWith(".wasm")).toSorted()).toEqual([
+        "worker-chunk-photon.wasm",
+        "worker-chunk-quickjs-encoding.wasm",
+        "worker-chunk-quickjs.wasm",
+        "worker-chunk-tree-sitter-bash.wasm",
+        "worker-chunk-tree-sitter.wasm",
+      ]);
+      const photon = fs
+        .readFileSync(path.join(worker, "worker-chunk-photon.wasm"))
+        .toString("base64");
+      for (const name of files.filter((file) => file.endsWith(".mjs"))) {
+        expect(fs.readFileSync(path.join(worker, name), "utf8").includes(photon), name).toBe(false);
       }
     });
 
