@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { GatewayBenchResponseError } from "../../scripts/lib/gateway-bench-probes.ts";
 import { runGatewayStopBenchmark } from "../../scripts/lib/gateway-bench-stop.ts";
@@ -62,13 +63,23 @@ type Fault =
   | "stats-reset"
   | "drain-error"
   | "admission-refusal"
-  | "lost-after-issue";
+  | "lost-after-issue"
+  | "foreign-provider"
+  | "historical-marker"
+  | "assistant-continuation"
+  | "preclosed-provider";
 async function runFault(fault: Fault) {
   const dir = await mkdtemp("/tmp/session-stop-");
   const nonce = "a".repeat(32);
+  const streamStarted = Promise.withResolvers<void>();
   const response = Object.assign(new EventEmitter(), {
-    writeHead() {},
-    write() {},
+    end() {},
+    writeHead() {
+      return this;
+    },
+    write() {
+      streamStarted.resolve();
+    },
     writableFinished: false,
   });
   const fixture = {
@@ -191,7 +202,30 @@ async function runFault(fault: Fault) {
             case "chat.send":
               run = p.idempotencyKey!;
               key = p.sessionKey!;
-              io.provider!({ resume() {}, method: "POST", url: "/v1/responses" }, response);
+              {
+                const user = (text: string) => ({
+                  type: "message",
+                  role: "user",
+                  content: [{ type: "input_text", text }],
+                });
+                const input =
+                  fault === "foreign-provider"
+                    ? [user("auxiliary request")]
+                    : fault === "assistant-continuation"
+                      ? [user(p.message!), { role: "assistant", content: [] }]
+                      : fault === "historical-marker"
+                        ? [user(p.message!), user("another turn")]
+                        : [user(p.message!)];
+                const req = Object.assign(Readable.from([JSON.stringify({ input })]), {
+                  method: "POST",
+                  url: "/v1/responses",
+                });
+                io.provider!(req, response);
+                if (fault === "preclosed-provider") {
+                  await streamStarted.promise;
+                  response.emit("close");
+                }
+              }
               value = { runId: run, status: "started" };
               break;
             case "chat.inject":
@@ -247,9 +281,17 @@ async function runFault(fault: Fault) {
       }),
     });
     expect(fixture.cleanup).toHaveBeenCalledTimes(1);
-    expect(calls.filter((call) => call === "rollback")).toHaveLength(1);
+    const foreign = [
+      "foreign-provider",
+      "historical-marker",
+      "assistant-continuation",
+      "preclosed-provider",
+    ].includes(fault);
+    if (!foreign) {
+      expect(calls.filter((call) => call === "rollback")).toHaveLength(1);
+    }
     expect(result.samples).toHaveLength(1);
-    if (fault !== "admission-refusal") {
+    if (fault !== "admission-refusal" && !foreign) {
       expect(result.samples[0]).toMatchObject({ abortedEvents: 1, providerCloses: 1 });
     }
     return { sample: result.samples[0]!, calls, waiterReads };
@@ -328,5 +370,43 @@ it.skipIf(process.platform !== "linux")(
     expect(sample.failures.map((x) => x.operation)).toContain("inject");
     expect(sample.durableReads.at(-1)?.matched).toBe(true);
     expect(sample.timestamps.appendReply).toBeUndefined();
+    expect(sample.providerStreamAtIssue).toBe(1);
+    expect(sample.providerClosures).toMatchObject([
+      {
+        streamId: sample.providerStreamAtIssue,
+        matched: true,
+        selectedAtIssue: true,
+        premature: true,
+        phase: "observation",
+      },
+    ]);
+  },
+);
+
+it
+  .skipIf(process.platform !== "linux")
+  .each(["foreign-provider", "historical-marker", "assistant-continuation"] as const)(
+  "does not attribute a singleton %s response to the Stop turn",
+  async (fault) => {
+    const { sample, calls } = await runFault(fault);
+    expect(calls).not.toContain("chat.abort");
+    expect(sample.providerCloses).toBe(0);
+    expect(sample.failures.map((f) => f.error)).toContainEqual(
+      expect.stringMatching(/target turn/i),
+    );
+    expect(JSON.stringify(sample)).not.toContain("auxiliary request");
+  },
+);
+
+it.skipIf(process.platform !== "linux")(
+  "does not attribute a provider close before Stop issue",
+  async () => {
+    const { sample, calls } = await runFault("preclosed-provider");
+    expect(calls).not.toContain("chat.abort");
+    expect(sample.providerCloses).toBe(0);
+    expect(sample).not.toHaveProperty("providerStreamAtIssue");
+    expect(sample.providerClosures).toMatchObject([
+      { phase: "setup", matched: true, selectedAtIssue: false },
+    ]);
   },
 );

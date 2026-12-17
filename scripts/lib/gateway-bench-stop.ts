@@ -1,15 +1,21 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
+import { isRecord } from "../../packages/normalization-core/src/record-coerce.ts";
 import { buildMockOpenAiResponsesProvider } from "../../src/gateway/test-openai-responses-model.js";
 import { runtimeProcessEntrypoints } from "../../src/infra/runtime-process-entrypoints.js";
 import { resolveRuntimeWorkerUrl } from "../../src/infra/runtime-worker-url.js";
 import { bindInheritedNativeProcessOwner } from "../../src/process/supervisor/inherited-process-lineage.js";
 import { createOpenClawTestInstance } from "../../test/helpers/openclaw-test-instance.js";
+import {
+  readMockUserText,
+  summarizeMockInferenceRequest,
+} from "../e2e/lib/mock-inference-facts.ts";
+import { readBody } from "../e2e/lib/mock-openai-http.mjs";
 import { readGatewayBenchHostCounters, type GatewayRpc } from "./gateway-bench-probes.ts";
 import {
   buildGatewayBenchCommand,
@@ -41,6 +47,133 @@ import {
   type PostgresStatementRow,
 } from "./gateway-bench-stop-metrics.ts";
 
+type StopStreamClose = {
+  streamId: number;
+  matched: boolean;
+  selectedAtIssue: boolean;
+  premature: boolean;
+};
+
+export function createStopProviderWitness(runId: string) {
+  const marker = `[stop-fixture-turn:${runId}]`;
+  const received = Promise.withResolvers<void>();
+  const closure = Promise.withResolvers<void>();
+  void received.promise.catch(() => {});
+  void closure.promise.catch(() => {});
+  let requests = 0;
+  let target: ServerResponse | undefined;
+  let issued: ServerResponse | undefined;
+  let ended = false;
+  let failure: Error | undefined;
+  const refuse = (message: string) => {
+    failure ??= new Error(message);
+    received.reject(failure);
+    closure.reject(failure);
+  };
+  return {
+    message: `Wait for cancellation.\n${marker}`,
+    incoming: received.promise,
+    async receive(
+      req: IncomingMessage,
+      res: ServerResponse,
+      onClose?: (fact: StopStreamClose) => void,
+    ) {
+      const streamId = ++requests;
+      res.once("close", () => {
+        const matched = res === target;
+        const selectedAtIssue = res === issued;
+        const premature = !res.writableFinished;
+        onClose?.({ streamId, matched, selectedAtIssue, premature });
+        if (matched) {
+          ended = true;
+        }
+        if (selectedAtIssue && premature) {
+          closure.resolve();
+        } else {
+          refuse("Provider stream did not close on the selected target turn after Stop issue");
+        }
+      });
+      if (streamId !== 1) {
+        refuse("Multiple provider requests for one Stop target turn");
+        req.resume();
+        res.writeHead(409).end();
+        return;
+      }
+      try {
+        const body: unknown = JSON.parse(await readBody(req, { requestMaxBytes: 4 * 1024 * 1024 }));
+        const user =
+          isRecord(body) &&
+          Array.isArray(body.input) &&
+          body.input.findLast(
+            (item: unknown) =>
+              !isRecord(item) ||
+              (item.role !== "system" &&
+                item.role !== "developer" &&
+                (item.role !== "user" || readMockUserText(item) !== undefined)),
+          );
+        const matches =
+          isRecord(user) &&
+          user.role === "user" &&
+          Array.isArray(user.content) &&
+          user.content.some(
+            (part: unknown) =>
+              isRecord(part) &&
+              part.type === "input_text" &&
+              typeof part.text === "string" &&
+              part.text.split(/\r?\n/u).includes(marker),
+          );
+        if (
+          !matches ||
+          summarizeMockInferenceRequest(body).purpose !== "other" ||
+          failure ||
+          res.destroyed
+        ) {
+          refuse("Provider request does not identify the expected target turn");
+          if (!res.destroyed) {
+            res.writeHead(422).end();
+          }
+          return;
+        }
+        target = res;
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(": pending\n\n");
+        received.resolve();
+      } catch {
+        refuse("Unable to read the synthetic provider target turn");
+        if (!res.destroyed && !res.headersSent) {
+          res.writeHead(400).end();
+        }
+      }
+    },
+    ready() {
+      if (failure) {
+        throw failure;
+      }
+      return target !== undefined;
+    },
+    issue() {
+      if (failure) {
+        throw failure;
+      }
+      assert(
+        requests === 1 && target && !ended && !target.destroyed && !target.writableEnded && !issued,
+        "Target provider stream is not open at Stop issue",
+      );
+      issued = target;
+      return { streamId: requests, closed: closure.promise };
+    },
+    checkClosed() {
+      if (failure) {
+        throw failure;
+      }
+      assert(
+        requests === 1 && issued && issued === target && ended && !issued.writableFinished,
+        "Selected provider stream did not cancel",
+      );
+    },
+  };
+}
+
 type StopConnection = {
   request: GatewayRpc;
   close(): void;
@@ -58,6 +191,7 @@ type StopSample = {
   sessionId: string;
   sessionKey: string;
   providerRequests: number;
+  providerStreamAtIssue?: number;
   providerCloses: number;
   abortedEvents: number;
   rpcCounts: Record<string, number>;
@@ -66,6 +200,9 @@ type StopSample = {
     at: number;
     phase: "setup" | "observation" | "cleanup";
     premature: boolean;
+    streamId: number;
+    matched: boolean;
+    selectedAtIssue: boolean;
   }[];
   observationEnded: boolean;
   startupReads: StopRead<StopRow>[];
@@ -180,6 +317,7 @@ export async function runGatewayStopBenchmark(
   let gatewayPid: number | undefined;
   let databaseVersion: string | undefined;
   let active: StopSample | undefined;
+  let activeProvider: ReturnType<typeof createStopProviderWitness> | undefined;
   let shuttingDown = false;
   let gatewayExit: { exitCode: number | null; signal: string | null } | undefined;
   const poll = async <T>(read: () => Promise<T>, ready: (value: T) => boolean): Promise<T> => {
@@ -283,8 +421,8 @@ export async function runGatewayStopBenchmark(
     phases.push("native-owner-bound");
 
     const provider = createServer((req, res) => {
-      req.resume();
-      if (req.method !== "POST" || req.url !== "/v1/responses" || !active) {
+      if (req.method !== "POST" || req.url !== "/v1/responses" || !active || !activeProvider) {
+        req.resume();
         res.writeHead(404).end();
         return;
       }
@@ -292,9 +430,7 @@ export async function runGatewayStopBenchmark(
       sample.providerRequests++;
       sample.providerOpen++;
       sample.timestamps.providerReceived = performance.now();
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      res.write(": pending\n\n");
-      res.once("close", () => {
+      void activeProvider.receive(req, res, (fact) => {
         sample.providerOpen--;
         const at = performance.now();
         const phase = classifyStopProviderClose(
@@ -302,8 +438,8 @@ export async function runGatewayStopBenchmark(
           at,
           shuttingDown || sample.observationEnded || controller.signal.aborted,
         );
-        sample.providerClosures.push({ at, phase, premature: !res.writableFinished });
-        if (!res.writableFinished && phase === "observation") {
+        sample.providerClosures.push({ ...fact, at, phase });
+        if (fact.selectedAtIssue && fact.premature && phase === "observation") {
           sample.providerCloses++;
           sample.timestamps.providerClosed = at;
         }
@@ -504,6 +640,8 @@ export async function runGatewayStopBenchmark(
       };
       samples.push(sample);
       active = sample;
+      const stream = createStopProviderWitness(sample.runId);
+      activeProvider = stream;
       let profiling = false;
       const control = new StopDatabase(
         dsn,
@@ -571,15 +709,12 @@ export async function runGatewayStopBenchmark(
             };
             const sent = await rpc<{ runId: string; status: string }>("chat.send", {
               sessionKey: key,
-              message: "Synthetic Stop benchmark.",
+              message: stream.message,
               idempotencyKey: sample.runId,
             });
             assert.equal(sent.runId, sample.runId);
             assert.equal(sent.status, "started");
-            await poll(
-              async () => sample.providerRequests,
-              (count) => count === 1,
-            );
+            await poll(async () => stream.ready(), Boolean);
             sample.before = await pollStopEvidence({
               read: row,
               accepts: (value) => value.writer === sample.runId && value.status !== "killed",
@@ -696,6 +831,7 @@ export async function runGatewayStopBenchmark(
             assert.equal(sample.providerRequests, 1);
             assert.equal(sample.providerOpen, 1, "Provider stream closed before Stop issue");
             assert.equal(sample.providerClosures.length, 0, "Provider closed during setup");
+            sample.providerStreamAtIssue = stream.issue().streamId;
             sample.timestamps.issue = performance.now();
             sample.admission = "stop-requested";
             const stoppedRequest = observeStopReply(
@@ -836,6 +972,7 @@ export async function runGatewayStopBenchmark(
             assert.equal(sample.final.status, "killed");
             assert.equal(sample.final.run, sample.runId);
             assert.equal(sample.providerRequests, 1);
+            stream.checkClosed();
             assert.equal(sample.providerCloses, 1);
             assert.equal(sample.abortedEvents, 1);
             assert(

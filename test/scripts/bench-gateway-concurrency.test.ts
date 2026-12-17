@@ -3066,3 +3066,237 @@ it.each([false, true])(
     });
   },
 );
+
+function syntheticInspectorWorkers(
+  workers: readonly {
+    id: number;
+    title: string;
+    late?: boolean;
+    startError?: string;
+    stopError?: string;
+    beforeStop?: () => Promise<void>;
+  }[],
+) {
+  const post: unknown = Reflect.get(Session.prototype, "post");
+  assert(typeof post === "function");
+  return vi.spyOn(Session.prototype, "post").mockImplementation(function (
+    this: Session,
+    method: string,
+    ...args: unknown[]
+  ) {
+    if (method === "NodeWorker.enable") {
+      for (const worker of workers) {
+        if (worker.late) {
+          continue;
+        }
+        this.emit("NodeWorker.attachedToWorker", {
+          params: {
+            sessionId: String(worker.id),
+            workerInfo: { workerId: String(worker.id), title: worker.title },
+          },
+        });
+      }
+      return Promise.resolve({});
+    }
+    if (method === "NodeWorker.sendMessageToWorker") {
+      const frame = args[0] as { sessionId: string; message: string };
+      const message = JSON.parse(frame.message) as { method: string; id: number };
+      const worker = workers.find((item) => String(item.id) === frame.sessionId);
+      assert(worker);
+      const stopping =
+        message.method === "Profiler.stop" || message.method === "HeapProfiler.stopSampling";
+      const starting =
+        message.method === "Profiler.start" || message.method === "HeapProfiler.startSampling";
+      const error = stopping ? worker.stopError : starting ? worker.startError : undefined;
+      const result = stopping ? { profile: { nodes: [{ id: 1 }], samples: [] } } : {};
+      const reply = () => {
+        this.emit("NodeWorker.receivedMessageFromWorker", {
+          params: {
+            sessionId: frame.sessionId,
+            message: JSON.stringify(
+              error ? { id: message.id, error: { message: error } } : { id: message.id, result },
+            ),
+          },
+        });
+        return {};
+      };
+      return stopping && worker.beforeStop
+        ? worker.beforeStop().then(reply)
+        : Promise.resolve(reply());
+    }
+    return Reflect.apply(post, this, [method, ...args]);
+  });
+}
+
+async function withStopProfileCommands(
+  directory: string,
+  run: (
+    send: (action: "start" | "stop", sequence: number) => Promise<{ ok: boolean; error?: string }>,
+  ) => Promise<void>,
+) {
+  const obs = createStopCpuProfileObserver(directory);
+  const name = path.join(directory, `${process.pid}.profile-`);
+  await run(async (action, sequence) => {
+    await writeFile(name + "request.json", JSON.stringify({ action, sequence }));
+    await obs.poll();
+    return JSON.parse(await readFile(name + "reply.json", "utf8"));
+  });
+}
+
+it.each([false, true])(
+  "retains all manifest worker failures in the Stop reply (main failed: %s)",
+  async (mainFails) => {
+    await withTempDir("stop-profile-manifest-", async (directory) => {
+      using workerTransport = syntheticInspectorWorkers([
+        { id: 13, title: "[worker 13] fixture", stopError: "synthetic worker recording failed" },
+        { id: 27, title: "[worker 27] fixture", stopError: "synthetic artifact write failed" },
+      ]);
+      using connected = vi.spyOn(Session.prototype, "connect");
+      await withStopProfileCommands(directory, async (send) => {
+        expect(await send("start", 1)).toMatchObject({ ok: true });
+        expect(workerTransport).toHaveBeenCalledWith("NodeWorker.enable", {
+          waitForDebuggerOnStart: false,
+        });
+        const session = connected.mock.contexts[0];
+        assert(session instanceof Session);
+        try {
+          if (mainFails) {
+            session.disconnect();
+          }
+          const reply = await send("stop", 2);
+          const manifest = JSON.parse(
+            await readFile(path.join(directory, `${process.pid}.cpu.workers.json`), "utf8"),
+          );
+          expect(manifest.workers).toMatchObject([
+            { threadId: 13, error: "synthetic worker recording failed" },
+            { threadId: 27, error: "synthetic artifact write failed" },
+          ]);
+          expect(reply.ok).toBe(false);
+          if (mainFails) {
+            expect(reply.error).toMatch(/not connected/i);
+          }
+          expect(reply.error).toMatch(/13.*synthetic worker recording failed/);
+          expect(reply.error).toMatch(/27.*synthetic artifact write failed/);
+        } finally {
+          session.disconnect();
+        }
+      });
+    });
+  },
+);
+
+it("rejects a partial worker profile start before acknowledging capture", async () => {
+  await withTempDir("stop-profile-partial-", async (directory) => {
+    using workerTransport = syntheticInspectorWorkers([{ id: 91, title: "unidentified worker" }]);
+    await withStopProfileCommands(directory, async (send) => {
+      const started = await send("start", 1);
+      try {
+        expect(workerTransport).toHaveBeenCalledWith("NodeWorker.enable", {
+          waitForDebuggerOnStart: false,
+        });
+        expect(started.ok).toBe(false);
+        expect(started.error).toMatch(/native thread identity is unavailable/);
+      } finally {
+        if (started.ok) {
+          await send("stop", 2);
+        }
+      }
+    });
+  });
+});
+
+it.each(["cpu", "heap"] as const)(
+  "keeps ordinary %s startup best effort and captures a late worker",
+  async (kind) => {
+    await withTempDir("ordinary-worker-profile-", async (directory) => {
+      using transport = syntheticInspectorWorkers([
+        { id: 41, title: "[worker 41] initial", startError: "synthetic initial sampling refusal" },
+        { id: 42, title: "[worker 42] initial" },
+        { id: 43, title: "[worker 43] late", late: true },
+      ]);
+      const inspector = new Session();
+      const workers = new GatewayBenchWorkerProfiler(inspector);
+      const destination = path.join(directory, "ordinary");
+      inspector.connect();
+      try {
+        await expect(
+          workers.start(kind, destination, kind === "heap" ? { samplingIntervalBytes: 8192 } : {}),
+        ).resolves.toBeUndefined();
+        expect(transport).toHaveBeenCalledWith("NodeWorker.enable", {
+          waitForDebuggerOnStart: false,
+        });
+        inspector.emit("NodeWorker.attachedToWorker", {
+          params: { sessionId: "43", workerInfo: { workerId: "43", title: "[worker 43] late" } },
+        });
+        await workers.stop(kind);
+        const manifest = JSON.parse(await readFile(destination + ".workers.json", "utf8"));
+        expect(manifest).toMatchObject({
+          kind,
+          workers: [
+            { threadId: 41, error: "synthetic initial sampling refusal" },
+            { threadId: 42, completed: true },
+            { threadId: 43, completed: true },
+          ],
+        });
+        if (kind === "heap") {
+          expect(manifest.samplingIntervalBytes).toBe(8192);
+        }
+        for (const recording of manifest.workers.slice(1)) {
+          expect(JSON.parse(await readFile(recording.profilePath, "utf8")).nodes).toHaveLength(1);
+        }
+      } finally {
+        await workers.stop(kind);
+        inspector.disconnect();
+      }
+    });
+  },
+);
+
+it("joins a healthy worker before reporting another worker's startup refusal", async () => {
+  await withTempDir("partial-worker-profile-cleanup-", async (directory) => {
+    const release = createDeferred();
+    let stopping = false;
+    using transport = syntheticInspectorWorkers([
+      { id: 51, title: "[worker 51] fixture", startError: "synthetic startup refusal" },
+      {
+        id: 52,
+        title: "[worker 52] fixture",
+        beforeStop: async () => {
+          stopping = true;
+          await release.promise;
+        },
+        stopError: "synthetic cleanup refusal",
+      },
+    ]);
+    using disconnected = vi.spyOn(Session.prototype, "disconnect");
+    await withStopProfileCommands(directory, async (send) => {
+      let replied = false;
+      const start = send("start", 1).finally(() => {
+        replied = true;
+      });
+      try {
+        await expect.poll(() => stopping || replied).toBe(true);
+        expect(stopping).toBe(true);
+        expect(replied).toBe(false);
+        expect(disconnected).not.toHaveBeenCalled();
+        expect(transport).toHaveBeenCalledWith("NodeWorker.enable", {
+          waitForDebuggerOnStart: false,
+        });
+        await expect(
+          readFile(path.join(directory, `${process.pid}.profile-reply.json`)),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+      } finally {
+        release.resolve();
+        const outcome = await start;
+        if (outcome.ok) {
+          await send("stop", 2);
+        }
+      }
+      const result = await start;
+      expect(result.ok).toBe(false);
+      expect(result.error).toMatch(/51.*synthetic startup refusal/);
+      expect(result.error).toMatch(/52.*synthetic cleanup refusal/);
+      expect(disconnected).toHaveBeenCalledTimes(1);
+    });
+  });
+});

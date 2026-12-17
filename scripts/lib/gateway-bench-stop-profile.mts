@@ -33,11 +33,57 @@ export function createStopCpuProfileObserver(directory: string) {
       samples: record.samples.length,
     };
   };
+  const readWorkerRecords = (failures: unknown[], cleanup = false): unknown[] => {
+    try {
+      const manifest: unknown = JSON.parse(readFileSync(`${profilePath}.workers.json`, "utf8"));
+      assert(
+        manifest &&
+          typeof manifest === "object" &&
+          "workers" in manifest &&
+          Array.isArray(manifest.workers),
+        "Worker CPU manifest missing",
+      );
+      const recordings: unknown[] = manifest.workers;
+      for (const row of recordings) {
+        if (!row || typeof row !== "object") {
+          failures.push(new Error("Worker CPU record missing"));
+          continue;
+        }
+        if (cleanup && !("samplingStartedAt" in row)) {
+          continue;
+        }
+        if (
+          !("completed" in row) ||
+          row.completed !== true ||
+          ("error" in row && row.error !== undefined)
+        ) {
+          const id =
+            "threadId" in row &&
+            typeof row.threadId === "number" &&
+            Number.isSafeInteger(row.threadId)
+              ? `thread ${row.threadId}`
+              : "inspectorWorkerId" in row && typeof row.inspectorWorkerId === "string"
+                ? `inspector ${row.inspectorWorkerId}`
+                : "identity unavailable";
+          failures.push(
+            new Error(
+              `Worker CPU profile (${id}): ${"error" in row && typeof row.error === "string" ? row.error : "incomplete"}`,
+            ),
+          );
+        }
+      }
+      return recordings;
+    } catch (error) {
+      failures.push(error);
+      return [];
+    }
+  };
   const stop = async () => {
     assert(active, "CPU profile has not started");
     active = false;
 
     let profile: unknown;
+    let recordings: unknown[] = [];
     try {
       const results = await Promise.allSettled([
         inspector.post("Profiler.stop"),
@@ -46,6 +92,9 @@ export function createStopCpuProfileObserver(directory: string) {
       const failures = results.flatMap((result) =>
         result.status === "rejected" ? [result.reason] : [],
       );
+      if (results[1].status === "fulfilled") {
+        recordings = readWorkerRecords(failures);
+      }
       if (failures.length) {
         throw new AggregateError(failures, "CPU profile stop failed", { cause: failures[0] });
       }
@@ -55,15 +104,7 @@ export function createStopCpuProfileObserver(directory: string) {
     } finally {
       inspector.disconnect();
     }
-    const manifest: unknown = JSON.parse(readFileSync(`${profilePath}.workers.json`, "utf8"));
-    assert(
-      manifest &&
-        typeof manifest === "object" &&
-        "workers" in manifest &&
-        Array.isArray(manifest.workers),
-      "Worker CPU manifest missing",
-    );
-    const workerProfiles = manifest.workers.map((recording: unknown) => {
+    const workerProfiles = recordings.map((recording: unknown) => {
       assert(recording && typeof recording === "object", "Worker CPU record missing");
       const row = recording as Record<string, unknown>;
       assert(
@@ -139,7 +180,7 @@ export function createStopCpuProfileObserver(directory: string) {
               await inspector.post("Profiler.start");
               begin = now();
               active = true;
-              await workers.start("cpu", profilePath);
+              await workers.start("cpu", profilePath, {}, "require-observed");
             } catch (error) {
               const cleanup = await Promise.allSettled([
                 ...(active ? [inspector.post("Profiler.stop")] : []),
@@ -150,6 +191,14 @@ export function createStopCpuProfileObserver(directory: string) {
               const failures = cleanup.flatMap((result) =>
                 result.status === "rejected" ? [result.reason] : [],
               );
+              if (
+                cleanup.at(-1)?.status === "fulfilled" &&
+                existsSync(`${profilePath}.workers.json`)
+              ) {
+                // Failed starts are in the original error; only started workers
+                // could have produced an additional error while stopping.
+                readWorkerRecords(failures, true);
+              }
               if (failures.length) {
                 throw new AggregateError(
                   [error, ...failures],

@@ -9,6 +9,7 @@ import { getEnvironmentData } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { expect, it, vi } from "vitest";
+import { createStopProviderWitness } from "../../../scripts/lib/gateway-bench-stop.ts";
 import {
   awaitGateBeforeSettlement,
   createDeferred,
@@ -48,6 +49,7 @@ const connectionString = typeof configured === "string" ? configured : undefined
 it
   .skipIf(!connectionString)
   .for([
+    "provider-and-append-attribution",
     "scoped-aborted",
     "scoped-no-result",
     "scoped-release-error",
@@ -119,28 +121,20 @@ it
         await c.end();
       }
     };
-    const incoming = createDeferred(),
-      closed = createDeferred();
+    const runId = randomUUID();
+    const stream = createStopProviderWitness(runId);
     const provider = createServer((req, res) => {
-      req.resume();
       if (req.method !== "POST" || req.url !== "/v1/responses") {
+        req.resume();
         res.writeHead(404).end();
         return;
       }
-      res.writeHead(200, { "content-type": "text/event-stream" });
-      res.write(": pending\n\n");
-      incoming.resolve();
-      res.once("close", () => {
-        if (!res.writableFinished) {
-          closed.resolve();
-        }
-      });
+      void stream.receive(req, res);
     });
     const model = buildMockOpenAiResponsesProvider(await listenProvider(provider));
     cleanup.defer(() => closeProvider(provider));
     const target = "agent:main:terminal-save",
       other = "agent:main:other",
-      runId = randomUUID(),
       abort = createDeferred(),
       entered = createDeferred(),
       committed: string[] = [],
@@ -634,6 +628,31 @@ it
             )
           ).rows[0]!,
       );
+    const readInjectedEvent = async (sessionId: string, receipt: unknown) => {
+      if (!isRecord(receipt) || typeof receipt.messageId !== "string" || !receipt.messageId) {
+        throw new Error("Injection reply omitted its message identity");
+      }
+      const rows = await observe(
+        async (c) =>
+          (
+            await c.query<{ session_id: string; event_id: string; reader_pid: number }>(
+              `SELECT i.session_id,i.event_id,pg_backend_pid() AS reader_pid FROM ${schema}.transcript_event_identities i
+        JOIN ${schema}.transcript_events e USING (session_id,seq)
+        WHERE i.session_id=$1 AND i.event_type='message' AND e.message_role='assistant'`,
+              [sessionId],
+            )
+          ).rows,
+      );
+      if (
+        rows.length !== 1 ||
+        rows[0]?.session_id !== sessionId ||
+        rows[0]?.event_id !== receipt.messageId
+      ) {
+        throw new Error("Independent SQL row did not match the injection receipt and session");
+      }
+      expect(rows[0].reader_pid).toEqual(expect.any(Number));
+      return { sessionId, messageId: receipt.messageId, readerPid: rows[0]!.reader_pid };
+    };
     let previewSeed: string | undefined;
     let previousActivity: string | null | undefined;
     const activity = () =>
@@ -676,12 +695,12 @@ it
     expect(
       await rpc("chat.send", {
         sessionKey: target,
-        message: "Wait for cancellation.",
+        message: stream.message,
         deliver: false,
         idempotencyKey: runId,
       }),
     ).toMatchObject({ runId, status: "started" });
-    await withinTest(incoming.promise, signal);
+    await withinTest(stream.incoming, signal);
     await expect
       .poll(row, { timeout: 10_000 })
       .toMatchObject({ id: a, writer: runId, status: null });
@@ -1036,6 +1055,7 @@ it
     if (fallbackMode) {
       await annotate(JSON.stringify({ mode, phase: "fallback-stop-requested" }));
     }
+    const selectedStream = stream.issue();
     const stop = watch(
       rpc("chat.abort", { sessionKey: target, runId, userInitiated: true })
         .then((result) => {
@@ -1065,7 +1085,8 @@ it
         signal,
       );
     }
-    await withinTest(Promise.all([abort.promise, closed.promise, entered.promise]), signal);
+    await withinTest(Promise.all([abort.promise, selectedStream.closed, entered.promise]), signal);
+    stream.checkClosed();
     if (fallbackMode) {
       await annotate(JSON.stringify({ mode, phase: "fallback-read-observed" }));
       expect(fallbackActivityReads).toBe(1);
@@ -1375,6 +1396,7 @@ it
           committed: [...committed],
           stopReplied: replied,
           publicAbortedAndProviderCancelled: true,
+          providerStreamAtIssue: selectedStream.streamId,
           waiter,
           holderPid,
           drainStatus: during.status,
@@ -1383,7 +1405,29 @@ it
       );
       await control.query("ROLLBACK");
       locked = false;
-      await holder;
+      const evidence = await readInjectedEvent(b, await holder);
+      expect(evidence.readerPid).not.toBe(holderPid);
+      await annotate(JSON.stringify({ phase: "held-inject-committed", ...evidence }));
+    } else if (mode === "provider-and-append-attribution") {
+      const receipt = await rpc<{ messageId: string }>("chat.inject", {
+        sessionKey: other,
+        message: "Synthetic attribution control.",
+      });
+      const evidence = await readInjectedEvent(b, receipt);
+      await expect(readInjectedEvent(b, { messageId: randomUUID() })).rejects.toThrow(
+        "Independent SQL row did not match",
+      );
+      await expect(readInjectedEvent(a, receipt)).rejects.toThrow(
+        "Independent SQL row did not match",
+      );
+      await annotate(
+        JSON.stringify({
+          phase: "noncontended-attribution",
+          runId,
+          streamId: selectedStream.streamId,
+          ...evidence,
+        }),
+      );
     }
     suspension ??= (
       await rpc<{ suspensionId: string }>("gateway.suspend.prepare", {
@@ -1444,6 +1488,7 @@ it
         committed,
       }),
     );
+    stream.checkClosed();
     observedFinalState = true;
   },
 );
