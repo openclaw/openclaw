@@ -430,7 +430,9 @@ export function planCronJobUpdatePatch(params: {
   const wasExact =
     existingPayloadKind === "agentTurn" && existingPayloadRecord?.toolsAllowExact === true;
   if (wasExact && payload?.toolsAllow === null) {
-    throw new Error("Changing toolsAllowExact requires toolsAllow. Include the complete tool list.");
+    throw new Error(
+      "Changing toolsAllowExact requires toolsAllow. Include the complete tool list.",
+    );
   }
   if (
     payload &&
