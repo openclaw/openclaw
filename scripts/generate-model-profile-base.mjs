@@ -1243,7 +1243,7 @@ export async function generateModelProfileModules(sources = profileSources) {
 
   /** @type {Map<string, ProfileDefaultSource>} */
   const manifestDefaults = new Map();
-  const pluginImports = [];
+  const pluginProfiles = [];
   const pluginBindings = [];
   const publicIds = [`${base.metadata.namespace}/${base.metadata.name}`];
   for (const { exportStem, source, binding, association: manifestDefault, profile } of entries) {
@@ -1329,23 +1329,26 @@ export async function generateModelProfileModules(sources = profileSources) {
     if (outputs.has(hostTarget)) {
       throw new Error(`Duplicate model profile output ${hostTarget} from ${source}`);
     }
+    const declaration = [
+      `export const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
+      "  '" + JSON.stringify(profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
+      ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
+      "",
+    ].join("\n");
     outputs.set(
       hostTarget,
       [
         header,
         'import type { AgentProfileV2Resource } from "agentprofiles";',
         "",
-        `export const ${exportStem}_MODEL_PROFILE = JSON.parse(`,
-        "  '" + JSON.stringify(profile).replaceAll("\\", "\\\\").replaceAll("'", "\\'") + "',",
-        ") as AgentProfileV2Resource; // SAFETY: parseAgentProfileV2Yaml validates the serialized resource.",
-        "",
+        declaration,
       ].join("\n"),
     );
     // The shared GPT-5 prompt class is bound by the host. Only the full inventory
     // can replace the plugin table. Plugin-only defaults have already returned.
     if (sources === profileSources && exportStem !== "GPT5") {
       const symbol = `${exportStem}_MODEL_PROFILE`;
-      pluginImports.push(`import { ${symbol} } from "./${name}.generated.js";`);
+      pluginProfiles.push({ target: hostTarget, declaration });
       for (const selector of pluginSelectors(binding, source)) {
         pluginBindings.push(`[${symbol}, ${JSON.stringify(selector)}],`);
       }
@@ -1437,6 +1440,9 @@ export async function generateModelProfileModules(sources = profileSources) {
         throw new Error(`Duplicate model profile output ${target}`);
       }
     }
+    for (const { target } of pluginProfiles) {
+      outputs.delete(target);
+    }
     const ids = `export const BUILT_IN_MODEL_PROFILE_IDS = ${JSON.stringify(publicIds)} as const;`;
     outputs.set(idsTarget, await formatDefaultTable(idsTarget, [header, ids, ""].join("\n")));
     outputs.set(
@@ -1445,9 +1451,9 @@ export async function generateModelProfileModules(sources = profileSources) {
         bindingsTarget,
         [
           header,
+          'import type { AgentProfileV2Resource } from "agentprofiles";',
           "",
-          ...pluginImports.toSorted(),
-          "",
+          ...pluginProfiles.map(({ declaration }) => declaration),
           "export const PLUGIN_MODEL_PROFILE_BINDINGS = [",
           ...pluginBindings,
           "] as const;",

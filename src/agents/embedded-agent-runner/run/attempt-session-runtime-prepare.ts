@@ -12,6 +12,7 @@ import { createCacheTrace } from "../../cache-trace.js";
 import { bindCodeModeSessionStore } from "../../code-mode-session-store.js";
 import { DEFAULT_CONTEXT_TOKENS } from "../../defaults.js";
 import { getOpenClawSystemUpdateKind } from "../../internal-runtime-context.js";
+import { MODEL_WITHOUT_TOOLS_SURFACE } from "../../model-tool-support.js";
 import type { AgentSession, SessionManager } from "../../sessions/index.js";
 import { withSessionManagerAppend } from "../../sessions/session-manager-append-admission.js";
 import {
@@ -147,11 +148,15 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
   };
   const usesSystemPromptSeries =
     !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
-  const toolSurface = codeModeControlsEnabledForRun
-    ? "code-mode"
-    : toolBase.toolSearchControlsEnabledForRun
-      ? toolSearchConfig.mode
-      : "direct";
+  // A model withdrawing tool support invalidates both the instructions and the
+  // saved tool schemas. Narrower execution permissions alone keep their pin.
+  const toolSurface = !toolBase.toolsEnabled
+    ? MODEL_WITHOUT_TOOLS_SURFACE
+    : codeModeControlsEnabledForRun
+      ? "code-mode"
+      : toolBase.toolSearchControlsEnabledForRun
+        ? toolSearchConfig.mode
+        : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
@@ -365,7 +370,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
           const prepared = prepareSessionSystemPrompt({
             ...series,
             systemPrompt: freshSystemPrompt,
-            permissionNotice,
+            permissionNotice: permissionNotice ?? systemPrompt.permissionNotice,
           });
           if (prepared.restart || state.systemPromptSeries === undefined) {
             state.systemPromptSeries = prepared.seriesStatus;
@@ -708,6 +713,7 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
 
   return {
     systemPrompt,
+    ...(prepareSystemPromptUpdate && forkPin ? { pinnedSystemPrompt: forkPin.prefix } : {}),
     agentSession: preparedAgentSession,
     anthropicPayloadLogger,
     boundary,

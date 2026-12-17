@@ -36,14 +36,15 @@ import {
 type Listing = Extract<Awaited<ReturnType<typeof listOmlxModels>>, { kind: "success" }>;
 
 function automaticModels(listing: Listing) {
-  return listing.chatModels.filter((model) =>
-    listing.rows.some(
-      (row) =>
-        row.model.id === model.id &&
-        typeof row.model.max_model_len === "number" &&
-        Number.isSafeInteger(row.model.max_model_len) &&
-        row.model.max_model_len >= 16_384,
+  const ids = new Set(
+    listing.catalogRows.flatMap(({ id, model, servingTokens }) =>
+      model.id === id && servingTokens !== undefined && servingTokens >= 16_384 ? [id] : [],
     ),
+  );
+  return listing.chatModels.filter(
+    (model) =>
+      ids.has(model.id) &&
+      Math.min(model.contextWindow ?? Infinity, model.contextTokens ?? Infinity) >= 16_384,
   );
 }
 
@@ -449,7 +450,7 @@ async function listOmlxModels(params: {
           : models,
     };
     provider.models = buildOpenAICompatibleLiveModels(
-      result.rows.map(({ model }) => model),
+      result.catalogRows.map(({ model }) => model),
       provider,
       undefined,
       undefined,
@@ -462,6 +463,7 @@ async function listOmlxModels(params: {
       kind: "success" as const,
       provider,
       rows: result.rows,
+      catalogRows: result.catalogRows,
       chatModels,
       setupModels() {
         const connection = applyProviderConnectionConfig(

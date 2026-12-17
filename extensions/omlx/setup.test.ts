@@ -201,6 +201,46 @@ describe("oMLX setup through the inference catalog", () => {
     await expect(prepareOmlx({ ...ctx, modelRef: "omlx/missing" })).resolves.toBeNull();
   });
 
+  it.each(["llm", "embedding"])(
+    "qualifies a duplicate ID only by its chat window with %s first",
+    async (first) => {
+      const chat = { ...rows[1], max_model_len: 8_192, max_output_tokens: 2_048 };
+      const embedding = { id: modelId, model_type: "embedding", max_model_len: 32_768 };
+      fixture(first === "llm" ? [chat, embedding] : [embedding, chat]);
+      const ctx = guidedContext();
+      const modelRef = `omlx/${modelId}`;
+      await expect(detectOmlx(ctx)).resolves.toBeNull();
+      await expect(prepareOmlx({ ...ctx, modelRef })).resolves.toBeNull();
+
+      const explicit = nonInteractiveContext({ models: { mode: "replace" } });
+      const configured = await configureOmlxNonInteractive(explicit);
+      expect(configured?.models?.providers?.omlx?.models).toMatchObject([
+        { id: modelId, contextWindow: 8_192, maxTokens: 2_048 },
+      ]);
+
+      chat.max_model_len = 16_384;
+      await expect(detectOmlx(ctx)).resolves.toEqual({ modelRef, detail: modelId });
+      const capped = configWithProvider({
+        models: [
+          {
+            id: modelId,
+            name: modelId,
+            reasoning: false,
+            input: ["text"],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 32768,
+            maxTokens: 4096,
+            contextTokens: 8_192,
+          },
+        ],
+      });
+      await expect(detectOmlx({ ...ctx, config: capped })).resolves.toBeNull();
+      await expect(prepareOmlx({ ...ctx, modelRef })).resolves.toMatchObject({
+        defaultModel: modelRef,
+      });
+    },
+  );
+
   it.each([
     { data: [{ id: "unknown-context" }] },
     { data: [{ id: "text-embedding-mini", max_model_len: 32_768 }] },
@@ -591,6 +631,29 @@ describe("oMLX setup through the inference catalog", () => {
       expect(repeated?.models?.providers?.omlx?.models).toEqual(
         config.models?.providers?.omlx?.models,
       );
+    },
+  );
+
+  it.each([false, true])(
+    "keeps only agreed sizes across equivalent catalog IDs (reversed: %s)",
+    async (reverse) => {
+      const common = { model_type: "llm", parameterCount: 500_000_000 };
+      const listed = [
+        { ...common, id: "served-chat", max_model_len: 8192 },
+        { ...common, model_name: "served-chat", max_model_len: 32768 },
+        { ...common, model: "conflict", max_model_len: 8192 },
+        { ...common, id: "conflict", parameterCount: 70_000_000_000 },
+        { ...common, modelName: "partial" },
+        { id: "partial", model_type: "llm" },
+      ];
+      fixture(reverse ? listed.toReversed() : listed);
+      const live = await discoverOmlxProvider(catalogContext());
+      assert(live && "provider" in live);
+      expect(live.provider.models).toHaveLength(3);
+      const byId = new Map(live.provider.models.map((row) => [row.id, row]));
+      expect(byId.get("served-chat")).toMatchObject({ parameterCount: 500_000_000 });
+      expect(byId.get("conflict")).not.toHaveProperty("parameterCount");
+      expect(byId.get("partial")).not.toHaveProperty("parameterCount");
     },
   );
 

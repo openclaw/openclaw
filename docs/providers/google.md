@@ -264,25 +264,25 @@ as generated output or disable the existing retry deadline.
 
 ## Decision models
 
-The `google` plugin serves `google/gemini-decision-1` through the Gemini
-Decisions API as a [Decision model](/concepts/decision-models). With a Gemini
-API key configured, select it in the Decision picker or set:
+With a Gemini API key, choose Gemini Decision 1 or 2 in the
+[Decision picker](/concepts/decision-models) or set `decisionModel`:
 
 ```json5
 {
-  agents: { defaults: { decisionModel: "google/gemini-decision-1" } },
+  agents: { defaults: { decisionModel: "google/gemini-decision-2" } },
 }
 ```
 
-It is typed-only: it stays out of the chat model pickers and runs only on the
-Gemini Developer API, not Vertex AI. It accepts text, JSON (sent as text), or
-one inline PNG, JPEG, or WebP image up to 4 MiB, with Boolean, Choice, and
-Score questions of 2 to 255 options. Question keys must match `[A-Za-z0-9_-]`,
-up to 64 characters. Gemini requires instructions, so Choice and Score questions
-without them ask which option or level best fits the input; Boolean questions
-need instructions or true/false criteria. Gemini's HTTP 400 limit and safety
-rejections return `unsupported-input`. Usage is priced at $0.10 per million
-input tokens, with no output-token charge.
+Switching from `google/gemini-decision-1`? [Recheck thresholds](https://ai.google.dev/gemini-api/docs/decisions-api#calibration-migration)
+on representative batches. Decision 2 uses the full 0–1 Boolean probability
+range and accounts for the spread of ratings in Score confidence.
+
+Both models use the Gemini Developer API only and stay out of chat pickers.
+Send text, JSON (as text), or one inline PNG, JPEG, or WebP up to 4 MiB.
+Boolean questions need instructions or true/false criteria. Choice and Score
+accept 2–255 options and default to asking which fits best. Question keys
+must match `[A-Za-z0-9_-]{1,64}`. HTTP 400 limit and safety rejections return
+`unsupported-input`. Input costs $0.10 per million tokens. Output is free.
 
 ## Web search
 
