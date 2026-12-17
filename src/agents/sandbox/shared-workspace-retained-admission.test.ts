@@ -223,15 +223,20 @@ it("ignores an unavailable recorded engine only when saved mounts prove separati
           args[0] === "info" && engine.globalArgs?.includes(unavailableTarget.globalArgs[1]!),
       ),
   ).toHaveLength(0);
-  await retain({
+  const id = await retain({
     index: 9,
     rootDir: path.join(state.root, "recorded-elsewhere"),
     mountSources: [requestedRoot],
     target: unavailableTarget,
   });
-  await expect(admit(requestedRoot, owner.assertCurrent)).rejects.toThrow(
-    "sandbox recreate --runtime old-9",
-  );
+  const failure = await admit(requestedRoot, owner.assertCurrent).catch((error: unknown) => error);
+  if (!(failure instanceof Error)) {
+    throw new Error("Expected retained engine admission to fail");
+  }
+  expect(failure.message).toContain(`retained sandbox ${id}`);
+  expect(failure.message).toContain(unavailableTarget.key);
+  expect(failure.message).toContain("original engine's cp or export command");
+  expect(failure.message).not.toContain("sandbox recreate --runtime old-9");
 });
 
 it("checks a stopped retained generation when nested Gateway mounts prevent translation", async () => {

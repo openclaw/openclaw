@@ -30,130 +30,134 @@ const target = {
   globalArgs: ["--host", "unix:///tmp/openclaw-retained-test.sock"],
 };
 
-it("starts retention after workspace replacement and never removes the new registry generation", async () => {
-  using owner = acquireSandboxGatewayOwner(state.root);
-  const rootDir = path.join(state.root, "sandboxes");
-  const runtime: SharedWorkspaceRuntime = {
-    kind: "container",
-    entry: {
-      containerName: "legacy-shared",
-      sessionKey: "shared",
-      backendId: "docker",
-      backendTarget: target,
-      createdAtMs: 1,
-      lastUsedAtMs: 1,
-      image: "sandbox",
-      workspaceDir: rootDir,
-    },
-  };
-  await updateRegistry(runtime.entry);
-  const registered = (await readRegistry()).entries.find(
-    (entry) => entry.containerName === runtime.entry.containerName,
-  );
-  expect(registered).toBeDefined();
-  runtime.entry = registered!;
-  const retainedName = `openclaw-recovery-${id.slice(0, 40)}`;
-  const receipt = {
-    ...createSharedWorkspaceMigration({
-      runtime,
-      engine: DOCKER_SANDBOX_ENGINE,
-      target,
-      id,
-      rootDir,
-    }),
-    retainedName,
-    retainedAtMs: Date.now(),
-    mountSources: [rootDir],
-  };
-  await writeSharedWorkspaceMigration(runtime, { ...receipt, phase: "retained" });
-  await expect(
-    writeSharedWorkspaceMigration(runtime, {
-      ...receipt,
-      phase: "retained",
-      mountSources: undefined,
-    }),
-  ).rejects.toThrow("Retained sandbox identity changed");
-  await expect(
-    writeSharedWorkspaceMigration(runtime, {
-      ...receipt,
-      phase: "retained",
-      mountSources: [path.join(rootDir, "other")],
-    }),
-  ).rejects.toThrow("Retained sandbox identity changed");
-  expect(await readSharedWorkspaceMigrations()).toEqual([]);
-  expect((await readRegistry()).entries).toEqual([]);
-  const replacement = {
-    ...runtime.entry,
-    workspaceLayoutVersion: 1 as const,
-    createdAtMs: 2,
-    lastUsedAtMs: 2,
-  };
-  await updateRegistry(replacement);
-  let exists = true;
-  vi.mocked(execContainer)
-    .mockReset()
-    .mockImplementation(async (_engine, args) => {
-      if (args[0] === "info") {
-        return { stdout: "retained-test-daemon", stderr: "", code: 0 };
-      }
-      expect(args.at(-1)).toBe(id);
-      if (args[0] === "rm") {
-        expect(args).toEqual(["rm", id]);
-        exists = false;
-        return { stdout: "", stderr: "", code: 0 };
-      }
-      if (!exists) {
-        return { stdout: "", stderr: "No such container", code: 1 };
-      }
-      const format = args[2];
-      const State = { Running: false, Paused: false, Pid: 0 };
-      const value = format?.includes("RestartPolicy")
-        ? { Name: retainedName, AutoRemove: false, RestartPolicy: { Name: "no" } }
-        : format === "{{json .State}}"
-          ? State
-          : { Id: id, State, Labels: {}, Mounts: [] };
-      return { stdout: JSON.stringify(value), stderr: "", code: 0 };
-    });
-  const config = {
-    agents: {
-      defaults: {
-        sandbox: { workspaceRoot: rootDir, prune: { idleHours: 1, maxAgeDays: 7 } },
+it.each(["parent", "descendant"])(
+  "starts retention after the original parent's replacement when admitting a %s and never removes the new registry generation",
+  async (admission) => {
+    using owner = acquireSandboxGatewayOwner(state.root);
+    const rootDir = path.join(state.root, "sandboxes");
+    const replacementRoot = admission === "parent" ? rootDir : path.join(rootDir, "private-agent");
+    const runtime: SharedWorkspaceRuntime = {
+      kind: "container",
+      entry: {
+        containerName: "legacy-shared",
+        sessionKey: "shared",
+        backendId: "docker",
+        backendTarget: target,
+        createdAtMs: 1,
+        lastUsedAtMs: 1,
+        image: "sandbox",
+        workspaceDir: rootDir,
       },
-    },
-  };
-  const guard = { assertHost: owner.assertCurrent };
-  const configPath = path.join(state.root, "openclaw.json");
-  await fs.writeFile(configPath, JSON.stringify(config));
-  vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
-  clearRuntimeConfigSnapshot();
-  await runRetainedSharedWorkspacePrune(config, guard);
-  expect(vi.mocked(execContainer)).not.toHaveBeenCalled();
-  await markRetainedSharedWorkspaceReplaced(rootDir, guard, owner.assertCurrent);
-  expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toBe(
-    undefined,
-  );
-  const workspaceDir = path.join(rootDir, "shared-a4d26868");
-  await fs.mkdir(workspaceDir, { recursive: true });
-  await migrateSharedWorkspaceFiles({ rootDir, workspaceDir, config, guard });
-  await markRetainedSharedWorkspaceReplaced(rootDir, guard, owner.assertCurrent);
-  const ready = (await readSharedWorkspaceMigrations(undefined, true))[0]!;
-  expect(ready.replacementReadyAtMs).toEqual(expect.any(Number));
-  await writeSharedWorkspaceMigration(runtime, {
-    ...ready,
-    replacementReadyAtMs: ready.replacementReadyAtMs! - 2 * 60 * 60 * 1000,
-  });
-  expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toBe(
-    ready.replacementReadyAtMs,
-  );
-  const now = vi
-    .spyOn(Date, "now")
-    .mockReturnValue(ready.replacementReadyAtMs! + 2 * 60 * 60 * 1000);
-  try {
+    };
+    await updateRegistry(runtime.entry);
+    const registered = (await readRegistry()).entries.find(
+      (entry) => entry.containerName === runtime.entry.containerName,
+    );
+    expect(registered).toBeDefined();
+    runtime.entry = registered!;
+    const retainedName = `openclaw-recovery-${id.slice(0, 40)}`;
+    const receipt = {
+      ...createSharedWorkspaceMigration({
+        runtime,
+        engine: DOCKER_SANDBOX_ENGINE,
+        target,
+        id,
+        rootDir: replacementRoot,
+      }),
+      retainedName,
+      retainedAtMs: Date.now(),
+      mountSources: [rootDir],
+    };
+    await writeSharedWorkspaceMigration(runtime, { ...receipt, phase: "retained" });
+    await expect(
+      writeSharedWorkspaceMigration(runtime, {
+        ...receipt,
+        phase: "retained",
+        mountSources: undefined,
+      }),
+    ).rejects.toThrow("Retained sandbox identity changed");
+    await expect(
+      writeSharedWorkspaceMigration(runtime, {
+        ...receipt,
+        phase: "retained",
+        mountSources: [path.join(rootDir, "other")],
+      }),
+    ).rejects.toThrow("Retained sandbox identity changed");
+    expect(await readSharedWorkspaceMigrations()).toEqual([]);
+    expect((await readRegistry()).entries).toEqual([]);
+    const replacement = {
+      ...runtime.entry,
+      workspaceLayoutVersion: 1 as const,
+      createdAtMs: 2,
+      lastUsedAtMs: 2,
+    };
+    await updateRegistry(replacement);
+    let exists = true;
+    vi.mocked(execContainer)
+      .mockReset()
+      .mockImplementation(async (_engine, args) => {
+        if (args[0] === "info") {
+          return { stdout: "retained-test-daemon", stderr: "", code: 0 };
+        }
+        expect(args.at(-1)).toBe(id);
+        if (args[0] === "rm") {
+          expect(args).toEqual(["rm", id]);
+          exists = false;
+          return { stdout: "", stderr: "", code: 0 };
+        }
+        if (!exists) {
+          return { stdout: "", stderr: "No such container", code: 1 };
+        }
+        const format = args[2];
+        const State = { Running: false, Paused: false, Pid: 0 };
+        const value = format?.includes("RestartPolicy")
+          ? { Name: retainedName, AutoRemove: false, RestartPolicy: { Name: "no" } }
+          : format === "{{json .State}}"
+            ? State
+            : { Id: id, State, Labels: {}, Mounts: [] };
+        return { stdout: JSON.stringify(value), stderr: "", code: 0 };
+      });
+    const config = {
+      agents: {
+        defaults: {
+          sandbox: { workspaceRoot: rootDir, prune: { idleHours: 1, maxAgeDays: 7 } },
+        },
+      },
+    };
+    const guard = { assertHost: owner.assertCurrent };
+    const configPath = path.join(state.root, "openclaw.json");
+    await fs.writeFile(configPath, JSON.stringify(config));
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", configPath);
+    clearRuntimeConfigSnapshot();
     await runRetainedSharedWorkspacePrune(config, guard);
-  } finally {
-    now.mockRestore();
-  }
-  expect(exists).toBe(false);
-  expect(await readSharedWorkspaceMigrations(undefined, true)).toEqual([]);
-  expect((await readRegistry()).entries).toEqual([expect.objectContaining(replacement)]);
-});
+    expect(vi.mocked(execContainer)).not.toHaveBeenCalled();
+    await markRetainedSharedWorkspaceReplaced(replacementRoot, guard, owner.assertCurrent);
+    expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toBe(
+      undefined,
+    );
+    const workspaceDir = path.join(rootDir, "shared-a4d26868");
+    await fs.mkdir(workspaceDir, { recursive: true });
+    await migrateSharedWorkspaceFiles({ rootDir, workspaceDir, config, guard });
+    await markRetainedSharedWorkspaceReplaced(rootDir, guard, owner.assertCurrent);
+    const ready = (await readSharedWorkspaceMigrations(undefined, true))[0]!;
+    expect(ready.replacementReadyAtMs).toEqual(expect.any(Number));
+    await writeSharedWorkspaceMigration(runtime, {
+      ...ready,
+      replacementReadyAtMs: ready.replacementReadyAtMs! - 2 * 60 * 60 * 1000,
+    });
+    expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toBe(
+      ready.replacementReadyAtMs,
+    );
+    const now = vi
+      .spyOn(Date, "now")
+      .mockReturnValue(ready.replacementReadyAtMs! + 2 * 60 * 60 * 1000);
+    try {
+      await runRetainedSharedWorkspacePrune(config, guard);
+    } finally {
+      now.mockRestore();
+    }
+    expect(exists).toBe(false);
+    expect(await readSharedWorkspaceMigrations(undefined, true)).toEqual([]);
+    expect((await readRegistry()).entries).toEqual([expect.objectContaining(replacement)]);
+  },
+);

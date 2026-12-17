@@ -297,6 +297,13 @@ export async function assertLegacySharedWorkspaceRetired(
       { cause },
     );
   };
+  const retainedRecoveryError = (migration: SharedWorkspaceMigration, cause: unknown) =>
+    new Error(
+      `Cannot establish the workspace mounts of retained sandbox ${migration.id} (${migration.retainedName}) before preparing ${params.rootDir}. ` +
+        `Restore its original ${migration.engineId} engine target ${migration.engineTarget?.key} and container store ${migration.engineStore ?? "recorded in the recovery receipt"}. ` +
+        `Keep that immutable generation stopped with automatic restart disabled, recover needed files with the original engine's cp or export command, and retry. ${cause instanceof Error ? cause.message : String(cause)}`,
+      { cause },
+    );
   const bindEngine = (backend: "docker" | "podman", target: SandboxContainerEngineTarget) =>
     backend === "podman"
       ? bindPodmanSandboxEngine(target)
@@ -485,7 +492,7 @@ export async function assertLegacySharedWorkspaceRetired(
       }
     } catch (cause) {
       params.signal?.throwIfAborted();
-      throw recoveryError(migration.runtime, cause);
+      throw retainedRecoveryError(migration, cause);
     }
   }
   params.assertCurrent();
@@ -565,7 +572,7 @@ export async function assertLegacySharedWorkspaceRetired(
         }
       } catch (cause) {
         params.signal?.throwIfAborted();
-        throw recoveryError(migration.runtime, cause);
+        throw retainedRecoveryError(migration, cause);
       }
       retireRetained(engine, migration);
     }

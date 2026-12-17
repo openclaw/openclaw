@@ -31,46 +31,49 @@ export async function markRetainedSharedWorkspaceReplaced(
   const effectiveConfig = config ?? (await captureRuntimeConfigAsyncReader({ assertCurrent })());
   const root = resolveSandboxHostPathViaExistingAncestor(rootDir);
   const agentIds = listAgentIds(effectiveConfig);
-  const managed = !agentIds.some(
-    (agentId) =>
-      resolveSandboxHostPathViaExistingAncestor(
-        resolveAgentWorkspaceDir(effectiveConfig, agentId),
-      ) === root,
-  )
-    ? agentIds
-        .map((agentId) =>
-          resolveSandboxWorkspaceLayoutPaths({
-            cfg: {
-              ...resolveSandboxConfigForAgent(effectiveConfig, agentId),
-              scope: "shared",
-              workspaceAccess: "none",
-            },
-            rawSessionKey: "shared",
-          }),
-        )
-        .find((paths) => resolveSandboxHostPathViaExistingAncestor(paths.workspaceRoot) === root)
-    : undefined;
-  const sharedWorkspaceDir = managed?.sandboxWorkspaceDir;
-  let sharedFilesReady: boolean | undefined;
+  const checkouts = new Set(
+    agentIds.map((agentId) =>
+      resolveSandboxHostPathViaExistingAncestor(resolveAgentWorkspaceDir(effectiveConfig, agentId)),
+    ),
+  );
+  const managedRoots = new Map(
+    agentIds.map((agentId) => {
+      const paths = resolveSandboxWorkspaceLayoutPaths({
+        cfg: {
+          ...resolveSandboxConfigForAgent(effectiveConfig, agentId),
+          scope: "shared",
+          workspaceAccess: "none",
+        },
+        rawSessionKey: "shared",
+      });
+      return [resolveSandboxHostPathViaExistingAncestor(paths.workspaceRoot), paths] as const;
+    }),
+  );
+  const readyRoots = new Map<string, boolean>();
   for (const migration of await readSharedWorkspaceMigrations(undefined, true)) {
-    if (
-      migration.replacementReadyAtMs !== undefined ||
-      !migration.runtime ||
-      resolveSandboxHostPathViaExistingAncestor(migration.rootDir) !== root
-    ) {
+    if (migration.replacementReadyAtMs !== undefined || !migration.runtime) {
       continue;
     }
-    const recordedWorkspace = migration.runtime.entry.workspaceDir;
-    if (
-      sharedWorkspaceDir &&
-      migration.runtime.entry.sessionKey === "shared" &&
-      (!recordedWorkspace ||
-        resolveSandboxHostPathViaExistingAncestor(recordedWorkspace) === root) &&
-      !(sharedFilesReady ??= await sharedWorkspaceFilesReady({
-        rootDir,
-        workspaceDir: sharedWorkspaceDir,
-      }))
-    ) {
+    const replacementRoot = resolveSandboxHostPathViaExistingAncestor(migration.rootDir);
+    const recordedWorkspace = resolveSandboxHostPathViaExistingAncestor(
+      migration.runtime.entry.workspaceDir ?? migration.rootDir,
+    );
+    const managed =
+      migration.runtime.entry.sessionKey === "shared" && !checkouts.has(recordedWorkspace)
+        ? managedRoots.get(recordedWorkspace)
+        : undefined;
+    if (replacementRoot !== root && (!managed || recordedWorkspace !== root)) {
+      continue;
+    }
+    let sharedFilesReady = managed ? readyRoots.get(recordedWorkspace) : true;
+    if (managed && sharedFilesReady === undefined) {
+      sharedFilesReady = await sharedWorkspaceFilesReady({
+        rootDir: managed.workspaceRoot,
+        workspaceDir: managed.sandboxWorkspaceDir,
+      });
+      readyRoots.set(recordedWorkspace, sharedFilesReady);
+    }
+    if (!sharedFilesReady) {
       continue;
     }
     assertCurrent();
