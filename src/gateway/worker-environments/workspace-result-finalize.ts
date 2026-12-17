@@ -135,15 +135,25 @@ export async function recoverWorkspaceBeforeTurn(params: {
       beforeTurn: true,
     });
   } catch (error) {
+    const disconnected = collectNestedErrorCandidates(error).some(
+      (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
+    );
     if (params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
-      await params.placements.handoffWorkspaceResultRecovery(params.turnClaim);
+      const cancelled =
+        disconnected &&
+        (await params.placements
+          .cancelWorkspaceResultAndReleaseTurn(params.turnClaim, { reason: "node-disconnect" })
+          .then(
+            () => true,
+            () => false,
+          ));
+      if (!cancelled && params.placements.validateWorkspaceResultClaim(params.turnClaim)) {
+        await params.placements.handoffWorkspaceResultRecovery(params.turnClaim);
+      }
     }
     if (params.signal?.aborted && error === params.signal.reason) {
       throw error;
     }
-    const disconnected = collectNestedErrorCandidates(error).some(
-      (cause) => cause instanceof WorkerTunnelOwnerDisconnectedError,
-    );
     throw disconnected
       ? new WorkerRunnerUnavailableError()
       : new WorkerWorkspaceReconciliationError(
