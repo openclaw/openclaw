@@ -303,13 +303,19 @@ describe("runMessageAction plugin dispatch", () => {
                 },
               },
             },
-            action, params: {}, dryRun: true,
+            action,
+            params: {},
+            dryRun: true,
             conversationReadOrigin: "direct-operator",
             cliThreadAction: action === "send" ? "thread-reply" : "thread-create",
             gateway: { clientName: GATEWAY_CLIENT_NAMES.CLI, mode: GATEWAY_CLIENT_MODES.CLI },
           },
           agentId: "main",
-          actionParams: { channel: "telegram", target: action === "send" ? "-1001:topic:23" : "-1001", accountId },
+          actionParams: {
+            channel: "telegram",
+            target: action === "send" ? "-1001:topic:23" : "-1001",
+            accountId,
+          },
         });
       try {
         await expect(preview()).rejects.toThrow("unavailable");
