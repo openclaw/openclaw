@@ -49,7 +49,7 @@ describe("telegram actions contract", () => {
     [
       "send",
       { chatId: "405", receipt: { threadId: "7" } },
-      { to: "telegram:405", threadId: "7" },
+      { to: "telegram:405:topic:7", threadId: "7" },
       "405:topic:7",
     ],
     [
@@ -85,6 +85,8 @@ describe("telegram actions contract", () => {
   });
 
   it.each([
+    ["send", { to: "telegram:405", threadId: "7" }, { chatId: "405", receipt: { threadId: "7" } }],
+    ["send", { to: "405:topic:8", threadId: "7" }, { chatId: "405", receipt: { threadId: "7" } }],
     ["send", { to: "-1001" }, { receipt: { threadId: "7" } }],
     ["send", { to: "-1001:topic:7" }, { receipt: { threadId: "9" } }],
     ["send", { to: "-1001:topic:7", threadId: 9 }, { receipt: { threadId: "7" } }],

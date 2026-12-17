@@ -486,6 +486,34 @@ describe("Telegram registered adapter conformance over HTTP", () => {
     },
   );
 
+  it.each([
+    ["123", false],
+    ["123:topic:77", true],
+  ] as const)("requires a private topic address to register an echoed receipt for %s", async (to, addressed) => {
+    fixture.responseFor = () => ({
+      message_id: 102,
+      date: 1_700_000_000,
+      chat: { id: 123, type: "private", first_name: "Fixture" },
+      message_thread_id: 77,
+      text: "answer",
+    });
+    const params = { to, threadId: "77" };
+    const result = await sendPayload({ text: "answer" }, params);
+    expectMethods("sendMessage");
+    expectFields({ chat_id: "123", message_thread_id: 77 });
+    expect(result).toMatchObject({receipt: {threadId: "77"}});
+    const entry = telegramPlugin.threading?.resolveConfirmedThread?.({
+      action: "send",
+      params,
+      result: { channel: "telegram", deliveryStatus: "sent", result },
+    });
+    if (addressed) {
+      expect(entry).toMatchObject({kind: "user", id: "123:topic:77", threadId: "77"});
+    } else {
+      expect(entry).toBeUndefined();
+    }
+  });
+
   it("confirms the location thread from a core delivery receipt", async () => {
     fixture.responseFor = (method) =>
       method === "sendLocation"

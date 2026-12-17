@@ -145,6 +145,12 @@ export function parseTelegramTarget(to: string): TelegramTarget {
   };
 }
 
+// A delivery ID can be inherited from an ordinary private reply. Only a
+// matching topic address corroborates an unflagged ID in Telegram's receipt.
+export function matchesTelegramTopicAddress(target: TelegramTarget, threadId: number | undefined): boolean {
+  return threadId !== undefined && target.messageThreadId === threadId;
+}
+
 export function hasRejectedTelegramTopic(raw: string): boolean {
   const normalized = normalizeTelegramTopicTarget(raw);
   const base = TELEGRAM_TOPIC_SUFFIX_REGEX.exec(normalized)?.[1];

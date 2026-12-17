@@ -39,7 +39,7 @@ import {
 } from "./action-params.js";
 import { isTelegramInlineButtonsEnabled } from "./inline-buttons.js";
 import { rejectTelegramNativeButtonParams } from "./native-button-params.js";
-import { normalizeTelegramChatId, parseTelegramTarget, telegramThreadParent } from "./targets.js";
+import { matchesTelegramTopicAddress, normalizeTelegramChatId, parseTelegramTarget, telegramThreadParent } from "./targets.js";
 import {
   buildTelegramConversationId,
   resolveTelegramDeliveryThread,
@@ -178,7 +178,11 @@ export const resolveConfirmedTelegramThread: NonNullable<
     const parsed = parseTelegramTarget(target);
     const thread = resolveTelegramDeliveryThread(parsed, readTelegramThreadId(params));
     id = parseStrictPositiveInteger(asNonArrayRecord(receipt)?.threadId);
-    if (parsed.chatId !== chatId || thread.id !== id) {
+    if (
+      parsed.chatId !== chatId ||
+      thread.id !== id ||
+      (parsed.chatType === "direct" && !matchesTelegramTopicAddress(parsed, id))
+    ) {
       return undefined;
     }
     inbox = thread.scope === "direct-messages";
