@@ -695,8 +695,10 @@ async function followRun(
         const restarting =
           isGatewayTransportError(error) ||
           (error instanceof GatewayClientRequestError &&
-            error.retryable &&
-            error.gatewayCode === "UNAVAILABLE");
+            error.gatewayCode === "UNAVAILABLE" &&
+            (error.retryable ||
+              error.message ===
+                "AbortError: agent run aborted for restart: code=OPENCLAW_RESTART_ABORT"));
         if (!restarting) {
           throw error;
         }

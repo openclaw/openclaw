@@ -341,6 +341,40 @@ it("keeps following the run while the restarting Gateway refuses connections", a
   expect(process.exitCode).toBe(0);
 });
 
+it("follows the same update when shutdown aborts an in-flight status poll", async () => {
+  const { createAgentRunRestartAbortError } = await import("../agents/run-termination.js");
+  const { GatewayClientRequestError } = await import("../gateway/client.js");
+  const { formatForLog } = await import("../gateway/ws-log.js");
+  runsGet.push(
+    () => {
+      throw new GatewayClientRequestError({
+        code: "UNAVAILABLE",
+        message: formatForLog(createAgentRunRestartAbortError()),
+      });
+    },
+    () => ({ run: { status: "succeeded", phase: "finished" } }),
+  );
+  await runReleaseUpdateCli({ json: true, restart: true, runningRoot: root });
+  expect(runsGet).toHaveLength(0);
+  expect(sent).toHaveLength(1);
+  expect(process.exitCode).toBe(0);
+});
+
+it("propagates unrelated non-retryable status errors", async () => {
+  const { GatewayClientRequestError } = await import("../gateway/client.js");
+  const failure = new GatewayClientRequestError({
+    code: "UNAVAILABLE",
+    message: "AbortError: agent run aborted",
+  });
+  runsGet.push(() => {
+    throw failure;
+  });
+  await expect(runReleaseUpdateCli({ json: true, restart: true, runningRoot: root })).rejects.toBe(
+    failure,
+  );
+  expect(sent).toHaveLength(1);
+});
+
 it.each(["missing", "committed", "unreadable"] as const)(
   "stops following when the Gateway preparing the update has exited (trial: %s)",
   async (trialFile) => {
