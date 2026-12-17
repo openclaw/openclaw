@@ -37,7 +37,9 @@ export const prepareTelegramConversationFork: PrepareFork = async (params) => {
       (explicit?.chatId !== topic.chatId || explicit.messageThreadId !== topic.thread.id)) ||
     (params.isGroup
       ? topic.thread.scope !== "forum" || !telegramForumLinkId(topic.chatId)
-      : topic.thread.scope !== "dm" || params.senderId !== topic.chatId)
+      : topic.thread.scope !== "dm" ||
+        params.senderId !== topic.chatId ||
+        params.channelContext?.chat?.topicId !== topic.thread.id)
   ) {
     return {
       ok: false,

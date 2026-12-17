@@ -435,6 +435,8 @@ export const buildTelegramMessageContext = async ({
     promptContext: senderMedia?.promptContext ?? promptContext,
     isForum,
     dmThreadId,
+    // Ordinary reply threads can carry a transport id without being private topics.
+    dmTopicId: botHasTopicsEnabled ? dmThreadId : undefined,
     dmThreadHasOwnSession: hasTelegramDmThreadSession({
       bindingMode,
       dmThreadId,

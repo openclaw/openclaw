@@ -194,8 +194,9 @@ session copy, history cut, visible three-message recap, and literal outbound
 delivery. Reuse the session fork service; do not create a second transcript-copy
 engine or treat the child as an ACP session or subagent.
 
-The plugin qualifies the native source before the copy, then returns a
-create(targetSessionKey) operation. Create the sibling in the same parent
+The plugin qualifies the native source before the copy. Use `params.channelContext`
+for channel-owned facts when a reply ID alone does not establish a thread.
+Return a `create(targetSessionKey)` operation. Create the sibling in the same parent
 audience, bind its observed identity to that ordinary session through the
 existing binding service, and return the committed binding. The optional
 url is a continuation link, not an invitation; notice explains an explicit
