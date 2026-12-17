@@ -182,6 +182,12 @@ describe("full reset coordinator", () => {
     expect(host.discard).toHaveBeenCalledOnce();
   });
 
+  it("refuses to start without a loader address for the approval link", async () => {
+    const { relay, reset } = setup({ loaderOrigin: () => null });
+    await expect(reset.start()).rejects.toThrow(/loader address/);
+    expect(relay.createReset).not.toHaveBeenCalled();
+  });
+
   it("cancels before commit and discards the staged key", async () => {
     const { host, reset } = setup();
     await reset.start();

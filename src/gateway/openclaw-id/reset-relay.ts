@@ -338,6 +338,10 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
       if (run && !["published", "expired", "cancelled", "failed", "idle"].includes(status.state)) {
         throw new Error("A reset is already in progress");
       }
+      const origin = host.loaderOrigin();
+      if (!origin) {
+        throw new Error("Reset approval needs the OpenClaw ID loader address");
+      }
       run?.abort();
       const controller = new AbortController();
       run = controller;
@@ -355,13 +359,12 @@ export function createResetRelay(relay: CeremonyRelay, host: ResetRelayHost) {
         { gatewayKeyId: staged.gatewayKeyId, impact, expiresAtMs },
         controller.signal,
       );
-      const origin = host.loaderOrigin();
       set({
         state: "waiting_keys",
         requestId,
         code,
         expiresAtMs,
-        ...(origin ? { approveUrl: `${origin}/reset#code=${code}` } : {}),
+        approveUrl: `${origin}/reset#code=${code}`,
       });
       void drive(controller.signal, clawId, requestId, expiresAtMs).catch(
         async (error: unknown) => {
