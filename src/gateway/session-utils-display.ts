@@ -51,6 +51,7 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     origin?.provider === "telegram" &&
     origin.chatType === "direct" &&
     origin.threadId != null &&
+    entry?.topicNameRoute !== null &&
     normalizeOptionalString(entry?.topicName) !== undefined
       ? buildGroupDisplayTitle({ topicName: entry?.topicName })
       : undefined;
