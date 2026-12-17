@@ -5,9 +5,7 @@ import { estimateLlmBoundaryTokenPressure } from "../embedded-agent-runner/run/p
 import { makeAssistantMessageFixture } from "../test-helpers/assistant-message-fixtures.js";
 import {
   type ContextHandoffRecord,
-  handoffMaxBytes,
   mayUseSwitchView,
-  resolveContextHandoffLimits,
   resolveHandoffMaxBytes,
   selectNativeSwitchHistory,
   selectSwitchView as selectView,
@@ -44,34 +42,52 @@ const selectSwitchView = (params: Parameters<typeof selectView>[0]) => {
   return view;
 };
 
-it("scales the handoff cap with the target window, narrowed by the configured limit", () => {
-  expect(handoffMaxBytes(200_000)).toBe(64_000);
-  expect(handoffMaxBytes(1_000_000)).toBe(64_000);
-  expect(handoffMaxBytes(2_000_000)).toBe(64_000);
-  expect(handoffMaxBytes(32_000)).toBe(10_240);
-  expect(handoffMaxBytes(200_000, 5_000)).toBe(5_000);
-});
+it.each([
+  [200_000, undefined, 64_000],
+  [1_000_000, undefined, 64_000],
+  [2_000_000, undefined, 64_000],
+  [32_000, undefined, 10_240],
+  [200_000, 5_000, 5_000],
+] as const)(
+  "scales the handoff cap for %i tokens and a %s-byte transcript limit",
+  (contextTokens, maxActiveTranscriptBytes, expected) => {
+    expect(resolveHandoffMaxBytes({ contextTokens, maxActiveTranscriptBytes })).toBe(expected);
+  },
+);
 
-it("honors configured contextHandoff maxBytes and windowShare overrides", () => {
-  expect(handoffMaxBytes(200_000, undefined, { maxBytes: 262_144 })).toBe(262_144);
-  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 524_288 })).toBe(524_288);
-  expect(handoffMaxBytes(32_000, undefined, { maxBytes: 262_144 })).toBe(128_000);
-  expect(handoffMaxBytes(1_000_000, undefined, { windowShare: 0.25 })).toBe(1_000_000);
-  expect(handoffMaxBytes(200_000, undefined, { windowShare: 0.25 })).toBe(200_000);
-  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 524_288, windowShare: 0.25 })).toBe(
-    524_288,
-  );
-  expect(handoffMaxBytes(200_000, undefined, { maxBytes: 524_288, windowShare: 0.25 })).toBe(
-    200_000,
-  );
-  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 0 })).toBe(Number.POSITIVE_INFINITY);
-  expect(handoffMaxBytes(1_000_000, 120_000, { maxBytes: 0 })).toBe(120_000);
-  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 0, windowShare: 0.25 })).toBe(1_000_000);
+it.each([
+  [200_000, undefined, { maxBytes: 262_144 }, 262_144],
+  [1_000_000, undefined, { maxBytes: 524_288 }, 524_288],
+  [32_000, undefined, { maxBytes: 262_144 }, 128_000],
+  [1_000_000, undefined, { windowShare: 0.25 }, 1_000_000],
+  [200_000, undefined, { windowShare: 0.25 }, 200_000],
+  [1_000_000, undefined, { maxBytes: 524_288, windowShare: 0.25 }, 524_288],
+  [200_000, undefined, { maxBytes: 524_288, windowShare: 0.25 }, 200_000],
+  [1_000_000, undefined, { maxBytes: 0 }, Number.POSITIVE_INFINITY],
+  [1_000_000, 120_000, { maxBytes: 0 }, 120_000],
+  [1_000_000, undefined, { maxBytes: 0, windowShare: 0.25 }, 1_000_000],
+] as const)(
+  "honors configured handoff limits for %i tokens and a %s-byte transcript limit: %j",
+  (contextTokens, maxActiveTranscriptBytes, contextHandoff, expected) => {
+    expect(
+      resolveHandoffMaxBytes({
+        contextTokens,
+        maxActiveTranscriptBytes,
+        config: { agents: { defaults: { contextHandoff } } },
+      }),
+    ).toBe(expected);
+  },
+);
+
+it("normalizes configured handoff byte sizes and active transcript limits", () => {
   expect(
-    resolveContextHandoffLimits({
-      agents: { defaults: { contextHandoff: { maxBytes: "256kb", windowShare: 0.25 } } },
+    resolveHandoffMaxBytes({
+      contextTokens: 1_000_000,
+      config: {
+        agents: { defaults: { contextHandoff: { maxBytes: "256kb", windowShare: 0.25 } } },
+      },
     }),
-  ).toEqual({ maxBytes: 262_144, windowShare: 0.25 });
+  ).toBe(262_144);
   expect(
     resolveHandoffMaxBytes({
       contextTokens: 1_000_000,
@@ -393,7 +409,7 @@ it("bounds a return after the returning model's cache expired, stable on its lat
 });
 
 it.each([400_000, 800_000])("bounds a %d-token transcript on switch and cold return", (tokens) => {
-  const maxBytes = handoffMaxBytes(1_000_000);
+  const maxBytes = resolveHandoffMaxBytes({ contextTokens: 1_000_000 });
   // About 4 bytes per token, in 20 KB tool-heavy turns. Serialized bytes include message
   // metadata the cap does not charge.
   const history = Array.from({ length: Math.ceil((tokens * 4) / 20_000) }, (_, index) => [
