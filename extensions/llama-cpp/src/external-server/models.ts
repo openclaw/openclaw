@@ -149,26 +149,39 @@ function hasThinkingSwitch(template: unknown): boolean {
   return found;
 }
 
+export function readLlamaServerParameterCount(row: LlamaServerModelWire) {
+  const status = normalizeStatus(row.status?.value);
+  const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
+  return row.status?.failed !== true && hasRuntime
+    ? (asPositiveSafeInteger(row.meta?.n_params) ?? asPositiveSafeInteger(row.parameterCount))
+    : undefined;
+}
+
+export function isLlamaServerCatalogModel(
+  row: LlamaServerModelWire,
+): row is LlamaServerModelWire & { id: string } {
+  return (
+    typeof row.id === "string" &&
+    Boolean(row.id.trim()) &&
+    (row.object === undefined || row.object === "model") &&
+    row.status?.value !== "downloading" &&
+    row.status?.value !== "incomplete"
+  );
+}
+
 export function mapLlamaServerModel(
   row: LlamaServerModelWire,
   props?: LlamaServerPropsWire,
   useRuntimeDefaults = true,
   configuredModelIds?: ReadonlySet<string>,
 ): LlamaServerDiscoveredModel | null {
-  const id = typeof row.id === "string" ? row.id.trim() : "";
-  if (!id || (row.object !== undefined && row.object !== "model")) {
+  if (!isLlamaServerCatalogModel(row)) {
     return null;
   }
-  if (row.status?.value === "downloading" || row.status?.value === "incomplete") {
-    return null;
-  }
+  const id = row.id.trim();
   const status = normalizeStatus(row.status?.value);
   const failed = row.status?.failed === true;
-  const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
-  const parameterCount =
-    !failed && hasRuntime
-      ? (asPositiveSafeInteger(row.meta?.n_params) ?? asPositiveSafeInteger(row.parameterCount))
-      : undefined;
+  const parameterCount = readLlamaServerParameterCount(row);
   const nativeContextWindow =
     asPositiveSafeInteger(row.context_length) ?? asPositiveSafeInteger(row.meta?.n_ctx_train);
   const runtimeContextWindow =

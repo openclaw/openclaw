@@ -5,6 +5,7 @@ import type { Model } from "../../llm/types.js";
 import { normalizeReservedToolNames } from "../agent-bundle-mcp-names.js";
 import { gateAgentToolExecution } from "../agent-tool-availability.js";
 import { copyAgentToolMetadata } from "../agent-tool-metadata.js";
+import { supportsModelTools } from "../model-tool-support.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { isCurrentEmbeddedRunAttachment } from "./run-state.js";
 import { resolveActiveEmbeddedRunBySessionFile } from "./runs.js";
@@ -176,6 +177,7 @@ function requestToolNames(payload: Record<string, unknown>): Set<unknown> {
 }
 
 export type SessionForkPin = {
+  modelToolsEnabled?: boolean;
   prefix: string;
   tools: SessionToolDefinition[];
   unresolvedToolNames?: string[];
@@ -187,6 +189,7 @@ export type SessionForkPin = {
 export type SessionForkRequest = {
   cliHistorySource?: Pick<InternalSessionEntry, "sessionId" | "cliHistoryBoundary">;
   preparedRequest?: Record<string, unknown>;
+  preparedModelToolsEnabled?: boolean;
   pin?: SessionForkPin;
   ownOutputLimit: boolean;
   cachePrewarm?: true;
@@ -197,6 +200,35 @@ export type SessionForkRequest = {
   /** Allowed tools the fork may run but the parent request need not list for replay. */
   optionalTools?: readonly string[];
 };
+
+/** Invalidate saved instructions and wire replay together before the fork builds its tools. */
+export function selectSessionForkToolSupport(
+  fork: SessionForkRequest,
+  model: { compat?: unknown },
+): SessionForkRequest {
+  const enabled = supportsModelTools(model);
+  const incompatible =
+    (fork.pin?.modelToolsEnabled !== undefined && fork.pin.modelToolsEnabled !== enabled) ||
+    (fork.preparedModelToolsEnabled !== undefined && fork.preparedModelToolsEnabled !== enabled) ||
+    (!enabled &&
+      (fork.pin?.tools.length ||
+        (fork.preparedRequest && requestTools(fork.preparedRequest).length)));
+  if (!incompatible) {
+    return fork;
+  }
+  if (fork.cachePrewarm || fork.cachedReply) {
+    throw new Error(
+      "Model tool support changed. Start a regular turn before reusing this session's cached prompt.",
+    );
+  }
+  const {
+    pin: _pin,
+    preparedRequest: _prepared,
+    preparedModelToolsEnabled: _enabled,
+    ...current
+  } = fork;
+  return current;
+}
 
 export function listSessionForkTools(
   pin: SessionForkPin,
@@ -343,7 +375,12 @@ export function applySettledTurnRequest(
 export function readLiveSessionForkRequest(params: {
   sessionKey: string;
   model: { provider: string; model: string };
-}): { promptCacheKey?: string; preparedRequest?: Record<string, unknown> } | undefined {
+}):
+  | ({ promptCacheKey?: string } & Pick<
+      SessionForkRequest,
+      "preparedRequest" | "preparedModelToolsEnabled"
+    >)
+  | undefined {
   const attachment = resolveActiveEmbeddedRunBySessionFile(params.sessionKey);
   const live =
     attachment && isCurrentEmbeddedRunAttachment(attachment)
@@ -357,6 +394,11 @@ export function readLiveSessionForkRequest(params: {
   const prepared = live.preparedRequest;
   return {
     ...(live.promptCacheKey ? { promptCacheKey: live.promptCacheKey } : {}),
-    ...(prepared && sameRoute(prepared.model) ? { preparedRequest: prepared.body } : {}),
+    ...(prepared && sameRoute(prepared.model)
+      ? {
+          preparedRequest: prepared.body,
+          preparedModelToolsEnabled: supportsModelTools(prepared.model),
+        }
+      : {}),
   };
 }

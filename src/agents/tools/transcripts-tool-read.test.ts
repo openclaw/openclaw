@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
-import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -117,9 +116,16 @@ describe("transcripts read actions", () => {
     },
   );
 
-  it("retains write-time chronology when a skill changes the warm worker timezone", async () => {
+  it("retains write-time chronology when the warm worker timezone changes", async () => {
     const expected = [{ sessionId: "late" }, { sessionId: "early" }];
-    let releaseSkill = () => {};
+    const originalTimezone = process.env.TZ;
+    const restoreTimezone = () => {
+      if (originalTimezone === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = originalTimezone;
+      }
+    };
     try {
       for (const [sessionId, hour] of [
         ["early", "06"],
@@ -128,20 +134,15 @@ describe("transcripts read actions", () => {
         await store.writeSession({ ...session, sessionId, startedAt: `2026-08-20T${hour}:00:00Z` });
       }
       await expectList(expected);
-      releaseSkill = applySkillEnvOverridesFromSnapshot({
-        snapshot: { prompt: "", skills: [{ name: "chronology" }] },
-        config: { skills: { entries: { chronology: { env: { TZ: "Pacific/Honolulu" } } } } },
-      });
-      expect(process.env.TZ).toBe("Pacific/Honolulu");
+      process.env.TZ = "Pacific/Honolulu";
       await expectList(expected);
       const pending = store.listReadEntries({ limit: 2 });
-      releaseSkill();
-      releaseSkill = () => {};
+      restoreTimezone();
       const ordered = (await pending).entries.map(({ session: { sessionId } }) => ({ sessionId }));
       expect(ordered).toEqual(expected);
       await expectList(expected);
     } finally {
-      releaseSkill();
+      restoreTimezone();
       vi.unstubAllEnvs();
     }
   });

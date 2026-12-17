@@ -2089,6 +2089,31 @@ jobs:
             --tarball "$TARBALL_PATH" --allow-missing false \
             --defer-visibility "$DEFER_VISIBILITY"
 
+      - name: Reconcile failed npm publication
+        if: failure() && (steps.oidc_publish.outcome == 'failure' || steps.bootstrap_publish.outcome == 'failure')
+        timeout-minutes: 3
+        env:
+          PACKAGE_NAME: ${{ steps.publication_evidence.outputs.package_name }}
+          PACKAGE_VERSION: ${{ steps.publication_evidence.outputs.package_version }}
+          PUBLISH_TAG: ${{ steps.publication_evidence.outputs.publish_tag }}
+          PUBLISH_ROUTE: ${{ steps.publication_evidence.outputs.publish_route }}
+          TARBALL_PATH: ${{ steps.publication_evidence.outputs.tarball_path }}
+        run: |
+          set -euo pipefail
+          echo "- Plugin npm ${GITHUB_RUN_ID}/${GITHUB_RUN_ATTEMPT}, ${PACKAGE_NAME}@${PACKAGE_VERSION}: immutable version check passed; ${PUBLISH_ROUTE} publish step failed. Reconcile before a failed-only rerun." >> "$GITHUB_STEP_SUMMARY"
+          result="$(mktemp "$RUNNER_TEMP/readback.XXXXXXXX")"
+          state="unresolved; inspect the registry readback error"
+          if timeout --kill-after=5s 150s node scripts/plugin-npm-prepared-release.mjs registry \
+            --package-name "$PACKAGE_NAME" --version "$PACKAGE_VERSION" \
+            --publish-tag "$PUBLISH_TAG" --route npm-readback \
+            --tarball "$TARBALL_PATH" --allow-missing true --github-output "$result" >/dev/null; then
+            case "$(cat "$result")" in
+              already_published=true) state="verified exact bytes and selector; do not republish" ;;
+              already_published=false) state="not visible; retry readback, not publication" ;;
+            esac
+          fi
+          echo "- ${PACKAGE_NAME}@${PACKAGE_VERSION}: ${state}. Confirm provenance separately; no new write authorized." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Record plugin trusted publisher checkpoint
         if: steps.publication_evidence.outputs.publish_route == 'npm-token-bootstrap'
         env:
