@@ -66,6 +66,7 @@ import {
   buildOllamaModelDefinition,
   buildOllamaProvider,
   buildDefaultOllamaCloudModelDefinition,
+  resolveBundledOllamaCloudModel,
   capLocalOllamaModelContext,
   capLocalOllamaProviderContext,
   fetchOllamaModels,
@@ -676,13 +677,8 @@ export default definePluginEntry({
         }),
       },
       ...providerHooks,
-      resolveDynamicModel: ({ provider, modelId }) => {
-        const cloudProvider = buildStaticOllamaCloudProvider();
-        const model = cloudProvider.models?.find((entry) => entry.id === modelId);
-        return model
-          ? toDynamicOllamaModel({ provider, providerConfig: cloudProvider, model })
-          : undefined;
-      },
+      resolveDynamicModel: ({ provider, modelId }) =>
+        resolveBundledOllamaCloudModel(provider, modelId, buildStaticOllamaCloudProvider()),
       augmentModelCatalog: async (ctx) =>
         await augmentConfiguredOllamaCatalogModels({
           config: ctx.config,

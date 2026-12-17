@@ -104,7 +104,6 @@ describe("ollama setup", () => {
 
     expect(modelIds).toEqual([
       "gemma4",
-      "minimax-m2.7:cloud",
       "minimax-m3:cloud",
       "kimi-k3:cloud",
       "glm-5.2:cloud",

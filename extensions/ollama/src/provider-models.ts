@@ -18,6 +18,7 @@ import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import {
   isHostedOllamaCloud,
   OLLAMA_CLOUD_DEFAULT_MODELS,
+  OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_DEFAULT_BASE_URL,
   OLLAMA_DEFAULT_CONTEXT_WINDOW,
   OLLAMA_DEFAULT_COST,
@@ -493,7 +494,9 @@ export function buildOllamaModelDefinition(
 }
 
 export function buildDefaultOllamaCloudModelDefinition(
-  model: (typeof OLLAMA_CLOUD_DEFAULT_MODELS)[number],
+  model:
+    | (typeof OLLAMA_CLOUD_DEFAULT_MODELS)[number]
+    | (typeof OLLAMA_CLOUD_RETIRED_MODELS)[number],
 ): ModelDefinitionConfig {
   return {
     ...buildOllamaModelDefinition(model.id, model.contextWindow, [...model.capabilities], {
@@ -504,6 +507,23 @@ export function buildDefaultOllamaCloudModelDefinition(
       supportsUsageInStreaming: true,
     },
   };
+}
+
+export function resolveBundledOllamaCloudModel(
+  provider: string,
+  modelId: string,
+  providerConfig: ModelProviderConfig,
+) {
+  const bundled = [...OLLAMA_CLOUD_DEFAULT_MODELS, ...OLLAMA_CLOUD_RETIRED_MODELS].find(
+    (entry) => entry.id === modelId,
+  );
+  return bundled
+    ? toDynamicOllamaModel({
+        provider,
+        providerConfig,
+        model: buildDefaultOllamaCloudModelDefinition(bundled),
+      })
+    : undefined;
 }
 
 export function toDynamicOllamaModel(params: {
