@@ -17,6 +17,7 @@ import {
 } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
 import { makeMissingToolResult } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
+import { makeAgentAssistantMessage } from "../../test-helpers/agent-message-fixtures.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
 import {
@@ -837,18 +838,22 @@ describe("checkpoint inputs", () => {
   });
 
   it("preserves a user request before oversized historical tool arguments", () => {
-    const ask = { role: "user", content: "Keep this request.", timestamp: 1 } as AgentMessage;
+    const ask: AgentMessage = { role: "user", content: "Keep this request.", timestamp: 1 };
     const args = { command: "x".repeat(12_000) };
-    const call = { type: "toolCall", id: "c", name: "exec", arguments: args };
-    const assistant = { role: "assistant", content: [call], timestamp: 2 } as AgentMessage;
-    const result = {
+    const call = { type: "toolCall" as const, id: "c", name: "exec", arguments: args };
+    const assistant = makeAgentAssistantMessage({
+      content: [call],
+      stopReason: "toolUse",
+      timestamp: 2,
+    });
+    const result: AgentMessage = {
       role: "toolResult",
       toolCallId: "c",
       toolName: "exec",
       content: [{ type: "text", text: "ok" }],
       isError: false,
       timestamp: 3,
-    } as AgentMessage;
+    };
     const history = [ask, assistant, result].map((message, i) => ({ id: String(i), message }));
     const fit = fitColdHistory(history, 1_000);
     expect(fit.dropped).toBe(false);
