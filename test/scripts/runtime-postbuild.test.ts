@@ -1456,7 +1456,7 @@ describe("previous release update compatibility", () => {
   it("downloads, verifies, records, and replays an exact registry release", async () => {
     const root = createTempDir("update-compat-registry-release-");
     const version = "2026.9.4";
-    const imports = [
+    const releaseImports = [
       {
         path: "service-abcdefgh.mjs",
         owner: "src/cli/update-cli/update-command-service-command.ts",
@@ -1482,14 +1482,14 @@ describe("previous release update compatibility", () => {
         commit: "0".repeat(40),
       }),
       "package/dist/entry.js": sourceLines(
-        ...imports.flatMap(({ path, owner, symbol }) => [
+        ...releaseImports.flatMap(({ path: chunkPath, owner, symbol }) => [
           `//#region ${owner}`,
-          `export async function use_${symbol}() { return (await import("./${path}")).${symbol}(); }`,
+          `export async function use_${symbol}() { return (await import("./${chunkPath}")).${symbol}(); }`,
         ]),
       ),
       ...Object.fromEntries(
-        imports.map(({ path, module, symbol }) => [
-          `package/dist/${path}`,
+        releaseImports.map(({ path: chunkPath, module, symbol }) => [
+          `package/dist/${chunkPath}`,
           sourceLines(`//#region ${module}`, `export function ${symbol}() {}`),
         ]),
       ),
@@ -1520,8 +1520,8 @@ describe("previous release update compatibility", () => {
             commit: "0".repeat(40),
             integrity: registryIntegrity,
             schemaVersions: { state: 1, agent: 1 },
-            chunks: imports.map(({ path, owner, module, symbol }) => ({
-              path,
+            chunks: releaseImports.map(({ path: chunkPath, owner, module, symbol }) => ({
+              path: chunkPath,
               imports: [{ importer: "entry.js", owner, exports: [symbol] }],
               exports: [{ exported: symbol, origin: { module, symbol } }],
             })),
