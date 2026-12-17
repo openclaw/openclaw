@@ -150,14 +150,13 @@ export async function prepareEmbeddedAttemptSessionRuntime(input: {
     !input.isRawModelRun && attempt.operation !== "settled-tool-finalization";
   // A model withdrawing tool support invalidates both the instructions and the
   // saved tool schemas. Narrower execution permissions alone keep their pin.
-  const toolSurface =
-    toolBase.toolsEnabled === false
-      ? MODEL_WITHOUT_TOOLS_SURFACE
-      : codeModeControlsEnabledForRun
-        ? "code-mode"
-        : toolBase.toolSearchControlsEnabledForRun
-          ? toolSearchConfig.mode
-          : "direct";
+  const toolSurface = !toolBase.toolsEnabled
+    ? MODEL_WITHOUT_TOOLS_SURFACE
+    : codeModeControlsEnabledForRun
+      ? "code-mode"
+      : toolBase.toolSearchControlsEnabledForRun
+        ? toolSearchConfig.mode
+        : "direct";
   const offersProjectMove = effectiveTools.some((tool) => tool.name === "session_project");
   const promptRouteKey = buildSystemPromptRouteKey({
     provider: attempt.provider,
