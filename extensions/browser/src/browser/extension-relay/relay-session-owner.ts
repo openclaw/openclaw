@@ -46,15 +46,10 @@ export type RelaySessionClient = {
   sessions: Map<string, LogicalSession>;
 };
 
-// Cleanup must not wait for a hung body read/evaluation. After one second the
-// native owner detaches even if cleanup is incomplete; detach can resume unseen requests.
 const SESSION_RETIREMENT_MS = 1_000;
-// Nested CDP envelopes re-encode their message at every non-flat ancestor.
-// Keep that generated traffic small without lowering the flat CDP payload limit.
 const MAX_NESTED_MESSAGE_BYTES = 2 * 1024 * 1024;
 const MAX_CLIENT_BUFFERED_BYTES = 8 * 1024 * 1024;
 
-/** Owns physical debugger lifetimes and their per-connection logical sessions. */
 export class RelaySessionOwner {
   private readonly physical = new Map<string, PhysicalSession>();
   private nextAlias = 1;
@@ -117,7 +112,6 @@ export class RelaySessionOwner {
       }
     };
     assertCurrent();
-    // prepareRetirement is the only Fetch admission after active work is fenced.
     const signal = physical.active.signal.aborted
       ? physical.lifetime.signal
       : physical.active.signal;
@@ -138,9 +132,6 @@ export class RelaySessionOwner {
         !physical.active.signal.aborted &&
         !(domain === "fetch" && isRetiredFetchInterceptionError(error))
       ) {
-        // Only an actual sender failure retires the scope. Local ownership/stage
-        // rejections never pass here and cannot evict another logical user. A
-        // request Chromium already ended is retired by RelayFetch alone.
         void this.retireAttachment(physical.rootSessionId).catch(this.report);
       }
       throw error;
@@ -219,8 +210,6 @@ export class RelaySessionOwner {
       }
       socket.send(message);
     } catch (error) {
-      // A missing event would leave navigation interception on stale state.
-      // End the physical attachment through its existing ordered cleanup owner.
       if (!session.physical.active.signal.aborted) {
         this.report(error);
         void this.retireAttachment(session.physical.rootSessionId).catch(this.report);
@@ -312,8 +301,6 @@ export class RelaySessionOwner {
         this.projectChild(parent, child);
       }
     }
-    // The current parent Target transition already owns this queue; never enqueue
-    // its own child cleanup behind itself. Fetch cleanup is bounded by retire().
     await Promise.all(
       [...physical.children].map(async (child) => {
         if (!child.subscribers.size && !this.childWanted(child)) {
@@ -412,8 +399,6 @@ export class RelaySessionOwner {
             await parent.target.enqueue(() => this.reconcileChildren(parent));
           }
         } catch (error) {
-          // Retirement supersedes cleanup on this scope or its parent's Target queue.
-          // Keep the captured root: disposal removes it before native detach ACK.
           const retiring = root.retiring ?? physical.retiring;
           if (
             retiring &&
@@ -481,8 +466,6 @@ export class RelaySessionOwner {
           }
         }
       } finally {
-        // Native closure/transport loss can end the scope while cleanup waits.
-        // Its terminal lifetime prevents late cleanup from detaching a successor.
         const needsDetach = !physical.lifetime.signal.aborted;
         dispose();
         if (needsDetach) {
@@ -516,7 +499,6 @@ export class RelaySessionOwner {
   ): void {
     const sessionId = childSessionId ?? rootSessionId;
     const physical = this.physical.get(sessionId);
-    // Only parent attachment creates child routing; late events cannot resurrect a scope.
     if (!physical || physical.active.signal.aborted || physical.rootSessionId !== rootSessionId) {
       return;
     }
@@ -577,8 +559,6 @@ export class RelaySessionOwner {
         });
         child.attached = { targetInfo, waitingForDebugger: attached?.waitingForDebugger === true };
       }
-      // Live projections use only admitted interests; a pending enable replays
-      // cached children after that caller's worker admission succeeds.
       const child = this.physical.get(childId);
       if (!child || child.parent !== physical || child.active.signal.aborted) {
         return;

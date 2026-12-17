@@ -140,8 +140,8 @@ it.skipIf(!isLiveTestEnabled() || !model || process.platform === "win32")(
         );
         url.hash = `token=${instance.gatewayToken}`;
         await page.goto(url.href);
-        await page.getByRole("button", { name: "Import…", exact: true }).click();
-        await page.getByRole("button", { name: "Start import", exact: true }).click();
+        await page.getByRole("button", { name: "Copy memories…", exact: true }).click();
+        await page.getByRole("button", { name: "Copy to Knowledge", exact: true }).click();
         const session = await vi.waitFor(async () => {
           const row = await findSession();
           expect(row).toBeDefined();

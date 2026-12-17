@@ -1,4 +1,3 @@
-// Loaded when the person opens pairing, so the boot sign-in gate carries only its link.
 import { createSignal, onSettled, Show } from "solid-js";
 import { createBrowserPairSession, type BrowserPairState } from "../lib/browser-pair.ts";
 import { t } from "../lib/reactive/i18n.ts";
@@ -7,10 +6,6 @@ import type { LoginGateElement } from "./login-gate-solid.tsx";
 import { ConnectCommand } from "./solid/connect-command.tsx";
 import { Icon } from "./solid/icon.tsx";
 
-/**
- * Card 2: one way in, so the sign-in form and its troubleshooting stay on card 1.
- * Leaving retires local polling; Cancel explicitly asks the Gateway to withdraw it.
- */
 export function LoginGateBrowserPairCard(props: {
   host: LoginGateElement;
   basePath: string;
@@ -27,7 +22,6 @@ export function LoginGateBrowserPairCard(props: {
     onApproved: (gatewayUrl) => props.onPaired(gatewayUrl),
   });
   onSettled(() => {
-    // An approval is only valid for its issuer: a new target ends the attempt before Solid commits it.
     const stopChange = listen(props.host, "login-gate-props-change", () =>
       session.retireUnlessTarget(props.host.props?.gatewayUrl),
     );

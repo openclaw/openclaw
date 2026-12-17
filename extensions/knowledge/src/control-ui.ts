@@ -14,6 +14,7 @@ import { createPageState, type RecentCursor } from "./page-state.js";
 import { captureReadingState } from "./reading-state.js";
 import { recent } from "./recent-view.js";
 import { showDetail } from "./record-view.js";
+import { importAgentMemories } from "./scribes-actions.js";
 import { scribes } from "./scribes-view.js";
 import { temporalFilterForm, type TemporalSelection } from "./search-date-filters.js";
 import { searchForm, searchResults } from "./search-view.js";
@@ -36,26 +37,34 @@ export default defineControlUiPlugin({
       page: { id: "overview" },
       icon: "knowledge",
     });
+    const removeImport = host.ui.registerAction({
+      id: "import-memory",
+      placement: "memory",
+      label: t("knowledge.scribes.catalog.memory.start"),
+      async run({ host: actionHost }) {
+        if (!actionHost.connection.canWrite) {
+          throw new Error(t("knowledge.scribes.needsWrite"));
+        }
+        const base = createFeatureClient<FullOutputContract>(browserContract, actionHost);
+        await importAgentMemories(actionHost, base);
+      },
+    });
     const removePage = host.ui.registerPage({
       id: "overview",
       label: t("knowledge.common.knowledge"),
       mount(container, initialContext) {
         const s = createPageState(initialContext, readLocation(initialContext.props));
-        // Store settings and the viewing selector. Every other call goes through
-        // `feature`, which reads as the selected agent's effective store.
         const base = createFeatureClient<FullOutputContract>(browserContract, s.context.host);
         const feature = viewingClient(base, () => ({
           agent: s.viewing,
           defaultAgent: s.storesSnapshot?.defaultAgent,
         }));
-        // Agent-dependent copy stays hidden, with its space reserved, until the first scope check.
         const root = el("section", undefined, "knowledge-page knowledge-copy-pending"),
           header = el("header", undefined, "knowledge-header"),
           title = el("div"),
           actions = el("div", undefined, "knowledge-actions");
         const subtitle = el("p", undefined, "knowledge-subtitle");
         title.append(el("h1", t("knowledge.common.knowledge"), "plugin-page-title"), subtitle);
-        // Silent until there is something to report: loading placeholders already say so.
         const status = el("span", "", "knowledge-status");
         status.hidden = true;
         status.setAttribute("role", "status");
@@ -83,8 +92,6 @@ export default defineControlUiPlugin({
         announcer.setAttribute("aria-live", "polite");
         const nav = el("nav", undefined, "knowledge-tabs");
         nav.setAttribute("aria-label", t("knowledge.page.views"));
-        // These are text navigation tabs, not host .btn controls. Theme-specific
-        // .btn rules otherwise reintroduce filled backgrounds in light mode.
         const recentTab = button(
             t("knowledge.page.tabs.recent"),
             () => navigate("recent"),
@@ -100,7 +107,6 @@ export default defineControlUiPlugin({
             () => navigate("scribes"),
             "knowledge-tab",
           );
-        // Count slots are reserved so the centered tabs barely move when the counts arrive.
         for (const tab of [browseTab, scribesTab]) {
           const pending = el("span", undefined, "knowledge-tab-count knowledge-tab-count-pending");
           pending.setAttribute("aria-hidden", "true");
@@ -151,7 +157,6 @@ export default defineControlUiPlugin({
           t("knowledge.page.searchPlaceholder", {
             agent: agentName() ?? t("knowledge.common.yourAgent"),
           });
-        // Header copy names the configured agent; rerun when its identity or name changes.
         const renderAgentCopy = () => {
           subtitle.textContent =
             s.storesSnapshot && storeOf(s.storesSnapshot, viewedAgent())?.kind === "named"
@@ -231,7 +236,7 @@ export default defineControlUiPlugin({
           if (s.routeKey === key) {
             return;
           }
-          s.routeKey = key; // The host echoes navigation through update; do not reload twice.
+          s.routeKey = key;
           s.context.host.navigation.openPage(
             { id: "overview", params: locationParams(state) },
             { replace },
@@ -306,7 +311,6 @@ export default defineControlUiPlugin({
           renderToolbar();
           void load();
         }
-        /** Applying date filters restarts search pagination. */
         function applyTemporal(next: TemporalSelection) {
           ({ since: s.since, until: s.until, timeField: s.timeField } = next);
           s.offset = 0;
@@ -315,7 +319,6 @@ export default defineControlUiPlugin({
           renderToolbar();
           void load();
         }
-        /** Host roster names first; agent IDs are never shown when a name exists. */
         const displayName = (id: string) =>
           agentDisplayName(id, s.context.host.agents.rows) ??
           s.storesSnapshot?.agents.find((a) => a.id === id)?.name ??
@@ -385,7 +388,6 @@ export default defineControlUiPlugin({
           }
           renderAgentCopy();
         }
-        /** Switch the viewed agent. Store-bound state resets; nothing is provisioned. */
         function selectAgent(agent: string) {
           if (agent === viewedAgent()) {
             return;
@@ -444,7 +446,6 @@ export default defineControlUiPlugin({
           toolbar.replaceChildren();
           ++s.suggestGeneration;
           clearTimeout(s.timer);
-          // Nothing to search until the viewed store is ready.
           if (
             s.selectedId ||
             s.tab === "settings" ||
@@ -480,8 +481,6 @@ export default defineControlUiPlugin({
           if (!background) {
             s.connectionPages = 1;
           }
-          // Stage incoming data while the destination frame stays mounted.
-          // Same-view requests retain readable rows until the newest response commits.
           const target = el("div");
           s.staging = target;
           s.loadingGeneration = n;
@@ -509,11 +508,9 @@ export default defineControlUiPlugin({
               if (s.tab === "settings") {
                 return await settings(ui, n, target);
               }
-              // Scribes are conversations and automations, readable before the store exists.
               if (s.tab === "scribes") {
                 return await scribes(ui, n, target);
               }
-              // A store that isn't ready has nothing to read; say why instead.
               if (s.storeState !== "ready") {
                 target.replaceChildren(
                   storeNotice(
@@ -544,7 +541,6 @@ export default defineControlUiPlugin({
               return false;
             }
             if (background) {
-              // Read state after the requests: interactions while checking still win.
               let reading = captureReadingState(content);
               const retained = new Map(
                 [...content.querySelectorAll<HTMLElement>("[data-preserve-signature]")].map(
@@ -579,8 +575,6 @@ export default defineControlUiPlugin({
             } else {
               const reading = captureReadingState(content);
               commitContent(ui, target);
-              // Preserve list-option focus, but never carry a collapsed preview
-              // into a standalone detail where evidence is open by default.
               if (s.displayScreen === nextScreen) {
                 reading.restore(content);
               }
@@ -702,6 +696,7 @@ export default defineControlUiPlugin({
       },
     });
     return () => {
+      removeImport();
       removeSessionPanel();
       removePage();
       removeNavigation();

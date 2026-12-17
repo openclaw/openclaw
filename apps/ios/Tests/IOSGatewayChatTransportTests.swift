@@ -234,6 +234,43 @@ struct IOSGatewayChatTransportTests {
         }
     }
 
+    @Test func `child session list requests task titles`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            _ = try await transport.listChildSessions(parentKey: "agent:main:main")
+            let request = try #require(await recorder.all().last { $0.method == "sessions.list" })
+            #expect(request.params["spawnedBy"]?.value as? String == "agent:main:main")
+            #expect(request.params["includeDerivedTitles"]?.value as? Bool == true)
+            #expect(request.params["includeLastMessage"] == nil)
+        }
+    }
+
+    @Test func `child roster keeps titles separate from routes`() throws {
+        let parent = "agent:main:main"
+        let id = "fdda0e66-2b8a-41a1-999f-c3ef22888baf"
+        let key = "agent:main:subagent:\(id)"
+        var named = OpenClawChatSessionEntry(key: key, sessionId: "first", label: key, parentSessionKey: parent)
+        named.derivedTitle = "Check hotel reviews"
+        var unnamed = OpenClawChatSessionEntry(key: "subagent:\(id)", displayName: id, parentSessionKey: parent)
+        unnamed.label = unnamed.key
+        var activity = ChatActivityChildren()
+        activity.receive(.init(rows: [named, unnamed], isComplete: true))
+        func title(_ key: String) throws -> String {
+            try #require(activity.roster.first { $0.id == key }).name
+        }
+        #expect(try title(named.key) == "Check hotel reviews")
+        #expect(try title(unnamed.key) == "Subagent · FDDA0E66")
+        named.derivedTitle = nil
+        activity.observe(page: [named], parentKey: parent, advertised: [])
+        #expect(try title(named.key) == "Check hotel reviews")
+        named.sessionId = "replacement"
+        activity.observe(page: [named], parentKey: parent, advertised: [])
+        #expect(try title(named.key) == "Subagent · FDDA0E66")
+        named.displayName = "Check hotel ratings"
+        named.label = "  Hotel shortlist  "
+        activity.observe(page: [named], parentKey: parent, advertised: [])
+        #expect(try title(named.key) == "Hotel shortlist")
+    }
+
     @Test func `swarm capability omits model catalog`() async throws {
         try await self.withSessionTransport { transport, recorder in
             let lease = try #require(await transport.acquireSwarmRouteLease())
@@ -372,6 +409,9 @@ struct IOSGatewayChatTransportTests {
                     [
                         "health": #"{"ok":false}"#,
                         "sessions.list": #"{"sessions":[]}"#,
+                        "skills.status":
+                            #"{"workspaceDir":"/fixture","managedSkillsDir":"/fixture/skills","skills":[]}"#,
+                        "tools.effective": #"{"agentId":"reviewer","profile":"full","groups":[]}"#,
                         "chat.history": #"""
                         {"sessionKey":"agent:reviewer:sample","sessionId":"catalog-session",
                          "messages":[{"role":"assistant","content":[{"type":"text","text":"Stored reply"}]}]}
@@ -390,6 +430,8 @@ struct IOSGatewayChatTransportTests {
                         "sessions.patch",
                         "sessions.delete",
                         "sessions.create",
+                        "skills.status",
+                        "tools.effective",
                         "github.detail",
                         "github.preview",
                         "users.self",
@@ -463,6 +505,22 @@ struct IOSGatewayChatTransportTests {
             #expect(total.count == 2)
             #expect(total.allSatisfy { $0.params["sessionKey"]?.value as? String == "agent:reviewer:sample" })
         })
+    }
+
+    @Test @MainActor func `draft loads skills without reading session tools`() async throws {
+        try await self.withSessionTransport { transport, recorder in
+            let saved = "agent:reviewer:saved"
+            let model = OpenClawChatViewModel(sessionKey: saved, transport: transport)
+            defer { model.detachTransport() }
+            await model.loadComposerCapabilities()
+            try #require(model.startNewChatDraft(agentID: "reviewer"))
+            await model.bootstrapTask?.value
+            await model.loadComposerCapabilities()
+
+            #expect(model.composerCapabilityCatalog.skillsAvailable)
+            let reads = await recorder.all().filter { $0.method == "tools.effective" }
+            #expect(reads.compactMap { $0.params["sessionKey"]?.value as? String } == [saved])
+        }
     }
 
     @Test @MainActor func invalidatedOrDifferentSessionCatalogReadsDoNotJoin() async throws {
@@ -1063,7 +1121,8 @@ struct IOSGatewayChatTransportTests {
 
     @Test func `write-scoped operators can change thinking and fast mode but not tool details`() async throws {
         try await self.withSessionTransport { transport, _ in
-            let catalog = await transport.loadComposerCapabilityCatalog(sessionKey: "main", agentID: nil)
+            let catalog = await transport.loadComposerCapabilityCatalog(
+                sessionKey: "main", agentID: nil, isLocalDraft: false)
             // sessions.patch accepts thinkingLevel and fastMode with operator.write, as it does model;
             // verboseLevel still needs operator.admin.
             #expect(catalog.modelMutationAvailable)
@@ -1561,7 +1620,8 @@ struct LocalFixtureChatTransportTests {
     @Test func `Apple Review fixture persists capability mutations into session readback`() async throws {
         let transport = LocalFixtureChatTransport(fixture: .appleReviewDemo)
         #expect(transport.supportsComposerCapabilities)
-        let catalog = await transport.loadComposerCapabilityCatalog(sessionKey: "main", agentID: "main")
+        let catalog = await transport.loadComposerCapabilityCatalog(
+            sessionKey: "main", agentID: "main", isLocalDraft: false)
         #expect(catalog.permissionMutationAvailable)
         #expect(catalog.toolOverrideMutationAvailable)
         let overrides = OpenClawChatSessionToolOverrides(

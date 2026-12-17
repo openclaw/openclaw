@@ -192,10 +192,13 @@ internal data class WearUiState(
   val agentPulseLoading: Boolean = false,
   val agentPulseFailure: WearConversationFailure? = null,
 ) {
+  val conversationAgentId: String?
+    get() = selectedSession?.agentId ?: activeAgentId
+
   val draftTarget: WearDraftTarget?
     get() {
       val session = selectedSession ?: return null
-      return WearDraftTarget(session.phoneNodeId, session.gatewayRoute, session.agentId ?: activeAgentId, session.key)
+      return WearDraftTarget(session.phoneNodeId, session.gatewayRoute, conversationAgentId, session.key)
     }
 
   val pendingAbortRunId: String?
@@ -475,7 +478,7 @@ internal class WearViewModel(
     fun current(): Boolean {
       val state = mutableState.value
       return generation == phoneRouteGeneration && state.connected && state.phoneNodeId == target.phoneNodeId && state.selectedSession?.key == target.sessionKey &&
-        (state.selectedSession.agentId ?: state.activeAgentId) == target.agentId &&
+        state.conversationAgentId == target.agentId &&
         (target.attemptId == null || state.realtimeTalk.attemptId == target.attemptId)
     }
     if (current()) {
@@ -506,6 +509,7 @@ internal class WearViewModel(
 
   // Session switches clear the prior bounded catalog; only the matching phone/session may refill it.
   private var modelLoadJob: Job? = null
+  private var modelSearchJob: Job? = null
   private var talkStartJob: Job? = null
   private var talkAttemptId: String? = null
 
@@ -650,7 +654,8 @@ internal class WearViewModel(
   }
 
   fun clearModelSearch() {
-    cancelModelLoad()
+    modelSearchJob?.cancel()
+    modelSearchJob = null
     mutableState.update { it.copy(modelSearchQuery = null, modelSearchResults = emptyList()) }
   }
 
@@ -764,9 +769,16 @@ internal class WearViewModel(
     }
   }
 
-  fun beginInput(displayed: WearUiState): Boolean {
+  fun beginInput(
+    displayed: WearUiState,
+    onExistingDraft: () -> Unit = {},
+  ): Boolean {
     val target = displayed.draftTarget ?: return false
-    if (!displayed.connected || target != state.value.draftTarget || target in drafts.value || savedState.get<WearDraftTarget>("inputTarget") != null) return false
+    if (!displayed.connected || target != state.value.draftTarget || savedState.get<WearDraftTarget>("inputTarget") != null) return false
+    if (!drafts.value[target]?.text.isNullOrEmpty()) {
+      onExistingDraft()
+      return false
+    }
     savedState["inputTarget"] = target
     return true
   }
@@ -865,6 +877,7 @@ internal class WearViewModel(
   ): Boolean {
     val normalized = text.trim()
     if (target == null || normalized.isEmpty()) return false
+    val original = (recoveryDraft ?: drafts.value[target]?.takeIf { it.text.isEmpty() })?.attempt?.takeIf { it.message != normalized }
     if (recoveryDraft == null) {
       // Input returning from the keyboard belongs to the chat that opened it.
       editDraft(target, text)
@@ -893,7 +906,6 @@ internal class WearViewModel(
     val tracker = if (session == null) WearSendAttemptTracker() else sendAttemptTracker
     val restored = drafts.value[target]?.attempt?.takeIf { it.message == normalized }
     val pending = current.pendingReply.takeIf { session != null }
-    val original = recoveryDraft?.attempt?.takeIf { it.message != normalized }
     val sendNewMessage = original != null && original.idempotencyKey == pending?.runId
     val attempt =
       if (pending == null || sendNewMessage) {
@@ -1108,7 +1120,7 @@ internal class WearViewModel(
     val routeGeneration = phoneRouteGeneration
     if (
       current.contextChangeBusy ||
-      current.activeAgentId == agentId ||
+      current.conversationAgentId == agentId ||
       WearProxyCapability.AgentControls !in current.proxyCapabilities
     ) {
       return
@@ -1118,7 +1130,10 @@ internal class WearViewModel(
         pendingNotificationSession = null
         cancelLoad()
       }
-      repository.selectAgent(agentId, phoneNodeId, current.proxyCapabilities)
+      if (current.activeAgentId != agentId || repository.status(phoneNodeId).activeAgentId != agentId) {
+        if (!isCurrentControlRoute(phoneNodeId, routeGeneration)) return@launchControlAction
+        repository.selectAgent(agentId, phoneNodeId, current.proxyCapabilities)
+      }
       if (!isCurrentControlRoute(phoneNodeId, routeGeneration)) return@launchControlAction
       mutableState.update { state ->
         if (!isCurrentControlRoute(phoneNodeId, routeGeneration, state)) return@update state
@@ -1462,6 +1477,9 @@ internal class WearViewModel(
             }
             if (transcript.terminalFor(attempt.idempotencyKey) != null) settleDraft(target, attempt.idempotencyKey, accepted = true)
           }
+          if (transcript.sessionKey == session.key) {
+            app.processScope.launch { WearReplyNotifier(app).reconcileHistory(transcript, session.gatewayRoute) }
+          }
           val retiredSend = sendAttemptTracker.reconcileTerminalHistory(transcript)
           val loadedSession =
             currentSession.copy(
@@ -1601,9 +1619,9 @@ internal class WearViewModel(
     ) {
       return
     }
-    cancelModelLoad()
-    val responseRequest = eventSequenceTracker.beginResponseRequest()
-    modelLoadJob =
+    if (query == null) cancelModelLoad() else modelSearchJob?.cancel()
+    val responseRequest = eventSequenceTracker.beginReadOnlyResponseRequest()
+    val job =
       viewModelScope.launch {
         try {
           val modelList =
@@ -1617,7 +1635,7 @@ internal class WearViewModel(
           val selectedSession = mutableState.value.selectedSession
           if (!wearSessionRequestIsCurrent(session, selectedSession, modelList.phoneNodeId)) return@launch
           if (
-            !eventSequenceTracker.isResponseCurrent(
+            !eventSequenceTracker.isReadOnlyResponseCurrent(
               responseRequest,
               modelList.eventStreamId,
               modelList.eventSequence,
@@ -1632,8 +1650,8 @@ internal class WearViewModel(
             state.copy(
               models = if (query == null) modelList.models else state.models,
               modelCatalogRefreshFailed = modelList.refreshFailed,
-              modelSearchQuery = query,
-              modelSearchResults = if (query == null) emptyList() else modelList.models,
+              modelSearchQuery = if (query == null) state.modelSearchQuery else query,
+              modelSearchResults = if (query == null) state.modelSearchResults else modelList.models,
             )
           }
         } catch (err: Throwable) {
@@ -1644,6 +1662,7 @@ internal class WearViewModel(
           }
         }
       }
+    if (query == null) modelLoadJob = job else modelSearchJob = job
   }
 
   private fun handleEvent(event: WearInboundEvent) {
@@ -1890,6 +1909,8 @@ internal class WearViewModel(
   private fun cancelModelLoad() {
     modelLoadJob?.cancel()
     modelLoadJob = null
+    modelSearchJob?.cancel()
+    modelSearchJob = null
     eventSequenceTracker.invalidateResponseRequests()
   }
 
@@ -2121,7 +2142,7 @@ internal class WearViewModel(
 
   override fun onCleared() {
     sendAttemptTracker.reset()
-    modelLoadJob?.cancel()
+    cancelModelLoad()
     agentPulseVisible = false
     agentPulseRequestGeneration += 1
     agentPulsePollJob?.cancel()

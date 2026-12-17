@@ -1,7 +1,3 @@
-/**
- * Keep these schemas provider-friendly: flat fields, string enums, and explicit
- * descriptions that match runtime validation.
- */
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { Type } from "typebox";
 import { isRequestedExecTargetAllowed } from "./bash-tools.exec-target.js";
@@ -28,7 +24,8 @@ export const execSchema = Type.Object({
   command: Type.String({ description: "Shell command." }),
   workdir: Type.Optional(
     Type.String({
-      description: "Omit/empty string: default; whitespace-only invalid.",
+      description:
+        "Working directory for the command. Omit/empty string: default; whitespace-only invalid.",
     }),
   ),
   env: Type.Optional(
@@ -45,7 +42,7 @@ export const execSchema = Type.Object({
   awaitResults: Type.Optional(
     Type.Boolean({
       description:
-        "Result required to finish the task; wait for terminal collection. Not for detached servers.",
+        "Wait for a bounded command to finish. If it is still running after two minutes and process continuation is available, use the returned process handle. Not for detached servers.",
     }),
   ),
   background: Type.Optional(
@@ -86,14 +83,12 @@ export const execSchema = Type.Object({
   ),
 });
 
-/** Capture host capabilities once; direct tools and catalog hints share this schema. */
 export function createExecSchema(
   defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
 ) {
   return execSchemas(defaults).standard;
 }
 
-/** Exec parameters when no process-control continuation is authorized. */
 export function createExecCompletionSchema(
   defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
 ) {
@@ -126,7 +121,6 @@ function buildExecSchemas(
   return { standard, completion: Type.Omit(standard, ["yieldMs", "background"]) };
 }
 
-/** Parameters exposed by node-only exec surfaces. */
 export const nodeExecSchema = Type.Object({
   title: execSchema.properties.title,
   command: execSchema.properties.command,
@@ -139,7 +133,6 @@ export const nodeExecSchema = Type.Object({
   node: execSchema.properties.node,
 });
 
-/** list, poll and log only observe sessions: safe to interrupt and expected to repeat. */
 export const PROCESS_OBSERVATION_REPEATABLE = { actions: ["list", "poll", "log"] } as const;
 
 export function isProcessObservationAction(args: unknown): boolean {

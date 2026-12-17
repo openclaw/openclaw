@@ -19,8 +19,6 @@ export function resolveNamedRealtimeVoiceProvider(
   providerConfigs: ProviderConfigs | undefined,
   getRegistered: (id: string) => RealtimeVoiceProviderPlugin | undefined,
 ): RealtimeVoiceProviderPlugin | undefined {
-  // Config entries explicitly opt into this wire adapter. Registered names and
-  // aliases are resolved first, and instance credentials are never merged with it.
   const config = providerConfigs?.[id];
   if (config?.protocol !== VLLM_OMNI_DUPLEX) {
     return undefined;
@@ -39,9 +37,6 @@ export function resolveNamedRealtimeVoiceProvider(
   };
 }
 
-/**
- * Lists registered providers and explicitly configured endpoint instances.
- */
 export function listRealtimeVoiceProviders(
   cfg?: OpenClawConfig,
   additionalProviderIds?: readonly string[],
@@ -97,6 +92,5 @@ export function canonicalizeRealtimeVoiceProviderId(
   if (!normalized) {
     return undefined;
   }
-  // Unknown ids stay normalized so validation can report the same operator-facing value.
   return getRealtimeVoiceProvider(normalized, cfg)?.id ?? normalized;
 }

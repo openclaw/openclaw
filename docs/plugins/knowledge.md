@@ -51,7 +51,32 @@ structured vault that your agent reads, updates, and cites automatically:
 
 ## Turn it on in one minute
 
-Select Knowledge for the memory slot in your OpenClaw configuration:
+If you use Memory Core, open **Settings → Memory → Overview** and select
+**Switch to Knowledge**. This changes memory search for all agents and
+leaves your other memory settings alone. Knowledge doesn't support automatic
+recall from past private chats through **Remember across conversations**.
+
+The guided switch keeps Memory Core on if changes require a restart, or if
+any agent uses extra search paths, file exclusions, conversation search, or
+notes outside the supported file names. This keeps those sources searchable
+and prevents excluded notes from being imported. Profile
+instructions in `USER.md` still load separately at the start of a session.
+
+Keep the page open while [Learn from Memory](/plugins/knowledge/scribes)
+runs in a new conversation for each agent, using its default model. Existing
+import conversations keep their model settings. Each agent reads its own
+`MEMORY.md`, daily notes and reset notes. Changing the selected agent while
+the import runs does not stop the other agents. Saved LanceDB memories are copied directly.
+Each import goes to the agent's configured Knowledge store. If agents share a
+store, they can see memories copied into it.
+
+If an import fails, OpenClaw tries to restore Memory Core without overwriting
+newer settings. Original files and any facts already imported stay in place.
+Retry the switch to pick up unfinished work. If the browser closes or loses
+its connection, check each agent under **Knowledge → Scribes**. Run **Learn
+from Memory** there to finish an import or include the Dreaming diary.
+
+To switch without importing, select Knowledge for the memory slot in your configuration:
 
 ```json5
 {
@@ -353,18 +378,17 @@ Use includes a tool call, a provider/readiness request, or a prompt hook that
 needs store facts; it is not limited to explicit human tool calls. Provisioning
 and access rules are unchanged.
 
-Watched storage stays resident so external edits keep notifying viewers across
-idle periods. Unwatched storage retires after 60 seconds with its whole operation
-lane settled, not between chunks of an upload. The registry retires after 60
-seconds with no pending RPCs. Later demand waits for retirement to finish and
-reopens the worker; the first call is slower than a warm call.
+Each opened store keeps its storage worker and verified catalog in memory during
+idle periods. Knowledge still checks for external edits when it reads the catalog.
+The registry worker retires after 60 seconds with no pending requests and reopens
+on demand.
 
 Stop/restart joins maintenance initialization, active passes and schedule
 persistence. On the next first use, maintenance loads its saved schedule and
 catches up a missed pass. After activation, maintenance may visit every ready
 configured store, including stores not otherwise used during that lifetime.
 An unused lean service therefore does not run maintenance until first use.
-`standard` retains eager maintenance initialization and resident worker lifetimes.
+`standard` initializes maintenance at startup and keeps the registry worker resident.
 Knowledge does not share the core worker host.
 
 ## Scribes

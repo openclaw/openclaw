@@ -24,6 +24,7 @@ export type SessionColdMutationResult = {
 
 export type SessionColdMaintenanceResult = {
   detachedSessions?: number;
+  detachError?: string;
   archivedTranscripts: number;
   externalizedTranscripts: number;
 };
@@ -34,6 +35,7 @@ export type SessionColdSource = {
 };
 
 export type SessionColdBatchOptions = SessionColdSource & {
+  signal?: AbortSignal;
   databaseOptions: OpenClawAgentDatabaseOptions;
   ownerStorePath: string;
   beforeMs: number;
@@ -41,6 +43,7 @@ export type SessionColdBatchOptions = SessionColdSource & {
   maxTranscripts: number;
   maxBytes: number;
   assertCurrent?: () => void;
+  onCommitted?: (committed: SessionColdMaintenanceResult) => void;
 };
 
 export type SessionColdBatchResult = SessionColdMaintenanceResult & {

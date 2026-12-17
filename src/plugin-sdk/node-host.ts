@@ -15,14 +15,12 @@ export type {
   OpenClawPluginNodeWorkspaceLease,
 } from "../plugins/types.node-host.js";
 
-/** Resolve a node-host executable using the selected PATH source policy. */
 export function resolveNodeHostExecutable(
   executable: string,
   options: {
     env?: NodeJS.ProcessEnv;
     pathEnv?: string;
     includeExtensionless?: boolean;
-    /** Direct lifecycle probes can bypass the request-time PATH cache. */
     useCache?: false;
     strategy: "direct" | "fallback" | "prefer";
   },

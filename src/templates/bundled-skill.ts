@@ -19,12 +19,17 @@ export async function preflightBundledTemplateSkill(params: {
   path: string;
   workspace: string;
   snapshot?: TemplateDirectorySnapshot;
+  omit?: string[];
   config?: OpenClawConfig;
 }): Promise<TemplatePackagePreflightResult> {
   try {
     const snapshot =
       params.snapshot ??
-      (await snapshotTemplateDependencyDirectory({ rootDir: params.rootDir, path: params.path }));
+      (await snapshotTemplateDependencyDirectory({
+        rootDir: params.rootDir,
+        path: params.path,
+        omit: params.omit,
+      }));
     const identity = inspectTemplateBundledSkill(params.rootDir, params.path, snapshot);
     const target = resolveWorkspaceSkillInstallDir(params.workspace, identity.installId);
     const existing = await lstat(target).catch((error: unknown) => {
@@ -99,6 +104,7 @@ export async function installBundledTemplateSkill(params: {
 }): Promise<void> {
   const { dependency, options } = params;
   const current = await preflightBundledTemplateSkill({
+    omit: dependency.snapshot.omit,
     rootDir: params.rootDir,
     path: dependency.path,
     workspace: params.workspace,

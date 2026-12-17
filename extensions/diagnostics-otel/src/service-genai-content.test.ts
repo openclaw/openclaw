@@ -20,7 +20,7 @@ const text = (role: string, value: string) => ({ role, content: [{ type: "text",
 
 test("redacts each string of a large transcript once and masks it in every attribute (#158116)", () => {
   const secret = "sk-ant-api03-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef0123"; // pragma: allowlist secret
-  // Past 4x the budget, so every attribute walks several truncation budgets.
+
   const outputs = Array.from({ length: 40 }, (_, i) => `tool output ${i} ${"z".repeat(20_000)}`);
   const attr = capture([
     text("user", `deploy with key ${secret}`),

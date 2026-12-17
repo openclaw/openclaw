@@ -202,7 +202,6 @@ describe("launcher backup capture", () => {
       options,
     ) {
       const target = path.resolve(this.rootReal, relativePath);
-      // Let each copy finish cleaning its private staging directory first.
       if (
         path.basename(target) === path.basename(launcher) &&
         path.basename(path.dirname(target)).startsWith(".openclaw.shim-backup-")
@@ -410,8 +409,6 @@ describe("retained package transaction authority", () => {
       const staleEffects: string[] = [];
       const privateStages = new Set<string>();
       const record = (operation: string, destination: string) => {
-        // Unpublished, operation-owned launcher scratch is disposable even
-        // after revocation; live paths and retained evidence are not.
         const privateTarget = [...privateStages].some(
           (stage) => destination === stage || destination.startsWith(`${stage}${path.sep}`),
         );
@@ -549,9 +546,6 @@ describe("retained package transaction authority", () => {
   });
 });
 
-// The exchange itself is covered by path-exchange.test.ts and, at every kill
-// point, by package-update-release-switch.process.test.ts. These cases cover
-// what the swap does with each outcome that is not a clean exchange.
 describe.runIf(pathExchange.supportsPathExchange())("publication by atomic exchange", () => {
   it.runIf(expectedPathExchangeRoute)(
     "exchanges a pnpm global project and restores it on rollback",
@@ -563,7 +557,6 @@ describe.runIf(pathExchange.supportsPathExchange())("publication by atomic excha
         `replaced openclaw; published by an atomic exchange (${expectedPathExchangeRoute})`,
       );
       await expectVersion(packageRoot, "2.0.0");
-      // The backup name holds the whole previous project, not only the package.
       const retained = path.relative(native.liveProjectRoot, packageRoot);
       await expectVersion(path.join(transaction.backupRoot, retained), "1.0.0");
       expect(await transaction.rollback(() => {})).toMatchObject({
@@ -580,7 +573,6 @@ describe.runIf(pathExchange.supportsPathExchange())("publication by atomic excha
     const rename = fs.rename.bind(fs);
     vi.spyOn(fs, "rename").mockImplementation(async (from, to) => {
       await rename(from, to);
-      // The candidate has just taken the backup name.
       current &&= String(from) !== f.params.stage.packageRoot;
     });
     const exchange = vi.spyOn(pathExchange, "exchangePaths");
@@ -600,7 +592,6 @@ describe.runIf(pathExchange.supportsPathExchange())("publication by atomic excha
     expectNoCalls(exchange);
     await expectInstallation(f.packageRoot, f.launcher);
     await expectVersion(transaction.backupRoot, "2.0.0");
-    // The next owner's rollback has nothing to restore and retires the leftover candidate.
     expect(await transaction.rollback(() => {})).toMatchObject({ exitCode: 0 });
     expect(await transaction.complete({ activationVerified: false }, () => {})).toBeUndefined();
     await expectInstallation(f.packageRoot, f.launcher);
@@ -647,7 +638,6 @@ describe.runIf(pathExchange.supportsPathExchange())("publication by atomic excha
       name: "package-backup-retention",
       exitCode: 1,
     });
-    // Both generations stay where the exchange left them for the operator.
     await expectVersion(f.packageRoot, "1.0.0");
     await expectVersion(transaction.backupRoot, "2.0.0");
   });

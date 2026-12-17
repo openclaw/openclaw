@@ -15,6 +15,8 @@ import {
 import { deepinfraEmbeddingProviderAdapter } from "./embedding-adapter.js";
 import { buildDeepInfraImageGenerationProvider } from "./image-generation-provider.js";
 import { deepinfraMediaUnderstandingProvider } from "./media-understanding-provider.js";
+import { isAnthropicModel, resolveModelProfileClasses } from "./model-profile-policy.js";
+import { DEEPINFRA_ANTHROPIC_CACHE_RETENTION } from "./model-profiles/anthropic.generated.js";
 import { applyDeepInfraConfig } from "./onboard.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
 import { buildDeepInfraApiKeyCatalog } from "./provider-catalog.js";
@@ -54,6 +56,7 @@ export default defineSingleProviderPluginEntry({
       staticRun: async () => ({ provider: buildStaticDeepInfraProvider() }),
     },
     ...buildProviderReplayFamilyHooks({ family: "passthrough-gemini" }),
+    resolveModelProfileClasses,
     normalizeResolvedModel: ({ model }) =>
       model.api === "openai-completions" &&
       model.baseUrl?.trim().replace(/\/+$/u, "") ===
@@ -67,10 +70,6 @@ export default defineSingleProviderPluginEntry({
       const thinkingLevel = isProxyReasoningUnsupported(ctx.modelId)
         ? undefined
         : ctx.thinkingLevel;
-      // OpenRouter wrapper handles reasoning normalization for proxy-style
-      // providers; layer DeepInfra's anthropic cache-marker wrapper on top so
-      // anthropic/* requests carry the ephemeral cache_control markers that
-      // the upstream OpenRouter-only wrapper skips.
       const baseStreamFn = createOpenRouterWrapper(ctx.streamFn, thinkingLevel);
       const extraParams = ctx.extraParams;
       return (model, context, options) => {
@@ -79,19 +78,23 @@ export default defineSingleProviderPluginEntry({
           model.api === "openai-completions" &&
           model.id.toLowerCase() === "nvidia/nvidia-nemotron-3.5-super-vl"
         ) {
-          // This default-on model supports an explicit off selector. Do not
-          // generalize to all DeepInfra reasoning models: some are always-on.
           return createPayloadPatchStreamWrapper(baseStreamFn, ({ payload }) => {
             payload.reasoning = { enabled: false };
           })(model, context, options);
         }
-        if (!model.id.toLowerCase().startsWith("anthropic/")) {
+        if (!isAnthropicModel(model.id)) {
           return baseStreamFn(model, context, options);
         }
         const isCompletions = model.api === "openai-completions";
-        const configured = options?.cacheRetention ?? extraParams?.cacheRetention;
+        const explicit = options?.cacheRetention ?? extraParams?.cacheRetention;
+        const configured =
+          explicit === undefined && isCompletions && model.provider === PROVIDER_ID
+            ? options?.cacheRetentionDefault
+            : explicit;
         const cacheRetention =
-          configured === "none" || configured === "long" ? configured : "short";
+          configured === "none" || configured === "short" || configured === "long"
+            ? configured
+            : DEEPINFRA_ANTHROPIC_CACHE_RETENTION;
         return createPayloadPatchStreamWrapper(baseStreamFn, ({ payload }) => {
           if (isCompletions) {
             applyCompletionsAnthropicCacheControl(
@@ -105,10 +108,9 @@ export default defineSingleProviderPluginEntry({
       };
     },
     isModernModelRef: () => true,
-    isCacheTtlEligible: (ctx) => ctx.modelId.toLowerCase().startsWith("anthropic/"),
+    isCacheTtlEligible: (ctx) => isAnthropicModel(ctx.modelId),
   },
   register(api) {
-    // Registration stays offline; image/video catalog hooks refresh after auth.
     api.registerImageGenerationProvider(buildDeepInfraImageGenerationProvider());
     api.registerModelCatalogProvider({
       provider: PROVIDER_ID,

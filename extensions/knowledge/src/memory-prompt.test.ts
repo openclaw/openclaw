@@ -7,7 +7,6 @@ import { RememberItem } from "./remember-contract.js";
 const prompt = (tools: string[]) =>
   buildKnowledgeMemoryPrompt({ availableTools: new Set(tools) } as never).join("\n");
 
-// Named keys of one object literal in a call shape; "?" marks optional ones.
 function shapeKeys(shape: string) {
   const keys = [...shape.replaceAll(/"[^"]*"/gu, "").matchAll(/(\w+)(\??)(?=\s*[:,}])/gu)];
   return {
@@ -52,4 +51,14 @@ it("advertises the available hold lifecycle tools even without page editing", ()
     expect(prompt([...tools, tool])).toContain(tool);
     expect(prompt(tools)).not.toContain(tool);
   }
+});
+
+it("guides the available claim operation in a write-only session", () => {
+  for (const tool of ["knowledge_remember", "knowledge_correct", "knowledge_supersede"]) {
+    const text = prompt([tool]);
+    expect(text).toContain(tool);
+    expect(text).not.toMatch(/knowledge_(grep|lookup|record)\b/u);
+    expect(text.includes("leave the claim unchanged")).toBe(tool !== "knowledge_remember");
+  }
+  expect(prompt(["sessions_history"])).toBe("");
 });

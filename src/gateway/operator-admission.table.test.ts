@@ -1,4 +1,3 @@
-// Real transport -> accepted queue custody -> saved-source admission. No authority is manufactured.
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -11,6 +10,7 @@ import { prepareUserProfileCatalogForTest } from "../test-utils/user-profile-cat
 import { captureGatewayAuthPolicy } from "./auth-policy.js";
 import type { LiveAdmissionKind, Mode, Row } from "./operator-admission.contracts.test-support.js";
 import { createFixture, runCase } from "./operator-admission.fixture.test-support.js";
+import { admitGatewayPortalOpen, decideTurnGrant } from "./operator-admission.js";
 import type { AdmissionFixture } from "./operator-admission.table.test-support.js";
 import { prepareGatewayOperatorRunAuthority } from "./operator-run-authority.js";
 import type {
@@ -31,7 +31,6 @@ import {
 type HandshakeSnapshot = Exclude<OperatorRunRecoverySnapshot, { sourceIngress: "principal" }>;
 type AuthMethod = HandshakeSnapshot["authPolicy"]["authMethod"];
 type Ingress = HandshakeSnapshot["sourceIngress"];
-// resolveConnectAuthState uses the WS auth surface for every WS client, including internal clients.
 type WsKind = `${AuthMethod}:${Ingress}`;
 type Kind =
   | WsKind
@@ -43,7 +42,6 @@ type Kind =
   | "plugin-grant"
   | Exclude<OperatorRunRecoverySnapshot["sourceIngress"], Ingress>
   | LiveAdmissionKind
-  // Saved local/channel owners use their own admission cells below and in owed-exec-requester.test.ts.
   | Exclude<
       QueuedOperatorRecoverySource["kind"],
       "gateway" | "unavailable" | "channel-owner" | "local-owner"
@@ -110,16 +108,6 @@ const modeFor = (row: Row): Mode =>
       ? "password"
       : "token";
 
-// Turn grant matrix: same principal, same answer. Each `after-start` row below also checks the
-// grant at fresh admission (accepted input) and at saved-source replay admission. OWNER is the
-// installation owner (shared secret, OpenClaw ID owner) and PERSON is operator@example.test; the
-// harness admits both with operator.read + operator.write over a socket. A linked channel sender
-// gets its profile's Control UI grant. An HTTP shared-secret request names the same owner with
-// the documented HTTP scope set (operator.admin included), so it gets the owner's full grant.
-// Continuation turns (durable exec wake, restart resume, tool handoff) x requester (owner, admin,
-// member, configured channel owner) have their cells in owed-exec-requester.test.ts, read from the
-// woken turn's own owner decision. Cron runs and subagent completion join with the PRs that move
-// them.
 const WRITER_GRANT: TurnGrant = {
   owner: false,
   automations: "self",
@@ -127,6 +115,45 @@ const WRITER_GRANT: TurnGrant = {
   questionReplace: true,
   commands: "none",
 };
+
+describe("portal operation admission", () => {
+  it.each([
+    { source: "admin", effective: "admin", unrestricted: true },
+    { source: "admin", effective: "write", unrestricted: false },
+    { source: "write", effective: "admin", unrestricted: false },
+    { source: "write", effective: "write", unrestricted: false },
+  ] as const)(
+    "retains $source authority within effective $effective scope",
+    ({ source, effective, unrestricted }) => {
+      const authority = {
+        grant: decideTurnGrant([`operator.${source}`]),
+        scopes: [`operator.${effective}`],
+      };
+      const host = () =>
+        admitGatewayPortalOpen(authority, { kind: "gateway-host", isToolAllowed: () => true });
+      if (unrestricted) {
+        expect(host()).toBe("owner");
+      } else {
+        expect(host).toThrow("owner");
+      }
+      expect(
+        admitGatewayPortalOpen(authority, {
+          kind: "attached-environment",
+          hasSessionToolCaller: true,
+        }),
+      ).toBe(unrestricted ? "owner" : "session");
+      expect(() =>
+        admitGatewayPortalOpen(authority, {
+          kind: "attached-environment",
+          hasSessionToolCaller: false,
+        }),
+      ).toThrow("environment ID");
+      expect(admitGatewayPortalOpen(authority, { kind: "configured-permanent" })).toBe(
+        "configured-permanent",
+      );
+    },
+  );
+});
 const OWNER_GRANT: TurnGrant = {
   owner: true,
   automations: "manage",
@@ -145,17 +172,12 @@ const MATRIX: Partial<Record<Kind, ["OWNER" | "PERSON", TurnGrant]>> = {
   "trusted-proxy:control-ui": ["PERSON", WRITER_GRANT],
   channel: ["PERSON", WRITER_GRANT],
 };
-// Discord senders: a verified `commands.ownerAllowFrom` sender is the owner principal, with the
-// owner's full grant, also when linked to a non-admin profile (listed owner wins); an allowlisted
-// non-owner (guest) gets no operator grant.
 const CHANNEL_SENDER_GRANT: Record<string, TurnGrant | undefined> = {
   "owner-revoked-before-start": OWNER_GRANT,
   "listed-linked-owner": OWNER_GRANT,
   "mixed-owner-group": undefined,
 };
 
-// Auth-mode transitions require a real Gateway restart (config-reload-plan.ts).
-// Three shared mode owners plus two restart sentinels cover all rows with five boots.
 describe.each(["token", "password", "trusted-proxy"] as const)("saved admission: %s", (mode) => {
   let fixture: AdmissionFixture;
   beforeAll(async () => {
@@ -239,7 +261,6 @@ describe.each(["token", "password", "trusted-proxy"] as const)("saved admission:
     );
   }
   if (mode === "trusted-proxy") {
-    // Last case: keep the transitioned listener until this pool closes, never hot-reset its mode.
     it(
       "refuses a disabled proxy method after replaying accepted input through a real token-mode restart",
       { timeout: 90_000 },

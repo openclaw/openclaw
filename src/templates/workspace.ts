@@ -1,4 +1,3 @@
-// Creates Template-owned bootstrap and supporting files inside the new agent workspace.
 import { realpath } from "node:fs/promises";
 import { dirname, resolve, sep } from "node:path";
 import { root as fsSafeRoot, type Root } from "../infra/fs-safe.js";
@@ -115,7 +114,6 @@ export async function createTemplateWorkspaceFiles(
       }
       await options.prepareEffect?.();
       assertForwardCurrent();
-      // Only empty directories created by this attempt may be removed.
       await workspace.remove(directory, {
         recursive: false,
         assertBeforeMutation: assertForwardCurrent,

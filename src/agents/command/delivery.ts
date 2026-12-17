@@ -95,7 +95,6 @@ type DeliverAgentCommandResultParams = {
   sessionEntry: SessionEntry | undefined;
   result: RunResult;
   payloads: ReplyPayload[] | undefined;
-  /** Channel plugin already selected and bootstrapped by the caller. */
   preparedPlugin?: ChannelPlugin;
   assertDeliveryCurrent?: SessionSourceAssertion;
   onDeliveryResult?: (result: AgentCommandDeliveryResult, payloads: ReplyPayload[]) => void;
@@ -106,7 +105,6 @@ const UNRESOLVED_RESPONSE_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
 const GATEWAY_LOG_ADVICE =
   /(?:For details, open|If it continues, open) Settings → Logs in the OpenClaw app or run `openclaw logs --follow`(?: in your terminal)?\.$/u;
 
-/** The `openclaw agent --local --json` document for a turn. */
 export function formatAgentCommandJsonEnvelope(result: AgentCommandDeliveryResult) {
   return {
     payloads: [...result.payloads],
@@ -137,10 +135,7 @@ export async function deliverAgentCommandResult(
     deliveryRequested &&
     opts.sourceReplyDeliveryMode === "message_tool_only" &&
     !sourcePayloads?.length;
-  // Host-owned diagnostics/media retain their explicit source-suppression grant.
-  // A mixed result must not carry ordinary model text along with that grant.
   const basePayloads = suppressAutomaticDelivery ? params.payloads : sourcePayloads;
-  // The sign-in address reaches the human as the reply's Connect button, never model text.
   const payloads =
     basePayloads &&
     attachMcpConnectChannelAction({
@@ -180,12 +175,8 @@ export async function deliverAgentCommandResult(
         params.assertDeliveryCurrent?.();
         deliveryChannel = selection.channel;
         preparedPlugin = selection.plugin;
-      } catch {
-        // Keep the internal channel marker; error handling below reports the failure.
-      }
+      } catch {}
     }
-    // Bundled/setup channels may be dockable before they appear in the registered
-    // deliverable-id list. Resolve only when upstream planning prepared no plugin.
     const deliveryPlugin =
       deliver && !isInternalMessageChannel(deliveryChannel)
         ? (preparedPlugin ??
@@ -396,6 +387,7 @@ export async function deliverAgentCommandResult(
     let suppressionReason: NormalizeReplySkipReason | undefined;
     for (const payload of inputPayloads) {
       const outcome = normalizeReplyPayloadOutcome(payload, {
+        providerNotice: { cfg, channel: deliver ? channel : undefined },
         responsePrefix,
         applyChannelTransforms: deliver,
         responsePrefixContext,
@@ -440,8 +432,6 @@ export async function deliverAgentCommandResult(
     }
     const sentTexts = result.messagingToolSentTexts ?? [];
     const sentMediaUrls = result.messagingToolSentMediaUrls ?? [];
-    // The message tool injects the run account after telemetry captures its
-    // original args. Preserve that source route before falling back to default.
     const implicitToolAccountId = turnSourceAccountId ?? defaultAccountId;
     const sentTargets = (result.messagingToolSentTargets ?? []).flatMap((target) => {
       if (target.accountId || !resolvedAccountId) {
@@ -458,8 +448,6 @@ export async function deliverAgentCommandResult(
       messageProvider: deliveryChannel,
       messagingToolSentTargets: sentTargets,
       originatingTo: deliveryTarget,
-      // Command delivery projects payloads onto one batch route below, so
-      // per-payload reply metadata does not change the destination here.
       originatingThreadId: resolvedThreadTarget ?? resolvedReplyToId ?? undefined,
       accountId: resolvedAccountId,
     });
@@ -504,14 +492,7 @@ export async function deliverAgentCommandResult(
         : [];
     });
   };
-  // Remove exact raw media matches before blocked-path normalization can turn
-  // a successful message-tool send into a false media failure warning.
   const rawFilteredReplyPayloads = await filterDeliveredPayloads(canonicalReplyPayloads);
-  // Auto-reply-style media-path normalization must also run for the CLI
-  // `--deliver` path. Without it, relative reply media paths reach the
-  // outbound loader unresolved and `assertLocalMediaAllowed` fails with
-  // "Local media path is not under an allowed directory". Mirrors the
-  // normalizer wiring in `src/auto-reply/reply/agent-runner.ts`.
   const mediaNormalization: {
     payloads: ReplyPayload[];
     normalizeMediaPaths?: (payload: ReplyPayload) => Promise<ReplyPayload>;
@@ -550,7 +531,6 @@ export async function deliverAgentCommandResult(
   params.assertDeliveryCurrent?.();
   const outboundPayloadPlan = createOutboundPayloadPlan(mediaNormalizedReplyPayloads);
   const normalizedPayloads = projectOutboundPayloadPlanForJson(outboundPayloadPlan);
-  // Only the terminal gets the filesystem path, never a delivered message or transcript.
   const localErrorText = new Map<string, string>();
   if (opts.local) {
     const errors = normalizedPayloads.filter((p) => p.isError && GATEWAY_LOG_ADVICE.test(p.text));
@@ -584,8 +564,6 @@ export async function deliverAgentCommandResult(
       deliverySucceeded,
       deliveryStatus: status,
     });
-    // A completed delivery's document is the CLI's to write, after the run's outcome is known.
-    // A strict delivery failure throws instead, so its document is written here.
     if (opts.json && strictFailure) {
       writeRuntimeJson(runtime, formatAgentCommandJsonEnvelope(deliveryResult));
     }
@@ -627,9 +605,6 @@ export async function deliverAgentCommandResult(
     for (const payload of deliveryPayloads) {
       printPayload(payload);
     }
-    // Retain the final in the transcript/result, but do not cross the transport
-    // boundary. This receipt distinguishes policy suppression from an empty or
-    // failed turn so completion owners do not generate another reply.
     return deliveryRequested && suppressAutomaticDelivery
       ? completeDelivery(
           {
@@ -643,7 +618,6 @@ export async function deliverAgentCommandResult(
   if (deliveryChannel && !isInternalMessageChannel(deliveryChannel)) {
     if (deliveryTarget && !deliveryStatus) {
       params.assertDeliveryCurrent?.();
-      // The outbound projection contains transport data, not private payload metadata.
       const completion = resolvePendingFinalDeliveryCompletion(payloads);
       const assertPlatformSendCurrent = createAgentCommandDeliveryGuard(params, completion);
       const restartAbort = createRestartOnlyAbortSignal(opts.abortSignal);

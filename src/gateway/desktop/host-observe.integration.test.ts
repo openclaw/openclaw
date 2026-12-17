@@ -61,7 +61,6 @@ it.each(["connected", "access denied", "invalid security"] as const)(
           }
           socket.write(Buffer.alloc(4));
 
-          // Browser version/security bytes were consumed by the Gateway. ClientInit is first.
           expect(await reader.readExactly(1)).toEqual(Buffer.from([1]));
           socket.write(Buffer.from("server-init", "ascii"));
           expect(await reader.readExactly(FRAMEBUFFER_REQUEST.length)).toEqual(FRAMEBUFFER_REQUEST);

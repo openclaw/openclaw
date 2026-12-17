@@ -17,7 +17,6 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveUserPath, safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ResolvedOpenShellPluginConfig } from "./config.js";
 
-// OpenShell stores this at creation. Its sandbox principal cannot update metadata.
 const CREATION_SOURCE_ANNOTATION = "openclaw.ai/creation-source";
 
 export function hasTrustedOpenShellCreationSource(stdout: string): boolean {
@@ -135,6 +134,7 @@ export async function withOpenShellCreationSource<T>(params: {
     }
   };
   await assertOutsideWorkspaces(configDir);
+  await fs.mkdir(configDir, { recursive: true, mode: 0o700 });
   const configuredFrom = params.pluginConfig.from;
   const localFrom = configuredPath(configuredFrom);
   const rootfsArchive = /\.(?:tar|tar\.gz|tgz)$/iu.test(configuredFrom);

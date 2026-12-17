@@ -1,8 +1,8 @@
-import type { SpawnOptions } from "node:child_process";
 import { Socket } from "node:net";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { reclaimAgentExecCgroup } from "../linux-exec-cgroup.js";
+import type { OomSpawnOptions } from "../linux-oom-score-spawn.js";
 import type { SpawnInitiation } from "../spawn-initiation.js";
 import { BrokerChild } from "./child.js";
 import type { BrokerExecaOptions, BrokerExecaResult } from "./execa-protocol.js";
@@ -31,7 +31,6 @@ export type BrokerCommandRequest = {
   resultSettled: boolean;
 };
 
-/** Construct receipts; the host alone admits, tracks, and settles the request. */
 export function createBrokerCommandRequest(
   message: Command,
   initiateSpawn: SpawnInitiation | undefined,
@@ -60,7 +59,6 @@ export function createBrokerCommandRequest(
   };
 }
 
-/** Translate command APIs without owning admission or process lifecycle state. */
 export function createBrokerCommands(host: {
   nextId(): number;
   admit(message: Command, initiateSpawn?: SpawnInitiation): BrokerCommandRequest;
@@ -90,7 +88,7 @@ export function createBrokerCommands(host: {
     spawn: (
       command: string,
       args: string[],
-      options: SpawnOptions,
+      options: OomSpawnOptions,
       initiateSpawn?: SpawnInitiation,
       execCgroup?: string,
     ): BrokerChild => {
@@ -129,7 +127,6 @@ export function createBrokerCommands(host: {
   };
 }
 
-/** Translate command receipts; the host retains admission and cleanup decisions. */
 export function receiveBrokerCommandResponse(
   request: BrokerCommandRequest,
   message: Exclude<
@@ -169,7 +166,6 @@ export function receiveBrokerCommandResponse(
       }
       throw error;
     }
-    // The receipt follows Node's internal handle ACK on this same IPC channel.
     return transmit({ type: "pipe-received", id: message.id, fd: message.fd });
   } else if (message.type === "pipe-prefix") {
     const pipe = request.child.stdio[message.fd];
@@ -177,7 +173,6 @@ export function receiveBrokerCommandResponse(
       pipe.unshift(message.bytes);
     }
   } else if (message.type === "file-output") {
-    // The worker publishes this only after native completion and writer closure.
     request.nativeClosed = true;
     if ("error" in message) {
       request.output?.reject(Object.assign(new Error(message.error.message), message.error));
@@ -187,8 +182,6 @@ export function receiveBrokerCommandResponse(
     request.resultSettled = true;
     request.child.settleFileOutput();
   } else if (message.type === "execa-result") {
-    // Started commands publish their owned PID first on this ordered channel.
-    // A failed result without that admission is the worker's no-process outcome.
     if (request.pid === undefined && message.result.failed) {
       request.child.markNotStarted();
     }

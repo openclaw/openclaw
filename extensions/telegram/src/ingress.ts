@@ -15,7 +15,6 @@ const TELEGRAM_CHANNEL_ID = "telegram";
 
 const telegramIngressIdentity = defineStableChannelIngressIdentity({
   key: "telegram-user-id",
-  // Bot API from.id is authenticated by bot-token polling or secret-validated webhooks.
   authentication: "verified",
   normalize: (value) => {
     const normalized = normalizeAllowFrom([value]);
@@ -43,10 +42,14 @@ export function telegramAllowEntries(allow: NormalizedAllowFrom): string[] {
 }
 
 export function resolveTelegramNativeCommandBody(params: {
-  msg: Pick<Message, "text" | "entities" | "chat">;
+  msg: Pick<Message, "text" | "entities" | "chat" | "forward_origin">;
   nativeCommandNames?: ReadonlyMap<string, string>;
   botUsername?: string;
 }): string | undefined {
+  // A forwarded command is someone else's text, never the sender's native command.
+  if (params.msg.forward_origin) {
+    return undefined;
+  }
   const entity = params.msg.entities?.find(
     (entry) => entry.type === "bot_command" && entry.offset === 0,
   );
@@ -89,11 +92,6 @@ export function telegramConversation(params: {
   };
 }
 
-/**
- * Binds a sender the Telegram gate already admitted (a button press, poll answer or continued
- * plugin command) to the turn it starts, so the host attaches their linked profile. Conversation
- * facts match what the message context builds for the same chat and thread.
- */
 export function createTelegramAdmittedSenderIngress(params: {
   accountId: string;
   cfg: OpenClawConfig;

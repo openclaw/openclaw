@@ -5,8 +5,6 @@ export async function prepareGatewayMatrixProcessOwner(runtimeRoot: string, fixt
   const { runtimeProcessEntrypoints } =
     await import("../../src/infra/runtime-process-entrypoints.js");
   const { resolveRuntimeWorkerUrl } = await import("../../src/infra/runtime-worker-url.js");
-  // All cells share one prepared runtime, including staged overlays. Its native
-  // owner must not load source compiler children into exclusive kernel wait ownership.
   return await writeSealedRuntimeProcessFixture(
     path.join(fixtureRoot, "process-owner"),
     "serviceChildRelay",

@@ -150,8 +150,6 @@ function refreshPathBeforeSecondStat(targetPath: string): ReturnType<typeof vi.s
 describe("enforceSessionDiskBudget", () => {
   it("excludes migration archives from usage (#106875)", async ({ dir, storePath }) => {
     const databasePath = resolveSqliteTargetFromSessionStorePath(storePath).path;
-    // Rollback archives are recovery artifacts outside the session budget;
-    // counting them would evict live history to pay for unreclaimable bytes.
     await writeArtifacts(dir, {
       [path.basename(databasePath)]: 100,
       "legacy.jsonl.migrated": 4096,
@@ -319,7 +317,6 @@ describe("enforceSessionDiskBudget", () => {
     const sessionId = "keep";
     const checkpoint = "keep.checkpoint.11111111-1111-4111-8111-111111111111.jsonl";
     const referenced = "..keep.checkpoint.22222222-2222-4222-8222-222222222222.jsonl";
-    // Historical metadata is deliberately outside the current session model.
     const store = {
       "agent:main:main": {
         sessionId,

@@ -102,7 +102,7 @@ it("keeps incognito admission and its actor with the existing memory owner", asy
       expect(databaseClaim.isCurrent()).toBe(true);
       operation.complete();
       expect(() => acquireReplyOperationSessionActor(operation)).toThrow();
-      expect(() => getReplyOperationSessionTarget(operation)).toThrow();
+      expect(getReplyOperationSessionTarget(operation)).toBeUndefined();
       expect(
         await withinTest(controllerWait.waitForReplyRunSuccessorAdmission(key, null), signal),
       ).toMatchObject({ settled: true });
@@ -173,7 +173,6 @@ it.each(["cancelled", "request-changed"] as const)(
       if (change === "cancelled") {
         await expect(pending).resolves.toEqual({ status: "skipped", reason: "aborted" });
       } else {
-        // Caller refusal keeps precedence over a concurrent physical-store retirement.
         await expect(pending).rejects.toBe(requestFailure);
       }
       expect(reads).toBe(2);

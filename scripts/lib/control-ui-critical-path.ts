@@ -107,7 +107,6 @@ export function criticalPathCpuDelta(
   );
 }
 
-/** Browser-local frame sampling excludes the driver's polling/round-trip delay. */
 export function installCriticalPathProbe(bootRoute: "chat" | "new" | "sessions" | "settings") {
   performance.setResourceTimingBufferSize(5000);
   type Step = {
@@ -333,7 +332,6 @@ export async function navigateCriticalPath(
   });
   const capture = await readCriticalPath(page);
   const cpuAfter = await readCriticalPathCpu(cdp);
-  // Keep the full-document census after CPU capture so serializing boot RPCs is not timed.
   const document = await page.evaluate(
     (): {
       capturedMs: number;

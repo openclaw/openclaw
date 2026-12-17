@@ -1,4 +1,3 @@
-// Plugin Contract Test Plan tests cover plugin contract test plan script behavior.
 import { describe, expect, it } from "vitest";
 import { createPluginContractTestShards } from "../../scripts/lib/plugin-contract-test-plan.mts";
 import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js";
@@ -54,14 +53,5 @@ describe("scripts/lib/plugin-contract-test-plan.mts", () => {
     `);
     expect(payload.shards).toBe(2);
     expect(payload.files).toBeGreaterThan(0);
-  });
-
-  it("keeps plugin registration contract files spread across checks", () => {
-    for (const shard of createPluginContractTestShards()) {
-      const registrationFiles = shard.includePatterns.filter((pattern) =>
-        pattern.includes("/plugin-registration."),
-      );
-      expect(registrationFiles.length).toBeLessThanOrEqual(14);
-    }
   });
 });

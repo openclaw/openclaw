@@ -508,19 +508,18 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     [undefined, true],
     [false, true],
     [true, false],
-    // A final message-tool answer reached the source before the watchdog fired.
     [true, false, true],
-    // A newer input steered in after that answer still needs one.
     [true, false, true, true],
   ] as const)(
     "sends the watchdog stall notice only as a last resort (continued=%s, notice=%s)",
     async (continued, notice, answered = false, steered = false) => {
       const resolverStarted = createDeferred();
       const continueStalledTurn = vi.fn(() => continued === true);
+      let replyRunState: ReturnType<typeof resolveReplyOperationRunState>;
       const dispatchParams = createVisibleDispatchParams(async (_ctx, options) => {
-        const runState = resolveReplyOperationRunState(options);
-        if (runState && continued !== undefined) {
-          runState.continueStalledTurn = continueStalledTurn;
+        replyRunState = resolveReplyOperationRunState(options);
+        if (replyRunState && continued !== undefined) {
+          replyRunState.continueStalledTurn = continueStalledTurn;
         }
         const operation = getSessionControllerOperation(sessionKey);
         if (!operation) {
@@ -551,6 +550,7 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
       expect(continueStalledTurn).toHaveBeenCalledTimes(
         continued !== undefined && (!answered || steered) ? 1 : 0,
       );
+      expect(replyRunState?.continueStalledTurn).toBeUndefined();
       if (notice) {
         expect(dispatchParams.dispatcher.sendFinalReply).toHaveBeenCalledWith({
           text: "⚠️ This turn was interrupted because it stopped making progress. Please try again.",
@@ -567,8 +567,6 @@ describe("dispatchReplyFromConfig visible admission recovery", () => {
     sessionStoreMocks.currentEntry = { sessionId: "active-session", updatedAt: Date.now() };
     const runState: ReplyOperationRunState = {};
     const dispatchParams = createVisibleDispatchParams(async () => {
-      // The turn queues behind pending follow-up work; the owner settles before
-      // dispatch reacquires the now-idle session for final delivery.
       runState.admission = { status: "accepted", mode: "followup" };
       activeOperation.complete();
       return undefined;

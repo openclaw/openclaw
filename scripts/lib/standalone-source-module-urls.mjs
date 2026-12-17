@@ -185,7 +185,6 @@ export function createStandaloneSourceModuleUrlPlugin({ rootDir }) {
         const emitted = Object.values(bundle).filter((chunk) => chunk.type === "chunk");
         const entries = normalizeEntries(
           emitted
-            // Plugin-emitted companions can share both a root's name and source.
             .filter((chunk) => {
               if (!chunk.isEntry || declaredEntries.get(chunk.name) !== chunk.facadeModuleId) {
                 return false;
@@ -243,8 +242,6 @@ export function createStandaloneSourceModuleUrlPlugin({ rootDir }) {
           }))
           .toSorted((left, right) => left.output.localeCompare(right.output));
         const renderedSources = new Set(chunks.flatMap((chunk) => chunk.sources));
-        // Loaded modules may disappear entirely during tree shaking. Absence from
-        // chunks alone cannot distinguish them from external or unknown modules.
         const unrenderedSources = [
           ...new Set(
             [...this.getModuleIds()].flatMap((id) => {

@@ -45,7 +45,7 @@ Public cloud is the default. You do not need to set `channels.msteams.cloud` or 
 
 For non-public Teams clouds, set `cloud` and the matching proactive boundary when Microsoft publishes one:
 
-- `channels.msteams.cloud` selects the Teams SDK cloud preset for authentication, JWT validation, token services, and Graph scope.
+- `channels.msteams.cloud` selects the Teams SDK cloud preset for authentication, JWT validation, token services, and the Graph host that app-token Graph requests use (`graph.microsoft.us` for `USGov`, `dod-graph.microsoft.us` for `USGovDoD`).
 - `channels.msteams.serviceUrl` selects the Bot Connector endpoint boundary used to validate stored conversation references before proactive sends, edits, deletes, cards, polls, file-consent messages, and queued long-running replies. It is required for USGov and DoD SDK clouds. For China/21Vianet, OpenClaw uses the SDK `China` preset and accepts stored/configured service URLs only on Azure China Bot Framework channel hosts.
 
 Microsoft publishes the global proactive Bot Connector endpoints in the [Create the conversation](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages?tabs=dotnet#create-the-conversation) section of the Teams proactive messaging docs. Use the incoming activity's `serviceUrl` when available; otherwise use Microsoft's table below.

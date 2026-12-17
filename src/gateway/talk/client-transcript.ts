@@ -26,7 +26,6 @@ export async function appendTalkClientTranscript(
       : undefined;
   await append(params, writer);
   if (entry) {
-    // Bind before persistence, but start inference only after the user transcript commits.
     scheduleChatDashboardSessionTitle({
       ...scope,
       admittedSessionId: entry.sessionId,

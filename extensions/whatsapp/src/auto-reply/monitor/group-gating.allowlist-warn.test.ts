@@ -23,19 +23,24 @@ const openConfig: OpenClawConfig = {
 const historyKey = "whatsapp:default:group:1203630@g.us";
 const transcribe = vi.mocked(transcribeWhatsAppAudioMessage);
 
-function message(conversationId = "1203630@g.us", accountId = "default", body = "@openclaw hello") {
+function message(
+  conversationId = "1203630@g.us",
+  accountId = "default",
+  body = "@openclaw hello",
+  senderE164 = "+15550000002",
+) {
   return createTestWebInboundMessage({
     event: { id: `msg-${conversationId}`, timestamp: 1700000000 },
     payload: { body },
     platform: {
       chatJid: conversationId,
       recipientJid: "+15550000001",
-      sender: { e164: "+15550000002", name: "Alice" },
+      sender: { e164: senderE164, name: "Alice" },
     },
     admission: {
       accountId,
       conversation: { kind: "group", id: conversationId },
-      sender: { id: "+15550000002" },
+      sender: { id: senderE164 },
       senderAccess: { reasonCode: "group_policy_allowed" },
     },
   });
@@ -163,6 +168,24 @@ describe("WhatsApp group admission", () => {
     expect(fixture.processMock).toHaveBeenCalledTimes(1);
     expect(fixture.msg.groupMention).toEqual({ wasMentioned: false, requireMention: false });
   });
+
+  it.each([
+    { owner: "+5511987654321", sender: "+551187654321", dispatched: 1 },
+    { owner: "+551187654321", sender: "+5511987654321", dispatched: 1 },
+    { owner: "+5511987654321", sender: "+5511987654321", dispatched: 1 },
+    { owner: "+5511987654321", sender: "+551187654322", dispatched: 0 },
+    { owner: "+15550000002", sender: "+15550000002", dispatched: 1 },
+  ])(
+    "dispatches unmentioned /activation $dispatched time(s) for owner $owner and sender $sender",
+    async ({ owner, sender, dispatched }) => {
+      const fixture = setup(message(undefined, undefined, "/activation always", sender), {
+        channels: { whatsapp: { groupPolicy: "open", allowFrom: [owner] } },
+        messages: mentionConfig,
+      });
+      await fixture.run();
+      expect(fixture.processMock).toHaveBeenCalledTimes(dispatched);
+    },
+  );
 
   it.each([true, false])(
     "records unmentioned media with framed audio history (audio=%s)",

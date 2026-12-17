@@ -69,7 +69,6 @@ it("keeps iPad composer actions in place until click without cancelling pointerd
   document.documentElement.setAttribute("data-ipad-browser", "");
   const send = mount({ canAbort: true, draft: "Follow up", onAbort: vi.fn(), onSend: vi.fn() });
   send.input.focus();
-  // Cancelling pointerdown can prevent the compatibility click on WebKit touch.
   expect(press(send.button(), "pointerdown").defaultPrevented).toBe(false);
   expect(press(send.button()).defaultPrevented).toBe(true);
   const stop = mount({ canAbort: true, onAbort: vi.fn() });
