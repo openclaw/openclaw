@@ -7,6 +7,9 @@ import {
   type ContextHandoffRecord,
   handoffMaxBytes,
   mayUseSwitchView,
+  resolveContextHandoffLimits,
+  resolveHandoffMaxBytes,
+  selectNativeSwitchHistory,
   selectSwitchView as selectView,
   withContextHandoff,
 } from "./context-handoff.js";
@@ -47,6 +50,87 @@ it("scales the handoff cap with the target window, narrowed by the configured li
   expect(handoffMaxBytes(2_000_000)).toBe(64_000);
   expect(handoffMaxBytes(32_000)).toBe(10_240);
   expect(handoffMaxBytes(200_000, 5_000)).toBe(5_000);
+});
+
+it("honors configured contextHandoff maxBytes and windowShare overrides", () => {
+  expect(handoffMaxBytes(200_000, undefined, { maxBytes: 262_144 })).toBe(262_144);
+  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 524_288 })).toBe(524_288);
+  expect(handoffMaxBytes(32_000, undefined, { maxBytes: 262_144 })).toBe(128_000);
+  expect(handoffMaxBytes(1_000_000, undefined, { windowShare: 0.25 })).toBe(1_000_000);
+  expect(handoffMaxBytes(200_000, undefined, { windowShare: 0.25 })).toBe(200_000);
+  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 524_288, windowShare: 0.25 })).toBe(
+    524_288,
+  );
+  expect(handoffMaxBytes(200_000, undefined, { maxBytes: 524_288, windowShare: 0.25 })).toBe(
+    200_000,
+  );
+  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 0 })).toBe(Number.POSITIVE_INFINITY);
+  expect(handoffMaxBytes(1_000_000, 120_000, { maxBytes: 0 })).toBe(120_000);
+  expect(handoffMaxBytes(1_000_000, undefined, { maxBytes: 0, windowShare: 0.25 })).toBe(1_000_000);
+  expect(
+    resolveContextHandoffLimits({
+      agents: { defaults: { contextHandoff: { maxBytes: "256kb", windowShare: 0.25 } } },
+    }),
+  ).toEqual({ maxBytes: 262_144, windowShare: 0.25 });
+  expect(
+    resolveHandoffMaxBytes({
+      contextTokens: 1_000_000,
+      config: {
+        agents: { defaults: { contextHandoff: { maxBytes: "512kb" } } },
+      },
+    }),
+  ).toBe(524_288);
+  expect(
+    resolveHandoffMaxBytes({
+      contextTokens: 1_000_000,
+      config: {
+        agents: {
+          defaults: {
+            contextHandoff: { maxBytes: "512kb" },
+            compaction: { maxActiveTranscriptBytes: "128kb" },
+          },
+        },
+      },
+    }),
+  ).toBe(131_072);
+});
+
+it("keeps full switch history when contextHandoff.maxBytes raises or disables the cap", () => {
+  const history: AgentMessage[] = [
+    userTurn("initial goal"),
+    reply("openai/gpt-5", "a".repeat(30_000)),
+    userTurn("follow up"),
+    reply("openai/gpt-5", "b".repeat(45_000)),
+    userTurn("resume"),
+  ];
+  const defaultCut = selectNativeSwitchHistory({
+    messages: history,
+    route: "google/gemini-3",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 1_000_000,
+  });
+  expect(defaultCut?.record?.omitted).toBeGreaterThan(0);
+
+  const raised = selectNativeSwitchHistory({
+    messages: history,
+    route: "google/gemini-3",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 1_000_000,
+    config: { agents: { defaults: { contextHandoff: { maxBytes: "256kb" } } } },
+  });
+  expect(raised).toBeUndefined();
+
+  const disabled = selectNativeSwitchHistory({
+    messages: history,
+    route: "google/gemini-3",
+    sessionKey: "agent:main:test",
+    historyTool: true,
+    contextTokens: 1_000_000,
+    config: { agents: { defaults: { contextHandoff: { maxBytes: 0 } } } },
+  });
+  expect(disabled).toBeUndefined();
 });
 
 let clock = 1_000;

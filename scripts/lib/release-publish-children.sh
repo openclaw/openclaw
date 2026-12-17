@@ -1304,6 +1304,7 @@ upload_release_evidence_assets() {
 
 wait_for_core_npm_visibility() {
   local version="${RELEASE_TAG#v}" selector="${RELEASE_NPM_DIST_TAG}" started=$SECONDS
+  local tarball="https://registry.npmjs.org/openclaw/-/openclaw-${version}.tgz" status
   local deadline=$((SECONDS + ${RELEASE_NPM_VISIBILITY_TIMEOUT_SECONDS:-3600})) document state last_state=""
   while true; do
     state="registry unavailable"
@@ -1312,8 +1313,20 @@ wait_for_core_npm_visibility() {
       state="$(jq -cr --arg version "$version" --arg selector "$selector" \
         '{versionVisible: (.versions[$version] != null), selectorVersion: (."dist-tags"[$selector] // null)}' <<< "$document" 2>/dev/null)" || state="invalid registry document"
       if jq -e --arg version "$version" '.versionVisible == true and .selectorVersion == $version' <<< "$state" >/dev/null 2>&1; then
-        echo "- npm registry: openclaw@${version} visible under ${selector} after $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
-        return 0
+        # The packument can lead the public tarball. Probe the install URL without replaying the write.
+        if status="$(curl -sS --connect-timeout 10 --max-time 60 --range 0-0 \
+          -H 'Cache-Control: no-cache' --output /dev/null --write-out '%{http_code}' "$tarball")"; then
+          case "$status" in
+            200|206)
+              echo "- npm registry: openclaw@${version} visible under ${selector}, tarball readable after $((SECONDS - started))s" >> "$GITHUB_STEP_SUMMARY"
+              return 0
+              ;;
+            404|408|425|429|5??) state="metadata visible, tarball HTTP ${status}" ;;
+            *) echo "Unexpected tarball HTTP ${status} for ${tarball}" >&2; return 1 ;;
+          esac
+        else
+          state="metadata visible, tarball unavailable"
+        fi
       fi
     fi
     if [[ "$state" != "$last_state" ]]; then

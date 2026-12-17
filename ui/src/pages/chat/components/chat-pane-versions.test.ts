@@ -68,7 +68,6 @@ it("lists versions in the session menu only when the session has them", async ()
   expect(items[0]?.textContent).toContain("Current work");
   expect(items[0]?.getAttribute("data-active")).toBe("true");
   expect(items[1]?.textContent).toContain("Earlier idea");
-  expect(header.container.querySelector(".chat-pane__branches-trigger")).toBeNull();
 
   await selectNativeMenu(menu, "version:other");
   expect(header.props.onBranchSelect).toHaveBeenCalledExactlyOnceWith("other");

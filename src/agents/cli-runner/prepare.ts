@@ -87,6 +87,7 @@ import {
   applyEmbeddedAttemptToolsAllow,
   mergeForcedEmbeddedAttemptToolsAllow,
 } from "../embedded-agent-runner/run/attempt-tool-construction-plan.js";
+import { applyEmbeddedToolGrant } from "../embedded-agent-runner/run/attempt-tool-grant.js";
 import { AgentHarnessToolPolicyError } from "../harness/errors.js";
 import { assertAgentHarnessExecutionEnvironment } from "../harness/execution-environment.js";
 import {
@@ -370,10 +371,9 @@ async function prepareCliRunContextWithinReadFence(
       cliToolAvailability: {
         native: params.cliToolAvailability.native,
         openClaw: runtimeToolsAllowPolicy
-          ? applyEmbeddedAttemptToolsAllow(
-              [{ name: "skill_library" }],
-              runtimeToolsAllowPolicy,
-            ).map(({ name }) => name)
+          ? applyEmbeddedToolGrant([{ name: "skill_library" }], runtimeToolsAllowPolicy).map(
+              ({ name }) => name,
+            )
           : params.cliToolAvailability.openClaw.filter((name) => name === "skill_library"),
       },
     };
@@ -1255,9 +1255,8 @@ async function prepareCliRunContextWithinReadFence(
       }
       throw error;
     }
-    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(
-      preparedExecution?.executeV2 ?? preparedExecution?.execute,
-    );
+    const execute = preparedExecution?.executeV2 ?? preparedExecution?.execute;
+    const pluginExecutionConsumer = retainCliPluginExecutionConsumer(execute);
     const cleanupExecution = () => preparedExecution?.cleanup?.();
     const preparedBackendCleanup = sequenceCliCleanups(
       pluginExecutionConsumer
@@ -1364,7 +1363,7 @@ async function prepareCliRunContextWithinReadFence(
     const executionTarget = resolveCliExecutionTarget({
       params,
       backendId: backendResolved.id,
-      execute: preparedExecution?.executeV2 ?? preparedExecution?.execute,
+      execute,
     });
     const promptToolNamesHash = bundleMcpEnabled
       ? hashCliSessionText(
