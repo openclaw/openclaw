@@ -12,7 +12,7 @@ import { parseDocument, stringify } from "yaml";
 import type { VaultAccess } from "./access.js";
 import { annotationEvidence } from "./annotations.js";
 import { ATTACHMENT_CHUNK_BYTES } from "./attachment-contract.js";
-import { claimDateWrite } from "./claim-date-write.js";
+import { claimCorrectionWrite } from "./claim-correction-write.js";
 import { EvidenceInspector, inspectEvidence, settledStamp } from "./evidence-files.js";
 import { parseYaml } from "./files.js";
 import { checkpointOriginal } from "./git-history.js";
@@ -27,7 +27,8 @@ import {
   ClaimInput,
   RelationshipInput,
   CorrectInput,
-  type ClaimDateWrite,
+  ClaimUserExcerpt,
+  type ClaimCorrectionWrite,
   type WriteInput,
   type WriteKind,
   type Receipt,
@@ -59,11 +60,12 @@ export class StoragePublication extends StorageJournal {
     return this.publish(input, "relationship", access, actor);
   }
   protected async publish(
-    input: WriteInput | ClaimDateWrite,
+    input: WriteInput | ClaimCorrectionWrite,
     kind: WriteKind,
     access: VaultAccess,
     actor: string,
     correction?: CorrectInput,
+    authoredExcerpt?: string,
   ): Promise<Receipt> {
     const schema = kind === "page" ? SavePage : kind === "claim" ? ClaimInput : RelationshipInput;
     if (!correction && !Check(schema, input)) {
@@ -104,6 +106,15 @@ export class StoragePublication extends StorageJournal {
       this.checkReplay(prior, intent);
       return this.resume(access, input.requestId);
     }
+    let draft = input;
+    if ("userExcerpt" in input) {
+      if (!Check(ClaimUserExcerpt, authoredExcerpt)) {
+        throw new Error(
+          "Nothing was corrected. Quote up to 500 characters from the current user's message.",
+        );
+      }
+      draft = { ...input, userExcerpt: authoredExcerpt };
+    }
     this.assertReadable();
     let sourceAttachment: import("./model.js").Evidence | undefined;
     if (page?.source && Buffer.byteLength(page.source.text) > 65536) {
@@ -126,13 +137,13 @@ export class StoragePublication extends StorageJournal {
       }
     }
     const prepared = await this.real.run(access, (vault) =>
-      this.prepare(vault, input, kind, access, actor, correction, sourceAttachment),
+      this.prepare(vault, draft, kind, access, actor, correction, sourceAttachment),
     );
     return this.accept(input.requestId, intent, prepared, access, actor);
   }
   protected async prepare(
     vault: SampleVault,
-    draft: WriteInput | ClaimDateWrite,
+    draft: WriteInput | ClaimCorrectionWrite,
     kind: WriteKind,
     access: VaultAccess,
     actor: string,
@@ -165,8 +176,8 @@ export class StoragePublication extends StorageJournal {
     }
     const redirects = mergeRedirects(data.records);
     const priorClaim = corrected && effectiveRecord(corrected, redirects);
-    // SAFETY: Full writes pass their schema. Date-only writes use fields from the revision-fenced claim.
-    const input = ("body" in draft ? draft : claimDateWrite(priorClaim!, draft)) as SavePage &
+    // SAFETY: Full writes pass their schema. Compact corrections expand only after fencing a claim of the same kind.
+    const input = ("body" in draft ? draft : claimCorrectionWrite(priorClaim!, draft)) as SavePage &
       ClaimInput &
       RelationshipInput;
     const allowed = batch
