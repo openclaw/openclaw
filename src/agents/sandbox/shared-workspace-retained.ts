@@ -9,6 +9,17 @@ function retainedName(id: string): string {
   return `openclaw-recovery-${id.slice(0, 40)}`;
 }
 
+function explicitRecoveryRequired(
+  migration: SharedWorkspaceMigration,
+  reason: string,
+  cause?: unknown,
+): Error {
+  return new Error(
+    `Legacy sandbox ${migration.containerName} ${reason}. Select its original engine and run openclaw sandbox recreate --runtime ${migration.containerName}${migration.kind === "browser" ? " --browser" : ""} to preserve its writable data.`,
+    { cause },
+  );
+}
+
 async function retentionState(engine: SandboxContainerEngine, id: string, signal?: AbortSignal) {
   const inspected = await execContainer(
     engine,
@@ -87,15 +98,22 @@ export async function retainSharedWorkspaceRuntime(
     throw new Error("Legacy sandbox does not have its recorded name");
   }
   if (policy.autoRemove) {
-    throw new Error(
-      `Legacy sandbox ${migration.containerName} removes itself when stopped. Select its original engine and run openclaw sandbox recreate --runtime ${migration.containerName}${migration.kind === "browser" ? " --browser" : ""} to preserve its writable data.`,
-    );
+    throw explicitRecoveryRequired(migration, "removes itself when stopped");
   }
   if (policy.restart !== "no") {
-    await execContainer(engine, ["update", "--restart=no", migration.id], {
-      assertCurrent,
-      signal,
-    });
+    try {
+      await execContainer(engine, ["update", "--restart=no", migration.id], {
+        assertCurrent,
+        signal,
+      });
+      if ((await retentionState(engine, migration.id, signal)).restart !== "no") {
+        throw new Error("The container engine did not disable its restart policy");
+      }
+    } catch (cause) {
+      signal?.throwIfAborted();
+      assertCurrent();
+      throw explicitRecoveryRequired(migration, "could not disable automatic restart", cause);
+    }
   }
   if (state.paused) {
     await execContainer(engine, ["unpause", migration.id], { assertCurrent, signal });

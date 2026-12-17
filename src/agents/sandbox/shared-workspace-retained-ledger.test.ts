@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { expect, it, vi } from "vitest";
 import { DOCKER_SANDBOX_ENGINE, execContainer } from "./container-engine.js";
@@ -8,6 +9,7 @@ import {
   writeSharedWorkspaceMigration,
 } from "./registry.js";
 import { acquireSandboxGatewayOwner, useSandboxRegistryState } from "./registry.test-support.js";
+import { migrateSharedWorkspaceFiles } from "./shared-workspace-files.js";
 import type { SharedWorkspaceRuntime } from "./shared-workspace-migration.types.js";
 import {
   markRetainedSharedWorkspaceReplaced,
@@ -111,11 +113,24 @@ it("starts retention after workspace replacement and never removes the new regis
           : { Id: id, State, Labels: {}, Mounts: [] };
       return { stdout: JSON.stringify(value), stderr: "", code: 0 };
     });
-  const config = { agents: { defaults: { sandbox: { prune: { idleHours: 1, maxAgeDays: 7 } } } } };
+  const config = {
+    agents: {
+      defaults: {
+        sandbox: { workspaceRoot: rootDir, prune: { idleHours: 1, maxAgeDays: 7 } },
+      },
+    },
+  };
   const guard = { assertHost: owner.assertCurrent };
   await runRetainedSharedWorkspacePrune(config, guard);
   expect(vi.mocked(execContainer)).not.toHaveBeenCalled();
-  await markRetainedSharedWorkspaceReplaced(rootDir, guard, owner.assertCurrent);
+  await markRetainedSharedWorkspaceReplaced(rootDir, guard, owner.assertCurrent, config);
+  expect((await readSharedWorkspaceMigrations(undefined, true))[0]?.replacementReadyAtMs).toBe(
+    undefined,
+  );
+  const workspaceDir = path.join(rootDir, "shared-a4d26868");
+  await fs.mkdir(workspaceDir, { recursive: true });
+  await migrateSharedWorkspaceFiles({ rootDir, workspaceDir, config, guard });
+  await markRetainedSharedWorkspaceReplaced(rootDir, guard, owner.assertCurrent, config);
   const ready = (await readSharedWorkspaceMigrations(undefined, true))[0]!;
   expect(ready.replacementReadyAtMs).toEqual(expect.any(Number));
   await writeSharedWorkspaceMigration(runtime, {

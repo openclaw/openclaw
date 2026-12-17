@@ -57,13 +57,14 @@ afterEach(async () => {
 });
 
 it.each([
-  { machine: false, recovery: "automatic" },
-  { machine: true, recovery: "automatic" },
-  { machine: false, recovery: "explicit" },
-  { machine: true, recovery: "explicit" },
+  { machine: false, recovery: "automatic", version: "5.1.0" },
+  { machine: true, recovery: "automatic", version: "5.1.0" },
+  { machine: false, recovery: "unsupported-restart", version: "5.0.0" },
+  { machine: false, recovery: "explicit", version: "5.0.0" },
+  { machine: true, recovery: "explicit", version: "5.0.0" },
 ])(
   "recovers a HOST-pinned sandbox ($recovery, Machine: $machine)",
-  async ({ machine, recovery }) => {
+  async ({ machine, recovery, version }) => {
     vi.resetModules();
     const { ensureSandboxContainer, PODMAN_SANDBOX_ENGINE } = await import("./docker.js");
     const root = dirs.make("openclaw-podman-upgrade-");
@@ -128,7 +129,7 @@ it.each([
     const calls: string[][] = [];
     const commands = (action: string) => calls.filter((args) => args.includes(action));
     const metadata: Record<string, string> = {
-      "--version": "podman version 4.8.0\n",
+      "--version": `podman version ${version}\n`,
       system: JSON.stringify([
         { Name: "old-machine", URI: oldUri, Identity: oldIdentity },
         { Name: "new-machine", URI: newUri, Identity: newIdentity, Default: true },
@@ -171,7 +172,7 @@ it.each([
             }),
           );
         }
-        return commandResult("true\ttrue\t\t5.0.0\n");
+        return commandResult(`true\ttrue\t\t${version}\n`);
       }
       if (args[0] === "ps") {
         expect(args).toContain("label=openclaw.sandbox=1");
@@ -235,6 +236,9 @@ it.each([
         return commandResult("sha256:fixture");
       } else if (args[0] === "update") {
         expect(args).toEqual(["update", "--restart=no", oldId]);
+        if (version === "5.0.0") {
+          return commandResult("", "Error: unknown flag: --restart");
+        }
         states.get(oldId)!.restart = "no";
       } else if (args[0] === "stop") {
         expect(args).toEqual(["stop", "--time", "10", oldId]);
@@ -349,6 +353,43 @@ it.each([
     await expectRefusal();
 
     oldUnreachable = false;
+    if (recovery === "unsupported-restart") {
+      using owner = acquireSandboxGatewayOwner(root);
+      const { assertLegacySharedWorkspaceRetired } =
+        await import("./shared-workspace-migration.js");
+      await expect(
+        assertLegacySharedWorkspaceRetired({
+          cfg,
+          config,
+          rootDir: workspaceDir,
+          workspaceDir: path.join(workspaceDir, "private"),
+          scopeKey: "agent:main:next",
+          assertCurrent: owner.assertCurrent,
+        }),
+      ).rejects.toThrow(`sandbox recreate --runtime ${containerName}`);
+      expect(await readRegistryEntry(containerName)).toMatchObject(releasedEntry);
+      expect(await readSharedWorkspaceMigrations()).toEqual([
+        expect.objectContaining({
+          id: oldId,
+          phase: "pending",
+          engineTarget: oldTarget,
+          engineStore: storeIdentity(oldUri),
+        }),
+      ]);
+      expect(await readSharedWorkspaceMigrations(undefined, true)).toEqual([]);
+      expect([...physical.get(oldUri)!]).toEqual([[containerName, oldId]]);
+      expect(states.get(oldId)).toMatchObject({ running: true, restart: "always" });
+      expect(states.get(oldId)!.files.get(writablePath)).toBe(writableData);
+      expect(commands("update")).toEqual([
+        [...oldTarget.globalArgs, "update", "--restart=no", oldId],
+      ]);
+      expect(commands("stop")).toEqual([]);
+      expect(commands("rename")).toEqual([]);
+      expect(commands("rm")).toEqual([]);
+      expect(commands("create")).toEqual([]);
+      expect(archiveRuntime).not.toHaveBeenCalled();
+      await expectUntouched();
+    }
     if (recovery === "automatic") {
       using owner = acquireSandboxGatewayOwner(root);
       const { assertLegacySharedWorkspaceRetired } =

@@ -22,13 +22,20 @@ Before the first run, put this acceptance rule in the PR:
   ends. Record the actual host CPU, memory, and load.
 - The candidate must issue zero full-container exports. The ordinary large
   file must keep its device/inode identity after migration and disappear from
-  its old location. File contents, the private container generations, and the
-  private-file isolation check must survive the upgrade and restart.
+  its old location. File contents and the private-file isolation check must
+  survive the upgrade and restart. Each private runtime's original name must
+  still resolve to its saved, running physical container generation, with the
+  same active registry owner and creation timestamp.
 - Report cold Gateway readiness, first Files access, warm Gateway restart, and
   unrelated HTTP health-request latency as separate measurements. Report
   median, p95, spread, and actual engine operation counts. A 20% increase in
   any measured median or p95 stops acceptance pending investigation or an
   explicit owner decision.
+  An independent worker begins sending health requests before candidate
+  startup. The migration latency measurement includes only successful requests
+  whose timestamps overlap a real operation on the exact old shared container.
+  A timing sample without observed overlap fails acceptance. The worker keeps
+  sampling while the harness runs synchronous Docker inspection commands.
 - Kill the candidate Gateway after Docker has stopped the exact old shared
   container but before the command returns to OpenClaw. Restart against the
   same data and require the complete product flow to succeed. This covers one

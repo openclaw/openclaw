@@ -8,6 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs, promisify } from "node:util";
+import { Worker } from "node:worker_threads";
 import { parseJsonOutputValues } from "../e2e/lib/json-output.mjs";
 
 const { values } = parseArgs({
@@ -93,6 +94,7 @@ let data;
 let proof;
 let gatewayUrl;
 let token;
+let activeHealthSampler;
 
 const wrapper = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -100,9 +102,13 @@ const {spawnSync} = require('node:child_process');
 const args = process.argv.slice(2);
 const commands = new Set(['context','info','ps','inspect','create','start','stop','rename','update','rm','exec','export','cp','pause','unpause','container']);
 const operation = args.find(value => commands.has(value)) || 'other';
+let target;
+try { target = JSON.parse(fs.readFileSync('/proof/migration-target.json','utf8')); } catch {}
+const migration = Boolean(target && ['update','stop','rename','pause','unpause','export','rm'].includes(operation) && (args.includes(target.id) || args.includes(target.name)));
 const began = Date.now();
 const result = spawnSync('/usr/bin/docker', args, {stdio:'inherit'});
-if (fs.existsSync('/proof/measure')) fs.appendFileSync('/proof/commands.jsonl', JSON.stringify({operation,ms:Date.now()-began,code:result.status})+'\\n');
+const finished = Date.now();
+if (fs.existsSync('/proof/measure')) fs.appendFileSync('/proof/commands.jsonl', JSON.stringify({operation,startedAtMs:began,finishedAtMs:finished,ms:finished-began,code:result.status,migration})+'\\n');
 let hook;
 try { hook = JSON.parse(fs.readFileSync('/proof/interrupt.json','utf8')); } catch {}
 if (result.status === 0 && hook && operation === hook.operation && args.includes(hook.id)) {
@@ -242,6 +248,78 @@ async function health() {
   await response.arrayBuffer();
   return performance.now() - began;
 }
+async function startHealthSampler() {
+  const worker = new Worker(new URL("./sandbox-workspace-upgrade-health.mjs", import.meta.url), {
+    workerData: { url: `${gatewayUrl}/healthz` },
+  });
+  let resolveReady;
+  let rejectReady;
+  let resolveComplete;
+  let rejectComplete;
+  let completed = false;
+  let stopped;
+  const ready = new Promise((resolve, reject) => {
+    resolveReady = resolve;
+    rejectReady = reject;
+  });
+  const complete = new Promise((resolve, reject) => {
+    resolveComplete = resolve;
+    rejectComplete = reject;
+  });
+  void ready.catch(() => {});
+  void complete.catch(() => {});
+  worker.on("message", (message) => {
+    if (message.type === "ready") {
+      resolveReady();
+    } else if (message.type === "complete") {
+      completed = true;
+      resolveComplete(message.samples);
+    }
+  });
+  worker.once("error", (error) => {
+    rejectReady(error);
+    rejectComplete(error);
+  });
+  worker.once("exit", (code) => {
+    if (!completed) {
+      const error = new Error(`Independent health sampler exited before completion (${code})`);
+      rejectReady(error);
+      rejectComplete(error);
+    }
+  });
+  const sampler = {
+    stop() {
+      stopped ??= (async () => {
+        worker.postMessage("stop", []);
+        let timer;
+        try {
+          return await Promise.race([
+            complete,
+            new Promise((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error("Health sampler shutdown deadline")),
+                15_000,
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+          await worker.terminate();
+        }
+      })();
+      return stopped;
+    },
+  };
+  activeHealthSampler = sampler;
+  try {
+    await ready;
+  } catch (error) {
+    await sampler.stop().catch(() => {});
+    activeHealthSampler = undefined;
+    throw error;
+  }
+  return sampler;
+}
 async function until(predicate, label, timeout = 120_000) {
   const deadline = performance.now() + timeout;
   while (!(await predicate())) {
@@ -249,19 +327,30 @@ async function until(predicate, label, timeout = 120_000) {
     await delay(20);
   }
 }
-function commandCounts() {
+function commandRecords() {
   const text = existsSync(path.join(proof, "commands.jsonl"))
     ? readFileSync(path.join(proof, "commands.jsonl"), "utf8")
     : "";
+  return text
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+function commandCounts(records = commandRecords()) {
   const counts = {};
-  for (const line of text.trim().split("\n").filter(Boolean)) {
-    const { operation } = JSON.parse(line);
+  for (const { operation } of records) {
     counts[operation] = (counts[operation] ?? 0) + 1;
   }
   return counts;
 }
 async function cleanupSample() {
   const runtimeIds = new Set(owned);
+  if (activeHealthSampler) {
+    const sampler = activeHealthSampler;
+    activeHealthSampler = undefined;
+    await sampler.stop();
+  }
   if (proof) {
     await fs.writeFile(path.join(proof, "release"), "release").catch(() => {});
   }
@@ -404,18 +493,31 @@ async function fixture(arm, sampleIndex) {
   gatewayUrl = `http://127.0.0.1:${inspect(gatewayContainer).NetworkSettings.Ports["18789/tcp"][0].HostPort}`;
   cli(["config", "validate"]);
   await launchGateway("published release");
-  const privateIds = [];
+  const privateRuntimes = [];
   let privatePath;
   for (let index = 0; index < sandboxes; index++) {
     const entry = await admit(`private${index}`);
     const container = inspect(entry.containerName);
-    privateIds.push(container.Id);
+    assert.equal(container.State.Running, true, "Published private runtime is not running");
+    privateRuntimes.push({
+      id: container.Id,
+      name: container.Name,
+      containerName: entry.containerName,
+      sessionKey: entry.sessionKey,
+      createdAtMs: entry.createdAtMs,
+    });
     owned.add(container.Id);
     if (index === 0) {
       privatePath = container.Mounts.find((mount) => mount.Destination === "/workspace").Source;
     }
   }
-  docker(["exec", privateIds[0], "sh", "-c", "printf %s private-data > /workspace/private-marker"]);
+  docker([
+    "exec",
+    privateRuntimes[0].id,
+    "sh",
+    "-c",
+    "printf %s private-data > /workspace/private-marker",
+  ]);
   const old = inspect((await admit("main")).containerName);
   owned.add(old.Id);
   assert.equal(
@@ -468,13 +570,44 @@ async function fixture(arm, sampleIndex) {
     ]),
   );
   assert.deepEqual(actual, expected[arm]);
-  return { old, privateIds, privatePath, source, sourceIdentity };
+  return { old, privateRuntimes, privatePath, source, sourceIdentity };
+}
+function assertPrivateRuntimes(privateRuntimes, stage) {
+  const entries = list();
+  for (const saved of privateRuntimes) {
+    const bindings = entries.filter((entry) => entry.containerName === saved.containerName);
+    assert.equal(bindings.length, 1, `${stage}: private registry binding changed`);
+    const binding = bindings[0];
+    assert.equal(binding.sessionKey, saved.sessionKey, `${stage}: private registry owner changed`);
+    assert.equal(
+      binding.createdAtMs,
+      saved.createdAtMs,
+      `${stage}: private registry generation changed`,
+    );
+    assert.equal(binding.running, true, `${stage}: private registry runtime is not running`);
+    assert(
+      binding.runtimeState === undefined || binding.runtimeState === "ready",
+      `${stage}: private registry runtime is not ready`,
+    );
+    const container = inspect(saved.containerName);
+    assert.equal(
+      container.Id,
+      saved.id,
+      `${stage}: original private name resolves to a replacement`,
+    );
+    assert.equal(container.Name, saved.name, `${stage}: private runtime was renamed`);
+    assert.equal(container.State.Running, true, `${stage}: private runtime stopped`);
+  }
 }
 async function runSample(arm, sampleIndex, interrupt = false) {
   const beforeLoad = os.loadavg();
   const fixtureState = await fixture(arm, sampleIndex);
-  const { old, privateIds, privatePath, source, sourceIdentity } = fixtureState;
+  const { old, privateRuntimes, privatePath, source, sourceIdentity } = fixtureState;
   await fs.writeFile(path.join(proof, "measure"), "measure");
+  await fs.writeFile(
+    path.join(proof, "migration-target.json"),
+    JSON.stringify({ id: old.Id, name: old.Name.replace(/^\//u, "") }),
+  );
   if (interrupt) {
     await fs.writeFile(
       path.join(proof, "interrupt.json"),
@@ -487,19 +620,14 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     await fs.writeFile(path.join(proof, "release"), "release");
     await fs.rm(path.join(proof, "interrupt.json"));
   }
-  const readyMs = await launchGateway(`${arm} candidate`);
-  const healthMs = [];
-  const healthController = new AbortController();
-  const healthLoop = (async () => {
-    while (!healthController.signal.aborted) {
-      healthMs.push(await health());
-      await delay(25);
-    }
-  })();
-  void healthLoop.catch(() => {});
+  const sampler = await startHealthSampler();
+  let readyMs;
+  let readyAtMs;
+  let healthRecords;
   let firstFilesMs;
-  let fileIdentity;
   try {
+    readyMs = await launchGateway(`${arm} candidate`);
+    readyAtMs = Date.now();
     const began = performance.now();
     assert.equal(
       (await rpc("sessions.files.get", { sessionKey: sessionKey("main"), path: "notes.md" })).file
@@ -507,71 +635,90 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       "shared-notes",
     );
     firstFilesMs = performance.now() - began;
-    const replacement = inspect((await admit("main")).containerName);
-    owned.add(replacement.Id);
-    assert.notEqual(replacement.Id, old.Id);
-    assert.equal(
-      replacement.Mounts.find((mount) => mount.Destination === "/workspace").Source,
-      path.join(data, "sandboxes", "shared-a4d26868"),
-    );
-    assert.throws(() =>
-      docker([
-        "exec",
-        replacement.Id,
-        "cat",
-        `/workspace/${path.basename(privatePath)}/private-marker`,
-      ]),
-    );
-    assert.equal(
-      await fs.readFile(path.join(privatePath, "private-marker"), "utf8"),
-      "private-data",
-    );
-    assert.equal(
-      (await fs.readdir(path.join(data, "sandboxes", "shared-a4d26868", "project"))).length,
-      files,
-    );
-    for (const privateId of privateIds) {
-      assert.equal(inspect(privateId).Id, privateId);
-    }
-    const targetPath = path.join(data, "sandboxes", "shared-a4d26868", "large.dat");
-    const target = await fs.stat(targetPath, { bigint: true });
-    assert.equal(target.size, BigInt(largeBytes));
-    const file = await fs.open(targetPath, "r");
-    try {
-      assert.equal((await file.read(Buffer.alloc(11), 0, 11, 0)).buffer.toString(), "large-begin");
-      assert.equal(
-        (await file.read(Buffer.alloc(9), 0, 9, largeBytes - 9)).buffer.toString(),
-        "large-end",
-      );
-    } finally {
-      await file.close();
-    }
-    fileIdentity = {
-      before: {
-        dev: String(sourceIdentity.dev),
-        ino: String(sourceIdentity.ino),
-        blocks: String(sourceIdentity.blocks),
-      },
-      after: { dev: String(target.dev), ino: String(target.ino), blocks: String(target.blocks) },
-      sourceRemains: existsSync(source),
-    };
-    if (arm === "after") {
-      assert.equal(target.dev, sourceIdentity.dev, "Large file crossed filesystems");
-      assert.equal(target.ino, sourceIdentity.ino, "Large file was copied instead of moved");
-      assert.equal(existsSync(source), false, "Ordinary source was duplicated");
-      const retained = inspect(old.Id);
-      assert.equal(retained.State.Running, false, "Old broad-mount runtime restarted");
-      assert(
-        ["", "no"].includes(retained.HostConfig.RestartPolicy.Name),
-        "Old runtime retains automatic restart",
-      );
-      assert.notEqual(retained.Name, old.Name, "Retained runtime blocks the original name");
-    } else {
-      assert(existsSync(source), "Reviewed baseline did not retain the original shared file");
-    }
   } finally {
-    healthController.abort();
-    await healthLoop;
+    healthRecords = await sampler.stop();
+    activeHealthSampler = undefined;
+  }
+  const migrationCommands = commandRecords().filter(
+    (command) => command.migration && command.code === 0,
+  );
+  const overlap = healthRecords.filter(
+    (request) =>
+      request.status === 200 &&
+      migrationCommands.some(
+        (command) =>
+          request.startedAtMs < command.finishedAtMs && request.finishedAtMs > command.startedAtMs,
+      ),
+  );
+  assert.equal(
+    healthRecords.filter((request) => request.startedAtMs >= readyAtMs && request.status !== 200)
+      .length,
+    0,
+    "Unrelated health request failed after Gateway readiness",
+  );
+  if (!interrupt) {
+    assert(
+      overlap.length > 0,
+      "No successful health request overlapped a recorded migration operation",
+    );
+  }
+  const healthMs = overlap.map((request) => request.ms);
+  const replacement = inspect((await admit("main")).containerName);
+  owned.add(replacement.Id);
+  assert.notEqual(replacement.Id, old.Id);
+  assert.equal(
+    replacement.Mounts.find((mount) => mount.Destination === "/workspace").Source,
+    path.join(data, "sandboxes", "shared-a4d26868"),
+  );
+  assert.throws(() =>
+    docker([
+      "exec",
+      replacement.Id,
+      "cat",
+      `/workspace/${path.basename(privatePath)}/private-marker`,
+    ]),
+  );
+  assert.equal(await fs.readFile(path.join(privatePath, "private-marker"), "utf8"), "private-data");
+  assert.equal(
+    (await fs.readdir(path.join(data, "sandboxes", "shared-a4d26868", "project"))).length,
+    files,
+  );
+  assertPrivateRuntimes(privateRuntimes, "cutover");
+  const targetPath = path.join(data, "sandboxes", "shared-a4d26868", "large.dat");
+  const target = await fs.stat(targetPath, { bigint: true });
+  assert.equal(target.size, BigInt(largeBytes));
+  const file = await fs.open(targetPath, "r");
+  try {
+    assert.equal((await file.read(Buffer.alloc(11), 0, 11, 0)).buffer.toString(), "large-begin");
+    assert.equal(
+      (await file.read(Buffer.alloc(9), 0, 9, largeBytes - 9)).buffer.toString(),
+      "large-end",
+    );
+  } finally {
+    await file.close();
+  }
+  const fileIdentity = {
+    before: {
+      dev: String(sourceIdentity.dev),
+      ino: String(sourceIdentity.ino),
+      blocks: String(sourceIdentity.blocks),
+    },
+    after: { dev: String(target.dev), ino: String(target.ino), blocks: String(target.blocks) },
+    sourceRemains: existsSync(source),
+  };
+  if (arm === "after") {
+    assert.equal(target.dev, sourceIdentity.dev, "Large file crossed filesystems");
+    assert.equal(target.ino, sourceIdentity.ino, "Large file was copied instead of moved");
+    assert.equal(existsSync(source), false, "Ordinary source was duplicated");
+    const retained = inspect(old.Id);
+    assert.equal(retained.State.Running, false, "Old broad-mount runtime restarted");
+    assert(
+      ["", "no"].includes(retained.HostConfig.RestartPolicy.Name),
+      "Old runtime retains automatic restart",
+    );
+    assert.notEqual(retained.Name, old.Name, "Retained runtime blocks the original name");
+  } else {
+    assert(existsSync(source), "Reviewed baseline did not retain the original shared file");
   }
   const coldCommands = commandCounts();
   if (arm === "after") {
@@ -593,9 +740,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
       .content,
     "shared-notes",
   );
-  for (const privateId of privateIds) {
-    assert.equal(inspect(privateId).Id, privateId);
-  }
+  assertPrivateRuntimes(privateRuntimes, "restart");
   const allCommands = commandCounts();
   if (arm === "after") {
     assert.equal(allCommands.export ?? 0, 0, "Restart exported a whole container");
@@ -616,6 +761,7 @@ async function runSample(arm, sampleIndex, interrupt = false) {
     allCommands,
     fileIdentity,
     healthMs,
+    migrationOverlap: { operations: migrationCommands, requests: overlap },
     warmHealthMs,
     hostLoadBefore: beforeLoad,
     hostLoadAfter: os.loadavg(),

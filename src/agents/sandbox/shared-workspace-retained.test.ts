@@ -17,6 +17,8 @@ let running: boolean;
 let paused: boolean;
 let autoRemove: boolean;
 let restart: string;
+let restartUpdateError: Error | undefined;
+let restartUpdateApplies: boolean;
 const result = (stdout = "") => ({ stdout, stderr: "", code: 0 });
 const migration = (): SharedWorkspaceMigration => ({
   key: "test-retention",
@@ -54,6 +56,8 @@ beforeEach(() => {
   paused = false;
   autoRemove = false;
   restart = "always";
+  restartUpdateError = undefined;
+  restartUpdateApplies = true;
   vi.mocked(execContainer)
     .mockReset()
     .mockImplementation(async (_engine, args) => {
@@ -88,7 +92,12 @@ beforeEach(() => {
       }
       if (args[0] === "update") {
         expect(args).toEqual(["update", "--restart=no", id]);
-        restart = "no";
+        if (restartUpdateError) {
+          throw restartUpdateError;
+        }
+        if (restartUpdateApplies) {
+          restart = "no";
+        }
       } else if (args[0] === "stop") {
         expect(args).toEqual(["stop", "--time", "10", id]);
         running = false;
@@ -163,13 +172,47 @@ it("preserves an automatic-removal container for explicit recovery", async () =>
   expect(vi.mocked(execContainer).mock.calls.every(([, args]) => args[0] === "inspect")).toBe(true);
 });
 
-it("accepts Podman's empty default restart policy", async () => {
-  restart = "";
+it.each(["rejected", "ignored"])(
+  "preserves the original Podman generation when restart update is %s",
+  async (failure) => {
+    const hooks = callbacks();
+    if (failure === "rejected") {
+      restartUpdateError = new Error("Error: unknown flag: --restart");
+    } else {
+      restartUpdateApplies = false;
+    }
+    await expect(
+      retainSharedWorkspaceRuntime({
+        ...hooks,
+        engine: PODMAN_SANDBOX_ENGINE,
+        migration: { ...migration(), engineId: "podman" },
+      }),
+    ).rejects.toThrow("sandbox recreate --runtime legacy-shared");
+    expect({ name, running, paused, restart }).toEqual({
+      name: "legacy-shared",
+      running: true,
+      paused: false,
+      restart: "always",
+    });
+    expect(
+      vi
+        .mocked(execContainer)
+        .mock.calls.map(([, args]) => args)
+        .filter((args) => args[0] !== "inspect"),
+    ).toEqual([["update", "--restart=no", id]]);
+    expect(hooks.recovered).not.toHaveBeenCalled();
+    expect(hooks.remove).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["", "no"])("accepts Podman's disabled restart policy %j", async (policy) => {
+  restart = policy;
   await retainSharedWorkspaceRuntime({
     ...callbacks(),
     engine: PODMAN_SANDBOX_ENGINE,
     migration: { ...migration(), engineId: "podman" },
   });
+  expect(running).toBe(false);
   expect(vi.mocked(execContainer).mock.calls.some(([, args]) => args[0] === "update")).toBe(false);
 });
 

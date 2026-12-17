@@ -1,6 +1,8 @@
+import { getRuntimeConfig } from "../../config/config.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { defaultRuntime } from "../../runtime.js";
+import { listAgentIds, resolveAgentWorkspaceDir } from "../agent-scope-config.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { execContainer } from "./container-engine.js";
@@ -18,15 +20,34 @@ import {
 } from "./shared-workspace-engine.js";
 import { sharedWorkspaceFilesReady } from "./shared-workspace-files.js";
 import { assertRetainedSharedWorkspaceRuntimeStopped } from "./shared-workspace-retained.js";
-import { resolveSandboxAgentId } from "./shared.js";
+import { resolveSandboxAgentId, resolveSandboxWorkspaceLayoutPaths } from "./shared.js";
 
 export async function markRetainedSharedWorkspaceReplaced(
   rootDir: string,
   guard: WorkspaceStateGuard | undefined,
   assertCurrent: () => void,
-  sharedWorkspaceDir?: string,
+  config = getRuntimeConfig(),
 ): Promise<void> {
   const root = resolveSandboxHostPathViaExistingAncestor(rootDir);
+  const agentIds = listAgentIds(config);
+  const managed = !agentIds.some(
+    (agentId) =>
+      resolveSandboxHostPathViaExistingAncestor(resolveAgentWorkspaceDir(config, agentId)) === root,
+  )
+    ? agentIds
+        .map((agentId) =>
+          resolveSandboxWorkspaceLayoutPaths({
+            cfg: {
+              ...resolveSandboxConfigForAgent(config, agentId),
+              scope: "shared",
+              workspaceAccess: "none",
+            },
+            rawSessionKey: "shared",
+          }),
+        )
+        .find((paths) => resolveSandboxHostPathViaExistingAncestor(paths.workspaceRoot) === root)
+    : undefined;
+  const sharedWorkspaceDir = managed?.sandboxWorkspaceDir;
   let sharedFilesReady: boolean | undefined;
   for (const migration of await readSharedWorkspaceMigrations(undefined, true)) {
     if (

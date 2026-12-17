@@ -73,7 +73,6 @@ type SharedWorkspaceRepair = ReturnType<typeof sharedWorkspaceRepair> & {
 };
 type WorkspacePreparation = Parameters<typeof migrateSharedWorkspaceFiles>[0] & {
   sharedFiles: boolean;
-  sharedWorkspaceDir?: string;
   retainedWorkspaceRoots?: string[];
 };
 
@@ -103,7 +102,7 @@ async function protectSandboxWorkspaceRoots(
 async function settleSandboxWorkspaceReplacement(
   params: Pick<
     WorkspacePreparation,
-    "rootDir" | "retainedWorkspaceRoots" | "guard" | "assertCurrent" | "sharedWorkspaceDir"
+    "rootDir" | "retainedWorkspaceRoots" | "guard" | "assertCurrent" | "config"
   >,
 ) {
   const root = resolveSandboxHostPathViaExistingAncestor(params.rootDir);
@@ -116,7 +115,7 @@ async function settleSandboxWorkspaceReplacement(
       params.rootDir,
       params.guard,
       params.assertCurrent ?? (() => {}),
-      params.sharedWorkspaceDir,
+      params.config,
     );
   }
 }
@@ -144,7 +143,7 @@ async function prepareSharedWorkspaceRepairs(
     const cfg = resolveSandboxConfigForAgent(config, agentId);
     return {
       cfg,
-      rootDir: resolveSandboxHostPathViaExistingAncestor(cfg.workspaceRoot),
+      rootDir: resolveSandboxHostPathViaExistingAncestor(sharedWorkspaceRepair(cfg).rootDir),
       workspaceDir: resolveSandboxHostPathViaExistingAncestor(
         resolveAgentWorkspaceDir(config, agentId),
       ),
@@ -330,7 +329,6 @@ export async function runSharedSandboxWorkspaceRepair(params: {
       const completeReplacement = await prepareManagedSandboxWorkspace({
         ...repair,
         sharedFiles: true,
-        sharedWorkspaceDir: repair.workspaceDir,
         config: params.config,
         protectedPaths,
         retainedWorkspaceRoots: inventory.retainedRoots(),
@@ -399,7 +397,6 @@ export async function prepareSharedSandboxWorkspaceFileAccess(
   const completeReplacement = await prepareManagedSandboxWorkspace({
     ...files,
     sharedFiles: true,
-    sharedWorkspaceDir: files.workspaceDir,
     config: params.config,
     protectedPaths: admitted.legacyPrivateWorkspaceDirs,
     retainedWorkspaceRoots: admitted.retainedWorkspaceRoots,
@@ -548,8 +545,6 @@ export async function ensureSandboxWorkspaceLayout(
     rootDir: cfg.workspaceAccess === "rw" ? skillsWorkspaceRoot : workspaceRoot,
     workspaceDir: cfg.workspaceAccess === "rw" ? materializedSkillsRoot : sandboxWorkspaceDir,
     sharedFiles: scopeKey === "shared" && cfg.workspaceAccess !== "rw",
-    sharedWorkspaceDir:
-      cfg.workspaceAccess === "rw" ? undefined : sharedWorkspaceRepair(cfg).workspaceDir,
     config: params.config,
     protectedPaths: legacyPrivateWorkspaceDirs,
     retainedWorkspaceRoots,
@@ -659,6 +654,7 @@ export async function ensureSandboxWorkspaceLayout(
   if (cfg.workspaceAccess !== "none") {
     await settleSandboxWorkspaceReplacement({
       rootDir: agentWorkspaceDir,
+      config: params.config,
       retainedWorkspaceRoots,
       guard,
       assertCurrent,
