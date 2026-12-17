@@ -12,6 +12,7 @@ import {
   createAttachedSessionName,
   DesktopAttachedSessions,
 } from "./desktop-attached-sessions.tsx";
+import { desktopSourceForEnvironment } from "./desktop-inventory.ts";
 import {
   DesktopConnectionRail,
   DesktopOpenWindow,
@@ -25,7 +26,6 @@ import {
   DesktopStatusSurface,
   DesktopViewerHint,
 } from "./desktop-panel-status.tsx";
-import { desktopSourceForEnvironment } from "./desktop-source.ts";
 import type { DesktopHostSetup } from "./host-desktop-setup.ts";
 
 export { DesktopSizing } from "./desktop-panel-rail.tsx";

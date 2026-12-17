@@ -18,6 +18,7 @@ export const EnvironmentsSessionCreateParamsSchema = closedObject({
 export const EnvironmentsSessionStatusParamsSchema = closedObject({
   ...sessionTarget,
   environmentId: Type.Optional(NonEmptyString),
+  includeSandboxBrowser: Type.Optional(Type.Boolean()),
 });
 export const EnvironmentsSessionDestroyParamsSchema = closedObject({
   ...sessionTarget,

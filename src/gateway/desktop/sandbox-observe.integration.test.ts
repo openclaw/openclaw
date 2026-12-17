@@ -1,0 +1,149 @@
+import { once } from "node:events";
+import http from "node:http";
+import { expect, it, vi } from "vitest";
+import { WebSocketServer } from "../../../packages/gateway-client/src/websocket.js";
+import { chatRef } from "../../sessions/chat-ref.js";
+import { emitSessionIdentityMutation } from "../../sessions/session-lifecycle-events.js";
+import {
+  closeServer,
+  expectUnauthorizedUpgrade,
+  listenLoopback,
+  setupDesktopDiagnostics,
+} from "./desktop.test-support.js";
+import { connectRfbObserver, RFB_VERSION, startObserveGateway } from "./observe.test-support.js";
+import { observeSandboxDesktop } from "./sandbox-source.js";
+import { createDesktopSessionRegistry } from "./session-registry.js";
+
+const cleanup: Array<() => Promise<void>> = [];
+setupDesktopDiagnostics(cleanup, "sandbox-observer-relay-", true);
+const KEY = Buffer.from([4, 1, 0, 0, 0, 0, 0, 65]);
+const UPDATE = Buffer.from([3, 1, 0, 0, 0, 0, 0, 64, 0, 64]);
+
+it("authenticates single-use observations on the current noVNC port and closes control after reset", async () => {
+  const received: Buffer[][] = [];
+  const backendA = http.createServer();
+  const backendB = http.createServer();
+  const backends = [backendA, backendB];
+  const websockify = new WebSocketServer({
+    noServer: true,
+    path: "/websockify",
+    maxPayload: 64 * 1024,
+  });
+  let connectedBackend: number | undefined;
+  for (const [index, backend] of backends.entries()) {
+    backend.on("upgrade", (req, socket, head) =>
+      websockify.handleUpgrade(req, socket, head, (peer) => {
+        connectedBackend = index;
+        websockify.emit("connection", peer);
+      }),
+    );
+  }
+  websockify.on("connection", (peer) => {
+    const input: Buffer[] = [];
+    received.push(input);
+    let phase = 0;
+    peer.send(RFB_VERSION);
+    peer.on("message", (bytes) => {
+      const frame = Buffer.from(bytes as Buffer);
+      if (phase === 0) {
+        expect(frame).toEqual(RFB_VERSION);
+        peer.send(Buffer.from([1, 2]));
+      } else if (phase === 1) {
+        expect(frame).toEqual(Buffer.from([2]));
+        peer.send(Buffer.from("0123456789abcdef"));
+      } else if (phase === 2) {
+        expect(frame.toString("hex")).toBe("5645abeb5f1e6475e8feb11beb66ea19");
+        peer.send(Buffer.alloc(4));
+      } else {
+        input.push(frame);
+      }
+      phase++;
+    });
+  });
+  const [noVncPort, restartedPort] = await Promise.all([
+    listenLoopback(backendA),
+    listenLoopback(backendB),
+  ]);
+  cleanup.push(async () => {
+    for (const peer of websockify.clients) {
+      peer.terminate();
+    }
+    await new Promise<void>((resolve) => {
+      websockify.close(() => resolve());
+    });
+    await Promise.all(backends.map(closeServer));
+  });
+  const registry = createDesktopSessionRegistry();
+  cleanup.push(() => registry.stopAll());
+  const url = await startObserveGateway(cleanup, registry);
+  const clock = vi.spyOn(Date, "now").mockReturnValue(1_000);
+  const chat = chatRef({
+    agentId: "main",
+    sessionKey: "agent:main:sandbox-observer",
+    storePath: "/sandbox-observer-test/sessions.sqlite",
+  });
+  const databaseIdentity = "test-store";
+  const reset = (store: string) => {
+    const target = { sessionId: "observer-session", sessionKeys: [chat.sessionKey] };
+    emitSessionIdentityMutation({
+      kind: "reset",
+      databaseIdentity: store,
+      agentId: chat.agentId,
+      previous: target,
+      current: target,
+    });
+  };
+  const options = {
+    target: {
+      containerId: "a".repeat(64),
+      noVncHost: "127.0.0.1" as const,
+      noVncPort,
+      password: "password",
+    },
+    registry,
+    requester: { connId: "sandbox-operator", isCurrent: () => true },
+    session: {
+      chat,
+      databaseIdentity,
+      assertCurrent: () => {},
+      assertSessionCurrent: () => {},
+      release: () => {},
+    },
+  };
+  const expired = await observeSandboxDesktop({ ...options, control: false });
+  clock.mockReturnValue(61_001);
+  await expectUnauthorizedUpgrade(url + expired.wsPath, cleanup);
+  for (const control of [false, true]) {
+    const observed = await observeSandboxDesktop({
+      ...options,
+      target: { ...options.target, noVncPort: control ? restartedPort : noVncPort },
+      control,
+    });
+    expect(observed.expiresAtMs).toBe(121_001);
+    expect(observed).not.toHaveProperty("vncPassword");
+    expect(observed).not.toHaveProperty("credentials");
+    await expectUnauthorizedUpgrade(url + "/desktop/observe?token=not-a-ticket", cleanup);
+    const viewer = await connectRfbObserver(cleanup, url + observed.wsPath);
+    expect(connectedBackend).toBe(control ? 1 : 0);
+    expect(await viewer.nextFrame()).toEqual(Buffer.alloc(4));
+    if (control) {
+      reset("unrelated-store");
+    }
+    viewer.ws.send(Buffer.concat([KEY, UPDATE]));
+    const expected = Buffer.concat([
+      Buffer.from([control ? 0 : 1]),
+      ...(control ? [KEY] : []),
+      UPDATE,
+    ]);
+    await expect.poll(() => Buffer.concat(received.at(-1) ?? [])).toEqual(expected);
+    await expectUnauthorizedUpgrade(url + observed.wsPath, cleanup);
+    const closed = once(viewer.ws, "close");
+    if (control) {
+      reset(databaseIdentity);
+      expect((await closed)[0]).toBe(4006);
+    } else {
+      viewer.ws.close();
+      await closed;
+    }
+  }
+});
