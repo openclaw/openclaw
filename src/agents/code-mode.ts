@@ -158,7 +158,7 @@ function formatCodeModeCatalogIndex(
         },
       };
     })
-    .sort((a, b) => a.priority - b.priority || a.callableName.localeCompare(b.callableName));
+    .toSorted((a, b) => a.priority - b.priority || a.callableName.localeCompare(b.callableName));
   const overheadChars = (included: number) =>
     CODE_MODE_CATALOG_INDEX_HEADING.length +
     2 +
