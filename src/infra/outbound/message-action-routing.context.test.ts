@@ -227,11 +227,12 @@ describe("runMessageAction context isolation", () => {
         { chat_id: other },
         { channelId: Number(other) },
         { target: current, chatId: other },
+        { target: other, chatId: current },
         { target: current, channelId: Number(other) },
       ]) {
         await expect(run(action, params)).rejects.toThrow(
           new RegExp(
-            `Cross-context messaging denied: action=${action} target="(telegram:)?${other}"`,
+            `Cross-context messaging denied: action=${action} target="(telegram:)?${other}${action === "topic-edit" ? ":topic:5" : ""}"`,
           ),
         );
       }
