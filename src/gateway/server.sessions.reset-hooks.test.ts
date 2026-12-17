@@ -123,7 +123,7 @@ async function writeStoredSession(
   return formatSqliteSessionFileMarker({ agentId: "main", sessionId, storePath });
 }
 
-async function resetSession(key = "main") {
+async function resetSession(key: string) {
   const reset = await directSessionReq<{ ok: true; key: string }>("sessions.reset", {
     key,
     reason: "new",
@@ -148,9 +148,11 @@ async function resetWithBroadcast(key: string, connId: string) {
   return { reset, broadcast };
 }
 
-function createFromMainSession(
-  params: { emitCommandHooks?: boolean; key?: string; agentId?: string } = {},
-) {
+function createFromMainSession(params: {
+  emitCommandHooks?: boolean;
+  key?: string;
+  agentId?: string;
+}) {
   return directSessionReq<{ key: string; sessionId: string; runStarted: boolean }>(
     "sessions.create",
     {

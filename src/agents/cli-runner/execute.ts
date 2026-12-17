@@ -141,7 +141,9 @@ export async function executePreparedCliRun(
     backend,
     isNewSession: isNew || resendSystemPromptForSoftResume,
     systemPrompt:
-      (params.controlOperation === "compact" &&
+      // The cached prefix belongs to a local process. A paired session may share its ID.
+      (!nodePlacement &&
+        params.controlOperation === "compact" &&
         resolvedSessionId &&
         recallNativeSessionSystemPrompt(backendResolved.id, resolvedSessionId)) ||
       context.systemPrompt,
@@ -286,9 +288,13 @@ export async function executePreparedCliRun(
     !nodePlacement && !manualCompaction
       ? backendResolved.encodeInput?.({ prompt, images: inputImages })
       : undefined;
-  const { argsPrompt, stdin } = encodedInput
-    ? { argsPrompt: undefined, stdin: encodedInput.stdin }
-    : resolvePromptInput({ backend: invocationBackend, prompt });
+  // The node accepts only flags in argv. Even native commands like /compact
+  // travel through its stdin field, regardless of the local backend's input mode.
+  const { argsPrompt, stdin } = nodePlacement
+    ? { argsPrompt: undefined, stdin: prompt }
+    : encodedInput
+      ? { argsPrompt: undefined, stdin: encodedInput.stdin }
+      : resolvePromptInput({ backend: invocationBackend, prompt });
   const resolvedArgs = resumeArgs ?? backend.args ?? [];
   const baseArgsWithSkills =
     !nodePlacement && context.claudeSkillsPlugin.args.length > 0

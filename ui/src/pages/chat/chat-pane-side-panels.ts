@@ -8,6 +8,7 @@ import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { showToast } from "../../lib/toast.ts";
 import { uploadsEnabled, uploadsDisabledMessage } from "../../lib/uploads.ts";
+import { chatBranchConversationIdentity, loadChatBranches } from "./chat-history-branches.ts";
 import type { ChatMobileHost, MobileHostDestination } from "./chat-mobile-host.ts";
 import { sendSessionObserverVisibility } from "./chat-observer.ts";
 import { createChatPaneRails } from "./chat-pane-rails.ts";
@@ -44,6 +45,65 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   sidebarRegionElement: HTMLElement | null = null;
   sidebarRegionView: HTMLElementTagNameMap["openclaw-chat-sidebar-region"] | null = null;
   protected reviewReturn?: { content: SidebarContent; source: HTMLButtonElement };
+  private headerVersionsPresentation:
+    | { scope: string | undefined; close: (() => void) | undefined }
+    | undefined;
+
+  private sessionPresentationKey(sessionKey?: string): string | undefined {
+    const state = this.state;
+    return state
+      ? JSON.stringify([
+          gatewayPresentationScope(this.context.gateway).key,
+          chatBranchConversationIdentity(state, sessionKey),
+        ])
+      : undefined;
+  }
+
+  protected matchesSessionPresentation(sessionKey: string): boolean {
+    return this.sessionPresentationKey() === this.sessionPresentationKey(sessionKey);
+  }
+
+  protected readonly onHeaderVersionsOpenChange = (open: boolean, close?: () => void): void => {
+    this.headerVersionsPresentation = open
+      ? { scope: this.sessionPresentationKey(), close }
+      : undefined;
+    if (open) {
+      this.renewPresentedChatBranches();
+    }
+  };
+
+  private retireHeaderVersionsPresentation(): void {
+    const close = this.headerVersionsPresentation?.close;
+    // Closing the native menu publishes another visibility event; retire its
+    // owner first so a scope change cannot leave an orphaned loading surface.
+    this.headerVersionsPresentation = undefined;
+    close?.();
+  }
+
+  protected renewPresentedChatBranches(): void {
+    const state = this.state;
+    const presentation = this.sessionPresentationKey();
+    if (this.headerVersionsPresentation?.scope !== presentation) {
+      this.retireHeaderVersionsPresentation();
+    }
+    if (!state || !this.isConnected || !this.presented) {
+      return;
+    }
+    this.syncMobilePresentationSession();
+    const mobile = this.mobilePresentation;
+    // Only an actual open surface renews demand; retained rows and a previous
+    // connection's interest must not enumerate a newly selected conversation.
+    if (
+      this.headerVersionsPresentation ||
+      (this.usesMobileHost &&
+        mobile.open &&
+        !mobile.suspended &&
+        mobile.destination.area === "details" &&
+        mobile.destination.page?.details?.kind === "versions")
+    ) {
+      void loadChatBranches(state);
+    }
+  }
 
   protected takeReviewReturn(state: ChatPageHost): HTMLButtonElement | undefined {
     const entry = this.reviewReturn;
@@ -166,7 +226,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
     if (!state) {
       return;
     }
-    const session = `${gatewayPresentationScope(this.context.gateway).key}\0${resolveChatAgentId(state)}\0${state.sessionKey}`;
+    const session = this.sessionPresentationKey()!;
     if (session !== this.mobilePresentation.session) {
       this.cancelMobileExit();
       this.mobilePresentation.session = session;
@@ -185,6 +245,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   }
 
   protected forgetMobilePresentation(): void {
+    this.retireHeaderVersionsPresentation();
     this.mobilePresentation.session = "";
   }
 
@@ -405,6 +466,7 @@ export abstract class ChatPaneSidePanels extends ChatPaneStateOwner {
   }
 
   private syncMobileObserverVisibility(): void {
+    this.renewPresentedChatBranches();
     const layout = this.state?.sidebarLayout;
     if (layout?.columns[0]?.panels.some((panel) => panel.slot === "companion")) {
       this.setSessionObserverVisibility(this.isSlotShown(layout, "companion"));

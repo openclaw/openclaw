@@ -14,6 +14,7 @@ import {
 import { resolvePolicyTestTargets } from "../../scripts/lib/ci-policy-test-watch.mts";
 import { getPrProtectedRuntimeTestFiles } from "../../scripts/lib/ci-proof-test-inventory.mts";
 import { isCiProofTestFile } from "../../scripts/lib/ci-test-tier-policy.mts";
+import { isPostgresConformanceTestTarget } from "../../scripts/lib/postgres-conformance-shards.mts";
 import { buildVitestRunPlans } from "../../scripts/test-projects.test-support.mts";
 import * as testProjects from "../../scripts/test-projects.test-support.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
@@ -27,6 +28,7 @@ import {
   expectProtectedOwnerExpansion,
   writeFiles,
 } from "./ci-changed-node-test-plan.test-support.js";
+import { runCiManifestFixture } from "./ci-workflow-manifest.test-support.js";
 
 const argvTempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -106,6 +108,50 @@ function createErasedCoreSourceFixture() {
 }
 
 describe("CI changed Node test plan", () => {
+  it.each([
+    "src/gateway/server.plugin-reload-product-fixture.test-support.ts",
+    "src/gateway/server.plugin-reload-send-continuation.product.test-support.ts",
+  ])("retains a PostgreSQL consumer of private reload support: %s", (helper) => {
+    const consumer = "src/reload/reload.postgres.test.ts";
+    const cwd = createSourceFixture("changed-reload-postgres-", {
+      [helper]: "export {};\n",
+      [consumer]: `import "../gateway/${path.basename(helper, ".ts")}.js";\n`,
+    });
+    const disconnected = createSourceFixture("unchanged-reload-postgres-", {
+      [helper]: "export {};\n",
+      [consumer]: "export {};\n",
+    });
+    expect(
+      resolveChangedNodeTestTargets([helper], {
+        cwd: disconnected,
+        selectionMode: "aggressive",
+        includePrExemptRuntimeTests: false,
+        includeReleaseOnlyRuntimeTests: false,
+      }),
+    ).not.toContain(consumer);
+    const selectedTestTargets = resolveChangedNodeTestTargets([helper], {
+      cwd,
+      selectionMode: "aggressive",
+      includePrExemptRuntimeTests: false,
+      includeReleaseOnlyRuntimeTests: false,
+    });
+    expect(selectedTestTargets).toContain(consumer);
+    expect(selectedTestTargets.some(isPostgresConformanceTestTarget)).toBe(true);
+    const result = runCiManifestFixture({
+      bundledPlanner: true,
+      eventName: "pull_request",
+      changedPaths: [helper],
+      selectedTestTargets,
+      targetFiles: ["scripts/test-database-conformance.mjs"],
+      changedPlannerDependencies: [
+        "scripts/lib/postgres-conformance-shards.mts",
+        "scripts/lib/changed-path-facts.mjs",
+      ],
+    });
+    expect(result.status, result.output).toBe(0);
+    expect(result.outputs.run_postgres_conformance).toBe("true");
+  });
+
   it("retains the three-hop Copilot replay consumer without widening import depth", () => {
     const consumer = "extensions/github-copilot/replay-policy.test.ts";
     const source = "src/plugins/provider-replay-helpers.ts";
