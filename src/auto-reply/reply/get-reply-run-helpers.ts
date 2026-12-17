@@ -1,7 +1,9 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { MediaImageLayout } from "../../agents/embedded-agent-runner/run/prompt-image-metadata.js";
 import type { EmbeddedFullAccessBlockedReason } from "../../agents/embedded-agent-runner/types.js";
+import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { updateAmbientTranscriptWatermark } from "../../config/sessions/ambient-transcript-watermark.js";
+import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isImageMediaFact, type MediaFact } from "../../media/media-facts.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
@@ -155,11 +157,69 @@ export function buildExecOverridePromptHint(params: {
     .join("\n");
 }
 
+const MEDIA_UNDERSTANDING_PREWARM_TIMEOUT_MS = 30_000;
+
 const embeddedAgentRuntimeLoader = createLazyImportLoader(
   () => import("../../agents/embedded-agent.runtime.js"),
 );
 const agentRunnerRuntimeLoader = createLazyImportLoader(() => import("./agent-runner-run.js"));
 const sessionUpdatesRuntimeLoader = createLazyImportLoader(() => import("./session-updates.js"));
+const mediaUnderstandingApplyRuntimeLoader = createLazyImportLoader(
+  () => import("../../media-understanding/apply.runtime.js"),
+);
+const mediaUnderstandingProviderRegistryLoader = createLazyImportLoader(
+  () => import("../../media-understanding/provider-registry.js"),
+);
+
+async function settleWithPrewarmTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+  }
+}
+
+export async function prewarmMediaUnderstandingRuntime(options?: {
+  timeoutMs?: number;
+  loadApplyRuntime?: () => Promise<unknown>;
+  loadProviderRegistry?: () => Promise<{
+    buildMediaUnderstandingRegistry?: (overrides?: undefined, cfg?: OpenClawConfig) => unknown;
+  }>;
+  getConfig?: () => OpenClawConfig | null | undefined;
+}): Promise<void> {
+  const timeoutMs = options?.timeoutMs ?? MEDIA_UNDERSTANDING_PREWARM_TIMEOUT_MS;
+  const loadApply = options?.loadApplyRuntime ?? mediaUnderstandingApplyRuntimeLoader.load;
+  const loadRegistry =
+    options?.loadProviderRegistry ?? mediaUnderstandingProviderRegistryLoader.load;
+  const getConfig = options?.getConfig ?? getRuntimeConfigSnapshot;
+  try {
+    const [, registryModule] = await Promise.all([
+      settleWithPrewarmTimeout(
+        loadApply().catch(() => undefined),
+        timeoutMs,
+      ),
+      settleWithPrewarmTimeout(
+        loadRegistry().catch(() => undefined),
+        timeoutMs,
+      ),
+    ]);
+    registryModule?.buildMediaUnderstandingRegistry?.(undefined, getConfig() ?? undefined);
+  } catch {
+    // Best-effort warmup; the first media turn still loads lazily if prewarm fails.
+  }
+}
 
 export async function prewarmReplyRunRuntimes(): Promise<void> {
   await Promise.all([
@@ -167,11 +227,13 @@ export async function prewarmReplyRunRuntimes(): Promise<void> {
     embeddedAgentRuntimeLoader.load(),
     agentRunnerRuntimeLoader.load(),
   ]);
+  await prewarmMediaUnderstandingRuntime();
 }
 
 export const loadEmbeddedAgentRuntime = embeddedAgentRuntimeLoader.load;
 export const loadAgentRunnerRuntime = agentRunnerRuntimeLoader.load;
 export const loadSessionUpdatesRuntime = sessionUpdatesRuntimeLoader.load;
+export const loadMediaUnderstandingApplyRuntime = mediaUnderstandingApplyRuntimeLoader.load;
 
 export function formatRoomEventLine(context: TemplateContext, body: string): string {
   const messageId =
