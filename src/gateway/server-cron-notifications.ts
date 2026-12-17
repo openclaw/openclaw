@@ -6,7 +6,6 @@ import { resolveUserTimezone } from "../agents/date-time.js";
 import { resolveAgentTimeoutMs } from "../agents/timeout.js";
 import { enqueueSessionEventForHost } from "../auto-reply/reply/session-event-handoff.js";
 import type { CliDeps } from "../cli/deps.types.js";
-import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
 import { getRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
@@ -22,7 +21,6 @@ import {
   requiresExternalCronDelivery,
   resolveDeliveryTarget,
 } from "../cron/isolated-agent/delivery-target.js";
-import { createCronExecutionId } from "../cron/run-id.js";
 import type { CronEvent, CronService } from "../cron/service.js";
 import { resolveCronFailureAlertSessionRoute } from "../cron/service/notification-intents.js";
 import type { CronFailureRepairRequest, CronServiceDeps } from "../cron/service/state.js";
@@ -607,13 +605,7 @@ async function sendGatewayCronFailureAlertUnderAdmission(
           target: resolved,
           transcriptRoute: resolved.sessionRoute,
           payload,
-          inspectionUrl: resolveControlUiAutomationRunUrl(runtimeConfig, {
-            jobId: params.job.id,
-            runId:
-              params.runAtMs === undefined
-                ? undefined
-                : createCronExecutionId(params.job.id, params.runAtMs),
-          }),
+          recordedRunAtMs: params.runAtMs,
           abortSignal: abortController.signal,
           onDeliveryState,
         });

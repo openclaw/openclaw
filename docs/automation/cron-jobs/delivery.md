@@ -46,12 +46,12 @@ response is lost or times out, delivery stays **Unknown**; the transport does no
 retry that ambiguous send. Required delivery also leaves completion unknown,
 while best-effort delivery can complete successfully without claiming delivery.
 
-When `gateway.publicOrigin` is configured and the Control UI is enabled, chat
-notifications include an `Inspect` link into the Control UI. Command and script
-completion announcements open the automation run; isolated agent announcements
-open the run's session. Telegram and Discord show a compact **Inspect run**
-link instead of the full URL; other channels retain the plain `Inspect: <URL>`
-footer.
+When `gateway.publicOrigin` is configured and the Control UI is enabled, a
+recorded run can include an inspection link in an unthreaded direct message
+to a configured command owner. Groups, other or unverified recipients, and
+synthetic jobs such as room join introductions receive the announcement without
+the footer. Telegram and Discord show **Inspect run**; other channels show
+`Inspect: <URL>`.
 
 With `cron.labelResults: true`, an announced result opens with a `[job name]` line (the job id when it has no name) so the chat shows which automation produced it. Labels are off by default. The line is added only above a result that has text; a result without text is delivered unlabeled, so the label alone never counts as the delivered report.
 
