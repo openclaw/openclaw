@@ -88,6 +88,7 @@ import {
   respondCronPatchOutsideCallerScope,
   respondRefusedCronAgent,
   resolveCronScopedToolEditRefusal,
+  resolveCronScopedToolOwnerRefusal,
   scopedCronJobHandler,
 } from "./cron-job-access.js";
 import { cronListHandler } from "./cron-list.js";
@@ -357,6 +358,16 @@ export const cronHandlers: GatewayRequestHandlers = {
       assertHumanCronExecutionAccess(client, jobToUpdate, takingOwnership ? undefined : patch);
       assertOwnerSelectionCurrent?.();
       assertCronModelJobAllowed(client, cfg, jobToUpdate, patch);
+      const ownerRefusal = touchesToolRuntime
+        ? resolveCronScopedToolOwnerRefusal({
+            job: jobToUpdate,
+            patch: definitionPatch,
+            callerScope,
+          })
+        : undefined;
+      if (ownerRefusal) {
+        throw new TypeError(ownerRefusal);
+      }
       const nextJob = await prepareUpdateDefinition(jobToUpdate);
       await assertHumanCronTargetAccess(
         client,

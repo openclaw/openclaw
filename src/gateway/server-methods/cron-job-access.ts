@@ -43,14 +43,17 @@ function isLegacyCreatorPromptUpdate(job: CronJob, patch: CronJobPatch): boolean
   );
 }
 
-export function resolveCronScopedToolEditRefusal(params: {
+export function resolveCronScopedToolOwnerRefusal(params: {
   job: CronJob;
-  nextJob: CronJob;
   patch: CronJobPatch;
   callerScope: CronCallerScope | undefined;
 }): string | undefined {
-  const { job, nextJob, patch, callerScope } = params;
-  if (!callerScope || callerScope.manageAll || !cronJobUsesToolRuntime(nextJob)) {
+  const { job, patch, callerScope } = params;
+  const usesToolRuntime = cronJobUsesToolRuntime({
+    payload: { kind: patch.payload?.kind ?? job.payload.kind },
+    trigger: "trigger" in patch ? (patch.trigger ?? undefined) : job.trigger,
+  });
+  if (!callerScope || callerScope.manageAll || !usesToolRuntime) {
     return undefined;
   }
   const ownedByCaller =
@@ -63,6 +66,16 @@ export function resolveCronScopedToolEditRefusal(params: {
           "owner or an operator can change its prompt or tools; you can create a new automation here instead."
       : operatorRefusalText("automation-edit-chat-unrecorded", "change this automation");
   }
+  return undefined;
+}
+
+export function resolveCronScopedToolEditRefusal(params: {
+  job: CronJob;
+  nextJob: CronJob;
+  patch: CronJobPatch;
+  callerScope: CronCallerScope | undefined;
+}): string | undefined {
+  const { job, nextJob, patch, callerScope } = params;
   return requiresExplicitAgentRuntimeToolsAllow({ job: nextJob, callerScope }) &&
     !isLegacyCreatorPromptUpdate(job, patch)
     ? "Include payload.toolsAllow listing the tools this automation needs (use [] for none)."
