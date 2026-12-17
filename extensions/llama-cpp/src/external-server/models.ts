@@ -20,6 +20,7 @@ type LlamaServerModelWire = Record<string, unknown> & {
   meta?: {
     n_ctx?: unknown;
     n_ctx_train?: unknown;
+    n_params?: unknown;
   };
   status?: {
     value?: unknown;
@@ -87,6 +88,9 @@ function buildCompat(
 ): NonNullable<ModelDefinitionConfig["compat"]> {
   const caps = props?.chat_template_caps;
   return {
+    // Code Mode can add tools after provider normalization. Carry the server's
+    // grammar requirements through to the final request serializer.
+    toolSchemaProfile: "llamacpp",
     supportsStore: false,
     supportsDeveloperRole: false,
     supportsReasoningEffort: caps?.supports_reasoning_effort === true,
@@ -145,19 +149,39 @@ function hasThinkingSwitch(template: unknown): boolean {
   return found;
 }
 
+export function readLlamaServerParameterCount(row: LlamaServerModelWire) {
+  const status = normalizeStatus(row.status?.value);
+  const hasRuntime = !row.status || status === "loaded" || status === "sleeping";
+  return row.status?.failed !== true && hasRuntime
+    ? (asPositiveSafeInteger(row.meta?.n_params) ?? asPositiveSafeInteger(row.parameterCount))
+    : undefined;
+}
+
+export function isLlamaServerCatalogModel(
+  row: LlamaServerModelWire,
+): row is LlamaServerModelWire & { id: string } {
+  return (
+    typeof row.id === "string" &&
+    Boolean(row.id.trim()) &&
+    (row.object === undefined || row.object === "model") &&
+    row.status?.value !== "downloading" &&
+    row.status?.value !== "incomplete"
+  );
+}
+
 export function mapLlamaServerModel(
   row: LlamaServerModelWire,
   props?: LlamaServerPropsWire,
   useRuntimeDefaults = true,
   configuredModelIds?: ReadonlySet<string>,
 ): LlamaServerDiscoveredModel | null {
-  const id = typeof row.id === "string" ? row.id.trim() : "";
-  if (!id || (row.object !== undefined && row.object !== "model")) {
+  if (!isLlamaServerCatalogModel(row)) {
     return null;
   }
-  if (row.status?.value === "downloading" || row.status?.value === "incomplete") {
-    return null;
-  }
+  const id = row.id.trim();
+  const status = normalizeStatus(row.status?.value);
+  const failed = row.status?.failed === true;
+  const parameterCount = readLlamaServerParameterCount(row);
   const nativeContextWindow =
     asPositiveSafeInteger(row.context_length) ?? asPositiveSafeInteger(row.meta?.n_ctx_train);
   const runtimeContextWindow =
@@ -186,6 +210,7 @@ export function mapLlamaServerModel(
     config: {
       id,
       name: id,
+      ...(parameterCount !== undefined ? { parameterCount } : {}),
       reasoning: compat.supportsReasoningEffort === true || binaryThinking,
       input: resolveInput(row, props),
       cost: { ...SELF_HOSTED_DEFAULT_COST },
@@ -197,8 +222,8 @@ export function mapLlamaServerModel(
       ),
       compat,
     },
-    status: normalizeStatus(row.status?.value),
-    failed: row.status?.failed === true,
+    status,
+    failed,
   };
 }
 

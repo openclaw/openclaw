@@ -134,13 +134,13 @@ async function readSchemaNodes(prepared?: Parameters<typeof readBestEffortRuntim
   return { channelProps, entryProps };
 }
 
-function getManifestRegistryLoadArg(index = 0): Record<string, unknown> | undefined {
-  const arg = mockLoadPluginManifestRegistry.mock.calls[index]?.[0];
+function getManifestRegistryLoadArg(): Record<string, unknown> | undefined {
+  const arg = mockLoadPluginManifestRegistry.mock.calls[0]?.[0];
   return arg && typeof arg === "object" ? (arg as Record<string, unknown>) : undefined;
 }
 
-function getCurrentMetadataSnapshotArg(index = 0): Record<string, unknown> | undefined {
-  const arg = mockGetCurrentPluginMetadataSnapshot.mock.calls[index]?.[0];
+function getCurrentMetadataSnapshotArg(): Record<string, unknown> | undefined {
+  const arg = mockGetCurrentPluginMetadataSnapshot.mock.calls[0]?.[0];
   return arg && typeof arg === "object" ? (arg as Record<string, unknown>) : undefined;
 }
 

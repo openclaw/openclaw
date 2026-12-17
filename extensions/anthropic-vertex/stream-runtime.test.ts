@@ -428,6 +428,86 @@ describe("createAnthropicVertexStreamFn", () => {
     expect(payload).not.toHaveProperty("temperature");
   });
 
+  it.each([
+    ["aiplatform.googleapis.com", "global", undefined, undefined, "short"],
+    ["aiplatform.googleapis.com", "global", "long", undefined, "long"],
+    ["aiplatform.us.rep.googleapis.com", "us", "none", undefined, "none"],
+    ["aiplatform.eu.rep.googleapis.com", "eu", "long", undefined, "long"],
+    ["europe-west4-aiplatform.googleapis.com", "europe-west4", "long", undefined, "long"],
+    ["us-east5-aiplatform.googleapis.com", "us-east5", "long", "none", "none"],
+    ["us-east5-aiplatform.googleapis.com", "us-east5", "none", "short", "short"],
+    ["us-east5-aiplatform.googleapis.com", "us-east5", "short", "long", "long"],
+    ["proxy.example.test/custom-root", "global", "long", undefined, "short"],
+    ["proxy.example.test", "global", "none", undefined, "short", "aiplatform.googleapis.com"],
+  ] as const)(
+    "checks %s (%s) with profile %s and explicit retention %s",
+    async (host, region, cacheRetentionDefault, cacheRetention, expected, callHost?: string) => {
+      vi.stubEnv("OPENCLAW_CACHE_RETENTION", undefined);
+      const { deps } = createStreamDeps();
+      const baseUrl = `https://${host}`;
+      const model = {
+        ...makeModel({ id: "claude-sonnet-4-6" }),
+        baseUrl: `https://${callHost ?? host}`,
+      };
+      const streamAnthropic = vi.fn(streamModel);
+      const streamFn = createAnthropicVertexStreamFnForModel(
+        { baseUrl },
+        { GOOGLE_CLOUD_PROJECT_ID: "vertex-project", HOME: import.meta.dirname },
+        {
+          ...deps,
+          AnthropicVertex: class {
+            readonly region: string;
+            readonly baseURL?: string;
+
+            constructor(options: { region: string; baseURL?: string }) {
+              this.region = options.region;
+              this.baseURL = options.baseURL;
+            }
+          },
+          streamAnthropic,
+        },
+      );
+      const onPayload = vi.fn((_payload: unknown) => {
+        throw new Error("stop before network");
+      });
+      const stream = await streamFn(
+        model,
+        { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+        {
+          ...(cacheRetentionDefault !== undefined ? { cacheRetentionDefault } : {}),
+          cacheRetention,
+          onPayload,
+          sessionId: "vertex-session",
+        },
+      );
+      const result = await stream.result();
+      expect(onPayload, result.errorMessage).toHaveBeenCalledOnce();
+      const options = streamTransportOptions(streamAnthropic);
+      expect(options).toMatchObject({
+        client: { region, baseURL: `${baseUrl}/v1` },
+        sessionId: "vertex-session",
+        cacheRetention,
+      });
+      if (cacheRetentionDefault === undefined) {
+        expect(options).not.toHaveProperty("cacheRetentionDefault");
+      } else {
+        expect(options.cacheRetentionDefault).toBe(cacheRetentionDefault);
+      }
+      const payload = onPayload.mock.calls[0]?.[0];
+      expect(payload).toHaveProperty("messages[0].role", "user");
+      expect(payload).not.toHaveProperty("cacheRetentionDefault");
+      const marker = "messages[0].content[0].cache_control";
+      if (expected === "none") {
+        expect(payload).not.toHaveProperty(marker);
+      } else {
+        expect(payload).toHaveProperty(marker, {
+          type: "ephemeral",
+          ...(expected === "long" ? { ttl: "1h" } : {}),
+        });
+      }
+    },
+  );
+
   it("forwards the private acceptance observer to the shared Anthropic transport", async () => {
     const acceptanceObserver = vi.fn();
     const onResponse = vi.fn();

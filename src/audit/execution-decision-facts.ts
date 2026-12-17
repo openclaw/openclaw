@@ -45,6 +45,7 @@ const EXECUTION_DECISION_FACT_MAX_ROWS = 250_000;
 const EXECUTION_DECISION_FACT_PRUNE_BATCH_ROWS = 1_024;
 const EXECUTION_DECISION_FACT_SUMMARY_MAX_ROWS = 128;
 const EXECUTION_DECISION_SELECTOR_PREFIX = "decision-fact:";
+const EXECUTION_DECISION_CURSOR_RETAINED_ERROR = "execution decision cursor is no longer retained";
 
 const ensureExecutionDecisionFactSchema = createOpenClawStateSchemaEnsurer({
   table: "execution_decision_facts",
@@ -337,7 +338,7 @@ function retainedDecisionFactMetadata(params: {
       )
     : undefined;
   if (params.after && !boundary) {
-    throw new Error("execution decision cursor is no longer retained");
+    throw new Error(EXECUTION_DECISION_CURSOR_RETAINED_ERROR);
   }
   return executeSqliteQuerySync(
     params.db,
@@ -513,6 +514,9 @@ export function pageExecutionDecisionFactsForContextInDatabase(
   },
 ): ExecutionDecisionFactPage {
   if (!tableExists(db, "execution_decision_facts")) {
+    if (params.after) {
+      throw new Error(EXECUTION_DECISION_CURSOR_RETAINED_ERROR);
+    }
     return { entries: [], receipts: [] };
   }
   const metadataRows = retainedDecisionFactMetadata({

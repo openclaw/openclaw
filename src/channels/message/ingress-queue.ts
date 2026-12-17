@@ -1,10 +1,13 @@
+import { formatErrorMessage } from "../../infra/errors.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import type { SqliteWorkerOperationSettlement } from "../../infra/sqlite-worker-operation-settlement.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
+import { diagnosticLogger } from "../../logging/diagnostic-runtime.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
+import { retryIngressClaimWrite } from "./ingress-claim-writes.js";
 import { resolveChannelIngressStateEnv } from "./ingress-queue-client.js";
 import { invalidateChannelIngressHealth } from "./ingress-queue-health-cache.js";
 import {
@@ -206,6 +209,7 @@ export function createChannelIngressQueue<
     const context = capture();
     const shouldRecover = recoverOptions?.shouldRecover;
     const shouldRecoverCorrupt = recoverOptions?.shouldRecoverCorrupt;
+    const omitMetadataKeys = recoverOptions?.omitMetadataKeysOnFailure?.slice();
     const current = recoverOptions?.now ?? now();
     const cutoff = current - Math.max(0, Math.floor(recoverOptions?.staleMs ?? 0));
     const rows = await execute("channelIngress.staleClaims", { queueName, cutoff }, context);
@@ -234,7 +238,8 @@ export function createChannelIngressQueue<
         }
       }
       assertQueueCurrent(context);
-      if (await execute("channelIngress.recover", { row, cutoff, now: current }, context)) {
+      const input = { row, cutoff, now: current, omitMetadataKeys };
+      if (await execute("channelIngress.recover", input, context)) {
         recovered++;
       }
     }
@@ -490,11 +495,38 @@ export function createChannelIngressQueue<
       });
       return row ? claimedRecord<TPayload, TMetadata>(row) : null;
     },
-    refreshClaim: async (claim, refreshOptions) =>
-      await execute(
-        "channelIngress.refresh",
-        mutation(claim, refreshOptions?.refreshedAt ?? now()),
-      ),
+    refreshClaim: async (claim, refreshOptions) => {
+      const context = capture();
+      const metadataJson =
+        refreshOptions?.metadata === undefined
+          ? undefined
+          : JSON.stringify(refreshOptions.metadata);
+      const input = { ...mutation(claim, refreshOptions?.refreshedAt ?? now()), metadataJson };
+      const write = () =>
+        execute(
+          "channelIngress.refresh",
+          {
+            ...input,
+            now: refreshOptions?.refreshedAt ?? now(),
+          },
+          context,
+        );
+      if (metadataJson === undefined) {
+        return write();
+      }
+      return retryIngressClaimWrite({
+        claim,
+        label: "checkpoint",
+        write,
+        falseMeansReclaimed: false,
+        isStopped: () => {
+          assertQueueCurrent(context);
+          return false;
+        },
+        formatError: formatErrorMessage,
+        log: (message) => diagnosticLogger.warn(message),
+      });
+    },
     complete: async (value, completeOptions) =>
       await execute("channelIngress.complete", {
         ...scope,
@@ -513,6 +545,8 @@ export function createChannelIngressQueue<
         ...mutation(value, failOptions.failedAt ?? now()),
         reason: failOptions.reason,
         message: failOptions.message,
+        omitMetadataKeys:
+          typeof value === "string" ? undefined : failOptions.omitMetadataKeys?.slice(),
       }),
     async resubmit(id, resubmitOptions) {
       const result = await execute("channelIngress.resubmit", {

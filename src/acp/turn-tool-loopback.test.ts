@@ -39,16 +39,18 @@ it.each([
     );
     try {
       const admittedRunContext = await admission.admit("acp");
+      const names = ["read"];
       const binder = createAcpTurnToolLoopback({
         admittedRunContext,
         runId: "acp-loopback-owner",
         config: {},
         agentId: "main",
         sessionKey: "agent:main:acp:chat",
-        toolsAllow: { mode: "exact", allow: ["read"] },
+        toolsAllow: { mode: "exact", allow: names },
         requester: { channel: "webchat" },
         isActive: () => true,
       });
+      names.push("write");
       const bound = binder.bind({
         signal: new AbortController().signal,
         assertCurrent: () => {},

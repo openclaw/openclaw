@@ -21,7 +21,7 @@ const LEGACY_WEB_SEARCH_PROVIDER_IDS = [...LEGACY_WEB_SEARCH_OWNERS.keys()].toSo
 );
 type PluginMove = {
   pluginId: string;
-  configKey: "webSearch" | "webFetch";
+  configKey: "webSearch" | "webFetch" | "xSearch";
   payload: JsonRecord;
   legacyPath: string;
   targetPath: string;
@@ -47,10 +47,11 @@ function retainedSource(source: JsonRecord, removedRecordKeys: ReadonlySet<strin
   return retained;
 }
 
-function applyPluginMove(root: JsonRecord, move: PluginMove, changes: string[]): boolean {
+function applyPluginMove(root: JsonRecord, move: PluginMove, changes: string[]) {
   const entries = ensureRecord(ensureRecord(root, "plugins"), "entries");
   const entry = ensureRecord(entries, move.pluginId);
-  const activated = entry.enabled === undefined;
+  // An X Search preference can opt out of the tool. Leave plugin activation to policy.
+  const activated = move.configKey !== "xSearch" && entry.enabled === undefined;
   if (activated) {
     entry.enabled = true;
   }
@@ -82,7 +83,6 @@ function applyPluginMove(root: JsonRecord, move: PluginMove, changes: string[]):
       changes.push(`Removed ${move.legacyPath} (${move.targetPath} already set).`);
     }
   }
-  return activated;
 }
 
 function searchMove(
@@ -184,40 +184,92 @@ export function migrateLegacyWebFetchConfig<T>(raw: T): { config: T; changes: st
   return { config: next, changes };
 }
 
+// The shared move creates missing parents. Never replace a malformed plugin
+// destination with legacy values and then let Doctor persist it as valid.
+function assertXSearchDestination(root: JsonRecord, target: "webSearch" | "xSearch") {
+  let parent = root;
+  const path = ["plugins", "entries", "xai", "config", target];
+  for (const [index, key] of path.entries()) {
+    const value = parent[key];
+    if (value === undefined) {
+      return;
+    }
+    if (!isRecord(value)) {
+      throw new Error(
+        `Cannot migrate tools.web.x_search. Fix ${path.slice(0, index + 1).join(".")} to be an object, then rerun "openclaw doctor --fix".`,
+      );
+    }
+    parent = value;
+  }
+}
+
 export function migrateLegacyXSearchConfig<T>(raw: T): { config: T; changes: string[] } {
   const source = resolveWebSlot(raw, "x_search");
   if (!source) {
     return { config: raw, changes: [] };
   }
+  // Only the six options in the v2026.6.35 schema belonged to this block.
+  // Leave unrecognized keys for validation instead of promoting new plugin options.
+  const settings: JsonRecord = {};
+  const retained = { ...source };
+  for (const key of [
+    "enabled",
+    "model",
+    "inlineCitations",
+    "maxTurns",
+    "timeoutSeconds",
+    "cacheTtlMinutes",
+  ]) {
+    if (Object.hasOwn(source, key)) {
+      settings[key] = source[key];
+      delete retained[key];
+    }
+  }
   const hasAuth = Object.hasOwn(source, "apiKey");
-  if (!hasAuth) {
+  const hasSettings = Object.keys(settings).length > 0;
+  delete retained.apiKey;
+  const empty = Object.keys(retained).length === 0;
+  if (!hasAuth && !hasSettings && !empty) {
     return { config: raw, changes: [] };
   }
   // SAFETY: resolveWebSlot admitted a record root; cloning preserves its input shape.
   const next = structuredClone(raw) as T & JsonRecord;
   const web = ensureRecord(ensureRecord(next, "tools"), "web");
-  const retained = { ...source };
-  const changes: string[] = [];
-  delete retained.apiKey;
-  const empty = Object.keys(retained).length === 0;
   if (empty) {
     delete web.x_search;
   } else {
     web.x_search = retained;
   }
-  const activated = applyPluginMove(
-    next,
-    {
-      pluginId: "xai",
-      configKey: "webSearch",
-      payload: { apiKey: source.apiKey },
-      legacyPath: "tools.web.x_search.apiKey",
-      targetPath: "plugins.entries.xai.config.webSearch.apiKey",
-      mergeMode: "own-api-key",
-    },
-    changes,
-  );
-  if (activated && empty) {
+  const changes: string[] = [];
+  if (hasAuth) {
+    assertXSearchDestination(next, "webSearch");
+    applyPluginMove(
+      next,
+      {
+        pluginId: "xai",
+        configKey: "webSearch",
+        payload: { apiKey: source.apiKey },
+        legacyPath: "tools.web.x_search.apiKey",
+        targetPath: "plugins.entries.xai.config.webSearch.apiKey",
+        mergeMode: "own-api-key",
+      },
+      changes,
+    );
+  }
+  if (hasSettings) {
+    assertXSearchDestination(next, "xSearch");
+    applyPluginMove(
+      next,
+      {
+        pluginId: "xai",
+        configKey: "xSearch",
+        payload: settings,
+        legacyPath: "tools.web.x_search",
+        targetPath: "plugins.entries.xai.config.xSearch",
+      },
+      changes,
+    );
+  } else if (!hasAuth) {
     changes.push("Removed empty tools.web.x_search.");
   }
   return { config: next, changes };

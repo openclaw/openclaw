@@ -15,6 +15,7 @@ import { setImmediate, setTimeout } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { serialize } from "node:v8";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values, positionals: roots } = parseArgs({
   allowPositionals: true,
@@ -167,12 +168,7 @@ async function measure(workload, ownsFrame) {
   await setImmediate();
   const inspector = values.allocations ? new Session() : undefined;
   if (inspector) {
-    inspector.connect();
-    await inspector.post("HeapProfiler.startSampling", {
-      samplingInterval: 1024,
-      includeObjectsCollectedByMajorGC: true,
-      includeObjectsCollectedByMinorGC: true,
-    });
+    await startCollectedHeapSampling(inspector, 1024);
   }
   if (startAt !== undefined) {
     assert(Date.now() < startAt, "warmup missed the synchronized start; discard the pair");

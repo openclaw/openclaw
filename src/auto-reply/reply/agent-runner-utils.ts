@@ -190,13 +190,15 @@ export function buildRunEntryThinking(
       run.thinkLevelOverride === "default"
         ? undefined
         : (override ?? normalizeThinkLevel(sessionThinkLevel)),
+    // A live switch or queued probe can replace the model after admission. Only an
+    // explicit choice should outrank the candidate planner's current profile.
     selected:
-      run.thinkLevel !== undefined
+      run.thinkLevel !== undefined && run.thinkingExplicit !== false
         ? {
             provider: run.provider,
             model: run.model,
             level: override ?? run.thinkLevel,
-            explicit: run.thinkingExplicit !== false,
+            explicit: true,
           }
         : undefined,
     catalog: run.thinkingCatalog,
@@ -473,8 +475,6 @@ export async function buildEmbeddedRunExecutionParams(params: {
   return {
     ...embeddedContext,
     providerReviewAcknowledgment: params.run.providerReviewAcknowledgment,
-    permissionMode: params.run.permissionMode,
-    sessionRoot: params.run.sessionRoot,
     blindPrompt: params.run.blindPrompt,
     agentDir: params.run.agentDir,
     config,

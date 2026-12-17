@@ -5,6 +5,10 @@ import {
   type EmbeddedRunAttemptParams,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
 import {
+  createExactToolMatcher,
+  type ToolGrantOptions,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
   asOptionalRecord,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -594,13 +598,15 @@ export function buildLegacyScheduledCodexAppRecoveryPrompt(
     | "trigger"
     | "scheduledRuntimeAuthority"
     | "scheduledRuntimeAuthorityRecoveryRequired"
-    | "exactToolGrant"
     | "toolsAllow"
     | "disableTools"
-  >,
+  > &
+    ToolGrantOptions,
 ): string | undefined {
   const names = params.exactToolGrant?.allow ?? params.toolsAllow;
-  const matches = toolPolicy.createToolPolicyMatcher(params.exactToolGrant ?? { allow: names });
+  const matches = params.exactToolGrant
+    ? createExactToolMatcher(params.exactToolGrant)
+    : toolPolicy.createToolPolicyMatcher({ allow: names });
   if (
     params.trigger !== "cron" ||
     !params.scheduledRuntimeAuthorityRecoveryRequired ||

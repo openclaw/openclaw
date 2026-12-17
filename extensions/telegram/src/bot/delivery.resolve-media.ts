@@ -306,10 +306,17 @@ export async function resolveMedia(params: {
     const apiBase = resolveTelegramApiBase(downloadOptions.apiRoot);
     const url = `${apiBase}/file/bot${downloadOptions.token}/${filePath}`;
     let resetOnly = true;
+    // The alternative-IP route pins api.telegram.org; the media guard rejects it for any
+    // other apiRoot host, so a custom Bot API server downloads over the other routes only.
+    const downloadHost = new URL(url).hostname;
     return await saveRemoteMedia({
       url,
       fetchImpl,
-      dispatcherAttempts: transport?.dispatcherAttempts,
+      dispatcherAttempts: transport?.dispatcherAttempts?.filter(
+        ({ dispatcherPolicy }) =>
+          !dispatcherPolicy?.pinnedHostname ||
+          dispatcherPolicy.pinnedHostname.hostname === downloadHost,
+      ),
       trustExplicitProxyDns:
         transport?.dispatcherAttempts?.some(
           (attempt) => attempt.dispatcherPolicy?.mode === "explicit-proxy",
@@ -318,6 +325,8 @@ export async function resolveMedia(params: {
         resetOnly &&= isTelegramDownloadConnectionReset(err);
         return shouldRetryTelegramTransportFallback(err);
       },
+      // Each reset retry starts on the route after the one that failed (src/media/fetch.ts),
+      // so the three attempts spread across routes instead of replaying the first.
       retry: {
         ...TELEGRAM_DOWNLOAD_RESET_RETRY,
         label: "telegram:media-download",

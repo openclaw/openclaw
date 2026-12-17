@@ -218,7 +218,6 @@ export type EmbeddedForegroundPromptContext = Pick<
   | "gitCoauthorPrompt"
   | "silentReplyPromptMode"
   | "ownerNumbers"
-  | "toolsAllow"
   | "runtimePluginToolGrant"
   | "inputProvenance"
   | "scheduledToolPolicy"
@@ -228,6 +227,7 @@ export type EmbeddedForegroundPromptContext = Pick<
   AgentRunMessageContext &
   AgentRunChannelContext & {
     githubPublicationAvailable?: boolean;
+    toolsAllow?: string[];
     agentId: string;
     workspaceDir: string;
     cwd?: string;

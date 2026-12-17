@@ -1,5 +1,5 @@
 import { messageToolOwnsVisibleReply } from "../../auto-reply/source-reply-delivery-mode.js";
-import { isExactToolGrant } from "../../shared/tool-grant.js";
+import type { ExactToolGrant } from "../../shared/tool-grant.js";
 import type { AdmittedRunOperatorAuthority } from "../admitted-run-context.js";
 import { resolveConversationCapabilityProfile } from "../conversation-capability-profile.js";
 import { resolveLocalModelLeanPreserveToolNames } from "../local-model-lean.js";
@@ -11,7 +11,7 @@ import {
 } from "./tool-surface-runtime.js";
 
 export function createAgentHarnessToolSurfaceRuntimeCore(
-  input: AgentHarnessToolSurfaceRuntimeParams,
+  input: AgentHarnessToolSurfaceRuntimeParams & { exactToolGrant?: ExactToolGrant },
   pluginExecutionAuthority?: AdmittedRunOperatorAuthority,
 ) {
   const prepared = input.presentation && prepareAgentHarnessToolSurface(input, input.presentation);
@@ -21,9 +21,6 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
       ? prepared.plan
       : resolveAgentToolSurfacePlan({
           ...params,
-          toolsAllow: isExactToolGrant(params.runtimeToolAllowlist)
-            ? params.runtimeToolAllowlist
-            : params.toolsAllow,
           forceDirectMessageTool:
             input.presentation?.forceDirectMessageTool ?? messageToolOwnsVisibleReply(params),
           toolsEnabled: params.modelToolsEnabled,
@@ -31,7 +28,9 @@ export function createAgentHarnessToolSurfaceRuntimeCore(
         });
   return createAgentHarnessToolSurfaceRuntimeFromPlan(
     params,
-    plan,
+    input.exactToolGrant
+      ? { ...plan, codeModeControlsEnabled: false, toolSearchControlsEnabled: false }
+      : plan,
     pluginExecutionAuthority,
     (runtimeToolAllowlist) =>
       resolveLocalModelLeanPreserveToolNames({

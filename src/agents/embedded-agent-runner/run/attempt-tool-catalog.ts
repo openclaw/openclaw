@@ -5,7 +5,6 @@ import {
   logCodeModeDiagnostic,
 } from "../../../logging/code-mode-diagnostic.js";
 import { getPluginToolMeta } from "../../../plugins/tool-metadata.js";
-import { toolGrantNames } from "../../../shared/tool-grant.js";
 import {
   finalizeAgentToolAvailability,
   gateAgentToolExecution,
@@ -286,8 +285,19 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         return isAgentToolExecutionAvailable(tool) && !meta?.mcp && meta?.pluginId !== "bundle-mcp";
       }),
     });
-    for (const entry of preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current
-      ?.entries ?? []) {
+    const catalogRoute = codeModeControlsEnabledForRun
+      ? CODE_MODE_EXEC_TOOL_NAME
+      : TOOL_CALL_RAW_TOOL_NAME;
+    const catalogCallable =
+      deferredDirectoryToolsCallable ||
+      effectiveTools.some(
+        (tool) =>
+          normalizeToolPolicyName(tool.name) === catalogRoute &&
+          isAgentToolExecutionAvailable(tool),
+      );
+    for (const entry of catalogCallable
+      ? (preparedToolBase.toolSurfaceRuntime.toolSearchCatalogRef?.current?.entries ?? [])
+      : []) {
       if (entry.source === "openclaw" && isAgentToolExecutionAvailable(entry.tool)) {
         capabilityToolNames.add(normalizeToolPolicyName(entry.name));
       }
@@ -360,11 +370,12 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       liveAllowedToolNames,
       capabilityToolNames,
       hasCallableTools,
+      catalogCallable,
     };
     const emptyExplicitToolAllowlistError = (() => {
       const toolsIntentionallyDisabled =
         attempt.disableTools === true ||
-        toolGrantNames(preparedToolBase.effectiveToolsAllow)?.length === 0 ||
+        preparedToolBase.effectiveToolsAllow?.length === 0 ||
         runtimeCapabilityProfile.policy.explicitToolDenylist.includes("*");
       const sources = toolsIntentionallyDisabled
         ? explicitToolAllowlistSources.filter((source) => source.enforceWhenToolsDisabled === true)
@@ -445,6 +456,7 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
     current.deferredDirectoryToolsCallable = next.deferredDirectoryToolsCallable;
     current.emptyExplicitToolAllowlistError = next.emptyExplicitToolAllowlistError;
     current.toolSearchRunPlan.hasCallableTools = next.toolSearchRunPlan.hasCallableTools;
+    current.toolSearchRunPlan.catalogCallable = next.toolSearchRunPlan.catalogCallable;
   };
   return Object.assign(current, {
     installToolListingPin: async (

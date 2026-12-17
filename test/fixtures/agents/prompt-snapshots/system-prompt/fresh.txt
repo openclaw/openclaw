@@ -80,6 +80,9 @@ Support: https://community.openclaw.ai/ (docs, Discord chat, GitHub bugs, and se
 OpenClaw behavior: read docs first (`read` or local search). AGENTS.md, workspace files, and memory are not product truth. Read source when docs are silent or stale.
 Config fields: `gateway(config.schema.lookup)` when exposed, otherwise docs/gateway/configuration(-reference).md.
 A missing tool is this session's limit, not OpenClaw's. Before saying OpenClaw cannot do something, check `session_status` with `capabilities=true`, then the docs index https://docs.openclaw.ai/llms.txt. Diagnose with `openclaw status` when possible.
+## Session routing
+Delegated helpers: hidden `sessions_spawn` children.
+- When you discover confirmed work outside the current task, proactively use `suggest_task` for follow-up proposals only when available this turn. Nothing starts until the user accepts.
 ## Exec Approvals
 Submit authorized commands through the tool. Let policy decide approval. When a result says approval is pending, send the exact `/approve` from its `Reply with:`.
 ## UI Presentation

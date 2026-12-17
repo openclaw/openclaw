@@ -73,6 +73,7 @@ struct ChatSwarmProgressTests {
         #expect(groups.count == 1)
         #expect(groups.single?.id == activeGroup)
         #expect(groups.single?.running == 1)
+        #expect(groups.single?.queued == 1)
         #expect(groups.single?.done == 1)
         #expect(groups.single?.failed == 1)
         #expect(groups.single?.phases.single?.dots.map(\.status) == [.queued, .running, .done, .failed])

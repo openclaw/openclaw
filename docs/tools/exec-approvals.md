@@ -78,8 +78,11 @@ not cover browser automation, the separate CUA driver, or third-party automation
 on the same machine. Do not combine ask-mode exec with unrestricted computer use
 for a model you do not trust. This is hardening, not an isolation boundary.
 
-- The **node host service** forwards `system.run` to the **macOS app** over local IPC.
-- The **macOS app** enforces approvals and executes the command in UI context.
+The macOS app handles approvals and execution for its built-in node. A separate
+headless node checks approvals and runs commands locally by default. See
+[macOS IPC](/platforms/mac/xpc) to route that node through the app and
+[macOS permissions](/platforms/mac/permissions#apple-events-automation) to
+check which app needs Automation access.
 
 ## Inspecting the effective policy
 
@@ -720,6 +723,16 @@ checked immediately before the process spawns.
 Mutable file operands and commands that require explicit review (heredocs,
 strict inline eval, audit suppression) keep prompting per occurrence.
 Non-automation approvals are unchanged.
+
+When a login or interactive shell runs one plain command that names a local
+script, such as `bash -lc ./report.sh`, new prompts pin that script's bytes.
+Payloads with shell syntax (pipes, `&&`, redirects, substitutions) are not
+pinned and behave as before. Pinned prompts offer
+allow-once and deny only, so they cannot mint a new grant, and a script changed
+while the prompt is open is refused. Standing grants and exact-command Always
+allow rules saved for that form before it was pinned keep running without a
+prompt and without the file check. To require a fresh review, revoke the grant
+(see below) or remove the rule from the allowlist.
 
 ### Grant lifetime
 

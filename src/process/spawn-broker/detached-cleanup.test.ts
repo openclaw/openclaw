@@ -1,19 +1,20 @@
 import { once } from "node:events";
-import { describe, expect, it } from "vitest";
+import { describe, it } from "vitest";
 import { getProcessInstanceStartTime, isPidDefinitelyDead } from "../../shared/pid-alive.js";
 import { createSpawnBrokerHost } from "./host.js";
 
 describe.runIf(process.platform === "linux" && !process.versions.bun)(
   "detached broker cleanup",
   () => {
-    it.each([
+    it.concurrent.for([
       { transport: "native", rootClosesFirst: false },
       { transport: "native", rootClosesFirst: true },
       { transport: "execa", rootClosesFirst: false },
       { transport: "execa", rootClosesFirst: true },
     ] as const)(
       "joins the inherited group for $transport (root already closed: $rootClosesFirst)",
-      async ({ transport, rootClosesFirst }) => {
+      { timeout: 15_000 },
+      async ({ transport, rootClosesFirst }, { expect }) => {
         const host = createSpawnBrokerHost();
         let descendantPid: number | undefined;
         let descendantStart: number | null = null;
@@ -84,7 +85,6 @@ child.once("message", () => {
           await host.close();
         }
       },
-      15_000,
     );
   },
 );
