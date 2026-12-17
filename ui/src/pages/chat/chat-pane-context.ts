@@ -262,8 +262,8 @@ export abstract class ChatPaneContext extends ChatPaneLifecycle {
           : undefined,
       onApprovalDecision:
         overlays && visible
-          ? (approvalId: string, decision: ExecApprovalDecision, note?: string) =>
-              overlays.decideApproval(decision, approvalId, inlineApproval ?? undefined, note)
+          ? (approvalId: string, decision: ExecApprovalDecision, ...note: [string?]) =>
+              overlays.decideApproval(decision, approvalId, inlineApproval ?? undefined, ...note)
           : undefined,
     };
   }
