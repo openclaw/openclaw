@@ -44,6 +44,7 @@ import {
   type UsageOverviewBatch,
 } from "./session-cost-usage-overview-batch.js";
 import {
+  readSessionUsageArchiveUpdatesInDatabase,
   readSessionUsageGroupedRowsInDatabase,
   readSessionUsageSourceCheckpointsInDatabase,
   type SessionUsageGroupedRows,
@@ -65,6 +66,7 @@ import {
   UNTIMESTAMPED_USAGE_QUARTER,
   type UsageTotalsColumns,
 } from "./session-cost-usage-rows.js";
+import { createSupersededArchiveKeyResolver } from "./session-cost-usage-worker-prune.js";
 import type { UsageCostTranscriptFile, UsageDailyBucket } from "./session-cost-usage.types.js";
 import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { runSqliteReadSnapshotSync } from "./sqlite-transaction.js";
@@ -393,18 +395,17 @@ function overviewOwnerKeys(
   return { current, historical };
 }
 
-function changedUsageFileKeys(
-  db: EngineConnection,
-  files: readonly UsageCostTranscriptFile[],
-): string[] {
+function readUsageFileChanges(db: EngineConnection, files: readonly UsageCostTranscriptFile[]) {
+  const changed = new Set<string>();
+  const superseded: string[] = [];
   if (files.length === 0) {
-    return [];
+    return { changedFiles: [], superseded };
   }
   const checkpoints = readSessionUsageSourceCheckpointsInDatabase(
     db,
     files.map((file) => file.filePath),
   );
-  const changed: string[] = [];
+  const counted: UsageCostTranscriptFile[] = [];
   for (const file of files) {
     const row = checkpoints?.get(file.filePath);
     if (!row) {
@@ -416,10 +417,26 @@ function changedUsageFileKeys(
       row.pricingFingerprint,
     )?.checkpoint;
     if (checkpoint?.kind !== "jsonl" || !matchesUsageJsonlCheckpoint(checkpoint, file)) {
-      changed.push(file.filePath);
+      changed.add(file.filePath);
+    }
+    if (row.factsValid && checkpoint?.kind === "jsonl") {
+      counted.push(file);
     }
   }
-  return changed;
+  const currentKey = createSupersededArchiveKeyResolver(
+    counted.map((file) => [file.filePath, file] as const),
+  );
+  if (currentKey) {
+    // A valid primary may coexist with a legacy decoded archive until the next refresh.
+    for (const key of readSessionUsageArchiveUpdatesInDatabase(db, currentKey).keys()) {
+      const primary = currentKey(key);
+      if (primary && primary !== key) {
+        superseded.push(key);
+        changed.add(primary);
+      }
+    }
+  }
+  return { changedFiles: [...changed], superseded };
 }
 
 function readUsageOverviewSqlInDatabase(
@@ -670,7 +687,7 @@ function readUsageOverviewSqlInDatabase(
       }
     }
   }
-  const changedFiles = changedUsageFileKeys(db, observedFiles);
+  const { changedFiles, superseded } = readUsageFileChanges(db, observedFiles);
   const options = new Map<number, { sessions: number; latest: number }>();
   for (const rowId of memberRowIds ?? []) {
     const creatorId = rowCreators[rowId]!;
@@ -1069,7 +1086,7 @@ miss AS MATERIALIZED (
 range_sources AS MATERIALIZED (
   SELECT r.source_id, ${COUNTED_RULES}
     AND NOT EXISTS (SELECT 1 FROM session_windows w WHERE w.session_id = s.session_id AND ${internal})
-    AND s.rollup_key NOT IN ${sqliteStringSet(coveredFiles)} AS counted
+    AND s.rollup_key NOT IN ${sqliteStringSet(coveredFiles.concat(superseded))} AS counted
   FROM range_quarter_sources r JOIN session_usage_sources s ON s.source_id = r.source_id
 ),
 tq AS MATERIALIZED (

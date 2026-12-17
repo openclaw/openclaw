@@ -220,8 +220,11 @@ export function resolveUsageCostTranscriptSourcePath(
   source: Pick<UsageCostTranscriptFile, "kind" | "sourcePath" | "sessionId">,
 ): string {
   const { sourcePath } = source;
-  if (source.kind === "sqlite" || sourcePath.endsWith(".jsonl")) {
+  if (source.kind === "sqlite") {
     return sourcePath;
+  }
+  if (sourcePath.endsWith(".jsonl")) {
+    return path.normalize(sourcePath);
   }
   const primary = resolveUsageCountedPrimaryFileName(path.basename(sourcePath), source.sessionId);
   return primary ? path.join(path.dirname(sourcePath), primary) : sourcePath;
