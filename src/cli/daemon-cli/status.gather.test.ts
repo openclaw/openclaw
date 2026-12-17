@@ -419,10 +419,9 @@ describe("gatherDaemonStatus", () => {
 
   beforeEach(() => {
     vi.resetAllMocks();
-    const memory = vi.spyOn(hostMemory, "readProcessMemory").mockReturnValue({
-      limitBytes: 8 * 1024 ** 3,
-      availableBytes: 8 * 1024 ** 3,
-    });
+    const memory = vi
+      .spyOn(hostMemory, "readProcessMemoryLimitBytes")
+      .mockReturnValue(8 * 1024 ** 3);
     onTestFinished(() => memory.mockRestore());
     readGatewayLastShutdownAsync.mockResolvedValue(undefined);
     readGatewayRecentCrashesAsync.mockResolvedValue([]);

@@ -172,20 +172,52 @@ export async function executeUsageCostWorker(
     target,
     readStore,
     yieldRead,
-    readCheckpoint: async (marker) => {
+    readCheckpoints: async (markers) => {
       if (operation.kind !== "refresh") {
-        return undefined;
+        return [];
       }
-      const database = target(marker.agentId, marker.storePath);
-      const row = await readMetadata(
-        formatSqliteSessionFileMarker({ ...marker, storePath: database.path }),
+      checkProgress();
+      const keys = markers.map((marker) => {
+        const database = target(marker.agentId, marker.storePath);
+        return formatSqliteSessionFileMarker({ ...marker, storePath: database.path });
+      });
+      const sources = await readCacheOrEmpty(
+        (db) => readSessionUsageSourceCheckpointsInDatabase(db, keys),
+        () => undefined,
       );
-      const checkpoint = row && decodeEnvelope(row)?.checkpoint;
-      if (checkpoint?.kind === "sqlite") {
+      const checkpoints = [];
+      for (const key of keys) {
+        const source = sources?.get(key);
+        const row = sources ? undefined : await readMetadata(key);
+        const checkpoint = source?.factsValid
+          ? decodeUsageCostRollupFacts(
+              source.rollupFacts,
+              source.updatedAt,
+              operation.pricingFingerprint,
+            )?.checkpoint
+          : row && decodeEnvelope(row)?.checkpoint;
+        if (
+          checkpoint?.kind !== "sqlite" ||
+          !Number.isSafeInteger(checkpoint.eventCount) ||
+          checkpoint.eventCount < 0 ||
+          !Number.isSafeInteger(checkpoint.maxSeq) ||
+          !Number.isSafeInteger(checkpoint.size) ||
+          checkpoint.size < 0 ||
+          (source &&
+            (source.appliedSeq !== checkpoint.maxSeq ||
+              source.checkpointMtimeMs === null ||
+              !matchesUsageCostSqliteMutation(checkpoint, {
+                mtimeMs: source.checkpointMtimeMs,
+                generation: source.checkpointGeneration,
+              })))
+        ) {
+          checkpoints.push(undefined);
+          continue;
+        }
         const { eventCount, maxSeq, size, mtimeMs, generation } = checkpoint;
-        return { eventCount, maxSeq, size, mtimeMs, generation };
+        checkpoints.push({ eventCount, maxSeq, size, mtimeMs, generation });
       }
-      return undefined;
+      return checkpoints;
     },
   });
   if (operation.kind === "logs" || operation.kind === "timeseries") {

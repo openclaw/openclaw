@@ -56,6 +56,7 @@ import {
   shouldPreemptivelyCompactBeforePrompt,
 } from "./preemptive-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
+import { resolveEmbeddedSessionContextLimits } from "./session-context-limits.js";
 
 export function createEngineRequestedCompactionBoundary(params: {
   session: AgentSession;
@@ -166,6 +167,9 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     }
     const requestOptions = { ...options, authProfileId: params.authProfileId };
+    const historyGuard = params.session.sessionManager.getHistoryGuardPressure(
+      resolveEmbeddedSessionContextLimits({ contextTokenBudget: params.contextTokenBudget }),
+    );
     const assertActive = () => {
       requestOptions.signal?.throwIfAborted();
       params.assertActive();
@@ -285,6 +289,17 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
+        ...(historyGuard.shouldCompact && !idle
+          ? {
+              reason: "history_guard" as const,
+              historyDropped: historyGuard.historyDropped,
+              historyGuardLimits: params.session.sessionManager.getHistoryGuardLimits(
+                resolveEmbeddedSessionContextLimits({
+                  contextTokenBudget: params.contextTokenBudget,
+                }),
+              ),
+            }
+          : {}),
         onError: (error) => {
           compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
         },
@@ -415,13 +430,14 @@ export function createRequestBoundaryCompaction(params: {
       contextWindow ?? Number.POSITIVE_INFINITY,
     );
     const overWindow = outgoing.estimatedPromptTokens > window;
-    if (!overWindow && conservativeInputTokens < softTriggerTokens) {
+    if (!historyGuard.shouldCompact && !overWindow && conservativeInputTokens < softTriggerTokens) {
       return undefined;
     }
     const afterToolResult =
       context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
       "toolResult";
     if (
+      !historyGuard.shouldCompact &&
       !afterToolResult &&
       !requestAnchor &&
       typeof maxTokens === "number" &&
@@ -454,6 +470,7 @@ export function createRequestBoundaryCompaction(params: {
       options?.reasoning,
     );
     if (
+      !historyGuard.shouldCompact &&
       !failed &&
       !overWindow &&
       afterToolResult &&
@@ -469,6 +486,14 @@ export function createRequestBoundaryCompaction(params: {
       return undefined;
     }
     const continueWithoutCompaction = (compactionError?: Error) => {
+      if (historyGuard.shouldCompact) {
+        throw (
+          compactionError ??
+          new Error(
+            "History maintenance could not summarize the conversation before its history limit. Saved history has not been deleted; retry to continue.",
+          )
+        );
+      }
       if (overWindow) {
         if (compactionError !== undefined) {
           throw compactionError;
@@ -498,7 +523,7 @@ export function createRequestBoundaryCompaction(params: {
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
     const compactionError = await compact(
-      overWindow || params.projectedHistory
+      historyGuard.shouldCompact || overWindow || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
             if (
@@ -540,7 +565,11 @@ export function createRequestBoundaryCompaction(params: {
           },
     );
     failed = true;
-    log.warn("Request-boundary compaction committed nothing; continuing without it");
+    log.warn(
+      historyGuard.shouldCompact
+        ? "Request-boundary compaction committed nothing; stopping before the history limit"
+        : "Request-boundary compaction committed nothing; continuing without it",
+    );
     return continueWithoutCompaction(compactionError);
   };
 }
