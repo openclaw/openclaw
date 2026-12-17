@@ -52,9 +52,6 @@ it.each(["save", "enable"])(
             : { description: "Authorize unattended maintenance" },
       }),
     ).toMatchObject({ ok: true });
-    expect(
-      fixture.execution.getJob(fixture.selected.id)?.operatorSource?.source.snapshot.scopes,
-    ).toEqual(["operator.write"]);
     const captured = fixture.execution.getJob(fixture.selected.id)?.operatorSource;
     expect(captured?.source.snapshot.scopes).toEqual(["operator.write"]);
     await fixture.reload();

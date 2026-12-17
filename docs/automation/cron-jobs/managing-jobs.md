@@ -237,9 +237,9 @@ After a timed one-shot fails and has no retries left, fix the cause and run `ope
 
 Re-enabling an auto-disabled job or an exhausted stream resets its failure counters. API clients reconciling a `declarationKey` can do the same with explicit `enabled: true`; routine declarations that omit enablement preserve stopped jobs, and routine reconciliation preserves existing failure streaks.
 
-Save or enable your agent-turn automation as its signed-in `operator.write` owner to capture missing execution authority. Use `openclaw automations enable <jobId>`. Runs and workers retain that authority for PR updates.
+Save or enable your agent-turn automation as its signed-in `operator.write` owner to capture missing authority. Runs and workers retain it for PR updates.
 
-Timing and enablement controls can retain existing authority without new permissions. Read-only access, `operator.cron`, and owner assignment cannot authorize a fresh write-level source. Pausing or transferring does not authorize it. Script copies keep their separate authorization requirements.
+Controls retain bounded authority. Read-only access, `operator.cron`, and owner assignment cannot authorize execution. Neither can pausing or transferring. Script copies require separate authorization.
 
 The agent `automations` tool returns compact job summaries (`id`, `name`, `enabled`, `effectiveAgentId`, `nextRunAt`, `nextRunAtMs`, `scheduleKind`, `lastRunAt`, `lastRunStatus`) from `automations(action: "list")`. `effectiveAgentId` identifies the resolved execution owner, or is `null` when ownership is unresolved. Run dates are exact ISO timestamps, or `null` when absent; the millisecond fields remain available for programmatic callers. Time-based jobs also include their exact `schedule` (`at`, `every`, or `cron`), including disabled jobs with no next run. Event-driven schedules, payloads, and delivery definitions remain omitted; use `automations(action: "get", jobId: "...")` for one full job definition. Direct Gateway callers can pass `compact: true` to `cron.list`; omitting it preserves the full response with delivery previews. `cron.add` includes the same dry-run preview on the created job so create-time output names a resolved route or a reason delivery was rejected.
 

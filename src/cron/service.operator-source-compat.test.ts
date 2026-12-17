@@ -8,8 +8,13 @@ import { setCanonicalUserProfileRole } from "../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { loadCronJobsStore, saveCronJobsStore } from "./store.js";
 
-it("cron-only owners can control a standing source without authorizing new execution", async () => {
+it("cron-only owners cannot control or reauthorize a standing source", async () => {
   await using fixture = await createFixture("autoMerge", true, false, true);
+  const saved = expectDefined(
+    await fixture.execution.readJob(fixture.selected.id),
+    "standing source job",
+  );
+  expect(saved.operatorSource?.source.snapshot.profileId).toBe(fixture.profile?.id);
   const client = fixture.rpc("cron.update", {}).client;
   client.connect.client.id = "cli";
   client.connect.client.mode = "cli";
@@ -20,14 +25,8 @@ it("cron-only owners can control a standing source without authorizing new execu
       id: fixture.selected.id,
       patch: { enabled: true },
     }),
-  ).toMatchObject({ ok: true });
-  const saved = expectDefined(
-    await fixture.execution.readJob(fixture.selected.id),
-    "controlled job",
-  );
-  expect(saved).toMatchObject({ enabled: true, ownerProfileId: fixture.profile?.id });
-  expect(saved.operatorSource?.source.snapshot.profileId).toBe(fixture.profile?.id);
-  expect(saved.operatorSource?.source.snapshot.scopes).toEqual(["operator.cron"]);
+  ).toMatchObject({ ok: false });
+  expect(await fixture.execution.readJob(fixture.selected.id)).toEqual(saved);
   expect(
     await fixture.requestFromUi("cron.update", {
       id: fixture.selected.id,
