@@ -4,6 +4,7 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createMemoryWriteProvenanceObserver } from "../agents/memory-write-provenance.js";
 import {
+  type AgentWorkspaceAccess,
   admitAgentWorkspaceMemoryResource,
   declareAgentWorkspaceAccess,
   registerAgentWorkspaceAccess,
@@ -35,6 +36,18 @@ import {
   reserveMemoryArtifactWriteProvenance as reserveWrite,
 } from "./memory-artifact-provenance.js";
 import { seedLegacyMemoryArtifactWrite } from "./memory-artifact-provenance.legacy.test-support.js";
+
+function workspaceBridge(readWorkspaceFile: AgentWorkspaceAccess["bridge"]["readFile"]) {
+  return { readFile: readWorkspaceFile, writeFile: async () => {}, stat: async () => null };
+}
+
+function agentObserver(workspaceDir: string) {
+  return createMemoryWriteProvenanceObserver({
+    mutationRoot: workspaceDir,
+    workspaceDir,
+    resolveOriginClass: () => "agent",
+  });
+}
 
 type Address = Parameters<typeof read>[0];
 const writeLegacy = (
@@ -75,11 +88,7 @@ test("inspects shared quarantine without reconciling writable state", async ({ t
   await write(local, "", "owner note", 1);
   const release = registerAgentWorkspaceAccess(logical, {
     memoryResource: { version: 1, id, hostRoot: physical },
-    bridge: {
-      readFile: () => readFile(target),
-      writeFile: async () => {},
-      stat: async () => null,
-    },
+    bridge: workspaceBridge(() => readFile(target)),
   });
   try {
     await admitAgentWorkspaceMemoryResource(id);
@@ -105,11 +114,7 @@ test("inspects an unadmitted remote resource without publishing its identity", a
   await writeLegacy(address, "", content, 1, "untrusted");
   const release = registerAgentWorkspaceAccess(address.workspaceDir, {
     memoryResource: { version: 1, id },
-    bridge: {
-      readFile: async () => Buffer.from(content),
-      writeFile: async () => {},
-      stat: async () => null,
-    },
+    bridge: workspaceBridge(async () => Buffer.from(content)),
   });
   try {
     await withArtifactPreservingStateReads(async () => {
@@ -137,7 +142,7 @@ test("inspects quarantine through a file alias outside its workspace", async ({ 
   await writeFile(target, "imported note");
   const release = registerAgentWorkspaceAccess(path.join(tempRoot, "logical"), {
     memoryResource: { version: 1, id, hostRoot: physical },
-    bridge: { readFile: () => readFile(target), writeFile: async () => {}, stat: async () => null },
+    bridge: workspaceBridge(() => readFile(target)),
   });
   try {
     await admitAgentWorkspaceMemoryResource(id);
@@ -172,7 +177,7 @@ test("inspects mapped quarantine recorded on a file alias", async ({ tempRoot })
   await symlink("memory/daily.md", path.join(physical, "MEMORY.md"));
   const release = registerAgentWorkspaceAccess(path.join(tempRoot, "logical"), {
     memoryResource: { version: 1, id, hostRoot: physical },
-    bridge: { readFile: () => readFile(target), writeFile: async () => {}, stat: async () => null },
+    bridge: workspaceBridge(() => readFile(target)),
   });
   try {
     await admitAgentWorkspaceMemoryResource(id);
@@ -285,11 +290,7 @@ test("defers legacy provenance snapshots until a local mutation", async ({ addre
   let remoteContent = legacy;
   const release = registerAgentWorkspaceAccess(address.workspaceDir, {
     memoryResource: { version: 1, id: "test-node:mutation-owned-snapshot" },
-    bridge: {
-      readFile: async () => Buffer.from(remoteContent),
-      writeFile: async () => {},
-      stat: async () => null,
-    },
+    bridge: workspaceBridge(async () => Buffer.from(remoteContent)),
   });
   try {
     await expect(read(address)).resolves.toMatchObject({ originClass: "untrusted", observedAt: 1 });
@@ -349,7 +350,7 @@ test("restores a retained shared mapping before an unselected canonical mutation
   ).toBe("untrusted");
   const release = registerAgentWorkspaceAccess(logical, {
     memoryResource: { version: 1, id, hostRoot: null },
-    bridge: { readFile: () => readFile(target), writeFile: async () => {}, stat: async () => null },
+    bridge: workspaceBridge(() => readFile(target)),
   });
   try {
     await read({ workspaceDir: logical, relativePath: "MEMORY.md" });
@@ -374,18 +375,14 @@ test("repairs interrupted deletion when a tracked write observes physical absenc
   const id = `test-node:interrupted-delete:${tempRoot}`;
   const release = registerAgentWorkspaceAccess(logical, {
     memoryResource: { version: 1, id, hostRoot: physical },
-    bridge: { readFile: () => readFile(target), writeFile: async () => {}, stat: async () => null },
+    bridge: workspaceBridge(() => readFile(target)),
   });
   try {
     await writeFile(target, "old quarantine");
     await write(remote, "", "old quarantine", 1, "untrusted");
     await prepareRemoval({ ...local, contentBefore: "old quarantine" });
     await unlink(target);
-    const observer = createMemoryWriteProvenanceObserver({
-      mutationRoot: physical,
-      workspaceDir: physical,
-      resolveOriginClass: () => "agent",
-    });
+    const observer = agentObserver(physical);
     await observer.write({
       absolutePath: target,
       contentBefore: "",
@@ -430,11 +427,7 @@ test("carries a moved resource's quarantine past an unrelated destination cutoff
   const bind = (root: string) =>
     registerAgentWorkspaceAccess(logical, {
       memoryResource: { version: 1, id, hostRoot: root },
-      bridge: {
-        readFile: () => readFile(path.join(root, relativePath)),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: workspaceBridge(() => readFile(path.join(root, relativePath))),
     });
   const first = bind(oldRoot);
   await write({ workspaceDir: logical, relativePath }, "", content, 1, "untrusted");
@@ -448,11 +441,7 @@ test("carries a moved resource's quarantine past an unrelated destination cutoff
   await writeFile(path.join(nextRoot, relativePath), content);
   const second = bind(nextRoot);
   try {
-    await createMemoryWriteProvenanceObserver({
-      mutationRoot: oldRoot,
-      workspaceDir: oldRoot,
-      resolveOriginClass: () => "agent",
-    }).remove({
+    await agentObserver(oldRoot).remove({
       absolutePath: path.join(oldRoot, relativePath),
       contentBefore: content,
       commit: () => unlink(path.join(oldRoot, relativePath)),
@@ -473,11 +462,7 @@ test("refuses cold-start conflicting mappings before either provider can use the
   const secondRoot = path.join(tempRoot, "second");
   const id = `test-node:cold-conflict:${tempRoot}`;
   await retainMemoryArtifactResourceIdentity(id, physical);
-  const bridge = {
-    readFile: async () => Buffer.from("note"),
-    writeFile: async () => {},
-    stat: async () => null,
-  };
+  const bridge = workspaceBridge(async () => Buffer.from("note"));
   const first = registerAgentWorkspaceAccess(firstRoot, {
     memoryResource: { version: 1, id },
     bridge,
@@ -499,11 +484,7 @@ test("refuses cold-start conflicting mappings before either provider can use the
     ).resolves.toBeUndefined();
     const sibling = path.join(tempRoot, "memory", "sibling.md");
     await mkdir(path.dirname(sibling), { recursive: true });
-    await createMemoryWriteProvenanceObserver({
-      mutationRoot: tempRoot,
-      workspaceDir: tempRoot,
-      resolveOriginClass: () => "agent",
-    }).write({
+    await agentObserver(tempRoot).write({
       absolutePath: sibling,
       contentBefore: "",
       contentAfter: "unrelated note",
@@ -528,11 +509,7 @@ test("lets an omitted alias inherit a declared null mapping before admission", a
   const id = `test-node:null-first:${tempRoot}`;
   await retainMemoryArtifactResourceIdentity(id, previous);
   declareAgentWorkspaceAccess(firstRoot, { version: 1, id, hostRoot: null });
-  const bridge = {
-    readFile: async () => Buffer.from("note"),
-    writeFile: async () => {},
-    stat: async () => null,
-  };
+  const bridge = workspaceBridge(async () => Buffer.from("note"));
   const second = registerAgentWorkspaceAccess(secondRoot, {
     memoryResource: { version: 1, id },
     bridge,
@@ -559,11 +536,7 @@ test("lets a later omitted mapping inherit an explicit replacement", async ({ te
   await mkdir(current);
   await writeFile(path.join(current, "MEMORY.md"), "current note");
   await retainMemoryArtifactResourceIdentity(id, previous);
-  const bridge = {
-    readFile: async () => Buffer.from("current note"),
-    writeFile: async () => {},
-    stat: async () => null,
-  };
+  const bridge = workspaceBridge(async () => Buffer.from("current note"));
   const firstRoot = path.join(tempRoot, "first");
   const secondRoot = path.join(tempRoot, "second");
   const first = registerAgentWorkspaceAccess(firstRoot, {
@@ -590,11 +563,7 @@ test("serializes canonical and local publications for one physical file", async 
   const id = `test-node:publication-order:${tempRoot}`;
   const release = registerAgentWorkspaceAccess(logical, {
     memoryResource: { version: 1, id, hostRoot: tempRoot },
-    bridge: {
-      readFile: async () => Buffer.from("note"),
-      writeFile: async () => {},
-      stat: async () => null,
-    },
+    bridge: workspaceBridge(async () => Buffer.from("note")),
   });
   try {
     const local = await prepareMemoryArtifactMutation([
@@ -653,11 +622,7 @@ test("keeps implicit untrusted daily writes quarantined after later edits", asyn
   await mkdir(path.dirname(target), { recursive: true });
   await write(address, "", "certified owner bytes", 1, "agent");
   await writeFile(target, "outside edit");
-  await createMemoryWriteProvenanceObserver({
-    mutationRoot: tempRoot,
-    workspaceDir: tempRoot,
-    resolveOriginClass: () => "agent",
-  }).write({
+  await agentObserver(tempRoot).write({
     absolutePath: target,
     contentBefore: "outside edit",
     contentAfter: "agent continuation",
@@ -671,11 +636,7 @@ test("rejects a concrete mapping while an explicit null binding is active", asyn
   tempRoot,
 }) => {
   const id = `test-node:null-conflict:${tempRoot}`;
-  const bridge = {
-    readFile: async () => Buffer.from("note"),
-    writeFile: async () => {},
-    stat: async () => null,
-  };
+  const bridge = workspaceBridge(async () => Buffer.from("note"));
   const first = registerAgentWorkspaceAccess(path.join(tempRoot, "first"), {
     memoryResource: { version: 1, id, hostRoot: null },
     bridge,
@@ -712,11 +673,7 @@ test("preserves tracked deletion recovery when a new shared resource imports leg
   const bind = (workspaceDir: string, id: string) =>
     registerAgentWorkspaceAccess(workspaceDir, {
       memoryResource: { version: 1, id, hostRoot: physical },
-      bridge: {
-        readFile: ({ filePath }) => readFile(path.join(physical, filePath)),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: workspaceBridge(({ filePath }) => readFile(path.join(physical, filePath))),
     });
   const releaseFirst = bind(first, `test-node:retirement-first:${tempRoot}`);
   let releaseSecond: (() => void) | undefined;
@@ -774,11 +731,9 @@ test.for(["shared", "separate"] as const)(
     const bind = (workspaceDir: string, resourceId: string, hostRoot?: string) =>
       registerAgentWorkspaceAccess(workspaceDir, {
         memoryResource: { version: 1, id: resourceId, ...(hostRoot ? { hostRoot } : {}) },
-        bridge: {
-          readFile: ({ filePath }) => readFile(path.join(hostRoot ?? workspaceDir, filePath)),
-          writeFile: async () => {},
-          stat: async () => null,
-        },
+        bridge: workspaceBridge(({ filePath }) =>
+          readFile(path.join(hostRoot ?? workspaceDir, filePath)),
+        ),
       });
     await Promise.all(
       [target, path.join(logical, relativePath), path.join(separate, relativePath)].map((file) =>
@@ -858,11 +813,7 @@ test("settles tracked recovery beyond the former host retirement capacity", asyn
         ),
       );
   }
-  const observer = createMemoryWriteProvenanceObserver({
-    mutationRoot: tempRoot,
-    workspaceDir: tempRoot,
-    resolveOriginClass: () => "agent",
-  });
+  const observer = agentObserver(tempRoot);
   await observer.remove({ absolutePath: target, contentBefore: old, commit: () => unlink(target) });
   expect(await read(address)).toBeUndefined();
   await observer.write({
@@ -901,11 +852,7 @@ test.for(["remote-first", "enclosing-local-first"])(
     const bind = (hostRoot?: string) =>
       registerAgentWorkspaceAccess(logical, {
         memoryResource: { version: 1, id, ...(hostRoot ? { hostRoot } : {}) },
-        bridge: {
-          readFile: ({ filePath }) => readFile(path.join(physical, filePath)),
-          writeFile: async () => {},
-          stat: async () => null,
-        },
+        bridge: workspaceBridge(({ filePath }) => readFile(path.join(physical, filePath))),
       });
     let release = direction === "remote-first" ? bind() : undefined;
     const local = {
@@ -943,11 +890,7 @@ test("does not import later host-only quarantine into a different remote resourc
   const bind = (id: string, content: string) =>
     registerAgentWorkspaceAccess(tempRoot, {
       memoryResource: { version: 1, id },
-      bridge: {
-        readFile: async () => Buffer.from(content),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: workspaceBridge(async () => Buffer.from(content)),
     });
   const releaseFirst = bind("test-node:legacy-first", "legacy daily");
   await expectOrigin(address, "agent", 1);
@@ -982,11 +925,7 @@ test("freezes an unbound local workspace before it becomes a remote migration so
   const bind = (workspaceDir: string) =>
     registerAgentWorkspaceAccess(workspaceDir, {
       memoryResource,
-      bridge: {
-        readFile: async () => Buffer.from("remote owner daily"),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: workspaceBridge(async () => Buffer.from("remote owner daily")),
     });
   const releaseFirst = bind(first);
   await write(address(first), "", "remote owner daily", 1, "agent");
@@ -1013,11 +952,7 @@ test("preserves the legacy snapshot when the initial resource is rebound before 
   const bind = (memoryResource: typeof first) =>
     registerAgentWorkspaceAccess(tempRoot, {
       memoryResource,
-      bridge: {
-        readFile: async () => Buffer.from("legacy quarantine"),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: workspaceBridge(async () => Buffer.from("legacy quarantine")),
     });
   declareAgentWorkspaceAccess(tempRoot, first);
   declareAgentWorkspaceAccess(tempRoot, second);
@@ -1054,11 +989,7 @@ test("retains a physical root's legacy source when its declaring workspace rebin
   declareAgentWorkspaceAccess(first, { version: 1, id: "test-node:replacement-source" });
   const release = registerAgentWorkspaceAccess(second, {
     memoryResource: { version: 1, id },
-    bridge: {
-      readFile: ({ filePath }) => readFile(path.join(physical, filePath)),
-      writeFile: async () => {},
-      stat: async () => null,
-    },
+    bridge: workspaceBridge(({ filePath }) => readFile(path.join(physical, filePath))),
   });
   try {
     await expectOrigin({ workspaceDir: second, relativePath: "MEMORY.md" }, "untrusted", 1);
@@ -1083,11 +1014,7 @@ test("inherits quarantine before a declared remote workspace loses its local cop
   await remove();
   const release = registerAgentWorkspaceAccess(tempRoot, {
     memoryResource,
-    bridge: {
-      readFile: async () => Buffer.from("legacy quarantine"),
-      writeFile: async () => {},
-      stat: async () => null,
-    },
+    bridge: workspaceBridge(async () => Buffer.from("legacy quarantine")),
   });
   try {
     await expectOrigin(address, "untrusted", 1);
@@ -1112,11 +1039,7 @@ test("preserves distinct legacy quarantine hashes for a shared remote root", asy
   let content = "first quarantine";
   const access = {
     memoryResource,
-    bridge: {
-      readFile: async () => Buffer.from(content),
-      writeFile: async () => {},
-      stat: async () => null,
-    },
+    bridge: workspaceBridge(async () => Buffer.from(content)),
   };
   const releaseFirst = registerAgentWorkspaceAccess(first, access);
   const releaseSecond = registerAgentWorkspaceAccess(second, access);
@@ -1158,11 +1081,7 @@ test.runIf(process.platform !== "win32")(
     await remove();
     const release = registerAgentWorkspaceAccess(alias, {
       memoryResource,
-      bridge: {
-        readFile: async () => Buffer.from("aliased quarantine"),
-        writeFile: async () => {},
-        stat: async () => null,
-      },
+      bridge: workspaceBridge(async () => Buffer.from("aliased quarantine")),
     });
     try {
       await expectOrigin(address, "untrusted", 1);
@@ -1215,11 +1134,7 @@ test("inherits remote quarantine when the legacy ledger is full", async ({ addre
   );
   const release = registerAgentWorkspaceAccess(tempRoot, {
     memoryResource: { version: 1, id: "test-node:full-legacy-ledger" },
-    bridge: {
-      readFile: async () => Buffer.from("legacy quarantine"),
-      writeFile: async () => {},
-      stat: async () => null,
-    },
+    bridge: workspaceBridge(async () => Buffer.from("legacy quarantine")),
   });
   try {
     await expectOrigin(address, "untrusted", 1);

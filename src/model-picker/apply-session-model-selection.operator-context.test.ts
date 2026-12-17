@@ -38,7 +38,7 @@ function restrictedSelection(options: { empty?: boolean } = {}) {
       expect(params.sessionEntry).toEqual(before);
       expectNoSelectionEffects();
     },
-    run: (kind: "caller" | "profiled" | "unprofiled" | "unbound" | "request" = "caller") => {
+    run: (kind: "caller" | "profiled" | "unprofiled" | "unbound" | "request") => {
       const run = () => applySessionModelSelection(params);
       if (kind === "caller") {
         return withGatewayToolCallerIdentity(

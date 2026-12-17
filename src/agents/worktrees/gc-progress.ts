@@ -88,7 +88,7 @@ export class WorktreeGcProgress {
     error: unknown,
     id?: string,
     source?: "retained-creation",
-  ): void {
+  ): "deferred" | "failed" {
     if (
       stage === "limits" &&
       id &&
@@ -101,7 +101,7 @@ export class WorktreeGcProgress {
         "live-refused",
         `Worktree ${error.blockedByRun.worktreeId} has an active run in pid ${error.blockedByRun.pid}`,
       );
-      return;
+      return "deferred";
     }
     if (
       error instanceof WorktreeBranchMovedError &&
@@ -109,7 +109,7 @@ export class WorktreeGcProgress {
       (stage === "idle" || stage === "limits")
     ) {
       this.protect(stage, id, "branch-moved");
-      return;
+      return "deferred";
     }
     const reason = classifyWorktreeRemovalError(error);
     const outcome =
@@ -119,5 +119,6 @@ export class WorktreeGcProgress {
         ? "deferred"
         : "failed";
     this.record(stage, outcome, `${reason}: ${formatErrorMessage(error)}`, id, source);
+    return outcome;
   }
 }
