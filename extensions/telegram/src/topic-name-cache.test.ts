@@ -55,7 +55,7 @@ describe("topic-name-cache", () => {
       const snapshot = () => readTelegramTopicSnapshot(String(chat.id), scope);
       await snapshot();
       const opened = open.mock.results[0];
-      if (opened?.type !== "return") throw new Error("Missing topic store");
+      if (opened?.type !== "return") { throw new Error("Missing topic store"); }
       const write = vi.spyOn(opened.value, "register");
       const failed = new Error("Write unavailable");
       write.mockRejectedValueOnce(failed);
