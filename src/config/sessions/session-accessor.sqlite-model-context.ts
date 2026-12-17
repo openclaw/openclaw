@@ -454,13 +454,12 @@ function withTranscriptContextSnapshot<T>(
             readCompacted:
               (selection.kind === "messages" || limits !== undefined) &&
               (!fence || (selection.kind === "model" && !through)) &&
-              (!through || (limits && through.rawSeq === version.rawSeq)) &&
               !isMainThread &&
               !isPostgresSqlConnection(database.db)
                 ? () =>
                     readCompactedModelContextNavigation(database, resolved, readRows, {
                       kind: selection.kind,
-                      throughEntryId: through?.entryId,
+                      through,
                       fence,
                     })
                 : undefined,

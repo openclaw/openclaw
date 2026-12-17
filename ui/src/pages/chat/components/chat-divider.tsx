@@ -25,10 +25,16 @@ registerEnglishCatalog(registerChatMessageMetadataEnglish);
 
 export type ChatNoticeProps = {
   item: Extract<ChatItem, { kind: "notice" }>;
+  allowTextRecovery?: boolean;
   onPermissionRetry?: (message: string) => void;
   modelCatalog?: ModelCatalogEntry[];
   presented?: boolean;
-  recovery?: Partial<Pick<ChatThreadProps, "sessionKey">> &
+  recovery?: Partial<
+    Pick<
+      ChatThreadProps,
+      "sessionKey" | "messages" | "connected" | "selectedSession" | "historyState" | "userId"
+    >
+  > &
     Pick<
       ChatThreadProps,
       | "currentAgentId"

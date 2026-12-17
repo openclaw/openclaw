@@ -22,6 +22,12 @@ import {
 } from "./session-model-context-window.js";
 import type { SessionTranscriptContextVersion } from "./session-transcript-context-version.types.js";
 
+export const isModelContextSource = (entry: ContextEntry): boolean =>
+  (entry.type === "model_change" && !isTranscriptArtifactProvider(entry.provider)) ||
+  (entry.type === "message" &&
+    entry.message.role === "assistant" &&
+    !isTranscriptArtifactProvider(entry.message.provider));
+
 export function collectSessionModelContextRequests(entries: ContextEntry[]): ModelContextRequest[] {
   const requests: ModelContextRequest[] = [];
   for (const { entry, placement, beforePromptBoundary } of iterateSessionContextEntries(entries)) {
@@ -152,13 +158,7 @@ export function projectSessionModelContext(
     placements.get(entry) ?? (placedSources.has(entry) ? [] : undefined);
   let contextEntries: SessionTreeEntry[];
   if (limits) {
-    const model = entries.findLast(
-      (entry) =>
-        (entry.type === "model_change" && !isTranscriptArtifactProvider(entry.provider)) ||
-        (entry.type === "message" &&
-          entry.message.role === "assistant" &&
-          !isTranscriptArtifactProvider(entry.message.provider)),
-    );
+    const model = entries.findLast(isModelContextSource);
     const thinking = entries.findLast((entry) => entry.type === "thinking_level_change");
     const detached = entries.flatMap((entry) => {
       const placed = placedPayload(entry);

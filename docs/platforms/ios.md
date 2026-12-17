@@ -189,14 +189,13 @@ To sign in to a model provider, open the model picker and choose **Sign in** or 
 
 The sidebar opens these Gateway pages in the embedded Dashboard. They need a connected `operator.admin` session:
 
-| Sidebar destination | Dashboard path            |
-| ------------------- | ------------------------- |
-| Activity            | `/activity`               |
-| Systems             | `/systems`                |
-| Workboard           | `/workboard`              |
-| Skill Workshop      | `/skills/workshop`        |
-| Instances           | `/settings/devices`       |
-| Dreaming            | `/settings/memory/dreams` |
+| Sidebar destination | Dashboard path      |
+| ------------------- | ------------------- |
+| Activity            | `/activity`         |
+| Systems             | `/systems`          |
+| Workboard           | `/workboard`        |
+| Skill Workshop      | `/skills/workshop`  |
+| Instances           | `/settings/devices` |
 
 If the Gateway answers with a plain-text or JSON HTTP error (for example with `gateway.controlUi.enabled: false`), the app shows **Dashboard unavailable** with the HTTP status and **Reload**. If a page does not support the iOS app, a banner asks you to update the Gateway.
 

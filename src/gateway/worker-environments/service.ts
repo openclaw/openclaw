@@ -450,10 +450,20 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
     credentialBroker.clear();
     options.liveEvents?.clear();
     await step("bundle-transfers", () => options.stopNodeWorkerBundleTransfers?.());
+    const drainAcceptedOperations = () =>
+      step("accepted-operations", async () => {
+        while (activeOperations.size > 0) {
+          await Promise.allSettled(activeOperations);
+        }
+      });
+    const operationsSettled = (async () => {
+      await step("reconciliation", () => reconcileInFlight?.catch(() => {}));
+      await drainAcceptedOperations();
+    })();
     try {
       await step("tunnels", () =>
         joinWorkerTunnelStops([
-          environmentAccess.stopAllTunnels(),
+          environmentAccess.stopAllTunnels(operationsSettled),
           options.nodePortalCarrier?.stopAll(),
         ]),
       );
@@ -464,12 +474,8 @@ export function createWorkerEnvironmentService(options: WorkerEnvironmentService
         failures.push(error);
       }
     } finally {
-      await step("reconciliation", () => reconcileInFlight?.catch(() => {}));
-      await step("accepted-operations", async () => {
-        while (activeOperations.size > 0) {
-          await Promise.allSettled(activeOperations);
-        }
-      });
+      await operationsSettled;
+      await drainAcceptedOperations();
       const cancellations = await step("inference-cancellations", () =>
         Promise.allSettled(inferenceCancellations),
       );
