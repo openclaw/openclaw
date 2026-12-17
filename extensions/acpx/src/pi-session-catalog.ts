@@ -77,7 +77,7 @@ function newestActivePiEntries(entries: Record<string, unknown>[]): Record<strin
     header?.type === "session" && typeof header.version === "number" ? header.version : 1;
   if (version < 2) {
     const newest = entries.toReversed();
-    newest.pop(); // Omit the session header.
+    newest.pop();
     return newest;
   }
   const body = entries.filter(
