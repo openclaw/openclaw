@@ -315,9 +315,17 @@ class Monitor {
         }
       },
       isCurrent: (state) => this.isCurrentParent(state),
-      hasObservationBacking: (parentId, childId) =>
-        options.hasObservationBacking?.(parentId, childId, this.currentChild(childId)?.terminal) ??
-        false,
+      hasObservationBacking: (parentId, childId) => {
+        const child = this.currentChild(childId);
+        // An interrupted worker keeps its resumable claim, but no longer observes its peers.
+        return (
+          options.hasObservationBacking?.(
+            parentId,
+            childId,
+            child?.terminal || child?.settledWithoutCompletion,
+          ) ?? false
+        );
+      },
       isNativeChildThread: (threadId) => this.historyRecovery.isNativeChildThread(threadId),
       readHistory: (assignment, savedTurnIds) =>
         this.historyRecovery.read(
@@ -1820,6 +1828,14 @@ class Monitor {
         (id) => readCodexNativeSubagentRunId(id)?.threadId === childThreadId,
       )
     ) {
+      if (options.nativeParentThreadId && options.agentPath) {
+        this.assignments.observeWorkerPath(
+          state,
+          childThreadId,
+          options.nativeParentThreadId,
+          options.agentPath,
+        );
+      }
       return undefined;
     }
     if (!preparedAssignment && !this.prepareReceiverChild(state, childThreadId)) {

@@ -20,6 +20,7 @@ type Pending = CodexNativeSubagentPendingAssignment;
 
 type Restoration = {
   turnOrder: Map<string, readonly Pending[]>;
+  workerPaths: Map<string, Map<string, string>>;
   custody: AgentHarnessCompletionCustody;
   attempt: number;
   refresh: boolean;
@@ -429,6 +430,22 @@ export class CodexNativeSubagentAssignmentInventory {
     return this.restorations.has(state);
   }
 
+  observeWorkerPath(
+    state: ParentState,
+    childThreadId: string,
+    nativeParentThreadId: string,
+    agentPath: string,
+  ): void {
+    // Nested workers share one root monitor. Only use this evidence when a later
+    // history read verifies the same native parent and the assignment still exists.
+    const paths = this.restorations.get(state)?.workerPaths;
+    if (paths) {
+      const children = paths.get(nativeParentThreadId) ?? new Map<string, string>();
+      children.set(childThreadId, agentPath);
+      paths.set(nativeParentThreadId, children);
+    }
+  }
+
   retire(state: ParentState): void {
     const batch = this.restorations.get(state);
     if (batch) {
@@ -456,6 +473,7 @@ export class CodexNativeSubagentAssignmentInventory {
         attempt: 0,
         refresh: true,
         turnOrder: this.verifiedTurns.get(state) ?? new Map(),
+        workerPaths: new Map(),
         writeRevision: 0,
       };
       this.verifiedTurns.set(state, batch.turnOrder);
@@ -680,10 +698,13 @@ export class CodexNativeSubagentAssignmentInventory {
             continue;
           }
           if (surviving) {
+            const agentPath = batch.workerPaths
+              .get(surviving.nativeParentThreadId)
+              ?.get(childThreadId);
             await this.dependencies.restore(
               state,
               surviving,
-              recovery,
+              agentPath && !recovery.agentPath ? { ...recovery, agentPath } : recovery,
               custody,
               worker,
               registered.get(surviving.runId),

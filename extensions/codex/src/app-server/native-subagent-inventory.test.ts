@@ -2072,6 +2072,47 @@ describe("native pending assignment inventory through registered monitor admissi
     },
   );
 
+  it.each([false, true])(
+    "retries a missing peer after interruption only with independent backing (%s)",
+    async (backed) => {
+      const f = await fixture();
+      const { first, second } = initialAndRecorded(f);
+      const earlier = {
+        ...first,
+        runId: first.runId + ":turn:first-turn",
+        nativeTurnId: "first-turn",
+      };
+      await f.record(earlier);
+      await f.record(second);
+      const client = createClient();
+      const active = threadRead({
+        turnId: second.nativeTurnId,
+        status: "inProgress",
+        threadStatus: "active",
+      });
+      client.setThreadRead("child-thread", active);
+      const parent = await f.register(client);
+      onTestFinished(() => closeAssignment(parent, client));
+      await parent.ready;
+      parent.bindTurn("parent-turn");
+      if (backed) {
+        assert(
+          await retainCodexAppServerLiveThread(client.client, "parent-thread", async () => {}),
+        );
+      }
+      await client.completeTurn({ status: "interrupted", turnId: second.nativeTurnId });
+      expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
+      await parent.unregister();
+      expect(hasCodexAppServerLiveThread(client.client, "parent-thread")).toBe(backed);
+      const read = vi.fn(() => emptyHistory());
+      client.setThreadReadFactory("child-thread", read);
+      await vi.advanceTimersByTimeAsync(7_000);
+      expect(read.mock.calls.length > 0).toBe(backed);
+      expect(f.deliver).not.toHaveBeenCalled();
+      expect(await f.assignments()).toEqual([earlier, second]);
+    },
+  );
+
   it("releases a detached worker without independent observation and leaves both rows recoverable", async () => {
     const { f, client, parent, message, full, later } = await recordedPair();
     expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
@@ -2663,28 +2704,64 @@ describe("native pending assignment inventory through registered monitor admissi
     }
   });
 
-  it("recognizes a final answer when the worker path is learned after release", async () => {
-    const f = await detachedAssignment(false);
-    const client = createClient();
-    client.setThreadRead("child-thread", new Error("history not ready"));
-    const parent = await f.register(client);
-    try {
-      await parent.ready;
-      parent.bindTurn("parent-turn");
-      assert(await retainCodexAppServerLiveThread(client.client, "child-thread", async () => {}));
-      await client.notify(deliveredNativeCompletion());
-      await parent.unregister();
-      client.setThreadRead(
-        "child-thread",
-        finalHistory("child-turn", "The build passed.", { agentPath: "/root/worker" }),
-      );
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(await f.assignments()).toEqual([]);
-      expect(f.deliver).not.toHaveBeenCalled();
-    } finally {
-      await closeAssignment(parent, client);
-    }
-  });
+  it.each(["history after release", "worker start", "start after receipt", "other parent"])(
+    "matches only the saved worker path learned from %s",
+    async (source) => {
+      const f = await detachedAssignment(false);
+      const client = createClient();
+      client.setThreadRead("child-thread", new Error("history not ready"));
+      const parent = await f.register(client);
+      try {
+        await parent.ready;
+        parent.bindTurn("parent-turn");
+        assert(await retainCodexAppServerLiveThread(client.client, "child-thread", async () => {}));
+        if (source === "other parent") {
+          await notifyChildStarted(client, "parent-thread", "other-parent", "/root/other");
+          expect(isCodexAppServerLiveThreadClaimed(client.client, "other-parent")).toBe(true);
+        }
+        if (source === "worker start" || source === "other parent") {
+          await notifyChildStarted(
+            client,
+            source === "other parent" ? "other-parent" : "parent-thread",
+            "child-thread",
+            "/root/worker",
+          );
+        }
+        await client.notify(deliveredNativeCompletion());
+        if (source === "start after receipt") {
+          await notifyChildStarted(client, "parent-thread", "child-thread", "/root/worker");
+        }
+        expect(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(false);
+        await parent.unregister();
+        client.setThreadRead(
+          "child-thread",
+          finalHistory(
+            "child-turn",
+            "The build passed.",
+            source === "history after release" ? { agentPath: "/root/worker" } : undefined,
+          ),
+        );
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(await f.assignments()).toEqual(
+          source === "other parent"
+            ? [
+                {
+                  runId: "codex-thread:other-parent",
+                  childThreadId: "other-parent",
+                  nativeParentThreadId: "parent-thread",
+                  owner: f.historyOwner(),
+                },
+              ]
+            : [],
+        );
+        expect(f.deliver.mock.calls.map(([input]) => input.childSessionKey)).toEqual(
+          source === "other parent" ? ["codex-thread:child-thread"] : [],
+        );
+      } finally {
+        await closeAssignment(parent, client);
+      }
+    },
+  );
 
   it.each([
     "wait",
