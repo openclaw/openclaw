@@ -879,7 +879,7 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
     });
   });
 
-  it("keeps token-file-backed container credentials out of the shared cache across token rotations and file switches", async () => {
+  it("coalesces concurrent embedding batch container lookups while keeping token-file-backed container credentials out of the shared cache", async () => {
     const dir = tempDirs.make("bedrock-container-token-file-");
     const credentialsFile = path.join(dir, "credentials");
     const configFile = path.join(dir, "config");
@@ -929,36 +929,117 @@ describe("Bedrock IMDSv2 recovery and shared caching", () => {
           model: "",
           remote: { baseUrl },
         });
-        await expect(provider.embed("role-a")).resolves.toEqual([0.6, 0.8]);
+        const inputs = Array.from({ length: 20 }, (_, i) => `chunk ${i}`);
+        await expect(provider.embedBatch(inputs)).resolves.toEqual(inputs.map(() => [0.6, 0.8]));
+        expect(containerRequests).toBe(1);
+        expect(requests).toHaveLength(20);
+        for (const req of requests) {
+          expect(req.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_CONTAINER_A\//);
+        }
 
+        requests.length = 0;
         await writeFile(tokenFileA, "container-token-role-b");
-        await expect(provider.embed("role-b")).resolves.toEqual([0.6, 0.8]);
+        await expect(provider.embedBatch(inputs)).resolves.toEqual(inputs.map(() => [0.6, 0.8]));
+        expect(containerRequests).toBe(2);
+        expect(requests).toHaveLength(20);
+        for (const req of requests) {
+          expect(req.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_CONTAINER_B\//);
+        }
 
+        requests.length = 0;
         vi.stubEnv("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", tokenFileB);
         await expect(provider.embed("role-c")).resolves.toEqual([0.6, 0.8]);
-
         expect(containerRequests).toBe(3);
-        expect(requests).toHaveLength(3);
+        expect(requests).toHaveLength(1);
         expect(requests[0]?.authorization).toMatch(
-          /^AWS4-HMAC-SHA256 Credential=TEST_CONTAINER_A\//,
-        );
-        expect(requests[1]?.authorization).toMatch(
-          /^AWS4-HMAC-SHA256 Credential=TEST_CONTAINER_B\//,
-        );
-        expect(requests[2]?.authorization).toMatch(
           /^AWS4-HMAC-SHA256 Credential=TEST_CONTAINER_C\//,
         );
       });
     });
   });
 
-  it("settles truncated HTTP 200 IMDS responses on deadline, clears shared in-flight state, and lets subsequent requests recover", async () => {
+  it("preserves usable short-lived non-EC2 credentials during signing when credential_process becomes temporarily unavailable", async () => {
+    const dir = tempDirs.make("bedrock-short-lived-proc-");
+    const credentialsFile = path.join(dir, "credentials");
+    const configFile = path.join(dir, "config");
+    const flagFile = path.join(dir, "proc-used.txt");
+    const helperScript = path.join(dir, "short-lived-proc.cjs");
+    await Promise.all([
+      writeFile(credentialsFile, ""),
+      writeFile(
+        helperScript,
+        [
+          'const fs = require("node:fs");',
+          `const flag = ${JSON.stringify(flagFile)};`,
+          "if (fs.existsSync(flag)) { process.exit(1); }",
+          'fs.writeFileSync(flag, "used");',
+          "process.stdout.write(JSON.stringify({",
+          "  Version: 1,",
+          '  AccessKeyId: "TEST_SHORT_LIVED",',
+          '  SecretAccessKey: "synthetic-secret-short",',
+          '  SessionToken: "synthetic-session-short",',
+          "  Expiration: new Date(Date.now() + 120_000).toISOString(),",
+          "}));",
+        ].join("\n"),
+      ),
+      writeFile(
+        configFile,
+        `[profile short-lived]\ncredential_process = "${process.execPath.replaceAll("\\", "/")}" "${helperScript.replaceAll("\\", "/")}"\n`,
+      ),
+    ]);
+    useAwsFiles(credentialsFile, configFile);
+    vi.stubEnv("AWS_PROFILE", "short-lived");
+    vi.stubEnv("AWS_REGION", "us-east-1");
+    vi.stubEnv("AWS_EC2_METADATA_DISABLED", "true");
+
+    await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+      const result = await streamSimpleBedrock(
+        bedrockModel({ baseUrl, reasoning: false }),
+        userContext(),
+      ).result();
+      expect(result.stopReason).toBe("stop");
+      expect(result.content).toEqual([{ type: "text", text: "ok" }]);
+      expect(requests).toHaveLength(1);
+      expect(requests[0]?.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=TEST_SHORT_LIVED\//);
+      expect(requests[0]?.securityToken).toBe("synthetic-session-short");
+    });
+  });
+
+  it("recovers cold embedding setup within the same probe when the first IMDS token response is truncated", async () => {
+    await setupEmptyAwsEnv("bedrock-imds-truncated-cold-setup-");
+    const { state, handler } = createImdsV2Server({
+      truncateTokenAttempts: 1,
+      generation: "PROBE_RECOVERED",
+    });
+    await withAwsServer(handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
+      await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
+        const result = await bedrockMemoryEmbeddingProviderAdapter.create({
+          config: {},
+          agentDir: tempDirs.make("bedrock-agent-"),
+          model: "",
+          remote: { baseUrl },
+        });
+        expect(result.provider?.id).toBe("bedrock");
+        await expect(result.provider?.embed("cold truncated recovery")).resolves.toEqual([
+          0.6, 0.8,
+        ]);
+        expect(state.tokenRequests).toBe(2);
+        expect(state.credentialRequests).toBe(1);
+        expect(requests).toHaveLength(1);
+        expect(requests[0]?.authorization).toMatch(
+          /^AWS4-HMAC-SHA256 Credential=TEST_PROBE_RECOVERED\//,
+        );
+      });
+    });
+  });
+
+  it("settles truncated HTTP 200 IMDS responses on deadline, clears shared in-flight state, and lets subsequent or concurrent requests recover", async () => {
     await setupEmptyAwsEnv("bedrock-imds-truncated-probe-");
     const first = createImdsV2Server({ truncateAllTokenRequests: true });
     await withAwsServer(first.handler, "AWS_EC2_METADATA_SERVICE_ENDPOINT", async () => {
       await withBedrockRuntimeHttp2Server(async (baseUrl, requests) => {
         await expect(hasAwsCredentials()).resolves.toBe(false);
-        expect(first.state.tokenRequests).toBe(1);
+        expect(first.state.tokenRequests).toBe(2);
 
         first.state.truncateAllTokenRequests = false;
         const recoveredTurn = await streamSimpleBedrock(

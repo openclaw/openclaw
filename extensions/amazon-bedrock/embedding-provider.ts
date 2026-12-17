@@ -21,6 +21,7 @@ import {
 import {
   bedrockCredentialDefaultProvider,
   probeBedrockAwsCredentials,
+  type BedrockDefaultCredentialProviderLoader,
 } from "./aws-credential-refresh.js";
 
 type BedrockEmbeddingClient = {
@@ -58,8 +59,6 @@ function inferFamily(modelId: string): BedrockEmbeddingFamily {
 }
 
 type AwsSdk = typeof import("@aws-sdk/client-bedrock-runtime");
-type AwsCredentialProvider = typeof import("@aws-sdk/credential-provider-node").defaultProvider;
-type AwsCredentialProviderLoader = () => Promise<AwsCredentialProvider | null>;
 
 const REGION_RE = /bedrock-runtime(?:-fips)?\.([a-z0-9-]+)\./;
 
@@ -259,7 +258,7 @@ function resolveBedrockEmbeddingClient(
 
 export async function hasAwsCredentials(
   env: NodeJS.ProcessEnv = process.env,
-  loadCredentialProvider?: AwsCredentialProviderLoader,
+  loadCredentialProvider?: BedrockDefaultCredentialProviderLoader,
 ): Promise<boolean> {
   if (env.AWS_ACCESS_KEY_ID?.trim() && env.AWS_SECRET_ACCESS_KEY?.trim()) {
     return true;
@@ -267,26 +266,8 @@ export async function hasAwsCredentials(
   if (env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
     return true;
   }
-  if (loadCredentialProvider) {
-    const defaultProvider = await loadCredentialProvider();
-    if (!defaultProvider) {
-      return false;
-    }
-    try {
-      const credentials = await defaultProvider({
-        ignoreCache: true,
-        timeout: 2_000,
-        maxRetries: 0,
-      })();
-      return (
-        typeof credentials.accessKeyId === "string" && credentials.accessKeyId.trim().length > 0
-      );
-    } catch {
-      return false;
-    }
-  }
   try {
-    const credentials = await probeBedrockAwsCredentials();
+    const credentials = await probeBedrockAwsCredentials(loadCredentialProvider);
     return (
       credentials !== null &&
       typeof credentials.accessKeyId === "string" &&
