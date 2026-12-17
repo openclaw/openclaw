@@ -2,6 +2,7 @@ import { unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { assert, expect, it, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { makeUserMessage } from "../../../test/helpers/user-message.js";
 import {
   clearRuntimeConfigSnapshot,
@@ -15,9 +16,12 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
+import * as nodeRuntime from "../../gateway/node-agent-cli-runtime.js";
 import { appendInjectedAssistantMessageToTranscript } from "../../gateway/server-methods/chat-transcript-inject.js";
+import { withScheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { saveMediaBuffer } from "../../media/store.js";
 import type { CliBackendExecuteContextV2 } from "../../plugins/cli-backend.types.js";
+import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -40,19 +44,33 @@ import {
   closePluginTestAdmissions,
   createExecution,
   SUCCESS_RESULT,
+  waitUntilAborted,
 } from "./execute-plugin.test-support.js";
 import { executePreparedCliRun } from "./execute.js";
 import { buildCliCurrentPrompt } from "./prompt-context.js";
 import { loadCliSessionPromptContext, prepareCliSessionHistoryInput } from "./session-history.js";
 
-it.for(
-  (["reply", "direct"] as const).flatMap((entryPoint) =>
+it.for([
+  ...(["reply", "direct"] as const).flatMap((entryPoint) =>
     [false, true].flatMap((partial) =>
-      ["", "Remember this screenshot"].map((caption) => ({ entryPoint, partial, caption })),
+      ["", "Remember this screenshot"].map((caption) => ({
+        entryPoint,
+        partial,
+        caption,
+        dispatch: "after",
+        transport: "plugin",
+      })),
     ),
   ),
-)(
-  "keeps stopped fork images for $entryPoint with partial=$partial and caption=$caption",
+  ...(["plugin", "node", "process"] as const).map((transport) => ({
+    entryPoint: "direct",
+    partial: false,
+    caption: "",
+    dispatch: "before",
+    transport,
+  })),
+])(
+  "keeps only dispatched stopped fork inputs for $entryPoint with partial=$partial and caption=$caption dispatch=$dispatch transport=$transport",
   async (scenario, { onTestFinished }) => {
     const dir = useSessionStoreTempDirs(onTestFinished, "openclaw-stopped-fork-").make();
     const env = captureEnv(["OPENCLAW_STATE_DIR"]);
@@ -94,13 +112,18 @@ it.for(
     const recorder = createUserTurnTranscriptRecorder({
       target: { ...parent, sessionEntry: parentEntry },
       input: {
-        text: scenario.caption,
+        text: scenario.caption || (scenario.transport === "plugin" ? "" : "Do not send this"),
         idempotencyKey: "channel-message:screenshot",
-        media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
-        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+        ...(scenario.transport === "plugin"
+          ? {
+              media: [{ kind: "image" as const, url: `media://inbound/${saved.id}` }],
+              mediaImageLayout: { slots: [{ kind: "inline" as const, factIndex: 0 }] },
+            }
+          : {}),
       },
     });
     await recorder.persistApproved();
+    const controller = new AbortController();
     if (scenario.entryPoint === "direct") {
       const params = makeRunAgentAttemptParams({
         agentDir: path.join(dir, "agent"),
@@ -110,10 +133,88 @@ it.for(
         runId: "stopped",
         userTurnTranscriptRecorder: recorder,
       });
-      buildCommonCommandRunParams(params, {
-        disableTools: false,
-        bootstrapPromptWarningSignaturesSeen: [],
-      }).onExecutionPhase({ phase: "process_spawned" });
+      const { context } = await createExecution({
+        config: {},
+        runId: "stopped",
+        timeoutMs: 60_000,
+        abortSignal: controller.signal,
+      });
+      onTestFinished(closePluginTestAdmissions);
+      Object.assign(
+        context.params,
+        buildCommonCommandRunParams(params, {
+          disableTools: false,
+          bootstrapPromptWarningSignaturesSeen: [],
+        }),
+        { ...parent, sessionTarget: parent, timeoutMs: 60_000 },
+      );
+      context.workspaceDir = dir;
+      context.backendResolved.bundleMcp = false;
+      const reached = createDeferred();
+      const release = createDeferred();
+      const execute = vi.fn((request: CliBackendExecuteContextV2) => {
+        reached.resolve();
+        return (async function* () {
+          await waitUntilAborted(request);
+          yield SUCCESS_RESULT;
+        })();
+      });
+      const submitted = vi.fn();
+      const invokeNode =
+        scenario.transport === "node" ? vi.spyOn(nodeRuntime, "invokeNodeClaudeCliRun") : undefined;
+      onTestFinished(() => invokeNode?.mockRestore());
+      context.executionTarget = { kind: "plugin", execute };
+      if (scenario.transport !== "plugin") {
+        context.params.prompt = "Do not send this";
+        context.executionTarget =
+          scenario.transport === "node"
+            ? { kind: "node", placement: { nodeId: "node-proof" } }
+            : { kind: "process" };
+        context.preparedBackend.prepareCredentialUse = async () => {
+          reached.resolve();
+          await release.promise;
+        };
+        if (scenario.transport === "process") {
+          const supervisor = getProcessSupervisor();
+          const spawn = supervisor.spawn.bind(supervisor);
+          const spy = vi.spyOn(supervisor, "spawn").mockImplementation((input) =>
+            spawn(
+              input.mode === "child"
+                ? {
+                    ...input,
+                    onInputSubmitted: () => {
+                      submitted();
+                      input.onInputSubmitted?.();
+                    },
+                  }
+                : input,
+            ),
+          );
+          onTestFinished(() => spy.mockRestore());
+        }
+      }
+      const run = withScheduledNoticePrompt(
+        params.runId,
+        scenario.dispatch === "before" && scenario.transport === "plugin"
+          ? async () => {
+              reached.resolve();
+              await release.promise;
+            }
+          : undefined,
+        () => executePreparedCliRun(context),
+      ).catch((error: unknown) => error);
+      try {
+        await awaitGateBeforeSettlement(reached.promise, run, "CLI setup settled before Stop");
+      } finally {
+        controller.abort(createAgentRunDirectAbortError("rpc"));
+        release.resolve();
+      }
+      expect(await run).toBeInstanceOf(Error);
+      expect(execute.mock.calls.length > 0).toBe(scenario.dispatch === "after");
+      expect(submitted).not.toHaveBeenCalled();
+      if (invokeNode) {
+        expect(invokeNode).not.toHaveBeenCalled();
+      }
     } else {
       getUserTurnTranscriptAdmissionOwner(recorder)?.observeExecutionPhase?.(
         "stopped",
@@ -136,9 +237,17 @@ it.for(
       });
       assert(result.ok);
     }
-    const controller = new AbortController();
     controller.abort(createAgentRunDirectAbortError("rpc"));
     await settleUserTurnPendingInput(recorder, controller.signal);
+    if (scenario.dispatch === "before") {
+      const transcript = await SessionManager.openAsync(parent);
+      const entry = transcript
+        .getBranch()
+        .find((row) => row.id === recorder.getAdmissionReceipt()?.entryId);
+      assert(entry?.type === "message");
+      expect(entry.message).not.toHaveProperty("openclawAbort");
+      return;
+    }
     const queued = createUserTurnTranscriptRecorder({
       target: { ...parent, sessionEntry: parentEntry },
       input: { text: "Unrelated queued request", idempotencyKey: "queued:user" },

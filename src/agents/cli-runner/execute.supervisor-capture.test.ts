@@ -1094,19 +1094,18 @@ it.for([false, true])(
       { stream: "assistant", text: "Hello", delta: "Hello" },
       { stream: "assistant", text: "Hello world", delta: " world" },
     ]);
-    expect(context.params.onExecutionPhase).toHaveBeenCalledTimes(3);
-    expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(2, {
-      phase: "model_call_started",
-      provider: "claude-cli",
-      model: "model",
-      backend: "claude-cli",
-    });
-    expect(context.params.onExecutionPhase).toHaveBeenNthCalledWith(3, {
-      phase: "assistant_output_started",
-      provider: "claude-cli",
-      model: "model",
-      backend: "claude-cli",
-    });
+    expect(vi.mocked(context.params.onExecutionPhase).mock.calls.map(([info]) => info)).toEqual(
+      [
+        ...(submitted ? ["process_spawned"] : []),
+        "model_call_started",
+        "assistant_output_started",
+      ].map((phase) => ({
+        phase,
+        provider: "claude-cli",
+        model: "model",
+        backend: "claude-cli",
+      })),
+    );
   },
 );
 
