@@ -139,10 +139,10 @@ export function needsParentRefresh(
     }
     return row.swarmGroupId && member?.groupId !== row.swarmGroupId;
   });
-  return Boolean(
+  return (
     removedMember ||
     missingDetail ||
     initialGroupGrowth ||
-    initialUnlistedActiveGroups.size > (observedParent.swarm?.otherActiveGroups ?? 0),
+    initialUnlistedActiveGroups.size > (observedParent.swarm?.otherActiveGroups ?? 0)
   );
 }
