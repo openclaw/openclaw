@@ -46,7 +46,6 @@ import {
 } from "../../../../src/node-host/node-invoke-input.js";
 import { createNodeInvokeProgressWriter } from "../../../../src/node-host/node-invoke-progress.js";
 import type { NodeWorkerBundleInstaller } from "../../../../src/node-host/node-worker-bundle-installer.js";
-import type { NodeWorkerContainerEngine } from "../../../../src/node-host/node-worker-container-engine.js";
 import type { createNodeWorkerSupervisor } from "../../../../src/node-host/node-worker-supervisor.js";
 import type { NodeWorkerWorkspaceRuntime } from "../../../../src/node-host/node-worker-workspace.js";
 import type { OpenClawPluginNodeHostCommandIo } from "../../../../src/plugins/types.node-host.js";
@@ -426,8 +425,6 @@ type WireWorkerHostOptions = {
   root: string;
   label?: string;
   capacity?: number;
-  containerEngine?: NodeWorkerContainerEngine;
-  containerImage?: string;
   workerGatewayUrl?: string;
   password?: string;
   workspaceGatewayUrl?: (frame: NodeInvokeRequestPayload) => string;
@@ -623,8 +620,6 @@ export async function createPairedNodeWorkerHost(
     workspace,
     capacity: options.capacity,
     nativeInferenceSnapshot,
-    ...(options.containerEngine ? { containerEngine: options.containerEngine } : {}),
-    ...(options.containerImage ? { containerImage: options.containerImage } : {}),
     onCapacityChanged: (nextCapacity) => {
       capacity = nextCapacity;
     },

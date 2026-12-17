@@ -1,6 +1,7 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { WorkerProviderError } from "../../plugins/capability-provider.types.js";
+import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
 import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 
 type WorkerInferenceProfile = {
@@ -11,7 +12,7 @@ type WorkerInferenceProfile = {
 export function workerInferencePlacement(
   environment: WorkerInferenceProfile,
 ): "gateway" | "worker" {
-  if (environment.providerId !== DEVICE_WORKER_PROVIDER_ID) {
+  if (normalizeCapabilityProviderId(environment.providerId) !== DEVICE_WORKER_PROVIDER_ID) {
     return "gateway";
   }
   const settings = environment.profileSnapshot.settings;

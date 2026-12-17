@@ -6,13 +6,11 @@ export const BASELINE_REPLY = "CLOUD-MIDTURN-BASELINE";
 export const WORKER_PERMISSION_PROMPT =
   "WORKER-PERMISSION-PROOF: run the requested workspace and exec checks.";
 export const WORKER_PERMISSION_REPLY = "WORKER-PERMISSION-PROOF-OK";
-export const MIDTURN_PROMPT =
-  "CLOUD-MIDTURN-KILL: persist two checkpoints, then stream the final reply.";
-export const CONTEXT_PROMPT =
-  "CLOUD-MIDTURN-CONTEXT: prove the committed checkpoints are in context.";
-export const CONTEXT_REPLY = "CLOUD-MIDTURN-CONTEXT-OK";
-export const VOLATILE_TEXT = "CLOUD-MIDTURN-VOLATILE-PARTIAL";
-export const COMMITTED_MARKERS = [
+const MIDTURN_PROMPT = "CLOUD-MIDTURN-KILL: persist two checkpoints, then stream the final reply.";
+const CONTEXT_PROMPT = "CLOUD-MIDTURN-CONTEXT: prove the committed checkpoints are in context.";
+const CONTEXT_REPLY = "CLOUD-MIDTURN-CONTEXT-OK";
+const VOLATILE_TEXT = "CLOUD-MIDTURN-VOLATILE-PARTIAL";
+const COMMITTED_MARKERS = [
   "CLOUD-MIDTURN-ASSISTANT-1",
   "CLOUD-MIDTURN-TOOL-1",
   "CLOUD-MIDTURN-ASSISTANT-2",
