@@ -85,13 +85,18 @@ function outsideProcessGroup(pid: number, group: number): boolean {
 
 type NativeDiagnostic = Record<string, string | number | boolean | null | undefined>;
 
+function errno(error: unknown): string {
+  return typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    typeof error.code === "string"
+    ? error.code
+    : "unknown";
+}
+
 function createNativeCleanupDiagnostic() {
   const enabled = Boolean(process.env.OPENCLAW_UI_E2E_DIAGNOSTIC_DIR);
   let fields: NativeDiagnostic = {};
-  const errno = (error: unknown) =>
-    typeof error === "object" && error !== null && "code" in error && typeof error.code === "string"
-      ? error.code
-      : "unknown";
   const trace = createServiceChildCleanupTrace(() => fields);
   const record = (phase: string, values: NativeDiagnostic) => {
     if (!enabled) {
