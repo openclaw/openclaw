@@ -197,7 +197,7 @@ function sourceParentLines(text: string): Map<number, string> {
     const line = original.replace(/\r$/u, "");
     if (line.trim()) {
       const indentation = line.length - line.trimStart().length;
-      while (stack.length && stack.at(-1)!.indentation >= indentation) {
+      while ((stack.at(-1)?.indentation ?? -1) >= indentation) {
         stack.pop();
       }
       parents.set(offset, stack.at(-1)?.line ?? "");
@@ -227,8 +227,8 @@ function isSourceCredentialValue(
     return true;
   }
   const mapping =
-    /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=).*[\[{]/u.test(prefix) ||
-    /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=)[ \t]*[\[{][ \t]*$/u.test(parent);
+    /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=).*[[{]/u.test(prefix) ||
+    /^[ \t]*(?:return\b|[A-Za-z_][\w.]*[ \t]*=)[ \t]*[[{][ \t]*$/u.test(parent);
   if (!mapping) {
     return false;
   }
