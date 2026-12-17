@@ -66,6 +66,14 @@ export function resolveGatewaySystemdServiceNameCandidates(profile?: string): st
     : [canonical, legacy];
 }
 
+export function resolveLegacyGatewayProfileUnit(profile?: string): string | undefined {
+  const legacy =
+    normalizeGatewayProfile(profile) && resolveGatewaySystemdServiceNameCandidates(profile)[1];
+  return legacy && !legacy.startsWith(`${NODE_SYSTEMD_SERVICE_NAME}-`)
+    ? `${legacy}.service`
+    : undefined;
+}
+
 export function resolveGatewayWindowsTaskName(profile?: string): string {
   const normalized = normalizeGatewayProfile(profile);
   return normalized ? `${GATEWAY_WINDOWS_TASK_NAME} (${normalized})` : GATEWAY_WINDOWS_TASK_NAME;

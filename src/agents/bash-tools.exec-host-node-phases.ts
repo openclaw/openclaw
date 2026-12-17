@@ -1,5 +1,7 @@
 import crypto from "node:crypto";
+import path from "node:path";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
   SYSTEM_RUN_EXECUTION_CONTEXT_CAPABILITY,
   type SystemRunExecutionContext,
@@ -28,9 +30,11 @@ import {
   resolveAllowAlwaysPatternCoverage,
   type AllowAlwaysPattern,
 } from "../infra/exec-approvals.js";
+import { isWindowsShellWrapperAllowlistBlocked } from "../infra/exec-policy.js";
 import {
   hasPosixShellStartupBeforeInlineCommand,
   isBlockedShellWrapperCommand,
+  resolveShellWrapperTransportArgv,
 } from "../infra/exec-wrapper-resolution.js";
 import { buildNodeShellCommand } from "../infra/node-shell.js";
 import { buildExecRoutingEnv } from "../infra/openclaw-exec-env.js";
@@ -82,6 +86,7 @@ type PreparedNodeRun = {
 type NodeApprovalAnalysis = {
   analysisOk: boolean;
   allowlistSatisfied: boolean;
+  remoteAllowlistSatisfied: boolean;
   durableApprovalSatisfied: boolean;
   nodeApprovalPolicyKnown: boolean;
   nodeSecurity?: ExecSecurity;
@@ -368,6 +373,7 @@ export async function analyzeNodeApprovalRequirement(params: {
     command: string,
     cwd: string | undefined,
     allowlist: ExecAllowlistEntry[] = [],
+    remoteAbsolutePaths = false,
   ) =>
     evaluateShellAllowlistWithAuthorization({
       command,
@@ -376,6 +382,7 @@ export async function analyzeNodeApprovalRequirement(params: {
       cwd,
       env: analysisEnv,
       platform: params.target.platform,
+      remoteAbsolutePaths,
       trustedSafeBinDirs: params.request.trustedSafeBinDirs,
     });
   const baseAllowlistEval = await evaluateCommand(approvalCommand, approvalCwd);
@@ -423,6 +430,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   await addCommandEval(policyCommandEvals, params.request.command, params.request.workdir);
   let analysisOk = baseAllowlistEval.analysisOk;
   let allowlistSatisfied = false;
+  let remoteAllowlistSatisfied = false;
   let durableApprovalSatisfied = false;
   let nodeApprovalsFileKnown = false;
   let obsoleteGeneratedApprovalCount = 0;
@@ -469,6 +477,14 @@ export async function analyzeNodeApprovalRequirement(params: {
         const allowlistEvals = await Promise.all(
           bindingCommandEvals.map(async (entry) => {
             const allowlistEval = await evaluateCommand(entry.command, entry.cwd, allowlist);
+            const allowlistEligible =
+              !preparedShellPayload || entry.command.trim() === preparedShellPayload.trim();
+            const remoteMatch =
+              allowlistEligible &&
+              !allowlistEval.allowlistSatisfied &&
+              params.hostSecurity === "full" &&
+              params.prepared.execPolicy?.security === "allowlist" &&
+              (await evaluateCommand(entry.command, entry.cwd, allowlist, true)).allowlistSatisfied;
             const exactDurableApprovalSatisfied = hasExactCommandDurableExecApproval({
               allowlist,
               commandText: entry.command,
@@ -505,8 +521,8 @@ export async function analyzeNodeApprovalRequirement(params: {
                 expectedPatterns.every((pattern) => matchingEntries.has(pattern));
             }
             return {
-              allowlistEligible:
-                !preparedShellPayload || entry.command.trim() === preparedShellPayload.trim(),
+              allowlistEligible,
+              remoteMatch,
               exactDurableApprovalSatisfied,
               nodeCommandDurableApprovalSatisfied,
               allowlistEval,
@@ -528,9 +544,27 @@ export async function analyzeNodeApprovalRequirement(params: {
         allowlistSatisfied = allowlistEvals.some(
           (entry) => entry.allowlistEligible && entry.allowlistEval.allowlistSatisfied,
         );
+        remoteAllowlistSatisfied = allowlistEvals.some((entry) => entry.remoteMatch);
         analysisOk = allowlistEvals.some((entry) => entry.allowlistEval.analysisOk);
       }
     } catch {}
+  }
+  const transportArgv =
+    resolveShellWrapperTransportArgv(params.prepared.argv) ?? params.prepared.argv;
+  const transportExecutable = normalizeLowercaseStringOrEmpty(
+    path.win32.basename(transportArgv[0]?.trim() ?? ""),
+  );
+  if (
+    isWindowsShellWrapperAllowlistBlocked({
+      security: params.prepared.execPolicy?.security ?? params.hostSecurity,
+      shellWrapperInvocation: preparedShellPayload !== null,
+      isWindows: normalizeLowercaseStringOrEmpty(params.target.platform).startsWith("win"),
+      cmdInvocation: transportExecutable === "cmd.exe" || transportExecutable === "cmd",
+    })
+  ) {
+    analysisOk = false;
+    allowlistSatisfied = false;
+    remoteAllowlistSatisfied = false;
   }
   const [autoReviewSegment] = autoReviewBindingEval.segments;
   const autoReviewArgv =
@@ -564,6 +598,7 @@ export async function analyzeNodeApprovalRequirement(params: {
   return {
     analysisOk,
     allowlistSatisfied,
+    remoteAllowlistSatisfied,
     durableApprovalSatisfied,
     nodeApprovalPolicyKnown: nodeApprovalsFileKnown && params.prepared.execPolicy !== undefined,
     nodeSecurity: params.prepared.execPolicy?.security,

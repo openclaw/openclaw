@@ -31,6 +31,8 @@ import type { ChatHost } from "./chat-send-contract.ts";
 import type { ChatQueueAdmissionResult } from "./composer-queue-persistence.ts";
 import {
   admitChatSubmission,
+  awaitsSteerTranscript,
+  clearConsumedSendStatus,
   retireChatSubmissionDisplay,
   shouldDisplayChatSubmission,
 } from "./history-merge.ts";
@@ -40,7 +42,6 @@ import {
   prepareOutboxPayload,
 } from "./outbox-payloads.ts";
 import { appendChatMessageToCache, readChatMessagesFromCache } from "./session-message-cache.ts";
-import { persistedSteerTargetRunId } from "./stream-causal-boundary.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 export function chatOfflineQueueStorageError(): string {
@@ -178,7 +179,8 @@ export function retireDeliveredQueuedUserTurn(
   const stored = readDeliveredQueuedChatSendForRun(host, runId, scope);
   if (options?.inputConsumed && runId) {
     const remembered = submissions.readDelivered(deliveryKey, owner);
-    if (remembered && !persistedSteerTargetRunId(remembered.message)) {
+    clearConsumedSendStatus(remembered);
+    if (remembered && !awaitsSteerTranscript(remembered.message)) {
       remembered.pending = false;
     }
     if (
@@ -221,6 +223,7 @@ export function retireDeliveredQueuedUserTurn(
     const submission = submissions.retain({
       kind: "delivered",
       deliveryKey,
+      requestOrder: remembered?.kind === "delivered" ? remembered.requestOrder : undefined,
       owner,
       sessionKey: stored.sessionKey ?? scope.sessionKey,
       agentId: stored.agentId,
@@ -229,7 +232,7 @@ export function retireDeliveredQueuedUserTurn(
       message:
         remembered?.kind === "delivered" &&
         remembered.pending &&
-        persistedSteerTargetRunId(remembered.message)
+        awaitsSteerTranscript(remembered.message)
           ? remembered.message
           : message,
     });

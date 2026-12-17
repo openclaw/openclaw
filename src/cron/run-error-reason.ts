@@ -7,6 +7,7 @@ import { resolveFailoverReasonFromError } from "../agents/failover-error.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import { resolveAgentRunErrorLifecycleFields } from "../agents/run-termination.js";
 import { resolveSessionEventTerminalOutcome } from "../auto-reply/reply/session-event-terminal.js";
+import { readOperatorRefusalCause } from "../gateway/operator-refusal.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import type { CronRunErrorClassification } from "./types.js";
 
@@ -69,7 +70,10 @@ export function resolveCronRunErrorReason(
   provider?: string,
   classification?: CronRunErrorClassification,
 ): FailoverReason | undefined {
-  if (classification && classification.kind !== "reason") {
+  if (
+    (classification && classification.kind !== "reason") ||
+    (typeof error === "string" && readOperatorRefusalCause(error))
+  ) {
     return undefined;
   }
   if (classification?.kind === "reason") {

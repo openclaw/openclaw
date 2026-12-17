@@ -487,6 +487,18 @@ export function planCronJobMutation(
         }
       }
     }
+    const sealed = nextJob.operatorSource;
+    if (nextJob.trigger?.once && sealed?.source.kind === "gateway") {
+      const prior = previousJob?.operatorSource;
+      if (sealed.source === options.operatorSource && options.directGatewayCapture !== undefined) {
+        sealed.directGatewayCapture = options.directGatewayCapture;
+      } else if (
+        prior?.directGatewayCapture !== undefined &&
+        isDeepStrictEqual(sealed.source, prior.source)
+      ) {
+        sealed.directGatewayCapture = prior.directGatewayCapture;
+      }
+    }
     if (
       nextJob.schedule.kind === "stream" &&
       !nextJob.streamSandbox &&
@@ -499,11 +511,11 @@ export function planCronJobMutation(
       );
     }
     if (
-      previousJob?.state.scriptOffer &&
-      resolveCronJobConfigRevision({ ...previousJob, enabled: true }) !==
-        resolveCronJobConfigRevision({ ...nextJob, enabled: true })
+      nextJob.state.review?.offer &&
+      nextJob.state.review.configRevision !== resolveCronJobConfigRevision(nextJob)
     ) {
-      delete nextJob.state.scriptOffer;
+      const { offer: _staleOffer, ...review } = nextJob.state.review;
+      nextJob.state.review = review;
     }
     plan.created = !previousJob;
     plan.updated =

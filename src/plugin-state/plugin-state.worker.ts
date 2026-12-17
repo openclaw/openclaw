@@ -1,10 +1,14 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { requestSessionEntriesCurrentAdmission } from "../config/sessions/session-entry-current-admission.worker.js";
 import { getDatabaseEngineInput } from "../infra/database-engine/context.js";
 import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { runSqliteReadSnapshotSync } from "../infra/sqlite-transaction.js";
-import type { SqliteWorkerCommand } from "../infra/sqlite-worker-contract.js";
+import {
+  SQLITE_WORKER_MAX_MESSAGE_BYTES,
+  type SqliteWorkerCommand,
+} from "../infra/sqlite-worker-contract.js";
 import { captureOpenClawStateDatabaseReadAdmission } from "../state/openclaw-state-db-cache.js";
 import type {
   OpenClawStateDatabase,
@@ -30,12 +34,14 @@ import {
 } from "./plugin-state-store.database.js";
 import { registerPluginStateSequencedJournalEntryInDatabase } from "./plugin-state-store.journal.js";
 import {
+  createPluginStateError,
   deletePluginStateEntry,
   lookupPluginStateEntry,
   countLivePluginStateNamespaceEntries,
   getPluginStateKysely,
   PLUGIN_STATE_NAMESPACE_MAX_ROWS,
   pluginStateNamespaceRowBytes,
+  selectLivePluginStateRows,
   type PluginStateDatabase,
   type PluginStateReadRow,
 } from "./plugin-state-store.kernel.js";
@@ -54,6 +60,7 @@ import {
 import { replacePluginStateNamespace } from "./plugin-state-store.replacement.worker.js";
 import { registerPluginStateEntry } from "./plugin-state-store.retention.js";
 import type {
+  PluginStateEntry,
   PluginStateOperationDefinitions,
   PluginStateOperationHandler,
 } from "./plugin-state-store.types.js";
@@ -68,6 +75,35 @@ import {
   clearRuntimeHealthEntries,
   hasRuntimeHealthEntriesToClear,
 } from "./runtime-health-store.kernel.js";
+
+function listBoundedPluginStateEntries(
+  store: PluginStateDatabase,
+  scope: { pluginId: string; namespace: string },
+): PluginStateEntry<unknown>[] {
+  const params = { ...scope, now: Date.now() };
+  return runSqliteReadSnapshotSync(store.db, () => {
+    const [size] = executeSqliteQuerySync(
+      store.db,
+      selectLivePluginStateRows(store.db, params).select((eb) => [
+        eb.fn.countAll<number>().as("row_count"),
+        eb.fn.sum<number | null>(eb.fn("octet_length", ["entry_key"])).as("key_bytes"),
+        eb.fn.sum<number | null>(eb.fn("octet_length", ["value_json"])).as("value_bytes"),
+      ]),
+    ).rows;
+    const bytes =
+      128 * (size?.row_count ?? 0) + 2 * ((size?.key_bytes ?? 0) + (size?.value_bytes ?? 0));
+    if (bytes > SQLITE_WORKER_MAX_MESSAGE_BYTES) {
+      throw createPluginStateError({
+        code: "PLUGIN_STATE_LIMIT_EXCEEDED",
+        operation: "entries",
+        path: store.path,
+        message:
+          "Plugin state entries exceed the worker read limit. Read a bounded key range instead.",
+      });
+    }
+    return listPluginStateEntries(store, params);
+  });
+}
 
 function loadPluginStateNamespaceRows(
   store: PluginStateDatabase,
@@ -129,7 +165,10 @@ export function readPluginStateCommand(
           ),
         };
       case "pluginState.entries":
-        return { type: command.type, result: ok(listPluginStateEntries(store, command.input)) };
+        return {
+          type: command.type,
+          result: ok(listBoundedPluginStateEntries(store, command.input)),
+        };
       case "pluginState.entriesInKeyRange":
         return {
           type: command.type,
@@ -189,7 +228,7 @@ function operationHandlerKey(
 }
 
 export async function preparePluginStateOperation(input: PluginStateOperationInput): Promise<void> {
-  if ("deleteKeys" in input) {
+  if (!("module" in input)) {
     return;
   }
   const key = operationHandlerKey(input);
@@ -261,15 +300,31 @@ export function executePluginStateCommand(
     try {
       const operationInput = command.input;
       const handler: PluginStateOperationHandler<PluginStateOperationDefinitions> | undefined =
-        "deleteKeys" in operationInput
-          ? (_command, tx) => {
+        "module" in operationInput
+          ? operationHandlers.get(operationHandlerKey(operationInput))
+          : ({ type, input }, tx) => {
+              if (type === "patchEntries") {
+                if (!isRecord(input) || !Array.isArray(input.keys) || !isRecord(input.fields)) {
+                  throw new Error("Invalid plugin state patch");
+                }
+                for (const key of input.keys) {
+                  if (typeof key !== "string") {
+                    throw new Error("Invalid plugin state key");
+                  }
+                  const row = tx.lookup(0, key);
+                  if (!isRecord(row)) {
+                    throw new Error("Plugin state entry to patch is missing or is not an object");
+                  }
+                  tx.set(0, key, { ...row, ...input.fields });
+                }
+                return;
+              }
               for (const key of operationInput.deleteKeys) {
                 for (const index of operationInput.writeStores) {
                   tx.delete(index, key);
                 }
               }
-            }
-          : operationHandlers.get(operationHandlerKey(operationInput));
+            };
       if (!handler) {
         throw new Error("Plugin state operation was not prepared");
       }

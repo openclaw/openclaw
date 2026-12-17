@@ -28,6 +28,11 @@ export type CompactionAccountingTarget = Readonly<
     Pick<InternalSessionEntry, "lifecycleRevision" | "activeWriterRunId">
 >;
 
+export type ReadOverflowSystemPrompt = (
+  model: Pick<Model, "provider" | "id" | "api" | "baseUrl">,
+  authProfileId?: string,
+) => string | undefined;
+
 export type EmbeddedContextAccountingEvent = Readonly<
   | { kind: "compaction"; tokensAfter: number | undefined }
   | { kind: "request"; contextTokens: number }
@@ -48,7 +53,6 @@ export type CompactionAccountingFact = Readonly<
 >;
 
 export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
-  /** Host-only reservation for a primary model recovery probe. */
   releaseUnstartedProbe?: () => void;
   beforeRecoveryCompaction?: (context: {
     sessionId: string;
@@ -57,6 +61,7 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
     authProfileId?: string;
     authProfileIdSource: "auto" | "user";
     contextTokenBudget: number;
+    signal?: AbortSignal;
   }) => Promise<string>;
   disableCompactionRecovery?: true;
   onMemoryFlushModelProgress?: () => void;
@@ -71,7 +76,10 @@ export type RunEmbeddedAgentInternalParams = RunEmbeddedAgentParams & {
   disableToolSearch?: true;
   sessionReadScopeKey?: string;
   requestedRouteResolution?: ModelFallbackRouteResolution;
-  onCompactionRequestBudget?: (budget: CompactionRequestBudget | undefined) => void;
+  onCompactionRequestBudget?: (
+    budget: CompactionRequestBudget | undefined,
+    readOverflowSystemPrompt?: ReadOverflowSystemPrompt,
+  ) => void;
   onCompactionAccounting?: (fact: CompactionAccountingFact | undefined) => void;
   onContextAccountingEvent?: (event: EmbeddedContextAccountingEvent) => void;
   onSuccessfulAuthBinding?: (binding: AgentExecutionAuthBinding) => void;
@@ -109,6 +117,7 @@ export type EmbeddedRunAttemptInternalParams<
     | "runCleanupSettlement"
     | "joinObservation"
     | "onMemoryFlushModelProgress"
+    | "beforeRecoveryCompaction"
   > & {
     resumeAfterEngineCompaction?: true;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];

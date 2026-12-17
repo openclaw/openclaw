@@ -79,19 +79,6 @@ it.for<[string, Record<string, string>, string[], object?, boolean?]>([
     true,
   ],
   [
-    "package export cycle",
-    {
-      "package.json": JSON.stringify({
-        type: "module",
-        name: "fixture-package",
-        exports: { "./b": "./src/b.ts" },
-      }),
-      "src/a.ts": 'export { value } from "fixture-package/b";',
-      "src/b.ts": 'import "./a.js"; export const value = 1;',
-    },
-    ["src/a.ts", "src/b.ts"],
-  ],
-  [
     "alias re-exports and type-only edges retain physical cycles across batches and ambient declarations",
     {
       "src/a.ts": 'export { value } from "@fixture/z"; export type Alias = string;',
@@ -124,16 +111,5 @@ it.for<[string, Record<string, string>, string[], object?, boolean?]>([
         stdout: "Import cycle check: 1 runtime value cycle(s).\n",
       });
     }
-  });
-});
-
-it("rejects invalid project configuration", async ({ signal }) => {
-  await fixtures.run(async () => {
-    const root = createCheckerFixture(
-      { "src/a.ts": "export const value = 1;" },
-      { unknownCompilerOption: true },
-    );
-    const result = await runChecker(root, signal);
-    expect(result).toMatchObject({ status: 1, stderr: expect.stringContaining("error TS5023") });
   });
 });

@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { writeFile, readFile, rm } from "node:fs/promises";
 import path from "node:path";
+import type { OpenClawPluginApi } from "openclaw/plugin-sdk/plugin-entry";
 import { Check } from "typebox/value";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { contract } from "./contract.js";
 import { SqliteIdentityStore } from "./identity-store.js";
 import { createKnowledgeService } from "./service.js";
@@ -21,10 +22,10 @@ import {
 
 const tempDirs = useTestTempDirs();
 
-async function foundation() {
+async function foundation(extra = {}) {
   const base = tempDirs.make("knowledge-write-");
   const { root, config } = await createVault(base);
-  const api = apiFor(base, config);
+  const api = apiFor(base, config, { extra });
   const owner = toolContext(api);
   const f: any = {
     root,
@@ -225,6 +226,80 @@ it("correction is one logical batch preserving originals, evidence, provenance, 
     (await restored.record_detail({ id: old!.id, includeMetadata: true }, f.owner)).record!
       .metadata!.superseded_by,
   ).toBe(receipt.id);
+});
+
+it("serves only the corrected claim to a new memory reader while preserving the original in history", async () => {
+  const registerMemoryCapability = vi.fn<OpenClawPluginApi["registerMemoryCapability"]>();
+  const onDispose = vi.fn<(dispose: () => Promise<void> | void) => void>();
+  const f = await foundation({ registerMemoryCapability, lifecycle: { onDispose } });
+  const original = await f.service.create_claim(f.claim(), f.owner);
+  const input = correction(f, original);
+  const { evidence } = await f.service.attach(
+    {
+      requestId: randomUUID(),
+      filename: "follow-up.txt",
+      mediaType: "text/plain",
+      attribution: "Alex's follow-up",
+      offset: 0,
+      final: true,
+      data: Buffer.from(input.replacement.body).toString("base64"),
+    },
+    f.owner,
+  );
+  const corrected = await f.service.correct(
+    {
+      ...input,
+      replacement: { ...input.replacement, attribution: "Alex's follow-up", evidence: [evidence] },
+    },
+    f.owner,
+  );
+  await onDispose.mock.lastCall![0]();
+
+  const restored = createKnowledgeService(f.api);
+  try {
+    const runtime = registerMemoryCapability.mock.lastCall![0].providerRuntime!;
+    const { provider } = await runtime.open({
+      cfg: {},
+      agentId: "main",
+      context: {
+        authority: {
+          kind: "session",
+          sessionKey: "agent:main:new",
+          sessionId: randomUUID(),
+          sandboxed: false,
+          audience: { kind: "owner-private", agentId: "main" },
+        },
+        assertCurrent() {},
+      },
+    });
+    expect(provider).toBeTruthy();
+    try {
+      const { hits } = await provider!.search({ query: "option" });
+      expect(hits.map((hit) => hit.reference.id)).toEqual([corrected.id]);
+      await expect(provider!.get({ reference: hits[0]!.reference })).resolves.toMatchObject({
+        status: "ok",
+        text: expect.stringContaining("Alex actually chose option C."),
+      });
+      await expect(
+        provider!.get({ reference: { providerId: "knowledge", id: original.id } }),
+      ).resolves.toMatchObject({ status: "not_found" });
+      const { record } = await restored.record_detail(
+        { id: original.id, includeMetadata: true },
+        f.owner,
+      );
+      expect(record).toMatchObject({
+        lifecycle: "superseded",
+        body: expect.stringContaining("Alex chose option B."),
+        metadata: { superseded_by: corrected.id },
+      });
+      const history = await restored.history({ id: original.id }, f.owner);
+      expect(history.mutations.map((entry) => entry.requestId)).toContain(input.requestId);
+    } finally {
+      await provider?.close();
+    }
+  } finally {
+    await onDispose.mock.lastCall![0]();
+  }
 });
 
 for (const stage of [

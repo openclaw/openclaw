@@ -158,6 +158,17 @@ export class TranscriptReadingPosition {
       const rangeSize = range.endIndex - range.startIndex + 1;
       if (endIndex - startIndex + 1 <= 2 * rangeSize) {
         readerRange = { ...range, startIndex, endIndex };
+      } else if (
+        range.startIndex === 0 &&
+        anchor.index === 0 &&
+        anchor.logical === 0 &&
+        element.scrollTop === 0
+      ) {
+        readerRange = {
+          ...range,
+          startIndex: index,
+          endIndex: Math.min(range.count - 1, index + rangeSize - 1),
+        };
       } else {
         retainAnchor = anchor.rowKey;
       }
@@ -543,7 +554,9 @@ export class TranscriptReadingPosition {
   }
 
   onScroll(): void {
-    const own = this.host.scrollElement?.scrollTop === this.writtenOffset;
+    const offset = this.host.scrollElement?.scrollTop;
+    const own =
+      offset === this.writtenOffset || offset === this.host.offsetState.maintenanceScrollOffset;
     this.writtenOffset = null;
     this.reconcile();
     this.settle();

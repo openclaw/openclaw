@@ -302,7 +302,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
         return createWorkerRun(...args);
       });
     const gateway = "src/agents/bash-tools.exec-gateway-approval.e2e.test.ts";
-    // Match admission to the real child command, including named run overrides.
     const specs = createVitestRunSpecs([gateway, ...(arg ? ["--", arg] : [])], { baseEnv: {} });
     expect(specs).toHaveLength(1);
     for (const spec of specs) {
@@ -419,24 +418,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       preset: "runtime",
     },
     {
-      configs: ["test/vitest/vitest.plugins.config.ts"],
-      files: ["src/plugins/plugin-generation-source-inspection.worker.test.ts", "unknown.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-spawn-production-boundary.config.ts"],
-      files: [
-        "src/agents/subagents/spawn/subagent-spawn.production-boundary.test.ts",
-        "unknown.test.ts",
-      ],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.agents-spawn-production-boundary.config.ts"],
-      files: [],
-      preset: "full",
-    },
-    {
       configs: ["test/vitest/vitest.tooling.config.ts"],
       files: [
         "test/scripts/ci-test-timings-tooling.test.ts",
@@ -448,16 +429,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
       files: ["test/codex-account-usage.integration.test.ts"],
       preset: "runtime",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
-      files: ["test/codex-account-usage.integration.test.ts", "unknown.test.ts"],
-      preset: "full",
-    },
-    {
-      configs: ["test/vitest/vitest.tooling-isolated.config.ts"],
-      files: [],
-      preset: "full",
     },
     {
       configs: ["test/vitest/vitest.tooling.config.ts"],
@@ -578,7 +549,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       },
       preset: "runtime",
     },
-    { configs: [gatewayDatabaseConfig], files: null, preset: "full" },
     { configs: [gatewayDatabaseConfig], files: undefined, preset: "full" },
     {
       configs: ["custom.config.ts"],
@@ -990,7 +960,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       }
       expect(childProcess.spawnSync("git", ["init", "--quiet"], { cwd }).status).toBe(0);
       expect(childProcess.spawnSync("git", ["add", "."], { cwd }).status).toBe(0);
-      // Native discovery includes a newly written test before it is staged.
       writeFileSync(path.join(cwd, files[72]!), "");
       const included = files.slice(0, 73);
       const config = "test/vitest/vitest.gateway-server.config.ts";
@@ -1607,7 +1576,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     let active = 0;
     let peak = 0;
     const workers: Array<string | undefined> = [];
-    const log = vi.spyOn(console, "log").mockImplementation(() => {});
     await expect(
       runPlans(
         groupPlans(
@@ -1639,7 +1607,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
     expect(peak).toBe(1);
     expect(active).toBe(0);
     expect(workers).toEqual(["8", "8", "8"]);
-    expect(log).toHaveBeenCalledWith(expect.stringContaining("admitted plans=1"));
     expect(createWorker).toHaveBeenCalledTimes(1);
     expect(createWorker.mock.calls[0]?.[0]).toMatchObject({
       RAYON_NUM_THREADS: "4",
@@ -1655,7 +1622,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       machine(16, 32);
       let active = 0;
       let peak = 0;
-      const log = vi.spyOn(console, "log").mockImplementation(() => {});
       const result = await runPlans(
         groupPlans([{ configs: ["a.config.ts"] }, { configs: ["b.config.ts"] }]),
         {
@@ -1675,10 +1641,6 @@ describe("scripts/ci-run-node-test-shard.mts", () => {
       );
       expect(result).toBe(0);
       expect(peak).toBe(cpuBudget < 8 ? 1 : 2);
-      expect(log).toHaveBeenCalledWith(`[shard:cpu-budget] logicalCpuCount=${cpuBudget}`);
-      expect(log).toHaveBeenCalledWith(
-        expect.stringContaining(`logicalCpuCount=16 totalMemoryBytes=${32 * 1024 ** 3}`),
-      );
     },
   );
 

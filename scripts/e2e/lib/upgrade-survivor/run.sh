@@ -83,7 +83,9 @@ chmod 700 "$RUNTIME_ROOT"
 export TMPDIR="${OPENCLAW_UPGRADE_SURVIVOR_TMPDIR:-$RUNTIME_ROOT/tmp}"
 export OPENCLAW_TEST_STATE_TMPDIR="${OPENCLAW_UPGRADE_SURVIVOR_TEST_STATE_TMPDIR:-$RUNTIME_ROOT/state-tmp}"
 mkdir -p "$TMPDIR" "$OPENCLAW_TEST_STATE_TMPDIR"
-if [ "$WORKER_CELL" = "1" ] || [ "$SCENARIO" = "dreaming-cron-doctor" ]; then
+if [ "$SCENARIO" = "cron-scheduled-authority" ]; then
+  export OPENCLAW_SKIP_CRON=1
+elif [ "$WORKER_CELL" = "1" ] || [ "$SCENARIO" = "dreaming-cron-doctor" ]; then
   export XDG_CACHE_HOME="$RUNTIME_ROOT/xdg-cache"
   export OPENCLAW_SKIP_CRON=1
   export OPENCLAW_SKIP_STARTUP_MODEL_PREWARM=1
@@ -714,7 +716,7 @@ configure_clawhub_fixture() {
   unset OPENCLAW_CLAWHUB_URL CLAWHUB_URL
   [ -z "${OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR:-}" ] && return 0
   local stage="${1:-candidate}" manifest="$OPENCLAW_PREPUBLISH_PLUGIN_REGISTRY_DIR/prepublish-plugin-registry.json"
-  local fixture_root="$ARTIFACT_ROOT/clawhub-fixture" port_file log_file port=0
+  local fixture_root="$ARTIFACT_ROOT/clawhub-fixture" port_file log_file port=0 published_manifest=""
   port_file="$fixture_root/port"
   log_file="$fixture_root/$stage-server.log"
   if [ -n "$clawhub_fixture_pid" ]; then
@@ -741,11 +743,13 @@ fs.writeFileSync(manifest, `${JSON.stringify({ packages: [{
   sha256: createHash("sha256").update(fs.readFileSync(archive)).digest("hex"),
 }] }, null, 2)}\n`);
 NODE
+  elif [ -n "$baseline_plugin_tarball" ]; then
+    published_manifest="$(dirname "$baseline_plugin_tarball")/clawhub-baseline.json"
   fi
   mkdir -p "$fixture_root" && rm -f "$port_file"
   node "${OPENCLAW_UPGRADE_SURVIVOR_CLAWHUB_FIXTURE_SERVER:-scripts/e2e/lib/clawhub-fixture-server.cjs}" \
     prepublish-artifacts "$port_file" \
-    "$manifest" "$port" >"$log_file" 2>&1 &
+    "$manifest" "$port" "$published_manifest" >"$log_file" 2>&1 &
   clawhub_fixture_pid="$!"
   wait_for_fixture_port "$clawhub_fixture_pid" "$port_file" "$log_file" "ClawHub fixture"
   export OPENCLAW_CLAWHUB_URL="http://127.0.0.1:$(cat "$port_file")"
@@ -1858,6 +1862,8 @@ update_candidate() {
     CURRENT_PHASE="recovery-update-command"
   fi
   update_outcome="failed"
+  local command_started="$SECONDS"
+  echo "==> upgrade-survivor:package-update-command launch attempted"
   if [ "$SCENARIO" = "recovery-cleanup" ]; then
 
     openclaw_e2e_maybe_timeout "$COMMAND_TIMEOUT" node scripts/e2e/lib/plugin-lifecycle-matrix/measure.mjs \
@@ -1873,6 +1879,7 @@ update_candidate() {
   fi
 
 
+  echo "==> upgrade-survivor:package-update-command wrapper-exit=$update_status elapsed=$((SECONDS - command_started))s"
   installed_version="$(read_installed_version)" || installed_version=""
   update_exit_code="$update_status"
   if [ "$verify_restart" != 1 ] && [ "$update_status" -eq 0 ] && [ -s "$update_json" ] && has_pending_update_activation "$update_json"; then

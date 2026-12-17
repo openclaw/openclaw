@@ -5,32 +5,8 @@ import XCTest
 
 @MainActor
 final class ChatWorkingLabelRenderingTests: XCTestCase {
-    private struct Transport: OpenClawChatTransport {
-        func requestHistory(sessionKey: String) async throws -> OpenClawChatHistoryPayload {
-            .init(sessionKey: sessionKey, sessionId: nil, messages: [], thinkingLevel: nil)
-        }
-
-        func sendMessage(
-            sessionKey _: String,
-            message _: String,
-            thinking _: String,
-            idempotencyKey: String,
-            attachments _: [OpenClawChatAttachmentPayload]) async throws -> OpenClawChatSendResponse
-        {
-            .init(runId: idempotencyKey, status: "started")
-        }
-
-        func requestHealth(timeoutMs _: Int) async throws -> Bool {
-            true
-        }
-
-        func events() -> AsyncStream<OpenClawChatTransportEvent> {
-            AsyncStream { $0.finish() }
-        }
-    }
-
-    func testWorkingLabelShimmerStopsWhenAnswerClearsLabel() async throws {
-        let model = OpenClawChatViewModel(sessionKey: "main", transport: Transport())
+    func testWorkingLabelShimmerStopsWhenAnswerBegins() async throws {
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: ToolResultIngestionTransport())
         let host = UIHostingController(rootView: OpenClawChatView(
             viewModel: model, loadsOnAppear: false, showsAssistantAvatars: false, showsComposer: false))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -77,9 +53,9 @@ final class ChatWorkingLabelRenderingTests: XCTestCase {
         XCTAssertTrue(model.hasBlockingRunActivity)
         XCTAssertNotNil(model.liveUsageRunID)
         XCTAssertNil(model.runWorkingLabel)
-        try await checkSweeps(0, name: "Answer text clears the working label")
+        try await checkSweeps(0, name: "Working under the answer does not start a second animation")
         try await Task.sleep(for: .seconds(1))
-        self.attach(window, name: "Answer without working label")
+        self.attach(window, name: "Working below the streaming answer")
 
         try await send(#"{"runId":"r","sessionKey":"main","state":"aborted"}"#)
         XCTAssertFalse(model.hasBlockingRunActivity)

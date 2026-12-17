@@ -1,4 +1,3 @@
-// Shared receipt evidence helpers and admitted webhook proof for the real QA Gateway.
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -255,8 +254,6 @@ export function createMappedWebhookProof(hookToken: string) {
     ) {
       throw new Error(`mapped webhook admission returned HTTP ${response.status}`);
     }
-    // The HTTP dispatch id differs from the inner admitted run id. One POST
-    // at a time binds the new context without guessing from either id.
     const row = await waitFor("one admitted webhook context", () => {
       const added = readExecutionContexts(gateway).filter(
         (candidate) => !before.has(candidate.execution_id),
@@ -271,8 +268,6 @@ export function createMappedWebhookProof(hookToken: string) {
       throw new Error("persisted webhook context did not match the execution identity contract");
     }
     requireWebhookContext(persistedContext);
-    // Hooks invoke the isolated runner directly; only scheduled cron owns task rows.
-    // Observe the admitted runner's terminal event before inspection or replacement.
     const completed = (await gateway.call(
       "agent.wait",
       { runId: row.run_id, timeoutMs: 30_000 },

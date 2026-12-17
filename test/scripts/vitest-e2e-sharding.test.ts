@@ -92,8 +92,6 @@ it("balances the measured tail while retaining every discovered file exactly onc
   }
   timings["test/deleted.e2e.test.ts"] = 900;
   const shards = await gatewayShards(files, 2);
-  // The unmeasured file inherits 60 seconds from the discovered 120s/200-byte
-  // sample. Equal file-count hashing cannot enforce this 100s/80s split.
   expect(shards).toEqual([[files[0]], [files[2], files[1]]]);
   expect(await gatewayShards(files.toReversed(), 2)).toEqual(shards);
 });

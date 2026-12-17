@@ -18,9 +18,11 @@ import {
   readSqliteDatabaseAdmissions,
   SqliteDatabaseAdmissionRegistry,
 } from "./sqlite-database-admission-record.js";
+import { withWorkerRoleName } from "./worker-diagnostic-script.js";
 import { serveWorkerMemorySamples } from "./worker-memory.js";
 import { encodeNativeWorkerFailure } from "./worker-native-error.js";
 import type { NativeWorkerReply, NativeWorkerRequest } from "./worker-native-lifecycle.types.js";
+import { drainWorkerRoutes } from "./worker-route-drain.js";
 import { WORKER_TASK_PORT_MESSAGE } from "./worker-task-transport.js";
 
 if (!isRecord(workerData) || !(workerData.port instanceof MessagePort)) {
@@ -174,14 +176,16 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
       childData = { ...options.workerData, [descriptor.workerDataKey]: resourcePorts.port2 };
       workerTransfers = [...request.transferList, resourcePorts.port2];
     }
+    const filename =
+      request.filename.kind === "url" ? new URL(request.filename.value) : request.filename.value;
     worker = new Worker(
-      request.filename.kind === "url" ? new URL(request.filename.value) : request.filename.value,
-      {
+      filename,
+      withWorkerRoleName(filename, {
         ...options,
         env: shareEnvironment ? SHARE_ENV : environment,
         workerData: childData,
         transferList: workerTransfers,
-      },
+      }),
     );
   } catch (error) {
     resourcePorts?.port1.close();
@@ -219,6 +223,7 @@ function create(request: Extract<NativeWorkerRequest, { type: "create" }>): void
     taskPort?.close();
     void (async () => {
       await nextTurn();
+      await drainWorkerRoutes();
       lifetime.nativeJoined = { code };
       if (lifetime.resource) {
         send({ type: "execution-exit", id, code });

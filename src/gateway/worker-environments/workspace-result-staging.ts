@@ -160,20 +160,27 @@ export async function hasWorkerWorkspaceResultRef(params: {
   throw new Error((result.stderr || result.stdout || "git show-ref failed").trim());
 }
 
+type StageWorkerWorkspaceResultParams = WorkspaceStageInputSource<string> & {
+  root: string;
+  stagingRoot: string;
+  stagedResultRef: string;
+  buildCacheInputs?: string[];
+  assertCurrent?: SessionSourceAssertion;
+  workerAuthority?: WorktreeWorkerAuthority;
+  gitHistory?: WorkerWorkspaceGitHistory;
+  gitPackPath?: string;
+  parentCommit?: string;
+  blobsOnly?: true;
+};
 async function stageWorkerWorkspaceResult(
-  params: WorkspaceStageInputSource<string> & {
-    root: string;
-    stagingRoot: string;
-    stagedResultRef: string;
-    buildCacheInputs?: string[];
-    assertCurrent?: SessionSourceAssertion;
-    workerAuthority?: WorktreeWorkerAuthority;
-    gitHistory?: WorkerWorkspaceGitHistory;
-    gitPackPath?: string;
-    parentCommit?: string;
-    blobsOnly?: true;
-  },
-): Promise<string> {
+  params: StageWorkerWorkspaceResultParams & { blobsOnly: true },
+): Promise<Map<string, string>>;
+async function stageWorkerWorkspaceResult(
+  params: StageWorkerWorkspaceResultParams & { blobsOnly?: never },
+): Promise<string>;
+async function stageWorkerWorkspaceResult(
+  params: StageWorkerWorkspaceResultParams,
+): Promise<string | Map<string, string>> {
   const root = await fs.realpath(params.root);
   const baseEnv = { ...process.env };
   const probe = await runCommandWithTimeout(gitCommand(root, ["rev-parse", "--git-common-dir"]), {
@@ -196,7 +203,7 @@ async function stageWorkerWorkspaceResult(
     const inputPath = path.join(temporary, "fast-import");
     await importWorkerWorkspaceHistory({ ...params, root });
     params.assertCurrent?.();
-    await prepareWorkspaceStageInput({ ...params, inputPath }, params);
+    const paths = await prepareWorkspaceStageInput({ ...params, inputPath }, params);
     await using input = await openCommandStdinFile(inputPath);
     const { stdout } = await withWorkspaceResultRefMutation(
       root,
@@ -227,7 +234,15 @@ async function stageWorkerWorkspaceResult(
       },
       { commonDir, baseEnv },
     );
-    return stdout.trim();
+    const output = stdout.trim();
+    if (!params.blobsOnly) {
+      return output;
+    }
+    const objects = output ? output.split("\n") : [];
+    if (!paths || paths.length !== objects.length) {
+      throw new Error("Workspace checkpoint blob preparation is incomplete");
+    }
+    return new Map(paths.map((entryPath, index) => [entryPath, objects[index]!]));
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });
   }

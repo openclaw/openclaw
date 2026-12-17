@@ -269,6 +269,24 @@ it.each(["resize clamp", "native return"] as const)(
   },
 );
 
+it("keeps the revealed message when its programmatic scroll is acknowledged before a resize", () => {
+  const { viewport, rows, position, elements } = readingPosition(200);
+  const bubble = rows[4]!.appendChild(document.createElement("div"));
+  bubble.dataset.messageId = "original";
+  bubble.style.height = "20px";
+  elements.set("original", bubble);
+  const top = bubble.getBoundingClientRect().top;
+  position.pinMessage("original", "4", top - viewport.getBoundingClientRect().top);
+  position.reconcile();
+  position["host"].offsetState.maintenanceScrollOffset = viewport.scrollTop;
+
+  position.onScroll();
+  rows[3]!.style.height = "180px";
+  position.reconcile();
+
+  expect(bubble.getBoundingClientRect().top).toBe(top);
+});
+
 it("restores a search return at its viewport point after the filtered viewport clamps", () => {
   const { viewport, rows, position, elements } = readingPosition(200);
   const bubble = rows[3]!.appendChild(document.createElement("div"));
@@ -400,6 +418,29 @@ it("grows the scroll range before compensating growth above a reader at the end"
   position.reconcile();
   expect(viewport.scrollTop).toBe(840);
   expect(reader.getBoundingClientRect().top).toBe(top);
+});
+
+it("renders around the remapped message when a prepend absorbs the tall top row", () => {
+  const { rows, position, rowIndexes } = readingPosition(0);
+  const first = rows[0]!;
+  first.style.height = "1600px";
+  const bubble = first.appendChild(document.createElement("div"));
+  bubble.dataset.messageId = "reader";
+  bubble.style.height = "100%";
+  position.capture();
+
+  const keys = [
+    ...Array.from({ length: 50 }, (_, i) => "old-" + i),
+    "merged",
+    ...rows.slice(1).map((row) => row.dataset.virtualRowKey!),
+  ];
+  position.remap(new Map([["reader", "merged"]]), keys);
+  rowIndexes.clear();
+  keys.forEach((key, index) => rowIndexes.set(key, index));
+  const range = { startIndex: 0, endIndex: 2, count: keys.length, overscan: 1 };
+  const rendered = position.extractRange(range, rowIndexes);
+  expect(rendered).toContain(50);
+  expect(rendered[0]).toBe(49);
 });
 
 it.each([

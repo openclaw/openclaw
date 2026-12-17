@@ -620,7 +620,7 @@ struct ChatSessionsCodingTests {
         #expect(items.map(\.id) == ["outer", "nested-call"])
         #expect(items.map(\.resultText) == ["Checked", "Nested success output"])
         #expect(items.allSatisfy { !$0.isPending && $0.displayState == .finished })
-        #expect(ChatCompletedWorkSummary.label(work: work) == "Read files, ran commands")
+        #expect(ChatCompletedWorkSummary.label(work: work) == "Read 1 file, ran 1 command")
         #expect(ChatTranscriptRow.collapseCompletedWork(raw, runWorking: true) == rows)
         #expect(ChatTranscriptRow.collapseCompletedWork(
             raw, runWorking: false, activeRunIDs: ["nested-run"]) == rows)

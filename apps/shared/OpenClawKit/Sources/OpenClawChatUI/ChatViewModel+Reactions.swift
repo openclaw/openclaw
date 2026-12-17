@@ -153,7 +153,11 @@ extension OpenClawChatViewModel {
                 guard await lease.isCurrent(), self.reactionState === state,
                       self.isCurrentReactionTarget(target), self.savedReactionMessageID(message) != nil
                 else { return }
-                reactions.error = error.localizedDescription
+                if let toasts = self.statusStrip.toasts {
+                    toasts.post(.failure(String(localized: "Couldn’t save reaction")))
+                } else {
+                    reactions.error = error.localizedDescription
+                }
             }
         }
         reactions.writeTail = task

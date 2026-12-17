@@ -17,8 +17,6 @@ it("accounts for each allocation sample once while preserving separate source ow
       node(3, "__playwright_evaluation_script__"),
       node(4, "ui/src/app.ts"),
     ]),
-    // The same source function appears on two stacks. Sample records, including
-    // collected objects, remain the allocation ledger; tree sizes are not added.
     samples: [
       { nodeId: 1, size: 4096, ordinal: 1 },
       { nodeId: 5, size: 8192, ordinal: 2 },

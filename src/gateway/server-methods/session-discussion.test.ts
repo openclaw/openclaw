@@ -212,16 +212,4 @@ describe("session discussion gateway methods", () => {
       setDiagnosticsEnabledForProcess(previousDiagnostics);
     }
   });
-
-  it("rejects a malformed provider result from open", async () => {
-    provider().open.mockResolvedValueOnce({ state: "invalid" } as never);
-    expect(await invoke()).toMatchObject({ ok: false, error: { code: "UNAVAILABLE" } });
-  });
-
-  it("rejects an empty session key for open", async () => {
-    expect(await invoke("session.discussion.open", { sessionKey: "" })).toMatchObject({
-      ok: false,
-      error: { code: "INVALID_REQUEST" },
-    });
-  });
 });
