@@ -10,6 +10,7 @@ import {
 import {
   deliveryWithoutMirroredTitle,
   directThreadTitleRef,
+  mayHavePrivateThreadTitle,
   sessionThreadTitleRoute,
   type DirectThreadTitleOwner,
 } from "../config/sessions/thread-title.js";
@@ -87,13 +88,11 @@ export function projectPluginSessionEntry(
   threadTitleFor?: DirectThreadTitleOwner,
 ): SessionEntry {
   const result = projectPublicSessionEntry(entry);
-  const kind =
-    entry.chatType ??
-    (entry.delivery?.kind === "external" ? entry.delivery.origin.chatType : undefined);
+  const privateTitle = mayHavePrivateThreadTitle(entry);
   if (!result.topicName) {
     // An omitted title is a read result. An own undefined on a patch requests a clear.
     delete result.topicName;
-  } else if (result.topicNameRoute === undefined && (!kind || kind === "direct")) {
+  } else if (result.topicNameRoute === undefined && privateTitle) {
     // Match projectSessionDeliveryChange. A legacy title without delivery
     // has an unknown owner, even when a copy supplies its first route.
     const delivery = deliveryWithoutMirroredTitle(entry);
@@ -123,7 +122,7 @@ export function projectPluginSessionEntry(
     }
   }
   const blankDirectTopic =
-    !result.topicName && (!kind || kind === "direct") && sessionThreadTitleRoute(result);
+    !result.topicName && privateTitle && sessionThreadTitleRoute(result);
   if (threadTitleFor || blankDirectTopic || result.topicNameRoute !== undefined) {
     // Even a blank view belongs to the requested route. A subsequent spread
     // must not edit the active bot's title just because this bot has none.

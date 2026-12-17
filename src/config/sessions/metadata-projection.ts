@@ -21,6 +21,7 @@ import { buildGroupDisplayName } from "./group-display.js";
 import {
   deliveryThreadTitleRoute,
   deliveryWithoutMirroredTitle,
+  mayHavePrivateThreadTitle,
   sessionThreadTitleRoute,
 } from "./thread-title.js";
 import type {
@@ -274,8 +275,7 @@ export function projectSessionDeliveryChange(
   if (!existing) {
     return { delivery };
   }
-  const kind = existing.chatType ?? sessionDeliveryOrigin(existing)?.chatType;
-  if (kind && kind !== "direct") {
+  if (!mayHavePrivateThreadTitle(existing)) {
     return { delivery };
   }
   const owner = sessionThreadTitleRoute(existing);

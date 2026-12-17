@@ -415,6 +415,32 @@ describe("session-store-runtime", () => {
     },
   );
 
+  it.each(["entry", "origin"])(
+    "drops omitted group titles on replacement only when the group is identified by %s",
+    async (source) => {
+      const scope = { sessionKey: "agent:main:telegram:group:-1001:topic:42", storePath };
+      const replacement = {
+        sessionId: "group-title",
+        updatedAt: Date.now(),
+        ...(source === "entry"
+          ? { chatType: "group" as const }
+          : { delivery: normalizeSessionDeliveryState({
+              origin: { provider: "telegram", chatType: "group", to: "telegram:-1001", threadId: 42 },
+            }) }),
+      };
+      const title = { topicName: "Builds", displayName: "Release group" };
+      await seedSessionEntry(scope.sessionKey, { ...replacement, ...title });
+      const updated = await applySessionEntryPatch({ ...scope, patch: { label: "Weekly" } });
+      expect(updated).toMatchObject({ ...title, label: "Weekly" });
+      await upsertSessionEntry({ ...scope, entry: replacement });
+      const saved = await getSessionEntryAsync({ ...scope, readConsistency: "latest" });
+      expect(saved?.sessionId).toBe(replacement.sessionId);
+      expect(saved?.topicName).toBeUndefined();
+      expect(saved?.displayName).toBeUndefined();
+      expect(saved?.label).toBeUndefined();
+    },
+  );
+
   it("accepts explicit group topic edits and clears through public patches", async () => {
     const scope = { sessionKey: "agent:main:telegram:group:-1001:topic:42", storePath };
     await seedSessionEntry(scope.sessionKey, {
