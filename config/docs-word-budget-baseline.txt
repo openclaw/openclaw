@@ -64,7 +64,7 @@ docs/cli/triage.md	33
 docs/cli/update.md	122
 docs/cli/update/how-updates-run.md	227
 docs/cli/update/repair-and-recovery.md	156
-docs/cli/update/status-and-history.md	59
+docs/cli/update/status-and-history.md	60
 docs/concepts/agent-loop.md	60
 docs/concepts/context-engine.md	49
 docs/concepts/decision-models.md	40
@@ -167,8 +167,7 @@ docs/plugins/architecture.md	139
 docs/plugins/beam.md	44
 docs/plugins/cli-backend-plugins.md	45
 docs/plugins/codex-computer-use.md	38
-docs/plugins/codex-harness-reference/app-server-transport.md	33
-docs/plugins/codex-harness.md	93
+docs/plugins/codex-harness.md	92
 docs/plugins/codex-harness/runtime-behavior.md	38
 docs/plugins/codex-native-plugins.md	67
 docs/plugins/codex-supervision.md	62
@@ -253,7 +252,7 @@ docs/tools/chrome-extension.md	55
 docs/tools/code-mode/internals.md	33
 docs/tools/code-mode/output.md	31
 docs/tools/exec-approvals-advanced.md	41
-docs/tools/exec-approvals.md	69
+docs/tools/exec-approvals.md	70
 docs/tools/exec.md	104
 docs/tools/image-generation.md	43
 docs/tools/progress-card.md	36
