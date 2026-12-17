@@ -25,8 +25,14 @@ export { liveFrontierProviderDefinition as qaLiveFrontierProvider } from "./src/
 export { QA_FRONTIER_PROVIDER_IDS } from "./src/providers/live-frontier/catalog.js";
 export { qaProfileEvidencePlan } from "./src/profile-evidence-plan.js";
 export type { QaProviderMode } from "./src/providers/index.js";
-export { readQaScenarioById, type QaSeedScenarioWithSource } from "./src/scenario-catalog.js";
+export {
+  readQaScenarioById,
+  readQaScenarioPack,
+  type QaSeedScenarioWithSource,
+} from "./src/scenario-catalog.js";
 export {
   qaMaturityTaxonomyIdentity,
   readQaMaturityTaxonomySource,
 } from "./src/scorecard-taxonomy.js";
+export { runQaScenarioCommandLifecycle } from "./src/test-file-scenario-command-lifecycle.js";
+export { dockerLaneName } from "./src/test-file-scenario-docker-batch.js";
