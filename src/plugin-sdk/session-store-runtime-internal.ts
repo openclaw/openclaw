@@ -13,7 +13,10 @@ import {
   sessionThreadTitleRoute,
   type DirectThreadTitleOwner,
 } from "../config/sessions/thread-title.js";
-import type { InternalSessionEntry, SessionEntry as PublicSessionEntry } from "../config/sessions/types.js";
+import type {
+  InternalSessionEntry,
+  SessionEntry as PublicSessionEntry,
+} from "../config/sessions/types.js";
 
 export interface SessionEntry extends PublicSessionEntry {
   /** SDK read metadata. A spread edit can be distinguished from an unchanged title replay. */
@@ -90,11 +93,9 @@ export function projectPluginSessionEntry(
   if (!result.topicName) {
     // An omitted title is a read result. An own undefined on a patch requests a clear.
     delete result.topicName;
-  } else if (
-    result.topicNameRoute === undefined &&
-    (kind === "direct" || (!kind && sessionThreadTitleRoute({ delivery: entry.delivery })))
-  ) {
-    // Attribute older rows before a caller can echo them to another bot.
+  } else if (result.topicNameRoute === undefined && (!kind || kind === "direct")) {
+    // Match projectSessionDeliveryChange. A legacy title without delivery
+    // has an unknown owner, even when a copy supplies its first route.
     const delivery = deliveryWithoutMirroredTitle(entry);
     if (delivery !== entry.delivery) {
       result.delivery = delivery;
@@ -160,7 +161,9 @@ export function copyMutableSessionEntry(entry: InternalSessionEntry | null): Ses
 }
 
 export function projectPluginSessionEntryPatch(input: SessionEntry): PublicSessionEntry;
-export function projectPluginSessionEntryPatch(input: Partial<SessionEntry>): Partial<PublicSessionEntry>;
+export function projectPluginSessionEntryPatch(
+  input: Partial<SessionEntry>,
+): Partial<PublicSessionEntry>;
 export function projectPluginSessionEntryPatch(
   input: Partial<SessionEntry>,
 ): Partial<PublicSessionEntry> {

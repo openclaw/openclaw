@@ -176,10 +176,14 @@ export function resolveActionContextTarget(params: ActionTargetContext, currentT
   };
   const to = native ?? requested ?? currentTarget;
   const target = project(to);
+  const additionalTarget = native && requested !== native ? project(requested) : undefined;
+  // Some adapters expose the selected thread itself as a delivery alias.
+  // Its matching parent still participates in account selection.
+  const parent = additionalTarget && additionalTarget === target ? requested : to;
   return {
     target,
-    parentTarget: threadTarget !== "parent" && target !== to ? to : undefined,
-    additionalTarget: native && requested !== native ? project(requested) : undefined,
+    parentTarget: threadTarget !== "parent" && target !== parent ? parent : undefined,
+    additionalTarget,
   };
 }
 

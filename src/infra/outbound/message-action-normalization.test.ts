@@ -77,6 +77,36 @@ describe("normalizeMessageActionInput", () => {
     expect(canonical).not.toHaveProperty("thread_id");
   });
 
+  it.each(["thread-create", "topic-create", "topic-edit"] as const)(
+    "prefers the native channel ID when normalizing %s",
+    (action) => {
+      for (const channel of [{ channelId: "C2" }, { channel_id: "C2" }]) {
+        for (const destination of [{ to: "C1" }, { target: "C1" }]) {
+          const result = normalizeMessageActionInput({
+            action,
+            args: { ...destination, ...channel },
+          });
+          expect(result).toMatchObject({ target: "C2", to: "C2" });
+          expect(result).not.toHaveProperty("channelId");
+          expect(result).not.toHaveProperty("channel_id");
+        }
+      }
+    },
+  );
+
+  it.each(["thread-create", "topic-create", "topic-edit", "thread-close"] as const)(
+    "preserves numeric topic destinations for %s",
+    (action) => {
+      for (const key of ["target", "to", "channelId", "channel_id"]) {
+        const normalize = (value: number) => normalizeMessageActionInput({ action, args: { [key]: value, threadId: 77 } });
+        expect(normalize(-1002)).toMatchObject({ target: "-1002", to: "-1002" });
+        for (const invalid of [-1002.5, Number.MAX_SAFE_INTEGER + 1, Number.NaN]) {
+          expect(() => normalize(invalid)).toThrow(/safe integer/);
+        }
+      }
+    },
+  );
+
   it.each(["send", "poll", "upload-file", "thread-reply", "thread-close"] as const)(
     "normalizes numeric thread IDs before policy and dispatch for %s",
     (action) => {

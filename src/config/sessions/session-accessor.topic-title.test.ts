@@ -136,12 +136,18 @@ it("displays a scoped SDK title on its delivery without inbound chat metadata", 
   expect(entry.topicNameRoute).toBeDefined();
   expect(resolveGatewaySessionDisplayName(key, entry)).toBe("Outlook");
   expect(resolveGatewaySessionDisplayName(key, { ...entry, label: "Manual" })).toBe("Manual");
-  expect(
-    resolveGatewaySessionDisplayName(key, { ...entry, delivery: deliveryFor("work") }),
-  ).not.toBe("Outlook");
-  expect(resolveGatewaySessionDisplayName(key, { ...entry, topicNameRoute: null })).not.toBe(
-    "Outlook",
-  );
+  for (const inactive of [
+    { ...entry, delivery: deliveryFor("work") },
+    { ...entry, topicNameRoute: null },
+  ]) {
+    expect(resolveGatewaySessionDisplayName(key, inactive)).not.toBe("Outlook");
+    const mirrored = { ...inactive, displayName: entry.topicName };
+    expect.soft(resolveGatewaySessionDisplayName(key, mirrored)).not.toBe("Outlook");
+    expect(resolveGatewaySessionDisplayName(key, { ...mirrored, label: "Manual" })).toBe("Manual");
+    expect(resolveGatewaySessionDisplayName(key, { ...inactive, displayName: "Local" })).toBe(
+      "Local",
+    );
+  }
 });
 
 it("publishes private Telegram topic renames when conversation label is the sender", async () => {

@@ -589,7 +589,11 @@ describe("session-store-runtime", () => {
       await upsertSessionEntry({ ...scope, entry: { ...view, topicNameSource: next } });
       expect(await read()).toMatchObject({ topicName: "New Thread", topicNameSource: next });
       await upsertSessionEntry({ ...scope, entry: { ...view, label: "Planning" } });
-      expect(await read()).toMatchObject({ topicName: "New Thread", topicNameSource: next, label: "Planning" });
+      expect(await read()).toMatchObject({
+        topicName: "New Thread",
+        topicNameSource: next,
+        label: "Planning",
+      });
     },
   );
 
@@ -1132,6 +1136,8 @@ describe("session-store-runtime", () => {
     { owner: undefined, write: "prepare", local: undefined },
     { owner: undefined, write: "upsert", local: "Local title" },
     { owner: undefined, write: "upsert", local: undefined },
+    { owner: null, write: "upsert", local: undefined },
+    { owner: null, write: "patch", local: "Local title" },
   ])(
     "keeps ownership on a public $write from $owner with $local",
     async ({ owner, write, local }) => {
@@ -1153,11 +1159,15 @@ describe("session-store-runtime", () => {
         updatedAt: Date.now(),
         topicName: "Budget",
         displayName: local ?? "Budget",
-        delivery: route(owner, "Budget"),
+        delivery: owner === null ? { kind: "none" } : route(owner, "Budget"),
       });
       const prior = await getSessionEntryAsync(latest);
       if (!prior) {
         throw new Error("Missing saved session");
+      }
+      if (owner === null) {
+        expect.soft(prior.topicNameRoute).toBeNull();
+        expect.soft(prior.topicNameSnapshot?.name).toBe("Budget");
       }
       const delivery = route("work", "Taylor");
       const entry = { ...prior, delivery };
@@ -1183,6 +1193,9 @@ describe("session-store-runtime", () => {
             threadTitleFor: { channel: "telegram", accountId, peerId: "456", threadId: 77 },
           });
           expect.soft(scoped?.topicName).toBe(accountId === owner ? "Budget" : undefined);
+          if (owner === null) {
+            expect.soft(scoped?.displayName).toBe(local);
+          }
         }
       }
     },

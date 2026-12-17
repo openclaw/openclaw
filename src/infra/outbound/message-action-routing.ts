@@ -60,6 +60,8 @@ function hasPotentialActionTargetInput(
 ): boolean {
   return Boolean(
     hasExplicitSingularTargetParam(params) ||
+    (isBoundThreadControl(input.action) &&
+      ["target", "to", "channelId"].some((key) => typeof params[key] === "number")) ||
     resolveImplicitMessageActionTarget(input.toolContext) ||
     hasPotentialPluginActionParam(params),
   );

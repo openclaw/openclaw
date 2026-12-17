@@ -571,6 +571,50 @@ describe("gateway send conversation ownership", () => {
     expect(lastDispatchChannelMessageActionCall()?.accountId).toBe("default");
   });
 
+  it.for([
+    { action: "topic-create", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "thread-create", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "topic-edit", destination: { to: "-1001", channelId: "-1002" } },
+    { action: "topic-edit", destination: { to: "-1001", channelId: -1002 } },
+    { action: "topic-edit", destination: { to: -1002 } },
+  ] as const)(
+    "uses the native channel destination for direct $action $destination and its replay",
+    async ({action,destination}) => {
+      const context = topicRoutingContext();
+      mocks.getChannelPlugin.mockReturnValue({
+        ...routePlugin("telegram"),
+        messaging: { inferTargetChatType: () => "group" },
+      });
+      for (const accountId of [undefined, "default"]) {
+        const send = () =>
+          runMessageActionRequest(
+            {
+              channel: "telegram",
+              action,
+              conversationReadOrigin: "direct-operator",
+              agentId: "qa",
+              idempotencyKey: `native-destination-${accountId ?? "bound"}`,
+              ...(accountId ? { accountId } : {}),
+              params: {
+                ...destination,
+                name: "Builds",
+                ...(action === "topic-edit" ? { threadId: "77" } : {}),
+              },
+            },
+            directCliClient(),
+            context,
+          );
+        expect(firstRespondCall((await send()).respond)[0]).toBe(true);
+        expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+          accountId: accountId ?? "builds",
+          params: { to: "-1002" },
+        });
+        expect(firstRespondCall((await send()).respond)[3]?.cached).toBe(true);
+      }
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it.for(["topic-edit", "topic-create", "thread-create"] as const)(
     "reserves the bound account for a direct %s before recording the retry key",
     async (action) => {
