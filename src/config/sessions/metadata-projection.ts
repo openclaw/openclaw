@@ -331,7 +331,9 @@ export function projectSessionMetaPatch(params: {
   // A shared session can move between private threads without changing providers
   // or accounts. Leaving its old route in place would restore that title on the next turn.
   const privateThreadChanged =
-    !internalTurn && title?.route != null && title.route !== deliveryThreadTitleRoute(sourceDelivery);
+    !internalTurn &&
+    title?.route != null &&
+    title.route !== deliveryThreadTitleRoute(sourceDelivery);
   if (title && !internalTurn) {
     const existing = params.existing;
     const activeRoute = sessionThreadTitleRoute(existing);
