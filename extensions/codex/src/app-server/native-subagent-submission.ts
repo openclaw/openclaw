@@ -20,7 +20,6 @@ const nativeSubmissionHookSchema = z.object({
 const nativeSubmissionResultSchema = z.object({ submission_id: identifier });
 
 function canonicalizeNativeThreadId(value: string): string {
-  // Successful send_input accepts UUID aliases but collaboration items serialize canonical IDs.
   const hex = value
     .replace(/^urn:uuid:/i, "")
     .replace(/^\{(.*)\}$/, "$1")
@@ -40,7 +39,6 @@ export type CodexNativeSubagentSubmissionAcknowledgement = {
   submissionId: string;
 };
 
-/** Successful native results retain their nested call identity before Code Mode wraps them. */
 export function readCodexNativeSubagentSubmissionAcknowledgement(
   rawPayload: unknown,
 ): CodexNativeSubagentSubmissionAcknowledgement {
@@ -82,9 +80,7 @@ export type CodexNativeSubagentSubmission = z.infer<typeof submissionSchema>;
 export type CodexNativeSubagentSubmissions = z.infer<typeof submissionsSchema>;
 
 export type CodexNativeSubagentSubmissionStore = {
-  /** Retained source facts belong to the monitor until detached work settles. */
   release?: () => void;
-  /** In-process binding ownership; use the async check before recovered work escapes. */
   assertCurrent(): void;
   assertCurrentAsync(): Promise<void>;
   read(): Promise<readonly CodexNativeSubagentSubmission[]>;
@@ -149,7 +145,6 @@ export function mutateCodexNativeSubagentSubmissions(params: {
   };
 }
 
-/** Physical adoption cannot establish continuity for an unstamped receipt. */
 export function adoptCodexNativeSubagentSubmissions(value: unknown): unknown {
   if (value === undefined) {
     return undefined;

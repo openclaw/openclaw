@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildRunToolSummary,
   createUsageAccumulator,
   mergeAttemptRunStatsIntoAccumulator,
+  mergeAttemptToolSummaryIntoAccumulator,
   mergeUsageIntoAccumulator,
   toNormalizedUsage,
 } from "./usage-accumulator.js";
@@ -38,6 +40,59 @@ function normalizedAttempt(...usages: (UsageInput | undefined)[]) {
 }
 
 describe("usage-accumulator", () => {
+  it("distinguishes unreported reads from explicit zero across calls and attempts", () => {
+    const buckets = { input: 40, output: 20, cacheRead: 0, cacheWrite: 60 };
+    const missing: UsageInput = { ...buckets, cacheTelemetry: { state: "unavailable" } };
+    const measured: UsageInput = { ...buckets, cacheTelemetry: { state: "available" } };
+    expect(normalizedAttempt(normalizedAttempt(measured, measured))).toMatchObject({
+      cacheRead: 0,
+      cacheTelemetry: { state: "available" },
+    });
+    for (const calls of [
+      [missing, measured],
+      [measured, missing],
+    ]) {
+      const run = normalizedAttempt(...calls.map((call) => normalizedAttempt(call)));
+      expect(run).toMatchObject({
+        input: 80,
+        output: 40,
+        cacheRead: 0,
+        cacheWrite: 120,
+        total: 240,
+        cacheUnmeasuredInput: 100,
+        cacheTelemetry: { state: "unavailable" },
+      });
+    }
+    for (const other of [measured, missing]) {
+      for (const calls of [
+        [other, buckets],
+        [buckets, other],
+      ]) {
+        expect(normalizedAttempt(...calls)?.cacheTelemetry).toEqual(
+          other === missing ? missing.cacheTelemetry : undefined,
+        );
+      }
+    }
+  });
+
+  it.each([0, 30])("preserves the unmeasured share across retries with %i reads", (cacheRead) => {
+    const gap = { input: 40, output: 2, cacheWrite: 60 };
+    const measured = { input: 10, cacheRead, output: 2 };
+    for (const calls of [
+      [gap, measured],
+      [measured, gap],
+    ]) {
+      const run = normalizedAttempt(...calls);
+      expect(normalizedAttempt(run, measured)).toMatchObject({
+        input: 60,
+        cacheRead: cacheRead * 2,
+        cacheWrite: 60,
+        cacheUnmeasuredInput: 100,
+        total: 126 + cacheRead * 2,
+      });
+    }
+  });
+
   it("preserves complete zero accounting without a price across attempts", () => {
     const zero: UsageInput = { ...ZERO_USAGE, usageReport: { state: "available" } };
     expect(normalizedAttempt(normalizedAttempt(zero))).toEqual({
@@ -131,6 +186,46 @@ describe("usage-accumulator", () => {
     });
     expect(acc.assistantTurns).toBe(4);
     expect(acc.bridgeCalls).toEqual({ search: 1, describe: 3, call: 7 });
+  });
+
+  it("accumulates tool terminals across retries and retains only the terminal error", () => {
+    const acc = createUsageAccumulator();
+    mergeAttemptToolSummaryIntoAccumulator(acc, {
+      calls: 2,
+      tools: ["read", "exec"],
+      failures: 1,
+      unresolvedError: { toolName: "exec" },
+    });
+    const terminal = {
+      calls: 3,
+      tools: ["exec", " edit ", "read"],
+      failures: 2,
+      unresolvedError: { toolName: "edit" },
+    };
+    mergeAttemptToolSummaryIntoAccumulator(acc, terminal);
+
+    const accumulated = acc.toolSummary;
+    mergeAttemptToolSummaryIntoAccumulator(acc, undefined);
+    expect(acc.toolSummary).toBe(accumulated);
+
+    const totals = { calls: 5, tools: ["read", "exec", "edit"], failures: 3 };
+    expect(acc.toolSummary).toStrictEqual(totals);
+    expect(buildRunToolSummary(acc, undefined)).toStrictEqual(totals);
+    expect(buildRunToolSummary(acc, terminal)).toStrictEqual({
+      ...totals,
+      unresolvedError: { toolName: "edit" },
+    });
+    const terminalWithoutError = { ...terminal, unresolvedError: undefined };
+    expect(buildRunToolSummary(acc, terminalWithoutError)).toStrictEqual(totals);
+  });
+
+  it("returns the terminal summary unchanged when no tools have been accumulated", () => {
+    const acc = createUsageAccumulator();
+    const terminal = { calls: 1, tools: ["read"] };
+    mergeAttemptToolSummaryIntoAccumulator(acc, undefined);
+    expect(acc).not.toHaveProperty("toolSummary");
+    expect(buildRunToolSummary(acc, terminal)).toBe(terminal);
+    expect(buildRunToolSummary(acc, undefined)).toBeUndefined();
   });
 
   it("preserves reported zero cache counters across attempt and run totals", () => {

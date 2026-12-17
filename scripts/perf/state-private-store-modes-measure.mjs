@@ -1,8 +1,3 @@
-// Owner-only proof: real shared-state commits; sibling sizes do not affect permission repair.
-// node --expose-gc --import ./scripts/tsx.mjs scripts/perf/state-private-store-modes-measure.mjs
-//   --output .local/result.json [--owner-source saved-baseline.ts] [--allocations|--counts]
-// Run A/A controls and five interleaved A/B pairs. --allocations adds a separate
-// post-timing pass in the same process; --counts is a separate instrumented run.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";

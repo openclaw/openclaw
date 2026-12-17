@@ -15,7 +15,6 @@ const PROBE_TIMEOUT_MS = 1_500;
 const TICKET_PATTERN = /^[a-f0-9]{48}$/u;
 const MAX_VNC_PASSWORD_BYTES = 4 * 1024;
 
-/** One node-local decision serves both the declaration and stream invocation. */
 export function resolveNodeDesktopHostConfig(params: {
   config?: DesktopHostConfig;
   desktopSharingEnabled?: boolean;
@@ -24,7 +23,6 @@ export function resolveNodeDesktopHostConfig(params: {
 }): DesktopHostConfig {
   return {
     ...params.config,
-    // Disposable worker desktops stay behind their provider-attested carrier.
     enabled:
       params.ephemeral !== true &&
       (params.platform === "darwin" ||
@@ -97,7 +95,6 @@ async function readVncPassword(
   }
 }
 
-/** Splices a node-local loopback RFB socket to a ticket-authenticated Gateway WebSocket. */
 async function runNodeDesktopStreamCommand(params: {
   command: ReturnType<typeof decodeDesktopStreamParams>;
   gatewayUrl: string;
@@ -168,7 +165,6 @@ async function runNodeDesktopStreamCommand(params: {
   }
 }
 
-/** Runs the built-in command against the node-local desktop configuration. */
 export async function invokeNodeDesktopStream(params: {
   paramsJSON?: string | null;
   gatewayUrl?: string;
@@ -197,7 +193,6 @@ export async function invokeNodeDesktopStream(params: {
   });
 }
 
-/** Runs the private worker command against provider-attested loopback RFB facts. */
 export async function invokeNodeWorkerDesktopStream(params: {
   paramsJSON?: string | null;
   gatewayUrl?: string;

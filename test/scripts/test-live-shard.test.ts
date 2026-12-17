@@ -79,6 +79,37 @@ it.each([
   expect(select(alias)).toEqual(members.flatMap(select).toSorted((a, b) => a.localeCompare(b)));
 });
 
+it("requires frozen OpenAI long-context evidence only in the primary OpenAI profile", () => {
+  const historical = "src/gateway/gateway-openai-long-context.live.test.ts";
+  const models = "src/gateway/gateway-models.profiles.live.test.ts";
+  const files = [models, historical];
+  const profiles = "native-live-src-gateway-profiles";
+  expect(live.selectLiveShardFiles("native-live-src-gateway-core", files)).toEqual([]);
+  expect(live.selectLiveShardFiles(profiles, files)).toEqual(files);
+  for (const other of ["google", "openai-api-default", "openai-gpt56-ultra"]) {
+    expect(live.selectLiveShardFiles(profiles, files, `${profiles}-${other}`)).toEqual([models]);
+  }
+  const suite = `${profiles}-openai`;
+  const selected = live.selectLiveShardFiles(profiles, files, suite);
+  expect(selected).toEqual(files);
+  const prepared = live.resolveLiveShardPreparation(selected, suite);
+  const { env } = live.buildLiveShardSpawnParams({}, process.platform, prepared?.runtimeEnv);
+  expect(env).toEqual({
+    ...runtimeEnv,
+    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT: "1",
+    OPENCLAW_LIVE_OPENAI_LONG_CONTEXT_PROFILE: "full",
+  });
+  expect(live.resolveLiveShardPreparation([models], suite)?.runtimeEnv).toEqual(runtimeEnv);
+  const passed = reportFile(models, "passed");
+  expectReport(
+    report(1, 2, passed, reportFile(historical, "pending")),
+    `selected live test files had no passing assertions: ${historical}`,
+    selected,
+    env,
+  );
+  expectReport(report(2, 2, passed, reportFile(historical, "passed")), undefined, selected, env);
+});
+
 it("rejects unknown shard names", () => {
   expect(() => live.selectLiveShardFiles("native-live-missing")).toThrow(
     /Unknown live test shard/u,
@@ -198,7 +229,11 @@ it("requires live shard report evidence for each selected file", () => {
 });
 
 it.each([
+  ["extensions/agentsapi/agentsapi-harness.live.test.ts", "OPENCLAW_LIVE_AGENTSAPI"],
+  ["extensions/comfy/comfy.live.test.ts", "COMFY_LIVE_TEST"],
   ["test/e2e/crabbox-sandbox.live.test.ts", "OPENCLAW_E2E_CRABBOX"],
+  ["src/gateway/node-plugin-tool-inventory.live.test.ts", "OPENCLAW_LIVE_NODE_INVENTORY"],
+  ["src/gateway/gateway-codex-subagent-shell.live.test.ts", "OPENCLAW_LIVE_CODEX_SUBAGENT_SHELL"],
   [
     "src/gateway/gateway-personal-native-child-abort.live.test.ts",
     "OPENCLAW_LIVE_CODEX_HARNESS_PERSONAL_STOP",
@@ -213,6 +248,12 @@ it.each([
   const expectedFiles = [REASONING_FILE, reviewFile];
 
   expectReport(payload, undefined, expectedFiles, {});
+  expectReport(
+    report(1, 2, reportFile(REASONING_FILE, "passed"), reportFile(reviewFile, "failed")),
+    `selected live test files had no passing assertions: ${reviewFile}`,
+    expectedFiles,
+    {},
+  );
   expectReport(
     payload,
     `selected live test files had no passing assertions: ${reviewFile}`,
@@ -286,8 +327,6 @@ it.skipIf(process.platform === "win32")(
 
     try {
       writeFakePnpm(fakePnpmPath);
-      // Give the real shard selector an APNs-only inventory: readiness must belong
-      // to the live-test child, not a build prerequisite of another infra test.
       fs.mkdirSync(path.join(root, "src/infra"), { recursive: true });
       fs.writeFileSync(path.join(root, "src/infra/push-apns-http2.live.test.ts"), "");
       const startedRunner = spawn(
@@ -346,7 +385,6 @@ it.skipIf(process.platform === "win32")(
         code: null,
         signal: "SIGTERM",
       });
-      // The fixture writes before exit; the runner joins its child before re-raising.
       expect(fs.readFileSync(signaledPath, "utf8")).toBe("SIGTERM");
       for (const pid of pids) {
         await waitForProcessExit(pid, signal);
@@ -356,15 +394,12 @@ it.skipIf(process.platform === "win32")(
         if (runner?.pid && isProcessAlive(runner.pid)) {
           runner.kill("SIGTERM");
         }
-        // Join before removing the receipts needed for cancellation cleanup.
         await runnerClosed;
       } finally {
-        // Read durable ownership even when test cancellation interrupted readiness.
         pids = pidPaths.map(
           (file, index) =>
             pids[index] || (fs.existsSync(file) ? Number(fs.readFileSync(file, "utf8")) : 0),
         );
-        // A failed shim join must not skip cleanup of already observed descendants.
         for (const pid of pids) {
           if (pid && isProcessAlive(pid)) {
             process.kill(pid, "SIGKILL");

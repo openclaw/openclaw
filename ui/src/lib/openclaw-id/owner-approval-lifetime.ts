@@ -1,4 +1,3 @@
-// One local SAS reader per admitted Gateway client; no menu-open dependency or refresh timer.
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { ApplicationGateway, ApplicationGatewayPhase } from "../../app/gateway.ts";
 import { openClawIdAccount, subscribeOpenClawIdAccount } from "./account.ts";
@@ -16,7 +15,6 @@ import type {
 } from "./types.ts";
 
 const owners = new WeakMap<GatewayBrowserClient, OwnerApproval>();
-// Transport-only phases of a client that is still trying to come back.
 const RECONNECTING = new Set<ApplicationGatewayPhase>([
   "connecting",
   "starting",
@@ -24,18 +22,10 @@ const RECONNECTING = new Set<ApplicationGatewayPhase>([
   "offline",
 ]);
 
-/** The current connection's browser-owned approval reader, if this origin can approve. */
 export function ownerApprovalFor(client: GatewayBrowserClient): OwnerApproval | undefined {
   return owners.get(client);
 }
 
-/**
- * Binds browser approval to the admitted local client and this origin's account/key lifecycle.
- * A reconnect to the same Gateway keeps the reader and its attempts, including when the
- * store replaces the client: each attempt has its own expiry, and the reader is admitted
- * again on the new connection before it continues. A different Gateway, account or owner
- * key starts over.
- */
 export function bindOwnerApproval(
   gateway: ApplicationGateway,
   onRequest: (client: GatewayBrowserClient, request: OwnerApprovalRequest) => void,
@@ -72,7 +62,6 @@ export function bindOwnerApproval(
         return;
       }
       if (reader) {
-        // The reconnected client must still be this owner on the same claw.
         if (!owned || link?.clawId !== reader.clawId) {
           retire();
           return;
@@ -95,9 +84,7 @@ export function bindOwnerApproval(
       reader = { owner, client: next, clawId: link.clawId };
       owners.set(next, owner);
       owner.start();
-    })().catch(() => {
-      /* Normal disconnected, unlinked or keyless browsers own no SAS reader. */
-    });
+    })().catch(() => {});
   };
   const reconcile = () => {
     if (disposed) {
@@ -105,7 +92,6 @@ export function bindOwnerApproval(
     }
     const snapshot = gateway.snapshot;
     const next = snapshot.phase === "connected" && account ? snapshot.client : null;
-    // A reconnect to the same Gateway keeps the reader; anything else retires it at once.
     const sameGateway = (candidate: GatewayBrowserClient | null) =>
       Boolean(reader && candidate?.gatewayUrl === reader.client.gatewayUrl);
     const keep =
@@ -117,7 +103,6 @@ export function bindOwnerApproval(
     if (next === client) {
       return;
     }
-    // Mail and decisions wait until the new connection is admitted below.
     reader?.owner.suspend();
     client = next;
     if (next) {

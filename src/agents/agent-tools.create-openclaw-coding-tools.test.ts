@@ -302,9 +302,7 @@ describe("createOpenClawCodingTools", () => {
 
     releaseRun?.();
     await activeRun;
-    await expect(retainedResolver!()).rejects.toThrow(
-      "Configured MCP cron authority is no longer active for this run",
-    );
+    await expect(retainedResolver!()).rejects.toThrow("This run's MCP cron access has ended");
     const retired = createOpenClawCodingTools({ runId: "admitted-run", senderIsOwner: false });
     await expectOwnerGated(retired, "automations");
     expect(resolve).toHaveBeenCalledTimes(1);
@@ -445,6 +443,15 @@ describe("createOpenClawCodingTools", () => {
   toolConstruction.registerExplicitMediaToolConstructionTest(expectToolSurface);
 
   it("preserves runtime allowlist groups containing message through restrictive profiles", () => {
+    expectToolSurface(
+      {
+        config: { tools: { profile: "minimal" } },
+        runtimeToolAllowlist: ["mess*"],
+        toolConstructionPlan: openClawOnlyPlan,
+      },
+      [],
+      ["message"],
+    );
     for (const runtimeToolAllowlist of [["group:messaging"], ["group:openclaw"], ["*"]]) {
       expectToolSurface(
         {
@@ -956,7 +963,6 @@ describe("createOpenClawCodingTools", () => {
     await provenance(workspaceDir, "memory/2026-07-29.md").toBeUndefined();
   });
 });
-/* oxlint-disable max-lines -- TODO: split this grandfathered oversized file. */
 
 describe("createOpenClawCodingTools read behavior", () => {
   fsHelpers.registerSandboxReadTests(fileFixture, sandboxReadFixture, createHostSandboxFsBridge);

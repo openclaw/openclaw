@@ -164,7 +164,6 @@ export function maintenancePreparationFixture(state: OpenClawTestState) {
   return { active, stale, database, plan: fixture.plan(active.sessionKey), archivedEntries };
 }
 
-/** Observe committed maintenance rows without imposing a worker-startup deadline. */
 export function observeSessionMaintenanceChanges(databasePath: string, ...sessionKeys: string[]) {
   const pending = new Set(sessionKeys);
   const completed = createDeferred();
@@ -184,7 +183,6 @@ export function observeSessionMaintenanceChanges(databasePath: string, ...sessio
 export function observeNextPeriodicMaintenance(
   delayMs: number | ((delay: number) => boolean) = SESSION_ENTRY_MAINTENANCE_INTERVAL_MS,
 ) {
-  // Install after createStore opens the handles and registers their WAL timers.
   const scheduled = createDeferred();
   const setTimer = globalThis.setTimeout;
   const observer = vi.spyOn(globalThis, "setTimeout").mockImplementation((...args) => {
@@ -216,7 +214,6 @@ export function createSessionMaintenanceKickStore(fixture: {
   maintenanceScopes: Array<ReturnType<typeof createOpenClawDatabaseMaintenanceScope>>;
 }) {
   const { storePath, key, pruneAfterMs, workerMaintenance, maintenanceScopes } = fixture;
-  // Policy tests keep the fake clock in the native maintenance owner's process.
   const maintenance = workerMaintenance
     ? undefined
     : createOpenClawDatabaseMaintenanceScope({
@@ -234,7 +231,6 @@ export function createSessionMaintenanceKickStore(fixture: {
     vi.spyOn(databaseMaintenance, "captureOpenClawDatabaseMaintenanceResource").mockImplementation(
       (resource, scope) => {
         const captured = captureResource(resource, scope);
-        // Keep the scheduling owner and its callbacks on the same fake-clock execution path.
         return scope === maintenance
           ? { ...captured, runWorker: <T>(operation: () => Promise<T>) => captured.run(operation) }
           : captured;
@@ -246,7 +242,6 @@ export function createSessionMaintenanceKickStore(fixture: {
   const planned = createDeferred();
   vi.spyOn(reclamationRun, "runSqliteSessionReclamation").mockImplementation((params) => {
     const result = runReclamation(params);
-    // Observe publication without consuming the fault probes' original rejections.
     void result.then(
       (value) => {
         if (value.kind === "maintenance-plan") {

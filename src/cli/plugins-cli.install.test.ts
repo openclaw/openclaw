@@ -385,7 +385,7 @@ describe("plugins cli install", () => {
   });
 
   it.skipIf(process.platform === "win32")(
-    "preserves local hook-pack precedence for prefix-shaped paths",
+    "installs prefix-shaped local hook packs through an explicit path",
     async () => {
       const localPath = path.join(process.cwd(), `clawhub:demo-hooks-${process.pid}`);
       const installedCfg = createEnabledHookConfig();
@@ -395,7 +395,12 @@ describe("plugins cli install", () => {
       installPathHooks.mockResolvedValue(createHookPackInstallResult(localPath));
 
       try {
-        await installAcknowledged(path.basename(localPath));
+        await expectBlockedInstall(path.basename(localPath), "plugins", [
+          installPath,
+          installPathHooks,
+          installClawHub,
+        ]);
+        await installAcknowledged(`./${path.basename(localPath)}`);
       } finally {
         fs.rmSync(localPath, { recursive: true, force: true });
       }
@@ -533,7 +538,6 @@ describe("plugins cli install", () => {
     await installAccepted(raw);
 
     if (name === "@openclaw/diffs") {
-      // Official packages retain their core-compatible release selector within ClawHub.
       expect(mockCallArg(installClawHub)).toMatchObject({
         spec: expect.stringMatching(/^clawhub:@openclaw\/diffs@\d/),
       });

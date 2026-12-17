@@ -121,12 +121,7 @@ enum ChatToolDiff {
         return ParsedDetailsDiff(lines: lines, truncated: truncated)
     }
 
-    static func computeLineDiff(old: String, new: String) -> [ChatToolDiffLine] {
-        let allOldLines = self.splitLines(old)
-        let allNewLines = self.splitLines(new)
-        let inputTruncated = allOldLines.count > self.maxInputLines || allNewLines.count > self.maxInputLines
-        let oldLines = Array(allOldLines.prefix(self.maxInputLines))
-        let newLines = Array(allNewLines.prefix(self.maxInputLines))
+    private static func matchLengths(oldLines: [String], newLines: [String]) -> [Int] {
         let oldCount = oldLines.count
         let newCount = newLines.count
         let width = newCount + 1
@@ -146,6 +141,19 @@ enum ChatToolDiff {
                 }
             }
         }
+        return lcs
+    }
+
+    static func computeLineDiff(old: String, new: String) -> [ChatToolDiffLine] {
+        let allOldLines = self.splitLines(old)
+        let allNewLines = self.splitLines(new)
+        let inputTruncated = allOldLines.count > self.maxInputLines || allNewLines.count > self.maxInputLines
+        let oldLines = Array(allOldLines.prefix(self.maxInputLines))
+        let newLines = Array(allNewLines.prefix(self.maxInputLines))
+        let oldCount = oldLines.count
+        let newCount = newLines.count
+        let width = newCount + 1
+        let lcs = self.matchLengths(oldLines: oldLines, newLines: newLines)
 
         var lines: [ChatToolDiffLine] = []
         var oldIndex = 0
@@ -172,7 +180,8 @@ enum ChatToolDiff {
         name: String?,
         arguments: AnyCodable?,
         details: AnyCodable?,
-        isError: Bool = false) -> (lines: [ChatToolDiffLine], stat: ChatToolDiffStat?)?
+        isError: Bool = false,
+        includeEditLines: Bool = true) -> (lines: [ChatToolDiffLine], stat: ChatToolDiffStat?)?
     {
         let normalizedName = name?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         // Plugin tools own their details schema; only edit-family tools may
@@ -200,12 +209,12 @@ enum ChatToolDiff {
             case "insert":
                 return self.resolveInsertionDiff(argumentsRecord)
             default:
-                return self.resolveEditDiff(argumentsRecord)
+                return self.resolveEditDiff(argumentsRecord, includeLines: includeEditLines)
             }
         }
 
         if self.editToolNames.contains(normalizedName) {
-            return self.resolveEditDiff(argumentsRecord)
+            return self.resolveEditDiff(argumentsRecord, includeLines: includeEditLines)
         }
         if self.writeToolNames.contains(normalizedName) {
             return self.resolveWriteDiff(
@@ -407,9 +416,9 @@ enum ChatToolDiff {
     }
 
     private static func splitLines(_ text: String) -> [String] {
-        let normalized = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .replacingOccurrences(of: "\r", with: "\n")
+        let normalized = text.utf8.contains(UInt8(ascii: "\r"))
+            ? text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            : text
         guard !normalized.isEmpty else { return [] }
         var lines = normalized.components(separatedBy: "\n")
         if lines.count > 1, lines.last?.isEmpty == true {
@@ -517,11 +526,46 @@ enum ChatToolDiff {
         return (lines, stat)
     }
 
+    private static func editStat(_ pairs: [EditPair]) -> ChatToolDiffStat? {
+        var added = 0
+        var removed = 0
+        var rendered = 0
+        for pair in pairs {
+            var old = self.splitLines(pair.oldText)[...]
+            guard old.count <= self.maxRenderLines - rendered else { return nil }
+            var new = self.splitLines(pair.newText)[...]
+            guard new.count <= self.maxRenderLines - rendered else { return nil }
+            guard !old.isEmpty || !new.isEmpty else { continue }
+            if rendered > 0 { rendered += 1 }
+            rendered += old.count
+            while !old.isEmpty, old.first == new.first {
+                old.removeFirst()
+                new.removeFirst()
+            }
+            while !old.isEmpty, old.last == new.last {
+                old.removeLast()
+                new.removeLast()
+            }
+            let matched = self.matchLengths(oldLines: Array(old), newLines: Array(new))[0]
+            let inserted = new.count - matched
+            rendered += inserted
+            guard rendered <= self.maxRenderLines else { return nil }
+            added += inserted
+            removed += old.count - matched
+        }
+        return rendered == 0 ? nil : ChatToolDiffStat(added: added, removed: removed)
+    }
+
     private static func resolveEditDiff(
-        _ arguments: [String: AnyCodable]?) -> (lines: [ChatToolDiffLine], stat: ChatToolDiffStat?)?
+        _ arguments: [String: AnyCodable]?,
+        includeLines: Bool) -> (lines: [ChatToolDiffLine], stat: ChatToolDiffStat?)?
     {
         guard let arguments else { return nil }
         let resolved = self.readEditPairs(arguments)
+        if !includeLines {
+            guard !resolved.truncated, let stat = self.editStat(resolved.pairs) else { return nil }
+            return ([], stat)
+        }
         guard !resolved.pairs.isEmpty else {
             return resolved.truncated
                 ? ([ChatToolDiffLine(kind: .skip, text: "")], nil)

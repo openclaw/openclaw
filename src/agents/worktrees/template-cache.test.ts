@@ -92,7 +92,6 @@ it("loads, selects, and refreshes a v2026.11.2 template without staging fields",
   const { DatabaseSync } = requireNodeSqlite();
   const released = new DatabaseSync(databasePath);
   try {
-    // Released schema at v2026.11.2 (b556fdf457b0), independent of today's writer.
     released.exec(`
       DROP TABLE worktree_templates;
       CREATE TABLE worktree_templates (
@@ -176,7 +175,7 @@ it.each(["cold", "idle"])("shares %s preparation and reader custody", async (sta
   expect(left).toMatchObject({ id: right?.id, status: "ready" });
   expect(right).toMatchObject({ status: "ready" });
   expect(build).toHaveBeenCalledTimes(state === "cold" ? 1 : 0);
-  expect(mutate).toHaveBeenCalledTimes(1);
+  expect(mutate).toHaveBeenCalledTimes(state === "cold" ? 1 : 0);
   assert(left && right, "Both callers must acquire the prepared template");
   const warm = await allocation.withWorktreeMutationLease(
     { env, ...options, id: `template:${params.cacheKey}` },
@@ -197,7 +196,6 @@ it.each(["cold", "idle"])("shares %s preparation and reader custody", async (sta
   assert(rebuilt, "Invalid idle templates must be rebuilt");
   expect(rebuilt.id).not.toBe(left.id);
   expect(await source(rebuilt)).toBe("source");
-  // Replacement must not wait for filesystem retirement; GC owns the old generation.
   expect(await source(left)).toBe("changed");
   await collect();
   expect(await list()).toMatchObject([{ id: rebuilt.id }]);
@@ -478,4 +476,33 @@ it("propagates unknown settlement after registry delivery", async () => {
   await expect(
     templateRegistry.markTemplateReadyAsync(env, prepared!.id, 101, options.commitGuard),
   ).rejects.toMatchObject({ code: "outcome-unknown", cause: failure });
+});
+
+it("keeps the template published when disk admission refuses an in-place advance", async () => {
+  const prepared = await idle();
+  const checkout = vi.fn(async () => {});
+  const full = new Error("worktree volume is full");
+  await expect(
+    prepare({
+      sourceCommit: "b".repeat(40),
+      contentKey: "commit-2",
+      backgroundUsedAt: 101,
+      requireSpace: async () => {
+        throw full;
+      },
+      advance: { inPlace: true, compatible: async () => true, checkout },
+    }),
+  ).rejects.toBe(full);
+  expect(checkout).not.toHaveBeenCalled();
+  expect(await list()).toEqual([
+    expect.objectContaining({
+      id: prepared!.id,
+      cacheKey: "repository-volume",
+      status: "ready",
+      contentKey: "commit-1",
+    }),
+  ]);
+  const reused = await prepare();
+  expect(reused?.id).toBe(prepared!.id);
+  await reused?.release();
 });

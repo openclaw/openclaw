@@ -90,7 +90,6 @@ describe("lobster plugin tool", () => {
       status: "needs_input",
       requiresInput: { prompt: "Which label?" },
     });
-    // A new tool instance proves continuation comes from saved state, not the runner's memory.
     const continued = createLobsterTool();
     expect(continued.parameters).toBe(tool.parameters);
     const finished = await continued.execute("finish", {

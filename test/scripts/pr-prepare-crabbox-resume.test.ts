@@ -38,8 +38,6 @@ function publishedPreparation(alias = false) {
     "checkout_prep_branch() { echo checkout >> .local/events; return 90; }",
     "pr_gh() { cat .local/remote-observation.json; }",
     "require_active_org_admin_for_crabbox_gate() { :; }",
-    // The actual JS verifier has its own CLI tests. Keep this seam at the child
-    // process boundary while exercising prepare admission and both real writers.
     "node() {",
     '  if [ "$2" = --read-crabbox-gates ]; then command node "$@"; return $?; fi',
     '  printf "%s\\n" "$*" >> .local/observer-args',
@@ -71,7 +69,6 @@ describePosix("prepare-push retained Crabbox finalization", () => {
         expect(gate).toContain(`REMOTE_GATES_BASE_SHA=${f.base}`);
         expect(gate).toContain("REMOTE_GATES_ACTIONS_RUN_ATTEMPT=1");
       } else if (mode === "legacy gate") {
-        // The old writer took eleven arguments, without controller provenance.
         const written = runGatesBash(
           `write_gates_env_stamp 4242 false false remote_crabbox_aws '${f.head}' '${f.head}' '' aws run_fixture cbx_fixture https://github.com/openclaw/openclaw/actions/runs/99`,
           { cwd: f.repoDir },

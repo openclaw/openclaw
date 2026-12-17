@@ -1,4 +1,3 @@
-// Bench Web Fetch tests cover the offline benchmark CLI contract.
 import { describe, expect } from "vitest";
 import { createCommandTest, type CommandFixture } from "../helpers/command-fixture.js";
 

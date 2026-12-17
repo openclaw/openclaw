@@ -545,8 +545,7 @@ describe("doctor.memory dream actions", () => {
       { path: "DREAMS.md", found: true, removedEntries: 3 },
     ],
   ] as const)("dispatches %s to its workspace owner", async (action, handler, result, expected) => {
-    const workspaceDir =
-      action === "resetDreamDiary" ? tempDirs.make("doctor-dream-diary-reset-") : "/tmp/openclaw";
+    const workspaceDir = tempDirs.make("doctor-dream-action-");
     if (action === "resetDreamDiary") {
       await fs.writeFile(path.join(workspaceDir, "DREAMS.md"), "# Dream Diary\n");
     }

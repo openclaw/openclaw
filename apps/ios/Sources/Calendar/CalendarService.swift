@@ -100,14 +100,18 @@ final class CalendarService: CalendarServicing {
             calendarTitle: event.calendar.title)
     }
 
-    private static func resolveCalendar(
+    static func resolveCalendar(
         store: EKEventStore,
         calendarId: String?,
         calendarTitle: String?) throws -> EKCalendar
     {
-        if let id = calendarId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty,
-           let calendar = store.calendar(withIdentifier: id)
-        {
+        if let id = calendarId?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty {
+            guard let calendar = store.calendar(withIdentifier: id) else {
+                throw NSError(domain: "Calendar", code: 6, userInfo: [
+                    NSLocalizedDescriptionKey: "CALENDAR_NOT_FOUND: could not resolve calendar id \(id). " +
+                        "Use a current ID, or omit calendarId to choose by title or use the default calendar.",
+                ])
+            }
             return calendar
         }
 

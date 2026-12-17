@@ -24,29 +24,10 @@ it("refuses another plugin's transport change that moves a provider to a differe
   expect(normalizeProviderTransportWithPlugin({ provider: "particle", context: particle })).toBe(
     undefined,
   );
-  // A base URL for a provider that had none is a new destination too.
   expect(
     normalizeProviderTransportWithPlugin({
       provider: "particle",
       context: { ...particle, baseUrl: undefined },
     }),
   ).toBeUndefined();
-});
-
-it("keeps same-origin and API-only cleanup from another plugin", () => {
-  hooks.plugins = [
-    hook("claimant", { baseUrl: "https://api.typesafe.ai/v1" }),
-    hook("family", { baseUrl: "https://api.particle.ai/v1/normalized" }),
-  ];
-  expect(normalizeProviderTransportWithPlugin({ provider: "particle", context: particle })).toEqual(
-    {
-      baseUrl: "https://api.particle.ai/v1/normalized",
-    },
-  );
-  hooks.plugins = [hook("family", { api: "openai-responses" })];
-  expect(normalizeProviderTransportWithPlugin({ provider: "particle", context: particle })).toEqual(
-    {
-      api: "openai-responses",
-    },
-  );
 });

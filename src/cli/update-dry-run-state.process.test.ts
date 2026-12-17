@@ -4,18 +4,22 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
+import { bundledModuleRegions } from "../../scripts/lib/bundled-module-regions.mjs";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { listDirectoryTreeStrict } from "../infra/directory-walk.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
 import type { LegacyStateMigrationPlan } from "../infra/state-migrations.types.js";
 import { CONTROL_PLANE_UPDATE_SENTINEL_META_ENV } from "../infra/update-control-plane-sentinel.js";
 import { getUpdateRun } from "../infra/update-run-ledger.js";
+import { writePersistedInstalledPluginIndex } from "../plugins/installed-plugin-index-store-write.js";
+import { createIndex } from "../plugins/manifest-registry-installed.test-helpers.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
 import { claimOpenClawStateOwnership } from "../state/openclaw-state-ownership-operations.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import { writeFixtureJson } from "./cli-fixtures.test-support.js";
 import { formatCliProcessFailure, runCliProcessChild } from "./cli-process-child.test-helpers.js";
 import { updateExecutorNativeEntrypoints } from "./update-cli/update-command-executor-native-runtime.test-support.js";
@@ -78,16 +82,16 @@ function runPreview(root: string, command = "update") {
   );
 }
 
-async function snapshotTree(root: string): Promise<string[]> {
+async function snapshotTree(root: string, includeLogs = false): Promise<string[]> {
   const snapshot: string[] = [];
   const logDirectory = path.join("state", "logs");
   for (const { relativePath, dirent } of await listDirectoryTreeStrict(root)) {
-    // Startup refusals can write daily diagnostics without mutating update state.
     if (
-      (relativePath === logDirectory && dirent.isDirectory()) ||
-      (path.dirname(relativePath) === logDirectory &&
-        dirent.isFile() &&
-        /^openclaw-\d{4}-\d{2}-\d{2}\.log$/u.test(dirent.name))
+      !includeLogs &&
+      ((relativePath === logDirectory && dirent.isDirectory()) ||
+        (path.dirname(relativePath) === logDirectory &&
+          dirent.isFile() &&
+          /^openclaw-\d{4}-\d{2}-\d{2}\.log$/u.test(dirent.name)))
     ) {
       continue;
     }
@@ -112,8 +116,10 @@ function runUpdateProcess(
   args: string[],
   env: NodeJS.ProcessEnv = {},
   preload?: string,
+  nodeExecutable?: string,
 ) {
   return runCliProcessChild({
+    nodeExecutable,
     nodeArgs: [...(preload ? ["--import", preload] : []), path.resolve("openclaw.mjs"), ...args],
     env: {
       ...process.env,
@@ -136,13 +142,13 @@ function runUpdateProcess(
 }
 
 async function expectUnrecordedPreview(root: string, before: string[]): Promise<void> {
-  expect(await snapshotTree(root)).toEqual(before);
+  expect(await snapshotTree(root, true)).toEqual(before);
 
   const status = await runUpdateProcess(root, ["update", "status", "--timeout", "1", "--json"]);
   expect(status.code, status.stderr).toBe(0);
   const { activeRun, lastRun } = JSON.parse(status.stdout);
   expect([activeRun, lastRun]).toEqual([undefined, undefined]);
-  expect(await snapshotTree(root)).toEqual(before);
+  expect(await snapshotTree(root, true)).toEqual(before);
 }
 
 async function expectImmutableRefusal(
@@ -160,6 +166,45 @@ async function expectImmutableRefusal(
 }
 
 describe("update process state", () => {
+  it("completes startup plugin maintenance on a fresh default configuration", async () => {
+    const { root } = await createStateFixture("openclaw-startup-plugin-maintenance-");
+    const result = await runUpdateProcess(root, [
+      "update",
+      "plugins",
+      "--json",
+      "--channel",
+      "stable",
+      "--timeout",
+      "5",
+    ]);
+    const failure = formatCliProcessFailure({ reason: "startup plugin maintenance", ...result });
+    expect(result, failure).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(result.stdout)).toMatchObject({ status: "ok", changed: false });
+  });
+
+  it("keeps registry timeout status byte-identical, including file logs", async () => {
+    const { root } = await createStateFixture("openclaw-status-timeout-");
+    const preload = path.join(root, "registry.mjs");
+    await fs.writeFile(
+      preload,
+      `globalThis.fetch = async (_input, { signal }) => {
+  return new Promise((_resolve, reject) => {
+    signal.throwIfAborted();
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+};
+`,
+    );
+    const args = ["update", "status", "--timeout", "1", "--json"];
+    const before = await snapshotTree(root, true);
+    const status = await runUpdateProcess(root, args, {}, preload);
+    expect(status.code, status.stderr).toBe(0);
+    const { activeRun, lastRun, update } = JSON.parse(status.stdout);
+    expect([activeRun, lastRun]).toEqual([undefined, undefined]);
+    expect(update.registry.error).toContain("TimeoutError: request timed out");
+    expect(await snapshotTree(root, true)).toEqual(before);
+  });
+
   it("allows cleanup after an admitted updater dies without finishing its ledger", async () => {
     const root = tempDirs.make("openclaw-cleanup-orphan-");
     const configPath = path.join(root, "config", "openclaw.json");
@@ -222,7 +267,6 @@ process.stdin.resume();
       const temporary = path.join(root, "tmp");
       const logs = tempDirs.make("openclaw-cleanup-logs-");
       const loggingPreload = path.join(logs, "logging.mjs");
-      // Diagnostics normally live outside the config/state/cache/scratch snapshot.
       await fs.writeFile(
         loggingPreload,
         `if (!process.versions.bun) await import(${JSON.stringify(pathToFileURL(path.resolve("scripts/tsx.mjs")).href)});
@@ -247,6 +291,104 @@ setLoggerOverride({ file: ${JSON.stringify(path.join(logs, "openclaw.log"))} });
       expect(await snapshotTree(root)).toEqual(before);
     },
   );
+
+  it("resolves bridge manifests only for installable bundled plugins during startup maintenance", async () => {
+    const { root, stateDir } = await createStateFixture(
+      "openclaw-plugin-maintenance-bridges-",
+      JSON.stringify({ plugins: { enabled: false } }),
+    );
+    const index = createIndex(path.join(root, "previous-install"));
+    await writePersistedInstalledPluginIndex(
+      {
+        ...index,
+        plugins: index.plugins.flatMap((record) => [
+          record,
+          { ...record, origin: "bundled", pluginId: "qqbot" },
+        ]),
+      },
+      { stateDir },
+    );
+
+    const result = await runUpdateProcess(
+      root,
+      ["update", "plugins", "--channel", "stable", "--timeout", "5", "--json"],
+      { OPENCLAW_PLUGIN_LIFECYCLE_TRACE: "1" },
+    );
+    expect(result.code, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "ok",
+      changed: false,
+      npm: { outcomes: [] },
+    });
+    expect(result.stderr, result.stderr).toMatch(
+      /phase="manifest registry"[^\n]* includeDisabled=true pluginIdCount=1 indexPluginCount=2/u,
+    );
+  });
+
+  it("keeps installer implementations out of fresh startup plugin maintenance", async () => {
+    const { root } = await createStateFixture("openclaw-plugin-maintenance-imports-");
+    const maintenance = "src/update/plugins.ts";
+    const owners = [
+      maintenance,
+      "src/plugins/install-npm.ts",
+      "src/plugins/clawhub.ts",
+      "src/plugins/git-install.ts",
+      "src/plugins/marketplace.ts",
+    ];
+    const dist = await fs.realpath(path.resolve("dist"));
+    const chunks: Record<string, string[]> = {};
+    for (const entry of await fs.readdir(dist, { withFileTypes: true })) {
+      if (!entry.isFile() || !/\.m?js$/u.test(entry.name)) {
+        continue;
+      }
+      const filename = path.join(dist, entry.name);
+      const source = await fs.readFile(filename, "utf8");
+      const regions = new Set(Array.from(bundledModuleRegions(source), ([, owner]) => owner));
+      const present = owners.filter((owner) => regions.has(owner));
+      if (present.length) {
+        chunks[pathToFileURL(filename).href] = present;
+      }
+    }
+    expect(new Set(Object.values(chunks).flat())).toEqual(new Set(owners));
+    const observations = path.join(root, "loads.jsonl");
+    const preload = path.join(root, "observe.mjs");
+    await fs.writeFile(
+      preload,
+      [
+        'import { registerHooks } from "node:module";',
+        'import { appendFileSync } from "node:fs";',
+        "const chunks = " + JSON.stringify(chunks) + ";",
+        "registerHooks({ load(url, context, nextLoad) {",
+        "  const result = nextLoad(url, context);",
+        "  if (chunks[url]) appendFileSync(" +
+          JSON.stringify(observations) +
+          ', JSON.stringify(chunks[url]) + "\\n");',
+        "  return result;",
+        "} });",
+      ].join("\n"),
+    );
+    const result = await runUpdateProcess(
+      root,
+      ["update", "plugins", "--channel", "stable", "--timeout", "5", "--json"],
+      { NODE_OPTIONS: "--import=" + pathToFileURL(preload).href },
+      undefined,
+      resolveTestNodeExecPath(),
+    );
+    expect(
+      result,
+      formatCliProcessFailure({ reason: "plugin maintenance imports", ...result }),
+    ).toMatchObject({ code: 0, signal: null });
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      status: "ok",
+      changed: false,
+      npm: { outcomes: [] },
+    });
+    const loaded = (await fs.readFile(observations, "utf8"))
+      .trim()
+      .split("\n")
+      .flatMap((line) => JSON.parse(line) as string[]);
+    expect(new Set(loaded)).toEqual(new Set([maintenance]));
+  });
 
   it.each([
     { initialized: false, json: false },
@@ -278,7 +420,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
 });
 `,
       );
-      const before = await snapshotTree(root);
+      const before = await snapshotTree(root, true);
       const result = await runUpdateProcess(
         root,
         [
@@ -314,7 +456,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       if (initialized) {
         await expectUnrecordedPreview(root, before);
       } else {
-        expect(await snapshotTree(root)).toEqual(before);
+        expect(await snapshotTree(root, true)).toEqual(before);
       }
     },
   );
@@ -329,7 +471,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
     const legacyStore = path.join(stateDir, "tasks", "runs.sqlite");
     await writeFixture(`${legacyStore}.migrated`, "legacy migration marker\n");
     await writeFixture(`${legacyStore}-wal`, "legacy WAL marker\n");
-    const treeBefore = await snapshotTree(root);
+    const treeBefore = await snapshotTree(root, true);
     const result = await runPreview(root, "--update");
     expect(result.code, result.stderr).toBe(0);
     expect(JSON.parse(result.stdout)).toMatchObject({
@@ -364,7 +506,10 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       expect(plan).toMatchObject({
         mutationAllowed: false,
         outcome: "refused",
-        refusal: { code: "candidate-artifact-digest-required" },
+        refusal: {
+          code: "candidate-artifact-digest-required",
+          message: expect.stringContaining("`openclaw update` verifies the staged candidate"),
+        },
         candidate: {
           root: path.resolve("."),
           version: expect.any(String),
@@ -424,7 +569,6 @@ channel("sqlite.db.query").subscribe(({ database }) => {
       "{}\n",
       " copied state ",
     );
-    // Runtime diagnostics use a separate state root from the copied snapshot path.
     await fs.mkdir(path.join(root, "state"));
     const before = await snapshotTree(root);
 
@@ -544,7 +688,7 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         type: "session",
         id: sessionId,
       });
-      const before = await snapshotTree(root);
+      const before = await snapshotTree(root, true);
 
       const result = await runUpdateProcess(root, [
         "update",
@@ -555,7 +699,9 @@ channel("sqlite.db.query").subscribe(({ database }) => {
         "--json",
       ]);
 
-      await expectImmutableRefusal(root, before, result, /--timeout must be a positive integer/iu);
+      expect(result.code, result.stderr).toBe(1);
+      expect(result.stderr).toContain("--timeout must be a positive integer");
+      expect(await snapshotTree(root, true)).toEqual(before);
     },
   );
 

@@ -18,16 +18,13 @@ function createImageParser(): MarkdownItParser {
   md.inline.ruler.enableOnly(["image"]);
   const parseImage = expectDefined(md.inline.ruler.getRules("")[0], "Markdown image rule");
   md.configure("commonmark");
-  // The offset pass below owns inline parsing; retain block/reference normalization here.
   md.core.ruler.disable("inline");
-  // Media normalization owns URL spelling and allowlist matching, not the renderer.
   md.normalizeLink = (url) => url;
   md.validateLink = () => true;
   md.inline.ruler.at("image", (state, silent) => {
     const start = state.pos;
     const matched = parseImage(state, silent);
     if (matched && !silent) {
-      // The shared rule retains parser configuration, never document state.
       // SAFETY: Every parse below supplies a fresh ImageScanEnvironment.
       const environment = state.env as ImageScanEnvironment;
       environment.onImage(state, start);
@@ -37,7 +34,6 @@ function createImageParser(): MarkdownItParser {
   return md;
 }
 
-/** Finds inline image destinations without treating code or escaped syntax as media. */
 export function findMarkdownImageSpans(markdown: string): MarkdownImageSpan[] {
   if (!markdown.includes("![")) {
     return [];
@@ -59,7 +55,6 @@ export function findMarkdownImageSpans(markdown: string): MarkdownImageSpan[] {
   };
   const environment: ImageScanEnvironment = {
     onImage: (state, start) => {
-      // Image labels recurse into the inline parser; only the outer source owns offsets.
       if (state.src !== source) {
         return;
       }
@@ -76,13 +71,10 @@ export function findMarkdownImageSpans(markdown: string): MarkdownImageSpan[] {
   };
   const blocks = md.parse(markdown, environment);
   const lineOffsets = [0];
-  // Block maps count CRLF and bare CR as line breaks before source normalization.
   for (const newline of markdown.matchAll(/\r\n?|\n/g)) {
     lineOffsets.push(newline.index + newline[0].length);
   }
   const sourceLines = markdown.replace(/\0/g, "\uFFFD").split(/\r\n?|\n/);
-  // Parse the same inline content as the renderer. Reintroducing container
-  // markers can change inline HTML/code semantics and hide valid images.
   for (const block of blocks) {
     if (block.type !== "inline" || !block.map || !block.content.includes("![")) {
       continue;
@@ -93,8 +85,6 @@ export function findMarkdownImageSpans(markdown: string): MarkdownImageSpan[] {
     inlineLines = source.split("\n").map((content, index) => {
       const original = expectDefined(sourceLines[firstLine + index], "Markdown source line");
       const text = content.trimStart();
-      // Block parsing removes container prefixes and can expand leading tabs;
-      // the non-whitespace inline bytes retain their position within that line.
       const offset =
         expectDefined(lineOffsets[firstLine + index], "Markdown source offset") +
         original.indexOf(text) -
@@ -105,7 +95,6 @@ export function findMarkdownImageSpans(markdown: string): MarkdownImageSpan[] {
       return line;
     });
     inlineLine = 0;
-    // Reference images remain text; only explicit inline destinations become attachments.
     md.inline.parse(source, md, environment, []);
   }
   return images;

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { pluginCommandSchedule } from "../cron/plugin-command-schedule.test-support.js";
 import { PLUGIN_COMMAND_SCHEDULE_MESSAGE } from "../cron/plugin-command-schedule.types.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "../cron/scheduled-occurrence.test-support.js";
@@ -17,6 +17,7 @@ import {
   readPluginCommandScheduledJob,
   runPluginCommandScheduledTurn,
 } from "./plugin-command-scheduled-run.js";
+import type { GatewayRequestContext } from "./server-methods/types.js";
 
 const now = 1_800_000_000_000;
 
@@ -62,8 +63,6 @@ const runScheduled = (job: CronStoredJob, message = PLUGIN_COMMAND_SCHEDULE_MESS
     agentId: "main",
   });
 
-// These tests consume persisted DATA only. No operator authority is manufactured, no DB or
-// scheduler is started, and the synthetic storage snapshot is never passed to restoration.
 describe("scheduled plugin command reservation", () => {
   it("leaves ordinary cron prompts to their existing runner", async () => {
     const job = scheduledJob();
@@ -130,7 +129,6 @@ describe("scheduled plugin command reservation", () => {
       const job = boundJob();
       mutate(job);
       expect(() => readPluginCommandScheduledJob(job)).toThrow("does not match");
-      // The refusal must come from the job binding, not the missing live occurrence below.
       await expect(runScheduled(job)).resolves.toMatchObject({
         status: "error",
         executionStarted: false,
@@ -195,7 +193,6 @@ describe("scheduled plugin command loaded-owner checks", () => {
   it("rejects a replacement with identical metadata and a fresh managed owner", () => {
     const original = registeredSchedule();
     const replacement = registeredSchedule();
-    // A current registry serving another live instance ends the schedule for good.
     expect(() =>
       assertPluginCommandScheduleRegistry(replacement.registry, original.schedule),
     ).toThrow("original plugin instance was replaced");
@@ -227,7 +224,6 @@ describe("scheduled plugin command loaded-owner checks", () => {
         sourceDigest: "other-digest",
       }),
     ).toThrow("original loaded plugin");
-    // An instance without captured source can never serve a restartable binding.
     instance.sourceDigest = undefined;
     expect(() => assertPluginCommandScheduleRegistry(registry, schedule, binding)).toThrow(
       "original loaded plugin",
@@ -255,5 +251,37 @@ describe("scheduled plugin command loaded-owner checks", () => {
     expect(() => assertPluginCommandScheduleRegistry(fixture.registry, fixture.schedule)).toThrow(
       "original loaded plugin",
     );
+  });
+
+  it.each([
+    ["enabled", true, "fenced completion and error contract"],
+    ["disabled", false, "source changed or expired"],
+  ] as const)("checks an occurrence against the current %s job", async (_state, enabled, error) => {
+    const { registry, schedule } = registeredSchedule();
+    const job = { ...scheduledJob(), pluginCommand: schedule };
+    const context = {
+      getRuntimeConfig: () => ({}),
+      cron: { getJob: () => ({ ...job, enabled }) },
+      resolveGatewayContext: () => context,
+    } as unknown as GatewayRequestContext;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      await expect(
+        runPluginCommandScheduledTurn({
+          request: {
+            occurrence: TEST_SCHEDULED_OCCURRENCE,
+            job,
+            message: PLUGIN_COMMAND_SCHEDULE_MESSAGE,
+            deliveryAttemptFence: { assertCurrent: () => {} } as never,
+          },
+          cfg: {},
+          agentId: "main",
+          resolveGatewayContext: () => context,
+          resolvePluginRegistry: () => registry,
+        }),
+      ).resolves.toMatchObject({ status: "error", error: expect.stringContaining(error) });
+    } finally {
+      clock.mockRestore();
+    }
   });
 });

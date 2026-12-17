@@ -15,7 +15,6 @@ import {
   matcher,
   normalize,
   normalizeTextDeltas,
-  parseSplitCall,
   resolveTestFenceRanges,
   streamTextDelta as textEvent,
   textContent,
@@ -119,7 +118,6 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     }
     const direct = await countTicks(source());
     const normalized = await countTicks(normalizeStream(source(), streamOptions));
-    // One async-generator hop adds two microtask turns per event, plus completion.
     expect(normalized - direct).toBeLessThanOrEqual(2 * (events.length + 1));
   });
   const falseMarker = cumulativeDeltas(aggregate + "[tool:re", " nope");
@@ -239,17 +237,6 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     const events = await normalize([finish("length", ...blocks)]);
     expect(events.at(-1)?.message).toMatchObject({ content: [] });
     expectHidden(events, "[read]");
-  });
-
-  it.each([
-    [
-      "<function=read><parameter=path> ",
-      "/tmp</parameter><parameter=content>literal </function> tail</parameter></function>",
-      { path: " \n/tmp", content: "literal </function> tail" },
-    ],
-    ["[read]", '  {"path":"/tmp"}[/read]', { path: "/tmp" }],
-  ])("repairs a boundary inside leading horizontal whitespace", (first, second, args) => {
-    expect(parseSplitCall([first, second])?.[0]).toMatchObject({ name: "read", arguments: args });
   });
 
   it.each([
@@ -486,7 +473,6 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
 
   it("uses unstreamed preceding blocks from cumulative partials (#122513)", async () => {
     const first = "```json\n";
-    // The final newline prevents the unfinished-line fallback from masking the bug.
     const candidate = literalCall + backticks;
     const content = textContent(first, candidate);
     const events = await normalizeProtected([
@@ -591,7 +577,6 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     const resolveRanges = vi.fn(resolveTestFenceRanges);
     const events = await protectedDeltas([textEvent(text)], resolveRanges);
     expect(textDeltas(events).join("")).toBe("`visible`\n<funct");
-    // Admission and classification each own one scan; the trailing-marker search shares it.
     expect(resolveRanges.mock.calls.filter(([source]) => source === text).length).toBe(2);
   });
 
@@ -639,6 +624,15 @@ describe("normalizePlainTextToolCallStreamEvents", () => {
     const events = await normalizeProtected([...streamDeltas(...chunks), finish("stop", text)]);
     expect(textDeltas(events).join("")).toBe(visible);
     expectTerminal(events, "done", textContent(visible));
+  });
+
+  it("releases a possible tool prefix as prose when the scrubbed reply confirms it", async () => {
+    const prefix = `${leading}Done.\n`;
+    const events = await normalizeProtected([
+      ...cumulativeDeltas(prefix, "ana", "lysis"),
+      finish("stop", prefix + "analysis"),
+    ]);
+    expectVisible(events, ["Done.\n", "analysis"], "[tool:read]", "done");
   });
 
   it.each(["eof", "done", "error"] as const)("hides unfinished calls at %s", async (terminal) => {

@@ -17,13 +17,21 @@ import {
 import { notifyListeners, registerListener } from "../shared/listeners.js";
 import { roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { captureResidentUserProfileAccess } from "../state/user-profile-list.js";
+import type { UserProfileRoleChange } from "../state/user-profile-writes.js";
 import { bumpGatewayAccessRevision } from "./gateway-access-revision.js";
 import {
   isOpenClawIdTunnelPrincipalCurrent,
   OpenClawIdPrincipalChangedError,
   openclawIdTunnelRolePolicy,
+  openclawIdSubjectRolePolicy,
 } from "./openclaw-id/tunnel-principal.js";
-import { isNamedOperatorRoleEnforcementEnabled } from "./operator-role-enforcement.js";
+import { operatorRefusalText } from "./operator-refusal.js";
+import {
+  isNamedOperatorRoleEnforcementEnabled,
+  isOperatorRoleEnforcedFor,
+  operatorRoleSubject,
+  type OperatorRoleSubject,
+} from "./operator-role-enforcement.js";
 import { ADMIN_SCOPE } from "./operator-scopes.js";
 import type { GatewayClient, GatewayOperatorRoleActor } from "./server-methods/shared-types.js";
 import { prepareSessionCreatorProfile } from "./session-creator.js";
@@ -44,13 +52,71 @@ type OperatorRolePolicyChange =
   | { kind: "assignment"; profileId: string; roleOnly: boolean }
   | { kind: "config"; context: object };
 const policyListeners = new Set<(change: OperatorRolePolicyChange) => void>();
-const configRevisions = new WeakMap<object, object>();
-let assignmentRevision = 0;
 const deniedOperatorRole: GatewayOperatorRoleDefinition = {
   sessions: { others: "none" },
   agents: [],
   scopes: [],
 };
+const unrestrictedOperatorRole: GatewayOperatorRoleDefinition = {
+  sessions: { others: "write" },
+  agents: "*",
+  scopes: [ADMIN_SCOPE],
+};
+
+type RoleSessions = GatewayOperatorRoleDefinition["sessions"];
+
+const OTHERS_ORDER = ["none", "invited", "view", "suggest", "write"];
+const INVITED_ORDER = ["read", "suggest", "send", "uncapped"];
+
+function sessionsNarrowed(before: RoleSessions, after: RoleSessions): boolean {
+  if (before.others === "none" || after.others === "write") {
+    return false;
+  }
+  if (OTHERS_ORDER.indexOf(after.others) < OTHERS_ORDER.indexOf(before.others)) {
+    return true;
+  }
+  if (before.others === "invited" && after.others === "invited") {
+    return (
+      INVITED_ORDER.indexOf(after.maxInvitedAccess ?? "uncapped") <
+      INVITED_ORDER.indexOf(before.maxInvitedAccess ?? "uncapped")
+    );
+  }
+  if (before.maxInvitedAccess && after.maxInvitedAccess) {
+    return (
+      INVITED_ORDER.indexOf(after.maxInvitedAccess) < INVITED_ORDER.indexOf(before.maxInvitedAccess)
+    );
+  }
+  return before.maxInvitedAccess !== after.maxInvitedAccess;
+}
+
+export function roleChangeLosesAccess(
+  cfg: OpenClawConfig,
+  change: UserProfileRoleChange,
+  identity: { githubLogin?: string | null; openclawIdAccountIds?: readonly string[] } | undefined,
+  membership?: { before: boolean; after: boolean },
+): boolean {
+  const subject = operatorRoleSubject({ ...identity, profileId: change.profileId });
+  const definition = (role: string | null, openclawIdMember: boolean) =>
+    resolveOperatorRolePolicyForAssignment(
+      change.profileId,
+      role,
+      cfg,
+      identity?.githubLogin ?? null,
+      { ...subject, openclawIdMember },
+    ) ?? unrestrictedOperatorRole;
+  const before = definition(change.previousRole, membership?.before ?? subject.openclawIdMember);
+  const after = definition(change.role, membership?.after ?? subject.openclawIdMember);
+  return (
+    !roleScopesAllow({
+      role: "operator",
+      requestedScopes: before.scopes,
+      allowedScopes: after.scopes,
+    }) ||
+    (after.agents !== "*" &&
+      (before.agents === "*" || before.agents.some((agent) => !after.agents.includes(agent)))) ||
+    sessionsNarrowed(before.sessions, after.sessions)
+  );
+}
 
 type GatewaySessionAgentAuthorization = {
   cfg: OpenClawConfig;
@@ -67,15 +133,10 @@ type GatewaySessionAgentAuthorization = {
     }
 );
 
-/**
- * Publishes a committed assignment change to retained authorization consumers. `roleOnly`
- * marks a change to the profile's named role alone, with the person behind it unchanged.
- */
 export function invalidateOperatorRolePolicy(
   profileId: string,
   opts?: { roleOnly?: boolean },
 ): void {
-  assignmentRevision += 1;
   bumpGatewayAccessRevision();
   for (const reported of reportedUnknownAssignments) {
     if (reported.startsWith(`${profileId}:`)) {
@@ -95,34 +156,23 @@ export function onOperatorRolePolicyChanged(
   return registerListener(policyListeners, listener);
 }
 
-/** Called after this Gateway's committed runtime reader advances, never at tentative activation. */
 export function publishOperatorRoleConfigChange(context: object | undefined): void {
   if (context) {
-    configRevisions.set(context, {});
     notifyListeners([...policyListeners], { kind: "config", context });
   }
 }
 
-/** Committed publications invalidate prepared policy even when config identity is retained. */
-export function readOperatorRoleConfigRevision(context: object): object | undefined {
-  return configRevisions.get(context);
-}
-
-export function readOperatorRolePolicyRevision(): number {
-  return assignmentRevision;
-}
-
-/** Resolve names once for both authorization and the administrative profile projection. */
 export function resolveOperatorRoleSelection(
   profileId: string | undefined,
   assignedRole: string | null,
   cfg: OpenClawConfig,
   githubLogin: string | null,
+  subject: OperatorRoleSubject = { profileId, openclawIdMember: false },
 ): { effectiveRole?: string; roleSource: "assigned" | "githubLogin" | "default" } {
   const roles = cfg.gateway?.roles;
   if (
     !roles ||
-    !isNamedOperatorRoleEnforcementEnabled(cfg) ||
+    !isOperatorRoleEnforcedFor(cfg, subject) ||
     !profileId ||
     profileId === GATEWAY_OWNER_PROFILE_ID
   ) {
@@ -134,7 +184,6 @@ export function resolveOperatorRoleSelection(
   const login = githubLogin?.toLowerCase();
   const assignments = roles.assignments?.byGithubLogin;
   if (login && assignments) {
-    // Config validation rejects duplicate normalized logins; exact keys need no roster scan.
     const key = Object.hasOwn(assignments, login)
       ? login
       : isDeeplyFrozenPlainData(assignments)
@@ -153,8 +202,10 @@ export function resolveOperatorRolePolicyForProfile(
   profileId: string | undefined,
   cfg: OpenClawConfig,
 ): GatewayOperatorRoleDefinition | undefined {
-  // The owner attributes the shared-secret system actor; roles govern identified people only.
-  if (!isNamedOperatorRoleEnforcementEnabled(cfg) || profileId === GATEWAY_OWNER_PROFILE_ID) {
+  if (
+    profileId === GATEWAY_OWNER_PROFILE_ID ||
+    (!isNamedOperatorRoleEnforcementEnabled(cfg) && !cfg.gateway?.openclawId?.enabled)
+  ) {
     return undefined;
   }
   const profile = profileId
@@ -165,28 +216,37 @@ export function resolveOperatorRolePolicyForProfile(
     profile?.role ?? null,
     cfg,
     profile?.githubLogin ?? null,
+    operatorRoleSubject(profile),
   );
 }
 
-/** Transaction and prepared-profile owners supply the current assignment. */
 export function resolveOperatorRolePolicyForAssignment(
   profileId: string | undefined,
   assignedRole: string | null,
   cfg: OpenClawConfig,
   githubLogin: string | null,
+  subject: OperatorRoleSubject = { profileId, openclawIdMember: false },
 ): GatewayOperatorRoleDefinition | undefined {
   const roles = cfg.gateway?.roles;
-  if (
-    !roles ||
-    !isNamedOperatorRoleEnforcementEnabled(cfg) ||
-    profileId === GATEWAY_OWNER_PROFILE_ID
-  ) {
+  if (profileId === GATEWAY_OWNER_PROFILE_ID) {
     return undefined;
   }
-  if (!profileId) {
+  if (subject.openclawIdMember && !roles) {
     return deniedOperatorRole;
   }
-  const selection = resolveOperatorRoleSelection(profileId, assignedRole, cfg, githubLogin);
+  if (!isOperatorRoleEnforcedFor(cfg, subject)) {
+    return undefined;
+  }
+  if (!profileId || !roles) {
+    return deniedOperatorRole;
+  }
+  const selection = resolveOperatorRoleSelection(
+    profileId,
+    assignedRole,
+    cfg,
+    githubLogin,
+    subject,
+  );
   if (assignedRole && selection.roleSource !== "assigned") {
     const reportKey = `${profileId}:${assignedRole}`;
     if (!reportedUnknownAssignments.has(reportKey)) {
@@ -209,7 +269,6 @@ export function resolveOperatorRolePolicyForAssignment(
   );
 }
 
-/** Resolve the membership sandbox requirement first; human attribution preserves named-role restrictions. */
 export function resolveCreatorSandbox(
   cfg: OpenClawConfig,
   creation:
@@ -224,17 +283,22 @@ export function resolveCreatorSandbox(
     if (!isOpenClawIdTunnelPrincipalCurrent(principal)) {
       throw new OpenClawIdPrincipalChangedError();
     }
-    return openclawIdTunnelRolePolicy(principal)?.sandbox === "required" ? "required" : undefined;
+  }
+  if (principal?.kind === "owner") {
+    return undefined;
   }
   const actor = creation?.actor;
-  return actor?.type === "human" &&
-    actor.id &&
-    resolveOperatorRolePolicyForProfile(actor.id, cfg)?.sandbox === "required"
-    ? "required"
-    : undefined;
+  if (actor?.type !== "human" || !actor.id) {
+    return undefined;
+  }
+  const defaultRole = cfg.gateway?.roles?.default;
+  const role =
+    actor.source === "channel"
+      ? defaultRole && cfg.gateway?.roles?.definitions[defaultRole]
+      : resolveOperatorRolePolicyForProfile(actor.id, cfg);
+  return role && role.sandbox === "required" ? "required" : undefined;
 }
 
-/** Resolves the current named policy from the connection's verified profile identity. */
 export function resolveGatewayOperatorRoleActor(
   client: GatewayClient | null | undefined,
 ): GatewayOperatorRoleActor | undefined {
@@ -248,47 +312,44 @@ export function resolveGatewayOperatorRoleActor(
     : undefined;
 }
 
-/** Resolves the current named policy from an authoritative operator or system actor. */
 export function resolveOperatorRolePolicy(
   client: GatewayClient | null,
   cfg: OpenClawConfig,
 ): GatewayOperatorRoleDefinition | undefined {
   const actor = resolveGatewayOperatorRoleActor(client);
-  // An OpenClaw ID member's membership role caps its connection, independently of named roles.
+  const authority = client?.internal?.operatorRunAuthority;
   const principal = client?.internal?.openclawIdPrincipal;
   if (principal) {
-    if (!isOpenClawIdTunnelPrincipalCurrent(principal)) {
-      throw new Error("OpenClaw ID membership authority changed");
+    if (!authority && !isOpenClawIdTunnelPrincipalCurrent(principal)) {
+      throw new Error("OpenClaw ID membership changed. Reconnect before starting a request.");
     }
-    client?.internal?.operatorRunAuthority?.assertCurrent();
-    return openclawIdTunnelRolePolicy(principal);
+    if (principal.kind !== "member") {
+      return openclawIdTunnelRolePolicy(principal);
+    }
   }
   if (actor?.kind === "system") {
-    return undefined;
+    return client?.internal?.scheduledRequesterCeiling?.role;
   }
-  const authority = client?.internal?.operatorRunAuthority;
   if (actor?.kind === "operator" && authority) {
     assertAdmittedRunOperatorAuthority(authority);
     const roleFacts = authority.readCurrentRoleFacts?.();
-    if (!roleFacts) {
-      authority.assertCurrent();
-    }
     if (authority.profileId !== actor.profileId) {
       throw new Error("Gateway requester profile changed");
     }
-    // A linked owner device's run keeps the owner's authority under its person's profile.
     if (authority.openclawIdPrincipal?.kind === "owner") {
-      if (!isOpenClawIdTunnelPrincipalCurrent(authority.openclawIdPrincipal)) {
-        throw new Error("OpenClaw ID membership authority changed");
-      }
-      authority.assertCurrent();
       return undefined;
     }
     if (roleFacts && Object.hasOwn(roleFacts, "policy")) {
       return roleFacts.policy;
     }
     if (
-      !isNamedOperatorRoleEnforcementEnabled(cfg) ||
+      !isOperatorRoleEnforcedFor(
+        cfg,
+        operatorRoleSubject({
+          profileId: authority.profileId,
+          openclawIdAccountIds: roleFacts?.openclawIdAccountIds,
+        }),
+      ) ||
       authority.profileId === GATEWAY_OWNER_PROFILE_ID
     ) {
       return undefined;
@@ -296,41 +357,88 @@ export function resolveOperatorRolePolicy(
     if (!roleFacts) {
       throw new Error("Operator role assignment was not prepared");
     }
-    return resolveOperatorRolePolicyForAssignment(
-      authority.profileId,
-      roleFacts.assignedRole,
-      cfg,
-      roleFacts.githubLogin ?? null,
+    return openclawIdSubjectRolePolicy(principal, () =>
+      resolveOperatorRolePolicyForAssignment(
+        authority.profileId,
+        roleFacts.assignedRole,
+        cfg,
+        roleFacts.githubLogin ?? null,
+        operatorRoleSubject(roleFacts),
+      ),
     );
   }
   const prepared = client?.preparedSessionProfile;
   if (actor?.kind === "operator" && prepared?.aliases.has(actor.profileId)) {
-    return resolveOperatorRolePolicyForAssignment(
-      prepared.profileId,
-      prepared.role,
-      cfg,
-      prepared.githubLogin ?? null,
+    return openclawIdSubjectRolePolicy(principal, () =>
+      resolveOperatorRolePolicyForAssignment(
+        prepared.profileId,
+        prepared.role,
+        cfg,
+        prepared.githubLogin ?? null,
+        operatorRoleSubject(prepared),
+      ),
     );
   }
-  return resolveOperatorRolePolicyForProfile(actor?.profileId, cfg);
+  return openclawIdSubjectRolePolicy(principal, () =>
+    resolveOperatorRolePolicyForProfile(
+      actor?.profileId ?? client?.authenticatedUserProfile?.profileId,
+      cfg,
+    ),
+  );
 }
 
-/** Administrator members use membership, while other callers keep their profile policy. */
-export function resolveAdministratorMemberRolePolicy(
-  client: GatewayClient | null | undefined,
+export type CurrentProjectGrant = {
+  projects: NonNullable<GatewayOperatorRoleDefinition["projects"]>;
+  githubAccountIds?: readonly number[];
+};
+
+type ProjectGrantSubject =
+  | { client: GatewayClient | null | undefined }
+  | {
+      profileId: string | undefined;
+      openclawIdPrincipal?: import("./openclaw-id/tunnel-principal.js").OpenClawIdTunnelPrincipal;
+    };
+
+export function resolveCurrentProjectGrant(
   cfg: OpenClawConfig,
-): GatewayOperatorRoleDefinition | undefined {
-  const principal =
-    client?.internal?.openclawIdPrincipal ??
-    client?.internal?.operatorRunAuthority?.openclawIdPrincipal;
-  if (!client || principal?.kind !== "member" || !client.connect.scopes?.includes(ADMIN_SCOPE)) {
+  subject: ProjectGrantSubject,
+): CurrentProjectGrant | undefined {
+  if ("profileId" in subject) {
+    const { profileId } = subject;
+    const profileAccess = (id: string) => captureResidentUserProfileAccess(id);
+    const projects = openclawIdSubjectRolePolicy(subject.openclawIdPrincipal, () => {
+      const policy = resolveOperatorRolePolicyForProfile(profileId, cfg);
+      return policy && profileId && profileAccess(profileId).assertCurrent().id !== profileId
+        ? undefined
+        : policy;
+    })?.projects;
+    if (!projects) {
+      return undefined;
+    }
+    const githubAccountIds = profileId
+      ? profileAccess(profileId).readCurrentFacts().githubAccountIds
+      : undefined;
+    return githubAccountIds?.length ? { projects, githubAccountIds } : { projects };
+  }
+  const { client } = subject;
+  if (!resolveOperatorRolePolicy(client ?? null, cfg)) {
     return undefined;
   }
-  const policy = resolveOperatorRolePolicy(client, cfg);
-  return policy?.scopes.includes(ADMIN_SCOPE) ? policy : deniedOperatorRole;
+  const actor = resolveGatewayOperatorRoleActor(client);
+  const actorProfileId = actor?.kind === "operator" ? actor.profileId : undefined;
+  const authority = client?.internal?.operatorRunAuthority;
+  const prepared = client?.preparedSessionProfile;
+  const profileId =
+    (actorProfileId && authority?.profileId) ||
+    (actorProfileId && prepared?.aliases.has(actorProfileId) ? prepared.profileId : undefined) ||
+    actorProfileId ||
+    client?.authenticatedUserProfile?.profileId;
+  return resolveCurrentProjectGrant(cfg, {
+    profileId,
+    openclawIdPrincipal: client?.internal?.openclawIdPrincipal ?? authority?.openclawIdPrincipal,
+  });
 }
 
-/** A retained caller cannot keep grants removed by the current named role. */
 export function authorizeCurrentOperatorRoleScopes(
   client: GatewayClient | null,
   cfg: OpenClawConfig,
@@ -385,14 +493,12 @@ export function hasOperatorBoundary(
   );
 }
 
-/** Enforces the owning agent ceiling for session creation and run-start targets. */
 export function authorizeGatewaySessionCreation(
   params: GatewaySessionAgentAuthorization,
   prepared?: { policy: GatewayOperatorRoleDefinition | undefined },
 ): ErrorShape | undefined {
   if (params.authority) {
     assertAdmittedRunOperatorAuthority(params.authority);
-    params.authority.assertCurrent();
   }
   const actor =
     params.actor ??
@@ -401,7 +507,6 @@ export function authorizeGatewaySessionCreation(
     return undefined;
   }
   const profileId = actor?.kind === "operator" ? actor.profileId : params.profileId;
-  // Retain membership restrictions independently of the linked profile's named role.
   const role = params.authority
     ? params.authority.rolePolicy
     : prepared
@@ -414,11 +519,10 @@ export function authorizeGatewaySessionCreation(
   }
   return errorShape(
     ErrorCodes.FORBIDDEN,
-    `Your operator role cannot create sessions for agent "${params.agentId}"; choose an allowed agent or ask a gateway administrator to update your role.`,
+    operatorRefusalText("agent-not-in-role", `start a session with agent "${params.agentId}"`),
   );
 }
 
-/** Agents the caller's named operator role allows, or undefined when the role does not restrict agents. */
 export function resolveOperatorRoleAgents(
   client: GatewayClient | null,
   cfg: OpenClawConfig,
@@ -427,7 +531,6 @@ export function resolveOperatorRoleAgents(
   return role && role.agents !== "*" ? role.agents : undefined;
 }
 
-/** Named roles may dispatch only their own sessions to explicitly granted cloud profiles. */
 export function assertOperatorCloudProfileDispatchAllowed(params: {
   config: OpenClawConfig;
   client: GatewayClient | null | undefined;
@@ -463,7 +566,46 @@ export function assertOperatorCloudProfileDispatchAllowed(params: {
   throw new SessionMutationAuthorizationChangedError(
     errorShape(
       ErrorCodes.FORBIDDEN,
-      "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
+      !role || role.scopes.includes(ADMIN_SCOPE)
+        ? "This dispatch requires admin access (operator.admin). For CLI calls, pass --admin to request it."
+        : "Your operator role cannot dispatch to this cloud profile; choose your own session and an allowed profile, or ask a gateway administrator to update your role.",
     ),
   );
+}
+
+const OPERATOR_ROLE_SELF_LOCKOUT_MESSAGE =
+  "This change would remove your administrator access (operator.admin), and you could no longer manage roles. Assign yourself a role that includes operator.admin first, then try again.";
+
+export function resolveOperatorRoleSelfLockout(params: {
+  client: GatewayClient | null | undefined;
+  config: OpenClawConfig;
+  assignment?: { profileId: string; role: string | null };
+}): string | undefined {
+  const { client } = params;
+  const profileId = client?.authenticatedUserProfile?.profileId;
+  if (
+    !profileId ||
+    profileId === GATEWAY_OWNER_PROFILE_ID ||
+    client?.connect?.role !== "operator"
+  ) {
+    return undefined;
+  }
+  const profile = captureResidentUserProfileAccess(profileId).readCurrentFacts();
+  const assigned =
+    params.assignment &&
+    (params.assignment.profileId === profileId || params.assignment.profileId === profile.profileId)
+      ? params.assignment.role
+      : profile.assignedRole;
+  const role = openclawIdSubjectRolePolicy(client.internal?.openclawIdPrincipal, () =>
+    resolveOperatorRolePolicyForAssignment(
+      profile.profileId,
+      assigned,
+      params.config,
+      profile.githubLogin,
+      operatorRoleSubject(profile),
+    ),
+  );
+  return role && !role.scopes.includes(ADMIN_SCOPE)
+    ? OPERATOR_ROLE_SELF_LOCKOUT_MESSAGE
+    : undefined;
 }

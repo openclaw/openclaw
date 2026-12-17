@@ -67,6 +67,9 @@ actor MacGatewayProfileStore {
         var token: String?
         var password: String?
         var browserSession: GatewayBrowserSession?
+        /// User choice: the operator connection and Dashboard sign in as the Tailscale person
+        /// instead of sending the saved token or password. Nil (off) keeps rows of older apps unchanged.
+        var personalTailscaleAuthentication: Bool?
     }
 
     struct BrowserSignInAttempt: Equatable, Sendable {
@@ -476,6 +479,22 @@ actor MacGatewayProfileStore {
         return attempt.id
     }
 
+    func personalTailscaleProfileIDs() throws -> Set<String> {
+        try Set(self.loadRegistry().profiles.filter { $0.credentials.personalTailscaleAuthentication == true }
+            .map(\.profile.id))
+    }
+
+    func setPersonalTailscaleAuthentication(profileID: String, enabled: Bool) async throws {
+        try Task.checkCancellation()
+        self.keychainAccess.allowRetry()
+        let stored = try self.storedProfile(profileID: profileID)
+        var credentials = stored.credentials
+        credentials.personalTailscaleAuthentication = enabled ? true : nil
+        // Same commit as Reconnect: retire the live connection, then reload windows with the new credentials.
+        let attempt = try self.beginBrowserSignIn(url: stored.profile.url)
+        _ = try await self.commit(name: stored.profile.name, credentials: credentials, attempt: attempt)
+    }
+
     private func postChange(
         profileID: String, removed: Bool = false, changeID: UUID = UUID(), renewedBrowserSession: Bool = false)
     {
@@ -523,11 +542,13 @@ actor MacGatewayProfileStore {
         let url = try Self.canonicalURL(stored.profile.url)
         let browserSession = stored.credentials.browserSession
         try browserSession?.validate(for: url)
+        // Tailscale sign-in sends no shared secret: the Gateway admits the verified person or refuses.
+        let sendsSecret = browserSession == nil && stored.credentials.personalTailscaleAuthentication != true
         return GatewayConnection.EndpointSnapshot(
             config: (
                 url: url,
-                token: browserSession == nil ? stored.credentials.token : nil,
-                password: browserSession == nil ? stored.credentials.password : nil),
+                token: sendsSecret ? stored.credentials.token : nil,
+                password: sendsSecret ? stored.credentials.password : nil),
             tls: browserSession == nil ? Self.tlsRoute(for: stored.profile) : nil,
             routeAuthority: nil,
             deviceAuthGatewayID: browserSession == nil ? stored.profile.id : nil,
@@ -658,7 +679,7 @@ actor MacGatewayProfileStore {
         submittedToken: String?,
         submittedPassword: String?) -> Credentials
     {
-        let submitted = Credentials(
+        var submitted = Credentials(
             token: submittedToken?.nonEmpty,
             password: submittedPassword?.nonEmpty)
         // An empty New Gateway form means "reuse this saved route", not
@@ -666,6 +687,8 @@ actor MacGatewayProfileStore {
         if submitted.token == nil, submitted.password == nil {
             return saved ?? submitted
         }
+        // Credential updates do not own the user's sign-in choice.
+        submitted.personalTailscaleAuthentication = saved?.personalTailscaleAuthentication
         return submitted
     }
 

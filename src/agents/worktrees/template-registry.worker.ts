@@ -235,10 +235,12 @@ export const worktreeTemplateOperations = {
         id,
         now,
         publication,
+        advance,
       }: {
         id: string;
         now: number;
         publication?: { cacheKey: string; previousId?: string; retainedCacheKey?: string };
+        advance?: Pick<WorktreeTemplateRecord, "sourceCommit" | "contentKey">;
       },
     ) => {
       const k = kyselyFor(db);
@@ -247,7 +249,14 @@ export const worktreeTemplateOperations = {
           db,
           k
             .updateTable("worktree_templates")
-            .set({ status: "ready", last_used_at: now })
+            .set({
+              status: "ready",
+              last_used_at: now,
+              ...(advance && {
+                source_commit: advance.sourceCommit,
+                content_key: advance.contentKey,
+              }),
+            })
             .where("id", "=", id),
         ).numAffectedRows === 1n;
       if (updated && publication) {
@@ -294,6 +303,7 @@ export const worktreeTemplateOperations = {
         | {
             selection: Pick<WorktreeTemplateRecord, "cacheKey" | "contentKey" | "backend"> & {
               now?: number;
+              validatedId?: string;
             };
           }
       ),
@@ -318,9 +328,11 @@ export const worktreeTemplateOperations = {
         return undefined;
       }
       const unpublish = "id" in input && input.unpublish;
-      // Existing readers own validation; idle generations still require the
-      // exclusive owner. Admission and unpublication share this transaction.
-      if ("selection" in input && !hasTemplateReaders(db, row.id)) {
+      if (
+        "selection" in input &&
+        input.selection.validatedId !== row.id &&
+        !hasTemplateReaders(db, row.id)
+      ) {
         return undefined;
       }
       if (unpublish && hasTemplateReaders(db, row.id)) {

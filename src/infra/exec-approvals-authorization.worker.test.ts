@@ -5,11 +5,15 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { publishAgentDeletionJournalStatus } from "../state/agent-deletion-journal-status.js";
 import * as stateDatabase from "../state/openclaw-state-db.js";
 import type { WorkerWriteOperationContext } from "../state/worker-operation-registry.js";
+import { createExecApprovalPolicySnapshot } from "./exec-approvals-allow-always.js";
 import { commitExecAuthorizationsInWorker } from "./exec-approvals-authorization.worker.js";
 import type { ExecAuthorizationCommitInput } from "./exec-approvals-contracts.js";
 import type { ExecApprovalsFile } from "./exec-approvals-core.js";
 import { currentPolicyExec } from "./exec-approvals-current-policy.test-support.js";
-import { writeExecApprovalsConfigRow } from "./exec-approvals-sqlite.js";
+import {
+  snapshotFromExecApprovalsDatabase,
+  writeExecApprovalsConfigRow,
+} from "./exec-approvals-sqlite.js";
 import * as workerAdmission from "./sqlite-worker-operation-admission.js";
 
 const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
@@ -19,7 +23,6 @@ const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     cleanup();
   }),
 );
-// Transport admission is covered by the real worker store suite; these cases own the reducer transaction.
 beforeEach(() => {
   vi.spyOn(workerAdmission, "requestSqliteWorkerOperationAdmission").mockImplementation(() => {});
 });
@@ -63,7 +66,7 @@ function fixture(agents: ExecApprovalsFile["agents"] = { main: { allowlist: [ent
 
 it("does not acquire writer admission for an unchanged authorization batch", () => {
   const { commit, writes } = fixture();
-  expect(commit(input, input).map((outcome) => outcome.ok)).toEqual([true, true]);
+  expect(commit(input, input)).toEqual([{ ok: true }, { ok: true }]);
   expect(writes).not.toHaveBeenCalled();
 });
 
@@ -96,24 +99,77 @@ it("commits accepted usage once and preserves the agent deletion fence", () => {
     { ...usage, command: "echo last" },
   );
   expect(writes).toHaveBeenCalledTimes(1);
-  expect(outcomes.map((outcome) => outcome.ok)).toEqual([true, false, true]);
-  const agents = outcomes.map((outcome) => (outcome.ok ? outcome.file.agents : null));
-  expect(agents.map((value) => value?.main?.allowlist?.[0]?.lastUsedCommand ?? null)).toEqual([
-    "echo first",
-    null,
-    "echo last",
-  ]);
-  expect(agents[2]?.deleted?.allowlist).toEqual([entry]);
+  expect(outcomes).toMatchObject([{ ok: true }, { ok: false }, { ok: true }]);
+  const { agents } = snapshotFromExecApprovalsDatabase(database.db).file;
+  expect(agents?.main?.allowlist?.[0]?.lastUsedCommand).toBe("echo last");
+  expect(agents?.deleted?.allowlist).toEqual([entry]);
 });
 
 it.each(["explicit-approval", "auto-review"] as const)(
   "rejects %s usage without its delayed policy snapshot",
   (source) => {
-    const { commit } = fixture();
+    const { commit, database } = fixture();
     expect(commit({ ...usage, authorization: { ...input.authorization, source } })).toEqual([
       changed,
     ]);
-    const [unchanged] = commit(input);
-    expect(unchanged?.ok && unchanged.file.agents?.main?.allowlist).toEqual([entry]);
+    expect(snapshotFromExecApprovalsDatabase(database.db).file.agents?.main?.allowlist).toEqual([
+      entry,
+    ]);
   },
 );
+
+it("blocks new durable grants without disabling existing grants or one-time approvals", () => {
+  const durableEntry = { ...entry, source: "allow-always" as const };
+  const { commit, database, save } = fixture();
+  const file: ExecApprovalsFile = {
+    version: 1,
+    defaults: { security: "allowlist", ask: "on-miss", allowAlways: false },
+    agents: { main: { allowlist: [durableEntry] } },
+  };
+  save(file);
+  const existing = {
+    ...usage,
+    authorization: { ...usage.authorization, ask: "on-miss" as const },
+  };
+  expect(commit(existing)).toEqual([{ ok: true }]);
+  const once: ExecAuthorizationCommitInput = {
+    ...input,
+    authorization: {
+      source: "explicit-approval",
+      security: "allowlist",
+      ask: "on-miss",
+      allowlistSatisfied: false,
+      policySnapshot: createExecApprovalPolicySnapshot({ file, agentId: "main" }),
+    },
+  };
+  expect(commit(once)).toEqual([{ ok: true }]);
+  const before = snapshotFromExecApprovalsDatabase(database.db).raw;
+  expect(
+    commit({
+      ...once,
+      allowAlwaysDecision: { kind: "patterns", patterns: [{ pattern: "/usr/bin/new-command" }] },
+    }),
+  ).toEqual([{ ok: false, message: "Allow always is disabled by host policy" }]);
+  expect(snapshotFromExecApprovalsDatabase(database.db).raw).toBe(before);
+  save({ ...file, agents: { main: { allowlist: [] } } });
+  expect(commit(existing)).toEqual([changed]);
+  expect(commit(once)).toEqual([changed]);
+});
+
+it("invalidates a pending permanent decision when the host disables new grants", () => {
+  const { commit, database, save } = fixture();
+  const file = snapshotFromExecApprovalsDatabase(database.db).file;
+  const pending: ExecAuthorizationCommitInput = {
+    ...input,
+    authorization: {
+      ...input.authorization,
+      source: "explicit-approval",
+      policySnapshot: createExecApprovalPolicySnapshot({ file, agentId: "main" }),
+    },
+    allowAlwaysDecision: { kind: "patterns", patterns: [{ pattern: "/usr/bin/new-command" }] },
+  };
+  save({ ...file, defaults: { allowAlways: false } });
+  const before = snapshotFromExecApprovalsDatabase(database.db).raw;
+  expect(commit(pending)).toEqual([changed]);
+  expect(snapshotFromExecApprovalsDatabase(database.db).raw).toBe(before);
+});

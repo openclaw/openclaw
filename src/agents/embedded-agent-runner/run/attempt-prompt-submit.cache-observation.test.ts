@@ -13,8 +13,6 @@ import { clearEmbeddedSessionPromptStates } from "../session-prompt-state.js";
 import { submitEmbeddedAttemptPrompt } from "./attempt-prompt-submit.js";
 import { createBaseInput, createSession, sessionId } from "./attempt-prompt-submit.test-support.js";
 
-// This suite feeds synthetic request prefixes to the cache observer on purpose; it exercises
-// observation and compaction skipping, not the session prefix invariant.
 beforeEach(() => {
   vi.stubEnv("OPENCLAW_PROMPT_CACHE_ASSERT", "0");
 });

@@ -11,6 +11,7 @@ import {
   toBrowserErrorResponse,
 } from "./errors.js";
 import { getBrowserProfileCapabilities } from "./profile-capabilities.js";
+import { getLoadedPwAiModule } from "./pw-ai-module.js";
 import { refreshResolvedBrowserConfigFromDisk } from "./resolved-config-refresh.js";
 import { createProfileAvailability } from "./server-context.availability.js";
 import {
@@ -47,7 +48,6 @@ type ProfileOperationRunner = <T>(
 
 const profileOperationRunners = new WeakMap<ProfileContext, ProfileOperationRunner>();
 
-/** Internal actor lease entrypoint; not part of the public Browser runtime API. */
 export function runProfileContextOperation<T>(
   profileCtx: ProfileContext,
   signal: AbortSignal | undefined,
@@ -61,7 +61,6 @@ export function runProfileContextOperation<T>(
   return runner(signal, run, options);
 }
 
-/** Preserve custom route contexts while leasing contexts created by this runtime. */
 export function withProfileContextOperation<T>(
   profileCtx: ProfileContext,
   signal: AbortSignal | undefined,
@@ -110,6 +109,8 @@ function createProfileContext(
     openTab: rawTabOps.openTab,
   });
   const capabilities = getBrowserProfileCapabilities(profile);
+  const externallyManagedCdp =
+    capabilities.isRemote || (profile.driver === "openclaw" && profile.attachOnly);
 
   const withLease = async <T>(
     callerSignal: AbortSignal | undefined,
@@ -132,10 +133,19 @@ function createProfileContext(
     ensureTabAvailable: async (targetId, options) => {
       if (targetId === undefined) {
         await ensureBrowserAvailable({ signal: options?.signal });
+      } else if (!options?.preserveWarmup) {
+        getProfileLifecycle(profileState).addressWarmupOnly = false;
       }
       return await withLease(options?.signal, async (signal) => {
-        // Explicit targets can come from history; lookup must not launch or restart a browser.
-        if (targetId !== undefined && !(await rawAvailability.isReachable(undefined, { signal }))) {
+        if (
+          targetId !== undefined &&
+          !capabilities.usesChromeMcp &&
+          !(await rawAvailability.isReachable(undefined, { signal })) &&
+          !(
+            externallyManagedCdp &&
+            getLoadedPwAiModule()?.hasCachedPlaywrightBrowserConnection(profile.cdpUrl)
+          )
+        ) {
           throw new BrowserProfileUnavailableError(
             `Browser profile "${profile.name}" is not running. Start the browser or open a new tab, then select a current target.`,
           );

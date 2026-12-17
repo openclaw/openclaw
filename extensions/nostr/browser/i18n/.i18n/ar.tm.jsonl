@@ -1,2 +1,12 @@
-{"cache_key":"3616046f684884f07363bdaf1b37f3e94f0593e2c3f5acb8250ce5510ae3dcce","segment_id":"channels.nostr.readOnlyProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"You need administrator access to edit this profile.","text_hash":"11979d8ec9bfda11739f7a82380309ebef3dc5b5865a8d17403e759f2494ba19","tgt_lang":"ar","translated":"تحتاج إلى صلاحيات المسؤول لتعديل هذا الملف الشخصي.","updated_at":"2026-11-15T22:12:16.706Z"}
-{"cache_key":"fe04b260da21da0e4488bc619590445ada0fc322cb7bb8ace4151a7ff775fda2","segment_id":"channels.nostr.setupProfile","source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","text":"Set up Nostr to add or edit a profile.","text_hash":"2ad4257d0f7e42fb3bc080b515d8fb5b32d259764508a62104d49b9397c8b434","tgt_lang":"ar","translated":"قم بإعداد Nostr لإضافة ملف شخصي أو تعديله.","updated_at":"2026-11-15T22:12:16.706Z"}
+{"source_path":"extensions/nostr/browser/i18n/locales/en.ts","src_lang":"en","tgt_lang":"ar"}
+["channels.nostr.hideAdvanced","Hide advanced","إخفاء الخيارات المتقدمة","2026-11-29T03:06:41.608Z"]
+["channels.nostr.importFromRelays","Import from relays","استيراد من خوادم الترحيل","2026-11-29T03:06:41.608Z"]
+["channels.nostr.nip05","NIP-05","NIP-05","2026-11-29T03:06:41.608Z"]
+["channels.nostr.notices.importTimedOut","Couldn’t confirm whether OpenClaw imported the profile.","تعذّر التأكد مما إذا كان OpenClaw قد استورد الملف الشخصي.","2026-11-29T03:06:41.608Z"]
+["channels.nostr.notices.rateLimited","Too many profile updates. Wait a minute before you try again.","تحديثات الملف الشخصي كثيرة جدًا. انتظر دقيقة قبل المحاولة مجددًا.","2026-11-29T03:06:41.608Z"]
+["channels.nostr.notices.saveTimedOut","Couldn’t confirm whether OpenClaw saved the profile.","تعذّر التأكد مما إذا كان OpenClaw قد حفظ الملف الشخصي.","2026-11-29T03:06:41.608Z"]
+["channels.nostr.notices.validationFailed","Couldn’t save the profile. Check the profile fields.","تعذّر حفظ الملف الشخصي. تحقّق من حقول الملف الشخصي.","2026-11-29T03:06:41.608Z"]
+["channels.nostr.publicKey","Public key","المفتاح العام","2026-11-29T03:06:41.608Z"]
+["channels.nostr.saveAndPublish","Save and publish","حفظ ونشر","2026-11-29T03:06:41.608Z"]
+["channels.nostr.setupProfile","Set up Nostr to add or edit a profile.","قم بإعداد Nostr لإضافة ملف شخصي أو تعديله.","2026-11-15T22:12:16.706Z"]
+["channels.nostr.showAdvanced","Show advanced","إظهار الخيارات المتقدمة","2026-11-29T03:06:41.608Z"]

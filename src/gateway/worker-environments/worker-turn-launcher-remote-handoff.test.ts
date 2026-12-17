@@ -190,7 +190,6 @@ describe("worker turn launcher remote handoff", () => {
         expect(acknowledgeCredentialDelivery).not.toHaveBeenCalled();
         request.onDispatchReady?.();
         expect(acknowledgeCredentialDelivery).toHaveBeenCalledOnce();
-        // Remote commits arrive on their own RPC context, outside the launching tool.
         return runWithoutOwnedSessionTranscriptWrites(async () => {
           return completeTurn(request, "Worker reply", 21);
         });
@@ -220,7 +219,7 @@ describe("worker turn launcher remote handoff", () => {
     });
 
     onTestFinished(installSessionPlacementAdmissionProvider(provider));
-    const input = turn("run-worker-turn", true);
+    const input = turn("run-worker-turn", { executionIdentity: true, extraPlugins: ["browser"] });
     onTestFinished(() => input.preparedRunAdmission.close());
     const recorder = createUserTurnTranscriptRecorder({
       target: { ...sessionTarget, sessionEntry: undefined, config: input.config },
@@ -272,7 +271,6 @@ describe("worker turn launcher remote handoff", () => {
         execution,
         "Worker settled before workspace preparation",
       );
-      // Descriptor timeout belongs to worker execution, not host preparation.
       clock.mockReturnValue(preparationStartedAtMs + 6_000);
       await vi.advanceTimersByTimeAsync(1_000);
       resumePreparation.resolve();
@@ -324,8 +322,10 @@ describe("worker turn launcher remote handoff", () => {
     const systemPrompt = assignment.systemPrompt;
     expect(systemPrompt).toContain("You are a personal assistant running inside OpenClaw.");
     expect(systemPrompt).toContain("Keep the worker guidance.");
-    expect(systemPrompt).toContain("active_node=active-mac");
-    expect(systemPrompt).toContain("active_node_identity=unknown");
+    const turnEnvironment = JSON.stringify(assignment.runtimeContext);
+    expect(systemPrompt).not.toContain("active_node=");
+    expect(turnEnvironment).toContain("active_node=active-mac");
+    expect(turnEnvironment).toContain("active_node_identity=unknown");
     expect(systemPrompt).toContain("Working directory: /worker/workspace");
     const verifiedRuntimeIdentity = await verifyIdentity(assignment);
     expect(verifiedRuntimeIdentity).toMatchObject({
@@ -411,13 +411,14 @@ describe("worker turn launcher remote handoff", () => {
     });
     const provider = createLauncher({ environments });
 
+    const input = turn("run-persisted-user", { extraPlugins: ["browser"] });
     await provider.executeTurn(
       runIdentity("run-persisted-user"),
       {
-        ...turn("run-persisted-user"),
+        ...input,
         config: {
-          ...turn("run-persisted-user").config,
-          plugins: { entries: { browser: { enabled: false } } },
+          ...input.config,
+          plugins: { ...input.config.plugins, entries: { browser: { enabled: false } } },
         },
         toolsAllow: ["browser"],
         suppressNextUserMessagePersistence: true,
@@ -427,9 +428,11 @@ describe("worker turn launcher remote handoff", () => {
 
     const assignment = expectDefined(descriptor, "worker launch descriptor").assignment;
     expect(assignment.prompt).toContain("Inspect this workspace");
-    expect(assignment.systemPrompt).toContain("active_node=unknown");
-    expect(assignment.systemPrompt).toContain("active_node_identity=unknown");
+    const turnEnvironment = JSON.stringify(assignment.runtimeContext);
+    expect(turnEnvironment).toContain("active_node=unknown");
+    expect(turnEnvironment).toContain("active_node_identity=unknown");
     expect(assignment.systemPrompt).not.toContain("disconnected-mac");
+    expect(turnEnvironment).not.toContain("disconnected-mac");
     const verifiedRuntimeIdentity = await verifyIdentity(assignment);
     expect(verifiedRuntimeIdentity).not.toHaveProperty("executionIdentity");
     expect(verifiedRuntimeIdentity).not.toHaveProperty("approvalOwnerPluginId");

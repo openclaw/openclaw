@@ -12,7 +12,16 @@ import {
   closeOpenClawStateDatabaseForTest,
   openOpenClawStateDatabase,
 } from "../state/openclaw-state-db.js";
-import { noteDoctorAgentMemorySchemaHealth } from "./doctor-agent-memory-schema.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
+import {
+  changedStoreFiles,
+  listSqliteSidecars,
+  snapshotStoreFiles,
+} from "../test-utils/store-snapshot.test-support.js";
+import {
+  checkDoctorAgentMemorySchemaPending,
+  noteDoctorAgentMemorySchemaHealth,
+} from "./doctor-agent-memory-schema.js";
 
 const tempDirs: string[] = [];
 
@@ -63,12 +72,52 @@ afterEach(() => {
   cleanupTempDirs(tempDirs);
 });
 
+function holdStore(pathname: string) {
+  const holder = sqlite.openNodeSqliteDatabase(pathname);
+  holder.prepare("SELECT count(*) FROM sqlite_schema").get();
+  return holder;
+}
+
+it("decides pending schema work only beside held stores, without writing", async () => {
+  const { databasePath, env } = createRegisteredAgentDatabase();
+  const root = env.OPENCLAW_STATE_DIR;
+  const statePath = resolveOpenClawStateSqlitePath(env);
+  const check = (shouldRepair = true) => checkDoctorAgentMemorySchemaPending({ env, shouldRepair });
+  recreateUnreleasedInlineMemoryMetadata(databasePath);
+  invalidateRegisteredAgentDatabasesMemo({ env });
+
+  expect(listSqliteSidecars(root)).toEqual([]);
+  const stopped = snapshotStoreFiles(root);
+  expect(await check()).toBe("undecidable");
+  expect(changedStoreFiles(stopped, snapshotStoreFiles(root))).toEqual([]);
+
+  let holders = [holdStore(statePath), holdStore(databasePath)];
+  try {
+    const held = snapshotStoreFiles(root);
+    expect(await check()).toBe("work");
+    expect(await check(false)).toBe("none");
+    expect(changedStoreFiles(held, snapshotStoreFiles(root))).toEqual([]);
+  } finally {
+    holders.forEach((holder) => holder.close());
+  }
+  expect(readMemoryChunkColumns(databasePath)).toContain("importance");
+
+  const report = await repairMemory(env);
+  expect(report.repaired).toHaveLength(1);
+  expect(readMemoryChunkColumns(databasePath)).not.toContain("importance");
+  holders = [holdStore(statePath), holdStore(databasePath)];
+  try {
+    expect(await check()).toBe("none");
+  } finally {
+    holders.forEach((holder) => holder.close());
+  }
+});
+
 it("removes a stale clean-close seal before failed writable repair while inspection preserves it", async () => {
   const { databasePath, env } = createRegisteredAgentDatabase();
   const sealPath = `${databasePath}.seal`;
   const staleSeal = fs.readFileSync(sealPath);
   recreateUnreleasedInlineMemoryMetadata(databasePath);
-  // Model an external schema edit that leaves the prior clean-close marker behind.
   fs.writeFileSync(sealPath, staleSeal);
   await repairMemory(env, false);
   expect(fs.readFileSync(sealPath)).toEqual(staleSeal);
@@ -98,7 +147,6 @@ it("blocks runtime admission until a lost Doctor repair releases maintenance", a
   recreateUnreleasedInlineMemoryMetadata(laterPath);
   const laterBefore = fs.readFileSync(laterPath);
   const startAdmission = createDeferred();
-  // Register outside the old maintenance ALS scope: this is a new runtime owner.
   const newerAdmission = startAdmission.promise.then(() =>
     agentDatabase.withOpenClawAgentDatabaseAsync(laterOptions, (database) =>
       database.db.prepare("SELECT id, text FROM memory_index_chunks").all(),
@@ -122,7 +170,6 @@ it("blocks runtime admission until a lost Doctor repair releases maintenance", a
         .db.prepare("DELETE FROM state_leases WHERE scope = ? AND lease_key = ?")
         .run(AGENT_DATABASE_MAINTENANCE_LEASE.scope, AGENT_DATABASE_MAINTENANCE_LEASE.key);
       expect(removed.changes).toBe(1);
-      // Earlier registry discovery may inspect targets while the lease is still valid.
       inspectedPaths.length = 0;
       close.mockClear();
       startAdmission.resolve();
@@ -176,7 +223,6 @@ it.each(["already-repaired", "new-repair", "before-doctor", "before-lease"])(
         agentDatabase.listOpenClawRegisteredAgentDatabases({ env }).map((entry) => entry.agentId),
       ).toEqual(["worker-1"]);
       publishPeer = () => {
-        // A peer commit does not invalidate this process's registry memo.
         using peer = sqlite.openNodeSqliteDatabase(state.path);
         peer
           .prepare(

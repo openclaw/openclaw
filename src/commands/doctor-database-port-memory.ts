@@ -20,7 +20,7 @@ import { resolveMemoryRebuildConcurrency } from "./doctor-database-port-memory-c
 
 type MemoryRebuildTarget = { agentId: string; path: string };
 type MemoryRebuildResult = MemoryRebuildTarget & {
-  status: "rebuilt" | "failed";
+  status: "rebuilt" | "disabled" | "failed";
   elapsedMs?: number;
   files?: number;
   chunks?: number;
@@ -36,7 +36,6 @@ function failed(target: MemoryRebuildTarget, reason: string): MemoryRebuildResul
   };
 }
 
-/** Consume the published config under fresh offline custody, never the port's old selection. */
 export async function rebuildPortedAgentMemory(params: {
   stateDir: string;
   stores: readonly string[];
@@ -44,7 +43,6 @@ export async function rebuildPortedAgentMemory(params: {
   const ported = new Set(params.stores.map((file) => path.resolve(file)));
   let targets: MemoryRebuildTarget[] = [];
   try {
-    // Keep recovery guidance available even if acquiring the new owner fails.
     targets = (await listDefaultAgentDatabasePaths(params.stateDir)).filter((target) =>
       ported.has(target.path),
     );
@@ -55,7 +53,6 @@ export async function rebuildPortedAgentMemory(params: {
       databaseEngine: "configured",
       onForeignOwner: "refuse",
       runLocal: async ({ env, assertCurrent }) => {
-        // Port publication intentionally leaves the running command's config snapshot unchanged.
         const config = await createConfigIO({
           env,
           configPath: env.OPENCLAW_CONFIG_PATH,
@@ -81,7 +78,6 @@ export async function rebuildPortedAgentMemory(params: {
         const agents = listAgentEntriesWithSource(config);
         const targetIds = getMemoryEmbeddingCommandSecretTargetIds(config);
         const secretTargets = discoverConfigSecretTargetsByIds(config, targetIds);
-        // Each agent owns its store and reindex lock; the rest never wait on a slow peer.
         const rebuild = async (target: MemoryRebuildTarget): Promise<MemoryRebuildResult> => {
           if (
             !configured.has(target.agentId) ||
@@ -101,7 +97,6 @@ export async function rebuildPortedAgentMemory(params: {
             const source = agents.find(
               ({ entry }) => normalizeAgentId(entry.id) === target.agentId,
             )?.source;
-            // A broken peer's credentials must not prevent this agent from rebuilding.
             const allowedPaths = new Set(
               secretTargets
                 .filter(({ pathSegments: [root, kind, key] }) =>
@@ -121,14 +116,16 @@ export async function rebuildPortedAgentMemory(params: {
               mode: "enforce_resolved",
             });
             assertCurrent();
-            const { manager } = await getActiveMemorySearchManagerCore({
+            const { manager, error } = await getActiveMemorySearchManagerCore({
               cfg: resolvedConfig,
               agentId: target.agentId,
               purpose: "cli",
               inspectSources: true,
             });
             if (!manager) {
-              return failed(target, "The selected memory plugin is unavailable.");
+              return error?.trim()
+                ? failed(target, "The selected memory plugin is unavailable.")
+                : { ...target, status: "disabled" };
             }
             let outcome: MemoryRebuildResult;
             try {
@@ -168,7 +165,6 @@ export async function rebuildPortedAgentMemory(params: {
             }
             return outcome;
           } catch {
-            // Provider errors can contain credentials or source text; return only recovery guidance.
             return failed(target, "Memory rebuild failed after the database port completed.");
           }
         };
@@ -176,7 +172,6 @@ export async function rebuildPortedAgentMemory(params: {
           tasks: targets.map((target) => () => rebuild(target)),
           limit: resolveMemoryRebuildConcurrency(),
         });
-        // An unexpected throw fails only its own agent, never the peers that rebuilt.
         return targets.map(
           (target, index) =>
             results[index] ??

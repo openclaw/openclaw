@@ -40,6 +40,14 @@ const workConfig = (
 ) => config({ ...root, accounts: { work } });
 
 describe("Discord accounts", () => {
+  it("uses the selected account for configured command-owner approvers", () => {
+    const cfg = config(
+      { defaultAccount: "work", accounts: { work: { token: "work" }, other: { token: "other" } } },
+      ["account:discord:work:user:123456789"],
+    );
+    expect(approvers({ cfg })).toEqual(["123456789"]);
+    expect(approvers({ cfg, accountId: "other" })).toEqual([]);
+  });
   it("createDiscordActionGate uses configured defaultAccount when accountId is omitted", () => {
     const cfg = workConfig(
       { actions: { reactions: true } },

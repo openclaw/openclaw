@@ -16,7 +16,6 @@ export const GATEWAY_HEAP_SAMPLE_INTERVAL = 32 * 1024;
 export const GATEWAY_CPU_SAMPLE_INTERVAL_MICROS = 1_000;
 
 export function writeGatewayGcTraceMarker(phase: string, profilePath?: string): number {
-  // Share V8's stdout descriptor without asynchronous stream buffering.
   return writeSync(
     1,
     `${GATEWAY_GC_TRACE_MARKER}${JSON.stringify({ phase, pid: process.pid, profilePath })}\n`,
@@ -118,7 +117,6 @@ function readProfileArtifacts(profilePath: string): GatewayProfileArtifacts {
   };
 }
 
-/** Read promoted bytes from V8, excluding worker isolates and GC outside this capture. */
 export function readGatewayGcTrace(
   logPath: string,
   profilePath: string,
@@ -182,7 +180,6 @@ export function readGatewayGcTrace(
       excludedWorkerGcCount += 1;
       continue;
     }
-    // Recent V8 versions retain the flag but emit JSON instead of name=value pairs.
     const collection: { gc?: string; promoted?: number } = fields.startsWith("GC: ")
       ? JSON.parse(fields.slice(4))
       : {
@@ -241,7 +238,6 @@ export async function controlGatewayProfile(
   });
 }
 
-/** Lightweight main-isolate diagnostics, without CPU or allocation sampling. */
 export async function startGatewayDiagnostics(child: ChildProcess, captureId?: string) {
   await sendGatewayBenchCommand(child, {
     channel: GATEWAY_PROFILE_CHANNEL,
@@ -279,7 +275,6 @@ export async function readGatewayCpuUsage(
   return reply.cpuUsage;
 }
 
-/** Samples the Gateway itself, not the controller or its descendants. */
 export async function readGatewayResources(
   child: ChildProcess,
   options: {
@@ -343,7 +338,6 @@ async function sendGatewayBenchCommand(
   command: GatewayBenchCommand,
 ): Promise<GatewayProfileReply> {
   const { kind, action } = command;
-  // Heap scans and snapshot serialization are heavier than a resource sample.
   const timeoutMs =
     command.kind === "resource-usage" && (command.sessionCensus || command.snapshotPath)
       ? 120_000
@@ -512,7 +506,6 @@ export function readGatewayHeapProfile(
   };
 }
 
-/** Brackets completed operations; sampling and GC accounting run only in the owned child. */
 export async function measureGatewayAllocations(
   child: ChildProcess,
   profilePath: string,
@@ -545,7 +538,6 @@ export async function measureGatewayAllocations(
     gcMs,
     gcMsPerOperation: gcMs / operationCount,
     gcCount: heap.diagnostics.gc.durationMs?.count ?? 0,
-    // Live heap and RSS deltas are context, never an allocation estimate.
     heapUsedDeltaBytes: after.memory.heapUsed - before.memory.heapUsed,
     rssDeltaBytes: after.memory.rss - before.memory.rss,
     cpu: measureGatewayCpuUsage(before, after),

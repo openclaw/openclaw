@@ -192,7 +192,7 @@ it("refuses external resource roots before loading a dependency", async () => {
     value: "/external-resources",
   });
   try {
-    await rejectsStaging("external FreeBSD native resource path", mocks.createRequire);
+    await rejectsStaging("external native resource path", mocks.createRequire);
   } finally {
     if (previous) {
       Object.defineProperty(process, "resourcesPath", previous);

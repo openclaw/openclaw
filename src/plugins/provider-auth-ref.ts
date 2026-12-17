@@ -1,4 +1,3 @@
-/** Resolves provider auth secret refs from env, file, exec, and store-backed providers. */
 import {
   normalizeOptionalString,
   normalizeStringifiedOptionalString,
@@ -20,7 +19,6 @@ const ENV_SOURCE_LABEL_RE = /(?:^|:\s)([A-Z][A-Z0-9_]*)$/;
 
 type SecretRefChoice = "env" | "store" | "provider"; // pragma: allowlist secret
 
-/** Copy overrides used while prompting for provider secret-ref setup. */
 export type SecretRefSetupPromptCopy = {
   sourceMessage?: string;
   envVarMessage?: string;
@@ -36,13 +34,12 @@ export type SecretRefSetupPromptCopy = {
   ) => string;
 };
 
-/** Extracts a trailing env var name from a human-facing secret source label. */
 export function extractEnvVarFromSourceLabel(source: string): string | undefined {
   const match = ENV_SOURCE_LABEL_RE.exec(source.trim());
   return match?.[1];
 }
 
-function resolveDefaultProviderEnvVar(
+export function resolveDefaultProviderEnvVar(
   provider: string,
   config?: OpenClawConfig,
 ): string | undefined {

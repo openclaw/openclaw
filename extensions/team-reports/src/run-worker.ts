@@ -13,7 +13,6 @@ export class TeamReportsRunner {
   private readonly requests = new Set<Promise<unknown>>();
 
   constructor(workerUrl: URL) {
-    // Long network collection owns one ordered worker, not a shared CPU permit.
     this.pool = new WorkerTaskPool<ReportWorkerInput, Record<string, SourceStatus>>({
       workerUrl,
       workerClass: "writer",
@@ -72,7 +71,6 @@ export class TeamReportsRunner {
         },
       );
     } finally {
-      // Pool retirement joins the isolate; accepted host writes and LLM cleanup also need settlement.
       await Promise.allSettled(this.requests);
     }
   }

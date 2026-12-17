@@ -1,13 +1,3 @@
-/**
- * Measure MCP projection -> transcript snapshot -> guest consumption -> namespace return.
- * Uses 40 synthetic servers with eight tools each and a 64-row structured result.
- * Save code-mode-namespaces.ts beside itself as .code-mode-namespaces-baseline.ts
- * before editing; use --owner src/agents/.code-mode-namespaces-baseline.ts for base.
- * Run base/candidate in alternating AB/BA order, timing and allocation separately:
- * node --expose-gc --import ./scripts/tsx.mjs scripts/perf/mcp-namespace-result-measure.ts
- *   [--owner <path>] [--iterations 3000] [--allocations]
- * Remove the saved baseline afterward. This is owner cost, not Gateway throughput.
- */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import inspector from "node:inspector/promises";
@@ -21,6 +11,7 @@ import {
   projectMcpCallToolResult,
 } from "../../src/agents/mcp-content.js";
 import { snapshotToolSearchTargetTranscriptResult } from "../../src/agents/tool-search-transcript.js";
+import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
 
 const { values } = parseArgs({
   options: {
@@ -79,12 +70,7 @@ for (let index = 0; index < 100; index++) {
 global.gc?.();
 const session = new inspector.Session();
 if (values.allocations) {
-  session.connect();
-  await session.post("HeapProfiler.startSampling", {
-    samplingInterval: 4096,
-    includeObjectsCollectedByMajorGC: true,
-    includeObjectsCollectedByMinorGC: true,
-  });
+  await startCollectedHeapSampling(session, 4096);
 }
 const hostLoad = loadavg();
 const cpuStart = process.cpuUsage();

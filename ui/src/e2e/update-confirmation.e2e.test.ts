@@ -23,7 +23,6 @@ const UPDATE_RUN_RESPONSE = {
   result: { after: { version: "2.0.0" }, status: "ok" },
 } as const;
 
-/** The dialog element lives in a shadow root; its visible copy is slotted light DOM. */
 function confirmationCopy(page: Page) {
   return page.locator("openclaw-modal-dialog");
 }
@@ -111,7 +110,6 @@ async function openUpdateCard(page: Page, baseUrl: string) {
   await updateIssue.locator("summary").click();
   const updateButton = updateIssue.locator(".sidebar-update-card__action");
   await updateButton.waitFor({ timeout: 10_000 });
-  // Expansion refreshes the target; the action stays disabled until that check settles.
   await expect.poll(() => updateButton.isEnabled()).toBe(true);
   return { gateway, updateButton };
 }
@@ -235,7 +233,7 @@ suite.define(() => {
         await page.locator(".sidebar-issues-button:visible").click();
         const card = updateCard(page);
         await card.locator("summary").click();
-        await card.locator(".sidebar-update-card__action").click();
+        await button(card, "View update details").click();
         await waitForConfirmModal(page);
 
         if (owner === "native") {
@@ -334,7 +332,6 @@ suite.define(() => {
       expect((await page.goto(`${suite.server.baseUrl}chat`))?.status()).toBe(200);
       await gateway.waitForRequest("sessions.messages.subscribe");
 
-      // The Inbox badge carries dismissible attention; the menu keeps release availability.
       const inboxBadge = page.locator(".sidebar-issues-button__count");
       await inboxBadge.waitFor();
       expect(
@@ -449,10 +446,6 @@ suite.define(() => {
       await gateway.waitForRequest("sessions.messages.subscribe");
 
       await page.locator(".sidebar-issues-button").click();
-      const scopeGuidance = page.locator('[data-attention-kind="scopeUpgrade"]');
-      await scopeGuidance.hover();
-      await scopeGuidance.locator(".sidebar-issues-panel__dismiss").click();
-      await scopeGuidance.waitFor({ state: "detached" });
       const updateIssue = updateCard(page);
       await updateIssue.waitFor();
       expect(await updateIssue.locator(".sidebar-issues-panel__dismiss").count()).toBe(0);
@@ -493,7 +486,6 @@ suite.define(() => {
       const dialog = confirmationDialog(page);
       await dialog.waitFor();
 
-      // The keypress that opened the dialog lands on Cancel, never on the confirm action.
       const cancel = button(page, "Cancel");
       await expect
         .poll(() => cancel.evaluate((element) => document.activeElement === element))
@@ -532,7 +524,7 @@ suite.define(() => {
       await page.locator(".sidebar-issues-button").click();
       const updateIssue = updateCard(page);
       await updateIssue.locator("summary").click();
-      await updateIssue.locator(".sidebar-update-card__action").click();
+      await button(updateIssue, "View update details").click();
       await confirmationCopy(page).locator("openclaw-update-run-view").waitFor();
       expect(await gateway.getRequests("update.run")).toHaveLength(1);
     }, 720);
@@ -560,7 +552,7 @@ suite.define(() => {
       expect((await page.goto(`${suite.server.baseUrl}settings/updates`))?.status()).toBe(200);
       await gateway.waitForRequest("config.get");
       await gateway.emitGatewayEvent("update.available", { updateAvailable: UPDATE_AVAILABLE });
-      await button(page, "Update Gateway…").click();
+      await button(page.locator(".updates-timeline"), "Update and restart").click();
 
       const dialog = confirmationDialog(page);
       await dialog.waitFor();

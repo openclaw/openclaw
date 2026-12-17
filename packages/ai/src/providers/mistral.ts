@@ -57,10 +57,8 @@ import { getPublishedRuntimeToolInputSchema } from "./tool-schema-json-projectio
 
 const MISTRAL_TOOL_CALL_ID_LENGTH = 9;
 
-// Bound compatible endpoints as well as the first-party streaming API.
 const MISTRAL_STREAM_BODY_MAX_BYTES = 16 * 1024 * 1024;
 
-/** Cap the SDK's response reader while preserving bodyless error responses. */
 export function createBoundedMistralFetcher(upstreamFetch: Fetcher): Fetcher {
   return async (input, init) => {
     const response = init == null ? await upstreamFetch(input) : await upstreamFetch(input, init);
@@ -109,12 +107,9 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           reportedResponse = response;
         }
       });
-      // Use the public chat subclient so standalone bundles omit unrelated Mistral APIs.
-      // Intentionally per-request: avoids shared SDK mutable state across concurrent consumers.
       const chat = new Chat({
         apiKey,
         serverURL: model.baseUrl,
-        // Keep bounded fetch and response hooks on every streaming attempt.
         httpClient,
         retryConfig: { strategy: "none" },
       });
@@ -198,13 +193,10 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         payload = nextPayload as ChatCompletionStreamRequest;
       }
       const headers = mergeTransportHeaders(model.headers, options?.headers) ?? {};
-      // Mistral infrastructure uses `x-affinity` for KV-cache reuse (prefix caching).
-      // Respect explicit caller-provided header values.
       if (resolveMistralPromptCacheKey(options) && options?.sessionId) {
         const affinityHeader = Object.keys(headers).find(
           (name) => name.toLowerCase() === "x-affinity",
         );
-        // Null suppresses affinity; an empty string keeps the existing session default.
         if (!affinityHeader || headers[affinityHeader] === "") {
           headers[affinityHeader ?? "x-affinity"] = options.sessionId;
         }
@@ -235,12 +227,8 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         functionNames: Set<string>;
         indexes: Set<number>;
       };
-      // Persist every identity fact across chunks. The SDK defaults omitted indexes
-      // to zero, so only a unique compatible candidate may receive later arguments.
       const toolBlocks: ToolBlock[] = [];
       const normalizeMissingToolCallId = createMistralToolCallIdNormalizer();
-      // Some Mistral-compatible endpoints omit tool-call ids. Their streamed index
-      // is only response-local, so namespace the fallback before strict-9 hashing.
       const missingToolCallIdScope = randomUUID();
       const createMissingToolCallId = (contentIndex: number) =>
         normalizeMissingToolCallId(`${missingToolCallIdScope}:toolcall:${contentIndex}`);
@@ -294,9 +282,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             idCompatibleCandidates.length <= 1 &&
             (toolCallIndex === undefined || toolCallIndex === 0)
           ) {
-            // A unique persistent name is stronger than the SDK's default index
-            // zero. Preserve nonzero indices, which unambiguously start or resume a
-            // different call even when the provider repeats a function name.
             return requireSingleCandidate(idCompatibleCandidates);
           }
           const indexCompatibleCandidates = idCompatibleCandidates.filter(
@@ -313,8 +298,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             ? []
             : available.filter((identity) => identity.indexes.has(toolCallIndex));
 
-        // Adopt newly supplied identity only into a block that still lacks it.
-        // Index alone must remain unambiguous even when the SDK defaults it to zero.
         return requireSingleCandidate(
           indexCandidates.filter(
             (identity) =>
@@ -363,11 +346,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
       for await (const event of mistralStream) {
         notifyLlmRequestActivity(signal);
         const chunk = event.data;
-        // Mistral's streamed CompletionChunk carries an id field. Keep the first non-empty one,
-        // mirroring how OpenAI-style streaming exposes a stable response identifier per stream.
         output.responseId ||= chunk.id;
-        // Retain the provider-returned model when it differs from the requested id so
-        // routed responses are not misattributed, matching the OpenAI sibling stream.
         if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
           output.responseModel ||= chunk.model;
         }
@@ -401,6 +380,14 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           usageOutput.totalTokens =
             usage.totalTokens || usageOutput.input + usageOutput.output + cacheRead;
           usageOutput.usageReport = { state: terminal ? "available" : "unavailable" };
+          usageOutput.contextUsage =
+            terminal && promptTokens > 0
+              ? {
+                  state: "available",
+                  promptTokens,
+                  totalTokens: promptTokens + usageOutput.output,
+                }
+              : { state: "unavailable" };
           calculateCost(model, usageOutput);
         }
 
@@ -441,9 +428,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         }
 
         const toolCalls = delta.toolCalls || [];
-        // One streamed delta carries at most one fragment per logical call. Reusing
-        // a block here would collapse parallel siblings before persistent identity
-        // candidates can distinguish their later continuations.
         const usedToolBlockIndexes = new Set<number>();
         for (const toolCall of toolCalls) {
           if (currentBlock) {
@@ -507,8 +491,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
               ? toolCall.function.arguments
               : JSON.stringify(toolCall.function.arguments || {});
           block.partialJson = (block.partialJson || "") + argsDelta;
-          // Preview refresh is scheduled geometrically; the terminal strict parse
-          // below re-reads the full buffer authoritatively either way.
           if (identity.preview(block.partialJson.length)) {
             block.arguments = parseStreamingJson(block.partialJson);
           }
@@ -522,7 +504,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
       }
 
       finishCurrentBlock();
-      // Only an authoritative tool terminal can make strictly parsed arguments executable.
       if (!terminalFinishReason || output.stopReason !== "toolUse") {
         blocks.splice(0, blocks.length, ...blocks.filter((block) => block.type !== "toolCall"));
         if (!terminalFinishReason) {
@@ -535,8 +516,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           "Mistral completed tool call has invalid JSON arguments",
         );
         for (const { block, contentIndex } of toolBlocks) {
-          // Finalize in-place and strip the scratch buffer so replay only
-          // carries parsed arguments.
           delete block.partialJson;
           stream.push({ type: "toolcall_end", contentIndex, toolCall: block, partial: output });
         }
@@ -545,7 +524,6 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
       finalizeTransportStream({ stream, output, signal: options?.signal });
     } catch (error) {
       const terminal = assignTransportErrorDetails(output, error, options?.signal);
-      // Failed or canceled generations must never retain partially repaired tool calls.
       output.content = output.content.filter((block) => block.type !== "toolCall");
       stream.push({ type: "error", reason: terminal.stopReason, error: output });
       stream.end();
