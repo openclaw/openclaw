@@ -534,7 +534,14 @@ it.each([
           const effectiveInput = [...inherited, ...payload.input];
           if (varyStyle) {
             expect(
-              /## Interaction Style|<persona_latch>/.test(JSON.stringify(effectiveInput)),
+              /## Interaction Style|<persona_latch>/.test(
+                JSON.stringify(
+                  effectiveInput.filter(
+                    (item) => !JSON.stringify(item).includes("System prompt update."),
+                  ),
+                ),
+              ),
+              "style text appears only inside instruction updates",
             ).toBe(false);
             const historyRows = effectiveInput.filter(isRecord);
             expect(historyRows.filter((item) => item.role === "user")).toHaveLength(
@@ -630,21 +637,26 @@ it.each([
           expect(cacheKey).toMatch(/^openclaw-[0-9a-f]{32}$/);
           expect(keys).toEqual(styles.map(() => cacheKey));
           expect(requests[2]?.previous_response_id).toBeUndefined();
+          const updates = (index: number) =>
+            JSON.stringify(requests[index]?.input).split("System prompt update.").length - 1;
           for (const [index, personality] of styles.entries()) {
-            const disabled = personality === "off";
-            const expected = disabled ? friendly.replace(style + "\n", "") : friendly;
             expect(
-              requests[index]?.instructions === expected,
-              `instructions at turn ${index + 1}`,
+              requests[index]?.instructions === friendly,
+              `pinned instructions at turn ${index + 1}`,
             ).toBe(true);
             if (index > 0) {
-              const changed = disabled !== (styles[index - 1] === "off");
+              const changed = (personality === "off") !== (styles[index - 1] === "off");
               assertStableProviderPrefix(prefixes[index - 1]!, prefixes[index]!, {
                 label: `personality turn ${index + 1}`,
-                ...(changed ? { boundary: { kind: "authority-rebuild" as const } } : {}),
               });
+              expect(updates(index), `style update at turn ${index + 1}`).toBe(
+                updates(index - 1) + (changed ? 1 : 0),
+              );
             }
           }
+          expect(JSON.stringify(requests[1]?.input)).not.toContain(
+            JSON.stringify(style).slice(1, 80),
+          );
           return;
         }
         if (switched) {

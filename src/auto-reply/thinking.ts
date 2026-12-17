@@ -14,6 +14,7 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { resolveModelSizeClass } from "../agents/model-profile-size.js";
 import type { PreparedCandidateModelProfile } from "../agents/model-profile.types.js";
+import { THINKING_COMPAT_FIELDS } from "../agents/model-thinking-compat.js";
 import type { Model } from "../llm/types.js";
 import { resolveClaudeThinkingProfile } from "../plugins/provider-claude-thinking.js";
 import {
@@ -417,23 +418,17 @@ export function resolveThinkingProfile(params: ThinkingProfileParams): ResolvedT
   return profile;
 }
 
+function hasThinkingCompat(
+  compat: ThinkingCatalogEntry["compat"] | Model["compat"],
+): compat is NonNullable<ThinkingCatalogEntry["compat"]> {
+  return compat != null && THINKING_COMPAT_FIELDS.some((field) => field in compat);
+}
+
 export function toThinkingCatalogEntry({
   compat,
   ...entry
 }: ThinkingCatalogEntry | Model): ThinkingCatalogEntry {
-  return {
-    ...entry,
-    compat:
-      compat &&
-      ("thinkingFormat" in compat ||
-        "supportsReasoningEffort" in compat ||
-        "supportedReasoningEfforts" in compat ||
-        "reasoningEffortMap" in compat ||
-        "thinkingLevels" in compat ||
-        "defaultThinkingLevel" in compat)
-        ? compat
-        : undefined,
-  };
+  return { ...entry, compat: hasThinkingCompat(compat) ? compat : undefined };
 }
 
 export function resolveProviderThinkingLevel(

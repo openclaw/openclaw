@@ -18,7 +18,6 @@ import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db
 import type { OpenClawStateReadCommand } from "../../../state/openclaw-state-read.types.js";
 import {
   captureOpenClawStateReadContext,
-  captureOpenClawStateWorkerContext,
   type OpenClawStateReadContext,
 } from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
@@ -336,9 +335,8 @@ export async function readFullSubagentRuns(
 export async function prepareSubagentRunsCache<T extends SubagentRunReadRecord>(
   cache: SubagentRunsCache<T>,
   load: (context: OpenClawStateWorkerContext) => Promise<Map<string, T>>,
-  prepared?: OpenClawStateWorkerContext,
+  context: OpenClawStateWorkerContext,
 ): Promise<Map<string, T>> {
-  const context = prepared ?? captureOpenClawStateWorkerContext();
   const sourceIdentity = context.admission.identity.key;
   if (
     getActiveOpenClawStateDatabaseReadSnapshot({
