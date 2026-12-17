@@ -30,9 +30,6 @@ it("sessions_history preserves Unicode messages in an anchored window", async ()
   expect(stringify(messages)).toBe(originalMessages);
 });
 
-// Shrinking the requested limit preserves the Gateway's centered window. An
-// asymmetric page can continue in either direction; it is not a second local
-// older-first selector. Exercise whole rows and the anchor, not an array budget.
 it.each([
   [10, 10, 10],
   [21, 0, 0],
@@ -329,7 +326,6 @@ it.each(["narrowed", "clipped", "oversized"])(
     } else {
       expect(first.contentTruncated).toBe(true);
       expect((await read("main", 0, 1)).contentTruncated).toBe(true);
-      // A later terminal page must not cover the unread gap.
       await read("main", 2, 1);
       expect(() => work.publicationWindow("main", 1003)).toThrow("No complete read");
       expect(work.check()).toContain("agent:main:readable");
@@ -337,7 +333,6 @@ it.each(["narrowed", "clipped", "oversized"])(
     await read("agent:main:readable", 0);
     expect(work.publicationWindow("agent:main:readable", 2000)).toBe(2046);
     if (kind !== "narrowed") {
-      // The publisher's terminal result is external I/O to this run-local guard.
       observe("knowledge_finish_conversation", {
         state: "published",
         sessionKey: "agent:main:readable",

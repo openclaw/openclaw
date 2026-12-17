@@ -13,6 +13,7 @@ import {
 import { WORKER_PROTOCOL_MAX_CONCURRENT_TOOLS } from "../../../packages/gateway-protocol/src/schema/worker-protocol-primitives.js";
 import { formatToolArgumentErrors } from "../../../packages/llm-core/src/validation.js";
 import {
+  copyAgentToolAvailability,
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
   markAgentToolExecutionUnavailable,
@@ -23,6 +24,7 @@ import {
   getAgentToolExecutionLocation,
 } from "../../agents/agent-tool-metadata.js";
 import { recordGenericToolActionDecision } from "../../agents/agent-tools.before-tool-call.decision.js";
+import { hasCallableCodeModeShell } from "../../agents/code-mode.js";
 import {
   applyEmbeddedAttemptToolsAllow,
   applyEmbeddedToolEntryCap,
@@ -46,7 +48,6 @@ import {
   workerSessionToolErrorResult,
 } from "./worker-session-tool-result.js";
 
-/** Retained by the admitted turn owner; neither IDs nor a prepared catalog grant authority. */
 export function createWorkerGatewayToolRuntime(params: {
   assertCurrent(): void;
   signal: AbortSignal;
@@ -102,15 +103,12 @@ export function createWorkerGatewayToolRuntime(params: {
         additionalInheritedToolNames.map((name) => ({ name })),
         toolsAllow,
       ).map((tool) => tool.name);
-      // Prompt-hook restrictions gate execution and keep the session's definitions; a
-      // refused tool answers at the Gateway, never at the placement.
       const allowedById = new Map(admitted);
       for (const [id, tool] of handles) {
         const allowed = allowedById.get(id);
         if (allowed) {
           handles.set(id, allowed);
         } else {
-          // Refuse whatever the handle was: an unavailable tool can still run part of its work.
           const refused = markAgentToolExecutionUnavailable(
             copyAgentToolMetadata(
               tool,
@@ -120,7 +118,6 @@ export function createWorkerGatewayToolRuntime(params: {
               ),
             ),
           );
-          // The refusal answers at the Gateway, whatever the tool's own placement.
           bindAgentToolExecutionLocation(refused, { kind: "gateway" });
           handles.set(id, refused);
         }
@@ -197,8 +194,6 @@ export function createWorkerGatewayToolRuntime(params: {
               if (plugin && !supportsRank) {
                 delete plugin.alwaysLoadedRank;
               }
-              // Local MCP handles also cross the node supervisor. Keep them distinct
-              // across turns on a retained worker even when catalog indices repeat.
               const id =
                 location.kind === "placement" && plugin?.mcp?.node
                   ? `${generation}:${index}`
@@ -262,7 +257,6 @@ export function createWorkerGatewayToolRuntime(params: {
             if (plugin) {
               setPluginToolMeta(tool, plugin);
             }
-            // A refused handle stays listed but must not read as granted in the directory.
             const handle = issuedTools?.get(id);
             return handle && !isAgentToolExecutionAvailable(handle)
               ? markAgentToolExecutionUnavailable(tool)
@@ -272,13 +266,15 @@ export function createWorkerGatewayToolRuntime(params: {
             .compactTools(tools, { prepared: { preserveToolNames: [] } })
             .promptToolPolicy.apply();
           modelTools = {
-            tools: projected.tools.map(({ name, description, parameters }) => ({
-              name,
-              description,
-              parameters,
-            })),
+            // Read the live catalog before cleanup leaves only projected JS controls.
+            codeModeShellAvailable:
+              surface.presentation.codeMode.enabled &&
+              hasCallableCodeModeShell(runtime.toolSearchCatalogRef?.current?.entries),
+            tools: projected.tools.map((tool) => {
+              const { name, description, parameters } = tool;
+              return copyAgentToolAvailability(tool, { name, description, parameters });
+            }),
             toolSchemaDirectoryPrompt: projected.toolSchemaDirectoryPrompt,
-            // Render before cleanup disposes the catalog.
             runGrantedToolDirectory: projected.toolSchemaDirectoryPrompt
               ? buildRunGrantedToolDirectory(runtime.toolSearchCatalogRef)
               : undefined,
@@ -290,7 +286,6 @@ export function createWorkerGatewayToolRuntime(params: {
       return modelTools;
     },
     async invoke(identity, request, sink, connectionSignal) {
-      // Admission issues handles; cancellation must see the call before its first yield.
       assertCurrent();
       const tool = issuedTools?.get(request.toolId);
       const location = tool && getAgentToolExecutionLocation(tool);

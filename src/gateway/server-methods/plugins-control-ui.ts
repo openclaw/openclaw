@@ -75,7 +75,6 @@ export const pluginsControlUiHandlers: GatewayRequestHandlers = {
       });
     },
   ),
-  // In-flight catalogs may finish with their selected record; asset reads recheck authority.
   "plugins.controlUi.list": defineValidatedGatewayHandler(
     "plugins.controlUi.list",
     validatePluginsControlUiListParams,

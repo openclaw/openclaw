@@ -1,11 +1,15 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { Worker } from "node:worker_threads";
 import { describe, expect, it, vi } from "vitest";
 import { trackSqliteStatementExecutions } from "../../../test/helpers/sqlite-statement-execution-counter.js";
 import { requireNativeSqliteDatabase } from "../../test-utils/native-sqlite.js";
+import {
+  explainQueryPlan,
+  observeQueries,
+} from "../../test-utils/sqlite-query-plan.test-support.js";
 
 const evictionWarnSpy = vi.hoisted(() => vi.fn());
 vi.mock("../../logging/subsystem.js", async () => {
@@ -288,8 +292,6 @@ describe("SQLite historical session disk budget", () => {
         loadSessionEntryReadOnly({ sessionKey: `agent:main:bulk-${index}`, storePath }),
       ).toMatchObject({ sessionId: `bulk-${index}-live` });
     }
-    // Planner estimates can remain stale after history-only deletion; its entry
-    // count did not change and transcript readers use session-scoped indexes.
     expect(windowStatistics()).toEqual({ stat: expect.stringMatching(/^130\b/u) });
   });
 
@@ -480,8 +482,6 @@ describe("SQLite historical session disk budget", () => {
 
       expect(result?.removedEntries).toBe(1);
       expect(sessionExists("trajectory-history")).toBe(false);
-      // Trajectory-only sessions carry no transcript; eviction reclaims their
-      // diagnostic telemetry without writing an empty archive artifact.
       expect(readArchiveNames("trajectory-history")).toHaveLength(0);
       expectSessions({ "admitted-history": true, "route-history": true, "live-history": true });
     } finally {
@@ -548,7 +548,6 @@ describe("SQLite historical session disk budget", () => {
       const historyRequests: string[] = [];
       let protectionChanged = false;
       vi.spyOn(reclamation, "runSqliteSessionReclamation").mockImplementation(async (params) => {
-        // Automatic entry planning shares this transport; inject only at the history attempt.
         if (params.plan.kind === "history-eviction") {
           historyRequests.push(params.plan.sessionId);
           if (params.plan.sessionId === "race-old") {
@@ -579,7 +578,6 @@ describe("SQLite historical session disk budget", () => {
       expect(historyRequests).toEqual(["race-old"]);
       expect(protectionChanged).toBe(true);
       expectRetainedHistory("race-old", sessionKey);
-      // An explicit operator delete still owns every generation, even when pinned or archived.
       expect(await remove(sessionKey)).toMatchObject({ deleted: true });
       expect(sessionExists("race-old")).toBe(false);
     },
@@ -619,7 +617,6 @@ describe("SQLite historical session disk budget", () => {
               columns.session_started_at,
               columns.has_optional_references,
             );
-          // Complete the canonical writer's validity settlement for this healthy fixture row.
           writer
             .prepare("UPDATE session_nodes SET entry_valid = 1 WHERE session_key = ?")
             .run(referringKey);
@@ -644,7 +641,6 @@ describe("SQLite historical session disk budget", () => {
       expect(await enforce()).toMatchObject({ removedEntries: 0 });
       expect(materialization).toHaveBeenCalledOnce();
       expectRetainedHistory("reference-old", sessionKey);
-      // Excluding the deliberately deleted owner must not exclude a surviving reference.
       expect(await remove(sessionKey)).toMatchObject({ deleted: true });
       expect(sessionExists("reference-old")).toBe(true);
       expect(readTranscript("reference-old", referringKey)).not.toEqual([]);
@@ -721,8 +717,6 @@ describe("SQLite historical session disk budget", () => {
   });
 
   it("finishes a budget sweep kicked inside a turn after that turn is stopped", async () => {
-    // Entry writes kick the store-wide sweep from inside turns; stopping the turn must not
-    // cancel the sweep's eviction mutation through the turn's controller context.
     await createHistoricalTranscript({
       content: "kicked " + "x".repeat(64 * 1024),
       nextSessionId: "kicked-live",
@@ -800,5 +794,69 @@ describe("SQLite historical session disk budget", () => {
     expect(result).toMatchObject({ overBudget: true, removedEntries: 0, removedFiles: 0 });
     expect(sessionExists("warn-old")).toBe(true);
     expect(readArchiveNames("warn-old")).toHaveLength(0);
+  });
+
+  it("narrows session_nodes reference lookups through covering indexes without full table scan", async () => {
+    await seed("refs");
+    const owner = database();
+    const nativeDb = requireNativeSqliteDatabase(owner.db);
+    const insertNode = (sessionKey: string, currentSessionId: string, nodeEntry: object) => {
+      const entryJson = JSON.stringify(nodeEntry);
+      const columns = deriveSessionPredicateColumns(entryJson);
+      nativeDb
+        .prepare(
+          `INSERT INTO session_nodes (session_key, current_session_id, entry_json, updated_at,
+            session_started_at, has_optional_references, entry_valid) VALUES (?, ?, ?, 1, ?, ?, 1)`,
+        )
+        .run(
+          sessionKey,
+          currentSessionId,
+          entryJson,
+          columns.session_started_at,
+          columns.has_optional_references,
+        );
+    };
+    insertNode("agent:main:untrimmed", "  trimmed-target  ", {
+      sessionId: "  trimmed-target  ",
+      updatedAt: 1,
+    });
+    insertNode("agent:main:optional-ref", "other-current", {
+      sessionId: "other-current",
+      updatedAt: 1,
+      usageFamilySessionIds: ["optional-target"],
+    });
+    insertNode("agent:main:excluded", "excluded-target", {
+      sessionId: "excluded-target",
+      updatedAt: 1,
+    });
+
+    const captured: Array<{ sql: string; params: SQLInputValue[] }> = [];
+    {
+      using _ = observeQueries(/projected_nodes/, (sql, params) => {
+        captured.push({ sql, params });
+      });
+      const referenced = sessionReferences.readReferencedSessionIds(
+        owner,
+        new Set(["agent:main:excluded"]),
+        ["trimmed-target", "optional-target", "excluded-target", "absent-target"],
+      );
+      expect([...referenced].toSorted()).toEqual(["optional-target", "trimmed-target"]);
+    }
+
+    expect(captured).toHaveLength(1);
+    const planDetails = explainQueryPlan(owner.db, captured[0]!.sql, captured[0]!.params).split(
+      "\n",
+    );
+    expect(
+      planDetails.some((detail) =>
+        detail.includes("USING COVERING INDEX idx_agent_session_nodes_current_session_id"),
+      ),
+    ).toBe(true);
+    expect(
+      planDetails.some((detail) =>
+        detail.includes("USING COVERING INDEX idx_agent_session_nodes_optional_references"),
+      ),
+    ).toBe(true);
+    expect(planDetails.some((detail) => detail === "SCAN session_nodes")).toBe(false);
   });
 });

@@ -1,5 +1,3 @@
-// Preload before Gateway imports. The benchmark parent stops sampling as soon as
-// its external /readyz probe succeeds, independently of the first sessions RPC.
 import { writeFileSync } from "node:fs";
 import { Session } from "node:inspector";
 import { isMainThread } from "node:worker_threads";
@@ -58,7 +56,6 @@ if (isMainThread && process.send) {
     process.off("message", onMessage);
     inspector.disconnect();
   };
-  // Inspector callbacks run synchronously in this isolate, including fatal process.exit().
   const onExit = () =>
     capture(
       {

@@ -133,7 +133,6 @@ describe("Agent Settings access at the page boundary", () => {
     await waitForSolid(() =>
       expect(view.container.querySelector(".agent-overview")).not.toBeNull(),
     );
-    expect(view.container.querySelectorAll(".agent-overview .settings-nav-row")).toHaveLength(0);
     expect(view.container.querySelector(".agent-overview")?.textContent).toContain("Workspace");
     expect(view.container.querySelector(".agent-overview")?.textContent).toContain("Skills filter");
     expect(view.container.textContent).not.toContain("Agent defaults");

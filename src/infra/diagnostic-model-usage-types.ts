@@ -8,7 +8,6 @@ export type DiagnosticModelUsageFields = {
   model?: string;
   purpose?: IsolatedCompletionPurpose;
   runtimeKind?: "cli" | "harness";
-  /** Isolated runtime dispatch identity, not a provider request or billing receipt. */
   completionId?: string;
   attemptId?: string;
   usageReport?: { state: "available" | "unavailable" };

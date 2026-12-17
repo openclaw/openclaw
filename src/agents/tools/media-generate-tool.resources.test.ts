@@ -238,7 +238,7 @@ async function prepareSnapshot(
     ],
     "static",
     { includeCredentialProviders: false },
-    () => registry,
+    async () => registry,
   );
   return {
     snapshot: createPreparedSnapshot(prepared, async () => {
@@ -362,7 +362,6 @@ it.each([false, true])(
           });
           fixture.resumeProvider.resolve();
           fixture.resumeGeneration.resolve();
-          // Await both real terminal publications, not a one-second provider-start race.
           expect(await settlement.wait(2)).toEqual(["succeeded", "succeeded"]);
           expect(fixture.connections[0]!.generated).toBe(2);
           expect(failed).not.toHaveBeenCalled();
@@ -586,11 +585,7 @@ describe.each(["image", "music", "video"] as const)(
             expect(result.value).toBeUndefined();
             expect(createTask).not.toHaveBeenCalled();
             if (pause !== "reference loading") {
-              if (kind === "image") {
-                expect(reference).toHaveBeenCalledOnce();
-              } else {
-                expect(reference).not.toHaveBeenCalled();
-              }
+              expect(reference).toHaveBeenCalledOnce();
               expect(lookups).toBe(1);
             }
             expect(fixture.connections[0]!.generated).toBe(0);

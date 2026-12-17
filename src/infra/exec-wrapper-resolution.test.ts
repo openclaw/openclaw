@@ -1,4 +1,3 @@
-// Tests execution wrapper resolution for shell commands.
 import { describe, expect, test } from "vitest";
 import { unwrapEnvInvocation } from "./command-carriers.js";
 import {
@@ -260,8 +259,6 @@ describe("resolveDispatchWrapperTrustPlan", () => {
   });
 
   test("preserves a repeated separator in the command position", () => {
-    // GNU env consumes only the first option separator; a second `--` is the
-    // program name, so approval must match `--` rather than `printf`.
     expect(
       resolveDispatchWrapperTrustPlan(["env", "--", "--", "/usr/bin/printf", "ok"]).argv[0],
     ).toBe("--");

@@ -253,7 +253,6 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
           console.log(name, result.stdout.trim());
         };
         const joinProbes = async (probes: Promise<void>[]) => {
-          // Join every native caller before moving assets, including on failure.
           const results = await Promise.allSettled(probes);
           for (const result of results) {
             if (result.status === "rejected") {
@@ -280,9 +279,13 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
       expect(fs.existsSync(directory)).toBe(false);
     }));
 
-  it.for([false, true])(
-    "publishes one verified compiler manifest (altered output: %s)",
-    (alterOutput, { workerArtifacts }) =>
+  it.for([
+    { preset: "full", alterOutput: false },
+    { preset: "full", alterOutput: true },
+    { preset: "tooling", alterOutput: false },
+  ])(
+    "publishes one verified $preset compiler manifest (altered output: $alterOutput)",
+    ({ preset, alterOutput }, { workerArtifacts }) =>
       workerArtifacts.fixtureLifetime.run(async () => {
         const { node } = workerArtifacts.createFixtureCommands();
         const directory = workerArtifacts.fixtureDirectory();
@@ -324,12 +327,11 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
         `,
             ),
           );
-          // Inject only into the actual native compiler entry, never the parent's
-          // module cache or a production build flag. node() joins this direct child.
           const result = await node([
             ...fixturePreloadArgs(preload),
             path.join(root, compilerEntry),
             owner.descriptor.directory,
+            ...(preset === "tooling" ? ["--preset=tooling"] : []),
           ]);
           const publication: { publications: number[]; serializations: number } = JSON.parse(
             fs.readFileSync(writes, "utf8"),
@@ -348,6 +350,26 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
               publications: [fs.statSync(manifestPath).size],
               serializations: 1,
             });
+            const bootstrap = path.join(
+              owner.descriptor.directory,
+              "dist/legacy-finalizer/scripts/lib/vitest-worker-bootstrap.mts",
+            );
+            for (const prior of [undefined, 7]) {
+              const cli = writeFixture(
+                directory,
+                "broken-cli.mjs",
+                `${prior === undefined ? "" : `process.exitCode = ${prior};\n`}throw new Error("owned copied CLI failure");\n`,
+              );
+              const failed = await node([
+                bootstrap,
+                owner.descriptor.directory,
+                ...(preset === "tooling" ? ["--worker-preset=tooling"] : []),
+                cli,
+              ]);
+              expect(failed.code, failed.stderr).toBe(prior ?? 2);
+              expect(failed.stderr).toContain("owned copied CLI failure");
+              expect(failed.stderr.match(/^\[.*\] FAILED \(exit \d+\)$/gmu) ?? []).toEqual([]);
+            }
           }
         } finally {
           await owner.dispose();
@@ -545,8 +567,6 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
     `,
         );
         const finished = new AbortController();
-        // Expected failed custody has its own owner. Its explicit rescue receipt,
-        // rather than the failed command result, authorizes fixture disposal.
         const command =
           mode === "uncertain output"
             ? runNodeScript(
@@ -572,7 +592,6 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
         }
         await workerArtifacts.fixtureLifetime.verifyCleanup(async () => {
           const result = await command;
-          // Driver death must not turn its private pending claims into disposable inputs.
           expect(result.stdout.split("\n")).toContain(
             JSON.stringify({ mode, cleanup: "joined", generationRemoved: true }),
           );
@@ -777,12 +796,10 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
 
   it.for(["source", "compiled"] as const)(
     "preserves scoped and prepared provider hooks in %s TUI payloads",
-    // Keep cold preparation and hook probes clear of neighboring fixture builds.
     { concurrent: false },
     (mode, { workerArtifacts }) =>
       workerArtifacts.fixtureLifetime.run(async () => {
         const { node, prepareWorkers } = workerArtifacts.createFixtureCommands();
-        // Each mode owns its cold-process budget; source probes need no compiled generation.
         const owner = mode === "compiled" ? workerArtifacts.createWorkerRun() : undefined;
         try {
           if (owner) {
@@ -864,7 +881,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
               },
             }});
             const unprepared = buildEmbeddedRunPayloads(input('403 fixture refusal'));
-            assert.deepEqual(unprepared,[{text:"⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run \`openclaw configure\`.",isError:true}], 'an unprepared error must show sign-in guidance without provider hook policy');
+            assert.deepEqual(unprepared,[{text:"⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run \`openclaw configure\`.\\n\\nError details: fixture refusal",isError:true}], 'an unprepared error must show sign-in guidance without provider hook policy');
             assert.deepEqual(observed(),[], 'error formatting must not materialize the provider');
             let scopedPreparationRecordCount = 0;
             if (${scope === "scoped"}) {
@@ -996,9 +1013,28 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
         ["separate", "equals"].map((configForm) =>
           workerArtifacts.fixtureLifetime.run(async () => {
             const directory = workerArtifacts.fixtureDirectory();
-            const { config } = workerBorrowingProbe(directory);
+            const { config } = workerBorrowingProbe(directory, undefined, true);
             const observationDirectory = path.join(directory, "observations");
             fs.mkdirSync(observationDirectory);
+            const launcher = writeFixture(
+              directory,
+              "observed-child.mts",
+              `import {createVitestWorkerRun} from ${JSON.stringify(pathToFileURL(path.join(root, "scripts/lib/vitest-worker-run.mts")).href)};
+import {resolveSharedVitestCompilerEnv} from ${JSON.stringify(pathToFileURL(path.join(root, "scripts/lib/vitest-process-env.mts")).href)};
+import {runVitestShutdownCommand} from ${JSON.stringify(pathToFileURL(path.join(root, "test/helpers/vitest-shutdown-command.ts")).href)};
+const ownerEnv = resolveSharedVitestCompilerEnv([process.env]);
+delete ownerEnv.OPENCLAW_VITEST_OBSERVATION_DIR;
+const owner = createVitestWorkerRun(ownerEnv);
+try {
+  const result = await runVitestShutdownCommand({
+    workerRun: owner, env: process.env,
+    args: [${JSON.stringify(path.join(root, "scripts/run-vitest.mjs"))}, ...process.argv.slice(2)],
+  });
+  process.stdout.write(result.stdout);
+  process.stderr.write(result.stderr);
+  process.exitCode = result.code;
+} finally { await owner.dispose(); }`,
+            );
             const budgetReceipt = path.join(directory, "compiler-budget.json");
             const preload = writeFixture(
               directory,
@@ -1010,7 +1046,7 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
             );
             const result = await node(
               [
-                "scripts/run-vitest.mjs",
+                launcher,
                 "run",
                 ...(configForm === "separate" ? ["--config", config] : [`--config=${config}`]),
                 "--configLoader",
@@ -1046,10 +1082,30 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
               fs.readFileSync(path.join(observationDirectory, "observations.json"), "utf8"),
             );
             const captured = decodeTestObservations(exported.observations);
-            expect(captured.invocations.flatMap((invocation) => invocation.files)).toEqual([
-              expect.objectContaining({ complete: true, outcome: "passed", dependencies: null }),
-              expect.objectContaining({ complete: true, outcome: "passed", dependencies: null }),
+            const sourceInputs = expect.arrayContaining([
+              "src/infra/runtime-process-entrypoints.ts",
+              "src/infra/sqlite-readonly-location.worker.ts",
             ]);
+            expect(captured.invocations.flatMap((invocation) => invocation.files)).toEqual([
+              expect.objectContaining({
+                complete: true,
+                outcome: "passed",
+                dependencies: sourceInputs,
+              }),
+              expect.objectContaining({
+                complete: true,
+                outcome: "passed",
+                dependencies: sourceInputs,
+              }),
+            ]);
+            for (const invocation of captured.invocations) {
+              for (const row of invocation.files) {
+                expect(row.dependencyReason).toBeUndefined();
+                for (const dependency of row.dependencies ?? []) {
+                  expect(dependency).not.toMatch(/^\.artifacts\/vitest-workers\//u);
+                }
+              }
+            }
             return generations[0]!;
           }),
         ),
@@ -1169,8 +1225,6 @@ if (process.argv[1]?.endsWith("vitest-worker-compiler.mts")) {
         const directory = workerArtifacts.fixtureDirectory();
         const { config } = heldWorkerBorrowingProbe(directory);
         const owner = workerArtifacts.createWorkerRun();
-        // Node parent-side child.disconnect() can omit ChildProcess.close. Close the
-        // fixture endpoint so the owner receives EOF and retains its real join contract.
         const disconnect = writeFixture(
           directory,
           "disconnect.mjs",
@@ -1543,6 +1597,20 @@ export default class {
         );
         expect(fs.existsSync(path.join(initialDirectory, "dist/native"))).toBe(false);
         expect(Object.keys(manifest.outputs).some((name) => name.endsWith(".node"))).toBe(false);
+        const subagentRuntime = await node(
+          [
+            "--input-type=module",
+            "--eval",
+            `
+            import assert from 'node:assert/strict';
+            const runtime = await import(${JSON.stringify(pathToFileURL(path.join(initialDirectory, "dist/subagent-registry.runtime.js")).href)});
+            assert.equal(typeof runtime.ensureContextEnginesInitialized, 'function');
+            assert.equal(typeof runtime.resolveContextEngine, 'function');
+            `,
+          ],
+          fixture,
+        );
+        expect(subagentRuntime.code, subagentRuntime.stderr + subagentRuntime.stdout).toBe(0);
         const cli = await node(
           [path.join(initialDirectory, "dist/entry.js"), "--version"],
           fixture,
@@ -1572,8 +1640,6 @@ export default class {
         } finally {
           fs.writeFileSync(launcher, capturedLauncher);
         }
-        // The compiled graph shares installed configuration. Explicitly start
-        // without native code, then enable it on the same retained Root.
         const policy = await node(
           [
             "--input-type=module",
@@ -1637,9 +1703,10 @@ export default class {
             );
           }
         };
-        const inputs = Object.keys(manifest.inputs);
+        const inputs = Object.keys(manifest.inputs).filter(
+          (file) => manifest.inputs[file] !== null,
+        );
         for (let offset = 0; offset < inputs.length; offset += 32) {
-          // Join every started copy before fixture cleanup can remove its inputs.
           const completed = await Promise.allSettled(
             inputs.slice(offset, offset + 32).map(copyInput),
           );
@@ -1648,16 +1715,11 @@ export default class {
             throw failed.reason;
           }
         }
-        // This is a synthetic source checkout. Its dist is valid old code, not an
-        // invalid sentinel that could fail even if stale-artifact fallback regressed.
         const staleWorkerPath = "infra/sqlite-readonly-location.worker.js";
         const staleWorker = path.join(fixture, "dist", staleWorkerPath);
-        // The old entry and its split chunks must remain an executable graph.
         fs.cpSync(path.join(initialDirectory, "dist/infra"), path.dirname(staleWorker), {
           recursive: true,
         });
-        // This checkout exercises source freshness, not the full runtime inventory.
-        // Keep real compiler phases while avoiding repeated unrelated application builds.
         writeFixture(
           fixture,
           "scripts/lib/vitest-worker-build-entries.mts",
@@ -1669,7 +1731,6 @@ export default class {
           export const preservedModuleBuildAssets = [];
           `,
         );
-        // Retain the declaration inputs exercised by the integrity assertions below.
         const declarations = "scripts/lib/vitest-worker-declarations.mts";
         fs.renameSync(
           path.join(fixture, declarations),

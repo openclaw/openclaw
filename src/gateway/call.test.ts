@@ -1,5 +1,3 @@
-// Gateway call tests cover connection detail resolution, local/remote URL choice,
-// auth token assembly, device identity, and client command metadata.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -394,8 +392,6 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.url).toBe(expected);
     expect(lastClientOptions?.token).toBe("fixture-local-token");
 
-    // The user's snapshot names the first endpoint; a later CLI invocation
-    // reloads configuration before applying its selected-session edit.
     setGatewayConfig({
       mode: "remote",
       remote: { url: "wss://replacement.example/ws", token: "fixture-replacement-token" },
@@ -465,7 +461,12 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.edgeAuthHeaders).toBeUndefined();
   });
 
-  it("reconnects with admin only after sessions.create cwd returns structured escalation", async () => {
+  it.each([
+    { method: "sessions.create", params: { cwd: "/outside/configured/workspaces" } },
+    { method: "cron.run" },
+    { method: "cron.update" },
+    { method: "cron.remove" },
+  ])("retries $method on missing admin scope", async ({ method, params }) => {
     const scopeAttempts: Array<readonly string[] | undefined> = [];
     gatewayClientRequest = async () => {
       scopeAttempts.push(lastClientOptions?.scopes);
@@ -485,12 +486,9 @@ describe("callGateway url resolution", () => {
     };
     setLocalLoopbackGatewayConfig();
 
-    await expect(
-      callGatewayCli({
-        method: "sessions.create",
-        params: { cwd: "/outside/configured/workspaces" },
-      }),
-    ).resolves.toEqual({ key: "agent:main:dashboard:created" });
+    await expect(callGatewayCli({ method, params })).resolves.toEqual({
+      key: "agent:main:dashboard:created",
+    });
 
     expect(scopeAttempts).toEqual([["operator.write"], ["operator.admin"]]);
   });

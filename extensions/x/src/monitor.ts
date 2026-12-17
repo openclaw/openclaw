@@ -188,7 +188,6 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
             if (!(error instanceof XBudgetExceededError)) {
               throw error;
             }
-            // Budget waits must not spend the queue's failure retries or lose its claim.
             const heartbeat = setInterval(
               () => lifecycle.onDeferredHeartbeat?.(),
               lifecycle.deferredHeartbeatIntervalMs ?? 60_000,
@@ -278,7 +277,6 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
         initialAuthorization.tier,
         post.id,
       );
-      // Guests may start hidden helpers, never public visible work sessions.
       const publicationSnapshot =
         initialAuthorization.tier === "maintainer" &&
         resolveXAccount(cfg, account.accountId).config.autoPublishWorkSessions === true
@@ -309,7 +307,6 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
                 lifecycle.abortSignal.throwIfAborted();
                 assertCurrent();
                 publicationSnapshot.assertCurrent();
-                // Any config publication retires the captured routing/access decision.
                 if (readConfig() !== cfg) {
                   throw new Error("X work-session publication policy changed; send a new mention.");
                 }
@@ -402,7 +399,6 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
       });
       const sessions: XVisibleWorkSession[] = [];
       const postUrl = `https://x.com/${handle}/status/${post.id}`;
-      // Untagged later finals inherit the turn's declared outcome; failure is sticky.
       let turnOutcome: XReplyOutcome = "unclassified";
       const withhold = async (reason: XWithheldReason, text: string) => {
         const currentCfg = readConfig();
@@ -416,7 +412,6 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
             chars.length > SUMMARY_MAX_CHARS
               ? chars.slice(0, SUMMARY_MAX_CHARS).join("") + "…"
               : redacted;
-          // The notice is display text, not a second reply with mentions or attachment directives.
           const summary =
             clipped
               .replaceAll("@", "@\u200b")
@@ -481,7 +476,6 @@ export async function startXAccount(ctx: ChannelGatewayContext<ResolvedXAccount>
           },
         },
         delivery: {
-          // Runtime status notices need no model outcome. Model failures remain withheld.
           preparePayload: async (payload, info) => {
             if (info.kind !== "final") {
               return null;

@@ -4,6 +4,11 @@ import {
   getConfiguredDecisionProviderIds,
   resolveDecisionModelSetting,
 } from "../agents/decision-model-setting.js";
+import {
+  isRecordedModelFallbackStop,
+  recordModelFallbackStop,
+} from "../agents/model-fallback-stop.js";
+import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import { createRuntimeConfigReader } from "../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PluginEntryConfig } from "../config/types.plugins.js";
@@ -12,6 +17,7 @@ import type { PluginProviderRegistration } from "../plugins/provider-plugin.type
 import type { PluginRecord, PluginRegistry } from "../plugins/registry-types.js";
 import { getActiveSecretsRuntimeSnapshotRevisionState } from "../secrets/runtime-state.js";
 import { createDeferredCore } from "../shared/deferred.js";
+import { supportsDecisionRequirements, type DecisionRouteFacts } from "./capabilities.js";
 import {
   decisionBatchV1ToV2,
   decisionBatchV2ToV1,
@@ -24,9 +30,14 @@ import {
   logDecisionEvaluation,
   type DecisionEvaluationFacts,
 } from "./diagnostics.js";
-import type { DecisionEvaluateOptionsV2, PrepareDecisionState } from "./execution-types.js";
+import type {
+  DecisionEvaluateOptionsV2,
+  DecisionPreparation,
+  PrepareDecisionState,
+} from "./execution-types.js";
 import type { PreparedDecisionBillingFacts } from "./host-billing.js";
 import type { DecisionOutcome, DecisionOutcomeV2, UnavailableReason } from "./host-outcomes.js";
+import type { DecisionReasoning } from "./input-types.js";
 import type { ProviderFailureReason } from "./provider-outcomes.js";
 import type { DecisionProviderV2, DecisionProviderV1 } from "./provider-types.js";
 import type { DecisionBatchV2 } from "./types-v2.js";
@@ -36,6 +47,59 @@ import { validateDecisionBatch, validateDecisionResult } from "./validation.js";
 type Options = DecisionEvaluateOptionsV2;
 type Batch = DecisionBatch | DecisionBatchV2;
 type Outcome = DecisionOutcome | DecisionOutcomeV2;
+
+export type DecisionProfileRoute = {
+  config: OpenClawConfig;
+  canonicalModelId: string;
+  route?: DecisionRouteFacts;
+  supportsReasoning: (reasoning: DecisionReasoning) => boolean;
+};
+
+async function prepareDecisionReasoning(
+  providerId: string,
+  options: Options,
+  onProfileError: (error: Error) => void,
+) {
+  const [{ resolveModelProfileSelection }, { resolveBuiltInModelProfile }] = await Promise.all([
+    import("../agents/model-profile-selection.js"),
+    import("../agents/model-profiles/built-in.js"),
+  ]);
+  return (candidate: DecisionProfileRoute) => {
+    try {
+      const profile = resolveBuiltInModelProfile(
+        {
+          task: "decision",
+          runtime: "embedded",
+          providerId,
+          canonicalModelId: candidate.canonicalModelId,
+        },
+        {
+          ...resolveModelProfileSelection(candidate.config, options.agentId),
+          supportsRequirements: (requirements) =>
+            supportsDecisionRequirements(requirements, candidate.route),
+        },
+      );
+      if (options.reasoning !== undefined) {
+        return options.reasoning;
+      }
+      const reasoning = profile.behavior?.reasoning;
+      if (reasoning !== undefined && !candidate.supportsReasoning(reasoning)) {
+        const error = new Error(
+          `The selected decision route does not support model profile ${profile.profileId} reasoning "${reasoning}" for this input.`,
+        );
+        recordModelFallbackStop(error);
+        throw error;
+      }
+      return reasoning;
+    } catch (error) {
+      if (error instanceof Error) {
+        onProfileError(error);
+      }
+      throw error;
+    }
+  };
+}
+
 const FAILURE_REASONS = new Set<ProviderFailureReason>([
   "credentials-unavailable",
   "authentication",
@@ -64,7 +128,6 @@ type Health = {
   lastSuccessAt?: number;
 };
 
-/** Provider-owned admission and health. */
 export class DecisionProviderHost {
   private retired = false;
   private reloadPause?: object;
@@ -110,13 +173,10 @@ export class DecisionProviderHost {
     return { status: "unavailable", reason };
   }
 
-  /** Close only capability admission before reversible native reload preparation. */
   pauseForReload(changedConsumerIds: ReadonlySet<string> = new Set()) {
     const token = {};
     this.reloadPause = token;
     for (const [controller, request] of this.pending) {
-      // Close admission before abort callbacks can reenter. A retiring consumer
-      // must reject rather than receive the provider-only fallback classification.
       controller.abort(
         request.consumerId !== undefined && changedConsumerIds.has(request.consumerId)
           ? new DecisionConsumerClosedError()
@@ -141,7 +201,6 @@ export class DecisionProviderHost {
       assertResumable,
       resume: () => {
         assertResumable();
-        // Preserve circuit policy, but never reuse the canceled request generation.
         if (this.health) {
           this.health = { ...this.health, id: randomUUID(), trial: false };
         }
@@ -150,7 +209,6 @@ export class DecisionProviderHost {
     };
   }
 
-  /** Native service stop/disposal is irreversible; rollback must not reopen it. */
   retire(): void {
     this.retired = true;
     for (const controller of this.pending.keys()) {
@@ -173,11 +231,9 @@ export class DecisionProviderHost {
 
   private ready(): boolean | undefined {
     if (this.provider.contractVersion === 2) {
-      // V2 authentication belongs to the selected prepared agent/profile, not a global probe.
       return undefined;
     }
     try {
-      // Providers may resolve per-call credentials without prepared local evidence.
       if (this.provider.isReady === undefined) {
         return undefined;
       }
@@ -236,7 +292,7 @@ export class DecisionProviderHost {
     consumerId?: string,
     isAdmissible?: () => boolean,
     onPreparedBilling?: (facts: PreparedDecisionBillingFacts) => void,
-    prepareState?: PrepareDecisionState,
+    preparation?: DecisionPreparation,
   ): Promise<Outcome> {
     const evaluationStarted = performance.now();
     const facts: DecisionEvaluationFacts = { dispatched: false };
@@ -253,7 +309,6 @@ export class DecisionProviderHost {
         return this.unavailable("retiring");
       }
       if (decisionDebugEnabled()) {
-        // The runtime already admitted bounded, accessor-free JSON. Never retain its text.
         facts.questionCount = Object.keys(submitted.questions).length;
         facts.jsonInputBytes = Buffer.byteLength(JSON.stringify(submitted));
       }
@@ -265,7 +320,6 @@ export class DecisionProviderHost {
       if (health.openUntil > performance.now() || health.trial) {
         return this.unavailable("circuit-open");
       }
-      // Optional work leaves the last physical slot for requested evaluations.
       const limit = options.priority === "optional" ? MAX_CONCURRENT - 1 : MAX_CONCURRENT;
       if (this.pending.size >= limit) {
         return this.unavailable("overloaded");
@@ -284,7 +338,7 @@ export class DecisionProviderHost {
       this.pending.set(controller, { consumerId, done });
       let observedInterruption: Outcome | undefined;
       let admissionError: { error: unknown } | undefined;
-      let preparationError: { error: unknown } | undefined;
+      let preparationError: { error: unknown; source: "state" | "profile" } | undefined;
       const interrupted = (): Outcome | undefined => {
         options.signal.throwIfAborted();
         if (controller.signal.reason instanceof DecisionConsumerClosedError) {
@@ -307,8 +361,6 @@ export class DecisionProviderHost {
           controller.signal.reason === "decision-deadline" ||
           performance.now() >= deadlineMonotonicMs
         ) {
-          // The host deadline bounds this request; it is not a provider-reported outage.
-          // Genuine transport and rate-limit failures are accounted below.
           return this.unavailable("deadline");
         }
         try {
@@ -316,8 +368,6 @@ export class DecisionProviderHost {
             return this.unavailable("disabled");
           }
         } catch (error) {
-          // Adapters may sanitize this error and yield during cleanup. Preserve
-          // the caller-owned terminal assertion rather than treating it as health.
           admissionError = { error };
           throw error;
         }
@@ -336,8 +386,6 @@ export class DecisionProviderHost {
         return undefined;
       };
       try {
-        // Await physical settlement. A callback that ignores abort keeps its native lease
-        // and is fenced by normal failed-drain recovery, never detached as "disposed".
         let outcome;
         const provider = this.provider;
         const v1Batch =
@@ -363,8 +411,6 @@ export class DecisionProviderHost {
         ) {
           return this.unavailable("unsupported-input");
         }
-        // V1 validation and cross-version conversion need the executor's original questions.
-        // Same-version V2 validation retains its snapshot in executePreparedDecision.
         const offeredV1 =
           provider.contractVersion === 1 && v1Batch
             ? version === 1
@@ -376,6 +422,7 @@ export class DecisionProviderHost {
           observedInterruption ??= interrupted();
           return observedInterruption === undefined;
         };
+        const prepareState = preparation?.prepareState;
         const prepare: PrepareDecisionState | undefined =
           prepareState &&
           (async (limits, preparationSignal) => {
@@ -386,7 +433,7 @@ export class DecisionProviderHost {
               }
               return state;
             } catch (error) {
-              preparationError = { error };
+              preparationError = { error, source: "state" };
               throw error;
             }
           });
@@ -394,8 +441,18 @@ export class DecisionProviderHost {
           outcome = await instance.runInRegistry(
             registry,
             async () => {
-              facts.dispatched = true;
+              const resolveReasoning = await prepareDecisionReasoning(
+                provider.id,
+                options,
+                (error) => {
+                  facts.dispatched = false;
+                  preparationError = { error, source: "profile" };
+                },
+              );
               if (provider.contractVersion === 1) {
+                if (!admissible()) {
+                  return { status: "unavailable", reason: "unsupported-input" } as const;
+                }
                 const state = prepare ? await prepare(undefined, signal) : v1Batch!.state;
                 if (state === undefined) {
                   return { status: "unavailable", reason: "unsupported-input" } as const;
@@ -407,13 +464,17 @@ export class DecisionProviderHost {
                 if (prepare && !admissible()) {
                   return { status: "unavailable", reason: "unsupported-input" } as const;
                 }
+                resolveReasoning({
+                  config,
+                  canonicalModelId: splitTrailingAuthProfile(model).model,
+                  supportsReasoning: (reasoning) => reasoning === "auto",
+                });
+                facts.dispatched = true;
                 return provider.evaluate(prepared, {
                   model,
                   ...(options.agentId ? { agentId: options.agentId } : {}),
                   signal,
                   deadlineMonotonicMs,
-                  // Explicit callers may have no predicate; transports must still fence
-                  // host secret/config generations after asynchronous preparation.
                   isAdmissible: admissible,
                 });
               }
@@ -424,6 +485,7 @@ export class DecisionProviderHost {
               if (!admissible()) {
                 return { status: "unavailable" as const, reason: "unsupported-input" as const };
               }
+              facts.dispatched = true;
               return executePreparedDecision({
                 provider,
                 registration: this.registration,
@@ -434,19 +496,24 @@ export class DecisionProviderHost {
                 signal,
                 deadlineMonotonicMs,
                 isAdmissible: admissible,
+                resolveReasoning,
                 onPreparedBilling,
                 prepareState: prepare,
               });
             },
-            // The provider callback's physical settlement is already tracked by
-            // `done`. Do not make its lease await instance disposal: disposal
-            // invokes host.stop(), which itself waits for `done`.
             { joinDisposal: false },
           );
         } catch {
           const stopped = interrupted();
           if (stopped) {
             return stopped;
+          }
+          if (
+            preparationError?.source === "profile" &&
+            preparation?.onProfileRejection === "unavailable" &&
+            isRecordedModelFallbackStop(preparationError.error)
+          ) {
+            return this.unavailable("unsupported-input");
           }
           if (preparationError) {
             throw preparationError.error;
@@ -458,7 +525,6 @@ export class DecisionProviderHost {
           return stopped;
         }
         if (outcome?.status === "ok") {
-          // The prepared V2 adapter already validates against route capabilities.
           const nativeResult = outcome.result;
           if (
             provider.contractVersion === 1 &&
@@ -479,7 +545,6 @@ export class DecisionProviderHost {
                     offeredV1!,
                     nativeResult as import("./types.js").DecisionBatchResult, // SAFETY: The provider V1 branch validated this native result against offeredV1.
                   );
-          // V1 narrowing must be lossless: explicit abstention or provider units cannot be fabricated away.
           if (!result) {
             return this.unavailable("unsupported-input");
           }
@@ -502,7 +567,6 @@ export class DecisionProviderHost {
         if (outcome?.status !== "unavailable") {
           throw new DecisionContractError();
         }
-        // Validate and publish the same primitives even if a provider envelope is executable.
         const { reason, retryAfterMs } = outcome;
         if (!FAILURE_REASONS.has(reason)) {
           throw new DecisionContractError();
@@ -523,7 +587,6 @@ export class DecisionProviderHost {
         if (error instanceof DecisionContractError) {
           throw error;
         }
-        // A malformed provider envelope must not leak getter/implementation diagnostics.
         throw new DecisionContractError();
       } finally {
         clearTimeout(timer);
@@ -551,8 +614,6 @@ export class DecisionProviderHost {
   }
 
   private fail(health: Health, reason: ProviderFailureReason, retryAfterMs?: number): void {
-    // The provider resolves credentials per evaluation. Rejecting one credential
-    // must not block other agents or a replacement credential at this shared host.
     if (
       reason === "authentication" ||
       reason === "unsupported-input" ||

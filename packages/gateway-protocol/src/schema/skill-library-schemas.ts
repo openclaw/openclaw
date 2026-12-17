@@ -24,7 +24,6 @@ export const SkillLibraryFileSchema = closedObject({
 export const SkillLibrarySelectionSchema = closedObject({
   skillId: id,
   revision,
-  /** Persisted command identity: library collisions never shadow workspace names. */
   name: Type.String({ minLength: 1, maxLength: 128 }),
   ownerProfileId: Type.Union([Type.String({ maxLength: 128 }), Type.Null()]),
 });
@@ -45,7 +44,6 @@ export const SkillsLibrarySaveParamsSchema = closedObject({
   files: Type.Optional(
     Type.Array(SkillLibraryFileSchema, { maxItems: SKILL_LIBRARY_MAX_FILES - 1 }),
   ),
-  /** Existing support files from this skill's exact expectedRevision; no uploaded bytes. */
   retainFiles: Type.Optional(
     Type.Array(Type.String({ minLength: 1, maxLength: 512 }), {
       maxItems: SKILL_LIBRARY_MAX_FILES - 1,

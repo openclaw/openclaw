@@ -229,8 +229,6 @@ export async function sessionsLifecycleCommand(
   let requested: Awaited<ReturnType<typeof listRequestedSessions>>;
   let agent: string | undefined;
   try {
-    // The not-found hint points at `sessions list --agent <id>`, which rejects an unconfigured id
-    // locally. Validating here keeps that suggestion runnable instead of handing back a dead end.
     agent = await resolveLifecycleAgentId(opts.agent);
     requested = await listRequestedSessions(keys, agent, rpcOptions);
   } catch (error) {
@@ -293,7 +291,6 @@ export async function sessionsLifecycleCommand(
     expectedSessionId: sessionId,
   });
   if (operation === "delete" && !opts.dryRun && (opts.yes || (!opts.json && process.stdin.isTTY))) {
-    // Ordinary deletions can drain the store's pending exports. Resolve explicit retries first.
     for (const index of requested.missing) {
       const key = keys[index]!;
       try {
@@ -328,7 +325,6 @@ export async function sessionsLifecycleCommand(
     }
     try {
       if (opts.dryRun) {
-        // Global classification does not encode selected-agent deletion eligibility.
         if (session.isMain === true && session.key !== "global") {
           throw new Error(
             operation === "archive"
@@ -377,7 +373,6 @@ export async function sessionsLifecycleCommand(
           ...(response.worktreePreserved ? { worktreePreserved: response.worktreePreserved } : {}),
         };
         results[index] = result;
-        // Distinct listed aliases can return the same canonical key after deletion.
         deletedSessions.set(result, session);
       }
     } catch (error) {

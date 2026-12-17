@@ -124,7 +124,6 @@ export async function prepareGitHubPublicationFact(
 
 const log = createSubsystemLogger("gateway/worker-github");
 
-/** Discovery prepared the account off the turn path; admission binds only local live authority. */
 async function prepareWorkerGitHubBindingGrant(
   params: PublicationSessionIdentity & {
     operatorAuthority?: AdmittedRunOperatorAuthority;
@@ -299,7 +298,6 @@ async function prepareWorkerGitHubBindingGrant(
   };
 }
 
-/** Attach the background fact to this admitted turn without running identity discovery. */
 export async function bindWorkerGitHubTurn(params: {
   operatorAuthority?: AdmittedRunOperatorAuthority;
   session: PublicationSessionIdentity;

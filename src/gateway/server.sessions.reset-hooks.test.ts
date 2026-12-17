@@ -30,7 +30,6 @@ const { createSessionStoreDir } = setupGatewaySessionsHandlerTestHarness();
 const pendingHookCleanups = new Set<() => Promise<void>>();
 
 afterEach(async () => {
-  // A runner timeout does not unwind the test body; settle gates before store teardown.
   for (const cleanup of pendingHookCleanups) {
     await cleanup();
   }
@@ -124,7 +123,7 @@ async function writeStoredSession(
   return formatSqliteSessionFileMarker({ agentId: "main", sessionId, storePath });
 }
 
-async function resetSession(key = "main") {
+async function resetSession(key: string) {
   const reset = await directSessionReq<{ ok: true; key: string }>("sessions.reset", {
     key,
     reason: "new",
@@ -149,9 +148,11 @@ async function resetWithBroadcast(key: string, connId: string) {
   return { reset, broadcast };
 }
 
-function createFromMainSession(
-  params: { emitCommandHooks?: boolean; key?: string; agentId?: string } = {},
-) {
+function createFromMainSession(params: {
+  emitCommandHooks?: boolean;
+  key?: string;
+  agentId?: string;
+}) {
   return directSessionReq<{ key: string; sessionId: string; runStarted: boolean }>(
     "sessions.create",
     {
@@ -318,7 +319,6 @@ test("sessions.reset of an incognito session broadcasts a delete, not a reset", 
       incognitoEndContext as PluginHookSessionContext,
     );
     expect(transcript).toEqual({ available: false, reason: "incognito-deleted" });
-    // The row is gone; only reason "delete" makes clients drop it and navigate away.
     expect(broadcast.mock.calls[0]?.[0]).toBe("socket.drain");
     expect(broadcast.mock.calls[0]?.[1]).toEqual(expect.objectContaining({ reason: "delete" }));
     expect(broadcast.mock.calls[1]?.[0]).toBe("sessions.changed");
@@ -516,7 +516,6 @@ test("sessions.reset clears cli session bindings for parent-linked non-subagent 
     claudeCliSessionId: "claude-cli-dashboard-session",
     cliSessionBindings: { "claude-cli": { sessionId: "claude-cli-dashboard-session" } },
     cliSessionIds: { "claude-cli": "claude-cli-dashboard-session" },
-    // Parent linkage alone does not make this a spawned subagent.
     parentSessionKey: "agent:main:main",
     content: "hello from dashboard child",
     messageId: "m-dashboard",

@@ -68,7 +68,6 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     busy: false,
     snapshot: { entries: [], nextCursor: null, error: null, loaded: false },
   }));
-  // A transient transport loss retains the same client and its last admitted presentation.
   const [historyOpen, setHistoryOpen] = createSignal(() => {
     historyConnection();
     return false;
@@ -77,7 +76,6 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
     snapshot: HistorySnapshot;
     loading: "reset" | "more" | null;
   }>(() => ({ snapshot: historyOwner().snapshot, loading: null }));
-  // Setup mode keeps its row for Exit setup, so History stays beside it.
   const [shellLayout, setShellLayout] = createSignal<ShellLayoutOwner>();
   const topbarSlot = createMemo(() =>
     !props.onboarding ? shellLayout()?.headerActionsSlot() : undefined,
@@ -114,7 +112,6 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       refreshChannelInventory();
     });
     store.replaceSource(host.store);
-    // Setup and channel receipts admit missing onboarding inventory before another refresh.
     const subscriptions = [store, channels].map((source) =>
       source.subscribe(refreshChannelInventory),
     );
@@ -216,7 +213,7 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
       }
     >
       <Loading fallback={<PendingChannelInventory />}>
-        {/* Retained errors must not hide the pending reconnect or retry state. */}
+        {}
         <Show when={!isPending(channelResult)} fallback={<PendingChannelInventory />}>
           <Errored
             fallback={(_error, reset) =>
@@ -302,7 +299,11 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
             </button>
           </Show>
           <Show when={props.onboarding}>
-            <button class="btn btn--ghost" type="button" onClick={() => props.store.exitSetup()}>
+            <button
+              class="btn btn--ghost"
+              type="button"
+              onClick={() => void props.store.exitSetup()}
+            >
               {t("custodian.exitSetup")}
             </button>
           </Show>
@@ -348,20 +349,16 @@ function CustodianPageContent(props: Props, host: SolidBridgeElement<Props>) {
   );
 }
 
-export const CustodianPage = defineSolidBridge<Props>(
-  "openclaw-custodian-page",
-  CustodianPageContent,
-  {
-    properties: {
-      onboarding: { default: false, attribute: false },
-      newAgentIntent: { default: false, attribute: false },
-      store: { default: custodianSessionStore, attribute: false },
-    },
-    propertyChanged: (host, key) => {
-      propertyReceipts.get(host)?.(key);
-    },
+const CustodianPage = defineSolidBridge<Props>("openclaw-custodian-page", CustodianPageContent, {
+  properties: {
+    onboarding: { default: false, attribute: false },
+    newAgentIntent: { default: false, attribute: false },
+    store: { default: custodianSessionStore, attribute: false },
   },
-);
+  propertyChanged: (host, key) => {
+    propertyReceipts.get(host)?.(key);
+  },
+});
 
 declare global {
   interface HTMLElementTagNameMap {

@@ -225,7 +225,6 @@ describe("forced destruction across Gateway restart", () => {
     const tunnel = vi.spyOn(service, "startTunnel");
     const restarted = await buildRestarted();
     await restarted.service.reconcile("startup");
-    // Failed-placement cleanup belongs to the tracked post-start sweep.
     await restarted.service.reconcileActive(environmentId);
     expect(destroy).toHaveBeenCalledTimes(2);
     expect(service.get(environmentId)).toMatchObject({

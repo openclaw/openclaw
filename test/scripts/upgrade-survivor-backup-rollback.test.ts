@@ -137,8 +137,6 @@ assert_legacy_operator_doctor_clean
   },
 );
 
-// A subprocess fixture owns only the published CLI boundary. The observer runs
-// unmodified against real SQLite files; Docker supplies the actual release CLI.
 const baselineProgram = String.raw`
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -501,8 +499,6 @@ it.skipIf(process.platform === "win32").each([
 ])("orders $baselineVersion rollback, propagates failure=$fail", ({ baselineVersion, fail }) => {
   const root = tempDirs.make("survivor-rollback-order-");
   const prelude = join(root, "bash-env");
-  // Keep the real runner's phase ordering, traps and summary. No package,
-  // Gateway, registry or model work is needed to test the failure boundary.
   writeFileSync(
     prelude,
     `install_fixture_phases() {

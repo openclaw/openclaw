@@ -21,7 +21,6 @@ type OllamaPullChunk = {
 export type OllamaPullProgress = {
   status?: string;
   notice?: string;
-  /** Bytes summed across layers; absent until the server reports a size. */
   total?: number;
   completed?: number;
 };
@@ -57,17 +56,12 @@ async function readOllamaPullChunkWithIdleTimeout(
   );
 }
 
-/**
- * Pulls through any server that speaks Ollama's `/api/pull` NDJSON stream (Ollama, llmman).
- * Setup passes only `onStatus`; the Gateway pull passes the rest.
- */
 export async function pullOllamaModelCore(params: {
   baseUrl: string;
   modelName: string;
   onStatus?: (status: string, percent: number | null) => void;
   onProgress?: (progress: OllamaPullProgress) => void;
   signal?: AbortSignal;
-  /** Sends `stream: true`; Ollama streams by default but other servers may not. */
   requestStream?: boolean;
   serverLabel?: string;
   auditContext?: string;
@@ -100,8 +94,6 @@ export async function pullOllamaModelCore(params: {
     clearTimeout(responseTimeout);
     try {
       if (!response.ok) {
-        // Capture can retain a cloned tee branch, so cancellation must not delay
-        // the guard's bounded dispatcher release.
         void response.body?.cancel().catch(() => undefined);
         return { ok: false, message: `Failed to download ${modelName} (HTTP ${response.status})` };
       }
@@ -120,7 +112,6 @@ export async function pullOllamaModelCore(params: {
         try {
           chunk = JSON.parse(line) as OllamaPullChunk | null;
         } catch {
-          // Ignore malformed JSON lines from Ollama, not progress callback failures.
           continue;
         }
         if (!chunk) {

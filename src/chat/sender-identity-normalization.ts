@@ -5,7 +5,6 @@ export type TranscriptSenderIdentity = Extract<
   { type: "profile" | "remote" | "observation" }
 >;
 
-/** Normalize an already validated identity for transcript attribution. */
 export function normalizeTranscriptSenderIdentity(
   value: SessionParticipantIdentity,
 ): TranscriptSenderIdentity | undefined {

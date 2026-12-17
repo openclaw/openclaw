@@ -41,7 +41,6 @@ export class SidebarPeopleRuntime {
   private stopListeners: Array<() => void> = [];
 
   constructor(private readonly host: AppSidebarSessionNavigationElement) {
-    // Retire connection-bound cards without waiting for a sidebar repaint.
     this.stopGateway = host.sessionDataContext?.gateway.subscribe(() => {
       if (!this.isCurrent()) {
         this.close();
@@ -71,7 +70,6 @@ export class SidebarPeopleRuntime {
     if (!row) {
       return;
     }
-    // Import completion must not replay a hover or focus that already moved away.
     if (
       bootstrapStartedAt !== undefined &&
       event.type !== "click" &&
@@ -100,7 +98,6 @@ export class SidebarPeopleRuntime {
         this.portal.pointerInside = true;
         this.portal.clearClose();
       };
-      // Rows crossed on the way to the open card must not take it over.
       if (this.active?.row !== row && this.portal.deferPointerSwitch(event, row, enter)) {
         return;
       }
@@ -115,7 +112,6 @@ export class SidebarPeopleRuntime {
       }
       this.portal.schedulePointerExit(event);
     } else if (event.type === "focusin" && !this.portal.restoringFocus) {
-      // Pointer focus must not put a card over a navigation link before its click.
       if (event.target instanceof HTMLAnchorElement && !event.target.matches(":focus-visible")) {
         return;
       }
@@ -316,7 +312,6 @@ export class SidebarPeopleRuntime {
 
   private readonly outsideKey = (event: KeyboardEvent) => {
     if (event.key === "Escape") {
-      // The card owns this Escape, not the modal navigation drawer beneath it.
       event.preventDefault();
       event.stopPropagation();
       if (this.portal.card?.contains(document.activeElement)) {

@@ -36,6 +36,7 @@ import { retainSessionListForegroundWork } from "./session-projection-work.js";
 import { captureSessionRowGeneration } from "./session-row-identity.js";
 import { shareSidebarSessionRows } from "./session-row-presentation.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
+import * as rowSerialization from "./session-row-serialization.js";
 import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 import type { GatewaySessionRow, SessionsListResult } from "./session-utils.types.js";
 
@@ -315,7 +316,10 @@ it("keeps deltas inside the authorized owner, personal and paginated list owners
         identity: { type: "profile", id: viewer },
         promptedAt: now + 1,
       });
+      const encode = vi.spyOn(rowSerialization, "registerSerializedSessionRowArray");
       const inserted = await read(primary, initial);
+      expect(encode.mock.calls.map(([rows]) => rows.map((row) => row.key))).toEqual([[key("f")]]);
+      encode.mockRestore();
       expect(inserted).toMatchObject({
         count: 3,
         totalCount: 6,
@@ -360,7 +364,6 @@ it("keeps deltas inside the authorized owner, personal and paginated list owners
       assignSessionOwner(scope("a"), { owner: { type: "human", id: viewer }, assignedBy: creator });
       const ownerChanged = await read(owned, initialOwned);
       expectDelta(ownerChanged, initialOwned, [1, 0], ["a"]);
-      // Revoke a formerly visible row; current selection must omit it before encoding a delta.
       const beforeRevocation = await read({ ...primary, ownerFirst: false });
       write("b", now - 1, { visibility: "draft" });
       const revoked = await read({ ...primary, ownerFirst: false }, beforeRevocation);

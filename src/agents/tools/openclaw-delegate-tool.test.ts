@@ -55,7 +55,6 @@ afterEach(() => {
 beforeEach(() => {
   callGateway.mockReset();
   startOperatorLink.mockReset();
-  // Default: the delegated commit is already the applied runtime revision.
   readCommittedConfig.mockReset();
   readCommittedConfig.mockResolvedValue(committedSnapshot({}));
   setRuntimeConfigAppliedHash(hashRuntimeConfigValue({}));
@@ -79,7 +78,7 @@ function committedSnapshot(config: OpenClawConfig) {
 type Options = Omit<Parameters<typeof createTools>[0], "sessionAgentId">;
 const runSessionKey = "agent:main:main";
 function delegate(options: Options = {}) {
-  const [tool] = createTools({ sessionAgentId: "main", runSessionKey, ...options });
+  const [tool] = createTools({ sessionAgentId: "main", runSessionKey, ...options }).tools;
   return tool ?? expect.fail("expected OpenClaw delegation tool");
 }
 
@@ -99,8 +98,6 @@ it("returns the sign-in link only after the Gateway applies the committed server
   const authorizationUrl = "https://linear.example/authorize?state=opaque";
   setRuntimeConfigSnapshot(cfg);
   setRuntimeConfigAppliedHash(hashRuntimeConfigValue(cfg));
-  // The delegated write returns once the file commits; hot reload applies it only
-  // after the delegate has already observed the unapplied commit once.
   let reads = 0;
   callGateway.mockImplementation(async () => {
     readCommittedConfig.mockImplementation(async () => {
@@ -395,8 +392,8 @@ it.each<[string, Options, boolean]>([
 
 it("keeps setup self-delegation unavailable even when the configured user agent collides", () => {
   const config = { agents: { entries: { openclaw: { tools: { alsoAllow: ["openclaw"] } } } } };
-  expect(createTools({ sessionAgentId: "openclaw", config })).toEqual([]);
-  expect(createTools({ sessionAgentId: "openclaw" })).toEqual([]);
+  expect(createTools({ sessionAgentId: "openclaw", config })).toEqual({ tools: [] });
+  expect(createTools({ sessionAgentId: "openclaw" })).toEqual({ tools: [] });
   expect(callGateway).not.toHaveBeenCalled();
 });
 
@@ -545,7 +542,6 @@ it("retains admitted live policy across config replacement and rechecks revocati
   }
 });
 
-// Mandatory: the bypass must consume a deliberate selection for this exact incarnation.
 it.each([
   { selected: true, runSessionId: "selected-session", consent: true },
   { selected: false, runSessionId: "selected-session", consent: false },

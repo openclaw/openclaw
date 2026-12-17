@@ -134,6 +134,23 @@ Completion turns retain processing receipts so a transient failure before the
 requester consumes the outcome can retry. An intentional Stop or a completed
 receipt still prevents replay.
 
+A retained private child can also finish after its parent has already reviewed a
+watchdog failure. If the command's automatic continuation saves a successful answer
+for that same task, OpenClaw delivers one separate correction to the original
+parent. The original failure and its processing receipt stay unchanged. The
+correction survives a Gateway restart and uses the requester's current access;
+a temporary access-policy outage leaves it pending. Stop, replaced session
+identities, revoked access, or a newer assignment prevent the old correction.
+OpenClaw follows further automatic command continuations from that original task
+until the correction is saved, without choosing an unrelated latest reply.
+Saved corrections keep the report's network-source provenance during recovery.
+
+The parent reviews that correction privately. In OpenClaw chat, it may send its
+own final reply through an already-permitted message tool. The raw child report
+is not published, and missing message permission does not redirect it elsewhere.
+Only an exact linked continuation observed within the existing delivery window
+can produce a correction; older unlinked failures are not reconstructed.
+
 The parent uses its transcript and the existing sub-agent tools to inspect prior
 work, then can send a fresh instruction to a retained child or spawn a replacement.
 Check whether files or external actions already changed before repeating work.
@@ -242,9 +259,13 @@ still need normal device approval for scope upgrades.
 
 ## Stopping
 
-An explicit Stop targeting a parent run cancels the children associated with that
-run and their descendants, including ordinary sub-agents and [Swarm](/tools/swarm)
-collectors. Successful cancellation keeps selected queued collectors from
+Stopping a parent cancels its hidden sub-agents and [Swarm](/tools/swarm) collectors
+within the selected scope. The cascade stops at an interactive child chat
+(`visible: true`). That chat keeps working, including its own hidden helpers,
+and you can still message it. Its result does not restart the stopped parent
+turn. To stop the child chat, use Stop in that chat.
+
+Successful cancellation keeps selected queued collectors from
 starting while running children stop. Exact-run cancellation does not cancel
 unrelated turns or clear unrelated session-wide queues. A stopped child keeps the
 text it had streamed in its own session history, like any stopped reply (see
@@ -324,6 +345,9 @@ A parent Stop also drains ordinary commands retained by its selected native
 children, even after their model execution has completed. Completed child results
 remain completed; command cleanup does not add canceled model runs to the result.
 Commands deliberately started with `background: true` remain independent.
+If a child used `sessions_yield` to wait for a command, Stop cancels that wait.
+Even if the service keeps running, its exit cannot restart the stopped task.
+You can still send a new instruction to the child.
 A live command continuation retains the original request's child ownership when
 it runs in another session. Stop selects only that request's bound native children,
 leaving newer human work and replacement child generations alone.
@@ -339,10 +363,10 @@ active parent accepts Stop; a declined or no-active-run result, including an
 already-finalizing parent, leaves those children alone.
 
 Sending `/stop` in the requester chat has broader scope: it aborts requester
-session work, clears its queues, and cancels its active child tree. Session-wide
-`sessions.abort` also requests descendant cancellation. A `chat.abort` without a
+session work, clears its queues, and cancels its hidden sub-agents. Session-wide
+`sessions.abort` has the same sub-agent scope. A `chat.abort` without a
 `runId` cancels the children of the runs it stops, including an invited
-participant's own runs. Children that an earlier, finished turn started keep
+participant's own runs. Hidden helpers that an earlier, finished turn started keep
 running; `sessions.abort` and `/stop` stop those too. Key-only `sessions.abort`
 keeps queued follow-ups, which run next, unless the caller passes
 `clearQueued: true`. These operations retain their normal authorization checks.
@@ -380,7 +404,7 @@ timeout. Those events do not automatically cancel them.
 - `sessions_spawn` returns `{ status: "accepted", runId, childSessionKey }` when startup is accepted, without waiting for the child task to finish. Cloud-worker spawns can wait for provisioning before returning this receipt.
 - OpenClaw sub-agent context only injects `AGENTS.md` (no `SOUL.md`, `IDENTITY.md`, `USER.md`, `MEMORY.md`, or `BOOTSTRAP.md`). Its `## Tools` section carries environment-specific notes. Codex-native subagents can inherit the parent thread's developer instructions, which include shared persona, skills, and memory guidance; a selected personal `users/<profile-id>/USER.md` overlay stays parent-only and is not inherited.
 - Recursive spawning is enabled through depth `5` by default. Set `maxSpawnDepth` from `1` through `5` to lower the boundary.
-- `maxChildrenPerAgent` caps active children per session (default `5`, range `1-20`).
+- `maxChildrenPerAgent` caps active children per session (default `5`, range `1-100`).
 
 Subagent lifecycle warnings retain the error name, message, code, and full stack
 in file logs; console output includes the first six stack lines. Direct announce

@@ -23,7 +23,6 @@ export function isInlineChatImage(node: Node): node is HTMLImageElement {
 }
 
 function inlineChatImageIndex(root: HTMLElement, image: HTMLImageElement): number {
-  // Only identify the clicked slot here; gallery membership comes from source Markdown.
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
   let index = 0;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {

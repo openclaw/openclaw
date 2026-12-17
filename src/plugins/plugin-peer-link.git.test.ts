@@ -2,19 +2,15 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { refreshStartupPluginQuarantine } from "../commands/doctor-config-preflight-plugin-verification.js";
+import { maybeRepairPluginOpenClawHostLinks } from "../commands/doctor-plugin-host-links.js";
 import { repairInstalledOpenClawHostLinks } from "./plugin-peer-link.js";
-import { cleanupTrackedTempDirs, makeTrackedTempDir } from "./test-helpers/fs-fixtures.js";
+import { usePluginTempDir } from "./test-helpers/fs-fixtures.js";
+import { seedInstalledPluginIndex } from "./test-helpers/installed-plugin-index.js";
 
-const tempDirs: string[] = [];
-
-afterEach(() => {
+const makeTempDir = usePluginTempDir(afterEach, "openclaw-plugin-peer-link-git", () => {
   vi.unstubAllGlobals();
-  cleanupTrackedTempDirs(tempDirs);
 });
-
-function makeTempDir() {
-  return makeTrackedTempDir("openclaw-plugin-peer-link-git", tempDirs);
-}
 
 function writePackage(packageDir: string, manifest: Record<string, unknown>) {
   fs.mkdirSync(packageDir, { recursive: true });
@@ -128,6 +124,59 @@ describe("registered Git plugin host links", () => {
       expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
       expect(fs.realpathSync(link)).toBe(shouldRepair ? hostB : previous);
     }
+  });
+
+  const oldApp = "runtime/host-a/lib/node_modules/openclaw";
+  const newApp = "runtime/host-b/lib/node_modules/openclaw";
+  it.each([
+    { name: "app build from an old app build", host: newApp, from: oldApp, repaired: true },
+    {
+      name: "app build from an old release",
+      host: newApp,
+      from: "git-install/releases/host-a/openclaw",
+      repaired: true,
+    },
+    {
+      name: "release from an old app build",
+      host: "git-install/releases/host-b/openclaw",
+      from: oldApp,
+      repaired: true,
+    },
+    { name: "app build, user's folder", host: newApp, from: "../src/openclaw", repaired: false },
+    { name: "app build, other state", host: newApp, from: `../.other/${oldApp}`, repaired: false },
+  ])("rebinds OpenClaw.app runtime links ($name)", async ({ host, from, repaired }) => {
+    const { options, link } = gitPeerFixture();
+    const hostRoot = path.join(options.stateDir, host);
+    const previous = path.join(options.stateDir, from);
+    writePackage(hostRoot, { name: "openclaw" });
+    writePackage(previous, { name: "openclaw" });
+    fs.unlinkSync(link);
+    fs.symlinkSync(previous, link, "junction");
+    vi.stubGlobal("__openclawStandaloneRootUrl", new URL(`file://${hostRoot}/`).href);
+
+    const result = await repairInstalledOpenClawHostLinks({
+      ...options,
+      gatewayStart: host === newApp,
+    });
+
+    expect(result.registeredRepaired).toBe(repaired ? 1 : 0);
+    expect(fs.realpathSync(link)).toBe(repaired ? hostRoot : previous);
+  });
+
+  it("moves a link to an OpenClaw.app build at Gateway start but not from Doctor", async () => {
+    const { options, link, previous } = gitPeerFixture();
+    const hostRoot = path.join(options.stateDir, newApp);
+    writePackage(hostRoot, { name: "openclaw" });
+    vi.stubGlobal("__openclawStandaloneRootUrl", new URL(`file://${hostRoot}/`).href);
+    const { env, installRecords } = options;
+    const cfg = { plugins: { allow: ["peer-plugin"] } };
+    await seedInstalledPluginIndex(installRecords, { config: cfg, env });
+
+    await maybeRepairPluginOpenClawHostLinks({ env, prompter: { shouldRepair: true } });
+    expect(fs.realpathSync(link)).toBe(previous);
+
+    await refreshStartupPluginQuarantine({ cfg, env });
+    expect(fs.realpathSync(link)).toBe(hostRoot);
   });
 
   it.each([false, true])(

@@ -8,7 +8,6 @@ export function parseEmbedding(raw: string): number[] {
   }
 }
 
-/** Persistent vectors use IEEE-754 binary64 in little-endian order on every host. */
 export function encodeMemoryEmbedding(embedding: readonly number[]): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(embedding.length * 8);
   const view = new DataView(bytes.buffer);
@@ -22,7 +21,6 @@ export function encodeMemoryEmbedding(embedding: readonly number[]): Uint8Array<
   return bytes;
 }
 
-/** Invalid derived vectors stay unusable; cache and indexing owners repair them. */
 export function decodeMemoryEmbedding(bytes: Uint8Array): number[] {
   if (bytes.byteLength % 8 !== 0) {
     return [];

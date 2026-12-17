@@ -1,7 +1,6 @@
 type TablePan = { before: number; preview: number };
 const viewports = (bubble: Element) => bubble.getElementsByClassName("markdown-table__viewport");
 
-/** A Find projection can replace a table without changing its message or table order. */
 export class SearchTablePans {
   readonly #positions = new Map<string, TablePan[]>();
 
@@ -43,7 +42,6 @@ export class SearchTablePans {
   }
 
   restore(bubbles: ReadonlyMap<string, HTMLElement>): void {
-    // Bubble refs commit before a recreated bubble's Markdown island installs its tables.
     queueMicrotask(() => {
       for (const bubble of bubbles.values()) {
         const key = bubble.dataset.messageId;

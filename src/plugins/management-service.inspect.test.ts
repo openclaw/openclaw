@@ -68,7 +68,6 @@ describe("managed plugin inspection", () => {
   it.each([true, false])(
     "inspects an arbitrary selected ClawHub release with manifest available: %s",
     async (manifestAvailable) => {
-      // A runtime ID collision is not a canonical ClawHub package match.
       mocks.metadata.mockReturnValue(metadataSnapshot({ enabled: true, id: "community-plugin" }));
       mocks.remoteDetail.mockResolvedValue({
         packageName: "community/plugin",
@@ -237,7 +236,6 @@ describe("managed plugin inspection", () => {
     const auth = [{ serverName: "docs", state: "unauthenticated" }];
     expect((await inspect()).mcpAuth).toEqual(auth);
     expect(config.mcp).toBeUndefined();
-    // The list row carries the same state, so a catalog card can offer sign-in uninspected.
     const row = async () =>
       (await listManagedPlugins({ config, env: {} })).plugins.find(({ id }) => id === "workboard");
     expect((await row())?.mcpAuth).toEqual(auth);

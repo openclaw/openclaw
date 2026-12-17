@@ -32,7 +32,6 @@ describe("worker environment snapshot writer", () => {
     });
     const writer = createWorkerEnvironmentStoreKernel(database, () => 1_000);
     for (const encoded of ["null", "{}", "[]", "42", '"profile"']) {
-      // Exercise untyped runtime input at the persistence boundary.
       const profileSnapshot = JSON.parse(encoded) as WorkerProfile;
       expect(() =>
         writer.createIntent({
@@ -273,7 +272,6 @@ describe("worker environment store", () => {
   it("rejects an unsafe persisted fallback port for an SSH environment", async () => {
     const port = 9_007_199_254_740_993n;
     await seedBootstrapping("worker-invalid-port", "lease-invalid-port");
-    // Simulate damaged stored values while leaving the real decoder and endpoint validation active.
     database.db.exec("PRAGMA ignore_check_constraints = ON");
     try {
       const sql = "UPDATE worker_environment_ssh_fallback_ports SET port = ? WHERE position = 0";
@@ -455,7 +453,6 @@ describe("worker environment store", () => {
   it("invalidates stale receipts for rebootstrap and replaces them on readiness", async () => {
     const environmentId = "worker-rebootstrap";
     await makeReady(environmentId, "lease-rebootstrap");
-    // Existing ready rows may predate bootstrap receipt persistence.
     database.db.exec(`
       UPDATE worker_environments
       SET

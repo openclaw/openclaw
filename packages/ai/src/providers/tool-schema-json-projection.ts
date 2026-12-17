@@ -14,7 +14,6 @@ import {
 import type { PreparedToolSchemaNormalization } from "./tool-schema-normalization-cache.js";
 import { SCHEMA_LITERAL_KEYS } from "./tool-schema-refs.js";
 
-/** JSON-safe schema value used when projecting runtime tool parameters. */
 export type RuntimeToolInputSchemaJson =
   | null
   | boolean
@@ -23,7 +22,6 @@ export type RuntimeToolInputSchemaJson =
   | RuntimeToolInputSchemaJson[]
   | { [key: string]: RuntimeToolInputSchemaJson };
 
-/** Projected runtime tool schema plus validation violations. */
 export type RuntimeToolInputSchemaProjection = {
   readonly schema: RuntimeToolInputSchemaJson;
   readonly violations: readonly string[];
@@ -34,6 +32,11 @@ type PublishedRuntimeToolInputSchema = {
   readonly json: string;
   readonly fingerprint: string;
   readonly canonicalFingerprint: string;
+  readonly compactHints: {
+    input?: string;
+    completeInput?: string | null;
+    output?: string | null;
+  };
 };
 
 const publishedSchemas = new WeakMap<object, PublishedRuntimeToolInputSchema>();
@@ -44,7 +47,6 @@ export function getPublishedRuntimeToolInputSchema(
   return schema !== null && typeof schema === "object" ? publishedSchemas.get(schema) : undefined;
 }
 
-/** Only an owner's detached JSON publication can bypass later schema traversals. */
 export function publishRuntimeToolInputSchema(
   schema: unknown,
   path = "parameters",
@@ -74,6 +76,7 @@ export function publishRuntimeToolInputSchema(
   Object.freeze(projection);
   let fingerprint: string | undefined;
   let canonicalFingerprint: string | undefined;
+  let compactHints: PublishedRuntimeToolInputSchema["compactHints"] | undefined;
   publishedSchemas.set(
     projection.schema,
     Object.freeze({
@@ -82,9 +85,11 @@ export function publishRuntimeToolInputSchema(
       get fingerprint() {
         return (fingerprint ??= sha256Hex(json));
       },
-      // Provider variants need publication but not prompt-comparison fingerprints.
       get canonicalFingerprint() {
         return (canonicalFingerprint ??= sha256Hex(stableStringify(projection.schema)));
+      },
+      get compactHints() {
+        return (compactHints ??= {});
       },
     }),
   );
@@ -122,7 +127,6 @@ function projectToolInputSchema(
   try {
     text = JSON.stringify(value, function (this: object, key, sourceEntry) {
       let entry = sourceEntry;
-      // Native serialization owns getter/toJSON evaluation; classify only the value it produced.
       while (ancestors.length > 0 && ancestors[ancestors.length - 1]?.value !== this) {
         const parent = ancestors.pop();
         if (parent) {
@@ -159,9 +163,7 @@ function projectToolInputSchema(
       isRoot = false;
       return entry;
     });
-  } catch {
-    // A stringify failure reports the root even if an earlier entry was non-finite.
-  }
+  } catch {}
   if (!text || nonFiniteNumber.path !== null) {
     const violationPath = text ? nonFiniteNumber.path : path;
     return {
@@ -184,7 +186,6 @@ function projectToolInputSchema(
   } else if (schema.type !== undefined && schema.type !== "object") {
     violations.push(`${path}.type must be "object"`);
   }
-  // Valid schemas need no diagnostic strings; reuse this call's path while walking the JSON copy.
   if (!inspectJsonSchema(schema, [path], violations)) {
     return { schema: {}, violations: [`${path} is not a JSON value`] };
   }
@@ -213,8 +214,6 @@ function inspectJsonSchema(
     return true;
   }
   if (!isJsonObject(schema)) {
-    // Raw JSON numeric literals can overflow during parsing without passing
-    // through the stringify replacer's non-finite number check.
     return typeof schema !== "number" || Number.isFinite(schema);
   }
   if (inspectKeywords) {
@@ -233,7 +232,6 @@ function inspectJsonSchema(
       continue;
     }
     path.push(".", key);
-    // Literal subtrees contain instance data, but still need JSON number checks.
     const inspectChildKeywords = inspectKeywords && !SCHEMA_LITERAL_KEYS.has(key);
     if (inspectChildKeywords && SCHEMA_MAP_KEYS.has(key) && isJsonObject(value)) {
       for (const schemaName of Object.keys(value)) {
@@ -253,7 +251,6 @@ function inspectJsonSchema(
   return true;
 }
 
-/** Projects one runtime tool input schema to JSON and reports runtime incompatibilities. */
 export function projectRuntimeToolInputSchema(
   schema: unknown,
   path = "parameters",
@@ -269,7 +266,6 @@ export function projectRuntimeToolInputSchema(
   return projectToolInputSchema(schema, path, undefined, toolName);
 }
 
-/** Package-private preparation; public projections never carry normalization provenance. */
 export function prepareRuntimeToolInputSchema(
   schema: unknown,
   path: string,

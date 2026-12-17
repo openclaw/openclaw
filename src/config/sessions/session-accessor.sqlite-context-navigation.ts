@@ -16,7 +16,6 @@ export function transcriptPositionSet(
   projection: CurrentTranscriptProjection,
   positions: number[],
 ) {
-  // A complete current context can exceed SQLite's bound-parameter limit.
   return /* kysely-allow-raw: Numeric position sets use one binding on both database engines. */ sql<number>`(SELECT CAST(value AS BIGINT) FROM ${jsonArrayElements(projection.database.db, sql.val(JSON.stringify(positions)))})`;
 }
 
@@ -57,7 +56,6 @@ export function readBoundedRetentionRanges(
     }
   }
   if (projection.hasUnindexedPrefix && cuts.length > 0) {
-    // Imported duplicates can precede an indexed owner or the selected byte window.
     const unresolved = new Set(cuts.map((cut) => cut.firstKeptEntryId));
     for (const row of iterateUnindexedActiveTranscriptNavigation(projection, {
       eventIds: [...unresolved],
@@ -83,7 +81,6 @@ export function readBoundedRetentionRanges(
     if (firstSeq === undefined || (projection.hasUnindexedPrefix && firstSeq >= cut.seq)) {
       continue;
     }
-    // An injected boundary can precede the sorted rows, so honor its first-match position.
     let start = cut.endIndex > 0 && rows[0]!.seq >= firstSeq ? 0 : Math.min(1, cut.endIndex);
     let end = start === 0 ? 0 : cut.endIndex;
     while (start < end) {

@@ -1,9 +1,3 @@
-// Run on a disposable btrfs mount with a frozen compiled-subprocess runtime:
-// node scripts/perf/worktree-template-prepare-measure.mts --runtime <runtime-root> --root <btrfs-root> --label <arm>
-// Mount each runtime at its compiler-recorded path before running (external worker URLs).
-// Acceptance: two baseline A/A controls, five alternating A/B pairs; stale preparation
-// loses physical retirement, warm/apply and total prepare+GC must not regress >20%.
-// Repeat with --allocation separately. All data is synthetic; no Gateway/model is run.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -28,7 +22,6 @@ const runtime = path.resolve(values.runtime);
 const root = path.resolve(values.root);
 const command = (exe: string, args: string[]) => execFileSync(exe, args, { encoding: "utf8" });
 const git = (cwd: string, args: string[]) => command("git", ["-C", cwd, ...args]).trim();
-// Locate public exports in the frozen compiler output without adding production test seams.
 async function exported(symbol: string) {
   const dist = path.join(runtime, "dist");
   for (const file of fs.readdirSync(dist)) {

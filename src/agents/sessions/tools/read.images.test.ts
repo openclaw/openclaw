@@ -48,7 +48,6 @@ it.each([
   const tool = createReadTool("/workspace", {
     autoResizeImages: resize,
     get modelHasVision() {
-      // Mutate after MIME detection but before the no-resize path returns.
       if (!resize && !converted) {
         queueMicrotask(() => borrowed.fill(3));
       }

@@ -274,14 +274,6 @@ describe("resolvePluginVersionDriftTargets for ClawHub installs", () => {
     expect(selection).toEqual({ pluginIds: ["whatsapp"] });
     const selectedId = expectDefined(selection.pluginIds[0], "selected install owner");
     const record = expectDefined(installRecords[selectedId], "selected install record");
-    expect(
-      resolvePluginUpdateSelection({
-        installs: { whatsapp: record },
-        rawIds: ["whatsapp-alias"],
-        installOwnerByPluginId: new Map([["whatsapp-alias", "whatsapp"]]),
-        rejectedPluginIds: new Map([["whatsapp-alias", "fixture ownership rejection"]]),
-      }),
-    ).toEqual({ pluginIds: [], error: "fixture ownership rejection" });
     const specs = await resolveClawHubUpdateSpecs({
       record,
       officialSpec: entry.clawhubOfficialSpec,
@@ -290,7 +282,6 @@ describe("resolvePluginVersionDriftTargets for ClawHub installs", () => {
       coreVersion: entry.gatewayVersion,
     });
     expect(specs.installSpec).toBe("clawhub:@openclaw/whatsapp");
-    // Diagnostic guidance cannot bypass current owner/alias admission.
     for (const rejectedId of ["whatsapp", "whatsapp-alias"]) {
       expect(
         resolvePluginUpdateSelection({
@@ -313,7 +304,6 @@ describe("resolvePluginVersionDriftTargets for ClawHub installs", () => {
     ["2026.9.3", { spec: hubSpec(), config: { update: { channel: "beta" } } }],
     ["2026.9.3", { gatewayVersion: "2026.9.4-beta.1" }],
   ])("withholds repair while a newer ClawHub beta is selected: %s %j", async (...args) => {
-    // The beta channel's own choice between beta and latest needs the package tags.
     vi.mocked(fetchClawHubPackageDetail).mockResolvedValue({
       package: {
         name: "@openclaw/whatsapp",

@@ -21,14 +21,12 @@ export type PublicSessionItem =
       text: string;
       message: unknown;
       sourceIndex: number;
-      /** Shortcode order, then the turn's tool-receipt widget. */
       embeds: PublicSessionEmbed[];
     }
   | { kind: "tools"; calls: { name: string; summary: string }[]; sourceIndex: number };
 
 function toolSummary(args: unknown): string {
   const record = asOptionalRecord(args);
-  // Publish a useful argument only, never the entire tool payload or result body.
   const selected = record
     ? ["command", "cmd", "path", "file_path", "query", "q", "url"]
         .map((key) => record[key])
@@ -41,7 +39,6 @@ function toolSummary(args: unknown): string {
     : "";
 }
 
-/** Public links leave the reader only on a click: absolute http(s), never embedded credentials. */
 export function publicSessionLinkHref(value: string | undefined): string | undefined {
   const url = value ? URL.parse(value) : null;
   return url &&
@@ -70,7 +67,6 @@ function hostedWidget(
   };
 }
 
-/** Same visible-content boundary as chat: narration separates adjacent tool activity. */
 export function projectPublicSessionItems(messages: unknown[]): PublicSessionItem[] {
   const items: PublicSessionItem[] = [];
   const receiptTitles = new Map<string, string>();
@@ -82,7 +78,6 @@ export function projectPublicSessionItems(messages: unknown[]): PublicSessionIte
     }
     const text = entry ? publicSessionMessageText(entry) : "";
     const shortcodes = extractCanvasShortcodes(entry?.role === "assistant" ? text : undefined);
-    // The reader never frames third-party pages; private Gateway pages are omitted.
     const shortcodeEmbeds = shortcodes.previews.flatMap((preview): PublicSessionEmbed[] => {
       const widget = hostedWidget(preview);
       const href = widget ? undefined : publicSessionLinkHref(preview.url);
@@ -97,7 +92,6 @@ export function projectPublicSessionItems(messages: unknown[]): PublicSessionIte
       deferReceipt: false,
     };
   });
-  // A shortcode owns its turn's preview, even when the tool receipt came first.
   const laterWidgets = new Set<string>();
   for (const row of prepared.toReversed()) {
     if (row.entry?.role === "user") {

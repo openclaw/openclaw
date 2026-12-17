@@ -40,7 +40,6 @@ vi.mock("../../app/stale-chunk-reload.ts", async (original) => ({
 useChatSendBrowserFixture();
 
 it("retains memory-only pending input across automatic reloads after its pane and account retire", async () => {
-  // Only message persistence fails: the reload-loop guard can still be stored.
   const write = sessionStorage.setItem.bind(sessionStorage);
   vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
     if (key.startsWith("openclaw.control.chatComposer.v4:")) {

@@ -1,4 +1,3 @@
-// Memory Core tests calibrate deterministic short-term promotion scoring.
 import {
   DEFAULT_MEMORY_DEEP_DREAMING_MIN_RECALL_COUNT,
   DEFAULT_MEMORY_DEEP_DREAMING_MIN_SCORE,

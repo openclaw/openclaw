@@ -11,7 +11,6 @@ export async function prepareVitestWorkerCache(preset: VitestWorkerPreset = "ful
   let interrupted: NodeJS.Signals | undefined;
   const onSignal = (signal: NodeJS.Signals) => {
     interrupted ??= signal;
-    // Disposal aborts compilation and joins its process tree before releasing the slot.
     void owner.dispose().catch(() => {});
   };
   process.on("SIGINT", onSignal);

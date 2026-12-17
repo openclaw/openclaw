@@ -1,4 +1,3 @@
-// Line tests cover the record of message ids an inbound quote can point at.
 import { describe, expect, it } from "vitest";
 import { quotesLineBotMessage, recordLineSentMessages } from "./outbound-message-log.js";
 

@@ -125,7 +125,6 @@ it("resolves a cold route against this caller's read and write scopes", async ()
       internal: {
         operatorAccessAuthority: {
           requiredPolicyPlugin: issuer,
-          // A composed authority has no singular durable recovery grant.
           signal,
           assertCurrent() {},
         },

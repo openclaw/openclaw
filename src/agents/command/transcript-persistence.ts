@@ -1,4 +1,3 @@
-/** Persists CLI and ACP command fallbacks through the shared transcript owner. */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import {
@@ -24,7 +23,11 @@ import {
   type AgentRunTerminalOutcome,
 } from "../agent-run-terminal-outcome.js";
 import { cliUsageItemId } from "../cli-runner/assistant-identity.js";
-import { resolveCliTranscriptUsage, type CliTranscriptUsage } from "../cli-transcript-usage.js";
+import {
+  buildCliTranscriptCounters,
+  resolveCliTranscriptUsage,
+  type CliTranscriptUsage,
+} from "../cli-transcript-usage.js";
 import type { EmbeddedAgentRunResult } from "../embedded-agent.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../harness/hook-helpers.js";
 import { projectAgentHarnessTranscriptMessageForDisplay } from "../harness/transcript-visibility.js";
@@ -79,20 +82,11 @@ function resolveTranscriptUsage(usage: PersistTextTurnTranscriptParams["assistan
   if (!usage) {
     return ACP_TRANSCRIPT_USAGE;
   }
-  const resolved = buildUsageWithNoCost({
-    input: usage.input,
-    output: usage.output,
-    cacheRead: usage.cacheRead,
-    cacheWrite: usage.cacheWrite,
-    totalTokens: usage.total,
-  });
+  const resolved = buildCliTranscriptCounters(usage);
   if (usage.cost) {
     Object.assign(resolved.cost, usage.cost);
   }
-  if (usage.cacheWrite1h) {
-    resolved.cacheWrite1h = usage.cacheWrite1h;
-  }
-  return usage.contextUsage ? { ...resolved, contextUsage: usage.contextUsage } : resolved;
+  return resolved;
 }
 
 async function persistTextTurnTranscript(
@@ -122,7 +116,6 @@ async function persistTextTurnTranscript(
   if (userMessage) {
     messages.push({
       message: userMessage,
-      // Early persistence already owns this row, even when the input has no message key.
       eventId: params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId,
       idempotencyLookup: "scan" as const,
       workerPreparation: {
@@ -239,12 +232,9 @@ function hasSourceReplyTranscriptMirrors(result: EmbeddedAgentRunResult): boolea
 }
 
 export function resolveCliTranscriptReplyText(result: EmbeddedAgentRunResult): string {
-  // Neither command fallback nor repair should recreate an explicitly vetoed assistant write.
   if (result.meta.agentMeta?.cliUsageWrite === "blocked") {
     return "";
   }
-  // Delivery owns the individual source-reply mirrors. Their joined visible text
-  // is not another CLI answer, and private terminal output must stay private.
   if (hasSourceReplyTranscriptMirrors(result)) {
     return "";
   }
@@ -305,7 +295,6 @@ export async function persistCliTurnTranscript(
     transcriptBody: skipUserTurn ? undefined : transcript.transcriptBody,
     userMessage: skipUserTurn ? undefined : transcript.userMessage,
     finalText: replyText,
-    // Mirrors carry no usage. Keep the whole-turn counters without another visible reply.
     assistantUsageOnly,
     assistantIdempotencyKey:
       assistantUsageOnly && params.runId ? cliUsageItemId(params.runId) : undefined,
@@ -314,8 +303,6 @@ export async function persistCliTurnTranscript(
       provider: result.meta.agentMeta?.provider?.trim() ?? "cli",
       model: result.meta.agentMeta?.model?.trim() ?? "default",
       stopReason: "stop",
-      // The marker is terminal for fallback scans: without it, readers could
-      // skip this turn and revive an older cumulative usage record as fresh.
       usage:
         agentMeta?.cliUsageWrite === "recorded"
           ? { contextUsage: usage.contextUsage }
