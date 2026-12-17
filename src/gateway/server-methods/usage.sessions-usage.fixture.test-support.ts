@@ -68,7 +68,7 @@ export function occupyUsageWorkerCapacity(backgroundBytes: number) {
   const backgroundOutcome = Promise.allSettled([background]);
   return {
     pool,
-    async close() {
+    close: async () => {
       release.resolve();
       await backgroundOutcome;
       await pool.close();
