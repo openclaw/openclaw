@@ -216,9 +216,7 @@ describe("chat pane header state", () => {
         await vi.waitFor(() => expect(groupsCreate).toHaveBeenCalledOnce());
 
         result.sessions =
-          change === "leaves"
-            ? []
-            : [{ ...session, sidebarParentKey: "agent:main:parent", pinnable: false }];
+          change === "leaves" ? [] : [{ ...session, sidebarParentKey: "agent:main:parent" }];
         catalogWrite.resolve("completed");
         await vi.waitFor(() =>
           expect(document.body.querySelector("openclaw-modal-dialog [role=alert]")).not.toBeNull(),
