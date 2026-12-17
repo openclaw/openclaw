@@ -390,16 +390,18 @@ export function replacePaneStagedAttachmentGatewayOwner(
   state: ChatPageHost | undefined,
   previousOwner: ChatAttachmentGatewayOwner,
   nextOwner: ChatAttachmentGatewayOwner,
+  persistence: ChatComposerPersistence,
 ): ChatAttachmentGatewayOwner {
   if (!nextOwner || previousOwner === nextOwner) {
     return previousOwner;
   }
   if (state) {
+    const isBrowserAnnotation = (attachment: ChatAttachment) =>
+      Boolean(attachment.browserAnnotation);
+    persistence.retireUnresolvedAttachments(isBrowserAnnotation);
     const dropAnnotations = (attachments: readonly ChatAttachment[]) => {
-      releaseChatAttachmentPayloads(
-        attachments.filter((attachment) => attachment.browserAnnotation),
-      );
-      return attachments.filter((attachment) => !attachment.browserAnnotation);
+      releaseChatAttachmentPayloads(attachments.filter(isBrowserAnnotation));
+      return attachments.filter((attachment) => !isBrowserAnnotation(attachment));
     };
     const dropGoalAnnotations = (mode: ChatPageHost["chatGoalDraftMode"]) => {
       if (mode?.action === "edit" && mode.previousDraft.chatAttachments) {

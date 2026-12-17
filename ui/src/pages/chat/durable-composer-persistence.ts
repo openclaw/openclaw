@@ -162,8 +162,7 @@ export async function writeDurableComposerSnapshot(snapshot: DurableChatComposer
 }
 
 export class DurableChatComposerPersistence {
-  private restoreGeneration = 0;
-  private restoredScopeKey = "";
+  private restoreScope?: { identity: string; pending: boolean };
   restoring: Promise<void> = Promise.resolve();
 
   constructor(
@@ -176,8 +175,14 @@ export class DurableChatComposerPersistence {
   }
 
   resetRestoreScope() {
-    this.restoreGeneration += 1;
-    this.restoredScopeKey = "";
+    this.restoreScope = undefined;
+  }
+
+  isRestoring(scope: DurableComposerDraftScope): boolean {
+    return (
+      this.restoreScope?.pending === true &&
+      this.restoreScope.identity === durableComposerScopeIdentity(scope)
+    );
   }
 
   async persist(snapshot: DurableChatComposerSnapshot) {
@@ -210,29 +215,35 @@ export class DurableChatComposerPersistence {
     scope: DurableComposerDraftScope,
     prepare: () => Omit<RestoreBaseline, "scope"> & {
       onCurrentWins: (storedRevision: number, storedWriteId?: string) => void;
+      onAttachmentsFound: () => void;
     },
-    current: () => { scope: DurableComposerDraftScope | null; signature: string; revision: number },
+    current: () => {
+      scope: DurableComposerDraftScope | null;
+      signature: string;
+      revision: number;
+      unresolvedAttachments: boolean;
+    },
     apply: (draft: RestoredDraft) => void,
   ) {
     const scopeIdentity = durableComposerScopeIdentity(scope);
-    if (this.restoredScopeKey === scopeIdentity) {
+    if (this.restoreScope?.identity === scopeIdentity) {
       return;
     }
-    const { onCurrentWins, ...prepared } = prepare();
+    const { onCurrentWins, onAttachmentsFound, ...prepared } = prepare();
     const baseline = { scope, ...prepared };
-    this.restoredScopeKey = scopeIdentity;
-    const generation = ++this.restoreGeneration;
+    const admission = { identity: scopeIdentity, pending: true };
+    this.restoreScope = admission;
     const ownsRestore = (active: ReturnType<typeof current>) =>
-      generation === this.restoreGeneration &&
+      this.restoreScope === admission &&
       active.scope?.gatewayOwner === baseline.scope.gatewayOwner &&
       active.scope.recoveryScope === baseline.scope.recoveryScope &&
       active.scope.scopeKey === baseline.scope.scopeKey;
     const isCurrent = (active: ReturnType<typeof current>) =>
       ownsRestore(active) &&
-      (baseline.unresolvedAttachments ||
+      (active.unresolvedAttachments ||
         (active.signature === baseline.signature && active.revision === baseline.latestRevision));
     const restoreFailed = () => {
-      if (generation === this.restoreGeneration) {
+      if (this.restoreScope === admission) {
         const report = ownsRestore(current());
         this.resetRestoreScope();
         if (report) {
@@ -257,6 +268,13 @@ export class DurableChatComposerPersistence {
       }
       const revision = result.status === "found" ? result.draft.revision : result.revision;
       const draft = result.status === "found" ? result.draft : undefined;
+      if (!ownsRestore(current())) {
+        return;
+      }
+      if (draft?.attachments.length || draft?.goalAttachments?.length) {
+        onAttachmentsFound();
+      }
+      const active = current();
       const attachmentVersion = draft?.attachmentVersion ?? draft?.writeId;
       const writeId = result.status === "found" ? result.draft.writeId : result.writeId;
       const sameAttachments =
@@ -268,14 +286,14 @@ export class DurableChatComposerPersistence {
         (revision === undefined ||
           (revision < baseline.latestRevision &&
             !sameAttachments &&
-            (!baseline.unresolvedAttachments || baseline.attachmentVersion !== undefined)))
+            (!active.unresolvedAttachments ||
+              (baseline.unresolvedAttachments && baseline.attachmentVersion !== undefined))))
       ) {
-        if (isCurrent(current())) {
+        if (isCurrent(active)) {
           onCurrentWins(revision ?? 0, writeId);
         }
         return;
       }
-      const active = current();
       if (!isCurrent(active)) {
         return;
       }
@@ -322,6 +340,8 @@ export class DurableChatComposerPersistence {
         ...(draft?.replyTarget ? { replyTarget: draft.replyTarget } : {}),
         attachments,
       });
-    })();
+    })().finally(() => {
+      admission.pending = false;
+    });
   }
 }

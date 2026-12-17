@@ -7,8 +7,12 @@ import {
   releaseChatAttachmentPayloads,
 } from "../../pages/chat/attachment-payload-store.ts";
 import { rewindChatHistory } from "../../pages/chat/chat-history-actions.ts";
-import { ChatPaneComposerHandoff } from "../../pages/chat/chat-pane-attachment-handoff.ts";
+import {
+  ChatPaneComposerHandoff,
+  replacePaneStagedAttachmentGatewayOwner,
+} from "../../pages/chat/chat-pane-attachment-handoff.ts";
 import { createTestChatPane, getPaneTestRuntime } from "../../pages/chat/chat-pane.test-support.ts";
+import { handleSendChat } from "../../pages/chat/chat-send-submit.ts";
 import { appendChatAttachmentFiles } from "../../pages/chat/components/chat-attachments.ts";
 import * as composer from "../../pages/chat/composer-persistence.ts";
 import * as chatPersistence from "../../pages/chat/durable-composer-persistence.ts";
@@ -110,7 +114,7 @@ it.each(["rewind", "retry", "retry without tab"] as const)(
   },
 );
 
-it.each(["handoff", "checkpoint", "send"])(
+it.each(["handoff", "checkpoint", "send", "send without tab", "rotation"])(
   "keeps the original bytes through %s while durable recovery is pending",
   async (flow) => {
     const request = vi.fn(async (method: string, _params?: unknown) =>
@@ -143,6 +147,20 @@ it.each(["handoff", "checkpoint", "send"])(
     await first.persistence.restoring;
     const scope = first.persistence.durableScope!;
     first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
+    if (flow === "rotation") {
+      first.state.chatAttachments.push({
+        id: "annotation",
+        mimeType: "image/png",
+        dataUrl: added,
+        browserAnnotation: {
+          modelContext: "Old browser context",
+          title: "Page",
+          displayUrl: "example.test",
+          inspectedElement: false,
+          markedRegionCount: 1,
+        },
+      });
+    }
     first.state.handleChatDraftChange("Original caption");
     first.persistence.persistNow();
     const waitForAttachments = (names: string[]) =>
@@ -154,7 +172,9 @@ it.each(["handoff", "checkpoint", "send"])(
             : result.status;
         })
         .toEqual(names);
-    await waitForAttachments(["original bytes"]);
+    await waitForAttachments(
+      flow === "rotation" ? ["original bytes", "added bytes"] : ["original bytes"],
+    );
     if (flow === "send") {
       enterGoal(first);
       await expect
@@ -162,6 +182,9 @@ it.each(["handoff", "checkpoint", "send"])(
         .toMatchObject({ status: "found", draft: { goalMode: { action: "edit" } } });
     }
     first.persistence.stop();
+    if (flow === "send without tab") {
+      sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+    }
 
     const held = createDeferred<() => void>();
     const read = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
@@ -175,10 +198,14 @@ it.each(["handoff", "checkpoint", "send"])(
     let view = open();
     const release = await held.promise;
     expect(view.state.chatAttachments).toEqual([]);
-    if (flow === "send") {
-      expect(view.state.chatGoalDraftMode?.action).toBe("edit");
-      view.owner.setGoalDraftMode(null);
-      const sent = view.state.handleSendChat();
+    if (flow === "send" || flow === "send without tab") {
+      if (flow === "send") {
+        expect(view.state.chatGoalDraftMode?.action).toBe("edit");
+        view.owner.setGoalDraftMode(null);
+      } else {
+        view.state.handleChatDraftChange("Original caption");
+      }
+      const sent = handleSendChat(view.state);
       release();
       await sent;
       expect(request).toHaveBeenCalledWith(
@@ -189,6 +216,23 @@ it.each(["handoff", "checkpoint", "send"])(
         }),
         expect.anything(),
       );
+      return;
+    }
+    if (flow === "rotation") {
+      const next = createTestGatewayClient(request);
+      replacePaneStagedAttachmentGatewayOwner(
+        view.pane.context,
+        view.pane.paneId,
+        view.state,
+        client,
+        next,
+        view.persistence,
+      );
+      view.state.client = next;
+      release();
+      await view.persistence.restoring;
+      expect(view.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([original]);
+      await waitForAttachments(["original bytes"]);
       return;
     }
     try {

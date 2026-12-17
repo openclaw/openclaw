@@ -171,6 +171,7 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
       this.state,
       this.stagedAttachmentGatewayOwner,
       nextOwner,
+      this.chatState.composerPersistence,
     );
   }
 
