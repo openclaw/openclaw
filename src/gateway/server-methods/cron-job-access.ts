@@ -240,6 +240,7 @@ export function scopedCronJobHandler<P extends CronJobIdParams>(
           callerScope,
           defaultAgentId: context.cron.getDefaultAgentId(),
           allowCurrentJob: scope.allowCurrentJob,
+          allowPersonalRun: method === "cron.run",
         }))
     ) {
       respondCronJobNotFound(respond, jobId, scope);

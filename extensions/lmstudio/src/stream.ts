@@ -156,7 +156,7 @@ export function wrapLmstudioInferencePreload(ctx: ProviderWrapStreamFnContext): 
         (cooldownEntry
           ? undefined
           : (() => {
-              const created = prepareLmstudioModelForInference(request)
+              const created = prepareLmstudioModelForInference(request, "llm")
                 .then(
                   (preparedModel) => {
                     preloadCooldown.delete(preloadKey);

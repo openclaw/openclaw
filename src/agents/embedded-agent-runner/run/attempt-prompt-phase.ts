@@ -37,6 +37,7 @@ import {
 import { observeEmbeddedAttemptPrompt } from "./attempt-prompt-support.js";
 import type { PreparedStreamRuntime } from "./attempt-stream-runtime.types.js";
 import { removeTrailingRequestBoundaryCompactedMessage } from "./attempt-transcript-helpers.js";
+import { captureOverflowSystemPrompt } from "./context-recovery-state.js";
 import { boundForkWorkingContext } from "./fork-working-context.js";
 import { buildAttemptMemoryCheckpoint } from "./memory-checkpoint.js";
 import { sessionMessagesContainIdempotencyKey } from "./pre-persisted-user-turn.js";
@@ -149,6 +150,8 @@ export async function runEmbeddedAttemptPromptPhase(
       sessionAgentId,
       runtimeModel: attempt.blindPrompt ? undefined : runtimeInfo.model,
       systemPromptText,
+      permissionNotice: prepared.systemPrompt.permissionNotice,
+      pinnedSystemPrompt: sessionRuntime.pinnedSystemPrompt,
       runAbortSignal: input.runAbortController.signal,
       getPluginToolRoutes: () => promptToolPolicy.current.getPluginToolRoutes(),
       workspaceMemoryPath: prepared.bootstrap.workspaceMemoryPath,
@@ -188,7 +191,7 @@ export async function runEmbeddedAttemptPromptPhase(
           : { ...attempt, currentInboundContext },
       systemPromptRuntimeContextFragments: prepared.systemPrompt.runtimeContextFragments,
       mcpDiagnostics: prepared.bundleTools.bundleMcpRuntime?.diagnostics,
-      capabilityToolNames: prepared.toolCatalog.toolSearchRunPlan.capabilityToolNames,
+      capabilityToolNames: prepared.systemPrompt.promptCapabilityToolNames,
       messages: activeSession.messages,
       ...(preparedStreamRuntime.history.projectedHistory ? { projectedHistory: true } : {}),
       prompt: promptAssembly,
@@ -209,7 +212,7 @@ export async function runEmbeddedAttemptPromptPhase(
       throw createAbortableError(runAbortController.signal);
     }
     promptAssembly.assertHostActive?.();
-    const { hookMessagesForCurrentPrompt, promptForModel, systemPromptForHook } = promptContext;
+    const { promptForModel, systemPromptForHook } = promptContext;
     sessionRuntimeState.prePromptMessageCount = promptContext.prePromptMessageCount;
     setCurrentUserTimestampOverride(promptContext.currentUserTimestampOverride);
     const imageResult = await prepareEmbeddedAttemptPromptExecution({
@@ -233,7 +236,7 @@ export async function runEmbeddedAttemptPromptPhase(
           prompt: promptForModel,
           images: imageResult.images,
           systemPrompt: systemPromptForHook,
-          messages: hookMessagesForCurrentPrompt,
+          messages: promptContext.hookMessagesForCurrentPrompt,
           channelId: hookCtx.channelId,
           accountId: attempt.agentAccountId,
           senderId: attempt.senderId ?? undefined,
@@ -390,7 +393,16 @@ export async function runEmbeddedAttemptPromptPhase(
           : [promptBuildPrependContext, promptBuildAppendContext].filter(Boolean).join("\n\n"),
         pendingUserIdempotencyKey,
       });
-      attempt.onCompactionRequestBudget?.(compactionRequestBudget);
+      attempt.onCompactionRequestBudget?.(
+        compactionRequestBudget,
+        promptAssembly.hasSystemPromptHook
+          ? captureOverflowSystemPrompt(
+              attempt.model,
+              attempt.authProfileId,
+              promptContext.systemPromptForHook,
+            )
+          : undefined,
+      );
       if (preparedStreamRuntime.history.explicitChatFork) {
         const history = boundForkWorkingContext(
           activeSession.messages,
@@ -433,6 +445,7 @@ export async function runEmbeddedAttemptPromptPhase(
         ? Math.ceil(fixedTokenPressure.toolTokens * SAFETY_MARGIN)
         : undefined,
     });
+    promptContext.hookMessagesForCurrentPrompt = [];
     input.setup.prepStages.mark("compaction-preflight");
     publishDispatchState(state);
 
@@ -468,6 +481,7 @@ export async function runEmbeddedAttemptPromptPhase(
                 contextTokenBudget: promptContext.contextTokenBudget,
                 reserveTokens,
                 maxOutputTokens: resolveMaxTokensParam(effectiveExtraParams),
+                resolveOutputTokens: sessionRuntime.transport.resolveOutputTokens,
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                 projectedHistory: preparedStreamRuntime.history.projectedHistory === true,
@@ -520,20 +534,30 @@ export async function runEmbeddedAttemptPromptPhase(
               }),
             }
           : {}),
-        prepareRequestTokenPressure: (context) => {
+        prepareRequestTokenPressure: (context, foregroundModel) => {
           const pressure = estimateFixedRequest(context);
-          if (!activeSession.isCompacting) {
+          // A nested checkpoint also needs pressure, but must not replace the
+          // foreground request used for overflow recovery.
+          if (foregroundModel && !activeSession.isCompacting) {
             attempt.onCompactionRequestBudget?.(
               createCompactionRequestBudget({
                 contextWindow: promptContext.contextTokenBudget,
                 reserveTokens,
                 fixedTokenPressure: pressure,
               }),
+              promptAssembly.hasSystemPromptHook
+                ? captureOverflowSystemPrompt(
+                    foregroundModel,
+                    attempt.authProfileId,
+                    context.systemPrompt,
+                  )
+                : undefined,
             );
           }
           return pressure;
         },
         onModelRequest: preparedStreamRuntime.cache.onModelRequest,
+        recordPrepWait: input.setup.recordPrepWait,
         normalizeToolCallIds: preparedStreamRuntime.normalizeToolCallIds,
         images: imageResult.images,
         modelPrompt: promptContext.promptForModel,

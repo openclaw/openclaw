@@ -134,6 +134,23 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
     pending: [input.sessionKey],
     covered: [{ ...legacy, through: legacy.updatedAt }],
   });
+  expect(
+    await f.service.plan_conversations({ sources: [{ ...legacy, updatedAt }] }, f.owner),
+  ).toEqual({
+    pending: [legacy.sessionKey],
+    covered: [],
+    previousCursors: [{ sessionKey: legacy.sessionKey, through: legacy.updatedAt }],
+  });
+  await expect(
+    f.service.finish_conversation(
+      { ...input, sessionKey: legacy.sessionKey, through: legacy.updatedAt },
+      f.owner,
+    ),
+  ).rejects.toThrow("No published receipt");
+  expect(await f.service.plan_conversations({ sources: [legacy] }, f.owner)).toEqual({
+    pending: [],
+    covered: [{ ...legacy, through: legacy.updatedAt }],
+  });
   await expect(
     f
       .stopAt("attachment-after-chunk")
@@ -159,7 +176,9 @@ it("publishes a readable conversation's lessons and checkpoint together, includi
   expect(await f.service.plan_conversations(newerListing, f.owner)).toEqual({
     pending: [input.sessionKey],
     covered: [],
-    previousCursors: [{ sessionKey: input.sessionKey, through: input.through }],
+    previousCursors: [
+      { sessionKey: input.sessionKey, through: input.through, recoverBoundary: true },
+    ],
   });
   f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt + 1 };
   const reopened = createKnowledgeService(f.api);
@@ -252,6 +271,23 @@ it.each([
     expect(f.retainedChunks()).toBe(0);
   },
 );
+
+it("asks for the source capitalization when a quoted passage starts mid-sentence", async () => {
+  const f = await fixture();
+  const message = "Please remember that my preferred color is green.";
+  const context = withUserMessage(f.owner, message);
+  const input = {
+    attribution: "User",
+    excerpt: "My preferred color is green.",
+    items: [{ kind: "preference", text: "Preferred color is green." }],
+  } satisfies RememberInput;
+  await expect(f.service.remember(input, context)).rejects.toThrow(/preserving capitalization/);
+  const saved = await f.service.remember(
+    { ...input, excerpt: "my preferred color is green." },
+    context,
+  );
+  expect(saved.items[0]?.status).toBe("inserted");
+});
 
 it("remember links a claim to a uniquely matching page and cites the retained excerpt", async () => {
   const f = await fixture();

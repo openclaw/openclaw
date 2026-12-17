@@ -27,6 +27,25 @@ export { createChatPaneRetryTimer } from "./chat-scheduled-retry.tsx";
 registerEnglishCatalog(registerChatSystemNoticeEnglish);
 
 export function ChatFailedReply(props: ChatNoticeProps) {
+  return (
+    <Show when={props.item.failure} fallback={<RunFailure {...props} />}>
+      <div
+        class="chat-group chat-run-failure-row"
+        data-chat-row-key={props.item.key}
+        data-ts={String(props.item.timestamp)}
+      >
+        <ChatRunFailureNotice
+          title={props.item.text}
+          description={props.item.description}
+          files={props.item.files}
+          actions={[]}
+        />
+      </div>
+    </Show>
+  );
+}
+
+function RunFailure(props: ChatNoticeProps) {
   const failure = () => props.item.runError!;
   const retirement = () => props.recovery?.failureRetirement?.(failure().runId);
   const retired = () => retirement() !== undefined;

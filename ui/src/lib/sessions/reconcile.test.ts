@@ -42,6 +42,31 @@ it("does not resolve unrelated row ownership while applying a targeted event", (
   }
 });
 
+it("compares unchanged history once and only confirms fields received", () => {
+  const incoming = sessionRow({ sessionId: "same", label: "Task" });
+  let reads = 0;
+  const existing = {
+    ...incoming,
+    derivedTitle: "Title",
+    get label() {
+      reads += 1;
+      return incoming.label;
+    },
+  };
+  const current = buildResult(existing);
+  const observe = vi.fn();
+  const reconcile = (row: GatewaySessionRow) =>
+    reconcileSessionHistory(current, row, undefined, {}, false, { observe });
+
+  expect(reconcile({ ...incoming, derivedTitle: "Title" })).toBe(current);
+  expect(reads).toBe(1);
+  expect(observe).toHaveBeenCalledTimes(1);
+  expect(observe.mock.calls[0]?.[0]).toBe(existing);
+
+  expect(reconcile(incoming)).toBe(current);
+  expect(observe).toHaveBeenCalledTimes(1);
+});
+
 it("replaces an unknown owner without donating another owner's presentation", () => {
   const row = sessionRow({ key: "unknown", kind: "unknown", sessionId: "shared-session" });
   const current = buildResult({
