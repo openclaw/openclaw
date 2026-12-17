@@ -57,6 +57,15 @@ export interface ShellNavigationHost {
   ): void;
 }
 
+export function isFirstUseRoute({ routeId, location }: ShellRouteState): boolean {
+  if (!location) {
+    return false;
+  }
+  return routeId === "custodian"
+    ? resolveOnboardingMode(location.search)
+    : routeId === "model-providers" && modelProvidersFirstRun(location.search);
+}
+
 export class ShellNavigationOwner {
   private communityInviteVisitAllowed: boolean | undefined;
 
@@ -256,14 +265,7 @@ export class ShellNavigationOwner {
       }
       this.host.lastConcreteRouteId = routeState.routeId;
     }
-    const location = routeState.location;
-    if (
-      !this.host.firstUse &&
-      location &&
-      (routeState.routeId === "custodian"
-        ? resolveOnboardingMode(location.search)
-        : routeState.routeId === "model-providers" && modelProvidersFirstRun(location.search))
-    ) {
+    if (!this.host.firstUse && isFirstUseRoute(routeState)) {
       this.host.firstUse = true;
       this.communityInviteVisitAllowed = enterCommunityInviteVisit(true);
     } else if (routeState.routeId && this.communityInviteVisitAllowed === undefined) {

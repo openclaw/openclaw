@@ -1,7 +1,4 @@
-import {
-  resolveUiTypeScriptPath,
-  uiTypeScriptPathGlob,
-} from "../../test/vitest/vitest.ui-paths.mjs";
+import { uiTypeScriptPathGlob } from "../../test/vitest/vitest.ui-paths.mjs";
 
 const pageStyles = {
   about: [
@@ -2105,4 +2102,4 @@ export const UI_E2E_SMOKE_TEST_FILES: readonly string[] = [
   "ui/src/e2e/new-session-page.provisional-navigation.e2e.test.ts",
   "ui/src/e2e/connection-settings.e2e.test.ts",
   "ui/src/e2e/appearance-accent-selection.e2e.test.ts",
-].map((file) => resolveUiTypeScriptPath(file));
+];

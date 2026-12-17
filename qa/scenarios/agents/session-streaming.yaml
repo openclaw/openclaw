@@ -16,7 +16,7 @@ scenario:
     - No channel transport message is emitted.
   docsRefs:
     - docs/gateway/protocol.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - src/infra/agent-events.ts
     - src/gateway/server-chat.ts

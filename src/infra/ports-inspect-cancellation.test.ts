@@ -23,7 +23,7 @@ afterEach(() => {
   Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
 });
 
-function commandResult(stdout = "", code = 0): SpawnResult {
+function commandResult(stdout: string, code = 0): SpawnResult {
   return { stdout, stderr: "", code, signal: null, killed: false, termination: "exit" };
 }
 

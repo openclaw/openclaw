@@ -33,7 +33,7 @@ registerSessionMenuEnglish();
 registerSessionOrganizationEnglish();
 registerEnglishCatalog(registerCronEnglish);
 
-export type SessionFilterValues = {
+type SessionFilterValues = {
   activeMinutes: string;
   limit: string;
   includeGlobal: boolean;

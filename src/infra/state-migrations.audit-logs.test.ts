@@ -50,13 +50,13 @@ function expectIncludes(text: string | string[], ...parts: (string | RegExp)[]) 
     }
   }
 }
-function invalidUtf8Record(newline = "") {
+function invalidUtf8Record() {
   return Buffer.concat([
     Buffer.from(
       '{"timestamp":"2026-07-03T00:00:00.000Z","operation":"gateway.restart","summary":"',
     ),
     Buffer.from([0x80]),
-    Buffer.from('"}' + newline),
+    Buffer.from('"}'),
   ]);
 }
 async function migrateClean(audit: AuditMigrationFixture, detected = audit.detect()) {

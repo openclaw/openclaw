@@ -512,10 +512,6 @@ export async function preflightOpenClawDatabaseSchemas(
           requireStartupMigrationReadiness: row.holdForDeletionRecovery
             ? false
             : options.requireStartupMigrationReadiness,
-          deferRuntimeIntegrity:
-            purpose === "runtime" &&
-            options.preserveSourceArtifacts !== true &&
-            scheduling?.canDefer(row),
         };
         schemaInspection ??= await inspectAgentSchemaInPlace(schemaInput, inspectSchema, {
           purpose,

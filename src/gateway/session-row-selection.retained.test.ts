@@ -196,6 +196,23 @@ it("retains filtered partitions while publishing current usage and bookkeeping m
       omittedContent: false,
     },
     pendingFinalDelivery: { kind: "transport-only", createdAt: now },
+    idleSummary: {
+      source: {
+        agentId: "main",
+        sessionId: entry.sessionId,
+        sessionKey: key,
+        storePath,
+        generation: "transcript-generation",
+        entryId: "answer-1",
+        rawSeq: 1,
+        effectiveParentId: null,
+        activeMessagePosition: 1,
+      },
+      route: { provider: "openai", model: "test-model" },
+      expiresAt: now + 1,
+      endedAt: now,
+      result: { summary: "Held summary", firstKeptEntryId: "answer-1", tokensBefore: 150_000 },
+    },
     sessionDiffBaseline: { version: 1, sessionId: entry.sessionId, root: "/synthetic", files: [] },
     sessionDiffBaselineCapture: { version: 1, captureId: "capture-2", status: "pending" },
   };
@@ -428,8 +445,10 @@ it("returns ordered pages and owner counts from retained partitions", () => {
     { limit: 200, offset: 7 },
     { limit: 200, ownerFirst: true },
   ]) {
-    const retained = new Map<object, SessionListFilteredEntries>();
-    state.select(state.selection, opts, retained);
+    const cache = new SessionListViewCache();
+    const view = cache.get("page");
+    const retained = cache.partitions(cache.partitionOwner(view, "partitions"));
+    state.select(state.selection, { ...opts, limit: 1, offset: 0 }, retained);
     const result = state.select(state.selection, opts, retained);
     const shared = Array.from({ length: opts.limit }, (_, i) => count - 1 - (opts.offset ?? 0) - i);
     const owned = opts.ownerFirst ? Array.from({ length: 60 }, (_, i) => count - 2 - i * 2) : [];
@@ -443,6 +462,7 @@ it("returns ordered pages and owner counts from retained partitions", () => {
       nextOffset: (opts.offset ?? 0) + opts.limit,
     });
     expect(result.ownerFacet.map((owner) => owner.id)).toEqual(["ada", "bob"]);
+    cache.clear();
   }
 });
 

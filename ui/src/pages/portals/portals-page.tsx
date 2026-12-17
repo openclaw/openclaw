@@ -611,7 +611,7 @@ function PortalInventory(props: { model: PortalsModel; children: JSX.Element }) 
   );
 }
 
-export function PortalContent(props: { model: PortalsModel; mobile?: boolean }) {
+function PortalContent(props: { model: PortalsModel; mobile?: boolean }) {
   const state = () => props.model.state();
   const receipt = createMemo(() => state().listRead);
   const ready = createMemo(async () => {

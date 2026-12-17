@@ -881,7 +881,7 @@ describe.concurrent("fresh compiled subprocess invocation", () => {
               },
             }});
             const unprepared = buildEmbeddedRunPayloads(input('403 fixture refusal'));
-            assert.deepEqual(unprepared,[{text:"⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run \`openclaw configure\`.",isError:true}], 'an unprepared error must show sign-in guidance without provider hook policy');
+            assert.deepEqual(unprepared,[{text:"⚠️ Couldn't sign in to the AI service. Sign in again under Models in the OpenClaw app or run \`openclaw configure\`.\\n\\nError details: fixture refusal",isError:true}], 'an unprepared error must show sign-in guidance without provider hook policy');
             assert.deepEqual(observed(),[], 'error formatting must not materialize the provider');
             let scopedPreparationRecordCount = 0;
             if (${scope === "scoped"}) {
@@ -1558,6 +1558,20 @@ export default class {
         );
         expect(fs.existsSync(path.join(initialDirectory, "dist/native"))).toBe(false);
         expect(Object.keys(manifest.outputs).some((name) => name.endsWith(".node"))).toBe(false);
+        const subagentRuntime = await node(
+          [
+            "--input-type=module",
+            "--eval",
+            `
+            import assert from 'node:assert/strict';
+            const runtime = await import(${JSON.stringify(pathToFileURL(path.join(initialDirectory, "dist/subagent-registry.runtime.js")).href)});
+            assert.equal(typeof runtime.ensureContextEnginesInitialized, 'function');
+            assert.equal(typeof runtime.resolveContextEngine, 'function');
+            `,
+          ],
+          fixture,
+        );
+        expect(subagentRuntime.code, subagentRuntime.stderr + subagentRuntime.stdout).toBe(0);
         const cli = await node(
           [path.join(initialDirectory, "dist/entry.js"), "--version"],
           fixture,
@@ -1650,7 +1664,9 @@ export default class {
             );
           }
         };
-        const inputs = Object.keys(manifest.inputs);
+        const inputs = Object.keys(manifest.inputs).filter(
+          (file) => manifest.inputs[file] !== null,
+        );
         for (let offset = 0; offset < inputs.length; offset += 32) {
           const completed = await Promise.allSettled(
             inputs.slice(offset, offset + 32).map(copyInput),
