@@ -22,7 +22,12 @@ import type { OpenClawConfig } from "../../runtime-api.js";
 import { createLoggerBackedRuntime } from "../../runtime-api.js";
 import { getTlonRuntime } from "../runtime.js";
 import { createSettingsManager, type PendingApproval, putTlonSetting } from "../settings.js";
-import { TLON_CLUB_ID_RE, normalizeShip, normalizeTlonPostId, parseChannelNest } from "../targets.js";
+import {
+  TLON_CLUB_ID_RE,
+  normalizeShip,
+  normalizeTlonPostId,
+  parseChannelNest,
+} from "../targets.js";
 import { resolveTlonAccount } from "../types.js";
 import { authenticate } from "../urbit/auth.js";
 import { ssrfPolicyFromDangerouslyAllowPrivateNetwork } from "../urbit/context.js";
@@ -272,7 +277,10 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
   }) => {
     const { senderShip, senderId, channelNest, clubId, conversation } = peer;
     const { messageId, messageContent, timestamp } = message;
-    const parentId = channelNest && message.isThreadReply && message.parentId ? normalizeTlonPostId(message.parentId) : undefined;
+    const parentId =
+      channelNest && message.isThreadReply && message.parentId
+        ? normalizeTlonPostId(message.parentId)
+        : undefined;
     if (message.isThreadReply && !parentId) {
       runtime.log?.("[tlon] Skipping a thread reply with no valid parent post.");
       return;
@@ -310,7 +318,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
     if (channelNest && isSummarizationRequest(message.messageText)) {
       const sendSummaryNotice = async (text: string) => {
         if (groupSendContext && isAdmissionAllowed?.() !== false) {
-          await sendGroupMessage({ ...groupSendContext, text, replyToId:parentId });
+          await sendGroupMessage({ ...groupSendContext, text, replyToId: parentId });
         }
       };
       try {
@@ -454,7 +462,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         to: `tlon:${botShipName}`,
         originatingTo: `tlon:${groupConversation ? conversationId : botShipName}`,
         replyToId: parentId,
-        messageThreadId:parentId,
+        messageThreadId: parentId,
         threadParentId: parentId ? conversationId : undefined,
       },
       message: {
@@ -547,7 +555,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         },
         onDelivered: (_payload, _info, result) => {
           if (channelNest && parentId && result?.visibleReplySent !== false) {
-            participatedThreads.add(channelNest,parentId);
+            participatedThreads.add(channelNest, parentId);
             runtime.log?.(`[tlon] Now tracking thread for future replies: ${parentId}`);
           }
         },
@@ -644,11 +652,11 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
 
       const sentAt = asFiniteNumber(content.sent) ?? Date.now();
 
-      if(!parentId) {
+      if (!parentId) {
         channelHistory.cacheMessage(nest, {
-        author: senderShip,
-        content: rawText,
-        timestamp: sentAt,
+          author: senderShip,
+          content: rawText,
+          timestamp: sentAt,
         });
       }
 
@@ -664,7 +672,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
           botNickname,
           messageContent: content.content,
           parentId,
-          hasParticipatedInThread: (id)=>participatedThreads.has(nest,id),
+          hasParticipatedInThread: (id) => participatedThreads.has(nest, id),
           getSettings: () => settingsState.currentSettings,
           runtime,
         });
@@ -679,7 +687,7 @@ export async function monitorTlonProvider(opts: MonitorTlonOpts): Promise<void> 
         messageContent: content.content,
         timestamp: sentAt,
         parentId,
-        isThreadReply:parentId !== undefined,
+        isThreadReply: parentId !== undefined,
       };
       if (!senderAllowed) {
         if (settingsState.effectiveOwnerShip) {

@@ -81,13 +81,19 @@ export function decodeTlonChannelsEvent(event: unknown) {
   const parentId = reply ? normalizeTlonPostId(readString(post, "id") ?? "") : undefined;
   if (reply) {
     const seal = asRecord(replySet?.seal);
-    if (!parentId || [seal?.["parent-id"], seal?.parent].some(
-      (id) => id != null && ((typeof id !== "string" && typeof id !== "number") || normalizeTlonPostId(id) !== parentId),
-    )) {
+    if (
+      !parentId ||
+      [seal?.["parent-id"], seal?.parent].some(
+        (id) =>
+          id != null &&
+          ((typeof id !== "string" && typeof id !== "number") ||
+            normalizeTlonPostId(id) !== parentId),
+      )
+    ) {
       return null;
     }
   }
-  return {nest,messageId,content,parentId};
+  return { nest, messageId, content, parentId };
 }
 
 export function decodeTlonChatEvent(event: unknown) {

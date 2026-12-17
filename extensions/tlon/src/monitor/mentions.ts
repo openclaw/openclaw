@@ -34,13 +34,9 @@ export async function prepareTlonGroupAdmission(params: {
   const configuredThreadMention =
     resolveChannelAuthorization(cfg, channelNest, params.getSettings())
       .requireMentionInBotThreads ?? account.requireMentionInBotThreads;
-  const botParticipatedInThread = Boolean(
-    parentId && params.hasParticipatedInThread(parentId),
-  );
+  const botParticipatedInThread = Boolean(parentId && params.hasParticipatedInThread(parentId));
   const threadRootAuthor =
-    !mentioned &&
-    parentId &&
-    (configuredThreadMention !== undefined || botParticipatedInThread)
+    !mentioned && parentId && (configuredThreadMention !== undefined || botParticipatedInThread)
       ? await fetchThreadRootAuthor(params.api, channelNest, parentId, runtime)
       : null;
   const isBotOwnedThread = Boolean(

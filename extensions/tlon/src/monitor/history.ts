@@ -5,9 +5,11 @@ import { asNullableRecord as asRecord } from "openclaw/plugin-sdk/string-coerce-
 import { normalizeTlonPostId } from "../targets.js";
 import { extractMessageText } from "./utils.js";
 
-function threadPath(channelNest:string,parentId:string) {
-  const root=normalizeTlonPostId(parentId);
-  return root && /^chat\/~?[a-z-]+\/[a-z0-9-]+$/i.test(channelNest) ? `/channels/v4/${channelNest}/posts/post/id/${scot("ud",BigInt(root))}` : undefined;
+function threadPath(channelNest: string, parentId: string) {
+  const root = normalizeTlonPostId(parentId);
+  return root && /^chat\/~?[a-z-]+\/[a-z0-9-]+$/i.test(channelNest)
+    ? `/channels/v4/${channelNest}/posts/post/id/${scot("ud", BigInt(root))}`
+    : undefined;
 }
 
 type TlonHistoryEntry = {
@@ -102,7 +104,7 @@ export async function fetchThreadRootAuthor(
   parentId: string,
   runtime?: RuntimeEnv,
 ): Promise<string | null> {
-  const path = threadPath(channelNest,parentId);
+  const path = threadPath(channelNest, parentId);
   if (!path) {
     return null;
   }
@@ -122,8 +124,8 @@ export async function fetchThreadHistory(
   parentId: string,
   runtime?: RuntimeEnv,
 ): Promise<TlonHistoryEntry[]> {
-  const path=threadPath(channelNest,parentId);
-  if(!path) {
+  const path = threadPath(channelNest, parentId);
+  if (!path) {
     return [];
   }
   try {
