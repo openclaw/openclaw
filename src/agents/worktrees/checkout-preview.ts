@@ -4,6 +4,7 @@ import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { LruCache } from "../../infra/lru-cache.js";
+import { isPathCaseInsensitive } from "../../infra/path-case.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
@@ -31,13 +32,15 @@ export type CheckoutPreviewInputs = {
   worktreePath: string;
 };
 
+type PreviewEntry = { name: string; isDirectory: boolean; mode: string; oid: string };
+
 type PreviewContent = {
   files: PreviewFiles;
   index: Buffer;
   plainBlobs: boolean;
   listing?: {
     relative: string;
-    entries: { name: string; isDirectory: boolean; mode: string; oid: string }[];
+    entries: PreviewEntry[];
   };
 };
 
@@ -186,46 +189,52 @@ export async function prepareCheckoutPreview(params: {
   const inputs = content ? { repository, commit, id, name, worktreePath: directory } : undefined;
   let restoreIndex: Promise<void> | undefined;
   let listing = content?.listing;
-  async function list(relative: string, forRead = false) {
+  function needsCaseLookup(entries: PreviewEntry[], names: string[]) {
+    const folded = new Set(names.map((name) => name.normalize().toLowerCase()));
+    const alias = entries.some(
+      (entry) => !names.includes(entry.name) && folded.has(entry.name.normalize().toLowerCase()),
+    );
+    return alias && isPathCaseInsensitive(directory);
+  }
+  async function list(relative: string): Promise<PreviewEntry[] | "checkout" | "missing"> {
     if (listing?.relative === relative) {
       return listing.entries;
     }
+    const prefix = relative && `${relative}/`;
     const result = await runGitBuffered(
       directory,
-      ["ls-tree", "-z", `${commit}:${relative}`],
+      ["--literal-pathspecs", "ls-tree", "-zt", commit, ...(prefix ? ["--", prefix] : [])],
       options,
     );
     if (result.code !== 0 || result.termination !== "exit") {
-      if (relative && result.termination === "exit") {
-        const paths = new Set([relative]);
-        for (let p = path.posix.dirname(relative); p !== "."; p = path.posix.dirname(p)) {
-          paths.add(p);
-        }
-        const parent = await runGitBuffered(
-          directory,
-          ["--literal-pathspecs", "ls-tree", "-z", commit, "--", ...paths],
-          options,
-        );
-        if (parent.code === 0 && parent.termination === "exit") {
-          const blocker = parseGitTreePaths(parent.stdout).find(
-            (entry) => entry.mode !== "040000" && paths.has(entry.path.toString("utf8")),
-          );
-          if (blocker?.mode === "120000") {
-            return undefined;
-          }
-          if (forRead && !blocker) {
-            return [];
-          }
-        }
-      }
       throw commandError("git ls-tree", result);
     }
-    const entries = parseGitTreePaths(result.stdout).map((entry) => ({
-      name: entry.path.toString("utf8"),
-      mode: entry.mode,
-      oid: entry.oid,
-      isDirectory: entry.mode === "040000",
-    }));
+    const entries: PreviewEntry[] = [];
+    let parent = "";
+    for (const entry of parseGitTreePaths(result.stdout)) {
+      const file = entry.path.toString("utf8");
+      if (!file.startsWith(prefix)) {
+        parent = file;
+        continue;
+      }
+      entries.push({
+        name: file.slice(prefix.length),
+        mode: entry.mode,
+        oid: entry.oid,
+        isDirectory: entry.mode === "040000" || entry.mode === "160000",
+      });
+    }
+    if (relative !== parent) {
+      const siblings = await list(parent);
+      if (typeof siblings === "string") {
+        return siblings;
+      }
+      const name = relative.slice(parent ? parent.length + 1 : 0).split("/")[0]!;
+      return siblings.some((item) => item.name === name && item.mode === "120000") ||
+        needsCaseLookup(siblings, [name])
+        ? "checkout"
+        : "missing";
+    }
     listing = { relative, entries };
     if (content && result.stdout.byteLength <= 256 * 1024) {
       content.listing = listing;
@@ -243,15 +252,18 @@ export async function prepareCheckoutPreview(params: {
     }
     const parent = path.posix.dirname(relative);
     const basename = path.posix.basename(relative);
-    const entries = await list(parent === "." ? "" : parent, true);
-    if (!entries) {
-      return false;
+    const entries = await list(parent === "." ? "" : parent);
+    if (typeof entries === "string") {
+      return entries === "missing";
     }
     const entry = entries.find((item) => item.name === basename);
     let matches;
     if (!entry) {
-      const variants = new Set(getReadQueuePaths(basename));
-      matches = entries.filter((item) => variants.has(item.name));
+      const variants = getReadQueuePaths(basename);
+      if (needsCaseLookup(entries, variants)) {
+        return false;
+      }
+      matches = entries.filter((item) => variants.includes(item.name));
       if (!matches.length) {
         return true;
       }
@@ -322,7 +334,7 @@ export async function prepareCheckoutPreview(params: {
       if (operation === "ls") {
         return (
           !isPathInside(directory, file) ||
-          Boolean(await list(path.relative(directory, file).split(path.sep).join("/")))
+          (await list(path.relative(directory, file).split(path.sep).join("/"))) !== "checkout"
         );
       }
       return getOrCreatePromise(preparing, file, () => prepareRead(file), {
@@ -337,7 +349,8 @@ export async function prepareCheckoutPreview(params: {
       if (!isPathInside(directory, file)) {
         return undefined;
       }
-      return list(path.relative(directory, file).split(path.sep).join("/"));
+      const entries = await list(path.relative(directory, file).split(path.sep).join("/"));
+      return typeof entries === "string" ? undefined : entries;
     },
   };
 }

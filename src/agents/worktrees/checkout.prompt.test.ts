@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import * as pathCase from "../../infra/path-case.js";
 import { prepareCheckoutPreview, type CheckoutPreviewInputs } from "./checkout-preview.js";
 import { addManagedWorktree } from "./checkout.js";
 import { requireGit } from "./git.js";
@@ -126,6 +127,31 @@ it("distinguishes a missing path from a tracked directory link before checkout",
   expect(await view.prepareRead(path.join(docs, "missing", "guide.md"))).toBe(true);
   expect(await view.prepareRead(path.join(docs, "current", "api", "guide.md"))).toBe(false);
   expect(await view.prepareRead(path.join(docs, "current"), "ls")).toBe(false);
+});
+
+it("lists a nested submodule as an empty directory even when its commit is local", async () => {
+  await git("update-index", "--add", "--cacheinfo", `160000,${commit},src/vendor`);
+  await git("commit", "-qm", "nested submodule");
+  commit = await git("rev-parse", "HEAD");
+  await using view = await openPreview("module");
+  const src = path.join(view.directory, "src");
+  expect(await view.readDirectory(src)).toContainEqual(
+    expect.objectContaining({ name: "vendor", isDirectory: true }),
+  );
+  expect(await view.readDirectory(path.join(src, "vendor"))).toEqual([]);
+});
+
+it("leaves case aliases to the checkout only on a case-insensitive volume", async () => {
+  await using view = await openPreview("case");
+  const file = path.join(view.directory, "src", "MAIN.ts");
+  const folder = path.join(view.directory, "SRC");
+  using probe = vi.spyOn(pathCase, "isPathCaseInsensitive");
+  probe.mockReturnValue(true);
+  expect(await view.prepareRead(file)).toBe(false);
+  expect(await view.prepareRead(folder, "ls")).toBe(false);
+  probe.mockReturnValue(false);
+  expect(await view.prepareRead(file)).toBe(true);
+  expect(await view.prepareRead(folder, "ls")).toBe(true);
 });
 
 it("keeps the session path when a read starts without cached files", async () => {
