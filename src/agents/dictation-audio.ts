@@ -8,6 +8,7 @@ import type { AssistantMessage, Model } from "@openclaw/llm-core";
 import { resolveSessionAuthProfileOverrideSource } from "../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasGlobalHooks } from "../plugins/hook-runner-global.js";
 import { resolveEnabledDebugProxySettings } from "../proxy-capture/env.js";
 import { AsyncContext } from "../shared/async-context.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
@@ -38,6 +39,10 @@ const request = new AsyncContext<{
 
 function unavailable(): never {
   throw new Error("Dictation audio could not be delivered. Send the transcript again as text.");
+}
+
+function canAttachDictationAudio() {
+  return !resolveEnabledDebugProxySettings() && !hasGlobalHooks("before_model_request");
 }
 
 function current(run: Run) {
@@ -204,7 +209,7 @@ export async function supportsDictationAudio(
 ): Promise<DictationAudioSupport> {
   try {
     const { cfg, agentId, provider, model: modelId, sessionKey, sessionEntry } = params;
-    if (params.thinking === "persistent" || resolveEnabledDebugProxySettings()) {
+    if (params.thinking === "persistent" || !canAttachDictationAudio()) {
       return false;
     }
     const { entry, runtime } = await selectedEntry(cfg, agentId, params);
@@ -425,7 +430,7 @@ export function claimDictationBody(model: Model, init: RequestInit | undefined) 
   }
   const { turn, body } = scope;
   if (
-    resolveEnabledDebugProxySettings() ||
+    !canAttachDictationAudio() ||
     !turn.wavBase64 ||
     !body ||
     body !== init?.body ||

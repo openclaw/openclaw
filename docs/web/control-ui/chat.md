@@ -1200,11 +1200,11 @@ When a reply fails and its thread notice is unavailable, the card above the comp
   <Accordion title="Voice dictation">
     **Stop and keep text** stops the microphone and leaves an editable draft. **Escape** discards the recording but keeps earlier text. Neither sends a message.
 
-    Dictation sends text only by default. Enable **Settings → Talk → Advanced → Transcript + audio** for your profile in this browser on this Gateway. Your transcription service receives audio as you speak. Only **Send** shares the recording with a supported answering model. It can include background sounds and words the transcript missed.
+    Dictation sends text only by default. Enable **Settings → Talk → Advanced → Transcript + audio** for your profile in this browser on this Gateway. Your transcription service receives audio as you speak. Only **Send** shares it with a supported answering model, including background sounds or missed words. Dictation stays text only with a [final request hook](/plugins/hooks/prompt-and-session#final-model-request-policy) or debug proxy.
 
     Start with an empty draft in an idle local chat. Send while speaking or review the transcript first. Moving the cursor keeps the recording in memory. Editing discards it, even after undo. Recall, Rewind, and Fork restore only text.
 
-    OpenClaw doesn’t cut off sharing after a fixed time. The full request must fit the Gateway and provider size limits. If the recording won’t fit, choose **Keep draft** or **Send text only**. OpenClaw never trims it.
+    Sharing has no time cutoff. If the full request exceeds Gateway or provider limits, choose **Keep draft** or **Send text only**. OpenClaw never trims the recording.
 
     If adding chat history makes the request too large, OpenClaw keeps your transcript and explains whether sending text alone would help. Transcription services can have separate limits.
 

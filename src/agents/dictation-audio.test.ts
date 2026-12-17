@@ -15,6 +15,11 @@ import { projectChatErrorDetail } from "../../packages/gateway-protocol/src/sche
 import { createAgentLifecycleTerminalBackstop } from "../auto-reply/reply/agent-lifecycle-terminal.js";
 import type { ModelDefinitionConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../plugins/hook-runner-global.js";
+import { createMockPluginRegistry } from "../plugins/hooks.test-helpers.js";
 import { createUserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.js";
 import { readRunFailureCause } from "../shared/run-failure-notice.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
@@ -26,6 +31,7 @@ import {
   assertDictationSelection,
 } from "./dictation-audio.js";
 import { withDictationReceiver } from "./dictation-receiver.test-support.js";
+import { wrapStreamFnWithModelRequestGate } from "./embedded-agent-runner/model-request-hook.js";
 import { wrapStreamFnWithProviderPromptState } from "./embedded-agent-runner/provider-prompt-state.js";
 import { submitEmbeddedAttemptPrompt } from "./embedded-agent-runner/run/attempt-prompt-submit.js";
 import {
@@ -558,6 +564,55 @@ it("checks explicit thinking, advertised modalities and string-only routes", asy
   row.input = ["text"];
   expect(await supportsDictationAudio(params)).toBe(false);
 });
+it("keeps a screened chat text only even when the policy starts after preflight", async ({
+  onTestFinished,
+}) => {
+  const audio: boolean[] = [];
+  await withDictationReceiver(
+    (body, res) => {
+      audio.push(body.includes(turn.wavBase64));
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(`data: ${JSON.stringify(routes[1].response)}\n\ndata: [DONE]\n\n`);
+    },
+    async (origin) => {
+      const { model, cfg, run } = fixture("openai-completions", origin + "/v1");
+      const params = { cfg, agentId: "main", ...turn };
+      const transport = createOpenAICompletionsTransportStreamFn();
+      expect(await supportsDictationAudio(params)).toStrictEqual({});
+      await withDictationAudio(turn, async (delivery) => {
+        await prepareDictationRoute(run, "main", resolveAudioInputApi(transport, model), undefined);
+        const inspect = vi.fn(async () => undefined);
+        onTestFinished(resetGlobalHookRunner);
+        initializeGlobalHookRunner(
+          createMockPluginRegistry([{ hookName: "before_model_request", handler: inspect }]),
+        );
+        const stream = wrapStreamFnWithModelRequestGate(
+          transport,
+          { sessionKey: turn.sessionKey },
+          "turn",
+        );
+        const send = async () =>
+          (
+            await stream(
+              model,
+              { messages: [{ role: "user", content: "transcript", timestamp: 1 }] },
+              { apiKey: "fixture" },
+            )
+          ).result();
+        expect.soft(await supportsDictationAudio(params)).toBe(false);
+        const blocked = await withDictationRequest(turn, model, "transcript", send);
+        expect(blocked.stopReason).toBe("error");
+        expect(delivery.confirmed).toBe(false);
+        expect(audio).toEqual([]);
+        inspect.mockClear();
+        expect((await send()).errorMessage).toBeUndefined();
+        expect(inspect).toHaveBeenCalledOnce();
+        expect(audio).toEqual([false]);
+      });
+    },
+  );
+});
+
 it.each(["rejected", "interrupted", "rewritten"])(
   "keeps delivery unconfirmed and prevents replay when %s",
   async (scenario) => {
