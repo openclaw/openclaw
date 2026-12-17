@@ -143,6 +143,8 @@ file prompts use OpenClaw's two-phase operator approval route. The prompt shows
 only decisions that the native request can preserve. A command with only a
 one-shot native decision offers allow-once and deny; byte-bound script approvals
 also remain one-shot. File prompts support both one-shot and session approval.
+A command prompt adds a `CWD:` line when the command runs in a directory other
+than the turn's working directory.
 For commands, Allow Always uses session trust when Codex offers it. Otherwise,
 it can request a persistent native allow rule when the prompt can show the exact
 command prefix or network host and its scope across future sessions. Codex owns

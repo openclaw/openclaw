@@ -1,10 +1,15 @@
+import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
 import { isToolChoiceCacheNeutral, resolveCompactionThreshold } from "@openclaw/ai/internal/shared";
 import { resolveCompletionTokenReservation } from "@openclaw/ai/transports";
 import { hasRuntimeContextMarker, type Context, type Model } from "@openclaw/llm-core";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
+import { runWithoutOwnedSessionTranscriptWrites } from "../../../config/sessions/transcript-write-context-store.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
+import { formatErrorMessage } from "../../../infra/errors.js";
+import { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
+import type { ProviderPlugin } from "../../../plugins/provider-plugin.types.js";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE } from "../../../shared/assistant-error-format.js";
 import {
   deferBoundaryMaintenanceOnce,
@@ -28,8 +33,12 @@ import {
   agentSessionRecoverPreparedCompaction,
 } from "../../sessions/agent-session-types.js";
 import type { AgentSession } from "../../sessions/agent-session.js";
-import { SAFETY_MARGIN } from "../../sessions/context-token-pressure.js";
-import type { FixedRequestTokenPressure } from "../../sessions/context-token-pressure.js";
+import {
+  SAFETY_MARGIN,
+  createFreshLlmBoundaryTokenEstimator,
+  estimateJsonPayloadTokenPressure,
+  type FixedRequestTokenPressure,
+} from "../../sessions/context-token-pressure.js";
 import {
   sessionManagerReadTranscriptBranch,
   sessionManagerReadTranscriptEntry,
@@ -39,6 +48,7 @@ import type { runCompactionHooks, runPostCompactionSideEffects } from "../compac
 import { log } from "../logger.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
 import { getProviderPromptState } from "../provider-prompt-state.js";
+import { runCompactionMemoryCheckpoint } from "./memory-checkpoint.js";
 import {
   estimateProjectedRequestTokenPressure,
   estimateToolSchemaTokenPressure,
@@ -100,6 +110,7 @@ export function createRequestBoundaryCompaction(params: {
     onRequested: () => void;
   };
   maxOutputTokens?: number;
+  resolveOutputTokens?: ProviderPlugin["resolveRequestOutputTokens"];
   runId?: string;
   isToolBoundarySafe?: () => boolean;
   /**
@@ -112,6 +123,7 @@ export function createRequestBoundaryCompaction(params: {
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
+  beforeBoundaryCompaction?: () => Promise<string>;
   hookContext?: Pick<
     Parameters<typeof runCompactionHooks>[0],
     | "sessionId"
@@ -254,7 +266,8 @@ export function createRequestBoundaryCompaction(params: {
     const compact = async (
       summary: WarmCheckpointSummary | undefined,
       idle?: PromptCacheIdleCompaction,
-    ): Promise<void> => {
+    ): Promise<Error | undefined> => {
+      let compactionError: Error | undefined;
       if (params.hookContext) {
         const { runCompactionHooks } = await import("../compaction-hooks.js");
         await runCompactionHooks({
@@ -272,13 +285,17 @@ export function createRequestBoundaryCompaction(params: {
       const compacted = await params.session[agentSessionRunWarmCompaction](summary, {
         timeoutMs: params.timeoutMs,
         hooksHandled: Boolean(params.hookContext),
+        onError: (error) => {
+          compactionError = error instanceof Error ? error : new Error(formatErrorMessage(error));
+        },
         ...(idle ? { precomputed: idle } : {}),
       });
       assertActive();
       if (!compacted) {
-        return;
+        return compactionError;
       }
       await finishCompaction(compacted, idle);
+      return undefined;
     };
     const manager = params.session.sessionManager;
     const idle = idleKey
@@ -356,11 +373,8 @@ export function createRequestBoundaryCompaction(params: {
       }
       const otherModel = model.provider !== idle.route.provider || model.id !== idle.route.model;
       const disabled = isIdleSummaryDisabled(params.postCompaction?.config);
-      const ineligible =
-        otherModel ||
-        params.authProfileId !== idle.route.authProfileId ||
-        disabled ||
-        params.isToolBoundarySafe?.() !== true;
+      // The summary is plain text: any auth profile on the same model can apply it.
+      const ineligible = otherModel || disabled || params.isToolBoundarySafe?.() !== true;
       if (!ineligible && Date.now() > idle.expiresAt && !idle.applicationAttempted) {
         await readSourceAndCheckRequest();
       }
@@ -386,8 +400,51 @@ export function createRequestBoundaryCompaction(params: {
         await reconcile();
       }
     }
-    if (conservativeInputTokens < softTriggerTokens) {
+    const limit = await params.resolveOutputTokens?.(model, {
+      maxTokens: options?.maxTokens ?? params.maxOutputTokens,
+      reasoning: options?.reasoning,
+      thinkingBudgets: options?.thinkingBudgets,
+      hasTools: Boolean(context.tools?.length),
+      responseFormat: options?.responseFormat,
+    });
+    assertActive();
+    const { maxTokens, contextWindow, omitsResponseFormat, additionalInput } =
+      limit !== null && typeof limit === "object" ? limit : { maxTokens: limit };
+    const window = Math.min(
+      model.contextWindow ?? params.contextTokenBudget,
+      contextWindow ?? Number.POSITIVE_INFINITY,
+    );
+    const overWindow = outgoing.estimatedPromptTokens > window;
+    if (!overWindow && conservativeInputTokens < softTriggerTokens) {
       return undefined;
+    }
+    const afterToolResult =
+      context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
+      "toolResult";
+    if (
+      !afterToolResult &&
+      !requestAnchor &&
+      typeof maxTokens === "number" &&
+      Number.isFinite(maxTokens) &&
+      maxTokens > 0 &&
+      (!options?.responseFormat || omitsResponseFormat) &&
+      !hasMutableModelPayloadHook(options?.onPayload) &&
+      !getGlobalHookRunner()?.hasHooks("before_model_request") &&
+      createFreshLlmBoundaryTokenEstimator({ ...context, fixedTokenPressure })({
+        messages: [],
+        prompt: "",
+      }) >= softTriggerTokens
+    ) {
+      const extraTokens =
+        additionalInput === undefined
+          ? 0
+          : Math.ceil(estimateJsonPayloadTokenPressure(additionalInput) * SAFETY_MARGIN);
+      if (
+        outgoing.estimatedPromptTokens + extraTokens + maxTokens <=
+        Math.min(contextTokens, window)
+      ) {
+        return undefined;
+      }
     }
     const maxOutputTokens = resolveCompletionTokenReservation(
       model,
@@ -398,8 +455,8 @@ export function createRequestBoundaryCompaction(params: {
     );
     if (
       !failed &&
-      context.messages.findLast((message) => !hasRuntimeContextMarker(message))?.role ===
-        "toolResult" &&
+      !overWindow &&
+      afterToolResult &&
       params.session.agent.state.pendingToolCalls.size === 0 &&
       params.isToolBoundarySafe?.() === true &&
       maxOutputTokens > 0 &&
@@ -408,13 +465,14 @@ export function createRequestBoundaryCompaction(params: {
     ) {
       return undefined;
     }
-    const overWindow =
-      outgoing.estimatedPromptTokens > (model.contextWindow ?? params.contextTokenBudget);
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
-    const continueWithoutCompaction = () => {
+    const continueWithoutCompaction = (compactionError?: Error) => {
       if (overWindow) {
+        if (compactionError !== undefined) {
+          throw compactionError;
+        }
         throw new Error(`Auto-compaction failed. ${CONTEXT_OVERFLOW_ERROR_MESSAGE}`);
       }
       return undefined;
@@ -425,10 +483,21 @@ export function createRequestBoundaryCompaction(params: {
     if (!overWindow && params.isToolBoundarySafe?.() !== true) {
       return undefined;
     }
+    // The warm request may differ only outside the cached prefix. Where the protocol keeps
+    // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
+    const memoryCheckpoint = params.beforeBoundaryCompaction;
+    await runCompactionMemoryCheckpoint({
+      ...(memoryCheckpoint
+        ? {
+            checkpoint: () => runWithoutOwnedSessionTranscriptWrites(() => memoryCheckpoint()),
+          }
+        : {}),
+      assertActive,
+    });
     const summaryOptions = isToolChoiceCacheNeutral(model.api)
       ? { ...requestOptions, toolChoice: "none" as const }
       : requestOptions;
-    await compact(
+    const compactionError = await compact(
       overWindow || params.projectedHistory
         ? undefined
         : async (instructions, signal, onProgress) => {
@@ -472,6 +541,6 @@ export function createRequestBoundaryCompaction(params: {
     );
     failed = true;
     log.warn("Request-boundary compaction committed nothing; continuing without it");
-    return continueWithoutCompaction();
+    return continueWithoutCompaction(compactionError);
   };
 }

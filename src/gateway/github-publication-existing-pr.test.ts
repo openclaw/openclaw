@@ -88,7 +88,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
   let branchHead = originalHead;
   let afterPush: (() => Promise<void>) | undefined;
   let beforeRead: ((endpoint: string) => Promise<void>) | undefined;
-  let losePushResponse = false;
   mocks.runCommand.mockImplementation(async (argv: string[], options) => {
     if (argv.includes("push")) {
       pushes.push(argv);
@@ -102,10 +101,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
       pr.head.sha = commit!;
       remoteCommits.add(commit!);
       await afterPush?.();
-      if (losePushResponse) {
-        losePushResponse = false;
-        throw new Error("Accepted push response lost");
-      }
       return commandResult();
     }
     if (argv.includes("ls-remote")) {
@@ -234,18 +229,6 @@ async function fixture(fork = false, linked = true, maintainer = false, sameBran
     afterPush(callback: typeof afterPush) {
       afterPush = callback;
     },
-    loseResponse() {
-      losePushResponse = true;
-    },
-    rewindRemoteBranch() {
-      branchHead = originalHead;
-    },
-    async pushAsAuthor(parent: string) {
-      const tree = await local.git("rev-parse", `${parent}^{tree}`);
-      branchHead = await local.git("commit-tree", tree, "-p", parent, "-m", "Author follow-up");
-      pr.head.sha = branchHead;
-      remoteCommits.add(branchHead);
-    },
     async acceptNewerSource() {
       await fs.writeFile(
         path.join(local.cwd, "remote-refresh.txt"),
@@ -332,7 +315,7 @@ describe("shared publication to a prepared original PR", () => {
     },
   );
 
-  it.each(["unlinked", "wrong author", "maintainer edits disabled", "remote advance"])(
+  it.each(["unlinked", "wrong author", "maintainer edits disabled"])(
     "refuses %s without changing the original branch",
     async (scenario) => {
       const f = await fixture(true, scenario !== "unlinked");
@@ -342,23 +325,54 @@ describe("shared publication to a prepared original PR", () => {
       if (scenario === "maintainer edits disabled") {
         f.pr.maintainer_can_modify = false;
       }
-      if (scenario === "remote advance") {
-        f.pr.head.sha = "f".repeat(40);
-      }
       try {
         const result = await f.publish(scenario);
         expect(result).toMatchObject({ status: "failed" });
-        if (scenario === "remote advance") {
-          expect(result).toMatchObject({
-            code: "push_rejected",
-            nextAction: expect.stringContaining("call prepare_pr with this PR's URL"),
-          });
-        }
       } catch (error) {
         expect(String(error)).toMatch(/authoriz|authority|scope/);
       }
       f.expectWrites(0);
       expect(await f.local.git("rev-parse", "HEAD")).toBe(f.originalHead);
+    },
+  );
+
+  it.each(["ahead", "diverged", "unavailable"] as const)(
+    "reports the %s PR head without changing either branch",
+    async (scenario) => {
+      const f = await fixture(true);
+      f.pr.head.sha =
+        scenario === "unavailable"
+          ? "f".repeat(40)
+          : await f.local.git(
+              "commit-tree",
+              "HEAD^{tree}",
+              "-p",
+              f.originalHead,
+              "-m",
+              "Pull request update",
+            );
+      if (scenario === "diverged") {
+        await f.local.git("commit", "--allow-empty", "-m", "Session update");
+      }
+      const sessionHead = await f.local.git("rev-parse", "HEAD");
+      const callStart = mocks.runCommand.mock.calls.length;
+      const result = await f.publish(scenario);
+      f.expectWrites(0);
+      expect(await f.local.git("rev-parse", "HEAD")).toBe(sessionHead);
+      expect(
+        mocks.runCommand.mock.calls
+          .slice(callStart)
+          .map(([argv]) => argv)
+          .filter((argv) => argv.includes("--is-ancestor")),
+      ).toEqual([["git", "merge-base", "--is-ancestor", f.pr.head.sha, "HEAD"]]);
+      expect(result).toMatchObject({
+        status: "failed",
+        code: "push_rejected",
+        nextAction:
+          scenario === "unavailable"
+            ? `OpenClaw couldn’t check whether this session includes the pull request’s current commit. Ask the agent to check the pull request at ${f.pr.html_url} against this session.`
+            : `This session doesn’t include the pull request’s current commit. Review the pull request at ${f.pr.html_url} and bring its changes into this session before publishing.`,
+      });
     },
   );
 

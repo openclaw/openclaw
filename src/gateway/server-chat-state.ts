@@ -29,6 +29,7 @@ export type ChatRunRegistration = {
   clientRunId: string;
   chatSendTiming?: ChatRunTiming;
   chatSend?: true;
+  senderConnId?: string;
 };
 
 export type ChatRunEntry = ChatRunRegistration & {

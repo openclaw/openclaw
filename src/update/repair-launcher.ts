@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveIsConfigReadOnly } from "../config/paths.js";
-import { hasErrnoCode } from "../infra/errno.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { writeGitReleaseLauncher } from "../infra/git-release-launcher.js";
 import { readPackageReleaseSlotSync } from "../infra/package-release-slot-path.js";
 import { resolvePrefix } from "./store.js";
@@ -22,12 +22,7 @@ export async function repairLegacyGitReleaseLauncher(params: {
     return null;
   }
   const launcher = path.join(slot.prefix, "openclaw-launcher.mjs");
-  const stat = await fs.lstat(launcher).catch((error: unknown) => {
-    if (!hasErrnoCode(error, "ENOENT")) {
-      throw error;
-    }
-    return null;
-  });
+  const stat = await fs.lstat(launcher).catch(ignoreMissingPath);
   const uid = process.getuid?.();
   if (
     !stat?.isFile() ||

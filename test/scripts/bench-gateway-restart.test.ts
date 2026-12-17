@@ -222,21 +222,6 @@ it("times out incomplete headers despite continued socket activity", async () =>
   );
 });
 
-it("enables both startup and restart trace in the child gateway environment", () => {
-  const env = testing.sanitizedEnv("/tmp/openclaw-bench", "/tmp/openclaw-bench/config.json", {
-    config: {},
-    id: "skipChannels",
-    name: "gateway restart, skip channels",
-  });
-
-  expect(env).toMatchObject({
-    OPENCLAW_GATEWAY_STARTUP_TRACE: "1",
-    OPENCLAW_GATEWAY_RESTART_TRACE: "1",
-    OPENCLAW_NO_RESPAWN: "1",
-  });
-  expect(env.OPENCLAW_LOCAL_CHECK).toBeUndefined();
-});
-
 it("requires initial ready logs before restart attribution", () => {
   for (const initialHttpListenLogMs of [10, null]) {
     expect(

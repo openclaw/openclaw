@@ -589,6 +589,7 @@ export function createSessionActions(context: SessionActionContext) {
         state.activeChatRunId = inFlightRunId;
         setActivityStatus("streaming");
       }
+      const openingSession = !state.historyLoaded;
       state.historyLoaded = true;
       if (record.runtimePluginsPrewarm?.status === "failed") {
         chatLog.addSystem(
@@ -597,7 +598,31 @@ export function createSessionActions(context: SessionActionContext) {
       }
       restoreBtw?.();
       void rememberSessionKey?.(state.currentSessionKey);
-      tui.requestRender(true);
+      if (
+        openingSession &&
+        client.startFirstRunWelcome &&
+        state.currentSessionId &&
+        record.messages?.length === 0 &&
+        parseAgentSessionKey(state.currentSessionKey)?.rest === "dashboard:welcome"
+      ) {
+        const welcome = captureTuiSessionIncarnation(state);
+        tui.renderNow(true);
+        void client.startFirstRunWelcome(state.currentSessionKey).then(
+          ({ started }) => {
+            if (started && state.historyLoaded && welcome.isCurrent()) {
+              void loadHistory({ preserveBtw: true });
+            }
+          },
+          (error: unknown) => {
+            if (welcome.isCurrent() && !isAbortError(error)) {
+              chatLog.addSystem(`welcome failed: ${formatTuiErrorMessage(error)}`);
+              tui.requestRender();
+            }
+          },
+        );
+      } else {
+        tui.requestRender(true);
+      }
       const status = sessionInfo?.status;
       const runOutcome = inFlightRunId
         ? ({ state: "active", runId: inFlightRunId } as const)

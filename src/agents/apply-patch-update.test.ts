@@ -84,6 +84,7 @@ it.each([
   ["source-coordinate insertions", "a\nb\nc\n", "@@ a\n+x\n@@ b\n+y", "a\nx\nb\ny\nc\n"],
   ["EOF insertion", "line1\n", "@@\n+line2\n*** End of File", "line1\nline2\n"],
   ["unterminated EOF insertion", "line1", "@@\n+line2\n*** End of File", "line1\nline2"],
+  ["trailing blank fallback", "a\n", "@@\n-a\n+b\n \n*** End of File", "b\n"],
   [
     "literal replacement in tab block",
     "def f():\n\tif x:\n\t\ta()\n\t\told\n\t\tb()\n\tend\n",
@@ -152,6 +153,26 @@ it.each([
     expect(result.details.summary).toEqual({ added: [], modified: [], deleted: [] });
     expect(memory.files.get("/sandbox/source.txt")).toBe(initial);
     expect(memory.writeFile).not.toHaveBeenCalled();
+  }
+});
+
+it.each([
+  ["replacement", "@@\n-\n+total,12"],
+  ["context insertion", "@@\n \n+total,12"],
+  ["deletion", "@@\n-"],
+  ["anchored replacement", "@@ anchor\n-\n+total,12"],
+])("rejects a missing sole blank line for %s", async (_case, hunk) => {
+  for (const initial of ["anchor\nbooks,12\n", "anchor\nbooks,12"]) {
+    for (const eof of ["", "\n*** End of File"]) {
+      const memory = createMemoryPatchSandbox({ "source.txt": initial });
+      const patch = `*** Begin Patch\n*** Update File: source.txt\n${hunk}${eof}\n*** End Patch`;
+
+      await expect(applyPatch(patch, memory.options)).rejects.toThrow(
+        /Failed to find expected lines/,
+      );
+      expect(memory.writeFile).not.toHaveBeenCalled();
+      expect(memory.files.get("/sandbox/source.txt")).toBe(initial);
+    }
   }
 });
 

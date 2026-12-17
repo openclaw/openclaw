@@ -2,12 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  closeOpenClawStateDatabaseForTest,
-  createChannelIngressQueueForTests,
-} from "openclaw/plugin-sdk/channel-ingress-test-runtime";
+import { createChannelIngressQueueForTests } from "openclaw/plugin-sdk/channel-ingress-test-runtime";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import * as sqliteRuntimeTesting from "openclaw/plugin-sdk/sqlite-runtime-testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useIngressFixtureCleanup } from "../../test-support/ingress-fixture-cleanup.test-support.js";
 import { createRuntimeSpies } from "../../test-support/runtime-spies.js";
 import { createGoogleChatIngressMonitor } from "./monitor-ingress.js";
 
@@ -94,14 +93,32 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  try {
-    for (const monitor of monitors.splice(0)) {
+  const errors: unknown[] = [];
+  for (const monitor of monitors.splice(0)) {
+    try {
       await monitor.stop();
+    } catch (error) {
+      errors.push(error);
     }
-  } finally {
-    closeOpenClawStateDatabaseForTest();
+  }
+  try {
+    await sqliteRuntimeTesting.closeOpenClawStateDatabaseByPathAsync(
+      path.join(stateDir, "state", "openclaw.sqlite"),
+    );
     await fs.rm(stateDir, { recursive: true, force: true });
+  } catch (error) {
+    errors.push(error);
+  }
+  try {
     vi.restoreAllMocks();
+  } catch (error) {
+    errors.push(error);
+  }
+  if (errors.length === 1 && errors[0] instanceof Error) {
+    throw errors[0];
+  }
+  if (errors.length > 0) {
+    throw new AggregateError(errors, "Google Chat ingress fixture cleanup failed");
   }
 });
 
@@ -292,4 +309,29 @@ describe("Google Chat durable ingress", () => {
     });
     expect(dispatch).toHaveBeenCalledTimes(1);
   });
+});
+
+describe("Google Chat ingress fixture cleanup", () => {
+  const observeFixture = useIngressFixtureCleanup();
+
+  async function receiveBeforeCleanup(fail: boolean) {
+    const observation = observeFixture(stateDir);
+    const ingress = startIngress(async (_event, lifecycle) => {
+      await lifecycle.onAdopted();
+    });
+    const stop = ingress.stop;
+    vi.spyOn(ingress, "stop").mockImplementation(async () => {
+      await stop();
+      observation.stopped();
+    });
+    await ingress.receive(messageEvent({ messageName: "spaces/AAA/messages/cleanup" }));
+    await ingress.waitForIdle();
+    await observation.finish(
+      fail ? new Error("deliberate ingress fixture test failure") : undefined,
+    );
+  }
+
+  it("closes its database before removing a successful fixture", () => receiveBeforeCleanup(false));
+  it.fails("closes its database before removing a failed fixture", () =>
+    receiveBeforeCleanup(true));
 });

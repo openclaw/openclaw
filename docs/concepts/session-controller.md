@@ -244,6 +244,9 @@ table:
 | `operator-revocation`                                          | Abort                              | Cancel selected pending inputs                                              | Keep                                                        | Skip                                    | No                  |
 | `watchdog`, `supersede`                                        | Abort                              | Keep                                                                        | Keep                                                        | Skip                                    | No                  |
 
+For user and client Stop requests, the cascade follows hidden subagents only.
+An interactive child chat and its helpers keep running unless targeted directly.
+
 A Stop that targets a subagent session with no running turn, but with a paused
 (`sessions_yield`) or queued registry row, kills that exact row. The kill retires
 the row's owed inputs; a later follow-up registers its own obligation.

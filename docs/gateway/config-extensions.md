@@ -261,6 +261,11 @@ See [MCP](/cli/mcp#openclaw-as-an-mcp-client-registry) and
 - `plugins.entries.<id>.config`: plugin-defined config object (validated by native OpenClaw plugin schema when available).
 - Channel plugin account/runtime settings live under `channels.<id>` and should be described by the owning plugin's manifest `channelConfigs` metadata, not by a central OpenClaw option registry.
 
+Use the resolved `provider/model` ID in plugin model allowlists. For example, a
+plugin can request `kimi/k2p5`, which resolves to `kimi/kimi-for-coding`.
+List `kimi/kimi-for-coding` in each allowlist that applies. OpenClaw checks the
+selected model against those lists without expanding plugin aliases in the lists.
+
 ### Codex harness plugin config
 
 The bundled `codex` plugin owns native Codex app-server harness settings under

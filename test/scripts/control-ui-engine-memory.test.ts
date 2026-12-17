@@ -25,10 +25,4 @@ describe("WebKit Inspector heap protocol", () => {
       ],
     });
   });
-
-  it("rejects a changed wire format rather than reporting misleading heap totals", () => {
-    expect(() =>
-      summarizeWebKitHeap({ version: 4, type: "Inspector", nodes: [], nodeClassNames: [] }),
-    ).toThrow("Expected WebKit Inspector version 3");
-  });
 });

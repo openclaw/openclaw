@@ -24,7 +24,11 @@ import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import { PreparedModelRuntimePublicationSupersededError } from "./prepared-model-runtime.errors.js";
-import { loadPreparedInboundPluginRegistry } from "./prepared-model-runtime.inbound-registry.js";
+import {
+  createPreparedInboundRegistryLoader,
+  loadPreparedInboundPluginRegistry,
+  prepareWorkspacePluginRegistries,
+} from "./prepared-model-runtime.inbound-registry.js";
 import {
   acquireAgentRunPreparedModelRuntime,
   acquirePublishedPreparedModelRuntime,
@@ -200,6 +204,67 @@ it("retains selected inbound resources until a cancelled initial run inspection 
     gate.release();
     await settled;
     inspection.mockRestore();
+  }
+});
+
+it("hands borrowed inbound work to the build before retiring the lender on abort", async () => {
+  const admitted = createEmptyPluginRegistry();
+  const lender = createEmptyPluginRegistry();
+  const record = createPluginRecord({ id: "inbound-lender", status: "loaded" });
+  lender.plugins.push(record);
+  const instance = new PluginInstance(record.id, { record, registry: lender });
+  bindPluginRegistryGatewayOwner(admitted, { current: () => lender });
+  const config = {};
+  const input = {
+    ...fixture.agentInput("default", config),
+    allowGatewaySubagentBinding: true,
+    runtimePluginSelections: [{ provider: "custom", modelId: "selected", runtime: "openclaw" }],
+  };
+  const metadata = createPluginMetadataSnapshot({ config, manifestRegistry: makeRegistry([]) });
+  const gate = createEnteredGate();
+  const inbound = createEmptyPluginRegistry();
+  inbound.plugins.push(record);
+  mocks.loadAgentRuntimePluginRegistryHandle.mockImplementationOnce(async () => {
+    await gate.wait();
+    return inbound;
+  });
+  await using resources = new PreparedModelRuntimeBuildResources(() => undefined);
+  const loadRuntime = vi.fn(async () => createEmptyPluginRegistry());
+  const controller = new AbortController();
+  const pending = withPluginRuntimeRegistryScope(admitted, () =>
+    prepareWorkspacePluginRegistries(
+      input,
+      metadata,
+      resources.retainRegistry.bind(resources),
+      createPreparedInboundRegistryLoader(),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      loadRuntime,
+      controller.signal,
+    ),
+  );
+  const settled = Promise.allSettled([pending]);
+  try {
+    await awaitGateBeforeSettlement(gate.entered, pending, "Inbound loader did not start");
+    expect(instance.retainedWorkCount).toBeGreaterThan(0);
+    instance.quiesce();
+    const retired = vi.fn();
+    const retiring = instance.waitForRetainedWork(AbortSignal.timeout(5_000)).then(retired);
+    void retiring.catch(() => {});
+    const reason = new Error("Synthetic build cancellation");
+    controller.abort(reason);
+    gate.release();
+    await expect(pending).rejects.toBe(reason);
+    expect(loadRuntime).not.toHaveBeenCalled();
+    expect(retired).not.toHaveBeenCalled();
+    await resources[Symbol.asyncDispose]();
+    await retiring;
+    expect(instance.retainedWorkCount).toBe(0);
+  } finally {
+    gate.release();
+    await settled;
   }
 });
 

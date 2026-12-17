@@ -71,6 +71,7 @@ export interface StreamOptions {
   apiKey?: string;
   transport?: Transport;
   cacheRetention?: CacheRetention;
+  cacheRetentionDefault?: CacheRetention;
   promptCacheTtl?: "30m" | "12h";
   cachePrewarm?: true;
   sessionId?: string;
@@ -487,6 +488,8 @@ export interface AssistantMessageEventStreamLike extends AsyncIterable<Assistant
 }
 
 export interface OpenAICompletionsCompat {
+  /** Explicit false disables tool schemas, controls and native replay on this model. */
+  supportsTools?: boolean;
   supportsStore?: boolean;
   supportsDeveloperRole?: boolean;
   supportsReasoningEffort?: boolean;

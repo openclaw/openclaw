@@ -212,7 +212,7 @@ it("publishes the prepared tree by rename and replaces only an unstarted trial",
   const dir = await prefix();
   const stage = await allocateStaging({ id: "candidate" }, dir);
   await fs.mkdir(stage.releaseRoot, { recursive: true });
-  expect(stage.releaseRoot).toBe(path.join(dir, "releases", ".staging-candidate", "openclaw"));
+  expect(path.basename(stage.path)).toMatch(/^\.staging-[0-9a-f-]{36}$/);
   await fs.writeFile(path.join(stage.releaseRoot, "package.json"), '{"version":"2.0.0"}');
   const releaseRoot = await publishStaging(stage);
   expect(releaseRoot).toBe(path.join(dir, "releases", "candidate", "openclaw"));

@@ -278,29 +278,29 @@ export async function collectInstalledSkillsCodeSafetyFindings(params: {
         "Check file permissions and skill layout, then rerun `openclaw security audit --deep`.",
     });
   };
-  let agentSkillsDirs: string[] = [];
+  const agentSkillsDirs = new Map<string, string>();
   try {
     const metadataSnapshot = resolvePluginMetadataSnapshotRequiredRuntime({
       workspaceDir: [...workspaceDirs][0] ?? params.stateDir,
       config: params.cfg,
       env,
     });
-    agentSkillsDirs = [
-      ...new Set(
-        metadataSnapshot.manifestRegistry.plugins.flatMap((record) =>
-          record.agentSkillsDir ? [record.agentSkillsDir] : [],
-        ),
-      ),
-    ];
+    for (const record of metadataSnapshot.manifestRegistry.plugins) {
+      const name = record.agentSkillsDir;
+      if (name && agentSkillsDirs.get(name) !== "skill-workshop") {
+        agentSkillsDirs.set(name, record.id);
+      }
+    }
   } catch (error) {
     reportWorkshopScanFailure(path.join(params.stateDir, "agents"), error);
   }
   for (const agentId of listAgentIds(params.cfg)) {
-    for (const name of agentSkillsDirs) {
+    for (const [name, pluginId] of agentSkillsDirs) {
       entries.push(
         ...loadSkillRootRecords({
           dir: path.join(resolveAgentDir(params.cfg, agentId, env), name),
           source: "openclaw-workshop",
+          pluginId,
           config: params.cfg,
           mode: "audit",
           rejectHardlinks: true,

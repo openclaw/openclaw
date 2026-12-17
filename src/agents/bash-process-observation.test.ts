@@ -32,7 +32,7 @@ const seed = (id: string, scopeKey = scope.scopeKeys[0]) => {
   return session;
 };
 
-it("indexes unique scope matches with live foreground, exit, removal and global ownership", () => {
+it("indexes unique scope matches with live foreground, exit, removal and global ownership", async () => {
   const canonical = seed("canonical");
   seed("legacy", "legacy").agentId = undefined;
   seed("session-id", "session-id");
@@ -53,7 +53,7 @@ it("indexes unique scope matches with live foreground, exit, removal and global 
   expect(read({ scopeKeys: ["global"], agentId: "other" }).count).toBe(0);
   expect(read({ scopeKeys: ["missing"], agentId: "main" }).count).toBe(0);
   markBackgrounded(foreground);
-  markProcessAwaitedByYield(canonical);
+  await markProcessAwaitedByYield(canonical);
   expect(prepareBackgroundProcessActivity()(query)).toEqual({ count: 4, waiting: true });
   expect(readBackgroundProcessActivity(scope).waiting).toBe(true);
   expect(readBackgroundProcessActivity({ ...scope, agentId: "other" }).waiting).toBe(false);

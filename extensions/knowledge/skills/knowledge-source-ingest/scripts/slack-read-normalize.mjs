@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { createWriteStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { finished } from "node:stream/promises";
+import { parseIngestOptions } from "./ingest-options.mjs";
 
 const USAGE =
   "Usage: node slack-read-normalize.mjs --team TEAM_ID --channel CHANNEL_ID --input PATH [--input PATH ...] [--output PATH|-]\n\n" +
@@ -23,25 +24,7 @@ async function run(argv) {
     process.stdout.write(USAGE);
     return;
   }
-  const options = new Map();
-  const inputs = [];
-  for (let index = 0; index < argv.length; index += 2) {
-    if (!argv[index]?.startsWith("--") || argv[index + 1] === undefined) {
-      throw new Error("Arguments must be --name value pairs");
-    }
-    if (argv[index] === "--input") {
-      inputs.push(argv[index + 1]);
-    } else {
-      options.set(argv[index].slice(2), argv[index + 1]);
-    }
-  }
-  const need = (name) => {
-    const value = options.get(name);
-    if (!value) {
-      throw new Error("--" + name + " is required");
-    }
-    return value;
-  };
+  const { options, repeated: inputs, need } = parseIngestOptions(argv, "input");
   const team = need("team");
   const channel = need("channel");
   if (!inputs.length) {

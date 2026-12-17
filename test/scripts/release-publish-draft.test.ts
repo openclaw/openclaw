@@ -127,6 +127,7 @@ function publicationFixture(releaseVersion = "2026.9.4") {
   }
   for (const source of [
     "scripts/full-release-validation-policy.mjs",
+    "scripts/lib/release-manifest-recovery.mts",
     "scripts/lib/release-manifest-waivers.mts",
   ]) {
     fs.symlinkSync(join(repository, source), join(root, ".release-harness", source));
