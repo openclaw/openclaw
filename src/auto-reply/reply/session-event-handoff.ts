@@ -63,6 +63,7 @@ import type {
   SessionEventOptions,
   SessionEventOutcome,
   SessionEventReceipt,
+  SessionEventTarget,
 } from "./session-event-contract.js";
 import { createSessionEventReplyDelivery } from "./session-event-delivery.js";
 import { narrowSessionEventSettings } from "./session-event-policy-inheritance.js";
@@ -165,6 +166,7 @@ export function enqueueSessionEventForHost(
   let acceptanceAssertion = input.acceptanceAssertion;
   const cleanupContinuation = prepareCronRunContinuationCleanup(sessionKey, storePath, env);
   let target = options.expectedTarget;
+  let leaseTarget: SessionEventTarget | undefined;
   let generationLease: Awaited<ReturnType<typeof prepareSessionEventTargetForHost>> | undefined;
   let preparedBinding: { sessionId: string; lifecycleRevision?: string } | undefined;
   let route = input.route;
@@ -284,18 +286,19 @@ export function enqueueSessionEventForHost(
         env,
         assertCurrent: assertOwnerCurrent,
       });
-      if (replacement.sessionId !== operation.sessionId) {
-        throw new Error("Session event reply owner lost its rotated destination");
-      }
       const replacementLease = await prepareSessionEventTargetForHost(replacement);
       try {
         assertOwnerCurrent();
+        if (replacement.sessionId !== operation.sessionId) {
+          throw new Error("Session event reply owner lost its rotated destination");
+        }
       } catch (error) {
         replacementLease.release();
         throw error;
       }
       generationLease?.release();
       generationLease = replacementLease;
+      leaseTarget = replacement;
       preparedBinding = replacement;
     } else if (mode === "rotation-only") {
       return;
@@ -569,6 +572,7 @@ export function enqueueSessionEventForHost(
       createIfMissing: options.createIfMissing,
       assertAcceptanceCurrent: assertOwnerCurrent,
     });
+    leaseTarget = target;
     const admittedOperatorAuthority = readSessionEventTargetOperatorAuthority(target);
     if (admittedOperatorAuthority && admittedOperatorAuthority !== operatorAuthority) {
       const release = admittedOperatorAuthority.retain?.();
@@ -899,8 +903,8 @@ export function enqueueSessionEventForHost(
               preparedBinding &&
               !generationLease?.isCreationAdopted() &&
               preparedBinding.sessionId === operation.sessionId &&
-              (target?.sessionId !== preparedBinding.sessionId ||
-                target?.lifecycleRevision !== preparedBinding.lifecycleRevision)
+              (leaseTarget?.sessionId !== preparedBinding.sessionId ||
+                leaseTarget?.lifecycleRevision !== preparedBinding.lifecycleRevision)
             ) {
               generationLease?.release();
               generationLease = undefined;
