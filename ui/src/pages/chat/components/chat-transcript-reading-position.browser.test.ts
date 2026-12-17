@@ -269,6 +269,23 @@ it.each(["resize clamp", "native return"] as const)(
   },
 );
 
+it("preserves the reading line when releasing a held shrink clamps the scroll offset", () => {
+  const { viewport, rows, position, virtualizer } = readingPosition(796);
+  const content = rows[0]!.parentElement!.parentElement!;
+  content.style.cssText = "height:1200px;contain:size layout";
+  const reader = rows[8]!;
+  const top = reader.getBoundingClientRect().top;
+  position["host"].offsetState.touching = true;
+  virtualizer.getVirtualItems();
+  rows[0]!.style.height = "40px";
+  virtualizer.resizeItem(0, 40);
+  position.reconcile();
+  expect(viewport.scrollTop).toBe(796);
+  position["host"].offsetState.touching = false;
+  position.settle();
+  expect(reader.getBoundingClientRect().top).toBe(top);
+});
+
 it("keeps the revealed message when its programmatic scroll is acknowledged before a resize", () => {
   const { viewport, rows, position, elements } = readingPosition(200);
   const bubble = rows[4]!.appendChild(document.createElement("div"));
