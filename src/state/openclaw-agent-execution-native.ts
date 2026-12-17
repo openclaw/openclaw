@@ -110,7 +110,6 @@ export function createAgentDatabaseNativeGeneration(
   const lifetime = new AgentDatabaseExecutionLifetime();
   let sessionPeer: AgentDatabaseNativeGeneration | undefined;
   let peerRequest: { store: Store; declined?: OptionalSessionPeerCapacityError } | undefined;
-  let preparingPeer: Promise<void> | undefined;
   const pendingTurns = new Set<Promise<unknown>>();
   let opening: Promise<Store | undefined> | undefined;
   let openedStore: Store | undefined;
@@ -654,9 +653,10 @@ export function createAgentDatabaseNativeGeneration(
       }
       if (!sessionPeer.isPrepared()) {
         const request = peerRequest;
-        const prepare = (preparingPeer ??= sessionPeer
+        const prepare = sessionPeer
           .run(source, async () => undefined, assertCallerCurrent, false, signal)
-          .then(() => {}));
+          .then(() => {});
+        pendingTurns.add(prepare);
         try {
           await prepare;
         } catch (error) {
@@ -669,9 +669,7 @@ export function createAgentDatabaseNativeGeneration(
             peerRequest = undefined;
           }
         } finally {
-          if (preparingPeer === prepare) {
-            preparingPeer = undefined;
-          }
+          pendingTurns.delete(prepare);
         }
       }
     }
@@ -722,7 +720,7 @@ export function createAgentDatabaseNativeGeneration(
       ) {
         return undefined;
       }
-      const canUsePeer = !preparingPeer && sessionPeer?.isPrepared() === true;
+      const canUsePeer = sessionPeer?.isPrepared() === true;
       let index: 0 | 1 | undefined;
       let held = true;
       const current = () => {
@@ -809,7 +807,7 @@ export function createAgentDatabaseNativeGeneration(
           }),
         });
       const closeLanes = async (peer: AgentDatabaseNativeGeneration) => {
-        await Promise.allSettled([...pendingTurns, ...(preparingPeer ? [preparingPeer] : [])]);
+        await Promise.allSettled(pendingTurns);
         let peerIncomplete: AgentDatabaseExecutionFileIdentity | undefined;
         const peerClose = await peer
           .close((identity) => {

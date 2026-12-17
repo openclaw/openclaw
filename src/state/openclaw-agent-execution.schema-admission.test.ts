@@ -235,3 +235,96 @@ it.each(["joined-capacity", "lookalike-capacity", "unrelated-error"] as const)(
     }
   },
 );
+
+it.each(["signal", "source"] as const)(
+  "keeps shared peer preparation current when one caller loses %s authority",
+  async (cancellation) => {
+    const { generation: createGeneration } = fixture();
+    await using generation = createGeneration();
+    await generation.run(createSource(), async () => undefined, undefined, true);
+    const entered = createDeferred();
+    const release = createDeferred();
+    const stopped = Promise.resolve();
+    const refused = OptionalSessionPeerCapacityError.afterJoinedUnpostedOpen(
+      new Error("capacity"),
+      stopped,
+    );
+    const cancelled = new Error("first writer cancelled");
+    const controller = new AbortController();
+    let current = true;
+    const realOpen = workerStore.openAgentDatabaseSqliteWorkerStore;
+    using capacity = vi.spyOn(workerStore, "canOpenPostgresSessionPeer").mockReturnValue(true);
+    using open = vi
+      .spyOn(workerStore, "openAgentDatabaseSqliteWorkerStore")
+      .mockImplementation(async (options, custody) => {
+        if (!custody.sessionPeerOf) {
+          return realOpen(options, custody);
+        }
+        custody.onNativeStopped?.(
+          stopped,
+          () => undefined,
+          () => true,
+        );
+        entered.resolve();
+        await release.promise;
+        throw refused;
+      });
+    const firstSource = {
+      ...createSource(),
+      assertCurrent() {
+        if (!current) {
+          throw cancelled;
+        }
+      },
+      sessionWrite: { kind: "append" as const, sessionKey: "agent:main:first", sessionId: "first" },
+    };
+    const secondSource = {
+      ...createSource(),
+      sessionWrite: {
+        kind: "append" as const,
+        sessionKey: "agent:main:second",
+        sessionId: "second",
+      },
+    };
+    const firstOperation = vi.fn(async () => "must not write");
+    const secondOperation = vi.fn(
+      async (scope: Parameters<Parameters<typeof generation.run>[1]>[0]) => {
+        await scope.execute({
+          type: "session.transcript.initialize",
+          input: {
+            sessionKey: "agent:main:second",
+            sessionId: "second",
+          },
+        });
+        return "written";
+      },
+    );
+    const first = generation.run(firstSource, firstOperation, undefined, true, controller.signal);
+    const second = generation.run(secondSource, secondOperation, undefined, true);
+    const settled = Promise.allSettled([first, second]);
+    try {
+      await entered.promise;
+      await new Promise<void>((resolve) => {
+        setImmediate(resolve);
+      });
+      if (cancellation === "signal") {
+        controller.abort(cancelled);
+      } else {
+        current = false;
+      }
+      release.resolve();
+      expect(await settled).toEqual([
+        { status: "rejected", reason: cancelled },
+        { status: "fulfilled", value: "written" },
+      ]);
+      expect(firstOperation).not.toHaveBeenCalled();
+      expect(secondOperation).toHaveBeenCalledTimes(1);
+      expect(capacity).toHaveBeenCalled();
+      expect(open).toHaveBeenCalledTimes(1);
+      await expect(generation.run(createSource(), async () => "healthy")).resolves.toBe("healthy");
+    } finally {
+      release.resolve();
+      await settled;
+    }
+  },
+);

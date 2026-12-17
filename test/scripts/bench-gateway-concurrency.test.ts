@@ -2568,7 +2568,7 @@ describe("Stop benchmark evidence validity", () => {
     });
     expect(released).toBe(true);
     expect(readSettled).toBe(false);
-    expect(timestamps.released).toBeGreaterThanOrEqual(timestamps.releaseIssued!);
+    expect(timestamps.releaseCompleted).toBeGreaterThanOrEqual(timestamps.releaseIssued!);
     read.resolve();
     await diagnostic;
   });
@@ -2912,6 +2912,20 @@ it.each([false, true])(
         expect(workerStop).toHaveBeenCalledTimes(1);
         expect(done).toBe(false);
         await expect(readFile(replyPath)).rejects.toMatchObject({ code: "ENOENT" });
+        release.resolve();
+        await poll;
+        const reply = JSON.parse(await readFile(replyPath, "utf8"));
+        expect(reply).toMatchObject({ ok: false, sequence: 1 });
+        expect(reply.error).toContain("worker start refusal");
+        if (cleanupFails) {
+          expect(reply.error).toContain("worker cleanup failure");
+        }
+        expect(
+          posted.mock.calls.filter(
+            ([method]: readonly [string, ...unknown[]]) => method === "Profiler.stop",
+          ),
+        ).toHaveLength(1);
+        expect(disconnected).toHaveBeenCalledTimes(1);
       } finally {
         release.resolve();
         await poll;
@@ -2923,18 +2937,7 @@ it.each([false, true])(
           }
         }
       }
-      const reply = JSON.parse(await readFile(replyPath, "utf8"));
-      expect(reply).toMatchObject({ ok: false, sequence: 1 });
-      expect(reply.error).toContain("worker start refusal");
-      if (cleanupFails) {
-        expect(reply.error).toContain("worker cleanup failure");
-      }
-      expect(
-        posted.mock.calls.filter(
-          ([method]: readonly [string, ...unknown[]]) => method === "Profiler.stop",
-        ),
-      ).toHaveLength(1);
-      expect(disconnected).toHaveBeenCalledTimes(1);
+
       await writeFile(
         path.join(directory, `${process.pid}.profile-request.json`),
         JSON.stringify({ sequence: 2, action: "stop" }),
@@ -2949,6 +2952,95 @@ it.each([false, true])(
           ([method]: readonly [string, ...unknown[]]) => method === "Profiler.stop",
         ),
       ).toHaveLength(1);
+    });
+  },
+);
+
+it("admits warmup from the release helper's completed acknowledgment", async () => {
+  const timestamps: Record<string, number> = { releaseScheduled: performance.now() };
+  const release = vi.fn(async () => {});
+  await releaseStopLock({
+    scheduledAt: timestamps.releaseScheduled!,
+    signal: new AbortController().signal,
+    timestamps,
+    release,
+  });
+  expect(release).toHaveBeenCalledTimes(1);
+  expect(() =>
+    assertStopWarmupEvidence({
+      failures: [],
+      cleanupFailures: [],
+      reply: { kind: "positive", ok: true, settledAt: 1 },
+      postgres: { coverage: { complete: true } },
+      host: { coverage: { complete: true } },
+      timestamps,
+    }),
+  ).not.toThrow();
+  expect(timestamps.releaseCompleted).toBeGreaterThanOrEqual(timestamps.releaseIssued!);
+});
+
+it.each([false, true])(
+  "joins profile stop before replying (main failure: %s)",
+  async (mainFails) => {
+    await withTempDir("stop-profile-settlement-", async (directory) => {
+      const release = createDeferred();
+      using workerStart = vi
+        .spyOn(GatewayBenchWorkerProfiler.prototype, "start")
+        .mockResolvedValue();
+      using workerStop = vi
+        .spyOn(GatewayBenchWorkerProfiler.prototype, "stop")
+        .mockImplementation(async () => {
+          await release.promise;
+          throw new Error("worker stop failure");
+        });
+      using connected = vi.spyOn(Session.prototype, "connect");
+      using disconnected = vi.spyOn(Session.prototype, "disconnect");
+      const observer = createStopCpuProfileObserver(directory);
+      const requestPath = path.join(directory, `${process.pid}.profile-request.json`);
+      const replyPath = path.join(directory, `${process.pid}.profile-reply.json`);
+      await writeFile(requestPath, JSON.stringify({ sequence: 1, action: "start" }));
+      await observer.poll();
+      expect(JSON.parse(await readFile(replyPath, "utf8"))).toMatchObject({
+        sequence: 1,
+        ok: true,
+      });
+      expect(workerStart).toHaveBeenCalledTimes(1);
+      const session = connected.mock.contexts[0];
+      assert(session instanceof Session);
+      if (mainFails) {
+        session.disconnect();
+      }
+      const beforeDisconnects = disconnected.mock.calls.length;
+      await writeFile(requestPath, JSON.stringify({ sequence: 2, action: "stop" }));
+      let done = false;
+      const poll = observer.poll().finally(() => {
+        done = true;
+      });
+      try {
+        await expect.poll(() => workerStop.mock.calls.length).toBe(1);
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(done).toBe(false);
+        expect(JSON.parse(await readFile(replyPath, "utf8"))).toMatchObject({ sequence: 1 });
+        expect(disconnected).toHaveBeenCalledTimes(beforeDisconnects);
+        release.resolve();
+        await poll;
+        const reply = JSON.parse(await readFile(replyPath, "utf8"));
+        expect(reply).toMatchObject({ sequence: 2, ok: false });
+        expect(reply.error).toContain("worker stop failure");
+        if (mainFails) {
+          expect(reply.error).toMatch(/not connected/i);
+        }
+        expect(disconnected).toHaveBeenCalledTimes(beforeDisconnects + 1);
+      } finally {
+        release.resolve();
+        await poll;
+        if (!disconnected.mock.contexts.includes(session)) {
+          await session.post("Profiler.stop").catch(() => {});
+          session.disconnect();
+        }
+      }
     });
   },
 );

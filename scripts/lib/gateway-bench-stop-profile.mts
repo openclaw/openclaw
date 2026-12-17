@@ -39,7 +39,19 @@ export function createStopCpuProfileObserver(directory: string) {
 
     let profile: unknown;
     try {
-      [{ profile }] = await Promise.all([inspector.post("Profiler.stop"), workers.stop("cpu")]);
+      const results = await Promise.allSettled([
+        inspector.post("Profiler.stop"),
+        workers.stop("cpu"),
+      ]);
+      const failures = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      if (failures.length) {
+        throw new AggregateError(failures, "CPU profile stop failed", { cause: failures[0] });
+      }
+      const main = results[0];
+      assert(main.status === "fulfilled");
+      ({ profile } = main.value);
     } finally {
       inspector.disconnect();
     }

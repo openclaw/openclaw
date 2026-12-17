@@ -299,7 +299,7 @@ export async function releaseStopLock(options: {
   });
   options.timestamps.releaseIssued = performance.now();
   await options.release();
-  options.timestamps.released = performance.now();
+  options.timestamps.releaseCompleted = performance.now();
 }
 
 export function classifyStopProviderClose(issue: number | undefined, at: number, cleanup: boolean) {
