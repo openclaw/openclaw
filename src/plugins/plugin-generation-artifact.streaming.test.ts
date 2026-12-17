@@ -77,6 +77,37 @@ function captureFailure(capture: () => unknown) {
   return captureThrown(capture, "Expected capture to fail");
 }
 
+it("rejects changed private worker bytes during host receipt verification and retires the directory", async () => {
+  const source = fixture(Buffer.from("initial"), "handoff.dat");
+  const createBatch = fsSafeAdvanced.createRootFileOpenBatchSync;
+  let changed: string | undefined;
+  vi.spyOn(fsSafeAdvanced, "createRootFileOpenBatchSync").mockImplementation(() => {
+    const batch = createBatch();
+    return {
+      ...batch,
+      openFile(params) {
+        if (
+          !changed &&
+          path.basename(params.absolutePath) === "handoff.dat" &&
+          params.absolutePath !== source.filename
+        ) {
+          changed = params.rootPath;
+          fs.writeFileSync(params.absolutePath, "changed");
+        }
+        return batch.openFile(params);
+      },
+    };
+  });
+  await expect(
+    preparePluginGenerationArtifact({ rootDir: source.directory, source: source.filename }).then(
+      async ({ artifact }) => artifact.disposeAsync(),
+    ),
+  ).rejects.toThrow(reloadError);
+  expect(changed).toBeDefined();
+  expect(fs.existsSync(changed!)).toBe(false);
+  expectBytes(source.filename, source.bytes);
+});
+
 it.each(["changed bytes", "escaping link"])(
   "rejects tampered retained source: %s",
   async (change) => {

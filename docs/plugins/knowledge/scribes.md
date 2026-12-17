@@ -102,6 +102,19 @@ checks.
   Your original Memory files stay intact.
   The import checks private write access before reading the workspace. It saves facts cited
   from a selected file before marking that file complete.
+  The date in a daily note’s filename dates the note. It applies to a fact
+  only when the text says so. A month without a day stays a month.
+  If a proposed date is unresolved, the file stays pending for the next import.
+  **This agent’s saved memories and MEMORY.md** also works when the file is missing.
+  If prompted, install or update the [Memory LanceDB plugin](/plugins/memory-lancedb). The import copies
+  the original text into private Knowledge without sending it to the Scribe.
+  Long memories can span several cited passages or numbered original files.
+  The saved time identifies the source. It does not date the event.
+  **Start again** keeps the previous selection. After a file-only import, select
+  **Include this agent’s saved memories** to copy them too.
+  If the previous selection is unavailable, choose the sources again. Knowledge resumes
+  pending writes and skips published rows. If a table has no agent assignments,
+  run `openclaw doctor --fix` and restart OpenClaw before retrying.
 - **Learn from Notion** reads Notion pages, read-only, through the
   [Notion plugin](#the-notion-plugin) and saves the decisions, commitments, and
   project state in them, updating the people, companies, and projects involved.
@@ -391,7 +404,7 @@ is verified, and a newly joined channel is read on the next run.
 
 ## Start a scribe
 
-Select **Set up…**, **Import…**, or **Turn on…**, choose options, and start.
+Select **Set up…**, **Copy memories…**, or **Turn on…**, choose options, and start.
 Running a scribe once needs a connection with write access (`operator.write`).
 An ongoing scribe is an automation, so starting or changing one needs a Gateway
 administrator (`operator.admin`). Without it, the dialog only offers **Once**,

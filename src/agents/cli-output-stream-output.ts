@@ -47,7 +47,13 @@ export function resolveCliStreamOutput(
   }
   const current = output ?? resolveIncompleteCliStreamOutput(state);
   const pending = claudeVisibleText(state.pendingNativeText ?? "");
-  return current && pending ? { ...current, pendingNativeText: pending } : current;
+  return current && (diagnosticUsage || pending)
+    ? {
+        ...current,
+        ...(diagnosticUsage ? { diagnosticUsage } : {}),
+        ...(pending ? { pendingNativeText: pending } : {}),
+      }
+    : current;
 }
 
 function resolveIncompleteCliStreamOutput(state: StreamOutputState): ParsedOutput | null {

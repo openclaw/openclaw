@@ -18,7 +18,6 @@ let state: OpenClawTestState;
 aroundEach((runTest) =>
   withOpenClawTestState({ layout: "state-only", label: "outbound-staging" }, async (current) => {
     state = current;
-    await fs.mkdir(state.statePath("media", "outbound"), { recursive: true });
     await runTest();
   }),
 );

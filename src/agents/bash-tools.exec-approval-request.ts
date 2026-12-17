@@ -112,7 +112,11 @@ async function registerExecApprovalRequest(
   if (decision.present) {
     return { id, expiresAtMs, finalDecision: decision.value };
   }
-  return { id, expiresAtMs };
+  const hasAlternateDeliveryRoute =
+    registrationResult?.status === "accepted" &&
+    (registrationResult.deliveryRoute === "approval-client" ||
+      registrationResult.deliveryRoute === "forwarder");
+  return { id, expiresAtMs, ...(hasAlternateDeliveryRoute ? { hasAlternateDeliveryRoute } : {}) };
 }
 
 export async function resolveRegisteredExecApprovalDecision(params: {

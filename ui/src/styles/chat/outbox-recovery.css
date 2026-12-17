@@ -25,44 +25,43 @@ openclaw-chat-outbox-recovery:empty {
   flex-shrink: 0;
 }
 
+.chat-outbox-recovery__preview,
+.chat-outbox-recovery__source,
+.chat-outbox-recovery__error {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .chat-outbox-recovery__preview {
   flex: 1 1 0;
   min-width: 0;
-  overflow: hidden;
   color: var(--text);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chat-outbox-recovery__source {
   max-width: 20%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chat-outbox-recovery__error {
   color: color-mix(in srgb, var(--warn) 75%, var(--muted));
-  overflow: hidden;
   padding: 6px var(--chat-stack-leading-inset, 13px);
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .chat-outbox-recovery__actions {
   display: flex;
   gap: 2px;
-}
 
-.chat-outbox-recovery__actions .btn {
-  min-height: 24px;
-  padding: 2px 6px;
-  font-size: 12px;
-}
+  & .btn {
+    min-height: 24px;
+    padding: 2px 6px;
+    font-size: 12px;
+  }
 
-.chat-outbox-recovery__actions .btn:not(:hover, :focus-visible) {
-  border-color: transparent;
-  background: transparent;
+  & .btn:not(:hover, :focus-visible) {
+    border-color: transparent;
+    background: transparent;
+  }
 }
 
 @container chat-composer (max-width: 400px) {

@@ -3,7 +3,6 @@ import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-cat
 import type { ResponseInput, ResponseInputItem } from "openai/resources/responses/responses.js";
 import { getAiTransportHost } from "../host.js";
 import { preparedRequestSuffix } from "../provider-options.js";
-import { resolveCacheRetention } from "../providers/cache-retention.js";
 import { resolveOpenAIPromptCacheParams } from "../providers/openai-prompt-cache.js";
 import {
   isOpenAIGpt6Model,
@@ -14,6 +13,7 @@ import {
   resolveOpenAIRequestReasoning,
 } from "../providers/openai-request-reasoning.js";
 import { resolveOpenAIResponsesTextFormat } from "../providers/openai-response-format.js";
+import { resolveOpenAIResponsesCacheRetention } from "../providers/openai-responses-cache-retention.js";
 import { prepareResponsesTools } from "../providers/openai-responses-tools.js";
 import { reconcileOpenAIResponsesToolChoice } from "../providers/openai-tool-projection.js";
 import { resolveOpenAIStrictToolSetting } from "../providers/openai-tool-schema.js";
@@ -206,6 +206,14 @@ export function prepareCompactedInput(
   };
 }
 
+export function resolveResponsesMaxTokens(
+  model: Model,
+  options?: Pick<OpenAIResponsesOptions, "maxTokens">,
+) {
+  const limit = options?.maxTokens || model.maxTokens;
+  return limit ? clampMaxTokensToModel(model, Math.max(limit, 16)) : undefined;
+}
+
 export function buildOpenAIResponsesParams(
   model: Model,
   context: Context,
@@ -250,8 +258,8 @@ export function buildOpenAIResponsesParams(
       ]),
     );
   }
-  const cacheRetention = resolveCacheRetention(options?.cacheRetention);
   const compat = getCompat(model);
+  const cacheRetention = resolveOpenAIResponsesCacheRetention(model, options, compat);
   const promptCacheKey = compat.supportsPromptCacheKey
     ? resolvePromptCacheKey(options, cacheRetention)
     : undefined;
@@ -279,9 +287,9 @@ export function buildOpenAIResponsesParams(
     ...(instructions ? { instructions } : {}),
     ...(metadata ? { metadata } : {}),
   };
-  const effectiveMaxTokens = options?.maxTokens || model.maxTokens;
-  if (effectiveMaxTokens) {
-    params.max_output_tokens = clampMaxTokensToModel(model, Math.max(effectiveMaxTokens, 16));
+  const maxOutputTokens = resolveResponsesMaxTokens(model, options);
+  if (maxOutputTokens !== undefined) {
+    params.max_output_tokens = maxOutputTokens;
   }
   if (options?.temperature !== undefined && supportsOpenAITemperature(model)) {
     params.temperature = options.temperature;

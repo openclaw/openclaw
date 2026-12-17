@@ -14,6 +14,12 @@ who contributed, with links to the source changes.
 ### December 2026
 
 <CardGroup cols={2}>
+  <Card title="v2026.12.13" href="/releases/2026.12.13">
+    Fixes for interrupted chats, Gateway updates, model settings, and notifications from scheduled tasks.
+  </Card>
+  <Card title="v2026.12.12" href="/releases/2026.12.12">
+    More reliable agent collaboration, better memory for long conversations and more dependable messaging and automations.
+  </Card>
   <Card title="v2026.12.11" href="/releases/2026.12.11">
     Stability fixes for chats, updates, model selection, messaging, and automations, plus more reliable plugin and sandbox setup.
   </Card>
