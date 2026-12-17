@@ -572,6 +572,10 @@ describe("gateway send conversation ownership", () => {
   });
 
   it.for([
+    { action: "topic-create", destination: { target: "-1001", to: "-1002" } },
+    { action: "topic-edit", destination: { target: "-1001", to: "-1002" } },
+    { action: "topic-edit", destination: { target: "-1001", to: -1002 } },
+    { action: "thread-create", destination: { target: "-1001", to: "-1002" } },
     { action: "topic-create", destination: { to: "-1001", channelId: "-1002" } },
     { action: "thread-create", destination: { to: "-1001", channelId: "-1002" } },
     { action: "thread-create", destination: { target: "-1001", channel_id: "-1002" } },

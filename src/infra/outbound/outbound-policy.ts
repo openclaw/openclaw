@@ -14,9 +14,11 @@ import type {
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import type { MessagePresentation } from "../../interactive/payload.js";
-import { readTrimmedStringAlias } from "../../utils/string-readers.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
-import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
+import {
+  readActionDestinationFields,
+  resolveActionDeliveryTargetAlias,
+} from "./message-action-spec.js";
 import { normalizeTargetForProvider } from "./target-normalization.js";
 import { formatTargetDisplay, lookupDirectoryDisplay } from "./target-resolver.js";
 
@@ -150,10 +152,7 @@ export function resolveActionContextTarget(params: ActionTargetContext, currentT
   const { action, args, channel, plugin } = params;
   const threading = plugin?.threading;
   const preferChannel = resolveChannelMessageActionFacts(action)?.preferChannelId;
-  const requested = readTrimmedStringAlias(
-    args,
-    preferChannel ? ["channelId", "to"] : ["to", "channelId"],
-  );
+  const requested = readActionDestinationFields(args, preferChannel);
   const aliasSpec = plugin?.actions?.messageActionTargetAliases?.[action];
   let native: string | undefined;
   if (aliasSpec) {
