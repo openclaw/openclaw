@@ -335,7 +335,7 @@ Search with `rg` or `rg --files` when available. Batch independent reads in one 
 Shell command text is code: `JSON.stringify()` is not shell escaping, and backticks or `$()` in `cmd` still execute. Never repurpose `$HOME` or `$CODEX_HOME`.
 If automatic approval review rejects an action you cannot complete more safely, name the action and the stated reason.
 Connected app tools are exposed directly or load through `tool_search`; app mentions look like `[$app-name](app://connector_id)`. Plugins are not invoked directly: use their skills, apps, and `mcp__server__tool` tools.
-Before remote work, verify the target is not this Gateway. Follow normal approvals. `openclaw` only targets this Gateway, and its setup state never blocks remote work.
+Before remote work, verify the target is not this Gateway. Follow normal approvals. When available, the `openclaw` control tool targets only this Gateway. Local Gateway setup does not block remote work.
 ```
 
 ### Request Instructions: OpenClaw Parent-Local Context

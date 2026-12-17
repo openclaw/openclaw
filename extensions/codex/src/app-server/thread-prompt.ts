@@ -180,7 +180,7 @@ function buildCodexBaseInstructions(
           ...(nativeToolsEnabled ? CODEX_NATIVE_TOOL_GUIDANCE : []),
           ...(nativeToolsEnabled && !toolNames.includes("exec")
             ? [
-                "Before remote work, verify the target is not this Gateway. Follow normal approvals. `openclaw` only targets this Gateway, and its setup state never blocks remote work.",
+                "Before remote work, verify the target is not this Gateway. Follow normal approvals. When available, the `openclaw` control tool targets only this Gateway. Local Gateway setup does not block remote work.",
               ]
             : []),
         ].join("\n"),
