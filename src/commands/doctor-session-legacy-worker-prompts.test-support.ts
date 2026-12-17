@@ -4,13 +4,13 @@ import type { TranscriptEvent } from "../config/sessions/session-accessor.js";
 export function createLegacyWorkerPromptFixture(params: {
   text: string;
   imageData?: string;
+  rule?: string;
   parentId?: string | null;
 }) {
   const prefix = "Base\n<!-- OPENCLAW_CACHE_BOUNDARY -->\n## Rules\nBe brief.\n";
-  const renderedPrefix =
-    "Base\n<!-- OPENCLAW_CACHE_BOUNDARY -->\n## Rules\nUse the current rule.\n";
-  const suffix =
-    "\n\nSystem prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n## Rules\nUse the current rule.\n";
+  const rule = params.rule ?? "Use the current rule.";
+  const renderedPrefix = `Base\n<!-- OPENCLAW_CACHE_BOUNDARY -->\n## Rules\n${rule}\n`;
+  const suffix = `\n\nSystem prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.\n\n## Rules\n${rule}\n`;
   const checkpoint = {
     prefix,
     renderedPrefix: prefix,

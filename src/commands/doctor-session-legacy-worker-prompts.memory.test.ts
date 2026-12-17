@@ -5,6 +5,7 @@ import { zstdCompressSync } from "node:zlib";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as legacyWorkerPromptUpdates from "../config/sessions/legacy-worker-prompt-updates.js";
 import type { SessionColdChunkMetadata } from "../config/sessions/session-accessor.sqlite-archive-types.js";
 import { hashSessionColdChunks } from "../config/sessions/session-cold-storage-chunks.js";
 import { resolveSessionColdArchivePath } from "../config/sessions/session-cold-storage-codec.js";
@@ -24,7 +25,7 @@ const tempDir = useAutoCleanupTempDirTracker((cleanup) => {
   });
 });
 
-it("verifies 320 MiB cold histories and plans cold/hot candidates under a 256 MiB heap", async () => {
+async function verifyMemory(candidateHeavy: boolean) {
   const stateDir = tempDir.make("legacy-worker-memory-");
   const loaderTempDir = tempDir.make("loader-", stateDir);
   const env = mergeProcessEnv([
@@ -66,6 +67,7 @@ it("verifies 320 MiB cold histories and plans cold/hot candidates under a 256 Mi
     let firstSeq = 0;
     let parentId: string | null = null;
     let sha256 = hash("openclaw-transcript-snapshot-v1");
+    let repairedSha256 = sha256;
     const flush = () => {
       if (seq === firstSeq) {
         return;
@@ -91,9 +93,14 @@ it("verifies 320 MiB cold histories and plans cold/hot candidates under a 256 Mi
       firstSeq = seq;
       rawBytes = -1;
     };
-    const append = (event: Record<string, unknown>) => {
+    const append = (event: Record<string, unknown>, repaired = event) => {
       const eventJson = JSON.stringify({ ...event, parentId });
       sha256 = hash(JSON.stringify([sha256, seq, seq, eventJson]));
+      if (candidateHeavy) {
+        repairedSha256 = hash(
+          JSON.stringify([repairedSha256, seq, seq, JSON.stringify({ ...repaired, parentId })]),
+        );
+      }
       if (isCold) {
         lines.push(
           JSON.stringify({ kind: "event", row: { seq, event_json: eventJson, created_at: 1 } }),
@@ -124,7 +131,7 @@ it("verifies 320 MiB cold histories and plans cold/hot candidates under a 256 Mi
       ...baseCheckpoint,
       data: { ...fixture.checkpoint, tools: [{ description: payload }] },
     });
-    if (candidate) {
+    if (candidate && !candidateHeavy) {
       for (const event of legacyTurn) {
         if (!isRecord(event)) {
           throw new Error("Expected a legacy transcript entry");
@@ -133,6 +140,56 @@ it("verifies 320 MiB cold histories and plans cold/hot candidates under a 256 Mi
       }
     }
     for (let index = 0; index < rowsPerSession; index++) {
+      if (candidateHeavy && candidate) {
+        const turn = createLegacyWorkerPromptFixture({
+          text: "Keep the attachment.",
+          imageData: payload,
+          rule: index % 2 === 0 ? "Rule A." : "Rule B.",
+        });
+        const user = {
+          ...turn.user,
+          id: `candidate-${index}`,
+          message: {
+            ...turn.user.message,
+            content: [
+              ...turn.user.message.content,
+              { type: "image", data: "second-image", mimeType: "image/png" },
+            ],
+          },
+        };
+        append(user, { ...user, message: { ...user.message, __openclaw: turn.metadata } });
+        append({
+          type: "message",
+          id: `answer-${index}`,
+          message: {
+            role: "assistant",
+            content: [{ type: "text", text: "OK" }],
+            provider: "provider",
+            model: "model",
+            api: "worker-local-api",
+            stopReason: "stop",
+            idempotencyKey: `worker-commit-${createHash("sha256").update(String(index)).digest("base64url")}`,
+            __openclaw: { runId: `run-${index}` },
+          },
+        });
+        const point = {
+          type: "custom",
+          id: `checkpoint-${index}`,
+          customType: "openclaw.system-prompt",
+          unrelated: { keep: index },
+          data: {
+            ...turn.checkpoint,
+            renderedPrefix: turn.renderedPrefix,
+            restart: false,
+            tools: [{ name: "large-tool", inputSchema: { type: "object", description: payload } }],
+          },
+        };
+        append(point, {
+          ...point,
+          data: { ...point.data, prefix: turn.renderedPrefix, hash: hash(turn.renderedPrefix) },
+        });
+        continue;
+      }
       const role = index % 4 === 0 ? "user" : index % 4 === 2 ? "toolResult" : "assistant";
       append({
         type: "message",
@@ -198,15 +255,19 @@ it("verifies 320 MiB cold histories and plans cold/hot candidates under a 256 Mi
         );
       }
     }
-    return { snapshot: { count: seq, lastSeq: seq - 1, sha256 }, chunks };
+    return {
+      snapshot: { count: seq, lastSeq: seq - 1, sha256 },
+      repairedSnapshot: { count: seq, lastSeq: seq - 1, sha256: repairedSha256 },
+      chunks,
+    };
   };
   database.db.exec("BEGIN");
-  const unaffected = seed("unaffected", true, false);
+  const unaffected = candidateHeavy ? undefined : seed("unaffected", true, false);
   const cold = seed("cold", true, true);
   const hot = seed("hot", false, true);
   database.db.exec("COMMIT");
   const databasePath = database.path;
-  const lastChunk = unaffected.chunks.at(-1);
+  const lastChunk = (unaffected ?? cold).chunks.at(-1);
   if (!lastChunk) {
     throw new Error("Missing cold chunk");
   }
@@ -219,19 +280,72 @@ it("verifies 320 MiB cold histories and plans cold/hot candidates under a 256 Mi
     import fs from "node:fs";
     import { openNodeSqliteDatabase } from "./src/infra/node-sqlite.ts";
     import { ReadOnlySqliteTranscriptReader } from "./src/commands/doctor-session-sqlite-transcript-readers.ts";
+    import * as coldReads from "./src/config/sessions/session-cold-storage-read.worker.ts";
     import { isLegacyWorkerPromptUpdateCandidate as candidate, planLegacyWorkerPromptUpdates as planner }
       from "./src/config/sessions/legacy-worker-prompt-updates.ts";
     const database = openNodeSqliteDatabase(${JSON.stringify(databasePath)}, { readOnly: true });
     try {
       const reader = new ReadOnlySqliteTranscriptReader(database, ${JSON.stringify(databasePath)});
-      const unaffected = reader.userPromptRepairSnapshot("unaffected", candidate, planner);
-      const cold = reader.userPromptRepairSnapshot("cold", candidate, planner);
-      const hot = reader.userPromptRepairSnapshot("hot", candidate, planner);
-      assert.equal(reader.userPromptRepairSnapshot("cold", candidate, () => ({})).ok, false);
+      const snapshot = typeof coldReads.readLegacyWorkerPromptRepairSnapshot === "function"
+        ? (sessionId, planner) => coldReads.readLegacyWorkerPromptRepairSnapshot(
+            database, sessionId, ${JSON.stringify(databasePath)}, candidate, planner,
+          )
+        : (sessionId, planner) => reader.userPromptRepairSnapshot(sessionId, candidate, planner);
+      const unaffected = ${candidateHeavy} ? undefined : snapshot("unaffected", planner);
+      const cold = snapshot("cold", planner);
+      const hot = snapshot("hot", planner);
+      assert.equal(snapshot("cold", () => ({})).ok, false);
+      const archive = fs.readFileSync(${JSON.stringify(corruptPath)});
       fs.appendFileSync(${JSON.stringify(corruptPath)}, "corrupted tail");
-      assert.equal(reader.userPromptRepairSnapshot("unaffected", candidate, planner).ok, false);
-      process.stdout.write(JSON.stringify({ unaffected, cold, hot }));
+      assert.equal(snapshot(${JSON.stringify(candidateHeavy ? "cold" : "unaffected")}, planner).ok, false);
+      if (${candidateHeavy}) {
+        assert.equal(database.prepare("SELECT COUNT(*) AS n FROM transcript_events WHERE session_id = 'cold'").get().n, 0);
+        fs.writeFileSync(${JSON.stringify(corruptPath)}, archive);
+        assert.equal(cold.ok, true);
+        assert.equal(hot.ok, true);
+        assert.equal(cold.plan.updates.length, ${2 * rowsPerSession});
+        assert.equal(hot.plan.updates.length, ${2 * rowsPerSession});
+        assert.equal(cold.plan.preservedIntervals, 0);
+        assert.equal(hot.plan.preservedIntervals, 0);
+        assert.deepEqual(cold.snapshot, ${JSON.stringify(cold.snapshot)});
+        assert.deepEqual(hot.snapshot, ${JSON.stringify(hot.snapshot)});
+      } else {
+        process.stdout.write(JSON.stringify({ unaffected, cold, hot }));
+      }
     } finally { database.close(); }
+    if (${candidateHeavy}) {
+      const { repairSessionLegacyWorkerPrompts } = await import("./src/commands/doctor-session-legacy-worker-prompts.ts");
+      const { setRuntimeConfigSnapshot } = await import("./src/config/runtime-snapshot.ts");
+      const { openOpenClawAgentDatabase } = await import("./src/state/openclaw-agent-db.ts");
+      const { readTranscriptEventRowsDigest } = await import("./src/config/sessions/session-accessor.sqlite-read.ts");
+      const { readTranscriptGenerationInTransaction } = await import("./src/config/sessions/session-accessor.sqlite-transcript-state.ts");
+      const { closeOpenClawAgentDatabasesAsync } = await import("./src/state/openclaw-agent-db-lifecycle.ts");
+      const { closeOpenClawStateDatabaseAsync } = await import("./src/state/openclaw-state-db.ts");
+      const cfg = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+      setRuntimeConfigSnapshot(cfg);
+      try {
+        const result = await repairSessionLegacyWorkerPrompts({ cfg, env: process.env, shouldRepair: true });
+        assert.equal(result.failed, false);
+        assert.deepEqual(result.warnings, []);
+        assert.equal(result.foundSessions, 2);
+        assert.equal(result.foundEvents, ${4 * rowsPerSession});
+        const owner = openOpenClawAgentDatabase({ agentId: "main", env: process.env });
+        const snapshots = ["cold", "hot"].map((sessionId) => readTranscriptEventRowsDigest(owner, sessionId));
+        assert.deepEqual(snapshots, ${JSON.stringify([cold.repairedSnapshot, hot.repairedSnapshot])});
+        const generations = ["cold", "hot"].map((sessionId) => readTranscriptGenerationInTransaction(owner, sessionId));
+        assert.ok(generations.every(Boolean));
+        const repeated = await repairSessionLegacyWorkerPrompts({ cfg, env: process.env, shouldRepair: true });
+        assert.equal(repeated.failed, false);
+        assert.equal(repeated.foundEvents, 0);
+        assert.deepEqual(repeated.warnings, []);
+        assert.deepEqual(["cold", "hot"].map((sessionId) => readTranscriptEventRowsDigest(owner, sessionId)), snapshots);
+        assert.deepEqual(["cold", "hot"].map((sessionId) => readTranscriptGenerationInTransaction(owner, sessionId)), generations);
+        process.stdout.write(JSON.stringify({ foundEvents: result.foundEvents, snapshots, repeated: repeated.pending }));
+      } finally {
+        await closeOpenClawAgentDatabasesAsync();
+        await closeOpenClawStateDatabaseAsync();
+      }
+    }
   `,
     {
       execArgv: ["--max-old-space-size=256"],
@@ -243,6 +357,14 @@ it("verifies 320 MiB cold histories and plans cold/hot candidates under a 256 Mi
   );
   expect(result.status, result.stderr).toBe(0);
   const planned = JSON.parse(result.stdout);
+  if (candidateHeavy) {
+    expect(planned).toEqual({
+      foundEvents: 4 * rowsPerSession,
+      snapshots: [cold.repairedSnapshot, hot.repairedSnapshot],
+      repeated: "none",
+    });
+    return;
+  }
   expect(planned.unaffected).toMatchObject({
     ok: true,
     cold: true,
@@ -259,10 +381,17 @@ it("verifies 320 MiB cold histories and plans cold/hot candidates under a 256 Mi
     });
     expect(planned[name].plan.preservedIntervals).toBe(0);
     expect(
-      planned[name].plan.updates.map((row: { seq: number; eventJson: string }) => ({
-        seq: row.seq,
-        event: JSON.parse(row.eventJson),
-      })),
+      planned[name].plan.updates.map(
+        (update: legacyWorkerPromptUpdates.LegacyWorkerPromptUpdate) => ({
+          seq: update.seq,
+          event: JSON.parse(
+            legacyWorkerPromptUpdates.applyLegacyWorkerPromptUpdate(
+              structuredClone(fixture.events[update.seq]),
+              update,
+            ),
+          ),
+        }),
+      ),
     ).toEqual([
       {
         seq: 1,
@@ -289,4 +418,10 @@ it("verifies 320 MiB cold histories and plans cold/hot candidates under a 256 Mi
       },
     ]);
   }
-}, 150_000);
+}
+
+it.each([false, true])(
+  "verifies 320 MiB histories under a 256 MiB heap (candidate-heavy apply: %s)",
+  verifyMemory,
+  150_000,
+);

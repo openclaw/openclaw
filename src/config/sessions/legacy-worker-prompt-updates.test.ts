@@ -1,11 +1,15 @@
 import { createHash } from "node:crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
-import {
+import * as legacyWorkerPromptUpdates from "./legacy-worker-prompt-updates.js";
+
+type LegacyWorkerPromptUpdateRow = legacyWorkerPromptUpdates.LegacyWorkerPromptUpdateRow;
+
+const {
+  applyLegacyWorkerPromptUpdate,
   isLegacyWorkerPromptUpdateCandidate,
   planLegacyWorkerPromptUpdates,
-  type LegacyWorkerPromptUpdateRow,
-} from "./legacy-worker-prompt-updates.js";
+} = legacyWorkerPromptUpdates;
 
 const header =
   "System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.";
@@ -160,11 +164,13 @@ it("repairs completed legacy deltas once while preserving authored text, hook te
     const original = rows.map((row) => row.eventJson);
     const planned = planLegacyWorkerPromptUpdates(rows.toReversed());
     expect(planned.preservedIntervals).toBe(0);
-    const updates = new Map(planned.updates.map((row) => [row.seq, row.eventJson]));
-    const repaired = rows.map((row) => ({
-      ...row,
-      eventJson: updates.get(row.seq) ?? row.eventJson,
-    }));
+    const updates = new Map(planned.updates.map((update) => [update.seq, update]));
+    const repaired = rows.map((row) => {
+      const update = updates.get(row.seq);
+      return update
+        ? { ...row, eventJson: applyLegacyWorkerPromptUpdate(JSON.parse(row.eventJson), update) }
+        : row;
+    });
     expect(planned.updates).toHaveLength(4);
     for (const [id, remainder] of [
       ["a", undefined],
@@ -313,3 +319,130 @@ it("fully consumes a single-use source before preserving malformed input", () =>
     expect(drained).toBe(true);
   }
 });
+
+it("reports unsupported projections in canonical-only series, including mixed histories", () => {
+  for (const projection of [
+    { version: 2, text: "Hook instructions" },
+    { version: 1, text: null },
+    { version: 1, text: "Hook instructions", extra: true },
+  ]) {
+    const rows = fixture();
+    const first = rows.find(
+      (row) => record(JSON.parse(row.eventJson)).id === "initial-checkpoint",
+    )!;
+    const canonical = [
+      { ...first, eventJson: JSON.stringify({ ...JSON.parse(first.eventJson), parentId: null }) },
+      {
+        seq: 99,
+        eventJson: JSON.stringify({
+          type: "message",
+          id: "unknown-projection",
+          parentId: "initial-checkpoint",
+          message: {
+            role: "user",
+            content: "Keep me",
+            __openclaw: { modelPromptProjection: projection },
+          },
+        }),
+      },
+    ];
+    const mixed = [
+      ...rewrite(rows, "b", (event) => {
+        record(record(record(event.message)["__openclaw"]).modelPromptProjection).text =
+          `Reply OK${updateB}`;
+      }),
+      {
+        seq: 98,
+        eventJson: JSON.stringify({
+          ...JSON.parse(first.eventJson),
+          id: "canonical-restart",
+          parentId: "b-checkpoint",
+        }),
+      },
+      ...rewrite(canonical.slice(1), "unknown-projection", (event) => {
+        event.parentId = "canonical-restart";
+      }),
+    ];
+    for (const [history, updateCount] of [
+      [canonical, 0],
+      [mixed, 4],
+    ] as const) {
+      const original = history.map((row) => row.eventJson);
+      const planned = planLegacyWorkerPromptUpdates(history);
+      expect(planned.updates).toHaveLength(updateCount);
+      expect(planned.updates.some((update) => update.seq >= 98)).toBe(false);
+      expect(planned.preservedIntervals).toBeGreaterThan(0);
+      expect(history.map((row) => row.eventJson)).toEqual(original);
+    }
+  }
+});
+
+it.each([
+  {
+    name: "adjacent cache and relocatable markers",
+    previous: "Base\n## Rules\nOld.\n",
+    current:
+      "Base\n<!-- OPENCLAW_CACHE_BOUNDARY -->\n## Rules\n<!-- OPENCLAW-RELOCATABLE-BOUNDARY -->New.<!-- /OPENCLAW-RELOCATABLE-BOUNDARY -->\n",
+    delta: "## Rules\nNew.\n",
+  },
+  {
+    name: "section reorder",
+    previous: "## One\nA\n## Two\nB\n",
+    current: "## Two\nB\n## One\nA\n",
+    delta:
+      "Section order changed. The complete current system prompt below replaces all earlier sections and their order.\n\n## Two\nB\n## One\nA\n",
+  },
+  {
+    name: "removed section",
+    previous: "## One\nA\n## Two\nB\n",
+    current: "## One\nA\n",
+    delta: "## Two\n(removed)",
+  },
+  {
+    name: "duplicate headings",
+    previous: "## Rules\nA\n## Rules\nB\n",
+    current: "## Rules\nA\n## Rules\nC\n",
+    delta: "## Rules\nA\n## Rules\nC\n",
+  },
+])(
+  "matches the published delta for $name without stripping the saved prefix",
+  ({ previous, current, delta }) => {
+    let rows = fixture();
+    const afterA = rows.findIndex((row) => record(JSON.parse(row.eventJson)).id === "a-checkpoint");
+    rows = rows.slice(0, afterA + 1);
+    for (const [id, renderedPrefix] of [
+      ["initial-checkpoint", previous],
+      ["a-checkpoint", current],
+    ] as const) {
+      rows = rewrite(rows, id, (event) => {
+        Object.assign(record(event.data), {
+          prefix: previous,
+          renderedPrefix,
+          hash: hash(previous),
+        });
+      });
+    }
+    rows = rewrite(rows, "a", (event) => {
+      record(record(record(event.message)["__openclaw"]).modelPromptProjection).text =
+        `Reply OK\n\n${header}\n\n${delta}`;
+    });
+    const planned = planLegacyWorkerPromptUpdates(rows);
+    expect(planned.preservedIntervals).toBe(0);
+    expect(planned.updates).toHaveLength(2);
+    const repaired = rows.map((row) => {
+      const update = planned.updates.find((entry) => entry.seq === row.seq);
+      return update
+        ? { ...row, eventJson: applyLegacyWorkerPromptUpdate(JSON.parse(row.eventJson), update) }
+        : row;
+    });
+    expect(
+      record(record(byId(repaired, "a").message)["__openclaw"]).modelPromptProjection,
+    ).toBeUndefined();
+    expect(byId(repaired, "a-checkpoint").data).toEqual({
+      ...record(byId(rows, "a-checkpoint").data),
+      prefix: current,
+      hash: hash(current),
+    });
+    expect(planLegacyWorkerPromptUpdates(repaired)).toEqual({ updates: [], preservedIntervals: 0 });
+  },
+);

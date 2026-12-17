@@ -1,6 +1,8 @@
 import { createHash } from "node:crypto";
 import type { DatabaseSync, StatementSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import type { planLegacyWorkerPromptUpdates } from "../config/sessions/legacy-worker-prompt-updates.js";
+import type { SqliteArchiveOneShotWorkerData } from "../config/sessions/session-accessor.sqlite-archive-types.js";
 import {
   appendSqliteTranscriptSnapshotDigestRow,
   createEmptySqliteTranscriptSnapshotDigest,
@@ -8,13 +10,12 @@ import {
   type SqliteTranscriptStorageRow,
 } from "../config/sessions/session-accessor.sqlite-read.js";
 import { getSessionKysely } from "../config/sessions/session-accessor.sqlite-scope.js";
-import { iterateSessionColdRecords } from "../config/sessions/session-cold-storage-chunks.js";
-import { readSessionColdTranscript } from "../config/sessions/session-cold-storage-state.js";
 import {
   readTranscriptPayload,
   transcriptEventJsonSql,
 } from "../config/sessions/transcript-payload.js";
 import { executeSqliteQuerySync, iterateSqliteQuerySync } from "../infra/kysely-sync.js";
+import { resolveSqliteInspectionSignal } from "../infra/sqlite-readonly-worker-context.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 
 type TranscriptSnapshotDigest = SqliteTranscriptSnapshotDigest;
@@ -222,117 +223,42 @@ export class ReadOnlySqliteTranscriptReader {
     }
   }
 
-  userPromptRepairSnapshot<Plan>(
-    sessionId: string,
-    isCandidate: (event: unknown) => boolean,
-    planner: (rows: Iterable<Pick<SqliteTranscriptStorageRow, "eventJson" | "seq">>) => Plan,
-  ):
+  async userPromptRepairSnapshot(sessionId: string): Promise<
     | {
         ok: true;
         snapshot: TranscriptSnapshotDigest;
-        plan: Plan;
+        plan: ReturnType<typeof planLegacyWorkerPromptUpdates>;
         cold: boolean;
       }
-    | { ok: false; error: unknown } {
-    let iterator: ReturnType<StatementSync["iterate"]> | undefined;
+    | { ok: false; error: unknown }
+  > {
     try {
-      const archive = tableExists(this.database, "session_transcript_cold_archives")
-        ? readSessionColdTranscript(this.database, sessionId)
-        : undefined;
-      const database = this.database;
-      const storePath = archive ? (this.sourceStorePath ?? database.location()) : undefined;
-      if (archive?.storage === "file" && !storePath) {
-        throw new Error("Cold transcript source path is unavailable");
+      const snapshotPath = this.database.location();
+      if (!snapshotPath) {
+        throw new Error("Transcript inspection requires a file-backed snapshot");
       }
-      const coldRows = function* () {
-        if (archive) {
-          for (const record of iterateSessionColdRecords(database, storePath ?? "", archive)) {
-            if (record.kind === "event") {
-              yield { eventJson: record.row.event_json, seq: record.row.seq };
-            }
-          }
-        }
-      };
-      let candidateFound = false;
-      if (archive) {
-        for (const row of coldRows()) {
-          if (isCandidate(JSON.parse(row.eventJson))) {
-            candidateFound = true;
-            break;
-          }
-        }
-      } else {
-        this.labelDetection ??= database.prepare(this.labelDetectionSql);
-        iterator = this.labelDetection.iterate(sessionId);
-        for (const row of iterator) {
-          if (typeof row.seq !== "number") {
-            throw new Error("Transcript row is unavailable");
-          }
-          let eventJson = row.event_json;
-          if (typeof eventJson !== "string") {
-            if (typeof row.navigation_json === "string") {
-              const { navigation }: { navigation: unknown } = JSON.parse(row.navigation_json);
-              if (
-                isRecord(navigation) &&
-                (navigation.type !== "message" ||
-                  (isRecord(navigation.message) && navigation.message.role !== "user"))
-              ) {
-                continue;
-              }
-            }
-            this.labelCandidate ??= database.prepare(
-              `SELECT ${this.eventJsonSql} AS event_json FROM transcript_events WHERE session_id = ? AND seq = ?`,
-            );
-            eventJson = this.labelCandidate.get(sessionId, row.seq)?.event_json;
-          }
-          if (typeof eventJson !== "string") {
-            throw new Error("Transcript payload is unavailable");
-          }
-          if (isCandidate(JSON.parse(eventJson))) {
-            candidateFound = true;
-            break;
-          }
-        }
+      const { runSqliteTranscriptArchiveWorkerOperation } =
+        await import("../config/sessions/session-accessor.sqlite-archive.js");
+      const results = await runSqliteTranscriptArchiveWorkerOperation<
+        Awaited<ReturnType<ReadOnlySqliteTranscriptReader["userPromptRepairSnapshot"]>>
+      >({
+        expectedMessageType: "done",
+        signal: resolveSqliteInspectionSignal(),
+        nativeLocations: [snapshotPath],
+        workerData: {
+          type: "sqlite-transcript-archive-v2",
+          operation: "legacy-worker-prompt-snapshot",
+          snapshotPath,
+          sourceStorePath: this.sourceStorePath ?? snapshotPath,
+          sessionId,
+        } satisfies SqliteArchiveOneShotWorkerData,
+      });
+      const [result] = results;
+      if (results.length !== 1 || !result) {
+        throw new Error("Transcript inspection returned no snapshot");
       }
-      let snapshot = createEmptySqliteTranscriptSnapshotDigest();
-      if (!candidateFound) {
-        return { ok: true, snapshot, plan: planner([]), cold: Boolean(archive) };
-      }
-      if (!archive) {
-        this.labelSnapshot ??= database.prepare(this.labelRowsSql);
-        iterator = this.labelSnapshot.iterate(sessionId);
-      }
-      const hotRows = function* () {
-        if (iterator) {
-          for (const row of iterator) {
-            if (typeof row.event_json !== "string" || typeof row.seq !== "number") {
-              throw new Error("Transcript row is unavailable");
-            }
-            yield { eventJson: row.event_json, seq: row.seq };
-          }
-        }
-      };
-      let complete = false;
-      const verifiedRows = function* () {
-        for (const row of archive ? coldRows() : hotRows()) {
-          JSON.parse(row.eventJson);
-          snapshot = appendSqliteTranscriptSnapshotDigestRow(snapshot, row);
-          yield row;
-        }
-        complete = true;
-      };
-      const rows = verifiedRows();
-      try {
-        const plan = planner(rows);
-        if (!complete) {
-          throw new Error("Transcript planner did not consume the complete history");
-        }
-        return { ok: true, snapshot, plan, cold: Boolean(archive) };
-      } finally {
-        rows.return();
-      }
+      return result;
     } catch {
-      resetReadIterator(iterator);
       return { ok: false, error: new Error("Transcript contains unreadable or malformed rows") };
     }
   }

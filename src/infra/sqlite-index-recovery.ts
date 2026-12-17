@@ -2,7 +2,6 @@ import fs from "node:fs";
 import asyncFs from "node:fs/promises";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { embedSessionColdArchivesInSnapshot } from "../config/sessions/session-cold-storage-backup.js";
 import {
   requireDirectorySync,
   sha256File,
@@ -41,7 +40,7 @@ export async function backupDoctorSqliteRepair(
     | "media-persistence"
     | "cold-navigation"
     | "transcript-directives",
-  options?: { includeColdArchives?: boolean },
+  options?: { prepareSnapshot?: (database: DatabaseSync) => Promise<void> },
 ): Promise<string> {
   const signal = resolveSqliteInspectionSignal();
   const prepared = await prepareSqliteReadOnlyLocation(pathname, {
@@ -55,10 +54,10 @@ export async function backupDoctorSqliteRepair(
       stagingRoot: path.dirname(sourceLocation),
       signal,
     });
-    if (options?.includeColdArchives) {
+    if (options?.prepareSnapshot) {
       const snapshot = openNodeSqliteDatabase(location);
       try {
-        await embedSessionColdArchivesInSnapshot({ database: snapshot, sourceStorePath: pathname });
+        await options.prepareSnapshot(snapshot);
         configureSqliteSnapshotPragmas(snapshot);
       } finally {
         snapshot.close();

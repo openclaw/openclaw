@@ -16,6 +16,7 @@ import {
   runOpenClawAgentWriteTransaction,
 } from "../state/openclaw-agent-db.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { repairSessionLegacyWorkerPrompts } from "./doctor-session-legacy-worker-prompts.js";
 import { createLegacyWorkerPromptFixture } from "./doctor-session-legacy-worker-prompts.test-support.js";
 import { planDoctorStartupMigrations } from "./doctor-startup-migrations.js";
 
@@ -110,6 +111,72 @@ it("repairs saved worker instructions through startup with a backup and a fresh 
       expect(readTranscriptEventRows(database, scope.sessionId)).toEqual(repaired);
       expect(history().snapshot.generation).toBe(after.snapshot.generation);
       expect(backups()).toHaveLength(1);
+    },
+  );
+});
+
+it("reports unsupported canonical-only projections without modifying data or failing startup", async () => {
+  await withOpenClawTestState(
+    { label: "legacy-worker-unknown", layout: "state-only" },
+    async (state) => {
+      const cfg = { agents: { entries: { main: {} } }, plugins: { enabled: false } };
+      setRuntimeConfigSnapshot(cfg);
+      const scope = {
+        agentId: "main",
+        sessionId: "unknown",
+        sessionKey: "agent:main:unknown",
+        env: state.env,
+      };
+      const database = openOpenClawAgentDatabase(scope);
+      const fixture = createLegacyWorkerPromptFixture({ text: "Keep this message" });
+      const projections = [
+        { version: 2, text: "Hook instructions" },
+        { version: 1, text: null },
+      ];
+      runOpenClawAgentWriteTransaction(
+        (writer) =>
+          appendTranscriptEventsInTransaction(writer, scope, [
+            fixture.events[0]!,
+            ...projections.map((projection, index) => ({
+              ...fixture.user,
+              id: `unknown-${index}`,
+              parentId: index === 0 ? "base-checkpoint" : `unknown-${index - 1}`,
+              message: {
+                ...fixture.user.message,
+                __openclaw: { ...fixture.metadata, modelPromptProjection: projection },
+              },
+            })),
+          ]),
+        scope,
+      );
+      await waitForSessionTranscriptIndexReconcile(scope);
+      const original = readTranscriptEventRows(database, scope.sessionId);
+      const plans = await withArtifactPreservingStateReads(() =>
+        planDoctorStartupMigrations({ cfg, env: state.env }),
+      );
+      expect(plans.find((plan) => plan.id === "session-legacy-worker-prompts")?.pending).toBe(
+        "undecidable",
+      );
+      for (const shouldRepair of [false, true, true]) {
+        const result = await repairSessionLegacyWorkerPrompts({
+          cfg,
+          env: state.env,
+          shouldRepair,
+        });
+        expect(result).toMatchObject({
+          pending: "undecidable",
+          foundEvents: 0,
+          failed: false,
+          changes: [],
+        });
+        expect(result.warnings).toHaveLength(1);
+        expect(readTranscriptEventRows(database, scope.sessionId)).toEqual(original);
+      }
+      expect(
+        fs
+          .readdirSync(path.dirname(database.path))
+          .filter((name) => name.startsWith("openclaw-transcript-directives-recovery-")),
+      ).toEqual([]);
     },
   );
 });

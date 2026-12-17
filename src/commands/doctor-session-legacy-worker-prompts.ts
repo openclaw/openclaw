@@ -1,10 +1,11 @@
 import { note } from "../../packages/terminal-core/src/note.js";
+import { applyLegacyWorkerPromptUpdate } from "../config/sessions/legacy-worker-prompt-updates.js";
 import {
-  isLegacyWorkerPromptUpdateCandidate,
-  planLegacyWorkerPromptUpdates,
-} from "../config/sessions/legacy-worker-prompt-updates.js";
-import { assertSqliteTranscriptDigestUnchanged } from "../config/sessions/session-accessor.sqlite-read.js";
+  assertSqliteTranscriptDigestUnchanged,
+  readTranscriptEventAtSeqInTransaction,
+} from "../config/sessions/session-accessor.sqlite-read.js";
 import { updateSqliteTranscriptEventJsonInTransaction } from "../config/sessions/session-accessor.sqlite-transcript-store.js";
+import { embedSessionColdArchivesInSnapshot } from "../config/sessions/session-cold-storage-backup.js";
 import { restoreSessionColdTranscript } from "../config/sessions/session-cold-storage.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ExistingAgentDatabaseTarget } from "../infra/session-sqlite-migration-readers.js";
@@ -12,7 +13,6 @@ import { backupDoctorSqliteRepair } from "../infra/sqlite-index-recovery.js";
 import { runOpenClawAgentWriteTransaction } from "../state/openclaw-agent-db.js";
 import { VERSION, resolveRuntimeServiceBuildId, resolveRuntimeServiceCommit } from "../version.js";
 import type { DoctorMaintenancePending } from "./doctor-maintenance-pending.js";
-import type { ReadOnlySqliteTranscriptReader } from "./doctor-session-sqlite-transcript-readers.js";
 import { scanDoctorSessionTranscripts } from "./doctor-session-transcript-scan.js";
 import { countLabel } from "./doctor-state-integrity-format.js";
 
@@ -48,15 +48,6 @@ function scanParams(params: LegacyWorkerPromptRepairParams) {
   };
 }
 
-function planRepair(reader: ReadOnlySqliteTranscriptReader, sessionId: string) {
-  const result = reader.userPromptRepairSnapshot(
-    sessionId,
-    isLegacyWorkerPromptUpdateCandidate,
-    planLegacyWorkerPromptUpdates,
-  );
-  return result.ok ? { ...result, ...result.plan } : result;
-}
-
 export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromptRepairParams) {
   const changes: string[] = [];
   const warnings: string[] = [];
@@ -78,14 +69,15 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
       },
     },
     async ({ reader, sessionId, target, databaseOptions, reportError }) => {
-      const plan = planRepair(reader, sessionId);
-      if (!plan.ok) {
+      const result = await reader.userPromptRepairSnapshot(sessionId);
+      if (!result.ok) {
         reportError(
           `Failed to read saved history for session ${sessionId} (${target.agentId})`,
-          plan.error,
+          result.error,
         );
         return false;
       }
+      const { plan, snapshot, cold } = result;
       preservedIntervals += plan.preservedIntervals;
       if (plan.updates.length === 0) {
         return plan.preservedIntervals === 0;
@@ -101,13 +93,17 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
             target.sqlitePath,
             "transcript-directives",
             {
-              includeColdArchives: true,
+              prepareSnapshot: (database) =>
+                embedSessionColdArchivesInSnapshot({
+                  database,
+                  sourceStorePath: target.sqlitePath,
+                }),
             },
           );
           backedUp.add(target.sqlitePath);
           changes.push(`Saved pre-repair SQLite backup: ${backup}`);
         }
-        if (plan.cold) {
+        if (cold) {
           await restoreSessionColdTranscript({
             agentId: target.agentId,
             storePath: target.storePath,
@@ -117,8 +113,17 @@ export async function repairSessionLegacyWorkerPrompts(params: LegacyWorkerPromp
         }
         runOpenClawAgentWriteTransaction(
           (database) => {
-            assertSqliteTranscriptDigestUnchanged(database, sessionId, plan.snapshot);
-            updateSqliteTranscriptEventJsonInTransaction(database, sessionId, plan.updates);
+            assertSqliteTranscriptDigestUnchanged(database, sessionId, snapshot);
+            function* repairedRows() {
+              for (const update of plan.updates) {
+                const row = readTranscriptEventAtSeqInTransaction(database, sessionId, update.seq);
+                yield {
+                  seq: update.seq,
+                  eventJson: applyLegacyWorkerPromptUpdate(row?.event, update),
+                };
+              }
+            }
+            updateSqliteTranscriptEventJsonInTransaction(database, sessionId, repairedRows());
           },
           databaseOptions,
           {

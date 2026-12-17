@@ -527,43 +527,114 @@ it.each([
   },
 );
 
-it("avoids duplicate FTS invalidation for maintenance text repair and preserves recency", async () => {
-  await withRewriteFixture(({ db, scope, snapshot }) => {
+it.each([false, true])(
+  "publishes maintenance text repair once and preserves recency (lazy: %s)",
+  async (lazy) => {
+    await withRewriteFixture(({ db, scope, snapshot, owner }) => {
+      const before = snapshot();
+      const updates = [
+        {
+          seq: 2,
+          eventJson: JSON.stringify(rewriteMessage(2, { content: "repaired answer" })),
+        },
+        {
+          seq: 1,
+          eventJson: JSON.stringify(rewriteMessage(1, { content: "repaired" })),
+        },
+      ] as const;
+      using work = observeSql(db, ["deletes"], (sql) =>
+        /^delete from ["`]?session_transcript_fts_rows["`]? /i.test(sql) ? "deletes" : null,
+      );
+      let closed = false;
+      function* rows() {
+        try {
+          yield updates[0];
+          expect(readTranscriptEventAtSeqInTransaction(owner, scope.sessionId, 2)?.event).toEqual(
+            JSON.parse(updates[0].eventJson),
+          );
+          expect(readTranscriptGenerationInTransaction(owner, scope.sessionId)).toBe(
+            before.generation,
+          );
+          expect(readTranscriptMutationStateInTransaction(owner, scope.sessionId).updatedAt).toBe(
+            before.updatedAt,
+          );
+          yield updates[1];
+        } finally {
+          closed = true;
+        }
+      }
+      runOpenClawAgentWriteTransaction(
+        (database) =>
+          updateSqliteTranscriptEventJsonInTransaction(
+            database,
+            scope.sessionId,
+            lazy ? rows() : updates,
+          ),
+        scope,
+      );
+      expect(closed).toBe(lazy);
+      const after = snapshot();
+      expect(after.updatedAt).toBe(before.updatedAt! + 1);
+      expect(after.raw).toEqual([
+        before.raw[0],
+        { ...before.raw[1], event_json: updates[1].eventJson },
+        { ...before.raw[2], event_json: updates[0].eventJson },
+      ]);
+      expect(after.identities).toEqual(before.identities);
+      expect(after.generation).not.toBe(before.generation);
+      expect(
+        db.prepare("SELECT text FROM session_transcript_fts WHERE message_id = 'user'").get()?.text,
+      ).toBe("repaired");
+      expect(
+        db.prepare("SELECT text FROM session_transcript_fts WHERE message_id = 'answer'").get()
+          ?.text,
+      ).toBe("repaired answer");
+      expect(work.counts.deletes).toBeLessThanOrEqual(1);
+    });
+  },
+);
+
+it("keeps empty lazy repair a no-op and rolls back failed iteration or writes", async () => {
+  await withRewriteFixture(({ db, owner, scope, snapshot }) => {
     const before = snapshot();
-    const updates = [
-      {
-        seq: 2,
-        eventJson: JSON.stringify(rewriteMessage(2, { content: "repaired answer" })),
-      },
-      {
-        seq: 1,
-        eventJson: JSON.stringify(rewriteMessage(1, { content: "repaired" })),
-      },
-    ] as const;
-    using work = observeSql(db, ["deletes"], (sql) =>
-      /^delete from ["`]?session_transcript_fts_rows["`]? /i.test(sql) ? "deletes" : null,
-    );
     runOpenClawAgentWriteTransaction(
       (database) =>
-        updateSqliteTranscriptEventJsonInTransaction(database, scope.sessionId, updates),
+        updateSqliteTranscriptEventJsonInTransaction(database, scope.sessionId, [].values()),
       scope,
     );
-    const after = snapshot();
-    expect(after.updatedAt).toBe(before.updatedAt! + 1);
-    expect(after.raw).toEqual([
-      before.raw[0],
-      { ...before.raw[1], event_json: updates[1].eventJson },
-      { ...before.raw[2], event_json: updates[0].eventJson },
-    ]);
-    expect(after.identities).toEqual(before.identities);
-    expect(after.generation).not.toBe(before.generation);
-    expect(
-      db.prepare("SELECT text FROM session_transcript_fts WHERE message_id = 'user'").get()?.text,
-    ).toBe("repaired");
-    expect(
-      db.prepare("SELECT text FROM session_transcript_fts WHERE message_id = 'answer'").get()?.text,
-    ).toBe("repaired answer");
-    expect(work.counts.deletes).toBeLessThanOrEqual(1);
+    expect(snapshot()).toEqual(before);
+    for (const failure of ["iterator", "write"]) {
+      let closed = false;
+      function* rows() {
+        try {
+          yield { seq: 1, eventJson: JSON.stringify(rewriteMessage(1, { content: "temporary" })) };
+          expect(readTranscriptEventAtSeqInTransaction(owner, scope.sessionId, 1)?.event).toEqual(
+            rewriteMessage(1, { content: "temporary" }),
+          );
+          if (failure === "iterator") {
+            throw new Error("Interrupted repair source");
+          }
+          yield { seq: 2, eventJson: JSON.stringify(rewriteMessage(2, { content: "refused" })) };
+        } finally {
+          closed = true;
+        }
+      }
+      db.exec(`CREATE TEMP TRIGGER refuse_repair BEFORE UPDATE ON transcript_events
+        WHEN NEW.seq = 2 BEGIN SELECT RAISE(ABORT, 'Refused repair row'); END`);
+      try {
+        expect(() =>
+          runOpenClawAgentWriteTransaction(
+            (database) =>
+              updateSqliteTranscriptEventJsonInTransaction(database, scope.sessionId, rows()),
+            scope,
+          ),
+        ).toThrow(failure === "iterator" ? "Interrupted repair source" : "Refused repair row");
+        expect(closed).toBe(true);
+        expect(snapshot()).toEqual(before);
+      } finally {
+        db.exec("DROP TRIGGER refuse_repair");
+      }
+    }
   });
 });
 

@@ -1,4 +1,5 @@
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import type { DatabaseSync, StatementSync } from "node:sqlite";
+import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { err, ok } from "@openclaw/normalization-core/result";
 import { executeSqliteQueryTakeFirstSync, getNodeSqliteKysely } from "../../infra/kysely-sync.js";
 import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
@@ -10,12 +11,19 @@ import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db-contra
 import { withOpenClawAgentDatabaseReadOnly } from "../../state/openclaw-agent-db-readonly.js";
 import type { DB } from "../../state/openclaw-agent-db.generated.js";
 import type { OpenClawAgentDatabaseOptions } from "../../state/openclaw-agent-db.js";
+import { tableExists, tableHasColumn } from "../../state/openclaw-state-db-schema-helpers.js";
 import type { SessionColdArchive } from "./session-accessor.sqlite-archive-types.js";
 import type {
   TranscriptEvent,
   LatestTranscriptAssistantText,
 } from "./session-accessor.sqlite-contract.js";
 import { readSessionEntryRow } from "./session-accessor.sqlite-entry-read.js";
+import {
+  appendSqliteTranscriptSnapshotDigestRow,
+  createEmptySqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptSnapshotDigest,
+  type SqliteTranscriptStorageRow,
+} from "./session-accessor.sqlite-read.js";
 import type { ResolvedTranscriptReadScope } from "./session-accessor.sqlite-scope.js";
 import {
   hasSessionTranscriptMessageInDatabase,
@@ -23,7 +31,10 @@ import {
   readLatestAssistantMessageEvent,
 } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { resolveTranscriptAppendRefusal } from "./session-accessor.sqlite-transcript-write-guard.js";
-import { readVerifiedSessionColdChunks } from "./session-cold-storage-chunks.js";
+import {
+  iterateSessionColdRecords,
+  readVerifiedSessionColdChunks,
+} from "./session-cold-storage-chunks.js";
 import { decodeSessionColdRecords } from "./session-cold-storage-codec.js";
 import { prepareArchivedSessionDetachment } from "./session-cold-storage-detach-prepare.worker.js";
 import {
@@ -55,6 +66,7 @@ import type {
   SessionTranscriptReportReadResult,
 } from "./session-transcript-worker.types.js";
 import { projectAssistantTranscriptText } from "./transcript-assistant-delivery-read.js";
+import { transcriptEventJsonSql } from "./transcript-payload-read.js";
 
 export function readSessionColdStorageInventoryInWorker(
   options: OpenClawAgentDatabaseOptions,
@@ -408,4 +420,129 @@ export function findSessionTranscriptEventInWorker(
       );
     },
   );
+}
+
+export function readLegacyWorkerPromptRepairSnapshot<Plan>(
+  database: DatabaseSync,
+  sessionId: string,
+  sourceStorePath: string | undefined,
+  isCandidate: (event: unknown) => boolean,
+  planner: (rows: Iterable<Pick<SqliteTranscriptStorageRow, "eventJson" | "seq">>) => Plan,
+):
+  | {
+      ok: true;
+      snapshot: SqliteTranscriptSnapshotDigest;
+      plan: Plan;
+      cold: boolean;
+    }
+  | { ok: false; error: unknown } {
+  let iterator: ReturnType<StatementSync["iterate"]> | undefined;
+  try {
+    const compressed = tableHasColumn(database, "transcript_events", "event_zstd");
+    const eventJsonSql = compressed
+      ? transcriptEventJsonSql(database).compile(getNodeSqliteKysely<DB>(database)).sql
+      : "event_json";
+    const labelRowsSql = `SELECT ${eventJsonSql} AS event_json, seq FROM transcript_events WHERE session_id = ? ORDER BY seq ASC`;
+    const labelDetectionSql = compressed
+      ? "SELECT event_json, navigation_json, seq FROM transcript_events WHERE session_id = ? ORDER BY seq ASC"
+      : labelRowsSql;
+    let labelCandidate: StatementSync | undefined;
+    const archive = tableExists(database, "session_transcript_cold_archives")
+      ? readSessionColdTranscript(database, sessionId)
+      : undefined;
+    const storePath = archive ? (sourceStorePath ?? database.location()) : undefined;
+    if (archive?.storage === "file" && !storePath) {
+      throw new Error("Cold transcript source path is unavailable");
+    }
+    const coldRows = function* () {
+      if (archive) {
+        for (const record of iterateSessionColdRecords(database, storePath ?? "", archive)) {
+          if (record.kind === "event") {
+            yield { eventJson: record.row.event_json, seq: record.row.seq };
+          }
+        }
+      }
+    };
+    let candidateFound = false;
+    if (archive) {
+      for (const row of coldRows()) {
+        if (isCandidate(JSON.parse(row.eventJson))) {
+          candidateFound = true;
+          break;
+        }
+      }
+    } else {
+      iterator = database.prepare(labelDetectionSql).iterate(sessionId);
+      for (const row of iterator) {
+        if (typeof row.seq !== "number") {
+          throw new Error("Transcript row is unavailable");
+        }
+        let eventJson = row.event_json;
+        if (typeof eventJson !== "string") {
+          if (typeof row.navigation_json === "string") {
+            const { navigation }: { navigation: unknown } = JSON.parse(row.navigation_json);
+            if (
+              isRecord(navigation) &&
+              (navigation.type !== "message" ||
+                (isRecord(navigation.message) && navigation.message.role !== "user"))
+            ) {
+              continue;
+            }
+          }
+          labelCandidate ??= database.prepare(
+            `SELECT ${eventJsonSql} AS event_json FROM transcript_events WHERE session_id = ? AND seq = ?`,
+          );
+          eventJson = labelCandidate.get(sessionId, row.seq)?.event_json;
+        }
+        if (typeof eventJson !== "string") {
+          throw new Error("Transcript payload is unavailable");
+        }
+        if (isCandidate(JSON.parse(eventJson))) {
+          candidateFound = true;
+          break;
+        }
+      }
+    }
+    let snapshot = createEmptySqliteTranscriptSnapshotDigest();
+    if (!candidateFound) {
+      return { ok: true, snapshot, plan: planner([]), cold: Boolean(archive) };
+    }
+    if (!archive) {
+      iterator = database.prepare(labelRowsSql).iterate(sessionId);
+    }
+    const hotRows = function* () {
+      if (iterator) {
+        for (const row of iterator) {
+          if (typeof row.event_json !== "string" || typeof row.seq !== "number") {
+            throw new Error("Transcript row is unavailable");
+          }
+          yield { eventJson: row.event_json, seq: row.seq };
+        }
+      }
+    };
+    let complete = false;
+    const verifiedRows = function* () {
+      for (const row of archive ? coldRows() : hotRows()) {
+        JSON.parse(row.eventJson);
+        snapshot = appendSqliteTranscriptSnapshotDigestRow(snapshot, row);
+        yield row;
+      }
+      complete = true;
+    };
+    const rows = verifiedRows();
+    try {
+      const plan = planner(rows);
+      if (!complete) {
+        throw new Error("Transcript planner did not consume the complete history");
+      }
+      return { ok: true, snapshot, plan, cold: Boolean(archive) };
+    } finally {
+      rows.return();
+    }
+  } catch {
+    try {
+      iterator?.return?.();
+    } catch {}
+    return { ok: false, error: new Error("Transcript contains unreadable or malformed rows") };
+  }
 }

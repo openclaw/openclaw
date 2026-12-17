@@ -1,7 +1,11 @@
+import { stripSystemPromptCacheBoundary as stripCacheBoundary } from "@openclaw/ai/internal/shared";
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 
 export type LegacyWorkerPromptUpdateRow = { seq: number; eventJson: string };
+export type LegacyWorkerPromptUpdate =
+  | { seq: number; kind: "projection"; suffixLength: number; remove: boolean }
+  | { seq: number; kind: "checkpoint" };
 
 type Entry = {
   seq: number;
@@ -20,25 +24,13 @@ type Checkpoint = {
   historyBoundaryId: string | null;
 };
 type Repair = {
-  entry: Entry;
-  message: Record<string, unknown>;
-  remainder: string;
-  canonical: string;
+  update: Extract<LegacyWorkerPromptUpdate, { kind: "projection" }>;
+  ambiguousHook: boolean;
 };
 
 const UPDATE_HEADER =
   "System prompt update. The sections below replace their earlier versions; everything else in the system prompt is unchanged.";
 const WORKER_COMMIT = /^worker-commit-[A-Za-z0-9_-]{43}$/;
-
-function stripCacheBoundary(text: string): string {
-  return text
-    .replaceAll("\n<!-- OPENCLAW_CACHE_BOUNDARY -->\n", "\n")
-    .replaceAll("<!-- OPENCLAW_CACHE_BOUNDARY -->", "")
-    .replaceAll("\n<!-- OPENCLAW-RELOCATABLE-BOUNDARY -->\n", "\n")
-    .replaceAll("\n<!-- /OPENCLAW-RELOCATABLE-BOUNDARY -->", "")
-    .replaceAll("<!-- OPENCLAW-RELOCATABLE-BOUNDARY -->", "")
-    .replaceAll("<!-- /OPENCLAW-RELOCATABLE-BOUNDARY -->", "");
-}
 
 function promptSections(text: string) {
   const sections = new Map<string, string[]>();
@@ -166,21 +158,32 @@ function hasUnresolvedProjection(entry: Pick<Entry, "event">): boolean {
   return isLegacyWorkerPromptUpdateCandidate(entry.event);
 }
 
+function hasUnsupportedProjection(entry: Entry): boolean {
+  const message = messageOf(entry);
+  return message?.role === "user" && projectionOf(message) === null;
+}
+
 function planningEvent(event: Record<string, unknown>): Record<string, unknown> {
   const type = typeof event.type === "string" ? event.type : undefined;
   if (type === "message" && isRecord(event.message)) {
     const message = event.message;
     const projection = message.role === "user" ? projectionOf(message) : undefined;
-    if (typeof projection === "string" && projection.includes(UPDATE_HEADER)) {
-      return event;
-    }
+    const candidate = typeof projection === "string" && projection.includes(UPDATE_HEADER);
+    const content = candidate ? message.content : undefined;
+    const canonical =
+      typeof content === "string"
+        ? content
+        : Array.isArray(content)
+          ? content.find((block) => isRecord(block) && block.type === "text")?.text
+          : undefined;
     const metadata = isRecord(message["__openclaw"]) ? message["__openclaw"] : undefined;
     return {
       type,
       message: {
         role: typeof message.role === "string" ? message.role : undefined,
-        idempotencyKey:
-          typeof message.idempotencyKey === "string" ? message.idempotencyKey : undefined,
+        workerCommit:
+          (candidate || typeof message.idempotencyKey === "string") &&
+          WORKER_COMMIT.test(String(message.idempotencyKey)),
         customType: typeof message.customType === "string" ? message.customType : undefined,
         details: {
           kind:
@@ -190,7 +193,11 @@ function planningEvent(event: Record<string, unknown>): Record<string, unknown> 
         },
         __openclaw: {
           runId: typeof metadata?.runId === "string" ? metadata.runId : undefined,
-          ...(projection === null ? { modelPromptProjection: null } : {}),
+          ...(candidate
+            ? { modelPromptProjection: { version: 1, text: projection } }
+            : projection === null
+              ? { modelPromptProjection: null }
+              : {}),
         },
         provider: typeof message.provider === "string" ? message.provider : undefined,
         model: typeof message.model === "string" ? message.model : undefined,
@@ -205,19 +212,14 @@ function planningEvent(event: Record<string, unknown>): Record<string, unknown> 
               )
               ? [{ type: "toolCall" }]
               : []
-            : undefined,
+            : candidate && typeof canonical === "string"
+              ? canonical
+              : undefined,
       },
     };
   }
   if (type === "custom" && event.customType === "openclaw.system-prompt" && isRecord(event.data)) {
     const data = event.data;
-    if (
-      typeof data.prefix === "string" &&
-      typeof data.renderedPrefix === "string" &&
-      data.prefix !== data.renderedPrefix
-    ) {
-      return event;
-    }
     return {
       type,
       customType: event.customType,
@@ -252,7 +254,7 @@ function completedTurn(interval: Entry[], route: string[]): Entry | undefined {
       return undefined;
     }
     if (message.role === "user") {
-      if ((user && !terminal) || WORKER_COMMIT.test(String(message.idempotencyKey))) {
+      if ((user && !terminal) || message.workerCommit === true) {
         return undefined;
       }
       user = entry;
@@ -260,7 +262,7 @@ function completedTurn(interval: Entry[], route: string[]): Entry | undefined {
       terminal = false;
       continue;
     }
-    if (!user || !WORKER_COMMIT.test(String(message.idempotencyKey))) {
+    if (!user || message.workerCommit !== true) {
       return undefined;
     }
     if (
@@ -325,13 +327,7 @@ function planInterval(entries: Entry[], before: Checkpoint, after: Checkpoint): 
     return undefined;
   }
   const projection = projectionOf(message);
-  const content = message.content;
-  const canonical =
-    typeof content === "string"
-      ? content
-      : Array.isArray(content)
-        ? content.find((block) => isRecord(block) && block.type === "text")?.text
-        : undefined;
+  const canonical = message.content;
   const delta = promptDelta(before.renderedPrefix, after.renderedPrefix);
   const suffix = `\n\n${UPDATE_HEADER}\n\n${delta.join("\n\n")}`;
   if (
@@ -345,12 +341,20 @@ function planInterval(entries: Entry[], before: Checkpoint, after: Checkpoint): 
   }
   const remainder = projection.slice(0, -suffix.length);
   return remainder.includes(canonical)
-    ? { entry: candidate, message, remainder, canonical }
+    ? {
+        update: {
+          seq: candidate.seq,
+          kind: "projection",
+          suffixLength: suffix.length,
+          remove: remainder === canonical,
+        },
+        ambiguousHook: remainder.includes(UPDATE_HEADER) && remainder !== canonical,
+      }
     : undefined;
 }
 
 export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptUpdateRow>): {
-  updates: Array<{ seq: number; eventJson: string }>;
+  updates: LegacyWorkerPromptUpdate[];
   preservedIntervals: number;
 } {
   const parsed: Entry[] = [];
@@ -440,7 +444,11 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
   if (!firstCheckpoint || !checkpoints.some((point) => point.prefix !== point.renderedPrefix)) {
     return {
       updates: [],
-      preservedIntervals: chain.some(hasUnresolvedProjection) && !checkpoints.length ? 1 : 0,
+      preservedIntervals:
+        chain.some(hasUnsupportedProjection) ||
+        (!checkpoints.length && chain.some(hasUnresolvedProjection))
+          ? 1
+          : 0,
     };
   }
   const series: Array<[Checkpoint, ...Checkpoint[]]> = [];
@@ -453,16 +461,19 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
       currentSeries.push(point);
     }
   }
-  const updates = new Map<number, string>();
+  const updates: LegacyWorkerPromptUpdate[] = [];
   let preservedIntervals = chain.slice(0, firstCheckpoint.index).some(hasUnresolvedProjection)
     ? 1
     : 0;
   for (const [seriesIndex, points] of series.entries()) {
-    if (!points.some((point) => point.prefix !== point.renderedPrefix)) {
-      continue;
-    }
     const [first, ...remaining] = points;
     const end = series[seriesIndex + 1]?.[0].index ?? chain.length;
+    if (!points.some((point) => point.prefix !== point.renderedPrefix)) {
+      preservedIntervals += chain.slice(first.index + 1, end).some(hasUnsupportedProjection)
+        ? 1
+        : 0;
+      continue;
+    }
     const repairs: Repair[] = [];
     let valid =
       first.prefix === first.renderedPrefix &&
@@ -490,13 +501,7 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
       before = point;
     }
     valid &&= !chain.slice(before.index + 1, end).some(hasUnresolvedProjection);
-    if (
-      seriesIndex + 1 < series.length &&
-      repairs.some(
-        (repair) =>
-          repair.remainder.includes(UPDATE_HEADER) && repair.remainder !== repair.canonical,
-      )
-    ) {
+    if (seriesIndex + 1 < series.length && repairs.some((repair) => repair.ambiguousHook)) {
       valid = false;
     }
     if (!valid || !repairs.length) {
@@ -504,42 +509,48 @@ export function planLegacyWorkerPromptUpdates(rows: Iterable<LegacyWorkerPromptU
       continue;
     }
     for (const repair of repairs) {
-      const metadata = isRecord(repair.message["__openclaw"])
-        ? { ...repair.message["__openclaw"] }
-        : {};
-      if (repair.remainder === repair.canonical) {
-        delete metadata.modelPromptProjection;
-      } else {
-        metadata.modelPromptProjection = { version: 1, text: repair.remainder };
-      }
-      updates.set(
-        repair.entry.seq,
-        JSON.stringify({
-          ...repair.entry.event,
-          message: { ...repair.message, __openclaw: metadata },
-        }),
-      );
+      updates.push(repair.update);
     }
     for (const point of points) {
       if (point.prefix !== point.renderedPrefix) {
-        updates.set(
-          point.entry.seq,
-          JSON.stringify({
-            ...point.entry.event,
-            data: {
-              ...point.data,
-              prefix: point.renderedPrefix,
-              hash: sha256Hex(point.renderedPrefix),
-            },
-          }),
-        );
+        updates.push({ seq: point.entry.seq, kind: "checkpoint" });
       }
     }
   }
   return {
-    updates: [...updates]
-      .map(([seq, eventJson]) => ({ seq, eventJson }))
-      .toSorted((a, b) => a.seq - b.seq),
+    updates: updates.sort((a, b) => a.seq - b.seq),
     preservedIntervals,
   };
+}
+
+export function applyLegacyWorkerPromptUpdate(
+  event: unknown,
+  update: LegacyWorkerPromptUpdate,
+): string {
+  if (!isRecord(event)) {
+    throw new Error("Transcript repair row is unavailable");
+  }
+  if (update.kind === "checkpoint") {
+    if (!isRecord(event.data) || typeof event.data.renderedPrefix !== "string") {
+      throw new Error("Transcript repair checkpoint is unavailable");
+    }
+    event.data.prefix = event.data.renderedPrefix;
+    event.data.hash = sha256Hex(event.data.renderedPrefix);
+  } else {
+    const message = event.message;
+    const metadata = isRecord(message) ? message["__openclaw"] : undefined;
+    if (!isRecord(metadata) || !isRecord(metadata.modelPromptProjection)) {
+      throw new Error("Transcript repair projection is unavailable");
+    }
+    if (update.remove) {
+      delete metadata.modelPromptProjection;
+    } else {
+      const projection = metadata.modelPromptProjection;
+      if (typeof projection.text !== "string") {
+        throw new Error("Transcript repair projection is unavailable");
+      }
+      projection.text = projection.text.slice(0, -update.suffixLength);
+    }
+  }
+  return JSON.stringify(event);
 }
