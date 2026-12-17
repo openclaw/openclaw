@@ -456,8 +456,12 @@ it.each([
       ...(override && { direct: { [chat.id]: { topics: { "77": { agentId: "support" } } } } }),
     }, {
       commands: { native: true },
-      agents: { ownership: "explicit", entries: { main: {}, ops: {}, support: {} } },
-      bindings: [binding("main", String(chat.id)), binding("ops", `${chat.id}:topic:77`)],
+      agents: { ownership: "explicit", entries: { owner: {}, main: {}, ops: {}, support: {} } },
+      bindings: [
+        { agentId: "owner", match: { channel: "telegram", accountId: "default" } },
+        binding("main", String(chat.id)),
+        binding("ops", `${chat.id}:topic:77`),
+      ],
     });
     for (const topic of [false, true]) {
       const message = commandMessage(text);
