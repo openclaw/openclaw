@@ -90,7 +90,12 @@ describe("ollama setup", () => {
               api: "ollama" as const,
               maxTokens,
               models: [
-                { ...buildOllamaModelDefinition("configured", 131_072), maxTokens: 8192 },
+                {
+                  ...buildOllamaModelDefinition("configured", 65_536),
+                  contextTokens: 21_000,
+                  params: { num_ctx: 22_000 },
+                  maxTokens: 8192,
+                },
                 { ...buildOllamaModelDefinition(exact, 131_072), maxTokens: 8192 },
                 { ...buildOllamaModelDefinition("explicit", 131_072), maxTokens: 512 },
                 {
@@ -128,6 +133,17 @@ describe("ollama setup", () => {
           contextTokens: 32_768,
           maxTokens: expected,
         });
+        const configured = provider?.models?.find((row) => row.id === pinned);
+        if (providerLimit === undefined) {
+          expect(configured?.contextTokens).toBe(32_768);
+          expect(configured?.params).toBeUndefined();
+        } else {
+          expect(configured).toMatchObject({
+            contextWindow: 65_536,
+            contextTokens: 21_000,
+            params: { num_ctx: 22_000 },
+          });
+        }
         for (const tag of [pinned, exact]) {
           expect(provider?.models?.find((row) => row.id === tag)?.maxTokens).toBe(override);
         }

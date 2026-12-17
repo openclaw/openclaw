@@ -11,7 +11,8 @@ import { withServer } from "openclaw/plugin-sdk/test-env";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { createModel } from "./model.test-support.js";
-import type { OllamaTagModel } from "./src/provider-models.js";
+import { toDynamicOllamaModel, type OllamaTagModel } from "./src/provider-models.js";
+import { createOllamaStreamFn } from "./src/stream.runtime.js";
 
 const { recommendedStarter } = vi.hoisted(() => ({
   recommendedStarter: vi.fn<() => Promise<string | undefined>>(),
@@ -47,6 +48,7 @@ async function withOllamaServer(
     loaded?: string[];
     show?: Record<string, unknown>;
     onShow?: () => void;
+    onChat?: (body: unknown) => void;
   },
   run: (baseUrl: string, inspected: string[]) => Promise<void>,
 ) {
@@ -69,6 +71,13 @@ async function withOllamaServer(
           } else if (path === "/api/show") {
             inspected.push((JSON.parse(body) as { model: string }).model);
             options.onShow?.();
+          } else if (path === "/api/chat" && options.onChat) {
+            options.onChat(JSON.parse(body));
+            payload = {
+              model: selected,
+              done: true,
+              message: { role: "assistant", content: "ok" },
+            };
           } else {
             unexpected.push(path);
             response.writeHead(404).end();
@@ -217,6 +226,46 @@ describe("Ollama app-guided setup HTTP discovery", () => {
   );
 
   it.each([
+    ["setup-tools", 24_576],
+    [selected, undefined],
+  ] as const)("uses the authored context for %s on the next chat request", async (id, numCtx) => {
+    const sent: unknown[] = [];
+    await withOllamaServer({ onChat: (body) => sent.push(body) }, async (baseUrl) => {
+      const configured = {
+        ...createModel(id, "Configured", { contextWindow: 65_536 }),
+        contextTokens: 16_384,
+        params: { temperature: 0, ...(numCtx === undefined ? {} : { num_ctx: numCtx }) },
+      };
+      const result = await setup.prepare(setupContext(baseUrl, selected, { models: [configured] }));
+      const providerConfig = expectDefined(
+        result?.configPatch?.models?.providers?.ollama,
+        "provider",
+      );
+      const row = expectDefined(
+        providerConfig.models.find((entry) => entry.id === selected),
+        "model",
+      );
+      const runtime = toDynamicOllamaModel({ provider: "ollama", providerConfig, model: row });
+      const response = await createOllamaStreamFn(baseUrl)(runtime, {
+        messages: [{ role: "user", content: "hello", timestamp: 0 }],
+      });
+      expect(await response.result()).toMatchObject({ stopReason: "stop" });
+      expect(sent).toEqual([
+        expect.objectContaining({
+          model: selected,
+          options: expect.objectContaining({ num_ctx: numCtx ?? 16_384, temperature: 0 }),
+        }),
+      ]);
+      expect(row).toMatchObject({
+        id: selected,
+        contextWindow: configured.contextWindow,
+        contextTokens: configured.contextTokens,
+        params: configured.params,
+      });
+    });
+  });
+
+  it.each([
     ["same endpoint", false, false, 6144],
     ["other endpoint", true, false, 2048],
     ["exact id after alias", false, true, 4096],
@@ -227,16 +276,64 @@ describe("Ollama app-guided setup HTTP discovery", () => {
         id: "setup-tools",
         baseUrl: foreign ? "https://other.example.invalid" : `${baseUrl}/v1/`,
         maxTokens: 6144,
+        contextTokens: 20_000,
+        params: { num_ctx: 20_000 },
       };
       const models = [alias, ...(exact ? [{ ...model, id: selected, maxTokens: 4096 }] : [])];
       const result = await setup.prepare(
         setupContext(baseUrl, selected, { maxTokens: 2048, models }),
       );
       const provider = result?.configPatch?.models?.providers?.ollama;
-      expect(provider?.models?.find((row) => row.id === selected)?.maxTokens).toBe(expected);
+      const prepared = provider?.models?.find((row) => row.id === selected);
+      expect(prepared?.maxTokens).toBe(expected);
+      expect(prepared?.contextTokens).toBe(foreign || exact ? 32_768 : 20_000);
+      expect(prepared?.params).toEqual(foreign || exact ? undefined : alias.params);
       expect(provider?.models?.[0]).toEqual(alias);
     });
   });
+
+  it("caps generated defaults at the configured native window", async () => {
+    await withOllamaServer({}, async (baseUrl) => {
+      const result = await setup.prepare(
+        setupContext(baseUrl, selected, {
+          maxTokens: 32_768,
+          models: [{ ...model, id: selected, contextWindow: 20_480, maxTokens: undefined }],
+        }),
+      );
+      expect(result?.configPatch?.models?.providers?.ollama?.models[0]).toMatchObject({
+        contextWindow: 20_480,
+        contextTokens: 20_480,
+        maxTokens: 20_480,
+      });
+    });
+  });
+
+  it.each([
+    ["openai-completions", undefined, false],
+    ["ollama", "openai-completions", false],
+    ["openai-completions", "ollama", true],
+  ] as const)(
+    "retains native inputs for provider %s and model %s",
+    async (api, modelApi, native) => {
+      await withOllamaServer({}, async (baseUrl) => {
+        const configured = {
+          ...model,
+          id: selected,
+          api: modelApi,
+          contextWindow: 98_304,
+          contextTokens: 49_152,
+          params: { num_ctx: 65_536 },
+        };
+        const result = await setup.prepare(
+          setupContext(baseUrl, selected, { api, models: [configured] }),
+        );
+        const row = result?.configPatch?.models?.providers?.ollama?.models[0];
+        expect(row?.contextWindow).toBe(native ? 98_304 : 262_144);
+        expect(row?.contextTokens).toBe(native ? 49_152 : 32_768);
+        expect(row?.params).toEqual(native ? configured.params : undefined);
+      });
+    },
+  );
 
   it.each(["local", "cloud"] as const)("handles %s models absent from tags", async (kind) => {
     const configured = { ...model, id: kind === "cloud" ? "setup-tools:cloud" : selected };
