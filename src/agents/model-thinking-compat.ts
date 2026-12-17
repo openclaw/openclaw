@@ -1,4 +1,5 @@
 import { ownsThinkingProfile } from "@openclaw/model-catalog-core/model-catalog-types";
+import { THINKING_COMPAT_FIELDS, THINKING_PROFILE_FIELDS } from "../auto-reply/thinking.shared.js";
 import type { ModelCompatConfig } from "../config/zod-schema.model-compat.js";
 import {
   copyProfileDefaultOrigin,
@@ -33,21 +34,6 @@ export function withoutOverriddenThinkingProfile(
   return copyProfileDefaultOrigin(rest, undefined);
 }
 
-const profileFields = [
-  "defaultThinkingLevel",
-  "thinkingLevels",
-  "adaptiveThinking",
-  "thinkingRequired",
-  "thinkingLevelLabels",
-] as const;
-const thinkingFields = [
-  ...profileFields,
-  "thinkingFormat",
-  "supportedReasoningEfforts",
-  "supportsReasoningEffort",
-  "reasoningEffortMap",
-] as const;
-
 export function projectCatalogThinkingFields(
   compat: ModelCompatConfig | undefined,
   scope: "profile" | "request",
@@ -55,7 +41,7 @@ export function projectCatalogThinkingFields(
   if (!compat) {
     return undefined;
   }
-  const fields = scope === "profile" ? profileFields : thinkingFields;
+  const fields = scope === "profile" ? THINKING_PROFILE_FIELDS : THINKING_COMPAT_FIELDS;
   const selected = fields.flatMap((key) => (compat[key] === undefined ? [] : [[key, compat[key]]]));
   return selected.length
     ? copyProfileDefaultOrigin(Object.fromEntries(selected), compat)
