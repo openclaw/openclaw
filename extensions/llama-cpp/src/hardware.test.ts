@@ -10,7 +10,8 @@ const probes = vi.hoisted(() => ({
   error: undefined as Error | undefined,
   diskContainers: {} as Record<string, string>,
 }));
-vi.mock("openclaw/plugin-sdk/process-runtime", () => ({
+vi.mock("openclaw/plugin-sdk/process-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/process-runtime")>()),
   runExec: vi.fn(async (file: string, args: string[]) => {
     if (probes.error) {
       throw probes.error;
