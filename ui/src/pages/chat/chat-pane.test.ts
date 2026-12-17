@@ -241,6 +241,41 @@ describe("chat pane header state", () => {
     },
   );
 
+  it.each(["sidebarParentKey", "parentSessionKey"] as const)(
+    "files an archived child with %s independently without restoring it",
+    async (field) => {
+      const patch = vi.fn(async () => ({}));
+      const parent = "agent:main:dashboard:parent";
+      const session = sessionRow("agent:main:dashboard:child", {
+        sessionId: "archived-child",
+        archived: true,
+        [field]: parent,
+      });
+      const sessions = createSessionCapabilityFixture({
+        patch,
+        state: {
+          error: null,
+          groups: ["Projects"],
+          result: { ...sessionsResult([session]), path: "sessions.json" },
+        },
+      });
+      const { pane } = createTestChatPane({ sessions });
+      await runPaneHeaderAction(pane, { kind: "move-to-group", category: "Projects" }, session);
+      expect(patch).toHaveBeenCalledWith(
+        session.key,
+        {
+          category: "Projects",
+          sidebarRoot: true,
+          expectedArchived: true,
+          expectedSidebarParentKey: field === "sidebarParentKey" ? parent : null,
+          expectedCategory: null,
+          expectedSidebarRoot: false,
+        },
+        expect.anything(),
+      );
+    },
+  );
+
   it("skips a no-ID group move after its row was removed", async () => {
     const patch = vi.fn(async () => ({}));
     const session = { ...workspaceSession };
