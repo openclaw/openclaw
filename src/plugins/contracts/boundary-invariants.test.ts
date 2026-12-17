@@ -209,7 +209,7 @@ describe("plugin contract boundary invariants", () => {
     expectSnippetGuards({
       "extensions/ollama/index.ts": ["return config ? {} : startupPluginConfig;"],
       "extensions/openai/index.ts": [
-        "ctx.config ? undefined : (api.pluginConfig as Record<string, unknown>)",
+        "legacyPluginConfig: ctx.config ? undefined : api.pluginConfig,",
       ],
     });
   });
