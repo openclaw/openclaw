@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_REPOSITORY" == openclaw/openclaw ]]
           [[ "$GITHUB_REF" == refs/heads/diag/1134-survivor-50060713166 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
-          jq -e --arg sha "$GITHUB_SHA" '. == {
+          jq -e --arg sha "$GITHUB_SHA" '({request_json: "", release_candidate_branch: "", prepared_npm_bundle_json: ""} + .) == {
             stage: "survivor-diagnostic", dispatch_id: ("survivor-50060713166-1-" + $sha),
             source_sha: "0b779ad2f6f2a3e4b9bb28d3104087ce1b797a16", release_tag: "diagnostic-only",
             npm_dist_tag: "latest", preflight_phase: "all", release_candidate_branch: "",
