@@ -21,7 +21,7 @@ import { readXReplyOutcome, xReplyOutcomeGuidance } from "./outcome.js";
 import { getXRuntime } from "./runtime.js";
 import { channelSecrets } from "./secret-contract.js";
 import type { sendXDelivery } from "./send.js";
-import { normalizeXReplyTarget,resolveXThreadReply } from "./target.js";
+import { normalizeXReplyTarget, resolveXThreadReply } from "./target.js";
 
 const send = async (params: Parameters<typeof sendXDelivery>[0]) =>
   (await import("./send.js")).sendXDelivery(params);
@@ -129,9 +129,9 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
     },
   },
   threading: {
-    threadAddressing:"address",
-    operations:{reply:{action:"send",resolveTarget:resolveXThreadReply}},
-    resolveReplyToMode: createStaticReplyToModeResolver("all")
+    threadAddressing: "address",
+    operations: { reply: { action: "send", resolveTarget: resolveXThreadReply } },
+    resolveReplyToMode: createStaticReplyToModeResolver("all"),
   },
   actions: {
     describeMessageTool: ({ cfg, accountId }) =>
@@ -165,8 +165,14 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
         cfg,
         accountId,
         to: readStringParam(params, "to", { required: true }),
-        threadId:params.threadId==null ? undefined:readStringParam(params,"threadId",{required:true}),
-        replyToId:params.replyTo==null ? undefined:readStringParam(params,"replyTo",{required:true}),
+        threadId:
+          params.threadId == null
+            ? undefined
+            : readStringParam(params, "threadId", { required: true }),
+        replyToId:
+          params.replyTo == null
+            ? undefined
+            : readStringParam(params, "replyTo", { required: true }),
         text: reply.text,
         mediaUrl: readStringParam(params, "media"),
         mediaUrls: readStringArrayParam(params, "mediaUrls"),
@@ -176,7 +182,12 @@ export const xPlugin: ChannelPlugin<ResolvedXAccount> = {
         assertDirectAdapterHandoff,
         sessionKey,
       });
-      return jsonResult({ ok: true, messageId: result.messageId,threadId:result.receipt.threadId,replyToId:result.receipt.replyToId });
+      return jsonResult({
+        ok: true,
+        messageId: result.messageId,
+        threadId: result.receipt.threadId,
+        replyToId: result.receipt.replyToId,
+      });
     },
   },
   message,

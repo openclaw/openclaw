@@ -309,9 +309,16 @@ describe("X work-origin replies", () => {
         }),
       );
       const test = await originFixture(posts);
-      await expect(send(sessionKey,"x:502","Wrong thread",{threadId:"600"})).rejects.toThrow(/conversation/);
-      const result=await send(sessionKey, "https://x.com/config_maintainer/status/502", "Fixed.",{threadId:"500"});
-      expect(result.details).toMatchObject({replyToId:"502",threadId:"500"});
+      await expect(send(sessionKey, "x:502", "Wrong thread", { threadId: "600" })).rejects.toThrow(
+        /conversation/,
+      );
+      const result = await send(
+        sessionKey,
+        "https://x.com/config_maintainer/status/502",
+        "Fixed.",
+        { threadId: "500" },
+      );
+      expect(result.details).toMatchObject({ replyToId: "502", threadId: "500" });
       await expect(send(sessionKey, "x:503", "Unrelated")).rejects.toThrow(
         "only to its origin post",
       );

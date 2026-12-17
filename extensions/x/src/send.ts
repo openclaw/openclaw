@@ -157,15 +157,19 @@ function rethrowReplyAuthorizationError(cause: unknown): never {
   throw cause;
 }
 
-function xReceipt(postIds: string[], mention:XPost, hasMedia = false) {
+function xReceipt(postIds: string[], mention: XPost, hasMedia = false) {
   const receipt = createMessageReceiptFromOutboundResults({
-    results: postIds.map((messageId) => ({ channel: "x", messageId, conversationId: mention.conversation_id })),
+    results: postIds.map((messageId) => ({
+      channel: "x",
+      messageId,
+      conversationId: mention.conversation_id,
+    })),
     kind: "text",
-    threadId:mention.conversation_id,
-    replyToId:mention.id,
+    threadId: mention.conversation_id,
+    replyToId: mention.id,
   });
-  for (const [index,part] of receipt.parts.entries()) {
-    part.replyToId=postIds[index-1] ?? mention.id;
+  for (const [index, part] of receipt.parts.entries()) {
+    part.replyToId = postIds[index - 1] ?? mention.id;
   }
   if (hasMedia && receipt.parts[0]) {
     receipt.parts[0].kind = "media";
@@ -178,8 +182,8 @@ export async function sendXDelivery(
     cfg: OpenClawConfig;
     accountId?: string | null;
     to: string;
-    threadId?:string|number|null;
-    replyToId?:string|null;
+    threadId?: string | number | null;
+    replyToId?: string | null;
     text: string;
     mediaUrl?: string;
     mediaUrls?: readonly string[];
@@ -201,7 +205,11 @@ export async function sendXDelivery(
   const mediaUrls = [
     ...new Set([...(params.mediaUrl ? [params.mediaUrl] : []), ...(params.mediaUrls ?? [])]),
   ];
-  const {target:replyToId,threadId}=resolveXThreadReply({target:params.to,threadId:params.threadId,replyTo:params.replyToId});
+  const { target: replyToId, threadId } = resolveXThreadReply({
+    target: params.to,
+    threadId: params.threadId,
+    replyTo: params.replyToId,
+  });
   const readConfig = createRuntimeConfigReader(params.cfg);
   const runtime = getXRuntime();
   const origin = params.sessionKey
@@ -251,8 +259,11 @@ export async function sendXDelivery(
       );
     }
     mention = resolvedMention;
-    if (mention.id!==replyToId || (threadId && threadId!==mention.conversation_id)) {
-      throw new PlatformMessageNotDispatchedError("The X post does not match the reply target and conversation. Check the post URL and thread ID.",{cause:undefined,retryable:false});
+    if (mention.id !== replyToId || (threadId && threadId !== mention.conversation_id)) {
+      throw new PlatformMessageNotDispatchedError(
+        "The X post does not match the reply target and conversation. Check the post URL and thread ID.",
+        { cause: undefined, retryable: false },
+      );
     }
     if (
       origin &&

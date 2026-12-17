@@ -133,7 +133,7 @@ it.each([
   } else {
     const result = await xPlugin.outbound!.sendMedia!(ctx);
     expect(result.receipt?.parts[0]?.kind).toBe("media");
-    expect(result.receipt).toMatchObject({threadId:"500",replyToId:"501"});
+    expect(result.receipt).toMatchObject({ threadId: "500", replyToId: "501" });
   }
   expect(test.posts()).toEqual([posted(text, ["701"])]);
   expect(test.requests.at(-1)?.path).toBe("/2/tweets");
@@ -304,7 +304,7 @@ it.each([
     expect(result).toMatchObject({
       status: "partial_failed",
       sentBeforeError: true,
-      receipt: { platformMessageIds: ["901"],threadId:"500",replyToId:"501" },
+      receipt: { platformMessageIds: ["901"], threadId: "500", replyToId: "501" },
       payloadOutcomes: [{ status: "failed", sentBeforeError: true }],
     });
   },
