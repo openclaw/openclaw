@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import * as deliveryQueue from "../infra/delivery-queue-sqlite.js";
 import type { InternalDeliverOutboundPayloadsParams as DeliverOutboundPayloadsParams } from "../infra/outbound/deliver-contracts.js";
 import {
@@ -6,6 +7,16 @@ import {
   PlatformMessageNotDispatchedError,
   type OutboundDeliveryResult,
 } from "../infra/outbound/deliver-types.js";
+import {
+  createGenericTargetTestPlugin,
+  createTargetsTestRegistry,
+} from "../infra/outbound/targets.test-helpers.js";
+import {
+  captureActivePluginRegistrySnapshot,
+  restoreActivePluginRegistrySnapshot,
+  setActivePluginRegistry,
+} from "../plugins/runtime.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { sendCronAnnouncePayloadStrict } from "./delivery.js";
 import { makeJob } from "./isolated-agent.test-harness.js";
 
@@ -112,29 +123,155 @@ describe("sendCronAnnouncePayloadStrict", () => {
     );
   });
 
-  it.each(["telegram", "discord", "signal"])(
-    "formats the inspection link for %s",
-    async (channel) => {
-      const inspectionUrl = "https://control.example/chat/main/cron/job-1/run/run-1";
-      await send({
-        target: { channel, to: "123" },
-        inspectionUrl,
-        payload: [{ text: "First update" }, { text: "Automation finished" }],
-      });
-      expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
-        expect.objectContaining({
-          payloads: [
-            { text: "First update" },
-            {
-              text: `Automation finished\n${channel === "signal" ? `Inspect: ${inspectionUrl}` : `[Inspect run](${inspectionUrl})`}`,
-            },
-          ],
-        }),
-        capturedQueueContext,
-        undefined,
-      );
-    },
-  );
+  const ownerRoute = {
+    sessionKey: "agent:main:fixture:direct:123",
+    baseSessionKey: "agent:main:fixture:direct:123",
+    peer: { kind: "direct", id: "123" },
+    chatType: "direct",
+    from: "fixture:123",
+    to: "123",
+  } as const;
+  const jobId = "00000000-0000-4000-8000-000000000002";
+  const publicOrigin = "https://control.example.invalid";
+  const url = `${publicOrigin}/automations?job=${jobId}&run=cron%3A${jobId}%3A1000`;
+  function usePlugin(plugin: ChannelPlugin) {
+    const snapshot = captureActivePluginRegistrySnapshot();
+    onTestFinished(() => restoreActivePluginRegistrySnapshot(snapshot));
+    setActivePluginRegistry(createTargetsTestRegistry([plugin]));
+  }
+
+  it.each([
+    ["telegram", "123", "123", true],
+    ["telegram", "telegram:123", " telegram:123 ", true],
+    ["telegram", "123", "123:topic:42", false],
+    ["telegram", "123", "123:direct-topic:42", false],
+    ["telegram", "123", "123:42", false],
+    ["telegram", "@fixture", "@fixture:42", false],
+    ["discord", "123", "user:123", true],
+    ["discord", "discord:123", "user:123", true],
+    ["discord", "discord:123", " <@123> ", true],
+    ["discord", "discord:123", "channel:123", false],
+    ["discord", "discord:123", "123", false],
+  ] as const)("matches %s owner %s to destination %s: %s", async (channel, owner, to, linked) => {
+    const plugins = await loadBundledPluginFacade<Record<string, ChannelPlugin>>({
+      pluginId: channel,
+      artifactBasename: "channel-plugin-api.js",
+    });
+    usePlugin(plugins[`${channel}Plugin`]!);
+    await send({
+      jobId,
+      jobName: "Status",
+      cfg: { gateway: { publicOrigin }, commands: { ownerAllowFrom: [owner] } },
+      target: { channel, to },
+      recordedRunAtMs: 1000,
+      payload: [{ text: "First update" }, { text: "Automation finished" }],
+    });
+    expect(mocks.deliverOutboundPayloads).toHaveBeenCalledWith(
+      expect.objectContaining({
+        payloads: [
+          { text: "First update" },
+          { text: `Automation finished${linked ? `\n[Inspect run](${url})` : ""}` },
+        ],
+      }),
+      capturedQueueContext,
+      undefined,
+    );
+  });
+
+  it.each([
+    ["user:U012345678", true],
+    ["team:T987654321:user:U012345678", false],
+  ] as const)("matches a Slack owner in the selected workspace: %s", async (to, linked) => {
+    const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
+      pluginId: "slack",
+      artifactBasename: "channel-plugin-api.js",
+    });
+    const messaging = slackPlugin.messaging;
+    usePlugin({
+      ...slackPlugin,
+      messaging: {
+        ...messaging,
+        resolveDirectTarget: (params) => {
+          const dm = messaging?.resolveDirectTarget?.(params);
+          return params.accountId === "work" && dm?.kind === "direct" && !dm.to.startsWith("team:")
+            ? { ...dm, to: "team:T012345678:" + dm.to }
+            : dm;
+        },
+      },
+    });
+    const result = await send({
+      jobId,
+      cfg: { gateway: { publicOrigin }, commands: { ownerAllowFrom: ["slack:U012345678"] } },
+      target: { channel: "slack", accountId: "work", to },
+      recordedRunAtMs: 1000,
+      payload: { text: "Report" },
+    });
+    expect(result).toMatchObject({
+      status: "sent",
+      payloads: [{ text: linked ? "Report\nInspect: " + url : "Report" }],
+    });
+  });
+
+  it.each([
+    "owner",
+    "wrong account",
+    "wildcard",
+    "thread",
+    "transcript thread",
+    "unknown",
+    "classification error",
+    "missing direct resolver",
+    "named thread",
+    "NaN",
+    "Infinity",
+  ] as const)("checks inspection eligibility without suppressing delivery: %s", async (reason) => {
+    const plugin = createGenericTargetTestPlugin("fixture");
+    const owner = reason === "missing direct resolver" ? "123" : "person:12:34";
+    const to = reason === "named thread" ? "spaces/fixture/threads/review" : owner;
+    plugin.messaging = {
+      inferTargetChatType: () => {
+        if (reason === "classification error") {
+          throw new Error("unknown recipient");
+        }
+        return reason === "unknown" ? undefined : "direct";
+      },
+      normalizeTarget: () => owner,
+      resolveDirectTarget:
+        reason === "missing direct resolver"
+          ? undefined
+          : ({ senderId }) => ({ kind: "direct", to: senderId }),
+      resolveOutboundSessionRoute: ({ target }) => ({
+        ...ownerRoute,
+        threadId: target === "spaces/fixture/threads/review" ? "review" : undefined,
+      }),
+    };
+    usePlugin(plugin);
+    const result = await send({
+      jobId,
+      jobName: "Status",
+      cfg: {
+        gateway: { publicOrigin },
+        commands: {
+          ownerAllowFrom: [reason === "wildcard" ? "*" : `account:fixture:bot-a:${owner}`],
+        },
+      },
+      target: {
+        channel: "fixture",
+        to,
+        accountId: reason === "wrong account" ? "bot-b" : "bot-a",
+        threadId: reason === "thread" ? 42 : undefined,
+      },
+      transcriptRoute: {
+        ...ownerRoute,
+        threadId: reason === "transcript thread" ? 42 : undefined,
+      },
+      recordedRunAtMs: reason === "NaN" ? Number.NaN : reason === "Infinity" ? Infinity : 1000,
+    });
+    expect(result).toMatchObject({
+      status: "sent",
+      payloads: [{ text: `Automation failed${reason === "owner" ? `\nInspect: ${url}` : ""}` }],
+    });
+  });
 
   it("retries a proven not-dispatched failure through the notification sender", async () => {
     vi.useFakeTimers();

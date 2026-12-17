@@ -798,8 +798,6 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
       controlUi: { basePath: "/control" },
     };
     const expectedText = "cron failed\nRun started: 2026-01-15 10:30 EST";
-    const inspectionUrl =
-      "https://gateway.example/control/automations?job=job-1&run=cron%3Ajob-1%3A1768491000000";
     await sendGatewayCronFailureAlert({
       runAtMs,
       resolveCronAgent: () => ({
@@ -821,7 +819,7 @@ describe("dispatchGatewayCronFinishedNotifications", () => {
           text: expectedText,
           presentation,
         },
-        inspectionUrl,
+        recordedRunAtMs: runAtMs,
       }),
     );
   });

@@ -1,6 +1,5 @@
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import type { CliDeps } from "../cli/deps.types.js";
-import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { tryResolveCronJobEffectiveAgentId } from "../cron/agent-id.js";
 import { commitCronConversationResult } from "../cron/conversation-result.js";
@@ -23,7 +22,6 @@ import {
   createCronRunDiagnosticsFromError,
   mergeCronRunDiagnostics,
 } from "../cron/run-diagnostics.js";
-import { createCronExecutionId } from "../cron/run-id.js";
 import { resolveCronDeliverySessionKey } from "../cron/session-target.js";
 import type {
   CronDeliveryTrace,
@@ -111,13 +109,6 @@ export async function finalizeCronCompletionAnnouncement(params: {
   }
 
   const { agentId, cfg } = resolveAgent();
-  const inspectUrl = resolveControlUiAutomationRunUrl(cfg, {
-    jobId: params.job.id,
-    runId:
-      params.runStartedAtMs === undefined
-        ? undefined
-        : createCronExecutionId(params.job.id, params.runStartedAtMs),
-  });
   const abortSignal = params.abortSignal ?? new AbortController().signal;
   let mayHaveReachedRecipient = false;
   try {
@@ -154,7 +145,7 @@ export async function finalizeCronCompletionAnnouncement(params: {
           );
         },
         payload: normalized.payload,
-        inspectionUrl: inspectUrl,
+        recordedRunAtMs: params.runStartedAtMs,
         abortSignal,
         ...(params.runStartedAtMs === undefined
           ? {}

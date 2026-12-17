@@ -1,3 +1,4 @@
+import { resolveOwnerAllowFromList } from "../auto-reply/command-owner-facts.js";
 import { copyReplyPayloadMetadata, type ReplyPayload } from "../auto-reply/reply-payload.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
 import { createMessageReceiptFromOutboundResults } from "../channels/message/receipt.js";
@@ -10,6 +11,7 @@ import { getLoadedChannelPluginForRead } from "../channels/plugins/registry-load
 import { normalizeAnyChannelId } from "../channels/registry-normalize.js";
 import type { CliDeps } from "../cli/deps.types.js";
 import { createOutboundSendDeps } from "../cli/outbound-send-deps.js";
+import { resolveControlUiAutomationRunUrl } from "../config/control-ui-link-base.js";
 import type { OpenClawConfig } from "../config/types.js";
 import type { TtsAutoMode } from "../config/types.tts.js";
 import { captureDeliveryQueueStateContext } from "../infra/delivery-queue-sqlite.js";
@@ -69,7 +71,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   bestEffort?: boolean;
   jobName?: string;
   tts?: { auto?: TtsAutoMode };
-  inspectionUrl?: string;
+  recordedRunAtMs?: number;
   sessionGeneration?: ChatRef;
   transcriptRoute?: OutboundSessionRoute;
   onTranscriptDiagnostic?: (message: string) => void;
@@ -84,10 +86,11 @@ export async function sendCronAnnouncePayloadStrict(params: {
   const delivery = params.target;
   params.abortSignal.throwIfAborted();
   const channelId = normalizeAnyChannelId(delivery.channel) ?? delivery.channel;
+  const plugin = getLoadedChannelPluginForRead(channelId);
   const transform = createChannelReplyTransform({
     cfg: params.cfg,
     accountId: delivery.accountId,
-    messaging: getLoadedChannelPluginForRead(channelId)?.messaging,
+    messaging: plugin?.messaging,
   });
   const sourcePayloads = Array.isArray(params.payload) ? params.payload : [params.payload];
   const normalized = normalizeDirectCronDeliveryPayloads({
@@ -183,24 +186,49 @@ export async function sendCronAnnouncePayloadStrict(params: {
         ttsAuto: params.tts.auto,
       })
     : normalized.payload;
-  const payloads = appendCronRunInspectionLink(
-    labelCronDeliveryPayloads(
-      prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true })),
-      { id: params.jobId, name: params.jobName },
-      params.cfg,
-    ),
-    params.inspectionUrl,
-    channelId,
-  );
-  if (payloads.length === 0) {
+  const visible = prepared.filter((payload) => hasReplyPayloadContent(payload, { trimText: true }));
+  if (!visible.length) {
     return { status: "suppressed", reason: "empty_after_tts" };
   }
-  const session = buildOutboundSessionContext({
-    cfg: params.cfg,
-    agentId: params.agentId,
-    sessionKey: params.target.sessionKey,
-  });
-  const identity = resolveAgentOutboundIdentity(params.cfg, params.agentId);
+  const { cfg, agentId, jobId, recordedRunAtMs: runAt } = params;
+  let payloads = labelCronDeliveryPayloads(visible, { id: jobId, name: params.jobName }, cfg);
+  const messaging = plugin?.messaging;
+  const target = delivery.to.trim();
+  try {
+    if (
+      runAt != null &&
+      Number.isFinite(runAt) &&
+      delivery.threadId == null &&
+      params.transcriptRoute?.threadId == null &&
+      (!params.transcriptRoute || params.transcriptRoute.chatType === "direct") &&
+      messaging?.inferTargetChatType?.({ to: target }) === "direct"
+    ) {
+      const scope = { cfg, accountId: delivery.accountId };
+      const directAddress = (senderId: string) => {
+        const dm = messaging.resolveDirectTarget?.({ ...scope, senderId });
+        return dm?.kind === "direct" && dm.threadId == null && messaging.normalizeTarget?.(dm.to);
+      };
+      const canonical = directAddress(target);
+      const isOwner =
+        canonical &&
+        resolveOwnerAllowFromList({ ...scope, providerId: channelId, plugin }).some(
+          (senderId) => senderId !== "*" && directAddress(senderId) === canonical,
+        );
+      if (isOwner) {
+        const route = await messaging.resolveOutboundSessionRoute?.({ ...scope, agentId, target });
+        if (route?.chatType === "direct" && route.threadId == null) {
+          const runId = createCronExecutionId(jobId, runAt);
+          payloads = appendCronRunInspectionLink(
+            payloads,
+            resolveControlUiAutomationRunUrl(cfg, { jobId, runId }),
+            channelId,
+          );
+        }
+      }
+    }
+  } catch {}
+  const session = buildOutboundSessionContext({ cfg, agentId, sessionKey: delivery.sessionKey });
+  const identity = resolveAgentOutboundIdentity(cfg, agentId);
   return await retryTransientDirectCronDelivery({
     jobId: params.jobId,
     signal: params.abortSignal,
