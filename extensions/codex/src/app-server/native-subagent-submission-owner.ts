@@ -45,7 +45,7 @@ type SubmissionCustody = {
   phase: "captured" | "detached" | "promoting" | "settled";
   attempt: number;
   timer?: ReturnType<typeof setTimeout>;
-  deferredCompletion?: JsonObject;
+  deferred?: { start?: () => Promise<void>; completion?: () => Promise<void> };
   resumeExecution?: ReturnType<NonNullable<AgentHarnessCompletionCustody["pauseExecution"]>>;
 };
 type SubmissionDependencies = NativeSubmissionCallDependencies & {
@@ -364,13 +364,49 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
-  // Model inference and turn starts can admit work before receipt reconciliation.
-  // Resume the exact receipt first so neither can skip Gateway admission.
-  resumeTurn(threadId: string | undefined, turnId: string | undefined): boolean {
+  // A start must pass through the normal child queue before its completion.
+  // The next poll may be too late to claim the still-warm subscription.
+  resumeTurn(
+    threadId: string | undefined,
+    turnId: string | undefined,
+    phase: "start" | "completion",
+    replay: () => Promise<void>,
+  ): boolean {
     const target = this.turnTarget(threadId, turnId);
-    return typeof target === "boolean"
-      ? target
-      : this.beginObservation(target.state, target.custody) === true;
+    if (typeof target === "boolean") {
+      return phase === "completion" || target;
+    }
+    const { state, custody } = target;
+    if (custody.deferred) {
+      custody.deferred[phase] ??= replay;
+      return false;
+    }
+    const admission = this.beginObservation(state, custody);
+    if (typeof admission === "boolean") {
+      return admission;
+    }
+    custody.deferred = { [phase]: replay };
+    void admission()
+      .then(
+        async () => {
+          const pending = custody.deferred;
+          custody.deferred = undefined;
+          if (
+            pending &&
+            this.isObserving(state, custody) &&
+            this.dependencies.knownChildren.get(custody.receipt.childThreadId)?.parent === state
+          ) {
+            await Promise.all([pending.start?.(), pending.completion?.()]);
+          }
+        },
+        () => {
+          if (this.isObserving(state, custody)) {
+            this.finishCustody(state, custody);
+          }
+        },
+      )
+      .catch((error: unknown) => logRecoveryFailure(custody.receipt.childThreadId, error));
+    return false;
   }
 
   async withModelTurn(
@@ -501,33 +537,10 @@ export class CodexNativeSubagentSubmissionOwner {
     turn: JsonObject,
     historyValidated = false,
   ): void {
-    const admission = this.beginObservation(state, custody);
-    if (typeof admission === "function" && !custody.deferredCompletion && readNativeTurnEnd(turn)) {
-      // A completion may carry the only copy of the result before warm
-      // subscriptions expire. Coalesce duplicates behind one admission wait.
-      custody.deferredCompletion = turn;
-      void admission()
-        .then(
-          () => {
-            if (custody.deferredCompletion === turn) {
-              custody.deferredCompletion = undefined;
-              this.promote(state, custody, turn, historyValidated);
-            }
-          },
-          () => {
-            if (this.isObserving(state, custody)) {
-              this.finishCustody(state, custody);
-            }
-          },
-        )
-        .catch((error: unknown) => logRecoveryFailure(custody.receipt.childThreadId, error));
-    }
-    if (admission !== true) {
+    if (this.beginObservation(state, custody) !== true) {
       return;
     }
-    const observed = custody.deferredCompletion ?? turn;
-    custody.deferredCompletion = undefined;
-    if (!this.admitTurn(state, custody, observed, historyValidated)) {
+    if (!this.admitTurn(state, custody, turn, historyValidated)) {
       this.pauseWhileWaiting(state, custody);
       return;
     }

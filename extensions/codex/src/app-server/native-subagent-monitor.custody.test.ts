@@ -609,6 +609,79 @@ it("admits a delayed exact start under warm backing and retains its completion o
   expect(holds).toEqual({ client: 0, parent: 0, child: 0 });
 });
 
+it.each(["start", "completed", "pair", "both", "control"] as const)(
+  "follows exact starts after admission reopens (%s)",
+  async (mode) => {
+    vi.useFakeTimers();
+    const open = createDeferred<void>();
+    const wait = vi.fn(() => open.promise);
+    let closed = false;
+    const custody = createCustody(() => (closed ? wait : true));
+    const fixture = await createSubmissionFixture(true, custody.root, true);
+    const { client, parent, submissionStore, runtime, consume } = fixture;
+    const pair = mode === "pair" || mode === "both" || mode === "control";
+    await fixture.submit("turn-b", false);
+    if (pair) {
+      // B already ended on the server, but its notifications trail both
+      // accepted calls. Both receipts therefore name A as the predecessor.
+      await client.item(
+        collabItem("sendInput", ["child-thread"], { id: "send-c" }),
+        "parent-turn-b",
+      );
+      await client.sendInputOutput({
+        turnId: "parent-turn-b",
+        callId: "send-c",
+        submissionId: "turn-c",
+      });
+      expect(
+        (await submissionStore.read()).map(
+          ({ predecessorNativeTurnId }) => predecessorNativeTurnId,
+        ),
+      ).toEqual(["turn-a", "turn-a"]);
+    }
+    await parent.unregister();
+    await vi.advanceTimersByTimeAsync(29 * 60_000 + 59_000);
+    closed = mode !== "control";
+    await startTurn(client, "turn-b");
+    if (mode !== "start") {
+      await completeTurn(client, "turn-b", "result B");
+    }
+    if (pair) {
+      await startTurn(client, "turn-c");
+      if (mode === "both") {
+        await completeTurn(client, "turn-c", "result C");
+      }
+    }
+    if (closed) {
+      expect(custody.executions.size).toBe(0);
+      expect(runtime.deliverAgentHarnessCompletion).not.toHaveBeenCalled();
+      expect(wait).toHaveBeenCalledTimes(pair ? 2 : 1);
+      closed = false;
+      open.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    if (mode !== "completed" && mode !== "both") {
+      expect.soft(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect.soft(isCodexAppServerLiveThreadClaimed(client.client, "child-thread")).toBe(true);
+      await completeTurn(client, pair ? "turn-c" : "turn-b", pair ? "result C" : "result B");
+    }
+    await vi.advanceTimersByTimeAsync(0);
+    expect(
+      runtime.deliverAgentHarnessCompletion.mock.calls.map(([event]) => [
+        event.childSessionKey,
+        event.result,
+      ]),
+    ).toEqual([
+      [followupRunId, "result B"],
+      ...(pair ? [["codex-thread:child-thread:turn:turn-c", "result C"]] : []),
+    ]);
+    expect(consume).toHaveBeenCalledTimes(pair ? 2 : 1);
+    expect(await submissionStore.read()).toEqual([]);
+    expect(custody.live()).toEqual([]);
+  },
+);
+
 it.each(["reopen", "duplicate", "drain", "expired"] as const)(
   "rechecks an exact completion after the last warm poll (%s)",
   async (mode) => {
@@ -774,6 +847,12 @@ it.each([
       expect(activeReads).toHaveLength(1);
       expect(activeReads[0]).toBeGreaterThan(0);
       expect(custody.executions.size).toBe(0);
+      if (mode === "temporarily closed") {
+        // Deliver the delayed wake after a successful poll still found only A.
+        open.resolve();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(custody.executions.size).toBeGreaterThan(0);
+      }
     }
     if (mode === "history" || mode === "unloaded") {
       if (mode === "unloaded") {
