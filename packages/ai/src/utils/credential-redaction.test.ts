@@ -11,6 +11,7 @@ it("preserves compared string literals without hiding adjacent credentials", () 
       'if mode == "mean_token": return score',
       'elif mode != "mean_token": return score',
       'if mode ==\t"mean_token": return score',
+      "  if mode == 'mean_token': return score",
     ]) {
       expect(project(input, policy)).toBe(input);
     }
@@ -18,6 +19,7 @@ it("preserves compared string literals without hiding adjacent credentials", () 
       'if mode == "mean_token": {"previous_token":"opaque-secret-123"}',
       'if mode == "mean_token": token="opaque-secret-1234567890"',
       'if mode == "mean_token": Authorization: Bearer opaque-secret-1234567890',
+      'payload=YWJjZA== "api_key":"opaque-secret-1234567890"',
     ]) {
       expect(project(input, policy)).not.toContain("opaque-secret");
     }
@@ -25,6 +27,7 @@ it("preserves compared string literals without hiding adjacent credentials", () 
       "opaque-secret",
     );
   }
+  expect(project("x == data:QUJDRA==")).toBe("[Malformed diagnostic JSON redacted]");
 });
 
 it("redacts parsed diagnostic JSON without probing its records as foreign objects", () => {

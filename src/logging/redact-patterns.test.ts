@@ -17,6 +17,8 @@ describe("default pattern table", () => {
     for (const input of [
       "token = opaque-secret-1234567890",
       "token = =opaque-secret-1234567890",
+      "token ==opaque-secret-1234567890",
+      "token ===opaque-secret-1234567890",
       "token==opaque-secret-1234567890",
     ]) {
       expect(redactSensitiveText(input, { mode: "tools" })).not.toContain(
