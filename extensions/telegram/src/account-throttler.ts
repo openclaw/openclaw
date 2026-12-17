@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ApiError } from "grammy/types";
-import { formatErrorMessage, PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { parseStrictInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -763,22 +766,28 @@ function createTelegramAccountThrottler(
       replaceable || !groupChatKey
         ? send(method, payload, signal)
         : getScheduler(groupChatKey).withPriority(() => send(method, payload, signal));
-    return request.then((result) => {
-      const chatId = apiPayload?.chat_id;
-      const delivered = result.ok ? readMessageDeliveryResult(method, result.result) : undefined;
-      if (delivered && (typeof chatId === "number" || typeof chatId === "string")) {
-        chatActions.noteMessageDelivered(
-          chatId,
-          delivered.messageThreadId ?? parseStrictInteger(apiPayload?.message_thread_id),
-        );
-      }
-      return result;
-    }, (error: unknown) => {
-      if (retired && !networkEntered && !(error instanceof PlatformMessageNotDispatchedError)) {
-        throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), { cause: error, retryable: false });
-      }
-      throw error;
-    });
+    return request.then(
+      (result) => {
+        const chatId = apiPayload?.chat_id;
+        const delivered = result.ok ? readMessageDeliveryResult(method, result.result) : undefined;
+        if (delivered && (typeof chatId === "number" || typeof chatId === "string")) {
+          chatActions.noteMessageDelivered(
+            chatId,
+            delivered.messageThreadId ?? parseStrictInteger(apiPayload?.message_thread_id),
+          );
+        }
+        return result;
+      },
+      (error: unknown) => {
+        if (retired && !networkEntered && !(error instanceof PlatformMessageNotDispatchedError)) {
+          throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
+            cause: error,
+            retryable: false,
+          });
+        }
+        throw error;
+      },
+    );
   };
   return { transformer, chatActions, dispose };
 }

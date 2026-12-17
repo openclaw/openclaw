@@ -250,7 +250,12 @@ async function requestTopicMutation<T>(
       return send();
     }, method);
   } catch (error) {
-    if (!dispatched || error instanceof PlatformMessageNotDispatchedError || isTelegramClientRejection(error) || isSafeToRetrySendError(error)) {
+    if (
+      !dispatched ||
+      error instanceof PlatformMessageNotDispatchedError ||
+      isTelegramClientRejection(error) ||
+      isSafeToRetrySendError(error)
+    ) {
       throw error;
     }
     const operation = method === "createForumTopic" ? "creation" : "deletion";
