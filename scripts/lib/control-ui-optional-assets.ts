@@ -34,11 +34,15 @@ const localeNamespacePatterns = CONTROL_UI_LOCALE_ENTRIES.map(
   ({ locale }) => new RegExp(`^assets/locale-namespace-${locale}-[^/]+\\.js$`, "u"),
 );
 
+// The translation keys that every locale's page files share.
+const localeKeysAsset = /^assets\/locale-keys-[^/]+\.js$/u;
+
 export function isControlUiOptionalAsset(file: string): boolean {
   return (
     MERMAID_RENDERER_ASSET.test(file) ||
     markdownMathAsset.test(file) ||
     controlUiLocaleAssetIdentity(file) !== null ||
+    localeKeysAsset.test(file) ||
     localeNamespacePatterns.some((pattern) => pattern.test(file))
   );
 }

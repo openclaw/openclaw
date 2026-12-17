@@ -325,7 +325,10 @@ async function executeLocale(
     let source = await loadLocaleSource(load, `\0${specifier}`);
     const shared = /from "(virtual:[^"]+)"/.exec(source)?.[1];
     if (shared) {
-      const sharedSource = await loadLocaleSource(load, `\0${shared}`);
+      const sharedSource = (await loadLocaleSource(load, `\0${shared}`)).replace(
+        JSON.stringify(lazyCatalogPath),
+        JSON.stringify(lazyCatalogUrl),
+      );
       source = source.replace(JSON.stringify(shared), JSON.stringify(dataModuleUrl(sharedSource)));
     }
     executableSource = executableSource.replace(
@@ -746,7 +749,21 @@ it("packs small optional dictionaries without installing their siblings", async 
       if (typeof result !== "string") {
         throw new Error("Expected generated locale source");
       }
-      expect(assets.size).toBe(4);
+      // Chat and activity keep only strings in the locale file and share their keys.
+      expect(assets.size).toBe(6);
+      const files = [...assets.values()];
+      for (const [name, title] of [
+        ["chat", "Chat"],
+        ["activity", source.activity.title],
+      ] as const) {
+        expect(
+          files.find((file) => file.fileName.startsWith(`assets/locale-keys-${name}-`))?.source,
+        ).toBe(`export default ${JSON.stringify({ [name]: { title: 0 } })};`);
+        expect(
+          files.find((file) => file.fileName.startsWith(`assets/locale-namespace-fr-${name}-`))
+            ?.source,
+        ).toBe(`export default ${JSON.stringify([title])};`);
+      }
       let executable = result;
       for (const [ref, asset] of assets) {
         if (asset.fileName.includes("-group-")) {
