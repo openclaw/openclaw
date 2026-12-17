@@ -35,36 +35,17 @@ export function createNativeModelOwnedRuntimeModel(params: {
   };
 }
 
-export function resolveNativeOwnedRuntimeModel(params: {
+export function findNativeOwnedCatalogEntry(params: {
   catalog: Pick<ModelCatalogSnapshot, "entries" | "routeVariants"> | undefined;
   provider: string;
   modelId: string;
   runtimeId: string | undefined;
-}): ProviderRuntimeModel | undefined {
+}) {
   const { catalog, provider, modelId, runtimeId } = params;
   if (!catalog || !runtimeId || runtimeId === "openclaw") {
     return undefined;
   }
   const owned = (entry: ModelCatalogSnapshot["entries"][number]) =>
     entry.provider === provider && entry.id === modelId && entry.nativeRuntime === runtimeId;
-  const entry = catalog.entries.find(owned) ?? catalog.routeVariants.find(owned);
-  if (!entry) {
-    return undefined;
-  }
-  const model = createNativeModelOwnedRuntimeModel({ provider, modelId });
-  return {
-    ...model,
-    name: entry.name,
-    reasoning: entry.reasoning ?? model.reasoning,
-    input: entry.input?.filter((kind) => kind === "text" || kind === "image") ?? model.input,
-    contextWindow: entry.contextWindow ?? model.contextWindow,
-    maxTokens: entry.contextWindow
-      ? resolveDefaultModelMaxTokens(entry.contextWindow)
-      : model.maxTokens,
-    ...(entry.contextTokens !== undefined ? { contextTokens: entry.contextTokens } : {}),
-    ...(entry.contextWindows ? { contextWindows: entry.contextWindows } : {}),
-    ...(entry.contextWindowDefault ? { contextWindowDefault: entry.contextWindowDefault } : {}),
-    ...(entry.compat ? { compat: entry.compat } : {}),
-    ...(entry.mediaInput ? { mediaInput: entry.mediaInput } : {}),
-  };
+  return catalog.entries.find(owned) ?? catalog.routeVariants.find(owned);
 }

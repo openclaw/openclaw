@@ -13,7 +13,7 @@ import {
   resolveDefaultAgentId,
   tryResolveLegacyCompatibilityAgentId,
 } from "../agents/agent-scope.js";
-import { DEFAULT_PROVIDER, resolveNativeOwnedRuntimeModel } from "../agents/defaults.js";
+import { DEFAULT_PROVIDER } from "../agents/defaults.js";
 import { splitTrailingAuthProfile } from "../agents/model-ref-profile.js";
 import type { ModelManifestNormalizationContext } from "../agents/model-ref-shared.js";
 import { resolveDefaultModelForAgent } from "../agents/model-selection-config.js";
@@ -406,7 +406,7 @@ async function createRuntimeModelRefResolver(): Promise<ConfigModelRefResolver> 
         )
       : undefined;
     if (
-      resolveNativeOwnedRuntimeModel({
+      modelRuntime.resolveNativeOwnedRuntimeModel({
         catalog: lease.snapshot.modelCatalog,
         provider,
         modelId: model,

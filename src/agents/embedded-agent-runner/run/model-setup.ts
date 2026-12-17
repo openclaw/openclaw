@@ -22,10 +22,7 @@ import {
   readRunOperatorAuthority,
 } from "../../admitted-run-context.js";
 import { resolveSessionAgentIdsStrict } from "../../agent-scope.js";
-import {
-  createNativeModelOwnedRuntimeModel,
-  resolveNativeOwnedRuntimeModel,
-} from "../../defaults.js";
+import { createNativeModelOwnedRuntimeModel } from "../../defaults.js";
 import { FailoverError } from "../../failover-error.js";
 import { AgentHarnessPreflightError } from "../../harness/errors.js";
 import {
@@ -52,7 +49,7 @@ import {
 import { readAdmittedPublishedModelCatalog } from "../../prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import { resolveTieredModel } from "../model-resolution.js";
-import { createEmptyAgentDiscoveryStores } from "../model.js";
+import { createEmptyAgentDiscoveryStores, resolveNativeOwnedRuntimeModel } from "../model.js";
 import type { RunEmbeddedAgentInternalParams } from "./internal-params.js";
 import { resolveRequestStreamTransportOverrides } from "./runtime-resolution.js";
 import type { assertAgentHarnessRunAdmission } from "./session-bootstrap.js";

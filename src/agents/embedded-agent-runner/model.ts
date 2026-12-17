@@ -7,6 +7,11 @@ import { providerOwnsDynamicModelPreparation } from "../../plugins/provider-runt
 import { withPluginRuntimeGenerationScope } from "../../plugins/runtime/generation-scope.js";
 import { resolveDefaultAgentDir } from "../agent-scope.js";
 import type { AuthProfileCredential } from "../auth-profiles/types.js";
+import {
+  createNativeModelOwnedRuntimeModel,
+  findNativeOwnedCatalogEntry,
+  resolveDefaultModelMaxTokens,
+} from "../defaults.js";
 import { assertModelSupportsChat } from "../failover/error.js";
 import { resolveLegacyInheritedAuthDir } from "../legacy-inherited-auth-dir.js";
 import type { ModelCatalogEntry } from "../model-catalog.types.js";
@@ -65,6 +70,35 @@ type AsyncModelResolutionOptions = {
   selectedModelStores?: boolean;
   deferProviderDynamicModelPreparation?: boolean;
 };
+
+export function resolveNativeOwnedRuntimeModel(
+  params: Parameters<typeof findNativeOwnedCatalogEntry>[0],
+): ProviderRuntimeModel | undefined {
+  const { provider, modelId } = params;
+  const entry = findNativeOwnedCatalogEntry(params);
+  if (!entry) {
+    return undefined;
+  }
+  // A native-owned row bypasses embedded resolution. Reject a declared
+  // non-chat route here, before a miss could trigger host materialization.
+  assertModelSupportsChat(entry.inference?.chat, { provider, model: modelId });
+  const model = createNativeModelOwnedRuntimeModel({ provider, modelId });
+  return {
+    ...model,
+    name: entry.name,
+    reasoning: entry.reasoning ?? model.reasoning,
+    input: entry.input?.filter((kind) => kind === "text" || kind === "image") ?? model.input,
+    contextWindow: entry.contextWindow ?? model.contextWindow,
+    maxTokens: entry.contextWindow
+      ? resolveDefaultModelMaxTokens(entry.contextWindow)
+      : model.maxTokens,
+    ...(entry.contextTokens !== undefined ? { contextTokens: entry.contextTokens } : {}),
+    ...(entry.contextWindows ? { contextWindows: entry.contextWindows } : {}),
+    ...(entry.contextWindowDefault ? { contextWindowDefault: entry.contextWindowDefault } : {}),
+    ...(entry.compat ? { compat: entry.compat } : {}),
+    ...(entry.mediaInput ? { mediaInput: entry.mediaInput } : {}),
+  };
+}
 
 export function createEmptyAgentDiscoveryStores(): {
   authStorage: AuthStorage;
