@@ -1232,16 +1232,20 @@ describe("Telegram registered action authority and input contracts", () => {
     async (_scope, config, reason) => {
       cfg.channels!.telegram = { ...cfg.channels!.telegram, ...config };
       await expect(
-        invoke("thread-list", {}, {
-          ...trusted,
-          requesterSenderId: "456",
-          sessionKey: "agent:main:main",
-          toolContext: {
-            ...trusted.toolContext,
-            currentChannelId: "telegram:456",
-            currentChatType: "direct",
+        invoke(
+          "thread-list",
+          {},
+          {
+            ...trusted,
+            requesterSenderId: "456",
+            sessionKey: "agent:main:main",
+            toolContext: {
+              ...trusted.toolContext,
+              currentChannelId: "telegram:456",
+              currentChatType: "direct",
+            },
           },
-        }),
+        ),
       ).rejects.toThrow(reason);
       expect(requests).toEqual([]);
     },
