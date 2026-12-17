@@ -117,6 +117,7 @@ export const replyMessageInjectionTargetOwner = Symbol.for(
 );
 export type ReplyMessageInjectionTarget = {
   readonly [replyMessageInjectionTargetOwner]: ReplyMessageInjectionOwner;
+  readonly queuedSteer?: ReplyBackendMessageInjectionV2["queuedSteer"];
   readonly runId?: string;
   readonly sourceTurnId?: string;
 };
@@ -614,6 +615,8 @@ export type SessionControllerMailbox = {
 
 export type SessionControllerSourceAdapter = {
   admittedOperatorAuthority?: AdmittedRunOperatorAuthority;
+  /** Sender ceiling of the admitted run, kept for restart recovery. */
+  permissionCeiling?: SessionPermissionMode;
   initiatingPersonalOperator?: AdmittedRunOperatorAuthority;
   readonly scope?: string;
   readonly authority?: { assertCurrent?(): void; signal?: AbortSignal };

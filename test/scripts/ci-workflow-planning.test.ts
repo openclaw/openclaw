@@ -13736,6 +13736,7 @@ describe("ci workflow guards", () => {
   it.each([
     "src/agents/filesystem-tools-output-contract.test.ts",
     "test/scripts/pr-orphan-refs.test.ts",
+    "test/scripts/shrink-ratchet.test.ts",
   ])("provisions ripgrep for %s without provisioning unrelated rows", (contract) => {
     const unrelated = "src/agents/run-wait.test.ts";
     const selections = [{ targets: [contract] }, { includePatterns: [unrelated] }];

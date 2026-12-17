@@ -257,8 +257,10 @@ function promoteQueuedSteer(
 
 export function captureInterruptibleSteerTarget(input: SessionControllerInput) {
   const active = input.mailbox.owner.active;
-  const control = active && getAttachedBackend(active)?.messageInjectionV2?.steerNow;
-  if (control?.read(input.instance.id, true)?.status !== "available") {
+  const injection = active && getAttachedBackend(active)?.messageInjectionV2;
+  const inTurn = input.custody.enqueued && injection?.queuedSteer === "in-turn";
+  const control = inTurn ? undefined : injection?.steerNow;
+  if (!inTurn && control?.read(input.instance.id, true)?.status !== "available") {
     return undefined;
   }
   const target = captureReplyMessageInjectionTarget(active);
@@ -310,6 +312,7 @@ export async function sendSessionControllerSteer(
     if (await attempt.acceptance) {
       admitted = true;
       if (
+        control &&
         active &&
         input.mailbox.owner.active === active &&
         getAttachedBackend(active)?.messageInjectionV2?.steerNow === control
@@ -484,7 +487,8 @@ export async function submitSessionControllerSteer(
   },
 ): Promise<SessionControllerSteerResult> {
   const active = params.input.mailbox.owner.active;
-  const target = params.target ?? captureReplyMessageInjectionTarget(active);
+  const target =
+    params.target ?? captureReplyMessageInjectionTarget(active, params.options.childReport);
   if (!target) {
     return { status: "rejected", reason: active ? "injection_unavailable" : "no_active_run" };
   }
@@ -518,7 +522,7 @@ export async function steerSessionControllerOperation(params: {
   abortOnUnconfirmedTranscript?: false;
 }): Promise<SessionControllerSteerResult> {
   const { operation, ...steer } = params;
-  const target = captureReplyMessageInjectionTarget(operation);
+  const target = captureReplyMessageInjectionTarget(operation, steer.options.childReport);
   if (!operation || !target) {
     const live = operation && isCurrentSessionControllerOperation(operation) && !operation.result;
     return { status: "rejected", reason: live ? "injection_unavailable" : "no_active_run" };

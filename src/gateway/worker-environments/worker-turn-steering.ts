@@ -293,6 +293,7 @@ export function createWorkerTurnSteering(params: {
   return {
     messageInjection: {
       version: 2,
+      queuedSteer: "in-turn",
       isAvailable: canSteer,
       steerNow: {
         read: (identity, queued) =>

@@ -83,6 +83,8 @@ export type ReplyMessageInjectionOptions = GuardedQueueMessageOptions & {
   personalToolParticipant?: ReplyTurnParticipantInput;
   inputRequesterDeviceId?: string;
   assertCurrent?: () => void;
+  /** A supervised child's report to its completion owner joins the owner's turn even when narrowed. */
+  childReport?: true;
 };
 
 export type ReplyToolAuthorityRoute = Readonly<{
@@ -203,6 +205,7 @@ export type ReplyToolAuthorityPreparation = {
 export type ReplyBackendMessageInjectionV2 = {
   readonly version: 2;
   readonly supportsDeferredContext?: true;
+  readonly queuedSteer?: "in-turn";
   isAvailable(): boolean;
   steerNow?: {
     read(queueIdentity: string, queuedFollowup?: boolean): ReplySteerNowState | undefined;

@@ -35,9 +35,9 @@ extra model response. One-at-a-time steering still delivers one queued input per
 request.
 
 With no earlier messages waiting, **Queue** lets the tool finish and sends
-your message before the next model request. Choose **Steer** on a queued
-message or **Send now** below a pending message to interrupt the step.
-OpenClaw interrupts supported tools in place.
+your message before the next model request. **Steer** can deliver a queued
+message to a worker in the same turn. Otherwise, **Steer** and **Send now**
+interrupt supported tools in place.
 If the reply cannot take the message, OpenClaw interrupts that reply and
 runs the original input after cleanup. A new turn uses the sender's permissions.
 

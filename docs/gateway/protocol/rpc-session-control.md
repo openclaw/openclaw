@@ -287,8 +287,9 @@ tools: string[] }`. Offer **Send now** for `available`. Refresh on
 `sessions.changed` events with reason `agent.input.steering`.
 
 For **Steer** on a queued follow-up, add `retryQueued: true`. The Gateway
-targets the current reply. If it cannot interrupt the tool and inject the
-message in place, it prioritizes the original input and interrupts the reply.
+targets the current reply. A paired worker can take the message in the same
+turn. If the reply cannot take it in place, the Gateway prioritizes the
+original input and interrupts the reply.
 The next turn goes through ordinary admission with the original attachments
 and caller permissions.
 
