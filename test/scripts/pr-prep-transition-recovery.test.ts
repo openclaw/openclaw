@@ -124,7 +124,6 @@ function createFixture(root: string, rules: string[] = []) {
     run,
     backup,
     authority,
-    args,
     target,
     index,
     rawIndex,
@@ -246,7 +245,7 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
         backup,
         authority,
         run,
-        args,
+        plan,
         target,
         rawIndex,
         journal,
@@ -261,7 +260,7 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
           "~openclaw-missing-user-fixture/settings",
         );
       }
-      const ordinary = f.run("prepare-baseline-refresh", args, { GIT_OPTIONAL_LOCKS: "0" });
+      const ordinary = f.run("prepare-correction-review-init", [], { GIT_OPTIONAL_LOCKS: "0" });
       expect(ordinary.status).not.toBe(0);
       expect(ordinary.stderr).toMatch(/neither its journaled source nor target/u);
       const repaired = run();
@@ -282,9 +281,37 @@ describe.skipIf(process.platform === "win32")("sealed preparation working-file r
       expect(repeated.stdout).toContain("already_repaired");
       expect(repeated.stdout).toMatch(/"replaced"\s*:\s*0\b/u);
       expect(lstatSync(missing).ino).toBe(inode);
-      f.pass("prepare-baseline-refresh", args);
+      const incomingReview = f.readLocal("review.json");
+      const incomingReviewOid = f.prepGit("hash-object", "--no-filters", f.local("review.json"));
+      expect(existsSync(f.local("correction-review.json"))).toBe(false);
+      f.pass("prepare-correction-review-init");
+      expect(f.prepGit("symbolic-ref", "HEAD")).toBe(plan.headRef);
       expect(f.prepGit("rev-parse", "HEAD")).toBe(target);
+      expect(f.prepGit("write-tree")).toBe(f.prepGit("rev-parse", target + "^{tree}"));
+      expect(f.prepGit("status", "--porcelain")).toBe("");
+      expect(f.prepGit("rev-parse", "refs/openclaw/pr-workflow-bindings/42")).toBe(plan.binding);
       expect(existsSync(f.local("review-transition.json"))).toBe(false);
+      const signedBindingOid = f.prepGit(
+        "show",
+        "-s",
+        "--format=%(trailers:key=Baseline-Refresh,valueonly)",
+        target,
+      );
+      expect(f.prepGit("hash-object", "--no-filters", f.local("prepare-baseline.json"))).toBe(
+        signedBindingOid,
+      );
+      expect(f.readLocal("review.json")).toEqual(incomingReview);
+      expect(f.readLocal("correction-incoming-review.json")).toEqual(incomingReview);
+      expect(JSON.parse(f.readLocal("correction-review.json").toString())).toMatchObject({
+        pr: { number: 42, headSha: target },
+        recommendation: "NEEDS WORK",
+        tests: { result: "not_run" },
+        correction: {
+          incomingHeadSha: f.incoming,
+          incomingReviewJsonOid: incomingReviewOid,
+          resolvedFindings: [{ id: "I1", resolution: "" }],
+        },
+      });
     },
   );
 

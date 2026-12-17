@@ -483,10 +483,16 @@ inspect the reported backup.
 After an ambiguous interruption, a retry can finish an attempted link only if
 the destination still exists as the same hard link. An absent destination
 could be a later deletion.
-If a guard refuses, preserve the checkout and
-backup and inspect the reported mismatch. After recovery succeeds, rerun
-the original bound preparation command with its original arguments to
-complete the index and branch transition and retire the journal.
+If a guard refuses, preserve the checkout and backup and inspect the reported
+mismatch. After recovering files for a correction baseline refresh, run
+`scripts/pr prepare-correction-review-init <PR>`. The original bound workflow
+replays the journal, updates the index and preparation branch to the signed
+target, and retires the journal. The command then opens a fresh correction
+review for that exact target. Complete the review before gates or publication.
+
+This also applies to older workflow bindings that support correction review
+initialization. Repeating the initial `prepare-baseline-refresh` can finish
+replay and then fail when it looks for the archived source review.
 
 ### Continue a correction with repaired workflow code
 
