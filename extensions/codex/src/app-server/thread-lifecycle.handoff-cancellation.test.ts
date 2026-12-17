@@ -1,4 +1,5 @@
 import { setImmediate } from "node:timers/promises";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { expect, it, vi } from "vitest";
 import {
   ensureCodexAppServerClientRuntime,
@@ -58,7 +59,7 @@ async function createHandoffFixture(
   expect(await retainCodexAppServerLiveThread(old.client, threadId, async () => undefined)).toBe(
     true,
   );
-  const handoff = (signal?: AbortSignal, onExitWaitCancelled?: () => void) =>
+  const handoff = (signal?: AbortSignal, onHandoffCancelled?: () => void) =>
     releaseCodexBoundLiveThread({
       client: successor.client,
       clientId: successor.client.getInstanceId(),
@@ -66,7 +67,7 @@ async function createHandoffFixture(
       threadId,
       lifecycleTiming: createCodexThreadLifecycleTimingTracker(false),
       resumeStart: createAppServerOptions().start,
-      onExitWaitCancelled,
+      onHandoffCancelled,
       signal,
     });
   return {
@@ -187,26 +188,41 @@ it("keeps a live writer fenced across a timeout and retry until the exact thread
   }
 });
 
-it("marks Stop during the old client's background cleanup before startup tears down", async () => {
-  const fixture = await createHandoffFixture("background-stop");
-  const release = protectCodexAppServerLiveThread(fixture.old.client, fixture.threadId);
-  const stop = new AbortController();
-  const abandoned = vi.fn();
-  try {
-    const handoff = fixture.handoff(stop.signal, abandoned);
-    await setImmediate();
-    const reason = new Error("stop during background cleanup");
-    stop.abort(reason);
-    const markedAtStop = abandoned.mock.calls.length;
-    await expect(handoff).rejects.toBe(reason);
-    expect(markedAtStop).toBe(1);
-    expect(fixture.successor.writes).toEqual([]);
-    expect(fixture.entry.activeLeases).toBe(1);
-  } finally {
-    release();
-    fixture.cleanup();
-  }
-});
+it.each(["background cleanup", "unsubscribe"])(
+  "marks Stop during the old client's %s before startup tears down",
+  async (stage) => {
+    const fixture = await createHandoffFixture(stage);
+    const pending = createDeferred<void>();
+    const release =
+      stage === "background cleanup"
+        ? protectCodexAppServerLiveThread(fixture.old.client, fixture.threadId)
+        : undefined;
+    if (!release) {
+      await retainCodexAppServerLiveThread(
+        fixture.old.client,
+        fixture.threadId,
+        () => pending.promise,
+      );
+    }
+    const stop = new AbortController();
+    const abandoned = vi.fn();
+    try {
+      const handoff = fixture.handoff(stop.signal, abandoned);
+      await setImmediate();
+      const reason = new Error("stop during handoff");
+      stop.abort(reason);
+      const markedAtStop = abandoned.mock.calls.length;
+      pending.resolve();
+      await expect(handoff).rejects.toBe(reason);
+      expect(markedAtStop).toBe(1);
+      expect(fixture.successor.writes).toEqual([]);
+      expect(fixture.entry.activeLeases).toBe(1);
+    } finally {
+      release?.();
+      fixture.cleanup();
+    }
+  },
+);
 
 it("bounds a handoff when the previous client closed but its process never exited", async () => {
   const fixture = await createHandoffFixture("missing-exit");

@@ -1,3 +1,4 @@
+import { addAbortListener } from "node:events";
 import {
   AgentHarnessPreflightError,
   embeddedAgentLog,
@@ -176,20 +177,21 @@ export async function releaseCodexBoundLiveThread(
     clientId?: string;
     ownerClientId?: string;
     resumeStart?: CodexStartOrResumeThreadParams["appServer"]["start"];
-    onExitWaitCancelled?: () => void;
+    onHandoffCancelled?: () => void;
   },
 ): Promise<boolean> {
-  const exitWaitAbortError = (signal: AbortSignal) => {
-    options.onExitWaitCancelled?.();
-    return codexThreadLifecycleAbortError(signal);
-  };
+  const changedClient = options.ownerClientId && options.ownerClientId !== options.clientId;
+  using _ =
+    changedClient && options.signal && options.onHandoffCancelled
+      ? addAbortListener(options.signal, options.onHandoffCancelled)
+      : undefined;
   const waitForShutdown = (shutdown: Promise<void>) =>
     options.lifecycleTiming.measure("retired-thread-runtime-release", () =>
       raceWithTimeout(
         shutdown,
         CODEX_THREAD_UNLOAD_CONFIRMATION_TIMEOUT_MS,
         () => {
-          options.onExitWaitCancelled?.();
+          options.onHandoffCancelled?.();
           throw new CodexAppServerStartupError(
             "timed_out",
             "The previous Codex thread did not confirm shutdown before the handoff timed out. Try sending your message again in a few seconds. If the conversation still cannot resume, start a new chat.",
@@ -198,12 +200,11 @@ export async function releaseCodexBoundLiveThread(
         {
           signal: options.signal,
           onAbort: (signal) => {
-            throw exitWaitAbortError(signal);
+            throw codexThreadLifecycleAbortError(signal);
           },
         },
       ),
     );
-  const changedClient = options.ownerClientId && options.ownerClientId !== options.clientId;
   const previous = changedClient
     ? await retainSharedCodexAppServerClientByInstanceId(options.ownerClientId!, {
         waitForExit: waitForShutdown,
@@ -243,16 +244,9 @@ export async function releaseCodexBoundLiveThread(
       const deadline = AbortSignal.timeout(CODEX_APP_SERVER_INTERRUPT_TIMEOUT_MS);
       const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
       try {
-        await options.lifecycleTiming.measure("background-thread-cleanup", () => {
-          const cleanup = waitForCodexAppServerThreadBackgroundCleanup(
-            client,
-            options.threadId,
-            signal,
-          );
-          return previous
-            ? racePromiseWithAbortSignal(cleanup, options.signal, exitWaitAbortError)
-            : cleanup;
-        });
+        await options.lifecycleTiming.measure("background-thread-cleanup", () =>
+          waitForCodexAppServerThreadBackgroundCleanup(client, options.threadId, signal),
+        );
       } catch (error) {
         throwIfCodexThreadLifecycleAborted(options.signal);
         if (!deadline.aborted) {
@@ -350,7 +344,7 @@ export async function releaseCodexBoundLiveThread(
             }),
           ]),
           options.signal,
-          exitWaitAbortError,
+          codexThreadLifecycleAbortError,
         ).finally(() => clearTimeout(timer));
       }
     } finally {
