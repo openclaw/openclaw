@@ -2043,6 +2043,7 @@
                           "plugins/codex-harness/config-fields",
                           "plugins/codex-harness/commands",
                           "plugins/codex-harness/runtime-behavior",
+                          "plugins/codex-harness/instructions-and-media",
                           "plugins/codex-harness/native-features",
                           "plugins/codex-harness/troubleshooting",
                           {

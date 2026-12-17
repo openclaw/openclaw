@@ -989,29 +989,30 @@ the service tier or charge actually applied to a completed request.
 
 ### Reference
 
-- <a id="config-fields"></a><a id="plugin-config-surface"></a>[Codex plugin config fields](/plugins/codex-harness/config-fields) — Top-level and appServer config fields for the Codex plugin.
-- <a id="app-server-transport"></a><a id="environment-overrides"></a>[Codex app-server transport](/plugins/codex-harness/app-server-transport) — App-server transport selection, binary selection, and local testing env overrides.
-- <a id="approval-and-sandbox-modes"></a><a id="sandboxed-native-execution"></a>[Codex approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox) — YOLO and guardian approval presets, and sandboxed native execution paths.
-- <a id="auth-and-environment-isolation"></a>[Codex auth and environment isolation](/plugins/codex-harness/auth) — Codex auth selection order, credential handling, and environment isolation.
-- <a id="dynamic-tools"></a>[Codex dynamic tools](/plugins/codex-harness/dynamic-tools) — How OpenClaw dynamic tools are exposed to Codex app-server turns.
-- <a id="model-discovery"></a>[Codex model discovery](/plugins/codex-harness/model-discovery) — Codex app-server model discovery, offline hints, and catalog rules.
-- <a id="restricted-turns"></a>[Codex restricted turns](/plugins/codex-harness/restricted-turns) — When a tool policy restricts the Codex native surface, and what ring zero adds.
-- <a id="supervision"></a>[Codex session catalog and supervision](/plugins/codex-harness/supervision) — Native Codex session discovery and agent-facing supervision settings.
-- <a id="timeouts"></a><a id="turn-execution-and-settlement"></a>[Codex timeouts and turn settlement](/plugins/codex-harness/timeouts) — Dynamic tool timeout order, turn execution budgets, and local settlement.
-- <a id="workspace-bootstrap-files"></a>[Codex workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files) — Which workspace bootstrap files reach a Codex turn, and how they are carried.
+- <a id="config-fields"></a><a id="plugin-config-surface"></a>[Codex plugin config fields](/plugins/codex-harness/config-fields)
+- <a id="app-server-transport"></a><a id="environment-overrides"></a>[Codex app-server transport](/plugins/codex-harness/app-server-transport)
+- <a id="approval-and-sandbox-modes"></a><a id="sandboxed-native-execution"></a>[Codex approval and sandbox modes](/plugins/codex-harness/approval-and-sandbox)
+- <a id="auth-and-environment-isolation"></a>[Codex auth and environment isolation](/plugins/codex-harness/auth)
+- <a id="dynamic-tools"></a>[Codex dynamic tools](/plugins/codex-harness/dynamic-tools)
+- <a id="model-discovery"></a>[Codex model discovery](/plugins/codex-harness/model-discovery)
+- <a id="restricted-turns"></a>[Codex restricted turns](/plugins/codex-harness/restricted-turns)
+- <a id="supervision"></a>[Codex session catalog and supervision](/plugins/codex-harness/supervision)
+- <a id="timeouts"></a><a id="turn-execution-and-settlement"></a>[Codex timeouts and turn settlement](/plugins/codex-harness/timeouts)
+- <a id="workspace-bootstrap-files"></a>[Codex workspace bootstrap files](/plugins/codex-harness/workspace-bootstrap-files)
 
 ### Runtime
 
-- <a id="dynamic-tools-and-web-search"></a><a id="image-loader-ownership"></a><a id="turn-liveness-and-timeouts"></a><a id="parallel-chats-and-thread-ownership"></a><a id="runtime-boundaries"></a><a id="overview"></a><a id="media-and-delivery"></a>[Codex runtime behavior](/plugins/codex-harness/runtime-behavior) — Dynamic tools, web search, image loading, turn liveness, and runtime boundaries.
-- <a id="compaction-and-transcript-mirror"></a>[Codex compaction and transcript mirror](/plugins/codex-harness/compaction) — Native Codex compaction, the OpenClaw transcript mirror, and continuity projection.
-- <a id="hook-boundaries"></a>[Codex hook boundaries](/plugins/codex-harness/hooks) — Which hook layer owns each Codex turn event, and what the native hook relay can do.
-- <a id="native-permissions-and-mcp-elicitations"></a>[Codex native permissions and elicitations](/plugins/codex-harness/permissions) — Native permission decisions, remembered approvals, and MCP elicitation limits.
-- <a id="queue-steering"></a><a id="codex-feedback-upload"></a>[Codex queue steering and feedback upload](/plugins/codex-harness/queue-and-feedback) — Active-run queue steering on Codex turns and the Codex feedback upload path.
-- <a id="recovery-after-a-hard-gateway-stop"></a>[Codex process recovery](/plugins/codex-harness/recovery) — Codex app-server process cleanup after discovery timeouts and hard Gateway stops.
-- <a id="visible-replies-and-heartbeats"></a><a id="final-answers-after-settled-tool-work"></a>[Codex replies and final answers](/plugins/codex-harness/replies) — Visible reply delivery, scheduled turns, and bounded final-answer recovery.
-- <a id="experimental-sandbox-process-streaming"></a>[Codex sandbox process streaming](/plugins/codex-harness/sandbox-streaming) — Experimental native sandbox execution streaming and node-backed remote exec.
-- <a id="thread-bindings-and-model-changes"></a><a id="supervision-and-safe-continuation"></a>[Codex thread bindings and supervision](/plugins/codex-harness/threads) — How OpenClaw binds native Codex threads, changes models, and continues supervised sessions.
-- <a id="v1-support-contract"></a>[Codex runtime v1 support contract](/plugins/codex-harness/v1-support-contract) — What is and is not supported in Codex runtime v1, with the reason for each boundary.
+- <a id="dynamic-tools-and-web-search"></a><a id="image-loader-ownership"></a><a id="turn-liveness-and-timeouts"></a><a id="parallel-chats-and-thread-ownership"></a><a id="runtime-boundaries"></a><a id="overview"></a>[Codex runtime behavior](/plugins/codex-harness/runtime-behavior)
+- <a id="media-and-delivery"></a><a id="instructions-and-context"></a>[Codex instructions, context, and media](/plugins/codex-harness/instructions-and-media)
+- <a id="compaction-and-transcript-mirror"></a>[Codex compaction and transcript mirror](/plugins/codex-harness/compaction)
+- <a id="hook-boundaries"></a>[Codex hook boundaries](/plugins/codex-harness/hooks)
+- <a id="native-permissions-and-mcp-elicitations"></a>[Codex native permissions and elicitations](/plugins/codex-harness/permissions)
+- <a id="queue-steering"></a><a id="codex-feedback-upload"></a>[Codex queue steering and feedback upload](/plugins/codex-harness/queue-and-feedback)
+- <a id="recovery-after-a-hard-gateway-stop"></a>[Codex process recovery](/plugins/codex-harness/recovery)
+- <a id="visible-replies-and-heartbeats"></a><a id="final-answers-after-settled-tool-work"></a>[Codex replies and final answers](/plugins/codex-harness/replies)
+- <a id="experimental-sandbox-process-streaming"></a>[Codex sandbox process streaming](/plugins/codex-harness/sandbox-streaming)
+- <a id="thread-bindings-and-model-changes"></a><a id="supervision-and-safe-continuation"></a>[Codex thread bindings and supervision](/plugins/codex-harness/threads)
+- <a id="v1-support-contract"></a>[Codex runtime v1 support contract](/plugins/codex-harness/v1-support-contract)
 
 ## Related
 
