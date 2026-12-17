@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { createUpdateRunRecordFixture } from "./update-run-record.test-support.js";
 import { projectUpdateRunTiming } from "./update-run-timing.js";
 
-const run = (overrides: Parameters<typeof createUpdateRunRecordFixture>[1]) =>
-  createUpdateRunRecordFixture("6631ecee-adbf-41e8-a0e3-1b88b28b0a59", {
-    status: "succeeded",
-    createdAtMs: 0,
-    finishedAtMs: 130_000,
-    ...overrides,
-  });
+const run = (overrides: Partial<Parameters<typeof projectUpdateRunTiming>[0]>) => ({
+  createdAtMs: 0,
+  finishedAtMs: 130_000,
+  downtimeMs: null,
+  steps: [],
+  ...overrides,
+});
 
 describe("projectUpdateRunTiming", () => {
   it("nests sub-steps in their phase and keeps the breakdown inside the total", () => {
@@ -79,7 +78,7 @@ describe("projectUpdateRunTiming", () => {
   });
 
   it("leaves a running update's total open", () => {
-    expect(projectUpdateRunTiming(run({ status: "running", finishedAtMs: null })).total).toEqual({
+    expect(projectUpdateRunTiming(run({ finishedAtMs: null })).total).toEqual({
       state: "open",
       startedAtMs: 0,
     });

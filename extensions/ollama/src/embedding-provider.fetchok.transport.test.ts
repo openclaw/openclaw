@@ -187,11 +187,15 @@ describe("Ollama embedding provider real transport", () => {
       ollamaMemoryEmbeddingProviderAdapter.create({
         config: {},
         provider: "ollama",
-        model: "alias",
+        model: "ollama/alias",
         fallback: "none",
         remote: { baseUrl: server.baseUrl, headers: { "X-Proxy-Auth": "fixture-proxy-key" } },
       });
+    const cold = ollamaMemoryEmbeddingProviderAdapter.resolveIndexModel?.("ollama/alias", "ollama");
+    expect(server.requests).toHaveLength(0);
     const first = await create();
+    expect(cold).toBe("alias");
+    expect(first.provider?.model).toBe(cold);
     const legacyIdentity = {
       provider: "ollama",
       baseUrl: server.baseUrl,
@@ -226,6 +230,7 @@ describe("Ollama embedding provider real transport", () => {
     await expect(embeddingOnly.provider.embed("hello", { inputType: "query" })).resolves.toEqual([
       1, 0,
     ]);
+    expect(JSON.parse(server.requests.at(-1)!.body)).toMatchObject({ model: "alias" });
     expect(server.requests.filter((request) => request.url === "/api/tags")).toEqual(
       Array.from({ length: 3 }, () => ({
         method: "GET",

@@ -1,14 +1,17 @@
-import type { SpawnSyncReturns } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import {
   chmodSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  mkdtempSync,
+  rmSync,
   readFileSync,
   readdirSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import {
@@ -19,6 +22,39 @@ import {
   writeNpmLifecycleFixture,
 } from "./install-npm-fixtures.js";
 import { linkPnpmBootstrapShellTools } from "./test-helpers.js";
+
+export function runInstallerFixtureShell(script: string, env: NodeJS.ProcessEnv = {}) {
+  const root = mkdtempSync(join(tmpdir(), "openclaw-install-home-"));
+  try {
+    const home = env.HOME ?? root;
+    return spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", script], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        ZDOTDIR: undefined,
+        OPENCLAW_HOME: undefined,
+        OPENCLAW_STATE_DIR: undefined,
+        OPENCLAW_CONFIG_PATH: undefined,
+        OPENCLAW_PREFIX: undefined,
+        OPENCLAW_PROFILE: undefined,
+        NPM_CONFIG_PREFIX: undefined,
+        npm_config_prefix: join(home, "npm-prefix"),
+        NPM_CONFIG_USERCONFIG: undefined,
+        npm_config_userconfig: undefined,
+        NPM_CONFIG_GLOBALCONFIG: undefined,
+        npm_config_globalconfig: undefined,
+        ...env,
+        HOME: home,
+        BASH_ENV: "",
+        ENV: "",
+        OPENCLAW_INSTALL_SH_NO_RUN: "1",
+        OPENCLAW_INSTALL_CLI_SH_NO_RUN: "1",
+      },
+    });
+  } finally {
+    rmSync(root, { force: true, recursive: true });
+  }
+}
 
 type InstallerContract = {
   scriptPath: string;
@@ -32,6 +68,18 @@ export function defineInstallerShellIsolationContract({
   runShell,
   createTempDir,
 }: InstallerContract) {
+  it("pins source-only guards and a disposable global npm prefix", () => {
+    const result = runShell(
+      `[[ "$OPENCLAW_INSTALL_SH_NO_RUN" == 1 && "$OPENCLAW_INSTALL_CLI_SH_NO_RUN" == 1 ]] || exit 91
+       [[ "$npm_config_prefix" == "$HOME/npm-prefix" && -z "$NPM_CONFIG_PREFIX" ]] || exit 92
+       printf '%s' "$HOME"`,
+      { OPENCLAW_INSTALL_SH_NO_RUN: "0", OPENCLAW_INSTALL_CLI_SH_NO_RUN: "0" },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toBe(process.env.HOME);
+    expect(existsSync(result.stdout)).toBe(false);
+  });
+
   it.each(["0", "1"])(
     "isolates installer shell startup and logout files at SHLVL=%s",
     (shellLevel) => {

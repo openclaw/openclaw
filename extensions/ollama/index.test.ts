@@ -1151,6 +1151,24 @@ describe("ollama plugin", () => {
     await expect(provider.prepareDynamicModel?.(context as never)).resolves.toBeUndefined();
   });
 
+  it.each(["embedding", "reranking"])(
+    "rejects %s-only show results for both chat lookup paths",
+    async (capability) => {
+      const provider = registerProvider();
+      vi.stubEnv("OLLAMA_API_KEY", "ollama-local");
+      mockDiscovery([]);
+      showMock.mockResolvedValue({ capabilities: [capability], parameterCount: 500_000_000 });
+      const id = "custom-4b";
+      await expect(
+        provider.prepareDynamicModel?.(dynamicContext(id) as never),
+      ).resolves.toBeUndefined();
+      await expect(
+        augmentCatalog(provider, { entries: [{ provider: "ollama", id, name: id }] }),
+      ).resolves.toEqual([]);
+      expect(showMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
   it("retains a requested model's declared size when show has no other metadata", async () => {
     const provider = registerProvider();
     vi.stubEnv("OLLAMA_API_KEY", "ollama-local");

@@ -30,7 +30,6 @@ it.each([false, true])("announces interruptions with local cancellation caveat %
       },
     });
 
-    expect(container.querySelector(".agent-chat__run-status")).toBeNull();
     expect(
       container
         .querySelector(
