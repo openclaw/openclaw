@@ -94,7 +94,6 @@ export async function inspectMemorySourceState(params: {
       entries.some((entry) => {
         const indexed = indexedByPath.get(entry.path);
         return (
-          indexed?.fileQuarantine === true ||
           indexed?.hash !== entry.hash ||
           indexed.mtime !== entry.mtimeMs ||
           indexed.size !== entry.size

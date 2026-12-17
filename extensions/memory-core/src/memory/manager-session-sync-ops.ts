@@ -61,8 +61,7 @@ export abstract class MemoryManagerSessionSyncOps extends MemoryManagerWatchOps 
         const database = this.database;
         const inspection = await inspectMemorySourceState({
           files: this.memoryFiles,
-          readIndexedRows: () =>
-            database.readSourceState({ source: "memory", includeFileQuarantine: true }),
+          readIndexedRows: () => database.readSourceState({ source: "memory" }),
           workspaceDir: this.workspaceDir,
           settings: this.settings,
           concurrency: this.getIndexConcurrency(),
