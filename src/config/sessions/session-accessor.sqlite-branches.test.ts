@@ -50,6 +50,7 @@ import {
   historicalId,
   maintenanceConfig,
 } from "./session-cold-storage.test-support.js";
+import * as transcriptIndex from "./session-transcript-index.js";
 import {
   waitForSessionTranscriptIndexReconcilesInStateDir,
   waitForSessionTranscriptProjection,
@@ -150,6 +151,10 @@ describe("SQLite session branches", () => {
           },
         ],
       });
+    vi.spyOn(
+      transcriptIndex,
+      "shouldRebuildSessionTranscriptIndexSynchronously",
+    ).mockReturnValueOnce(false);
     const first = await rewrite(cached.generation, "draft", "published");
     assert(first && first.generation !== cached.generation);
     const reads = vi.spyOn(transcriptWorker, "runSessionBranchSummaryWorkerRequest");

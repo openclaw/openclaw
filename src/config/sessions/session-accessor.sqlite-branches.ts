@@ -6,10 +6,9 @@ import {
   sqliteSessionIdWriteScope,
 } from "../../infra/sqlite-database-admission.js";
 import { sessionChanges, type SessionRowChange } from "../../sessions/session-row-changes.js";
-import { readPreparedSessionEntryPublicationSource } from "./session-accessor.sqlite-entry-cache-publication-state.js";
 import type { SessionBranchSummary } from "./session-accessor.types.js";
 import type { SessionBranchSummarySnapshot } from "./session-history-read.types.js";
-import { readFinalSessionTranscriptProjection } from "./session-transcript-authority.js";
+import { readCommittedTranscriptPrefix } from "./session-transcript-authority.js";
 import { collectSessionEntryLookupKeys } from "./store-entry.js";
 
 export type { SessionBranchSummaryReadResult } from "./session-history-read.types.js";
@@ -38,19 +37,15 @@ function trackBranchPrefix(change: SessionRowChange): void {
   if (!cached?.appendSafe || !cached.source || !cached.generation || cached.maxSeq === null) {
     return;
   }
-  const committed = readFinalSessionTranscriptProjection(change);
-  if (
-    committed?.generation &&
-    committed.sessionId === cached.source.sessionId &&
-    committed.unchangedPrefix?.previousGeneration === cached.generation &&
-    committed.unchangedPrefix.firstChangedSeq > cached.maxSeq &&
-    committed.rawSeq !== null &&
-    committed.rawSeq >= cached.maxSeq &&
-    readPreparedSessionEntryPublicationSource(change).identity === cached.source.databaseIdentity
-  ) {
+  const prefix = readCommittedTranscriptPrefix(
+    change,
+    { sessionId: cached.source.sessionId, generation: cached.generation, rawSeq: cached.maxSeq },
+    cached.source.databaseIdentity,
+  );
+  if (prefix && prefix.rawSeq !== null && prefix.rawSeq >= cached.maxSeq) {
     sessionBranchCache.set(key, {
       ...cached,
-      generation: committed.generation,
+      generation: prefix.generation,
       writeToken: undefined,
       scopedWriteToken: undefined,
     });
