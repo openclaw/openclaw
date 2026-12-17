@@ -8,6 +8,7 @@ import type { PluginCapabilityCatalogHostContext } from "./capability-catalog-co
 import { normalizePluginsConfig, resolveEffectivePluginActivationState } from "./config-state.js";
 import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { discoverOpenClawPlugins, type PluginDiscoveryResult } from "./discovery.js";
+import { artifactKey } from "./installs.js";
 import { isCachedPluginRegistryLoad } from "./loader-cache.js";
 import {
   resolvePluginLoadCacheContext,
@@ -401,7 +402,10 @@ export function* loadOpenClawPluginsSteps(
       const identityInputs = [
         candidate.source,
         candidate.origin,
-        [installOwner, installOwner ? context.installRecords[installOwner] : undefined],
+        [
+          installOwner,
+          installOwner ? artifactKey(context.installRecords[installOwner]) : undefined,
+        ],
         { ...runtimeManifest, controlUi: controlUi !== undefined },
         activation,
         selectedContextEngine,

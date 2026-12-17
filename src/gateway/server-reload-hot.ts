@@ -22,7 +22,7 @@ import { PluginRuntimeApplicationError, getPluginRuntimeGeneration } from "../pl
 import { runAfterPluginLifecycleCommit } from "../plugins/plugin-lifecycle-lease.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import type { ChannelKind, GatewayReloadPlan } from "./config-reload-plan.js";
-import { reloadPlanNeedsRecovery } from "./config-reload-recovery.js";
+import { reloadPlanNeedsRecovery, resolveRuntimeReloadPaths } from "./config-reload-recovery.js";
 import type { GatewayHotReloadApplication } from "./config-reload-status.types.js";
 import { commitHookTransformMappingReload } from "./hooks-mapping.js";
 import { resolveHooksConfig } from "./hooks.js";
@@ -464,7 +464,7 @@ export function createGatewayReloadHandlers(
         const result = await params.reloadPlugins({
           nextConfig,
           sourceConfig: publication ? publication.sourceConfig : nextConfig,
-          changedPaths: plan.changedPaths,
+          changedPaths: resolveRuntimeReloadPaths(plan),
           reloadPluginIds: plan.reloadPluginIds,
           restartServiceIds: plan.restartServices,
           pluginLifecycle: plan.pluginLifecycle,
