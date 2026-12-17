@@ -41,7 +41,7 @@ import type {
 } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import type { StoredChatOutboxReadiness } from "./chat-outbox-readiness.ts";
-import { readChatOutboxLane } from "./chat-outbox-scopes.ts";
+import { chatOutboxConversationKey, readChatOutboxLane } from "./chat-outbox-scopes.ts";
 import { getChatPendingInputs } from "./chat-pending-inputs.ts";
 import { updateQueuedMessage } from "./chat-queue.ts";
 import type { ChatHost } from "./chat-send-contract.ts";
@@ -290,6 +290,7 @@ export async function executeQueuedChatCommand(
   const commandName = item.localCommandName!;
   const routingSessionKey = item.routingSessionKey;
   const route = routingSessionKey ?? outbox.sessionKey;
+  const commandKey = chatOutboxConversationKey(host, outbox, item);
   const holdReason =
     routingSessionKey === undefined ? storedChatSendHoldReason : chatSendHoldReason;
   const setCommandState = (sendState: ChatQueueItem["sendState"], sendError?: string) =>
@@ -425,10 +426,10 @@ export async function executeQueuedChatCommand(
       const currentIndex = currentOutbox?.queue.findIndex((entry) => entry.id === item.id) ?? -1;
       // Legacy rows name the stored destination, not every sibling in its shared bucket.
       const successor =
-        currentIndex >= 0
+        currentIndex >= 0 && commandKey !== undefined
           ? currentOutbox?.queue
               .slice(currentIndex + 1)
-              .find((entry) => (entry.routingSessionKey ?? outbox.sessionKey) === route)
+              .find((entry) => chatOutboxConversationKey(host, outbox, entry) === commandKey)
           : undefined;
       if (
         successor &&

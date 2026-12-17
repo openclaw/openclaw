@@ -518,6 +518,10 @@ suite.define(() => {
       });
       await page.addInitScript(
         ({ key }) => {
+          const seedMarker = "openclaw.e2e.invalid-destination-seeded";
+          if (sessionStorage.getItem(seedMarker)) {
+            return;
+          }
           const gatewayOwner = `ws://${location.host}`;
           const recoveryScope = "e2e-recovery-scope";
           const storageKey = `openclaw.control.chatComposer.v4:${encodeURIComponent(gatewayOwner)}:account:${encodeURIComponent(recoveryScope)}`;
@@ -536,7 +540,7 @@ suite.define(() => {
                       text: "Review this saved message",
                       createdAt: 1,
                       sessionKey: key.toLowerCase(),
-                      agentId: "main",
+                      agentId: "other",
                       routingSessionKey: "agent:other:main:thread:$Ab",
                       storageScope: JSON.stringify([gatewayOwner, recoveryScope]),
                       sendState: "waiting-idle",
@@ -548,6 +552,7 @@ suite.define(() => {
               },
             }),
           );
+          sessionStorage.setItem(seedMarker, "1");
         },
         { key: session.key },
       );
@@ -565,6 +570,9 @@ suite.define(() => {
         queue.getByRole("button", { name: "Retry queued message", exact: true }),
       ).toBeVisible();
       expect(await gateway.getRequests("chat.send")).toHaveLength(0);
+      expect(await readOutboxQueue(page)).toMatchObject([
+        { id: "invalid-saved-destination", agentId: "other" },
+      ]);
       await queue.getByRole("button", { name: "Retry queued message", exact: true }).click();
       // The invalid-destination retry settles before its first await. Cross the
       // click task's microtask checkpoint before checking the recorded non-send.
@@ -582,6 +590,17 @@ suite.define(() => {
         path: join(suite.artifactDir, "matrix-invalid-destination.png"),
         fullPage: true,
       });
+      await queue.getByRole("button", { name: "Remove queued message", exact: true }).click();
+      await browserExpect(queue).toHaveCount(0);
+      expect(await readOutboxQueue(page)).toEqual([]);
+      await page.reload();
+      await page
+        .locator(".chat-pane-cache__pane--active")
+        .getByRole("textbox", { name: "Chat composer", exact: true })
+        .waitFor();
+      await browserExpect(queue).toHaveCount(0);
+      expect(await readOutboxQueue(page)).toEqual([]);
+      expect(await gateway.getRequests("chat.send")).toHaveLength(0);
     });
   });
   it("keeps queued editing and steer actions with their recorded opaque thread", async () => {

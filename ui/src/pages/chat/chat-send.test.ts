@@ -2586,6 +2586,75 @@ describe("handleSendChat", () => {
     },
   );
 
+  it.each(["legacy", "recorded"] as const)(
+    "keeps uncertain clear on the same bare conversation (%s command)",
+    async (provenance) => {
+      const stored = "MAIN:THREAD:$Ab";
+      const live = "main:thread:$Ab";
+      const siblingRoute = "main:thread:$ab";
+      const successorRoute = provenance === "legacy" ? live : stored;
+      const clear = {
+        ...createQueuedLocalCommand("bare-clear", "/clear", { sessionKey: stored }),
+        ...(provenance === "recorded" ? { routingSessionKey: live } : {}),
+      };
+      const successor = queuedMessage("bare-clear-successor", "Review this bare conversation", {
+        createdAt: 3,
+        sessionKey: stored,
+        ...(provenance === "legacy" ? { routingSessionKey: live } : {}),
+      });
+      const later = queuedMessage("bare-clear-later", "Then continue this bare conversation", {
+        createdAt: 4,
+        sessionKey: stored,
+        ...(provenance === "legacy" ? { routingSessionKey: live } : {}),
+      });
+      const sibling = queuedMessage("bare-clear-sibling", "Independent event", {
+        createdAt: 2,
+        sessionKey: stored,
+        routingSessionKey: siblingRoute,
+      });
+      const host = makeChatHost({
+        sessionKey: stored,
+        chatQueue: [clear, sibling, successor, later],
+        requestHandlers: {
+          "sessions.reset": () => {
+            throw new Error("post-commit lifecycle failed");
+          },
+          "chat.history": (params: unknown) =>
+            idleChatHistory(String(requireRecord(params, "bare clear history").sessionKey)),
+          "chat.send": (params: unknown) => sendAck(params, "bare clear send", "ok", 1),
+        },
+      });
+      admitHostQueueItems(host);
+
+      await resumeStoredChatOutboxes(host);
+      await resumeStoredChatOutboxes(host);
+
+      expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+        { sessionKey: siblingRoute, message: sibling.text },
+      ]);
+      expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+      expect(requestCalls(host.request, "sessions.reset").map(([, params]) => params)).toEqual([
+        { key: stored },
+      ]);
+      expect(
+        listStoredChatOutboxes(host)[0]?.queue.find((item) => item.id === successor.id),
+      ).toMatchObject({
+        sendState: "held",
+        sendError: expect.stringContaining("preceding /clear"),
+      });
+
+      await retryQueuedChatMessage(host, successor.id, { source: "user" });
+      await waitForFast(() => expect(requestCalls(host.request, "chat.send")).toHaveLength(3));
+      expect(
+        requestCalls(host.request, "chat.send").map(
+          ([, params]) => requireRecord(params, "bare clear route").sessionKey,
+        ),
+      ).toEqual([siblingRoute, successorRoute, successorRoute]);
+      expect(requestCalls(host.request, "sessions.reset")).toHaveLength(1);
+      expect(listStoredChatOutboxes(host)).toEqual([]);
+    },
+  );
+
   it("does not resurrect a send deleted by another pane before its ACK", async () => {
     const ack = createDeferred<unknown>();
     const request = makeRequestMock({

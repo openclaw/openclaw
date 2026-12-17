@@ -9,6 +9,7 @@ import {
   storageTargetForComposer,
   storedChatOutboxScopeKey,
 } from "../../lib/chat/outbox-store.ts";
+import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
 import { makeChatHost, requestCalls, requireRecord } from "./chat-host.test-support.ts";
 import { scheduleStoredChatOutboxDrain } from "./chat-outbox-drain.ts";
@@ -19,7 +20,11 @@ import {
   idleChatHistory,
 } from "./chat-outbox-recovery.test-support.ts";
 import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
-import { keepVolatileQueuedMessage, updateQueuedMessage } from "./chat-queue.ts";
+import {
+  keepVolatileQueuedMessage,
+  removeQueuedMessage,
+  updateQueuedMessage,
+} from "./chat-queue.ts";
 import {
   flushChatQueueForEvent,
   resumeStoredChatOutboxes,
@@ -39,6 +44,7 @@ import {
   patchChatSessionSettings,
 } from "./chat-settings-patches.ts";
 import { queued } from "./chat-thread-fixtures.test-support.ts";
+import { updateStoredChatComposerQueueItems } from "./composer-queue-persistence.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { handleAbortChat } from "./run-lifecycle.ts";
 
@@ -1051,4 +1057,103 @@ it("records an invalid volatile hold before continuing a valid sibling", async (
     },
   ]);
   expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+});
+
+it.each(["legacy", "recorded"] as const)(
+  "keeps equivalent bare-address inputs in one FIFO (%s hold)",
+  async (heldProvenance) => {
+    const stored = "MAIN:THREAD:$Ab";
+    const live = "main:thread:$Ab";
+    const sibling = "main:thread:$ab";
+    const host = makeChatHost({
+      sessionKey: stored,
+      chatQueue: [
+        queued("bare-held", "Held same conversation", 1, "held", {
+          sessionKey: stored,
+          ...(heldProvenance === "recorded" ? { routingSessionKey: live } : {}),
+        }),
+        queued("bare-later", "Same conversation must wait", 2, "waiting-idle", {
+          sessionKey: stored,
+          ...(heldProvenance === "legacy" ? { routingSessionKey: live } : {}),
+        }),
+        queued("bare-sibling", "Independent event may send", 3, "waiting-idle", {
+          sessionKey: stored,
+          routingSessionKey: sibling,
+        }),
+      ],
+      requestHandlers: {
+        "chat.history": (params: unknown) =>
+          idleChatHistory(String(requireRecord(params, "bare history").sessionKey)),
+        "chat.send": ack("ok"),
+      },
+    });
+    admitHostQueueItems(host);
+    onTestFinished(chatOutboxOwner(host).subscribe(host));
+    const retained = structuredClone(listStoredChatOutboxes(host)[0]?.queue.slice(0, 2));
+
+    await flushChatQueueForEvent(host);
+
+    expect(requestCalls(host.request, "chat.send").map(([, params]) => params)).toMatchObject([
+      { sessionKey: sibling, message: "Independent event may send" },
+    ]);
+    expect(requestCalls(host.request, "chat.send")).toHaveLength(1);
+    expect(
+      new Set(
+        requestCalls(host.request, "chat.history").map(
+          ([, params]) => requireRecord(params, "bare history").sessionKey,
+        ),
+      ),
+    ).toEqual(new Set([sibling]));
+    expect(listStoredChatOutboxes(host)[0]?.queue).toEqual(retained);
+  },
+);
+
+it("discards conflicting agent provenance without removing its sibling after reload", async () => {
+  const { host, outbox, invalid } = invalidQueueFixture(invalidQueueCases[3]!);
+  const sibling = structuredClone(outbox.queue.find((item) => item.id === "valid-second"));
+
+  expect(removeQueuedMessage(host, invalid.id, { discard: true })).toBe("removed");
+  expect(listStoredChatOutboxes(host)[0]?.queue).toEqual([sibling]);
+  const storage = createStorageMock();
+  for (let index = 0; index < sessionStorage.length; index += 1) {
+    const key = sessionStorage.key(index)!;
+    storage.setItem(key, sessionStorage.getItem(key)!);
+  }
+  vi.stubGlobal("sessionStorage", storage);
+  const reopened = makeChatHost({
+    sessionKey: invalidSiblingRoute,
+    settings: { gatewayUrl: "ws://invalid-queue.test" },
+    requestHandlers: {
+      "chat.history": idleChatHistory(invalidSiblingRoute),
+      "chat.send": ack("ok"),
+    },
+  });
+  expect(listStoredChatOutboxes(reopened)[0]?.queue).toEqual([sibling]);
+  await resumeStoredChatOutboxes(reopened);
+  expect(requestCalls(reopened.request, "chat.send").map(([, params]) => params)).toMatchObject([
+    { sessionKey: invalidSiblingRoute, message: "Valid sibling proceeds" },
+  ]);
+  expect(requestCalls(reopened.request, "chat.send")).toHaveLength(1);
+  expect(listStoredChatOutboxes(reopened)).toEqual([]);
+});
+
+it("rejects stale removal of a conflicting-agent row", () => {
+  const { host, outbox, invalid } = invalidQueueFixture(invalidQueueCases[3]!);
+  const target = storageTargetForComposer(host);
+  const stored = JSON.parse(sessionStorage.getItem(target.key)!);
+  const key = storedChatOutboxScopeKey(outbox);
+  stored.sessions[key].queue[0].text = "Newer retained input";
+  sessionStorage.setItem(target.key, JSON.stringify(stored));
+  const before = sessionStorage.getItem(target.key);
+
+  expect(
+    updateStoredChatComposerQueueItems(
+      host,
+      outbox.sessionKey,
+      [{ expected: invalid, next: null }],
+      outbox.agentId,
+      true,
+    ),
+  ).toBe(false);
+  expect(sessionStorage.getItem(target.key)).toBe(before);
 });

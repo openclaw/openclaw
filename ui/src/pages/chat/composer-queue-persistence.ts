@@ -98,8 +98,12 @@ function queueItemVersionMatches(
   stored: ChatQueueItem,
   expected: ChatQueueItem,
   scope: StoredChatOutboxScope,
+  removing = false,
 ): boolean {
-  const canonicalExpected = serializeQueueItemForScope(expected, scope);
+  // Deletion must compare captured provenance, including an invalid held destination.
+  const canonicalExpected = removing
+    ? normalizeStoredQueueItem(expected, scope)
+    : serializeQueueItemForScope(expected, scope);
   return Boolean(canonicalExpected && sameQueuedDeliveryVersion(stored, canonicalExpected));
 }
 
@@ -224,7 +228,10 @@ export function updateStoredChatComposerQueueItems(
       if (index < 0 && next === null) {
         continue;
       }
-      if (index < 0 || !queueItemVersionMatches(nextQueue[index]!, expected, scope)) {
+      if (
+        index < 0 ||
+        !queueItemVersionMatches(nextQueue[index]!, expected, scope, next === null)
+      ) {
         return false;
       }
       if (next === null) {

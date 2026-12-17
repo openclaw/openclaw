@@ -2,10 +2,7 @@ import type { GatewayBrowserClient, GatewayEventFrame } from "../../api/gateway.
 import { t } from "../../i18n/index.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import { outboxOwnerKey } from "../../lib/chat/outbox-owner-registry.ts";
-import {
-  hasValidQueuedRoutingSessionKey,
-  sameQueuedDeliveryVersion,
-} from "../../lib/chat/outbox-store-codec.ts";
+import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import {
   listStoredChatOutboxes,
   type StoredChatOutbox,
@@ -27,7 +24,11 @@ import {
   scheduleChatOutboxRetry,
   settleChatOutboxRetry,
 } from "./chat-outbox-retry.ts";
-import { collectChatOutboxes, readChatOutboxLane } from "./chat-outbox-scopes.ts";
+import {
+  chatOutboxConversationKey,
+  collectChatOutboxes,
+  readChatOutboxLane,
+} from "./chat-outbox-scopes.ts";
 import {
   storedChatProviderReviewRow,
   chatProviderReviewRow,
@@ -171,10 +172,14 @@ async function drainStoredChatOutbox(
     if (!outbox) {
       return;
     }
+    const isRouteBlocked = (entry: ChatQueueItem) => {
+      const key = chatOutboxConversationKey(host, outbox, entry);
+      return key !== undefined && blockedRoutes.has(key);
+    };
     const freshActiveRunItem = outbox.queue.find(
       (entry) =>
         !skippedItemIds.has(entry.id) &&
-        !blockedRoutes.has(entry.routingSessionKey ?? outbox.sessionKey) &&
+        !isRouteBlocked(entry) &&
         lane.freshAdmissions.has(entry.id) &&
         (entry.queueMode ||
           (!entry.intent && lane.pendingOptions.get(entry.id)?.allowActiveRunSend)),
@@ -185,7 +190,7 @@ async function drainStoredChatOutbox(
       outbox.queue.find(
         (entry) =>
           !skippedItemIds.has(entry.id) &&
-          !blockedRoutes.has(entry.routingSessionKey ?? outbox.sessionKey) &&
+          !isRouteBlocked(entry) &&
           (lane.freshAdmissions.has(entry.id) ||
             (!parked?.has(entry.id) && (entry.sendState !== "failed" || entry.localCommandName))),
       );
@@ -196,7 +201,8 @@ async function drainStoredChatOutbox(
     const item = freshItem
       ? (readQueuedMessageById(host, storedItem.id) ?? storedItem)
       : storedItem;
-    if (!hasValidQueuedRoutingSessionKey(item, outbox)) {
+    const routeKey = chatOutboxConversationKey(host, outbox, item);
+    if (routeKey === undefined) {
       // Durable decoding already records the hold; preserve its existing visible reason.
       if (
         (item.sendState !== "held" || !item.sendError) &&
@@ -221,7 +227,7 @@ async function drainStoredChatOutbox(
     const readReview =
       routingSessionKey === undefined ? storedChatProviderReviewRow : chatProviderReviewRow;
     const blockRoute = () => {
-      blockedRoutes.add(route);
+      blockedRoutes.add(routeKey);
     };
     const review = readReview(host, route, outbox.agentId);
     if (review?.providerReview) {
