@@ -468,6 +468,8 @@ describe("session-store-runtime", () => {
     });
     const changed = await applySessionEntryPatch({ ...scope, patch: { topicName: "Releases" } });
     expect.soft(changed?.topicName).toBe("Releases");
+    expect.soft(changed?.topicNameRoute).toBeUndefined();
+    expect.soft(changed?.topicNameSource).toBeUndefined();
     const cleared = await prepareSessionEntryPatch({
       ...scope,
       prepare: () => ({ topicName: undefined }),
@@ -656,6 +658,38 @@ describe("session-store-runtime", () => {
     };
     return { scope, read };
   }
+
+  it.each(topicWrites)(
+    "keeps the first offline private title explicit and unassigned via %s",
+    async (operation) => {
+      const scope = { sessionKey: "agent:main:main:thread:456:77", storePath };
+      const entry = { sessionId: "offline", updatedAt: Date.now(), chatType: "direct" } as const;
+      await seedSessionEntry(scope.sessionKey, entry);
+      if (operation === "apply") {
+        await applySessionEntryPatch({ ...scope, patch: { topicName: "New Thread" } });
+      } else {
+        await topicWriter(scope, operation)({ ...entry, topicName: "New Thread" });
+      }
+      expect.soft(loadInternalSessionEntry(scope)).toMatchObject({
+        topicName: "New Thread",
+        topicNameSource: "explicit",
+        topicNameRoute: null,
+      });
+      const other = await getSessionEntryAsync({
+        ...scope,
+        readConsistency: "latest",
+        threadTitleFor: { channel: "telegram", accountId: "work", peerId: "456", threadId: 77 },
+      });
+      expect(other).toBeDefined();
+      expect.soft(other?.topicName).toBeUndefined();
+      await topicWriter(scope, operation)({
+        ...entry,
+        topicName: "Placeholder",
+        topicNameSource: "automatic",
+      });
+      expect.soft(loadInternalSessionEntry(scope)?.topicNameSource).toBe("automatic");
+    },
+  );
 
   it.each(topicWrites)(
     "keeps private title ownership across generation changes via %s",
