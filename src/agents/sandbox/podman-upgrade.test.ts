@@ -12,10 +12,14 @@ import {
   closeOpenClawStateDatabaseForTest,
 } from "../../state/openclaw-state-db.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
-import { readRegistryEntry, updateRegistry } from "./registry.js";
+import { readRegistryEntry, readSharedWorkspaceMigrations, updateRegistry } from "./registry.js";
+import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
 import { buildSandboxContainerName, slugifySessionKey } from "./shared.js";
 
-const { spawnCommand } = vi.hoisted(() => ({ spawnCommand: vi.fn() }));
+const { spawnCommand, archiveRuntime } = vi.hoisted(() => ({
+  spawnCommand: vi.fn(),
+  archiveRuntime: vi.fn(),
+}));
 vi.mock("../../process/exec.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../process/exec.js")>()),
   spawnCommand,
@@ -29,17 +33,10 @@ vi.mock("./shared-workspace-recovery.js", async (importOriginal) => ({
   }: Parameters<
     typeof import("./shared-workspace-recovery.js").preserveSharedWorkspaceRuntime
   >[0]) => {
+    archiveRuntime(migration);
     await recovered({ ...migration, phase: "recovered", files: [] });
     await remove();
   },
-}));
-vi.mock("./shared-workspace-retained.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./shared-workspace-retained.js")>()),
-  retainSharedWorkspaceRuntime: async (
-    params: Parameters<
-      typeof import("./shared-workspace-recovery.js").preserveSharedWorkspaceRuntime
-    >[0],
-  ) => (await import("./shared-workspace-recovery.js")).preserveSharedWorkspaceRuntime(params),
 }));
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
@@ -55,12 +52,18 @@ afterEach(async () => {
   closeOpenClawStateDatabaseForTest();
   clearRuntimeConfigSnapshot();
   vi.restoreAllMocks();
+  archiveRuntime.mockReset();
   vi.unstubAllEnvs();
 });
 
-it.each([false, true])(
-  "recovers a HOST-pinned sandbox before switching connections (Machine: %s)",
-  async (machine) => {
+it.each([
+  { machine: false, recovery: "automatic" },
+  { machine: true, recovery: "automatic" },
+  { machine: false, recovery: "explicit" },
+  { machine: true, recovery: "explicit" },
+])(
+  "recovers a HOST-pinned sandbox ($recovery, Machine: $machine)",
+  async ({ machine, recovery }) => {
     vi.resetModules();
     const { ensureSandboxContainer, PODMAN_SANDBOX_ENGINE } = await import("./docker.js");
     const root = dirs.make("openclaw-podman-upgrade-");
@@ -82,7 +85,9 @@ it.each([false, true])(
       workspaceAccess: "rw",
       docker: { image: "openclaw-sandbox:test", containerPrefix: "upgrade-" },
     } as const;
-    const config: OpenClawConfig = { agents: { defaults: { sandbox } } };
+    const config: OpenClawConfig = {
+      agents: { defaults: { workspace: path.join(root, "agent-workspace"), sandbox } },
+    };
     setRuntimeConfigSnapshot(config);
     const cfg = resolveSandboxConfigForAgent(config);
     const scopeKey = "agent:main:upgrade";
@@ -110,6 +115,16 @@ it.each([false, true])(
       [oldUri, new Map([[containerName, oldId]])],
       [newUri, new Map([["unrelated-runtime", unrelatedId]])],
     ]);
+    const writablePath = "/var/lib/upgrade/keep.txt";
+    const writableData = "Recover this stopped container's writable layer.\n";
+    const states = new Map([
+      [oldId, { running: true, restart: "always", files: new Map([[writablePath, writableData]]) }],
+      [unrelatedId, { running: true, restart: "", files: new Map<string, string>() }],
+    ]);
+    const storeIdentity = (uri: string) =>
+      createHash("sha256")
+        .update(JSON.stringify([uri + "/storage", uri + "/run", "overlay"]))
+        .digest("hex");
     const calls: string[][] = [];
     const commands = (action: string) => calls.filter((args) => args.includes(action));
     const metadata: Record<string, string> = {
@@ -158,6 +173,10 @@ it.each([false, true])(
         }
         return commandResult("true\ttrue\t\t5.0.0\n");
       }
+      if (args[0] === "ps") {
+        expect(args).toContain("label=openclaw.sandbox=1");
+        return commandResult([...containers].map(([name, id]) => `${id}\t${name}\t`).join("\n"));
+      }
       if (args[0] === "inspect") {
         const selected = args.at(-1)!;
         const id =
@@ -165,19 +184,47 @@ it.each([false, true])(
         if (!id) {
           return commandResult("", `no container with name or id ${args.at(-1)} found`);
         }
+        const state = expectDefined(states.get(id), "Podman container state");
+        const containerState = {
+          Running: state.running,
+          Paused: false,
+          Pid: state.running ? 123 : 0,
+        };
+        if (args[2]?.includes("RestartPolicy")) {
+          return commandResult(
+            JSON.stringify({
+              Name: [...containers].find(([, value]) => value === id)![0],
+              AutoRemove: false,
+              RestartPolicy: { Name: state.restart },
+            }),
+          );
+        }
         if (args[2]?.includes('"State":{{json .State}}')) {
           return commandResult(
             JSON.stringify({
               Id: id,
-              State: { Running: true, Paused: false },
-              ReadonlyRootfs: true,
-              Labels: { "openclaw.sessionKey": scopeKey },
-              Mounts: [],
+              State: containerState,
+              ReadonlyRootfs: false,
+              Labels: {
+                "openclaw.sessionKey": id === unrelatedId ? "agent:other:unrelated" : scopeKey,
+              },
+              Mounts:
+                id === oldId
+                  ? [
+                      {
+                        Type: "bind",
+                        Source: workspaceDir,
+                        Destination: cfg.docker.workdir,
+                        RW: true,
+                      },
+                    ]
+                  : [],
             }),
           );
         }
         const fields: Record<string, string> = {
-          "{{.State.Running}}": "true",
+          "{{.State.Running}}": String(state.running),
+          "{{json .State}}": JSON.stringify(containerState),
           "{{.Id}}": id,
           "{{.ImageName}}\t{{.Image}}": `${cfg.docker.image}\tsha256:fixture`,
         };
@@ -186,19 +233,44 @@ it.each([false, true])(
         );
       } else if (args[0] === "image") {
         return commandResult("sha256:fixture");
+      } else if (args[0] === "update") {
+        expect(args).toEqual(["update", "--restart=no", oldId]);
+        states.get(oldId)!.restart = "no";
+      } else if (args[0] === "stop") {
+        expect(args).toEqual(["stop", "--time", "10", oldId]);
+        states.get(oldId)!.running = false;
+      } else if (args[0] === "rename") {
+        const [, id, name] = args;
+        expect(id).toBe(oldId);
+        expect(containers.get(containerName)).toBe(id);
+        expect(containers.has(name!)).toBe(false);
+        containers.delete(containerName);
+        containers.set(name!, id!);
+      } else if (args[0] === "cp") {
+        const [, source, destination] = args;
+        expect(source).toBe(`${oldId}:${writablePath}`);
+        expect([...containers.values()]).toContain(oldId);
+        expect(states.get(oldId)!.running).toBe(false);
+        await fs.writeFile(destination!, states.get(oldId)!.files.get(writablePath)!);
       } else if (args[0] === "rm") {
         const selected = args.at(-1)!;
         const removedName = [...containers].find(
           ([name, id]) => name === selected || id === selected,
         )?.[0];
         expect(removedName && containers.delete(removedName)).toBe(true);
+        states.delete(selected);
       } else if (args[0] === "create") {
         expect(args).toContain("--name");
         const name = expectDefined(args[args.indexOf("--name") + 1], "Podman container name");
         expect(containers.has(name)).toBe(false);
         containers.set(name, newId);
+        states.set(newId, { running: false, restart: "", files: new Map<string, string>() });
         return commandResult(newId);
-      } else if (args[0] !== "start") {
+      } else if (args[0] === "start") {
+        const id = expectDefined(args[1], "Podman start identity");
+        expect([...containers.values()]).toContain(id);
+        states.get(id)!.running = true;
+      } else {
         throw new Error(`Unexpected command: ${args.join(" ")}`);
       }
       return commandResult();
@@ -222,6 +294,7 @@ it.each([false, true])(
       runtimeLabel: "unrelated-runtime",
       sessionKey: "agent:other:unrelated",
       backendTarget: newTarget,
+      workspaceDir: path.join(root, "unrelated-workspace"),
     };
     await updateRegistry(unrelatedEntry);
     const ensure = () =>
@@ -256,7 +329,11 @@ it.each([false, true])(
       expect([...physical.get(oldUri)!]).toEqual([[containerName, oldId]]);
       expect(physical.get(newUri)?.size).toBe(1);
       expect(
-        calls.some((args) => ["rm", "create", "start", "exec"].some((arg) => args.includes(arg))),
+        calls.some((args) =>
+          ["rm", "create", "start", "exec", "update", "stop", "rename"].some((arg) =>
+            args.includes(arg),
+          ),
+        ),
       ).toBe(false);
       await expectUntouched();
     };
@@ -272,6 +349,70 @@ it.each([false, true])(
     await expectRefusal();
 
     oldUnreachable = false;
+    if (recovery === "automatic") {
+      using owner = acquireSandboxGatewayOwner(root);
+      const { assertLegacySharedWorkspaceRetired } =
+        await import("./shared-workspace-migration.js");
+      await assertLegacySharedWorkspaceRetired({
+        cfg,
+        config,
+        rootDir: workspaceDir,
+        workspaceDir: path.join(workspaceDir, "private"),
+        scopeKey: "agent:main:next",
+        assertCurrent: owner.assertCurrent,
+      });
+      const retainedName = `openclaw-recovery-${oldId.slice(0, 40)}`;
+      expect(await readRegistryEntry(containerName)).toBeNull();
+      expect(await readSharedWorkspaceMigrations()).toEqual([]);
+      expect(await readSharedWorkspaceMigrations(undefined, true)).toEqual([
+        expect.objectContaining({
+          id: oldId,
+          containerName,
+          createdAtMs: releasedEntry.createdAtMs,
+          phase: "retained",
+          retainedName,
+          engineId: "podman",
+          engineTarget: oldTarget,
+          engineStore: storeIdentity(oldUri),
+          runtime: { kind: "container", entry: releasedEntry },
+        }),
+      ]);
+      expect(commands("update")).toEqual([
+        [...oldTarget.globalArgs, "update", "--restart=no", oldId],
+      ]);
+      expect(commands("stop")).toEqual([[...oldTarget.globalArgs, "stop", "--time", "10", oldId]]);
+      expect(commands("rename")).toEqual([
+        [...oldTarget.globalArgs, "rename", oldId, retainedName],
+      ]);
+      expect(states.get(oldId)).toMatchObject({ running: false, restart: "no" });
+      expect(physical.get(oldUri)?.get(retainedName)).toBe(oldId);
+      expect(physical.get(oldUri)?.has(containerName)).toBe(false);
+      const { execContainer } = await import("./container-engine.js");
+      const { bindPodmanSandboxEngine } = await import("./podman-runtime.js");
+      const recoveredPath = path.join(root, "retained-writable.txt");
+      await execContainer(bindPodmanSandboxEngine(oldTarget), [
+        "cp",
+        `${oldId}:${writablePath}`,
+        recoveredPath,
+      ]);
+      expect(await fs.readFile(recoveredPath, "utf8")).toBe(writableData);
+      await ensure();
+      expect(await readRegistryEntry(containerName)).toMatchObject({
+        backendTarget: oldTarget,
+        workspaceLayoutVersion: 1,
+      });
+      expect(physical.get(oldUri)?.get(containerName)).toBe(newId);
+      expect(physical.get(oldUri)?.get(retainedName)).toBe(oldId);
+      expect(commands("create")[0]!.slice(0, oldTarget.globalArgs.length + 1)).toEqual([
+        ...oldTarget.globalArgs,
+        "create",
+      ]);
+      expect(commands("start")).toEqual([[...oldTarget.globalArgs, "start", newId]]);
+      expect(commands("rm")).toEqual([]);
+      expect(archiveRuntime).not.toHaveBeenCalled();
+      await expectUntouched();
+      return;
+    }
     await recreate();
     expect(await readRegistryEntry(containerName)).toBeNull();
     expect(commands("rm")).toEqual([[...oldTarget.globalArgs, "rm", "-f", oldId]]);
@@ -289,5 +430,6 @@ it.each([false, true])(
     expect(physical.get(newUri)?.size).toBe(2);
     await expectUntouched();
     expect(commands("rm")).toHaveLength(1);
+    expect(archiveRuntime).toHaveBeenCalledOnce();
   },
 );

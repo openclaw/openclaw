@@ -68,7 +68,9 @@ function sharedWorkspaceRepair(cfg: SandboxConfig, rootDir = cfg.workspaceRoot) 
   };
 }
 
-type SharedWorkspaceRepair = ReturnType<typeof sharedWorkspaceRepair>;
+type SharedWorkspaceRepair = ReturnType<typeof sharedWorkspaceRepair> & {
+  discoveryFailure?: string;
+};
 type WorkspacePreparation = Parameters<typeof migrateSharedWorkspaceFiles>[0] & {
   sharedFiles: boolean;
   sharedWorkspaceDir?: string;
@@ -163,28 +165,29 @@ async function prepareSharedWorkspaceRepairs(
     }
   }
   const recorded = [
-    ...entries,
+    ...entries.map((entry) => ({ entry, rootDir: undefined })),
     ...retainedMigrations.flatMap((migration) =>
       migration.replacementReadyAtMs === undefined && migration.runtime
-        ? [migration.runtime.entry]
+        ? [{ entry: migration.runtime.entry, rootDir: migration.rootDir }]
         : [],
     ),
   ];
-  const protectedPaths = recorded.flatMap((entry) =>
+  const protectedPaths = recorded.flatMap(({ entry }) =>
     entry.workspaceDir ? [entry.workspaceDir] : [],
   );
   const repairPaths: Array<string | undefined> = pendingMigrations.map((migration) =>
     resolveSandboxHostPathViaExistingAncestor(migration.rootDir),
   );
-  for (const entry of recorded) {
+  for (const { entry, rootDir } of recorded) {
     if (entry.workspaceLayoutVersion === 1 || entry.sessionKey !== "shared") {
       continue;
     }
-    if (!entry.workspaceDir) {
+    const workspaceDir = entry.workspaceDir ?? rootDir;
+    if (!workspaceDir) {
       repairPaths.push(undefined);
       continue;
     }
-    const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(entry.workspaceDir);
+    const canonicalRoot = resolveSandboxHostPathViaExistingAncestor(workspaceDir);
     const cfg = managedRoots.get(canonicalRoot);
     if (!cfg || agentWorkspaces.has(canonicalRoot)) {
       continue;
@@ -194,35 +197,39 @@ async function prepareSharedWorkspaceRepairs(
     if (backend === undefined || backend === "docker" || backend === "podman") {
       candidates.set(
         canonicalRoot,
-        sharedWorkspaceRepair({ ...cfg, backend: backend ?? "docker" }, entry.workspaceDir),
+        sharedWorkspaceRepair({ ...cfg, backend: backend ?? "docker" }, workspaceDir),
       );
     }
   }
   const repairs: SharedWorkspaceRepair[] = [];
   for (const [canonicalRoot, repair] of candidates) {
-    const exists = await fs.stat(repair.rootDir).then(
-      (stat) => stat.isDirectory(),
-      (error: unknown) => {
-        if (hasErrnoCode(error, "ENOENT")) {
-          return false;
-        }
-        throw new Error(
-          `Cannot inspect shared sandbox workspace ${repair.rootDir}: ${error instanceof Error ? error.message : String(error)}`,
-          { cause: error },
-        );
-      },
-    );
-    if (!exists) {
-      continue;
-    }
-    const legacy = repairPaths.some(
-      (workspaceDir) =>
-        workspaceDir === undefined ||
-        isPathInside(canonicalRoot, workspaceDir) ||
-        isPathInside(workspaceDir, canonicalRoot),
-    );
-    if (legacy || !(await sharedWorkspaceFilesReady(repair))) {
-      repairs.push(repair);
+    try {
+      const exists = await fs.stat(repair.rootDir).then(
+        (stat) => stat.isDirectory(),
+        (error: unknown) => {
+          if (hasErrnoCode(error, "ENOENT")) {
+            return false;
+          }
+          throw error;
+        },
+      );
+      if (!exists) {
+        continue;
+      }
+      const legacy = repairPaths.some(
+        (workspaceDir) =>
+          workspaceDir === undefined ||
+          isPathInside(canonicalRoot, workspaceDir) ||
+          isPathInside(workspaceDir, canonicalRoot),
+      );
+      if (legacy || !(await sharedWorkspaceFilesReady(repair))) {
+        repairs.push(repair);
+      }
+    } catch (error) {
+      repairs.push({
+        ...repair,
+        discoveryFailure: `Cannot inspect shared sandbox workspace ${repair.rootDir}: ${error instanceof Error ? error.message : String(error)}`,
+      });
     }
   }
   return {
@@ -305,6 +312,9 @@ export async function runSharedSandboxWorkspaceRepair(params: {
     }
     try {
       signal?.throwIfAborted();
+      if (repair.discoveryFailure) {
+        throw new Error(repair.discoveryFailure);
+      }
       registryMayHaveChanged = true;
       await assertLegacySharedWorkspaceRetired(
         {
