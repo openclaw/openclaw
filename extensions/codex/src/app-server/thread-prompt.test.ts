@@ -165,6 +165,24 @@ describe("buildDeveloperInstructions deferred tool discovery", () => {
     expect(instructions.match(/Permission blocks:/g) ?? []).toHaveLength(count);
   });
 
+  it.each(["full", "minimal"] as const)(
+    "keeps native JavaScript distinct from OpenClaw shell access (%s)",
+    (promptMode) => {
+      const params = { agentId: "main", config: {}, modelId: "gpt-5.5", promptMode };
+      const native = resolveCodexOpenClawBaseInstructions(params, {
+        dynamicTools: [tool("message")],
+      });
+      expect(native).toContain("functions.exec");
+      expect(native).not.toContain("Use exec or SSH");
+      const direct = resolveCodexOpenClawBaseInstructions(params, {
+        nativeCodeModeEnabled: false,
+        dynamicTools: [namespace([tool("exec")])],
+      });
+      expect(direct).not.toContain("functions.exec");
+      expect(direct).toContain("Use exec or SSH");
+    },
+  );
+
   it("renders the provider's stable policy into the base instructions", () => {
     const base = resolveCodexOpenClawBaseInstructions(
       {

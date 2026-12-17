@@ -133,10 +133,9 @@ function buildCodexBaseInstructions(
     feature !== false &&
     !(isJsonObject(feature) && feature.enabled === false);
   const promptMode = params.promptMode ?? "full";
-  const toolNames = [
-    ...listDynamicToolNames(options.dynamicTools),
-    ...(codeModeEnabled ? ["exec"] : []),
-  ];
+  // Native exec runs JavaScript. Only an actual dynamic shell tool should
+  // enable OpenClaw's shell guidance; native instructions are added below.
+  const toolNames = listDynamicToolNames(options.dynamicTools);
   const promptPlan =
     options.preparedRuntimePrompt && Object.hasOwn(options.preparedRuntimePrompt, "prompt")
       ? options.preparedRuntimePrompt
