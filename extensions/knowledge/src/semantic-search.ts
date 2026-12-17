@@ -1,4 +1,8 @@
-import type { EmbeddingProvider } from "openclaw/plugin-sdk/embedding-providers";
+import type {
+  EmbeddingProvider,
+  EmbeddingProviderRuntime,
+  EmbeddingDeadlineControlOptions,
+} from "openclaw/plugin-sdk/embedding-providers";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import { Check } from "typebox/value";
 import type { VaultAccess } from "./access.js";
@@ -37,12 +41,64 @@ function normalize(values: number[], dimensions?: number) {
   return Float32Array.from(values, (value) => value / norm);
 }
 
+async function withEmbeddingDeadline<T>(
+  budgetMs: number,
+  parent: AbortSignal | undefined,
+  run: (
+    signal: AbortSignal,
+    options: (startupMs?: number) => EmbeddingDeadlineControlOptions,
+  ) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal;
+  const expire = () => controller.abort();
+  let remaining = budgetMs;
+  let started = performance.now();
+  let timer = setTimeout(expire, remaining);
+  let unsubscribe: (() => void) | undefined;
+  try {
+    return await racePromiseWithAbortSignal(async () => {
+      const { createMemorySearchDeadlineControl, MEMORY_SEARCH_DEADLINE_CONTROL } =
+        await import("openclaw/plugin-sdk/memory-core-host-engine-storage");
+      signal.throwIfAborted();
+      return run(signal, (startupMs) => {
+        const control = createMemorySearchDeadlineControl();
+        let readiness =
+          startupMs && Number.isFinite(startupMs) && startupMs > 0 ? startupMs : 120_000;
+        unsubscribe = control.subscribe((action) => {
+          clearTimeout(timer);
+          const now = performance.now();
+          if (action === "pause") {
+            remaining -= now - started;
+          } else {
+            readiness -= now - started;
+          }
+          started = now;
+          if (remaining <= 0 || readiness <= 0) {
+            expire();
+            return;
+          }
+          timer = setTimeout(expire, action === "pause" ? readiness : remaining);
+        });
+        return { [MEMORY_SEARCH_DEADLINE_CONTROL]: control };
+      });
+    }, signal);
+  } finally {
+    clearTimeout(timer);
+    unsubscribe?.();
+  }
+}
+
 async function withProvider<T>(
   stores: Stores,
   policy: SemanticPolicy,
   access: VaultAccess,
   signal: AbortSignal,
-  work: (provider: EmbeddingProvider, identity: string) => Promise<T>,
+  work: (
+    provider: EmbeddingProvider,
+    identity: string,
+    runtime?: EmbeddingProviderRuntime,
+  ) => Promise<T>,
 ) {
   const { getEmbeddingProvider } = await import("openclaw/plugin-sdk/embedding-providers");
   signal.throwIfAborted();
@@ -76,7 +132,7 @@ async function withProvider<T>(
         runtime?.cacheKeyData,
       ]),
     );
-    return await work(provider, identity);
+    return await work(provider, identity, runtime);
   } finally {
     await provider.close?.();
   }
@@ -93,46 +149,53 @@ async function refresh(
   if (storage !== runtime.client) {
     return;
   }
-  await withProvider(stores, policy, access, signal, async (provider, identity) => {
-    if (identity !== query.identity) {
-      return;
-    }
-    const limit = Math.min(16, provider.maxInputsPerRequest ?? 16);
-    let updates: SemanticVector[] = [];
-    let after = "";
-    for (;;) {
-      signal.throwIfAborted();
-      provider.weightsChanged?.throwIfAborted();
-      const batch = await runtime.enqueue(
-        access.assertCurrent,
-        () => storage.call("semanticDocuments", access, { identity, after, limit, updates }),
-        { background: true, signal },
-      );
-      if (!batch.length) {
+  await withProvider(
+    stores,
+    policy,
+    access,
+    signal,
+    async (provider, identity, providerRuntime) => {
+      if (identity !== query.identity) {
         return;
       }
-      access.assertCurrent();
-      const deadline = AbortSignal.any([signal, AbortSignal.timeout(30000)]);
-      const vectors = await racePromiseWithAbortSignal(
-        () =>
+      const limit = Math.min(16, provider.maxInputsPerRequest ?? 16);
+      let updates: SemanticVector[] = [];
+      let after = "";
+      for (;;) {
+        signal.throwIfAborted();
+        provider.weightsChanged?.throwIfAborted();
+        const batch = await runtime.enqueue(
+          access.assertCurrent,
+          () => storage.call("semanticDocuments", access, { identity, after, limit, updates }),
+          { background: true, signal },
+        );
+        if (!batch.length) {
+          return;
+        }
+        access.assertCurrent();
+        const vectors = await withEmbeddingDeadline(30_000, signal, (deadline, options) =>
           provider.embedBatch(
             batch.map((item) => item.text),
-            { inputType: "document", signal: deadline },
+            {
+              inputType: "document",
+              signal: deadline,
+              ...options(providerRuntime?.inlineBatchTimeoutMs),
+            },
           ),
-        deadline,
-      );
-      if (vectors.length !== batch.length) {
-        throw new Error("Incomplete embedding batch.");
+        );
+        if (vectors.length !== batch.length) {
+          throw new Error("Incomplete embedding batch.");
+        }
+        updates = batch.map(({ id, revision, hash }, i) => ({
+          id,
+          revision,
+          hash,
+          vector: normalize(vectors[i]!, query.vector.length),
+        }));
+        after = batch.at(-1)!.id;
       }
-      updates = batch.map(({ id, revision, hash }, i) => ({
-        id,
-        revision,
-        hash,
-        vector: normalize(vectors[i]!, query.vector.length),
-      }));
-      after = batch.at(-1)!.id;
-    }
-  });
+    },
+  );
 }
 
 function schedule(
@@ -204,21 +267,21 @@ export async function searchKnowledge(
   ) {
     return search();
   }
-  const timeout = AbortSignal.timeout(3000);
-  const signal = access.signal ? AbortSignal.any([timeout, access.signal]) : timeout;
   let semantic: SemanticQuery;
   try {
-    semantic = await racePromiseWithAbortSignal(
-      () =>
-        withProvider(stores, policy, access, signal, async (provider, identity) => {
-          const vector = normalize(
-            await provider.embed(input.query, { inputType: "query", signal }),
-            provider.dimensions,
-          );
-          provider.weightsChanged?.throwIfAborted();
-          return { vault: runtime.vaultId, identity, minimum: policy.minScore, vector };
-        }),
-      signal,
+    semantic = await withEmbeddingDeadline(3000, access.signal, (signal, options) =>
+      withProvider(stores, policy, access, signal, async (provider, identity, providerRuntime) => {
+        const vector = normalize(
+          await provider.embed(input.query, {
+            inputType: "query",
+            signal,
+            ...options(providerRuntime?.inlineQueryTimeoutMs),
+          }),
+          provider.dimensions,
+        );
+        provider.weightsChanged?.throwIfAborted();
+        return { vault: runtime.vaultId, identity, minimum: policy.minScore, vector };
+      }),
     );
   } catch {
     access.signal?.throwIfAborted();

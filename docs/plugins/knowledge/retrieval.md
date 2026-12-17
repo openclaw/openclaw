@@ -66,9 +66,12 @@ their vectors refresh. Withdrawn records are excluded immediately.
 
 - `semantic: "building"` means some eligible records are still keyword-only.
 - `semantic: "enabled"` means the selected records have current vectors.
-- `semantic: "unavailable"` means query embedding failed or took longer
-  than three seconds. Keyword search still runs. Failed background batches
-  retry on a later search. Access failures stop the operation.
+- `semantic: "unavailable"` means query embedding failed or exceeded its
+  three-second budget. Reported waits for a managed local service to start
+  pause that budget and the 30-second batch budget. Startup waits are bounded
+  separately by the provider timeout (two minutes if unspecified). Cancellation
+  still stops the request. Keyword search remains available on timeout.
+  Failed batches retry on a later search. Access failures stop the operation.
 
 ## Query contract
 

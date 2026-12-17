@@ -138,6 +138,66 @@ it("passes the configured local model and host service to query and document emb
   expect(acquireLocalService).toHaveBeenCalledTimes(2);
 });
 
+it("separates managed startup from inference and keeps cancellation live", async () => {
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const { EMBEDDING_DEADLINE_CONTROL } = await import("openclaw/plugin-sdk/embedding-providers");
+  const f = await memoryFixture(tempDirs);
+  const saved = await f.save("Travel", "Bicycles in the cellar");
+  const previous = listRegisteredEmbeddingProviders();
+  afterTest(() => restoreRegisteredEmbeddingProviders(previous));
+  const starting = Promise.withResolvers<void>();
+  let phase: "start" | "unready" | "stalled" | "cancel" = "start";
+  registerEmbeddingProvider({
+    id: "test-managed",
+    create: async ({ model }) => ({
+      runtime: { id: "test-managed", inlineQueryTimeoutMs: phase === "unready" ? 50 : 15000 },
+      provider: {
+        id: "test-managed",
+        model,
+        embed: async (_, options) => {
+          const control = options?.[EMBEDDING_DEADLINE_CONTROL];
+          const signal = options?.signal;
+          control?.report("pause");
+          try {
+            if (phase === "cancel") {
+              starting.resolve();
+              await delay(15000, undefined, { signal });
+            } else if (phase === "start" || phase === "unready") {
+              await delay(5000, undefined, { signal });
+            }
+          } finally {
+            control?.report("resume");
+          }
+          if (phase === "stalled") {
+            await delay(5000, undefined, { signal });
+          }
+          return [1, 0];
+        },
+        embedBatch: async (inputs) => inputs.map(() => [1, 0]),
+      },
+    }),
+  });
+  const spec = { provider: "test-managed", model: "fixture", minScore: 0.8 };
+  const service = createKnowledgeService({
+    ...f.api,
+    pluginConfig: { semanticSearch: { [f.vaultId]: spec } },
+  });
+  const input = { query: "Travel" };
+  expect((await service.grep(input, f.tool)).semantic).toBe("building");
+  phase = "unready";
+  expect((await service.grep(input, f.tool)).semantic).toBe("unavailable");
+  phase = "stalled";
+  const fallback = await service.grep(input, f.tool);
+  expect(fallback.semantic).toBe("unavailable");
+  expect(fallback.hits[0]?.record.id).toBe(saved.id);
+  phase = "cancel";
+  const controller = new AbortController();
+  const pending = service.grep(input, { ...f.tool, signal: controller.signal });
+  await starting.promise;
+  controller.abort(new Error("caller cancelled"));
+  await expect(pending).rejects.toThrow("caller cancelled");
+});
+
 it.each(["tool", "shared"])(
   "keeps the store responsive and rechecks authority during %s search",
   async (surface) => {
