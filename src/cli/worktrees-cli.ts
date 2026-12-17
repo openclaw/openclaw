@@ -325,13 +325,14 @@ export function registerWorktreesCli(program: Command): void {
         }
         if (opts.ifLossless) {
           const { removed, cleanup } = result;
+          const reason = ownerCleanup ? cleanup?.reason : undefined;
           if (opts.json) {
             defaultRuntime.writeJson({ removed, cleanup });
           } else {
             defaultRuntime.log(
               removed
                 ? terminalText`Removed ${id} without force.`
-                : terminalText`Retained ${id}: ${cleanup?.reason ?? cleanup?.outcome ?? "cleanup not admitted"}.`,
+                : terminalText`Retained ${id}: ${reason ?? cleanup?.outcome ?? "cleanup not admitted"}.`,
             );
           }
           return;
