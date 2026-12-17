@@ -43,7 +43,7 @@ export function resolveAndApplyOutboundThreadId(
         replyToId: context.replyToIsExplicit === false ? undefined : replyToId,
       });
   const resolvedThreadId = threadId ?? autoResolvedThreadId;
-  if (autoResolvedThreadId && !actionParams.threadId) {
+  if (autoResolvedThreadId) {
     actionParams.threadId = autoResolvedThreadId;
   }
   if (replyToId && resolvedThreadId) {
@@ -74,7 +74,9 @@ export function resolveActionDeliveryThread(
     to,
     accountId: ctx.accountId,
     toolContext: ctx.input.toolContext,
-    resolveAutoThreadId: ctx.input.autoThreadResolved ? undefined : threading?.resolveAutoThreadId,
+    resolveAutoThreadId: ctx.input.preparedThreadTarget
+      ? undefined
+      : threading?.resolveAutoThreadId,
     resolveReplyTransport:
       replyToIsExplicit === undefined ? undefined : threading?.resolveReplyTransport,
     replyToIsExplicit,

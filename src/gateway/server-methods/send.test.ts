@@ -550,6 +550,7 @@ describe("gateway send conversation ownership", () => {
     });
     plugin.config = { ...plugin.config, listAccountIds: () => ["default", "builds"] };
     plugin.messaging = { ...plugin.messaging, inferTargetChatType: () => "group" };
+    return plugin;
   }
 
   it("checks the same buffer against the topic and parent account limits before dispatch", async () => {
@@ -608,6 +609,53 @@ describe("gateway send conversation ownership", () => {
       if (!initial) {
         expect(dispatched?.params.replyTo).toBe("123");
       }
+    },
+  );
+
+  it.each(["threadId", "thread_id"])(
+    "resolves the directory recipient before reserving a bot with blank %s",
+    async (field) => {
+      const context = topicRoutingContext();
+      const resolveAutoThreadId = vi.fn(({ to }: { to: string }) =>
+        to === "-1001" ? "77" : undefined,
+      );
+      const plugin = registerTopicSendPlugin({ resolveAutoThreadId });
+      const listGroups = vi.fn(async () => [{ kind: "group" as const, id: "-1001" }]);
+      plugin.directory = { listGroups };
+      plugin.messaging = {
+        ...plugin.messaging,
+        targetResolver: { looksLikeId: (raw) => raw.startsWith("-") },
+      };
+      const send = () =>
+        runMessageActionRequest(
+          {
+            channel: "telegram",
+            agentId: "qa",
+            sessionKey: "agent:qa:telegram:group:-1001",
+            params: { target: "channel:-1001", [field]: "  ", message: "hi" },
+            toolContext: {
+              currentMessageId: "123",
+              currentThreadTs: "77",
+              currentChannelId: "-1001",
+            },
+            idempotencyKey: "directory-" + field,
+          },
+          undefined,
+          context,
+        );
+      const first = firstRespondCall((await send()).respond);
+      expect(first[0]).toBe(true);
+      expect(lastDispatchChannelMessageActionCall()).toMatchObject({
+        accountId: "builds",
+        params: { to: "-1001", target: "-1001", threadId: "77" },
+      });
+      const replay = firstRespondCall((await send()).respond);
+      expect(replay[3]?.cached).toBe(true);
+      expect(mocks.dispatchChannelMessageAction).toHaveBeenCalledOnce();
+      expect(listGroups).toHaveBeenCalledOnce();
+      expect(resolveAutoThreadId).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ to: "-1001", accountId: undefined }),
+      );
     },
   );
 

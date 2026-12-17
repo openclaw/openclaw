@@ -10,7 +10,6 @@ import type {
   ChannelThreadingAdapter,
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
-import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   isDeliverableMessageChannel,
@@ -26,7 +25,6 @@ import {
   resolveNativeActionTarget,
   type ActionDeliveryTargetAliasSpec,
 } from "./message-action-spec.js";
-import { resolveAndApplyOutboundThreadId } from "./message-action-threading.js";
 import { missingMessageActionTargetError } from "./target-errors.js";
 
 export function resolveImplicitMessageActionTarget(
@@ -56,7 +54,6 @@ export function normalizeMessageActionInput(params: {
   toolContext?: ChannelThreadingToolContext;
   targetAliasSpec?: ActionDeliveryTargetAliasSpec | null;
   threading?: ChannelThreadingAdapter;
-  route?: { cfg: OpenClawConfig; accountId?: string | null; autoThreadResolved?: boolean };
   allowResourceOnly?: boolean;
   directAdapter?: boolean;
 }) {
@@ -245,23 +242,27 @@ export function normalizeMessageActionInput(params: {
     }
     normalizedArgs.threadId = String(threadId);
   }
-  let autoThreadResolved = params.route?.autoThreadResolved === true;
-  if (
-    !autoThreadResolved &&
-    params.route &&
+  if (threadTarget === "delivery" && typeof threadId === "string") {
+    const trimmed = threadId.trim();
+    if (trimmed) {
+      normalizedArgs.threadId = trimmed;
+    } else {
+      delete normalizedArgs.threadId;
+    }
+  }
+  // Only adapters that project a thread into their conversation ID need
+  // inheritance before binding. Other adapters can use the selected account.
+  const automaticThread =
     toolContext &&
     params.threading?.resolveCurrentChannelId &&
     params.threading.resolveAutoThreadId &&
     threadTarget === "delivery" &&
     target
-  ) {
-    resolveAndApplyOutboundThreadId(normalizedArgs, {
-      ...params.route,
-      to: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions) ?? target,
-      toolContext,
-      resolveAutoThreadId: params.threading.resolveAutoThreadId,
-    });
-    autoThreadResolved = true;
-  }
-  return { args: normalizedArgs, autoThreadResolved };
+      ? {
+          toolContext,
+          resolveAutoThreadId: params.threading.resolveAutoThreadId,
+          nativeTarget: resolveNativeActionTarget(action, normalizedArgs, targetAliasOptions),
+        }
+      : undefined;
+  return { args: normalizedArgs, automaticThread };
 }
