@@ -80,23 +80,30 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     resolveTelegramScopedGroupConfig(config, chatId, id).topicConfig?.enabled !== false;
   const address = (id: number) =>
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
+  const sources = new Map<number, "binding" | "observed" | "configured">();
   function match(target: string, threadId?: string) {
     const conversationId = telegramTargetForAccount(target, accountId);
-    // Route ownership treats a separate ID on a group as a forum topic.
-    // Only an explicit inbox address can select the channel's direct messages.
+    const separateId = parseStrictPositiveInteger(threadId);
+    // Private replies have delivery IDs too. A bare DM needs independent topic
+    // evidence, including legacy titles already registered on a previous page.
+    const useSeparateId =
+      !direct ||
+      (separateId !== undefined && (sources.has(separateId) || snapshot?.has(separateId)));
     const parsed = conversationId
-      ? resolveTelegramConversationRef({ conversationId, threadId })
+      ? resolveTelegramConversationRef({
+          conversationId,
+          threadId: useSeparateId ? separateId : undefined,
+        })
       : null;
     if (parsed?.chatId !== chatId || parsed.thread.scope !== kind) {
       return undefined;
     }
     const id = parsed.thread.id;
-    if (!id || (threadId && id !== parseStrictPositiveInteger(threadId))) {
+    if (!id || (threadId && id !== separateId)) {
       return undefined;
     }
     return allowed(id) ? id : undefined;
   }
-  const sources = new Map<number, "binding" | "observed" | "configured">();
   for (const id of configuredTopicIds(config, chatId)) {
     if (allowed(id)) {
       sources.set(id, "configured");
