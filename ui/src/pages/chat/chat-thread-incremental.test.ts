@@ -7,6 +7,7 @@ import * as chatThreadBuild from "./chat-thread-build.ts";
 import { buildChatItems, type BuildChatItemsProps } from "./chat-thread-build.ts";
 import * as duplicatePreparation from "./chat-thread-duplicates.ts";
 import * as threadFacts from "./chat-thread-facts.ts";
+import { pendingText } from "./chat-thread-fixtures.test-support.ts";
 import { createPrependCorpus } from "./chat-thread-prepend-corpus.test-support.ts";
 import { createProps } from "./chat-thread.test-support.ts";
 import {
@@ -534,6 +535,98 @@ describe("older-page prepend reuse", () => {
     expect(keys("independent", structuredClone(recent))).toEqual([
       expect.stringContaining("repeat"),
     ]);
+  });
+
+  it.each([3200, 30000])(
+    "keeps settled turns when a page and a text delta arrive together at %i records",
+    (depth) => {
+      resetChatThreadState();
+      const messages = createPrependCorpus(depth - 1);
+      const runId = "selected-run";
+      messages.push(message("latest", "user", 1e9, "Next question", { runId }));
+      const props = createProps({
+        ...shared,
+        messages,
+        runId,
+        runActive: true,
+        runWorking: depth === 3200,
+        runFinalizing: depth === 30000,
+        stream: "First part",
+        streamStartedAt: 1e9 + 1,
+      });
+      const previous = buildCachedChatItems({ ...props, messages: messages.slice(1000) });
+      const next = { ...props, stream: "First part. Second part." };
+      let items = previous;
+      const sizes = seamBuilds(() => {
+        items = buildCachedChatItems(next);
+      });
+      expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThan(1100);
+      expect(items).toContain(previous[Math.floor(previous.length / 2)]);
+      expect(items).toEqual(buildChatItems(next));
+      const continued = { ...next, stream: "First part. Second part. More." };
+      expect(buildCachedChatItems(continued)).toEqual(buildChatItems(continued));
+    },
+  );
+
+  it("rebuilds when the older page can claim the running turn or its state changes", () => {
+    const { props: mixed } = fixture();
+    const runId = "active-run";
+    const retained = [...createPrependCorpus(100), mixed.messages.at(-1)];
+    const page = [message("earlier", "user", 1, "First question")];
+    const live = createProps({
+      messages: retained,
+      runId,
+      runWorking: true,
+      runActive: true,
+      stream: "Part one",
+      streamStartedAt: 1e9,
+    });
+    const withPage = { ...live, messages: [...page, ...retained] };
+    const stopped = { ...withPage, runId: null, runWorking: false, runActive: false, stream: null };
+    for (const next of [
+      {
+        ...withPage,
+        messages: [
+          message("claim", "user", 1, "First question", { __openclaw: { id: "claim", runId } }),
+          ...retained,
+        ],
+      },
+      { ...withPage, stream: "HEARTBEAT_OK" },
+      { ...withPage, toolMessages: mixed.toolMessages },
+      { ...withPage, queue: mixed.queue },
+      { ...withPage, pendingInputs: [pendingText("Queued follow-up", 1e9 + 2)] },
+      {
+        ...withPage,
+        reasoning: { runId, items: [{ itemId: "thought", startedAt: 42, text: "Check" }] },
+        showReasoning: true,
+      },
+      {
+        ...withPage,
+        toolMessages: mixed.toolMessages,
+        queue: mixed.queue,
+        streamSegments: mixed.streamSegments,
+      },
+      stopped,
+      {
+        ...stopped,
+        messages: [
+          ...stopped.messages,
+          message("saved", "assistant", 1e9, "Part one. Done.", { runId }),
+        ],
+      },
+    ]) {
+      resetChatThreadState();
+      buildCachedChatItems(live);
+      const referencePane = "forced-full";
+      buildCachedChatItems({ ...live, paneId: referencePane });
+      const expected = buildCachedChatItems({
+        ...next,
+        paneId: referencePane,
+        toolMessages: [...next.toolMessages],
+      });
+      const sizes = seamBuilds(() => expect(buildCachedChatItems(next)).toEqual(expected));
+      expect(sizes).toContain(next.messages.length);
+    }
   });
 
   it("builds only an older page and its seam turns", () => {
