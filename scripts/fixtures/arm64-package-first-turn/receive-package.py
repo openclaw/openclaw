@@ -131,8 +131,9 @@ def package_seals(path, expected):
                            'modelCatalogUpdatedAt', 'buildId'} and
             all(isinstance(value, str) and 0 < len(value) <= 256
                 for value in build.values()), 'build-metadata-shape')
-    require(build['buildId'].startswith(expected['version'] + '-' +
-                                       expected['commit'][:12] + '-'), 'build-id')
+    # The stock normalizer permits release labels and explicit opaque build IDs.
+    # Source identity comes from the pinned archive/hash and commit field.
+    require(re.fullmatch('[a-zA-Z0-9._-]+', build['buildId']), 'build-id')
     seals = {name: {'bytes': len(captured['package/' + name]),
                     'sha256': hashlib.sha256(captured['package/' + name]).hexdigest()}
              for name in REQUIRED}
@@ -245,6 +246,8 @@ def main():
     candidate_path = source / 'candidate.json'
     require(candidate_path.is_file() and not candidate_path.is_symlink() and
             sha_file(candidate_path) == binding['templateSha256'], 'candidate-template')
+    require(decode_json(candidate_path.read_bytes()) == binding['candidate'],
+            'candidate-template-content')
     candidate = receive(archives[0], binding, output)
     verify_helpers(source, binding)
     # Only the task checkout's candidate metadata changes; measured helpers do not.

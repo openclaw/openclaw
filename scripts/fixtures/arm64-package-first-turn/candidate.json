@@ -1,27 +1,18 @@
 {
   "schema": 1,
   "repository": "openclaw/openclaw",
-  "commit": "e621fb892f2929446dd4979213e6692d22028f52",
+  "commit": "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
   "version": "2026.12.13",
-  "buildId": "2026.12.13-e621fb892f29-2026-12-16T19-30-23.045Z",
-  "buildInfo": {
-    "version": "2026.12.13",
-    "commit": "e621fb892f2929446dd4979213e6692d22028f52",
-    "builtAt": "2026-12-16T19:30:23.045Z",
-    "modelCatalogUpdatedAt": "2026-12-16T09:56:59.000Z",
-    "buildId": "2026.12.13-e621fb892f29-2026-12-16T19-30-23.045Z"
-  },
-  "tgzSha256": "c0cc8c7fffa269c1ec1449ae11131f7d00d570552a276f001c355391aa04eaf0",
-  "tgzBytes": 154968629,
+  "tgzSha256": "5c703b30b2faaed0cbda83e032e3167cecaee97cdc4fbad7bfb38621dda4b55c",
   "producer": {
-    "runId": 49884484679,
+    "runId": 49936227427,
     "runAttempt": 1,
-    "artifactId": 17040618975,
-    "artifactName": "package-under-test-49884484679-1",
-    "artifactDigest": "sha256:2de74593362e23d2b3b2018a2d139481417b13fd9e922c93ceabb027507c3926",
-    "artifactBytes": 154969403,
-    "url": "https://github.com/openclaw/openclaw/actions/runs/49884484679",
-    "toolingCommit": "3efc60204d6b987797f09f66473ebd444605b957",
+    "artifactId": 17062673363,
+    "artifactName": "package-under-test-49936227427-1",
+    "artifactDigest": "sha256:04f9df5c30bfe02179e5da255b5611753286a3c0f86a118204c63113e624513d",
+    "artifactBytes": 154970071,
+    "url": "https://github.com/openclaw/openclaw/actions/runs/49936227427",
+    "toolingCommit": "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
     "packageFileName": "openclaw-current.tgz"
   },
   "requiredAncestors": [
@@ -30,7 +21,9 @@
     "56b2108db3e81a900fbcd31dd4dff83388076e2e",
     "4910d1510d1a4c15e14460db1062933ba435b2ba",
     "96f801ec04d9ee392a91c74a353da2f2f5f9d321",
-    "e621fb892f2929446dd4979213e6692d22028f52"
+    "e621fb892f2929446dd4979213e6692d22028f52",
+    "0f19bdea0c74b06011b7fbf6c7d4eddc1de00602",
+    "0e9c56d1fc86b656720ba6fc3aee06c7676536cb"
   ],
   "requiredFiles": [
     "dist/entry.js",
@@ -41,42 +34,13 @@
     "dist/infra/sqlite-store.worker.js",
     "dist/infra/sqlite-readonly-location.worker.js"
   ],
-  "packagedFiles": {
-    "dist/entry.js": {
-      "bytes": 13641,
-      "sha256": "894473c507b7838dc546178a03ca9818de479a630a0f3ef843d7a5d68819c8e5"
-    },
-    "dist/control-ui/index.html": {
-      "bytes": 59046,
-      "sha256": "1e586cecf5fe45f7bb6ba9168140e79166fcbfcb48ee73e079c4d5e89cae01f1"
-    },
-    "dist/extensions/openai/index.js": {
-      "bytes": 3385,
-      "sha256": "8df880628547baedb57f13490887b6a34f38c77e3adc136cdc8ff4441507f457"
-    },
-    "dist/extensions/openai/model-catalog-config.js": {
-      "bytes": 374,
-      "sha256": "5d5feadc125cd39607a33973ab12d752befde4fd52f326cb3945785b1f46ad31"
-    },
-    "dist/extensions/openai/provider-discovery.js": {
-      "bytes": 367,
-      "sha256": "19c41ac5c8aeb7c3ff878d22a0feb8cb392d57b1df1179cb2fcbc5a135845bfd"
-    },
-    "dist/infra/sqlite-store.worker.js": {
-      "bytes": 21751,
-      "sha256": "dbfd500a59ae0635acbdfee52b0489ce25957f1e349e5dca07d4555eb4ddfbd9"
-    },
-    "dist/infra/sqlite-readonly-location.worker.js": {
-      "bytes": 24944,
-      "sha256": "c238b270be0b4f3a7fe385d2ceaded56cd9754303f1c43e54c21c59c591f8ed5"
-    }
-  },
   "comparison": {
-    "productPr": "https://github.com/openclaw/openclaw/pull/225162",
-    "finalCommit": "e621fb892f2929446dd4979213e6692d22028f52",
-    "finalDelta": "The package source is the exact merged sixth-fix commit.",
-    "priorPackageCommit": "96f801ec04d9ee392a91c74a353da2f2f5f9d321",
-    "limitation": "Intervening unrelated source changes prevent an isolated performance comparison.",
-    "fixtureBase": "41a34cb0143b9868ba5eb9017a570f1bad8a04aa"
+    "productPr": "https://github.com/openclaw/openclaw/pull/225370",
+    "additionalProductPr": "https://github.com/openclaw/openclaw/pull/225217",
+    "finalCommit": "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
+    "finalDelta": "The package source contains the merged manifest bridge and empty-scheduler worker changes after the six earlier fixes.",
+    "priorPackageCommit": "e621fb892f2929446dd4979213e6692d22028f52",
+    "limitation": "Intervening unrelated source changes prevent isolated performance attribution.",
+    "fixtureBase": "fe905175189ab55a4c744da1f2422b9bbed9c021"
   }
 }

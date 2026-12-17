@@ -4,8 +4,20 @@ One credential-free synthetic check for [#192547](https://github.com/openclaw/op
 The branch-only `arm64-package-first-turn` performance mode schedules one standard
 GitHub-hosted ARM64 job. It consumes the exact existing CI package recorded in
 `candidate.json`; it does not build or publish another OpenClaw package.
-`artifactDigest` is checked against the downloaded ZIP bytes and the GitHub
-artifact API; `tgzSha256` is the measured digest of its npm tarball.
+Before installation, `receive-package.py` authenticates the runner-local ZIP
+against the pinned GitHub artifact identity, digest and size. It checks the npm
+tarball against the independently recorded producer SHA-256, then verifies its
+source/version and derives the seven packaged-file seals. ZIP and tarball bytes
+stay on the hosted runner. The signed candidate is the binding seed; the receiver
+adds verified build metadata and file seals to the candidate embedded in the
+existing `measurement.json` result.
+
+Receiver admission has finite archive, expansion, member-count and metadata
+limits. It verifies all gzip members through EOF, rejects ambiguous required
+members, checks the frozen helper hashes and completes before any package code
+executes. The original installed attestor checks build identity and required-file
+existence; the seven hashes describe archive members, not a separate installed-file
+hash pass. The complete tarball hash is checked again before npm installation.
 
 The consumer installs that tarball with normal npm lifecycle scripts and optional
 dependencies into a pinned Node 24.22.1 Linux ARM64 image. Installed build-info,
@@ -66,14 +78,17 @@ increment, and the selected catalog model ID. Its transformed SHA-256 is
 Only the external fixtures are bundled using installed esbuild 0.28.2 and
 ws 8.23.0. No bundled dependency source is committed.
 
-This run qualifies the exact merged package source
-`e621fb892f2929446dd4979213e6692d22028f52` after
-[#225162](https://github.com/openclaw/openclaw/pull/225162). All six required
-fix commits are recorded in `candidate.json`. The original-order fixture remains
-unchanged from signed `41a34cb0143b9868ba5eb9017a570f1bad8a04aa`; only package
-bindings and branch admission change. Intervening changes beyond the earlier
-`96f801ec04d9ee392a91c74a353da2f2f5f9d321` package prevent this single run from
-isolating any individual fix's performance effect.
+This candidate targets the exact merged package source
+`0e9c56d1fc86b656720ba6fc3aee06c7676536cb` after
+the manifest bridge change [#225370](https://github.com/openclaw/openclaw/pull/225370)
+and empty-scheduler worker release [#225217](https://github.com/openclaw/openclaw/pull/225217).
+All eight required fix commits are recorded in `candidate.json`. The 13 original
+runtime/build/observer helpers remain byte-identical to signed
+`fe905175189ab55a4c744da1f2422b9bbed9c021`; the receiver admission is external to
+the measured workload. Intervening unrelated changes prevent this single run
+from isolating either fix's performance effect. Sampled command identities do
+not establish whether the maintenance child reached bridge materialization or
+whether the cron worker had started before the cutoff.
 
 The existing external sampler additionally retains the first positive command
 classification for each observed host PID and process birth: command enum `21`

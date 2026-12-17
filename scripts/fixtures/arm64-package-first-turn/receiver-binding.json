@@ -1,0 +1,78 @@
+{
+  "schema": 1,
+  "fixtureBase": "fe905175189ab55a4c744da1f2422b9bbed9c021",
+  "templateSha256": "53471b2daf802637c1d7a96506b5862722ed0a9e4c57abda492399d539b53bf4",
+  "helperSha256": {
+    "Dockerfile": "79b7a555cb91d26e12a1f9acd27364e72ca65b49ab44cedb4e4e641d73d0c708",
+    "attest-installed.mjs": "51d9f9c0cc2baa5cfc9927745cfe32722b50d42a073c1a17fabb49b297b0a927",
+    "config-contract.json": "8f8f522cf6189f8f015f12af75f0dcfd535a4ec6434e1f78b1bee263c59f9c6e",
+    "controller-wait.py": "25139554a3f292eea5e3563bdaf9a5aebcdff16272a9c7b8b9ba3aab17547e6c",
+    "controller.mjs": "6ae5a36faedce2d40f19a36c0bcac937b6848ddb72bb1d7f1f152db8d0d7d566",
+    "evaluate.py": "084d83a3d08b1e67c285f4c3aa3c6c2ff16fa1277ba40b35ac54f74b0b9e4fdb",
+    "evaluate_test.py": "d5b6cc97a2502f974cd9e928f44ba5631040f3d0dfcbf2daba809c12a939cc41",
+    "host.py": "45a2b6abffa5d1747468f6ef56c32f6813bbf40cdde11026e159268331e37aeb",
+    "kernel-evidence.py": "d6165efa4417e83307eb6d837041fca894ddac86fe01bdd883593cfa731141eb",
+    "launch.py": "83a5e39be250a2159a91503b070850e88153f4657fe4717716e9b45a57147962",
+    "observer_test.py": "96428c105902d2269f9335ff575dca277ce6b0beb505f932097fcc87ed947b4c",
+    "prepare.mjs": "b995d584b50144e77552fb24b18a1c57666ea08ff3a4aa6c04c7418c7bb2545f",
+    "run.py": "4ab94297cf590eff8fbbf24abbc20ac0ba074ed6a9c407597156aa46b75b5210"
+  },
+  "archiveMembers": [
+    "openclaw-current.tgz",
+    "package-candidate.json"
+  ],
+  "candidate": {
+    "schema": 1,
+    "repository": "openclaw/openclaw",
+    "commit": "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
+    "version": "2026.12.13",
+    "tgzSha256": "5c703b30b2faaed0cbda83e032e3167cecaee97cdc4fbad7bfb38621dda4b55c",
+    "producer": {
+      "runId": 49936227427,
+      "runAttempt": 1,
+      "artifactId": 17062673363,
+      "artifactName": "package-under-test-49936227427-1",
+      "artifactDigest": "sha256:04f9df5c30bfe02179e5da255b5611753286a3c0f86a118204c63113e624513d",
+      "artifactBytes": 154970071,
+      "url": "https://github.com/openclaw/openclaw/actions/runs/49936227427",
+      "toolingCommit": "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
+      "packageFileName": "openclaw-current.tgz"
+    },
+    "requiredAncestors": [
+      "a702c827f433a6be030ded86f8a1e0028b4b6eb4",
+      "baeb8b1f1c3eef63ee2c18e665eeb3b3775d72d1",
+      "56b2108db3e81a900fbcd31dd4dff83388076e2e",
+      "4910d1510d1a4c15e14460db1062933ba435b2ba",
+      "96f801ec04d9ee392a91c74a353da2f2f5f9d321",
+      "e621fb892f2929446dd4979213e6692d22028f52",
+      "0f19bdea0c74b06011b7fbf6c7d4eddc1de00602",
+      "0e9c56d1fc86b656720ba6fc3aee06c7676536cb"
+    ],
+    "requiredFiles": [
+      "dist/entry.js",
+      "dist/control-ui/index.html",
+      "dist/extensions/openai/index.js",
+      "dist/extensions/openai/model-catalog-config.js",
+      "dist/extensions/openai/provider-discovery.js",
+      "dist/infra/sqlite-store.worker.js",
+      "dist/infra/sqlite-readonly-location.worker.js"
+    ],
+    "comparison": {
+      "productPr": "https://github.com/openclaw/openclaw/pull/225370",
+      "additionalProductPr": "https://github.com/openclaw/openclaw/pull/225217",
+      "finalCommit": "0e9c56d1fc86b656720ba6fc3aee06c7676536cb",
+      "finalDelta": "The package source contains the merged manifest bridge and empty-scheduler worker changes after the six earlier fixes.",
+      "priorPackageCommit": "e621fb892f2929446dd4979213e6692d22028f52",
+      "limitation": "Intervening unrelated source changes prevent isolated performance attribution.",
+      "fixtureBase": "fe905175189ab55a4c744da1f2422b9bbed9c021"
+    }
+  },
+  "producerChecksumEvidence": {
+    "jobId": 153912324516,
+    "jobUrl": "https://github.com/openclaw/openclaw/actions/runs/49936227427/job/153912324516",
+    "step": "Summarize package candidate",
+    "field": "PACKAGE_SHA256",
+    "logBytes": 1732303,
+    "logSha256": "4a90961f9532538d4dd7b9a4e1fb9ed7935d54507709e21e78e24f50ef29b8c1"
+  }
+}

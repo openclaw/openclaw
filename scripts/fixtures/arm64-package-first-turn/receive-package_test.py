@@ -118,6 +118,15 @@ class ReceiverTests(unittest.TestCase):
         self.files['package/dist/build-info.json'] = json.dumps(build).encode()
         self.reject(*self.archive(), 'build-identity')
 
+    def test_opaque_build_id_does_not_replace_source_identity(self):
+        build = json.loads(self.files['package/dist/build-info.json'])
+        build['buildId'] = 'explicit-release-build'
+        self.files['package/dist/build-info.json'] = json.dumps(build).encode()
+        path, binding = self.archive()
+        result = receiver.receive(path, binding, self.output)
+        self.assertEqual(result['buildId'], 'explicit-release-build')
+        self.assertEqual(result['buildInfo']['commit'], SHA)
+
     def test_missing_required_member(self):
         del self.files['package/dist/entry.js']
         self.reject(*self.archive(), 'missing-required-member')
@@ -182,7 +191,7 @@ class ReceiverTests(unittest.TestCase):
             (source / name).write_bytes(b'unchanged-helper')
         binding['helperSha256'] = {name: receiver.sha_file(source / name)
                                   for name in receiver.HELPERS}
-        (source / 'candidate.json').write_text('{}\n')
+        (source / 'candidate.json').write_text(json.dumps(binding['candidate']) + '\n')
         binding['templateSha256'] = receiver.sha_file(source / 'candidate.json')
         (source / 'receive-package.py').write_bytes(SOURCE.read_bytes())
         binding_path = self.root / 'binding.json'
