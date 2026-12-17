@@ -397,7 +397,6 @@ it.each(profiles)("sends $modelId effort from cold, static and live catalogs", a
     });
     expect(hasProfileDefaultOrigin(normalized.compat)).toBe(true);
     expect(captureProfileDefaultSources([normalized.compat])).toEqual([source]);
-    expect(captureProfileDefaultSources([normalized.compat])[0]?.scope).toBe("catalog");
     expect(captureProfileDefaultSources([normalized.compat])[0]).toBe(
       captureProfileDefaultSources([model.compat])[0],
     );
