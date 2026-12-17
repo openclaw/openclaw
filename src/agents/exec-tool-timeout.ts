@@ -80,6 +80,9 @@ export function createExecToolExecutionTimeoutResolver(
   const defaultHost = defaults?.host;
   return (args) => {
     const params = asNonArrayRecord(args);
+    if (params.action === "list_machines") {
+      return undefined;
+    }
     const requestedHost = resolveRequestedExecTarget(params);
     const host = requestedHost && requestedHost !== "auto" ? requestedHost : defaultHost;
     if (host !== "node") {

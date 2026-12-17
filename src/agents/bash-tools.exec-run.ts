@@ -196,7 +196,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
       const listMachines = () =>
         `Saved SSH machines: ${JSON.stringify(Object.keys(machines ?? {}))}`;
       if (lookup) {
-        if (params.command || params.machine !== undefined) {
+        if (params.command || params.machine) {
           throw new ToolInputError("Use list_machines without a command or machine.");
         }
         const list = listMachines();

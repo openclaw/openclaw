@@ -182,6 +182,9 @@ describe("SSH machine selection", () => {
     const list = async () => (await tool.execute("lookup", lookup)).content;
     expect(await list()).toEqual([{ type: "text", text: "Saved SSH machines: []" }]);
     machines.Cedar = lab;
+    const emptyTarget = { ...lookup, machine: "", node: "", host: "auto" };
+    expect(tool.getExecutionTimeoutMs?.(emptyTarget)).toBeUndefined();
+    expect((await tool.execute("empty-selector", emptyTarget)).content).toEqual(await list());
     for (const target of [{ host: "gateway" }, { node: "desk" }]) {
       await expect(
         tool.execute("conflict", { machine: "Cedar", command: "exit 99", ...target }),

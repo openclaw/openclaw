@@ -25,7 +25,10 @@ export function resolveRequestedExecTarget(params: {
   machine?: unknown;
 }) {
   if (params.machine !== undefined) {
-    if ((params.host != null && params.host !== "auto") || params.node != null) {
+    if (
+      (params.host != null && params.host !== "auto") ||
+      (params.node != null && params.node !== "")
+    ) {
       throw markToolExecutionNotStarted(new Error("Use machine without host or node."));
     }
     return "node";
