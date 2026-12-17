@@ -15,8 +15,8 @@ not rewrite shell input, rerun commands, or change exit codes.
 
 Today this applies to OpenClaw embedded runs and OpenClaw dynamic tools in the Codex
 app-server harness. Native codex-rs shell (`bash`/`exec`) results returned to the
-model are not compacted. Native `PostToolUse` events can run the middleware for
-observers, but Codex does not accept a replacement tool response.
+model are not compacted. Native `PostToolUse` events run the middleware only
+when a matching `after_tool_call` hook can observe the compacted result.
 
 ## Enable the plugin
 
