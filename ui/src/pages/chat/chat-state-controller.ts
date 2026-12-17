@@ -261,7 +261,7 @@ export function createChatState<TState extends ChatPageHost>(
           schedulePendingScroll(false);
         }
       });
-      const releaseStateEffects = presentation.subscribeNonText(publishStateEffects);
+      const releaseStateEffects = presentation.subscribeNonText(() => publishStateEffects("run"));
       let previousCaptions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
       const releaseCaptions = state.realtimeTalk.subscribe(() => {
         const captions = state.realtimeTalk.snapshot.realtimeTalkConversationState.entries;
@@ -541,11 +541,11 @@ export function createChatState<TState extends ChatPageHost>(
     return !disposed && renderLifecycleScope === scope;
   }
 
-  function publishStateEffects(): void {
+  function publishStateEffects(source: "composer" | "run" = "composer"): void {
     if (privateDraftReview && !privateDraftReview.isCurrent()) {
       privateDraftReview.controller.abort();
     }
-    composerPersistence.persistChangedState();
+    composerPersistence.persistChangedState(source);
     const draft = composerDraft.read();
     if (
       !publishedDraft ||
