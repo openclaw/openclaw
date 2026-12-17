@@ -97,6 +97,14 @@ local port was honored or disguise an IPv6 socket as an IPv4 candidate.
 The provider learns the local candidates through authenticated ICE checks; no
 second SDP exchange or trickle channel is needed for this ICE-lite flow.
 
+One case differs. watchOS can carry a flow through the paired iPhone, and the
+ready connection then reports the proxy's endpoints instead of the requested
+ones. The transport accepts that only when the connection's establishment report
+says a proxy was used and names the reported remote endpoint. ICE keeps the
+requested destination and the requested local host with the path's port; the
+reported endpoints stay the reference for path-change checks. Any other remote
+mismatch still ends the flow.
+
 Candidate discovery is bounded by the pinned ICE engine's 100-pair budget.
 Unsupported answers and oversized candidate sets fail visibly rather than being
 silently truncated. Only a pending ICE check may wait for a flow to become ready;
@@ -122,6 +130,8 @@ Network reconnection belongs to the call controller, not the media queues.
 Watch Simulator permits low-level networking that a device may reject. Native
 provider interoperability and cross-compilation do not establish speaker routing,
 wrist-down operation, Wi-Fi/cellular handoff, battery life or long-call reliability.
+The proxied route mapping is covered by route and engine tests only; media through
+the paired iPhone has not been validated on a physical Watch.
 See [Apple TN3135](https://developer.apple.com/documentation/technotes/tn3135-low-level-networking-on-watchos).
 
 Third-party acknowledgements are in `apps/ios/Resources/Licenses/str0m.txt`, shared
