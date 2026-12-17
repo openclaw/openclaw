@@ -520,8 +520,8 @@ it("releases late search preparation without retaining a closed recovered borrow
   await service.admit({ ...input, nativeWebSearch: true, delegatedTools: ["web_fetch"] });
   state.prepare.mockClear();
   state.releaseNativeSearchPreparation.mockClear();
-  const entered = createDeferred<void>();
-  const finish = createDeferred<void>();
+  const entered = createDeferred();
+  const finish = createDeferred();
   let pending: Promise<void> | undefined;
   using addStop = vi.spyOn(state.nativeSearchStop.signal, "addEventListener");
   await expect(

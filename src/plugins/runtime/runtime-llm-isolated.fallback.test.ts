@@ -33,7 +33,7 @@ function weeklyLimit() {
 beforeEach(() => {
   resetIsolatedCompletionTestState();
   mocks.runCliAgent.mockReset();
-  mocks.resolveCliRuntimeExecutionProvider.mockReturnValueOnce("claude-cli");
+  mocks.resolveCliRuntimeExecutionProvider.mockReset().mockReturnValueOnce("claude-cli");
   registerIsolatedHarness({ id: "openclaw", runIsolatedCompletionV2: harness });
 });
 
