@@ -137,6 +137,33 @@ describe("Telegram security audit findings", () => {
     },
   );
 
+  it.each<[string, ResolvedTelegramAccount["config"]["groups"]]>([
+    ["every group has its own allowFrom", { "-100123": { allowFrom: ["123456789"] } }],
+    [
+      "the other group is disabled",
+      { "-100123": { allowFrom: ["123456789"] }, "-100456": { enabled: false } },
+    ],
+  ])("ignores a wildcard access group when %s", async (_, groups) => {
+    const findings = await audit({ groups, groupAllowFrom: ["accessGroup:ops"] }, undefined, {
+      ops: { type: "message.senders", members: { telegram: ["*"] } },
+    });
+    expect(findings).toEqual([]);
+  });
+
+  it("reports a wildcard access group when another group inherits groupAllowFrom", async () => {
+    const findings = await audit(
+      {
+        groups: { "-100123": { allowFrom: ["123456789"] }, "-100456": {} },
+        groupAllowFrom: ["accessGroup:ops"],
+      },
+      undefined,
+      { ops: { type: "message.senders", members: { telegram: ["*"] } } },
+    );
+    expect(findings).toMatchObject([
+      { checkId: "channels.telegram.groups.allowFrom.wildcard", severity: "critical" },
+    ]);
+  });
+
   it.each<[string, OpenClawConfig["accessGroups"]]>([
     ["missing", undefined],
     ["aud", { aud: { type: "discord.channelAudience", guildId: "1", channelId: "2" } }],

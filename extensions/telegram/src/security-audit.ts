@@ -118,10 +118,22 @@ export async function collectTelegramSecurityAuditFindings(params: {
   const groupAllowFrom = Array.isArray(telegramCfg.groupAllowFrom)
     ? telegramCfg.groupAllowFrom
     : [];
+  const groupAllowFromInherited =
+    !groupsConfigured ||
+    Object.values(groups ?? {}).some((value) => {
+      if (value !== null && typeof value === "object") {
+        return (
+          (!("enabled" in value) || value.enabled !== false) &&
+          (!("allowFrom" in value) || !Array.isArray(value.allowFrom))
+        );
+      }
+      return true;
+    });
   const groupAllowFromHasWildcard = groupAllowFrom.some(
     (value) =>
       (normalizeOptionalString(String(value)) ?? "") === "*" ||
-      resolveTelegramSenderGroup(params.cfg.accessGroups, value)?.limitsSenders === false,
+      (groupAllowFromInherited &&
+        resolveTelegramSenderGroup(params.cfg.accessGroups, value)?.limitsSenders === false),
   );
   collectInvalidAllowFrom(
     groupAllowFrom.filter(
