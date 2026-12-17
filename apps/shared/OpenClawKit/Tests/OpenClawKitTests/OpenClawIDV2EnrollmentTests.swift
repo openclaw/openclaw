@@ -52,7 +52,7 @@ struct OpenClawIDV2EnrollmentTests {
     }
 
     private actor Relay: OpenClawIDNodeEnrollmentHTTP {
-        enum Mode { case accept, differentGrant, changedRequest, badRoute, wrongStatus }
+        enum Mode { case accept, differentGrant, changedRequest, badRoute, wrongStatus, lostResult }
         let mode: Mode
         let enrollment: OpenClawIDV2Enrollment
         var staged: JSON?
@@ -107,6 +107,7 @@ struct OpenClawIDV2EnrollmentTests {
                 _ = try proof["device"]!.fields(["ed25519", "mlDsa87"])
                 return .init(status: 204, body: Data())
             case 4:
+                if self.mode == .lostResult { throw URLError(.networkConnectionLost) }
                 #expect(request.url?.path == path + "/req")
                 var result: [String: JSON] = ["ok": .bool(true)]
                 if self.mode == .badRoute { result["route"] = .string("{}") }
@@ -143,6 +144,48 @@ struct OpenClawIDV2EnrollmentTests {
             try OpenClawIDV2Credential.restore(
                 evidence: result.encoded, secret: SymmetricKey(size: .init(bitCount: 768)),
                 hostname: enrollment.hostname, clawID: enrollment.clawID)
+        }
+    }
+
+    @Test func `lost result retains the exact staged operation for an admission check`() async throws {
+        let (enrollment, kit) = try Self.target()
+        let relay = Relay(enrollment, mode: .lostResult)
+        await #expect(throws: URLError.self) { try await self.enroll(relay, kit: kit) }
+        let staged = await relay.staged
+        let record = try #require(staged)
+        guard case let .object(fields) = record else { throw Failure.malformed }
+        #expect(fields["operationId"] == .string("operation"))
+        let restored = try OpenClawIDV2Credential.restore(
+            evidence: record.encoded, secret: enrollment.secret, hostname: enrollment.hostname, clawID: enrollment.clawID)
+        #expect(restored.channel.device.keys == enrollment.device.keys)
+        #expect(restored.identity.peerKey == enrollment.peerKey)
+        #expect(await relay.calls == 4)
+    }
+
+    @Test func `signed route updates keep device keys and reject rollback even after restoration`() async throws {
+        let (enrollment, kit) = try Self.target()
+        let relay = Relay(enrollment, mode: .accept)
+        var evidence = try await self.enroll(relay, kit: kit).encoded
+        let signing = try OpenClawIDV2RouteTests.Target()
+        func restore(_ data: Data) throws -> OpenClawIDV2Credential {
+            try OpenClawIDV2Credential.restore(
+                evidence: data, secret: enrollment.secret, hostname: enrollment.hostname, clawID: enrollment.clawID)
+        }
+        var credential = try restore(evidence)
+        for revision in 1...3 {
+            let next = try signing.sign([
+                "bindingDigest": .string(enrollment.target.route.bindingDigest), "revision": .integer(Int64(revision)),
+                "predecessorDigest": .string(credential.channel.route.routeDigest),
+                "serverKey": .string("iroh:" + String(repeating: "0\(revision)", count: 32)),
+            ])
+            evidence = try credential.updatingRoute(next, evidence: evidence)
+            credential = try restore(evidence)
+            #expect(credential.channel.route.revision == Int64(revision))
+            #expect(credential.channel.device.keys == enrollment.device.keys)
+            #expect(credential.identity.peerKey == enrollment.peerKey)
+            #expect(throws: Failure.rollback) {
+                try credential.updatingRoute(enrollment.target.route.text, evidence: evidence)
+            }
         }
     }
 

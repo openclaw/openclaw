@@ -158,6 +158,28 @@ final class OpenClawIDSettingsModel {
         }
     }
 
+    func updateRoute() {
+        self.run {
+            guard let device = self.store.load(), device.approvedWith == .recoveryV2,
+                  let data = try await OnboardingOpenClawIDSignInService.chooseV2File(.route),
+                  let text = String(bytes: data, encoding: .utf8) else { return }
+            let id = try await OpenClawIDV2Credential.updateRoute(
+                text, enrollmentID: device.deviceEnrollmentID, hostname: device.hostname,
+                clawID: device.clawID, discoveryOrigin: device.discoveryOrigin, databaseURL: self.store.databaseURL)
+            guard id != device.deviceEnrollmentID else { return }
+            guard self.store.load() == device, !Task.isCancelled else {
+                OpenClawIDV2Credential.forget(enrollmentID: id)
+                throw CancellationError()
+            }
+            self.store.save(.init(
+                hostname: device.hostname, clawID: device.clawID, discoveryOrigin: device.discoveryOrigin,
+                deviceEnrollmentID: id, nodeEnrollmentID: nil, approvedWith: .recoveryV2))
+            MacOpenClawIDOperatorRoute.shared.stop()
+            OpenClawIDV2Credential.forget(enrollmentID: device.deviceEnrollmentID)
+            await GatewayEndpointStore.shared.refresh()
+        }
+    }
+
     private func actions(_ device: MacOpenClawIDDevice) async throws -> OpenClawIDOwnerDeviceActions {
         let live = try await MacOpenClawIDOperatorRoute.shared.current()
         return try await OpenClawIDOwnerDeviceActions(
@@ -286,6 +308,7 @@ struct OpenClawIDSettingsSection: View {
                     icon: "checkmark.seal.fill")
                 HStack {
                     Button("Open Dashboard") { self.model.retryPrimarySelection() }
+                    Button("Update signed route…") { self.model.updateRoute() }
                     Button("Recover after a reset…") { MacOpenClawIDSignInPresenter.shared.present() }
                 }.disabled(self.model.busy)
             case let .owner(claw, device, runsTools, approvedWith, needsSignIn):

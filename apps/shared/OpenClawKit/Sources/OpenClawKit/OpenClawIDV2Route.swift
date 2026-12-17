@@ -21,16 +21,49 @@ struct OpenClawIDV2Route: Sendable {
         text: String,
         previous: OpenClawIDV2Route?) throws
     {
-        let gateway = try Self.verifyBinding(
-            binding, bindingDigest: bindingDigest, context: context, hostname: hostname)
         if let previous {
             guard previous.bindingDigest == bindingDigest else { throw OpenClawIDNodeEnrollmentError.rollback }
             if previous.text.utf8.elementsEqual(text.utf8) {
+                _ = try Self.verifyBinding(binding, bindingDigest: bindingDigest, context: context, hostname: hostname)
                 self = previous
                 return
             }
         }
+        try self.init(
+            binding: binding, bindingDigest: bindingDigest, context: context, hostname: hostname,
+            text: text, predecessor: previous?.checkpoint ?? .null)
+    }
 
+    var checkpoint: OpenClawIDCanonicalJSON {
+        .object([
+            "bindingDigest": .string(self.bindingDigest), "routeDigest": .string(self.routeDigest),
+            "revision": .integer(self.revision),
+        ])
+    }
+
+    init(
+        binding: OpenClawIDCanonicalJSON,
+        bindingDigest: String,
+        context: OpenClawIDClientRecoveryContext,
+        hostname: String,
+        text: String,
+        predecessor: OpenClawIDCanonicalJSON) throws
+    {
+        let gateway = try Self.verifyBinding(
+            binding, bindingDigest: bindingDigest, context: context, hostname: hostname)
+        let revision: Int64
+        let prior: JSON
+        if predecessor == .null {
+            revision = 0
+            prior = .null
+        } else {
+            let fields = try predecessor.fields(["bindingDigest", "routeDigest", "revision"])
+            guard fields["bindingDigest"] == .string(bindingDigest) else { throw OpenClawIDNodeEnrollmentError.rollback }
+            revision = try fields["revision"]!.number() + 1
+            guard revision <= 9_007_199_254_740_991 else { throw OpenClawIDNodeEnrollmentError.malformed }
+            prior = fields["routeDigest"]!
+            _ = try Identity.decodeBase64URL(prior.text(), count: 32)
+        }
         guard text.utf8.count <= 8192 else { throw OpenClawIDNodeEnrollmentError.responseTooLarge }
         let data = Data(text.utf8)
         guard case let .object(route) = try JSON.parse(data),
@@ -38,16 +71,14 @@ struct OpenClawIDV2Route: Sendable {
               case let .string(signature) = route["signature"]
         else { throw OpenClawIDNodeEnrollmentError.malformed }
         _ = try Identity.unhex(serverKey, prefix: "iroh:")
-        let revision = (previous?.revision ?? -1) + 1
-        let predecessor: JSON = previous.map { .string($0.routeDigest) } ?? .null
-        guard route["revision"] == .integer(revision), route["predecessorDigest"] == predecessor else {
+        guard route["revision"] == .integer(revision), route["predecessorDigest"] == prior else {
             throw OpenClawIDNodeEnrollmentError.rollback
         }
         var body: [String: JSON] = [
             "v": .integer(2), "kind": .string("discovery-route"),
             "profile": .string(OpenClawIDOwnershipChallenge.profile),
             "bindingDigest": .string(bindingDigest), "serverKey": .string(serverKey),
-            "revision": .integer(revision), "predecessorDigest": predecessor,
+            "revision": .integer(revision), "predecessorDigest": prior,
         ]
         let message = Data("openclaw/discovery-route/v2\0".utf8) + JSON.object(body).encoded
         body["signature"] = .string(signature)

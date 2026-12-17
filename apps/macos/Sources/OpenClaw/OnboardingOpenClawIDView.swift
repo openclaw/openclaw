@@ -137,6 +137,11 @@ struct OnboardingOpenClawIDContent: View {
             self.note("Sign in as the owner and choose the new kit. The kit stays on this Mac.", font: .callout)
             Button("Sign in and choose kit…") { self.action(.recoverV2) }.buttonStyle(.borderedProminent)
             Button("Back") { self.action(.cancelV2) }.buttonStyle(.link)
+        case let .pendingV2(claw):
+            self.heading("Check access to \(claw)", subtitle: "This Mac saved its keys but hasn’t confirmed access.")
+            self.note("Sign in to check the same device. You don’t need to submit the kit again.")
+            Button("Check access") { self.action(.resumeV2) }.buttonStyle(.borderedProminent)
+            Button("Forget pending keys and start over", role: .destructive) { self.action(.discardV2) }
         case let .connectedV2(claw):
             self.heading("Opening \(claw)", subtitle: "This Mac can use chat and the dashboard without running tools.")
         case let .claws(account, claws):

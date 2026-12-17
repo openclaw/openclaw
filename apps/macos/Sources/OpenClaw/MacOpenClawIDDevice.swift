@@ -64,8 +64,33 @@ final class MacOpenClawIDDeviceStore {
         self.databaseURL = databaseURL
     }
 
+    private let pendingRecoveryKey = "openclaw.mac.openClawID.pendingRecovery"
+
     func load() -> MacOpenClawIDDevice? {
-        guard let fields = self.defaults.dictionary(forKey: self.key) as? [String: String],
+        self.readDevice(self.key)
+    }
+
+    func pendingRecovery() -> MacOpenClawIDDevice? {
+        guard let pending = self.readDevice(self.pendingRecoveryKey), pending.approvedWith == .recoveryV2,
+              pending.deviceEnrollmentID != self.load()?.deviceEnrollmentID else { return nil }
+        return pending
+    }
+
+    func stageRecovery(_ device: MacOpenClawIDDevice) throws {
+        guard device.approvedWith == .recoveryV2, self.pendingRecovery() == nil else {
+            throw OpenClawIDNodeEnrollmentError.notAdmitted
+        }
+        self.writeDevice(device, key: self.pendingRecoveryKey)
+    }
+
+    func clearPendingRecovery(_ id: UUID) {
+        guard self.readDevice(self.pendingRecoveryKey)?.deviceEnrollmentID == id else { return }
+        self.defaults.removeObject(forKey: self.pendingRecoveryKey)
+        if self.load()?.deviceEnrollmentID != id { OpenClawIDV2Credential.forget(enrollmentID: id) }
+    }
+
+    private func readDevice(_ key: String) -> MacOpenClawIDDevice? {
+        guard let fields = self.defaults.dictionary(forKey: key) as? [String: String],
               let hostname = fields["hostname"], let clawID = fields["clawID"],
               let origin = fields["discoveryOrigin"].flatMap(URL.init(string:)),
               let device = fields["deviceEnrollmentID"].flatMap(UUID.init(uuidString:)),
@@ -83,8 +108,9 @@ final class MacOpenClawIDDeviceStore {
     }
 
     func requiresV2(hostname: String, clawID: String) -> Bool {
-        guard let saved = self.load(), saved.approvedWith == .recoveryV2 else { return false }
-        return saved.hostname == hostname || saved.clawID == clawID
+        [self.load(), self.pendingRecovery()].compactMap { $0 }.contains {
+            $0.approvedWith == .recoveryV2 && ($0.hostname == hostname || $0.clawID == clawID)
+        }
     }
 
     func save(_ device: MacOpenClawIDDevice?) {
@@ -92,6 +118,11 @@ final class MacOpenClawIDDeviceStore {
             self.defaults.removeObject(forKey: self.key)
             return
         }
+        self.writeDevice(device, key: self.key)
+        self.clearRemoval()
+    }
+
+    private func writeDevice(_ device: MacOpenClawIDDevice, key: String) {
         var fields = [
             "hostname": device.hostname,
             "clawID": device.clawID,
@@ -102,8 +133,7 @@ final class MacOpenClawIDDeviceStore {
         fields["nodeEnrollmentID"] = device.nodeEnrollmentID?.uuidString
         fields["memberRole"] = device.memberRole
         fields["memberAccountID"] = device.memberAccountID
-        self.defaults.set(fields, forKey: self.key)
-        self.clearRemoval()
+        self.defaults.set(fields, forKey: key)
     }
 
     func pendingJoin() -> MacOpenClawIDPendingJoin? {

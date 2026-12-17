@@ -16,7 +16,7 @@ struct OpenClawIDV2Target: Sendable {
 
     init(_ approval: JSON) throws {
         let fields = try approval.fields(["binding", "grant", "routeText", "relayUrl", "previousRoute"])
-        guard fields["previousRoute"] == .null, let binding = fields["binding"],
+        guard let binding = fields["binding"],
               case let .object(body) = binding, let hostname = try body["hostname"]?.text(),
               OpenClawIDNodeEnrollmentLink.validHostname(hostname), !hostname.contains(":"),
               let digest = try body["grantDigest"]?.text()
@@ -30,9 +30,21 @@ struct OpenClawIDV2Target: Sendable {
         let context = try OpenClawIDClientRecoveryContext(
             role: .owner, clawID: grant["clawId"]!.text(), generation: grant["generation"]!.text(),
             rootPin: grant["rootPin"]!.text(), accountID: grant["accountId"]!.text())
+        let bindingDigest = try grant["bindingDigest"]!.text()
+        var previous: OpenClawIDV2Route?
+        if let saved = fields["previousRoute"], saved != .null {
+            let prior = try saved.fields(["text", "checkpoint", "serverKey", "predecessor"])
+            let verified = try OpenClawIDV2Route(
+                binding: binding, bindingDigest: bindingDigest, context: context, hostname: hostname,
+                text: prior["text"]!.text(), predecessor: prior["predecessor"]!)
+            guard prior["checkpoint"] == verified.checkpoint, prior["serverKey"] == .string(verified.serverKey) else {
+                throw OpenClawIDNodeEnrollmentError.rollback
+            }
+            previous = verified
+        }
         self.route = try OpenClawIDV2Route(
-            binding: binding, bindingDigest: grant["bindingDigest"]!.text(), context: context,
-            hostname: hostname, text: fields["routeText"]!.text(), previous: nil)
+            binding: binding, bindingDigest: bindingDigest, context: context,
+            hostname: hostname, text: fields["routeText"]!.text(), previous: previous)
         self.relayURL = try OpenClawIDNodeEnrollmentLink.routingURL(fields["relayUrl"]!.text(), originOnly: true)
         self.recoveryKey = try grant["recoveryKey"]!.text()
         _ = try OpenClawIDNodeIdentity.decodeBase64URL(self.recoveryKey, count: 2592)
@@ -127,6 +139,7 @@ public struct OpenClawIDV2Enrollment: Sendable {
         var record: [String: JSON] = [
             "v": .integer(2), "approval": self.target.approval, "grantId": .string(id), "scopeDigest": .string(scope),
             "keys": self.device.keys, "peerKey": .string(self.peerKey), "route": .string(self.target.route.text),
+            "operationId": fields["operationId"]!,
         ]
         try await stage(.object(record))
         let end = min(deadline, expiry)

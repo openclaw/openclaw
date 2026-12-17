@@ -21,7 +21,7 @@ extension OnboardingOpenClawIDService {
 enum OnboardingOpenClawIDIntent { case makeReachable, connect, joinNode }
 
 enum OnboardingOpenClawIDAction {
-    case importV2Approval, recoverV2, cancelV2
+    case importV2Approval, recoverV2, cancelV2, resumeV2, discardV2
     case signIn, switchAccount, selectClaw(String), saveRecoveryKit, confirmRecoveryKit, requestNode, checkApproval,
          requestChat
     case pasteNodeInvitation(discoveryOrigin: String)
@@ -57,6 +57,7 @@ enum OnboardingOpenClawIDStep: Equatable {
     /// The OpenClaw ID sign-in window is open.
     case signingIn
     case confirmV2(claw: String, peer: String)
+    case pendingV2(claw: String)
     case connectedV2(claw: String)
     /// The owner picks how this Mac becomes their device.
     case chooseApproval(claw: String, device: String)

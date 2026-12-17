@@ -18,6 +18,15 @@ public struct OpenClawIDV2Credential: Sendable {
         enrollmentID: UUID, hostname: String, clawID: String, discoveryOrigin: URL,
         store: OpenClawIDNodeNativeTrustStore) async throws -> Self
     {
+        try await Self.load(
+            enrollmentID: enrollmentID, hostname: hostname, clawID: clawID, discoveryOrigin: discoveryOrigin,
+            store: store).credential
+    }
+
+    private static func load(
+        enrollmentID: UUID, hostname: String, clawID: String, discoveryOrigin: URL,
+        store: OpenClawIDNodeNativeTrustStore) async throws -> (credential: Self, secret: SymmetricKey, evidence: Data)
+    {
         guard let record = try await store.savedEnrollment(hostname: hostname),
               record.enrollmentID == enrollmentID, record.discoveryOrigin == discoveryOrigin,
               let encoded = GenericPasswordKeychainStore.loadString(service: Self.service, account: enrollmentID.uuidString)
@@ -31,12 +40,54 @@ public struct OpenClawIDV2Credential: Sendable {
             evidence: record.evidence, secret: SymmetricKey(data: bytes.prefix(96)), hostname: hostname, clawID: clawID)
         guard credential.identity.peerKey == record.peerKey, credential.serverKey == record.serverKey,
               credential.relayURL == record.relayURL else { throw OpenClawIDNodeEnrollmentError.invalidIdentity }
-        return credential
+        return (credential, SymmetricKey(data: bytes.prefix(96)), record.evidence)
+    }
+
+    public static func updateRoute(
+        _ text: String, enrollmentID: UUID, hostname: String, clawID: String, discoveryOrigin: URL,
+        databaseURL: URL) async throws -> UUID
+    {
+        let source = OpenClawIDNodeNativeTrustStore(
+            databaseURL: databaseURL, enrollmentID: enrollmentID, assertCurrent: {})
+        let current = try await Self.load(
+            enrollmentID: enrollmentID, hostname: hostname, clawID: clawID, discoveryOrigin: discoveryOrigin, store: source)
+        await source.close()
+        let next = try current.credential.updatingRoute(text, evidence: current.evidence)
+        if next == current.evidence { return enrollmentID }
+        let id = UUID()
+        let updated = OpenClawIDNodeNativeTrustStore(databaseURL: databaseURL, enrollmentID: id, assertCurrent: {})
+        let credential = try self.restore(evidence: next, secret: current.secret, hostname: hostname, clawID: clawID)
+        try await updated.saveV2Evidence(.init(
+            enrollmentID: id, discoveryOrigin: discoveryOrigin, relayURL: credential.relayURL,
+            serverKey: credential.serverKey, peerKey: credential.identity.peerKey, evidence: next), hostname: hostname)
+        await updated.close()
+        try Self.retain(secret: current.secret, evidence: next, enrollmentID: id)
+        return id
+    }
+
+    func updatingRoute(_ text: String, evidence: Data) throws -> Data {
+        typealias JSON = OpenClawIDCanonicalJSON
+        guard case var .object(record) = try JSON.parse(evidence), let approval = record["approval"],
+              case var .object(fields) = approval else { throw OpenClawIDNodeEnrollmentError.malformed }
+        let target = try OpenClawIDV2Target(approval)
+        let current = self.channel.route
+        let route = try OpenClawIDV2Route(
+            binding: target.binding, bindingDigest: current.bindingDigest, context: target.context,
+            hostname: target.hostname, text: text, previous: current)
+        if route.revision == current.revision { return evidence }
+        fields["previousRoute"] = .object([
+            "serverKey": .string(route.serverKey), "checkpoint": route.checkpoint,
+            "text": .string(route.text), "predecessor": current.checkpoint,
+        ])
+        fields["routeText"] = .string(text)
+        record["approval"] = .object(fields)
+        record["route"] = .string(text)
+        return JSON.object(record).encoded
     }
 
     static func restore(evidence: Data, secret: SymmetricKey, hostname: String, clawID: String) throws -> Self {
         let record = try OpenClawIDCanonicalJSON.parse(evidence).fields([
-            "v", "approval", "grantId", "scopeDigest", "keys", "peerKey", "route",
+            "v", "approval", "grantId", "scopeDigest", "keys", "peerKey", "route", "operationId",
         ])
         guard record["v"] == .integer(2) else { throw OpenClawIDNodeEnrollmentError.unsupportedVersion }
         let enrollment = try OpenClawIDV2Enrollment(approval: record["approval"]!, secret: secret)
@@ -55,6 +106,23 @@ public struct OpenClawIDV2Credential: Sendable {
             serverKey: route.serverKey, relayURL: enrollment.target.relayURL)
     }
 
+    #if os(macOS) || os(iOS)
+    public func confirmAdmission(accountID: String) async throws {
+        guard accountID.utf8.elementsEqual(self.channel.context.accountID.utf8) else {
+            throw OpenClawIDNodeEnrollmentError.notAdmitted
+        }
+        let endpoint = try await OpenClawIDNodeNativeEndpoint.bind(identity: self.identity, relayURL: self.relayURL)
+        let tunnel = OpenClawIDNodeTunnel(endpoint: endpoint, channel: self.channel, relayURL: self.relayURL)
+        do {
+            try await tunnel.authenticate()
+            await tunnel.shutdown()
+        } catch {
+            await tunnel.shutdown()
+            throw error
+        }
+    }
+    #endif
+
     static func retain(secret: SymmetricKey, evidence: Data, enrollmentID: UUID) throws {
         var bytes = secret.withUnsafeBytes { Data($0) }
         defer { bytes.resetBytes(in: 0..<bytes.count) }
@@ -68,7 +136,7 @@ public struct OpenClawIDV2Credential: Sendable {
 extension OpenClawIDV2Enrollment {
     public func recover(
         kit: String, session: OpenClawIDDiscoverySession, idToken: String, discovery: OpenClawIDDiscoveryAccount,
-        databaseURL: URL) async throws -> UUID
+        databaseURL: URL, onStaged: @escaping @MainActor @Sendable (UUID) throws -> Void) async throws -> UUID
     {
         let id = UUID()
         let store = OpenClawIDNodeNativeTrustStore(databaseURL: databaseURL, enrollmentID: id, assertCurrent: {})
@@ -83,7 +151,16 @@ extension OpenClawIDV2Enrollment {
         }
         do {
             let record = try await self.enroll(
-                kit: kit, session: session, idToken: idToken, discovery: discovery, stage: save)
+                kit: kit, session: session, idToken: idToken, discovery: discovery,
+                stage: { record in
+                    try await save(record)
+                    do {
+                        try await onStaged(id)
+                    } catch {
+                        OpenClawIDV2Credential.forget(enrollmentID: id)
+                        throw error
+                    }
+                })
             if case let .object(fields) = record, fields["route"] != .string(self.target.route.text) {
                 try await save(record)
             }
@@ -92,7 +169,6 @@ extension OpenClawIDV2Enrollment {
             return id
         } catch {
             await store.close()
-            OpenClawIDV2Credential.forget(enrollmentID: id)
             throw error
         }
     }

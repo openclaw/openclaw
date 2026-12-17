@@ -201,3 +201,37 @@ tokens, recovery material, or private conversations.
 Keep native compile/test results, fixture transport proof, and live account
 sign-in results separate. A candidate remains unverified on macOS until those
 results are collected; browser-only green tests cannot close that gap.
+
+## Isolated v2 owner recovery
+
+Use a synthetic owner and a newly published, revision-zero v2 binding. This flow
+requires the native iroh build. It does not upgrade a v1 pin or grant node access.
+The v2 enrollment relay currently accepts only the owner.
+
+1. On the independent client that approved the reset, keep the new kit and the
+   approved enrollment target separate. Export the browser's `firstOwnerTarget`
+   or `EnrollmentTarget` as JSON. It contains `binding`, `grant`, `routeText`,
+   `previousRoute: null` and `relayUrl`. The grant includes `accountId`, `clawId`,
+   `generation`, `role`, `rootPin`, `bindingDigest` and `recoveryKey`. If provided,
+   `grantId` and `scopeDigest` must both match the first owner grant. Do not create
+   this file from an account listing or from an unverified relay response.
+2. In OpenClaw ID sign-in, select **Recover after a reset** and choose the approval
+   file. Check the hostname. Have the isolated Gateway's `ownerPeers` provider map
+   the new device's public signing key to the public relay ID shown on the Mac.
+   This mapping is independent of the ceremony: Discovery accepts only the two
+   public signing keys on the enrollment request.
+3. Select **Sign in and choose kit**, authenticate as the owner and select the
+   exact new kit file. Check that Discovery receives the new public keys and
+   proofs, never the kit. The Mac must verify the signed route and complete the
+   `openclaw/tunnel/2` exchange before opening the dashboard proxy.
+4. Interrupt the response after the Gateway commits the device. Reopen sign-in
+   and choose **Check access**. The same device must authenticate without another
+   kit submission. Use **Update signed route** in Settings with the exact signed
+   successor route. Confirm a stale or skipped revision is refused.
+5. Confirm the remote dashboard loads and chat works. Quit and reopen the app
+   and verify the same device reconnects. Repeat with the old kit, a changed
+   route, and a missing device key. None may open a dashboard or try tunnel/1.
+
+The `OpenClawIDV2` tests exercise the cryptographic vectors, an in-memory
+Discovery relay and an in-memory tunnel peer. These tests do not prove a live
+issuer, an external peer mapping, a real iroh session or a working WebView.
