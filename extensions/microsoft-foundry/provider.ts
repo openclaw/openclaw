@@ -8,6 +8,7 @@ import {
   type ProviderPlugin,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import { buildProviderStreamFamilyHooks } from "openclaw/plugin-sdk/provider-stream-family";
+import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { apiKeyAuthMethod, entraIdAuthMethod } from "./auth.js";
 import { resolveModelProfileClasses } from "./provider-policy-api.js";
 import { prepareFoundryRuntimeAuth } from "./runtime.js";
@@ -54,8 +55,17 @@ const wrapMicrosoftFoundryStreamFn: NonNullable<ProviderPlugin["wrapStreamFn"]> 
   );
 };
 
+// A deployment label can describe the environment or even name a different
+// model. Only use it for capabilities when the backing identity is unspecified.
+function backingModelName(params?: ModelDefinitionConfig["params"], name?: string) {
+  return normalizeOptionalString(params?.canonicalModelId) ?? name;
+}
+
 function normalizeFoundryModel<
-  T extends Pick<ModelDefinitionConfig, "reasoning" | "thinkingLevelMap" | "params" | "compat">,
+  T extends Pick<
+    ModelDefinitionConfig,
+    "name" | "reasoning" | "thinkingLevelMap" | "params" | "compat"
+  >,
 >(
   model: T,
   endpoint: string,
@@ -69,7 +79,7 @@ function normalizeFoundryModel<
     (preserveExplicitReasoningEffort ? "max_completion_tokens" : undefined);
   return {
     ...model,
-    name: capabilities.modelName,
+    name: normalizeOptionalString(model.name) ?? capabilities.modelName,
     api: capabilities.api,
     baseUrl: buildFoundryProviderBaseUrl(
       endpoint,
@@ -127,7 +137,7 @@ export function buildMicrosoftFoundryProvider(): ProviderPlugin {
         existingModel && isFoundryProviderApi(providerConfig.api) ? providerConfig.api : undefined;
       const selectedModelCapabilities = resolveFoundryModelCapabilities(
         selectedModelId,
-        existingModel?.name,
+        backingModelName(existingModel?.params, existingModel?.name),
         existingModelApi ?? providerApiForExistingModel,
         existingModel?.input,
       );
@@ -177,9 +187,7 @@ export function buildMicrosoftFoundryProvider(): ProviderPlugin {
     },
     resolveModelProfileClasses,
     resolveThinkingProfile: ({ modelId, params }) => {
-      const modelName =
-        typeof params?.canonicalModelId === "string" ? params.canonicalModelId : undefined;
-      const capabilities = resolveFoundryModelCapabilities(modelId, modelName);
+      const capabilities = resolveFoundryModelCapabilities(modelId, backingModelName(params));
       if (!capabilities.reasoning || capabilities.api !== "anthropic-messages") {
         return undefined;
       }
@@ -194,7 +202,7 @@ export function buildMicrosoftFoundryProvider(): ProviderPlugin {
       }
       const capabilities = resolveFoundryModelCapabilities(
         modelId,
-        model.name,
+        backingModelName(model.params, model.name),
         isFoundryProviderApi(model.api) ? model.api : undefined,
         model.input,
       );

@@ -612,6 +612,38 @@ describe("microsoft-foundry plugin", () => {
     },
   );
 
+  it.each([
+    { name: "production alias", canonicalModelId: "gpt-5.4", expected: "gpt-5.4", reasoning: true },
+    { name: "gpt-5.4", canonicalModelId: "gpt-4o", expected: "gpt-4o", reasoning: false },
+    { name: "gpt-5.4", canonicalModelId: " ", expected: "gpt-5.4", reasoning: true },
+  ])(
+    "keeps deployment $name separate from backing ID $canonicalModelId on selection and resolution",
+    async ({ name, canonicalModelId, expected, reasoning }) => {
+      const id = "prod-primary";
+      const model = makeModel({ id, name, params: { canonicalModelId, custom: "retained" } });
+      const config = makeConfig({ models: [model] });
+      const normalize = expectDefined(
+        registerProvider().normalizeResolvedModel,
+        "Foundry normalization",
+      );
+      const expectedModel = {
+        id,
+        name,
+        params: { canonicalModelId: expected, custom: "retained" },
+        api: "openai-responses",
+        baseUrl,
+        reasoning,
+        contextWindow: 128_000,
+        maxTokens: 16_384,
+      };
+      expect(normalize({ provider: providerId, modelId: id, model })).toMatchObject(expectedModel);
+      await selectModel(config, id);
+      expect(configuredProvider(config).models).toMatchObject([expectedModel]);
+      await selectModel(config, id);
+      expect(configuredProvider(config).models).toMatchObject([expectedModel]);
+    },
+  );
+
   it("defaults Azure OpenAI model families to the documented API surfaces", () => {
     expect(usesFoundryResponsesByDefault("o4-mini")).toBe(true);
     expect(usesFoundryResponsesByDefault("DeepSeek-V4-Pro")).toBe(true);

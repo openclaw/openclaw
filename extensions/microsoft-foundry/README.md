@@ -12,7 +12,10 @@ The Entra ID path requires the Azure CLI on the OpenClaw host.
 
 Choose a deployment from your resource. Model references use
 `microsoft-foundry/<deployment-name>`; public model names alone do not identify
-your deployments. Image generation needs a supported MAI deployment.
+your deployments. For a custom deployment label, set `params.canonicalModelId`
+on its model entry to identify the backing model for prompt selection and
+capabilities. Requests still target the deployment. Image generation needs a
+supported MAI deployment.
 
 See the [Microsoft Foundry reference](https://docs.openclaw.ai/plugins/reference/microsoft-foundry)
 for resource requirements and image limits.
