@@ -1,0 +1,415 @@
+{
+  "status": "UNEXECUTED — data for future independent validation; no actual results",
+  "scope": "Each case overrides only the indicated baseline fields. Complete separate stdout/stderr bindings, observed waits, named test count, final exact-container query and clean termination otherwise assumed. null denotes unknown, never inferred success.",
+  "baseline": {
+    "sourcePin": "e033ae5c1b813ddfb172e321def784129d4bc927",
+    "expectedFile": "src/worker/worker.fresh-owner-settled-answer.test.ts",
+    "expectedTitle": "observes a fresh owner's durable answer only after the original execution settled",
+    "ownerLines": [
+      "[test] passed 1 Vitest shard in 1.23s"
+    ],
+    "caseLines": [
+      "✓ src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+    ],
+    "caseCountsFromVerbose": {
+      "src/worker/worker.fresh-owner-settled-answer.test.ts": {
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0
+      }
+    },
+    "summary": [
+      "Test Files 1 passed (1)",
+      "Tests 1 passed (1)"
+    ]
+  },
+  "cases": [
+    {
+      "id": "canonical-0ms",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 0ms"
+      ],
+      "expectedSelectorExit": 0
+    },
+    {
+      "id": "canonical-1ms",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms"
+      ],
+      "expectedSelectorExit": 0
+    },
+    {
+      "id": "canonical-999ms",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 999ms"
+      ],
+      "expectedSelectorExit": 0
+    },
+    {
+      "id": "canonical-1000ms",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1000ms"
+      ],
+      "expectedSelectorExit": 0
+    },
+    {
+      "id": "canonical-1.00s",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1.00s"
+      ],
+      "expectedSelectorExit": 0
+    },
+    {
+      "id": "canonical-12.30s",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 12.30s"
+      ],
+      "expectedSelectorExit": 0
+    },
+    {
+      "id": "invalid duration: \".\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in ."
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"1m\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1m"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"01ms\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 01ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"1001ms\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1001ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"0.99s\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 0.99s"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"1.2s\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1.2s"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"1.000s\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1.000s"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"1.00 s\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1.00 s"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"١ms\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in ١ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"1ms trailing\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms trailing"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"01.00s\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 01.00s"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"+1ms\"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in +1ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "invalid duration: \"1ms \"",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms "
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "competing: [test] passed 1 Vitest shard in 1ms",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms",
+        "[test] passed 1 Vitest shard in 1ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "competing: [test] failed 1 Vitest shard in 1ms",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms",
+        "[test] failed 1 Vitest shard in 1ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "competing: [test] skipped 1 Vitest shard in 1ms",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms",
+        "[test] skipped 1 Vitest shard in 1ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "competing: [test] passed 2 Vitest shards in 2ms",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms",
+        "[test] passed 2 Vitest shards in 2ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "competing: [test] passed ?",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms",
+        "[test] passed ?"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "competing: [test] passed 1 Vitest shard in .",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms",
+        "[test] passed 1 Vitest shard in ."
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "competing: [test] unknown-status ?? Vitest shards",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms",
+        "[test] unknown-status ?? Vitest shards"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "competing:  [test] passed 1 Vitest shard in 1ms",
+      "ownerLines": [
+        "[test] passed 1 Vitest shard in 1ms",
+        " [test] passed 1 Vitest shard in 1ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "no completion",
+      "ownerLines": [],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "piped project and no timing",
+      "caseLines": [
+        "✓ |infra| src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled"
+      ],
+      "expectedSelectorExit": 0
+    },
+    {
+      "id": "bound rendered project",
+      "ownerLines": [
+        "[test] starting test/vitest/vitest.infra.config.ts",
+        "[test] passed 1 Vitest shard in 1.00s"
+      ],
+      "caseLines": [
+        "✓  infra  src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": 0
+    },
+    {
+      "id": "unbound rendered project",
+      "caseLines": [
+        "✓  infra  src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "wrong free-text prefix despite project start",
+      "ownerLines": [
+        "[test] starting test/vitest/vitest.infra.config.ts",
+        "[test] passed 1 Vitest shard in 1ms"
+      ],
+      "caseLines": [
+        "✓ unexpected src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole path: worker.fresh-owner-settled-answer.test.ts",
+      "caseLines": [
+        "✓ worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole path: other/src/worker/worker.fresh-owner-settled-answer.test.ts",
+      "caseLines": [
+        "✓ other/src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole path: /src/worker/worker.fresh-owner-settled-answer.test.ts",
+      "caseLines": [
+        "✓ /src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole path: ./src/worker/worker.fresh-owner-settled-answer.test.ts",
+      "caseLines": [
+        "✓ ./src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole path: ../src/worker/worker.fresh-owner-settled-answer.test.ts",
+      "caseLines": [
+        "✓ ../src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole path: src/../src/worker/worker.fresh-owner-settled-answer.test.ts",
+      "caseLines": [
+        "✓ src/../src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole path: src/worker/worker.fresh-owner-settled-answer.test.ts:1",
+      "caseLines": [
+        "✓ src/worker/worker.fresh-owner-settled-answer.test.ts:1 > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole title: prefix observes a fresh owner's durable answer only after the original execution settled",
+      "caseLines": [
+        "✓ src/worker/worker.fresh-owner-settled-answer.test.ts > prefix observes a fresh owner's durable answer only after the original execution settled"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole title: observes a fresh owner's durable answer only after the original execution settled suffix",
+      "caseLines": [
+        "✓ src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled suffix"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole title: observes a fresh owner's durable answer only after the original execution settled > nested",
+      "caseLines": [
+        "✓ src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled > nested"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "whole title: observes a fresh owner's durable answer only after the original execution settled other 120ms",
+      "caseLines": [
+        "✓ src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled other 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "missing named row",
+      "caseLines": [],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "duplicate named row",
+      "caseLines": [
+        "✓ src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms",
+        "✓ src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "exact row plus wrong-path row",
+      "caseLines": [
+        "✓ src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled 120ms",
+        "✓ other/src/worker/worker.fresh-owner-settled-answer.test.ts > observes a fresh owner's durable answer only after the original execution settled"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "keyed count disagrees",
+      "caseCountsFromVerbose": {
+        "src/worker/worker.fresh-owner-settled-answer.test.ts": {
+          "passed": 1,
+          "failed": 0,
+          "skipped": 1
+        }
+      },
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "total: Tests 1 passed (1)",
+      "summary": [
+        "Tests 1 passed (1)"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "total: Test Files 1 passed (1)",
+      "summary": [
+        "Test Files 1 passed (1)"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "total: Test Files 1 passed (1); Tests 2 passed (2)",
+      "summary": [
+        "Test Files 1 passed (1)",
+        "Tests 2 passed (2)"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "total: Test Files 1 passed (1); Test Files 1 passed (1); Tests 1 passed (1)",
+      "summary": [
+        "Test Files 1 passed (1)",
+        "Test Files 1 passed (1)",
+        "Tests 1 passed (1)"
+      ],
+      "expectedSelectorExit": null
+    },
+    {
+      "id": "total: Test Files 1 passed (1); Tests 1 passed (1); Tests 1 passed (1)",
+      "summary": [
+        "Test Files 1 passed (1)",
+        "Tests 1 passed (1)",
+        "Tests 1 passed (1)"
+      ],
+      "expectedSelectorExit": null
+    }
+  ]
+}

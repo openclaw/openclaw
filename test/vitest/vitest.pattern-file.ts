@@ -16,6 +16,8 @@ const globMatchers = new Map<string, Minimatch>();
 export const vitestE2eTestGlob = "**/*.e2e.test.?(c|m)[jt]s?(x)";
 export const vitestLiveTestGlob = "**/*.live.test.?(c|m)[jt]s?(x)";
 
+export const settledOwnerSelector = "src/worker/worker.fresh-owner-settled-answer.test.ts";
+
 export const sharedVitestExcludePatterns: readonly string[] = Object.freeze([
   "dist/**",
   "test/fixtures/**",
@@ -25,6 +27,7 @@ export const sharedVitestExcludePatterns: readonly string[] = Object.freeze([
   "**/vendor/**",
   "dist/OpenClaw.app/**",
   "**/._*",
+  settledOwnerSelector,
   vitestLiveTestGlob,
   vitestE2eTestGlob,
 ]);

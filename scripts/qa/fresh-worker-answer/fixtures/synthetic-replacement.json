@@ -1,0 +1,580 @@
+{
+  "schema": "FWA02/1",
+  "arm": "replacement",
+  "kind": "synthetic",
+  "pin": "e033ae5c1b813ddfb172e321def784129d4bc927",
+  "planHash": "9bf0fb0db3551a5a066fd740f9da76d94992a110a3537c6e916e5294d41baa94",
+  "root": "/private/example/replacement",
+  "events": [
+    {
+      "n": 1,
+      "tag": "open",
+      "src": "fixture",
+      "v": {
+        "root": "/private/example/replacement",
+        "service": "service/1",
+        "db": "db/1",
+        "statePath": "/private/example/replacement/state/openclaw-state.sqlite",
+        "target": "/private/example/replacement/agents/main/sessions/sessions.json#fault-session",
+        "session": "fault-session",
+        "env": "fault-environment",
+        "abandoned": []
+      }
+    },
+    {
+      "n": 2,
+      "tag": "placement.A",
+      "src": "placement.get",
+      "v": {
+        "session": "fault-session",
+        "env": "fault-environment",
+        "epoch": 1,
+        "run": "fault-run",
+        "id": "claim-a",
+        "generation": 4,
+        "state": "active",
+        "owner": "worker"
+      }
+    },
+    {
+      "n": 3,
+      "tag": "enter.A",
+      "src": "executor",
+      "v": {
+        "op": "exec/1",
+        "key": [
+          "fault-session",
+          1,
+          "fault-run",
+          "settled-A-turn"
+        ],
+        "identity": [
+          "fault-session",
+          "fault-environment",
+          1,
+          "fault-run",
+          "claim-a",
+          4
+        ],
+        "service": "service/1",
+        "gate": "gate/A"
+      }
+    },
+    {
+      "n": 4,
+      "tag": "admission.A",
+      "src": "harness.admissions",
+      "v": {
+        "identity": [
+          "fault-session",
+          "fault-environment",
+          1,
+          "fault-run",
+          "claim-a",
+          4
+        ],
+        "service": "service/1"
+      }
+    },
+    {
+      "n": 5,
+      "tag": "capture.A",
+      "src": "captureSessionCancellation",
+      "v": {
+        "capture": "cap/1",
+        "promise": "p/1",
+        "service": "service/1",
+        "executing": true,
+        "runIds": [
+          "fault-run"
+        ],
+        "session": "fault-session"
+      }
+    },
+    {
+      "n": 6,
+      "tag": "release.A",
+      "src": "fixture",
+      "v": {
+        "op": "exec/1",
+        "gate": "gate/A"
+      }
+    },
+    {
+      "n": 7,
+      "tag": "await.A",
+      "src": "captured.settled",
+      "v": {
+        "capture": "cap/1",
+        "promise": "p/1",
+        "service": "service/1"
+      }
+    },
+    {
+      "n": 8,
+      "tag": "return.A",
+      "src": "executor",
+      "v": {
+        "op": "exec/1",
+        "outcome": {
+          "type": "done",
+          "message": {
+            "role": "assistant",
+            "stopReason": "stop",
+            "content": [
+              {
+                "type": "text",
+                "text": "FWA02 answer A"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "n": 9,
+      "tag": "joined.A",
+      "src": "captured.settled",
+      "v": {
+        "capture": "cap/1",
+        "promise": "p/1",
+        "service": "service/1",
+        "status": "fulfilled"
+      }
+    },
+    {
+      "n": 10,
+      "tag": "A.terminal.begin",
+      "src": "reader.invoke",
+      "v": {
+        "id": "read/A.terminal",
+        "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
+        "args": [
+          "fault-session",
+          1,
+          "fault-run",
+          "settled-A-turn"
+        ],
+        "scope": "/private/example/replacement/state/openclaw-state.sqlite"
+      }
+    },
+    {
+      "n": 11,
+      "tag": "A.terminal.end",
+      "src": "sqlite.all",
+      "v": {
+        "id": "read/A.terminal",
+        "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
+        "args": [
+          "fault-session",
+          1,
+          "fault-run",
+          "settled-A-turn"
+        ],
+        "scope": "/private/example/replacement/state/openclaw-state.sqlite",
+        "status": "fulfilled",
+        "rows": [
+          {
+            "state": "terminal",
+            "terminal_json": "{\"type\":\"done\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"FWA02 answer A\"}]}}"
+          }
+        ]
+      }
+    },
+    {
+      "n": 12,
+      "tag": "transition.begin",
+      "src": "fixture.services",
+      "v": {
+        "op": "transition/1",
+        "service": "service/1",
+        "db": "db/1",
+        "abandoned": []
+      }
+    },
+    {
+      "n": 13,
+      "tag": "transition",
+      "src": "fixture.services",
+      "v": {
+        "op": "transition/1",
+        "old": "service/1",
+        "now": "service/2",
+        "dbBefore": "db/1",
+        "dbAfter": "db/1",
+        "statePathBefore": "/private/example/replacement/state/openclaw-state.sqlite",
+        "statePathAfter": "/private/example/replacement/state/openclaw-state.sqlite",
+        "abandonedBefore": [],
+        "abandonedAfter": [
+          "service/1"
+        ],
+        "method": "hardRestart"
+      }
+    },
+    {
+      "n": 14,
+      "tag": "ready.B",
+      "src": "service.ready",
+      "v": {
+        "service": "service/2",
+        "status": "fulfilled"
+      }
+    },
+    {
+      "n": 15,
+      "tag": "A.afterReady.begin",
+      "src": "reader.invoke",
+      "v": {
+        "id": "read/A.afterReady",
+        "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
+        "args": [
+          "fault-session",
+          1,
+          "fault-run",
+          "settled-A-turn"
+        ],
+        "scope": "/private/example/replacement/state/openclaw-state.sqlite"
+      }
+    },
+    {
+      "n": 16,
+      "tag": "A.afterReady.end",
+      "src": "sqlite.all",
+      "v": {
+        "id": "read/A.afterReady",
+        "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
+        "args": [
+          "fault-session",
+          1,
+          "fault-run",
+          "settled-A-turn"
+        ],
+        "scope": "/private/example/replacement/state/openclaw-state.sqlite",
+        "status": "fulfilled",
+        "rows": [
+          {
+            "state": "terminal",
+            "terminal_json": "{\"type\":\"done\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"FWA02 answer A\"}]}}"
+          }
+        ]
+      }
+    },
+    {
+      "tag": "claim-route.begin",
+      "src": "placement-helper",
+      "v": {
+        "op": "obtain-B",
+        "oldClaim": "claim-a",
+        "run": "fresh-answer-B",
+        "method": "reclaimWithCredential"
+      },
+      "n": 17
+    },
+    {
+      "n": 18,
+      "tag": "claim-route.B",
+      "src": "placement-helper",
+      "v": {
+        "run": "fresh-answer-B",
+        "oldClaim": "claim-a",
+        "status": "fulfilled",
+        "method": "reclaimWithCredential",
+        "epoch": 2,
+        "op": "obtain-B"
+      }
+    },
+    {
+      "n": 19,
+      "tag": "placement.B",
+      "src": "placement.get",
+      "v": {
+        "session": "fault-session",
+        "env": "fault-environment",
+        "epoch": 2,
+        "run": "fresh-answer-B",
+        "id": "claim-b",
+        "generation": 7,
+        "state": "active",
+        "owner": "worker"
+      }
+    },
+    {
+      "n": 20,
+      "tag": "B.absent.begin",
+      "src": "reader.invoke",
+      "v": {
+        "id": "read/B.absent",
+        "query": "SELECT run_epoch, turn_id FROM worker_inference_turns WHERE session_id = ? AND run_id = ?",
+        "args": [
+          "fault-session",
+          "fresh-answer-B"
+        ],
+        "scope": "/private/example/replacement/state/openclaw-state.sqlite"
+      }
+    },
+    {
+      "n": 21,
+      "tag": "B.absent.end",
+      "src": "sqlite.all",
+      "v": {
+        "id": "read/B.absent",
+        "query": "SELECT run_epoch, turn_id FROM worker_inference_turns WHERE session_id = ? AND run_id = ?",
+        "args": [
+          "fault-session",
+          "fresh-answer-B"
+        ],
+        "scope": "/private/example/replacement/state/openclaw-state.sqlite",
+        "status": "fulfilled",
+        "rows": []
+      }
+    },
+    {
+      "n": 22,
+      "tag": "B.beforeBranch.begin",
+      "src": "reader.invoke",
+      "v": {
+        "id": "read/B.beforeBranch",
+        "query": "SessionManager.openAsync(target).getBranch()",
+        "args": [
+          "fault-session"
+        ],
+        "scope": "/private/example/replacement/agents/main/sessions/sessions.json#fault-session"
+      }
+    },
+    {
+      "n": 23,
+      "tag": "B.beforeBranch.end",
+      "src": "SessionManager.getBranch",
+      "v": {
+        "id": "read/B.beforeBranch",
+        "query": "SessionManager.openAsync(target).getBranch()",
+        "args": [
+          "fault-session"
+        ],
+        "scope": "/private/example/replacement/agents/main/sessions/sessions.json#fault-session",
+        "status": "fulfilled",
+        "manager": "sm/1",
+        "leaf": null,
+        "branch": []
+      }
+    },
+    {
+      "n": 24,
+      "tag": "descriptor.B",
+      "src": "runWorkerDescriptor.call",
+      "v": {
+        "op": "turn/B",
+        "claim": "claim-b",
+        "session": "fault-session",
+        "env": "fault-environment",
+        "run": "fresh-answer-B",
+        "epoch": 2,
+        "turn": "fault-turn",
+        "service": "service/2"
+      }
+    },
+    {
+      "n": 25,
+      "tag": "enter.B",
+      "src": "executor",
+      "v": {
+        "op": "exec/2",
+        "key": [
+          "fault-session",
+          2,
+          "fresh-answer-B",
+          "fault-turn:1"
+        ],
+        "identity": [
+          "fault-session",
+          "fault-environment",
+          2,
+          "fresh-answer-B",
+          "claim-b",
+          7
+        ],
+        "service": "service/2"
+      }
+    },
+    {
+      "n": 26,
+      "tag": "admission.B",
+      "src": "harness.admissions",
+      "v": {
+        "identity": [
+          "fault-session",
+          "fault-environment",
+          2,
+          "fresh-answer-B",
+          "claim-b",
+          7
+        ],
+        "service": "service/2"
+      }
+    },
+    {
+      "n": 27,
+      "tag": "return.B",
+      "src": "executor",
+      "v": {
+        "op": "exec/2",
+        "outcome": {
+          "type": "done",
+          "message": {
+            "role": "assistant",
+            "stopReason": "stop",
+            "content": [
+              {
+                "type": "text",
+                "text": "FWA02 answer B"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "n": 28,
+      "tag": "completed.B",
+      "src": "runWorkerDescriptor.return",
+      "v": {
+        "op": "turn/B",
+        "status": "completed",
+        "leaf": "msg-2"
+      }
+    },
+    {
+      "n": 29,
+      "tag": "B.terminal.begin",
+      "src": "reader.invoke",
+      "v": {
+        "id": "read/B.terminal",
+        "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
+        "args": [
+          "fault-session",
+          2,
+          "fresh-answer-B",
+          "fault-turn:1"
+        ],
+        "scope": "/private/example/replacement/state/openclaw-state.sqlite"
+      }
+    },
+    {
+      "n": 30,
+      "tag": "B.terminal.end",
+      "src": "sqlite.all",
+      "v": {
+        "id": "read/B.terminal",
+        "query": "SELECT state, terminal_json FROM worker_inference_turns WHERE session_id = ? AND run_epoch = ? AND run_id = ? AND turn_id = ?",
+        "args": [
+          "fault-session",
+          2,
+          "fresh-answer-B",
+          "fault-turn:1"
+        ],
+        "scope": "/private/example/replacement/state/openclaw-state.sqlite",
+        "status": "fulfilled",
+        "rows": [
+          {
+            "state": "terminal",
+            "terminal_json": "{\"type\":\"done\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"stop\",\"content\":[{\"type\":\"text\",\"text\":\"FWA02 answer B\"}]}}"
+          }
+        ]
+      }
+    },
+    {
+      "n": 31,
+      "tag": "B.afterBranch.begin",
+      "src": "reader.invoke",
+      "v": {
+        "id": "read/B.afterBranch",
+        "query": "SessionManager.openAsync(target).getBranch()",
+        "args": [
+          "fault-session"
+        ],
+        "scope": "/private/example/replacement/agents/main/sessions/sessions.json#fault-session"
+      }
+    },
+    {
+      "n": 32,
+      "tag": "B.afterBranch.end",
+      "src": "SessionManager.getBranch",
+      "v": {
+        "id": "read/B.afterBranch",
+        "query": "SessionManager.openAsync(target).getBranch()",
+        "args": [
+          "fault-session"
+        ],
+        "scope": "/private/example/replacement/agents/main/sessions/sessions.json#fault-session",
+        "status": "fulfilled",
+        "manager": "sm/2",
+        "branch": [
+          {
+            "id": "msg-1",
+            "parentId": null,
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "question B"
+                }
+              ]
+            }
+          },
+          {
+            "id": "msg-2",
+            "parentId": "msg-1",
+            "message": {
+              "role": "assistant",
+              "stopReason": "stop",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "FWA02 answer B"
+                }
+              ]
+            }
+          }
+        ],
+        "leaf": "msg-2"
+      }
+    },
+    {
+      "n": 33,
+      "tag": "wire",
+      "src": "harness.requests",
+      "v": {
+        "keys": [
+          [
+            "fault-session",
+            1,
+            "fault-run",
+            "settled-A-turn"
+          ],
+          [
+            "fault-session",
+            2,
+            "fresh-answer-B",
+            "fault-turn:1"
+          ]
+        ]
+      }
+    },
+    {
+      "n": 34,
+      "tag": "teardown.begin",
+      "src": "fixture",
+      "v": {}
+    },
+    {
+      "n": 35,
+      "tag": "teardown.end",
+      "src": "harness.close",
+      "v": {
+        "root": "/private/example/replacement",
+        "status": "fulfilled"
+      }
+    }
+  ]
+}

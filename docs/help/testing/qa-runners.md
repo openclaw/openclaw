@@ -79,6 +79,39 @@ inside every shard.
     child receives its isolated home. Unrelated resolver definitions, host
     secret-store data, installed secret plugins, and opaque exec dependencies
     are not copied; those dependencies must already work in the QA environment.
+- **Chaos Claw: settled worker handoff.** The `cloud-worker-settled-owner-answer`
+  script scenario selects one inner Vitest file through its dedicated config; ordinary worker discovery excludes it. Both arms join the first worker
+  and read its successful inference terminal before manual reclaim. One keeps
+  the service; the other replaces it on the same open database. Each reads the
+  fresh owner's answer from its own terminal and a newly opened transcript.
+  This is not overlapping-owner, process-restart, automatic-recovery, or fleet proof.
+  - **Placement is required before starting QA.** Never run this scenario on
+    the Team host, against the serving Gateway, or on shared state. An execution
+    owner must verify a disposable off-Team lease, consume an explicit release
+    for this invocation, and place both QA and its children there. A local
+    container, hostname or environment flag does not establish placement.
+    Multipass does not support this script scenario.
+  - After verifying a **specific disposable off-Team environment** and an
+    explicit parent release, its authenticated placement owner dispatches the
+    fixed `scripts/qa/fresh-worker-answer/bootstrap.py` there once. Job input
+    binds the invocation, roots and pins for correlation; it does not authorize
+    placement. The bootstrap starts and joins the complete
+    `pnpm openclaw qa suite --provider-mode mock-openai --scenario cloud-worker-settled-owner-answer --output-dir .artifacts/qa-e2e/fwa-<released-invocation-id>`
+    command on that target, from a prepared tooling checkout distinct from
+    the clean candidate. Do not start the command or bootstrap on Team.
+  - The ordinary producer requests only its fresh occurrence. It cannot
+    start an adapter. Without its live bootstrap and a joined receipt it
+    reports blocked (2). No admission FIFO, precreated root record or
+    descriptor through pnpm is required. The adapter's terminal-digest pipe
+    exists only between it and its bootstrap parent. See the
+    [job handoff and prerequisites](https://github.com/openclaw/openclaw/blob/main/scripts/qa/fresh-worker-answer/TARGET-HANDOFF.md).
+  - On an admitted run, the producer requires the joined coordinator receipt,
+    complete hash-bound launcher stdout, separate stderr and exit witnesses,
+    resource limits, and independent exact-container cleanup. Verifier exit 0
+    means consistent receipts only. Producer outcomes are 0 for fully qualified,
+    1 for bound failure, and 2 for inconclusive. The scenario-level
+    `qa-evidence.json` preserves the distinction even when the suite reports a
+    general nonzero exit.
 - `pnpm openclaw qa coverage --match <query>`
   - Searches scenario IDs, titles, surfaces, coverage IDs, docs refs, code
     refs, plugins, and provider requirements, then prints matching suite
