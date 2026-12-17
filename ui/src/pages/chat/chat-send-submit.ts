@@ -114,15 +114,8 @@ export async function handleSendChat(
   }
   const previousDraft = host.chatMessage;
   const rawMessage = messageOverride ?? previousDraft;
-  const rawStop = isChatStopCommand(rawMessage);
-  const fromComposer = messageOverride == null;
-  const submittedAttachments = () =>
-    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []);
-  const isStop =
-    rawStop &&
-    isChatStopCommand(foldPastedTextAttachments(rawMessage, submittedAttachments()).text);
   const review = chatProviderReviewRow(host);
-  if (review?.providerReview && !isStop) {
+  if (review?.providerReview && !isChatStopCommand(rawMessage)) {
     setChatError(host, t("chat.providerReview.pausedBody"));
     return undefined;
   }
@@ -137,6 +130,7 @@ export async function handleSendChat(
   if (intent && review?.sendDisabledReason) {
     return undefined;
   }
+  const fromComposer = messageOverride == null;
   const stop = async (command: string) => {
     if (host.connected && !requireChatSessionAction(host, "abort")) {
       return;
@@ -147,7 +141,7 @@ export async function handleSendChat(
     }
     await handleAbortChat(host, { scope: "session", preserveDraft: !fromComposer });
   };
-  if (!intent && !widgetPrompt && !requestedEditId && isStop) {
+  if (!intent && !widgetPrompt && !requestedEditId && isChatStopCommand(rawMessage)) {
     await stop(rawMessage);
     return undefined;
   }
@@ -167,7 +161,9 @@ export async function handleSendChat(
   const previousReplyTarget = host.chatReplyTarget ? { ...host.chatReplyTarget } : null;
   const previousGoalDraftMode = host.chatGoalDraftMode;
   const draftMentions = fromComposer ? previousMentions : opts.mentionsOverride;
-  const attachmentsToSend = snapshotChatAttachments(submittedAttachments());
+  const attachmentsToSend = snapshotChatAttachments(
+    fromComposer ? host.chatAttachments : (opts.attachmentsOverride ?? []),
+  );
   const draft = foldPastedTextAttachments(rawMessage, attachmentsToSend);
   const submitted = trimHumanMentions(draft.text, draftMentions);
   let userMessage = intent ? draft.text : submitted.text;
@@ -228,8 +224,7 @@ export async function handleSendChat(
   const editIsCurrent = () =>
     !inlineEdit ||
     (activeQueuedMessageEdit(host) === inlineEdit && inlineEdit.revision === editRevision);
-  let rawParsedCommand =
-    intent || (rawStop && !isChatStopCommand(userMessage)) ? null : parseSlashCommand(userMessage);
+  let rawParsedCommand = intent ? null : parseSlashCommand(userMessage);
   if (submitted.mentions?.length && rawParsedCommand) {
     setChatError(host, t("chat.mentions.unsupported"));
     return undefined;
