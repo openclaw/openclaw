@@ -44,19 +44,33 @@ it("keeps the checkout beneath separate Git storage writable without exposing it
   await expectProtected(checkout, path.join(storage, "config"));
   await fs.symlink(storage, path.join(root, "alias"), "dir");
   await expectProtected(root, path.join(root, "alias", "HEAD"));
-
-  const admin = path.join(checkout, "admin");
-  const pointer = path.join(checkout, "pointer");
-  await fs.mkdir(admin);
-  await fs.writeFile(path.join(admin, "commondir"), "../..\n");
-  await fs.writeFile(pointer, "gitdir: admin\n");
-  await fs.unlink(path.join(checkout, ".git"));
-  await fs.symlink(pointer, path.join(checkout, ".git"), "file");
-  await expectRoot(root, path.join(root, "config"), root);
-  await expectProtected(checkout, pointer);
-  await expectProtected(checkout, path.join(admin, "HEAD"));
-  await expectProtected(root, path.join(root, "alias", "HEAD"));
 });
+
+it.each(["regular", "symlinked"])(
+  "distinguishes a nested checkout from both Git directories with a %s marker",
+  async (layout) => {
+    const storage = tempDirs.make("openclaw-nested-worktree-");
+    const checkout = path.join(storage, "checkout");
+    const marker = path.join(checkout, ".git");
+    const pointer = layout === "regular" ? marker : path.join(checkout, "pointer");
+    await fs.mkdir(checkout);
+    await fs.writeFile(path.join(storage, "HEAD"), "ref: refs/heads/main\n");
+    await fs.symlink(storage, path.join(checkout, "alias"), "dir");
+    if (layout === "symlinked") {
+      await fs.symlink(pointer, marker, "file");
+    }
+    for (const name of process.platform === "win32" ? ["admin"] : ["admin", "admin\npath"]) {
+      const admin = path.join(checkout, name);
+      await fs.mkdir(admin);
+      await fs.writeFile(path.join(admin, "commondir"), "../..\n");
+      await fs.writeFile(pointer, `gitdir: ${name}\n`);
+      await expectRoot(checkout, path.join(checkout, "README.md"), checkout);
+      await expectProtected(checkout, pointer);
+      await expectProtected(checkout, path.join(admin, "HEAD"));
+      await expectProtected(checkout, path.join(checkout, "alias", "HEAD"));
+    }
+  },
+);
 
 it("keeps separate and symlinked markers out of sibling worktree admission", async () => {
   const root = tempDirs.make("openclaw-workspace-registration-");
@@ -134,6 +148,30 @@ it.each(["broken", "looping"])(
     await expectRoot(root, path.join(storage, "README.md"), root);
     await fs.writeFile(path.join(storage, "HEAD"), "ref: refs/heads/main\n");
     await expectProtected(root, path.join(storage, "config"));
+  },
+);
+
+it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "checks the partner of an inaccessible Git storage component before excluding a project",
+  async () => {
+    const root = tempDirs.make("openclaw-workspace-inaccessible-");
+    const project = path.join(root, "project");
+    const cache = path.join(root, "cache");
+    const objects = path.join(project, "objects");
+    await fs.mkdir(project);
+    await fs.mkdir(path.join(cache, "objects"), { recursive: true });
+    await fs.writeFile(path.join(root, ".git"), "gitdir: project\n");
+    await fs.writeFile(path.join(project, "HEAD"), "project data\n");
+    await fs.symlink(path.join(cache, "objects"), objects, "dir");
+    await fs.chmod(cache, 0o000);
+    try {
+      await expect(fs.stat(objects)).rejects.toMatchObject({ code: "EACCES" });
+      await expectRoot(root, path.join(project, "README.md"), root);
+      await fs.mkdir(path.join(project, "refs"));
+      await expectProtected(root, path.join(project, "config"));
+    } finally {
+      await fs.chmod(cache, 0o700);
+    }
   },
 );
 

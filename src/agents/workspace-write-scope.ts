@@ -128,15 +128,18 @@ function* readGitPath(
 }
 
 function* hasGitStorage(directory: string, synchronous: boolean): WorkspaceReads<boolean> {
-  const stat = (name: string) => statPath(path.join(directory, name), synchronous);
-  try {
-    if (
-      ((yield* stat("objects"))?.isDirectory() && (yield* stat("refs"))?.isDirectory()) ||
-      ((yield* stat("commondir"))?.isFile() && (yield* stat("gitdir"))?.isFile())
-    ) {
+  function* mayHave(name: string, type: "isDirectory" | "isFile"): WorkspaceReads<boolean> {
+    try {
+      const entry = yield* statPath(path.join(directory, name), synchronous);
+      return entry?.[type]() ?? false;
+    } catch {
       return true;
     }
-  } catch {
+  }
+  if (
+    ((yield* mayHave("objects", "isDirectory")) && (yield* mayHave("refs", "isDirectory"))) ||
+    ((yield* mayHave("commondir", "isFile")) && (yield* mayHave("gitdir", "isFile")))
+  ) {
     return true;
   }
   const head = yield* readGitText(path.join(directory, "HEAD"), synchronous);
@@ -227,13 +230,12 @@ function* isRegisteredWorktree(
 }
 
 function isGitMetadata(repository: Repository, target: string): boolean {
-  const { directory, gitFile, gitDir, commonDir, kind } = repository;
+  const { directory, gitFile, gitDir, commonDir } = repository;
   function inStorage(root: string): boolean {
-    if (!isPathInside(root, target)) {
-      return false;
-    }
-    const nestedCheckout = kind === "metadata" && isPathStrictlyInside(root, directory);
-    return !nestedCheckout || !isPathInside(directory, target);
+    return (
+      isPathInside(root, target) &&
+      !(isPathStrictlyInside(root, directory) && isPathInside(directory, target))
+    );
   }
   return target === gitFile || inStorage(gitDir) || (gitDir !== commonDir && inStorage(commonDir));
 }

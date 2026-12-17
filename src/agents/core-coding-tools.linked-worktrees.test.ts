@@ -349,7 +349,7 @@ it("edits the README but protects Git files when a stale commondir names the wor
   await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
 });
 
-it.each(["separate directory", "symlinked worktree marker"])(
+it.each(["separate directory", "regular worktree marker", "symlinked worktree marker"])(
   "edits a nested checkout README and protects Git storage with a %s",
   async (layout) => {
     const fixture = tempDirs.make("openclaw-workspace-enclosing-storage-");
@@ -361,10 +361,12 @@ it.each(["separate directory", "symlinked worktree marker"])(
       const source = await repository(fixture, "source");
       await git(source, "clone", "--quiet", "--bare", "--template=", source, storage);
       await git(storage, "worktree", "add", "--quiet", "--detach", root);
-      const marker = path.join(root, ".git");
-      const pointer = path.join(root, "pointer");
-      await fs.rename(marker, pointer);
-      await fs.symlink(pointer, marker, "file");
+      if (layout === "symlinked worktree marker") {
+        const marker = path.join(root, ".git");
+        const pointer = path.join(root, "pointer");
+        await fs.rename(marker, pointer);
+        await fs.symlink(pointer, marker, "file");
+      }
     }
     const readme = path.join(root, "README.md");
     const alias = path.join(root, "storage");
