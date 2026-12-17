@@ -294,12 +294,14 @@ export async function materializeRepositoryWorktree(
     throw commandError("git worktree add", added);
   }
   const gitOptions = { signal: params.signal, beforeRun: commitGuard };
-  if (
-    base.upstream &&
-    (
-      await runGit(worktreePath, ["config", "--get", "branch.autoSetupMerge"], gitOptions)
-    ).stdout.trim() !== "false"
-  ) {
+  // Git tracks a remote-tracking start point unless branch.autoSetupMerge disables it; "simple"
+  // and "inherit" would not track origin's default from an openclaw/* branch either.
+  const autoSetupMerge = base.upstream
+    ? (await runGit(worktreePath, ["config", "--get", "branch.autoSetupMerge"], gitOptions)).stdout
+        .trim()
+        .toLowerCase()
+    : undefined;
+  if (base.upstream && ["", "true", "yes", "on", "1", "always"].includes(autoSetupMerge ?? "")) {
     // Best effort, like Git's own tracking setup: a missing upstream does not fail the create.
     const tracked = await runGit(
       worktreePath,
