@@ -1,6 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ApiError } from "grammy/types";
-import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import {
+  formatErrorMessage,
+  PlatformMessageNotDispatchedError,
+} from "openclaw/plugin-sdk/error-runtime";
 import { resolveGlobalMap } from "openclaw/plugin-sdk/global-singleton";
 import { parseStrictInteger } from "openclaw/plugin-sdk/number-runtime";
 import {
@@ -25,8 +28,9 @@ type TelegramApiSignal = Parameters<ApiThrottlerTransformer>[3];
 const TELEGRAM_OUTBOUND_FLOOD_BUDGET_MS = 5 * 60_000;
 const FLOOD_PAUSE_WITHOUT_RETRY_AFTER_MS = 1_000;
 const floodLog = createSubsystemLogger("telegram/flood");
-const telegramThrottlerReleasedError = new Error(
+const telegramThrottlerReleasedError = new PlatformMessageNotDispatchedError(
   "Telegram throttler for this token has been released",
+  { cause: undefined, retryable: false },
 );
 export class TelegramPreviewTurn {
   readonly #holds = new Set<() => void>();
@@ -747,7 +751,11 @@ function createTelegramAccountThrottler(
           }
         }
       : prev;
-    const admitted = admitAtNetwork(floodGate, scope, network);
+    let networkEntered = false;
+    const admitted = admitAtNetwork(floodGate, scope, (...args) => {
+      networkEntered = true;
+      return network(...args);
+    });
     const send = callThroughFloodGate(
       floodGate,
       replaceable,
@@ -758,17 +766,28 @@ function createTelegramAccountThrottler(
       replaceable || !groupChatKey
         ? send(method, payload, signal)
         : getScheduler(groupChatKey).withPriority(() => send(method, payload, signal));
-    return request.then((result) => {
-      const chatId = apiPayload?.chat_id;
-      const delivered = result.ok ? readMessageDeliveryResult(method, result.result) : undefined;
-      if (delivered && (typeof chatId === "number" || typeof chatId === "string")) {
-        chatActions.noteMessageDelivered(
-          chatId,
-          delivered.messageThreadId ?? parseStrictInteger(apiPayload?.message_thread_id),
-        );
-      }
-      return result;
-    });
+    return request.then(
+      (result) => {
+        const chatId = apiPayload?.chat_id;
+        const delivered = result.ok ? readMessageDeliveryResult(method, result.result) : undefined;
+        if (delivered && (typeof chatId === "number" || typeof chatId === "string")) {
+          chatActions.noteMessageDelivered(
+            chatId,
+            delivered.messageThreadId ?? parseStrictInteger(apiPayload?.message_thread_id),
+          );
+        }
+        return result;
+      },
+      (error: unknown) => {
+        if (retired && !networkEntered && !(error instanceof PlatformMessageNotDispatchedError)) {
+          throw new PlatformMessageNotDispatchedError(formatErrorMessage(error), {
+            cause: error,
+            retryable: false,
+          });
+        }
+        throw error;
+      },
+    );
   };
   return { transformer, chatActions, dispose };
 }

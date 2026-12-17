@@ -32,6 +32,26 @@ describe("normalizeMessageActionInput", () => {
     currentMessageId: "thread",
   };
 
+  it("shares the inherited thread with reservation unless the send requests the parent", () => {
+    const resolveAutoThreadId = vi.fn(() => "77");
+    const normalize = (args: Record<string, unknown>) =>
+      normalizeMessageActionInput(
+        makeInput("send", args, {
+          ...context("parent", "forum"),
+          route: { cfg: {}, accountId: "builds" },
+          threading: { resolveCurrentChannelId: ({ to }) => to, resolveAutoThreadId },
+        }),
+      );
+    expect(normalize({})).toMatchObject({ to: "parent", threadId: "77" });
+    expect(normalize({ topLevel: true })).not.toHaveProperty("threadId");
+    expect(normalize({ threadId: null }).threadId).toBeNull();
+    expect(normalize({ threadId: 88 }).threadId).toBe("88");
+    expect(resolveAutoThreadId).toHaveBeenCalledOnce();
+    expect(resolveAutoThreadId).toHaveBeenCalledWith(
+      expect.objectContaining({ to: "parent", accountId: "builds" }),
+    );
+  });
+
   it("normalizes destination spellings with the same precedence as parameter readers", () => {
     const normalize = (args: Record<string, unknown>) =>
       normalizeMessageActionInput({
