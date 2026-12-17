@@ -1073,20 +1073,27 @@ describe("Telegram registered action authority and input contracts", () => {
     { parent: "-1001", inbox: false, advice: "ID or link", absent: "inbox conversation" },
     { parent: "456", inbox: false, advice: "numeric ID", absent: "link" },
     { parent: "-1002", inbox: true, advice: "inbox conversation", absent: "import" },
-  ])("offers discovery guidance for the selected chat $parent", async ({ parent, inbox, advice, absent }) => {
-    fixture.responseFor = (method) =>
-      method === "getChat"
-        ? { id: Number(parent), type: "supergroup", is_forum: !inbox, is_direct_messages: inbox }
-        : undefined;
-    const page = await prepareTelegramThreadListing({
-      cfg, accountId: "default", agentId: "main", parent, assertCurrent: () => {},
-    });
-    const view = { operatorId: "operator-a" };
-    const message = await page.notice?.(view);
-    expect(message).toContain(advice);
-    expect(message).not.toContain(absent);
-    expect(await page.notice?.(view)).toBeUndefined();
-  });
+  ])(
+    "offers discovery guidance for the selected chat $parent",
+    async ({ parent, inbox, advice, absent }) => {
+      fixture.responseFor = (method) =>
+        method === "getChat"
+          ? { id: Number(parent), type: "supergroup", is_forum: !inbox, is_direct_messages: inbox }
+          : undefined;
+      const page = await prepareTelegramThreadListing({
+        cfg,
+        accountId: "default",
+        agentId: "main",
+        parent,
+        assertCurrent: () => {},
+      });
+      const view = { operatorId: "operator-a" };
+      const message = await page.notice?.(view);
+      expect(message).toContain(advice);
+      expect(message).not.toContain(absent);
+      expect(await page.notice?.(view)).toBeUndefined();
+    },
+  );
 
   it("scopes topic backfill to the stores without repeating the operator notice", async () => {
     const input = { agentId: "main", accountId: "default", parent: "456", assertCurrent: () => {} };
