@@ -65,21 +65,14 @@ export function isGatewayStateOwnerLockSnapshotCurrent(
 
 function verifyGatewayStateOwnerLock(fd: number, lockPath: string, raw: string): boolean {
   const held = fs.fstatSync(fd, { bigint: true });
-  const current = fs.lstatSync(lockPath, { bigint: true });
   const bytes = Buffer.alloc(Buffer.byteLength(raw) + 1);
   const length = fs.readSync(fd, bytes, 0, bytes.length, 0);
-  if (
-    !isGatewayStateOwnerLockSnapshotCurrent(
-      held,
-      current,
-      raw,
-      bytes.subarray(0, length).toString("utf8"),
-    )
-  ) {
-    return false;
-  }
-  const after = fs.lstatSync(lockPath, { bigint: true });
-  return after.isFile() && held.dev === after.dev && held.ino === after.ino;
+  return isGatewayStateOwnerLockSnapshotCurrent(
+    held,
+    fs.lstatSync(lockPath, { bigint: true }),
+    raw,
+    bytes.subarray(0, length).toString("utf8"),
+  );
 }
 
 export function renewGatewayStateOwnerLock(fd: number, lockPath: string, raw: string, stamp: Date) {
