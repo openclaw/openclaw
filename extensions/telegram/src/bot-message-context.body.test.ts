@@ -262,7 +262,7 @@ it.each([
   { enabled: true, native: false, expected: undefined },
   { enabled: true, native: true, expected: 77 },
 ])(
-  "qualifies a private fork at ingress (enabled=$enabled, native=$native)",
+  "qualifies a private fork at ingress separately from session isolation (enabled=$enabled, native=$native)",
   async ({ enabled, native, expected }) => {
     const cfg = config();
     cfg.channels!.telegram!.direct = { "42001": { topics: { "77": { agentId: "support" } } } };
@@ -274,7 +274,6 @@ it.each([
     const input = agentInput();
     expect(input?.MessageThreadId).toBe(77);
     expect(input?.ChannelContext?.chat?.topicId).toBe(expected);
-    // Bot capability still isolates sessions even when a reply ID cannot authorize a fork.
     expect(input?.SessionKey).toBe(
       enabled || native ? "agent:support:main:thread:42001:77" : "agent:support:main",
     );
