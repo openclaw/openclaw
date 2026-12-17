@@ -606,6 +606,52 @@ describe("loadGatewayPlugins", () => {
     expect(getActiveGatewayRootWorkCount()).toBe(0);
   });
 
+  test("cancels suspended independent plugin reply admission when turnAdoptionLifecycle.abortSignal aborts", async () => {
+    loadOpenClawPlugins.mockReturnValue(createRegistry([]));
+    await loadGatewayPluginsForTest();
+    const runtimeOptions = getLastPluginLoadOption("runtimeOptions") as
+      | Parameters<PluginRuntimeModule["createPluginRuntime"]>[0]
+      | undefined;
+    const boundDispatch = runtimeOptions?.dispatchReplyFromConfig;
+    if (!boundDispatch) {
+      throw new Error("Expected gateway plugin load to bind channel reply dispatch");
+    }
+    const suspension = tryBeginGatewaySuspendAdmission(() => {});
+    expect(suspension?.commit()).toBe(true);
+    const controller = new AbortController();
+    let outcome: "pending" | "resolved" | "rejected" = "pending";
+    let rejection: unknown;
+    const pending = boundDispatch({
+      replyOptions: {
+        turnAdoptionLifecycle: {
+          onAdopted: () => {},
+          abortSignal: controller.signal,
+        },
+      },
+    } as Parameters<typeof boundDispatch>[0]).then(
+      () => {
+        outcome = "resolved";
+      },
+      (error: unknown) => {
+        outcome = "rejected";
+        rejection = error;
+      },
+    );
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(outcome).toBe("pending");
+      controller.abort();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(outcome).toBe("rejected");
+    } finally {
+      suspension?.release();
+      await pending;
+    }
+    expect(rejection).toMatchObject({ name: "AbortError" });
+    expect(dispatchReplyFromConfig).not.toHaveBeenCalled();
+    expect(getActiveGatewayRootWorkCount()).toBe(0);
+  });
+
   test("captures retired plugin reply owners through their canonical Gateway binding", async () => {
     const { admitReplyTurn } = await import("../auto-reply/reply/reply-turn-admission.js");
     const { captureSessionControllerStop, stopSession } =

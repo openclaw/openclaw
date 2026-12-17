@@ -370,9 +370,12 @@ function createGatewayPluginRuntimeBindings(
             : await run();
         };
         try {
-          const waitSignal = params.replyOptions?.abortSignal
-            ? AbortSignal.any([signal, params.replyOptions.abortSignal])
-            : signal;
+          const waitSignals = [
+            signal,
+            params.replyOptions?.abortSignal,
+            params.replyOptions?.turnAdoptionLifecycle?.abortSignal,
+          ].filter((candidate): candidate is AbortSignal => candidate != null);
+          const waitSignal = waitSignals.length > 1 ? AbortSignal.any(waitSignals) : signal;
           return rootScope
             ? await rootScope.run(dispatch)
             : await runWithGatewayIndependentRootWorkAdmission(
