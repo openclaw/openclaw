@@ -16,7 +16,7 @@ export type ChatComposerRecoveryOwner = {
   retainedAttachmentIds: (attachments: readonly ChatAttachment[]) => ReadonlySet<string>;
 };
 
-export type ChatAttachmentRecoveryPolicy = "plain-text" | "known" | "copy";
+export type ChatAttachmentRecoveryPolicy = "live" | "known" | "copy";
 
 export type ChatSendSubmitOptions = {
   recoveryRunId?: string;

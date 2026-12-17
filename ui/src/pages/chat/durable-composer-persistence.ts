@@ -173,12 +173,13 @@ export class DurableChatComposerPersistence {
   private restoreScope?: {
     identity: string;
     pending: boolean;
-    metadata: ReturnType<typeof Promise.withResolvers<boolean>>;
+    metadata: ReturnType<typeof Promise.withResolvers<boolean | "unavailable">>;
     tabRevision: number;
     earlyWrite?: Promise<boolean>;
     earlyAttachmentIds?: string[];
     fence?: { expectedRevision: number; expectedWriteId: string };
   };
+  private unavailableScope?: string;
   restoring: Promise<"unavailable" | void> = Promise.resolve();
 
   constructor(
@@ -193,9 +194,14 @@ export class DurableChatComposerPersistence {
   resetRestoreScope() {
     this.restoreScope?.metadata.resolve(false);
     this.restoreScope = undefined;
+    this.unavailableScope = undefined;
   }
 
-  waitForMetadata(scope: DurableComposerDraftScope): Promise<boolean> | undefined {
+  metadataUnavailable(scope: DurableComposerDraftScope): boolean {
+    return this.unavailableScope === durableComposerScopeIdentity(scope);
+  }
+
+  waitForMetadata(scope: DurableComposerDraftScope): Promise<boolean | "unavailable"> | undefined {
     return this.isRestoring(scope) ? this.restoreScope?.metadata.promise : undefined;
   }
 
@@ -310,7 +316,7 @@ export class DurableChatComposerPersistence {
       identity: scopeIdentity,
       pending: true,
       tabRevision: baseline.tabRevision,
-      metadata: Promise.withResolvers<boolean>(),
+      metadata: Promise.withResolvers<boolean | "unavailable">(),
     };
     this.resetRestoreScope();
     this.restoreScope = admission;
@@ -326,8 +332,12 @@ export class DurableChatComposerPersistence {
     const restoreFailed = () => {
       if (this.restoreScope === admission) {
         const report = ownsRestore(current());
+        if (report) {
+          admission.metadata.resolve("unavailable");
+        }
         this.resetRestoreScope();
         if (report) {
+          this.unavailableScope = scopeIdentity;
           this.onStorageError("restore");
         }
       }

@@ -191,11 +191,7 @@ export class ChatComposerPersistence {
     if (!state || !scope || !pending) {
       return undefined;
     }
-    const hasNoAttachmentReferences = (unresolved: UnresolvedComposerAttachments) =>
-      unresolved.manifest === undefined &&
-      unresolved.version === undefined &&
-      !state.chatGoalDraftMode;
-    if ((policy === "known" || policy === "copy") && hasNoAttachmentReferences(pending)) {
+    if ((policy === "known" || policy === "copy") && this.#canUseLiveAttachments(pending)) {
       return undefined;
     }
     if (pending.manifest) {
@@ -230,22 +226,31 @@ export class ChatComposerPersistence {
         this.#latestDraftRevision === revision &&
         (!unresolved ||
           (outcome === "unavailable" &&
-            policy === "plain-text" &&
-            !state.chatAttachments?.length &&
-            hasNoAttachmentReferences(unresolved)))
+            policy === "live" &&
+            this.#canUseLiveAttachments(unresolved)))
       );
     });
   }
 
+  #canUseLiveAttachments(pending: UnresolvedComposerAttachments): boolean {
+    return (
+      pending.manifest === undefined &&
+      pending.version === undefined &&
+      !this.#getState()?.chatGoalDraftMode
+    );
+  }
+
   unresolvedAttachmentBytes(ready: readonly ChatAttachment[]): number {
-    const pending = this.#unresolvedFor(this.durableScope);
-    if (!pending) {
+    const scope = this.durableScope;
+    const pending = this.#unresolvedFor(scope);
+    if (!scope || !pending) {
       return 0;
     }
     if (!pending.manifest) {
-      return pending.version !== undefined || this.#getState()?.chatGoalDraftMode?.action === "edit"
-        ? Infinity
-        : 0;
+      return this.#canUseLiveAttachments(pending) &&
+        this.#durablePersistence.metadataUnavailable(scope)
+        ? 0
+        : Infinity;
     }
     const live = new Set(ready.map(chatAttachmentDraftId));
     let bytes = 0;
@@ -268,8 +273,10 @@ export class ChatComposerPersistence {
     this.#synchronizeDurablePersistence();
     return this.#durablePersistence.waitForMetadata(scope)?.then((settled) => {
       const active = this.durableScope;
+      const pending = this.#unresolvedFor(active);
       return (
-        settled &&
+        (settled === true ||
+          (settled === "unavailable" && pending && this.#canUseLiveAttachments(pending))) &&
         this.#ready &&
         this.#getState() === state &&
         state.client === client &&
@@ -692,14 +699,18 @@ export class ChatComposerPersistence {
     if (!unresolved) {
       return this.#durablePersistence.persist(snapshot);
     }
-    if (!unresolved.manifest && unresolved.version === undefined) {
-      return this.#durablePersistence.persistBeforeMetadata(snapshot);
-    }
     if (snapshot.attachmentManifest) {
       const fence = this.#durablePersistence.pendingRestoreFence(snapshot.scope);
       if (fence && snapshot.revision > fence.expectedRevision) {
         return this.#durablePersistence.persist({ ...snapshot, ...fence });
       }
+    }
+    const manifest = unresolved.manifest;
+    if (
+      (!manifest && unresolved.version === undefined) ||
+      (manifest && !composerAttachmentIds(manifest).length && snapshot.attachmentManifest)
+    ) {
+      return this.#durablePersistence.persistBeforeMetadata(snapshot);
     }
     return undefined;
   }

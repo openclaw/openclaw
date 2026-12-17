@@ -188,7 +188,7 @@ async function submitChatDraft(
   const readDisplayedMetadata = () =>
     draftMetadata(host.chatMentions, host.chatGoalDraftMode, host.chatReplyTarget);
   const displayedMetadata = fromComposer && readDisplayedMetadata();
-  const afterAttachmentRecovery = (policy?: "known" | "plain-text") => {
+  const afterAttachmentRecovery = (policy?: "known" | "live") => {
     const recovery =
       fromComposer && !recoveredSubmission && host.waitForSubmissionAttachments?.(policy);
     if (!recovery) {
@@ -582,9 +582,7 @@ async function submitChatDraft(
     }
   }
 
-  const recovered = afterAttachmentRecovery(
-    !intent && rawMessage.trim() ? "plain-text" : undefined,
-  );
+  const recovered = afterAttachmentRecovery(!intent ? "live" : undefined);
   if (recovered) {
     return recovered;
   }

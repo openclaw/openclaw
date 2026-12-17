@@ -228,9 +228,12 @@ const pendingRecoveryCases = [
   "reserved original before preview",
   "Cancel before attachment metadata",
   "ordinary selection before attachment metadata",
+  "no-tab selection under a recovered batch budget",
   "legacy lookup before callback reload",
   "first file before callback reload",
   "first file after a caption before callback reload",
+  "known-empty draft before callback reload",
+  "live attachment during a storage outage",
   "waiting selection direct handoff",
   "Goal exit after removing an original waiting for metadata",
   "Goal exit after removing an original admitted after metadata",
@@ -275,12 +278,17 @@ it.each(pendingRecoveryCases)(
     if (
       flow === "legacy lookup before callback reload" ||
       flow === "first file before callback reload" ||
-      flow === "first file after a caption before callback reload"
+      flow === "first file after a caption before callback reload" ||
+      flow === "known-empty draft before callback reload"
     ) {
       first.persistence.stop();
       const legacy = flow === "legacy lookup before callback reload";
+      const knownEmpty = flow === "known-empty draft before callback reload";
       const caption = legacy ? "Legacy draft with an attachment" : "Draft with an attachment";
-      if (legacy) {
+      if (legacy || knownEmpty) {
+        const membership = knownEmpty
+          ? { attachmentVersion: "empty", attachmentManifest: { visible: [] } }
+          : {};
         const revision = first.persistence.draftRevision + 1;
         expect(
           await draftApi.writeDurableComposerDraft(
@@ -289,6 +297,7 @@ it.each(pendingRecoveryCases)(
               revision,
               text: "Legacy draft",
               attachments: [],
+              ...membership,
             },
             { expectedRevision: 0, writeId: "legacy" },
           ),
@@ -297,6 +306,7 @@ it.each(pendingRecoveryCases)(
           persistChatComposerState(first.state, first.state.sessionKey, {
             draft: "Legacy draft",
             draftRevision: revision,
+            ...membership,
           }),
         ).toBe(true);
       } else {
@@ -305,20 +315,39 @@ it.each(pendingRecoveryCases)(
         });
         expect(sessionStorage.getItem(storageTargetForComposer(first.state).key)).toBeNull();
       }
+      const view = open(false);
+      const add = () =>
+        appendChatAttachmentFiles(
+          [new File(["added bytes"], "added.png", { type: "image/png" })],
+          view.owner.attachmentInputProps(view.state),
+        );
+      const deferred = createDeferred<() => void>();
+      const nativeRead = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
+        ?.value as FileReader["readAsDataURL"];
+      const read = vi.spyOn(FileReader.prototype, "readAsDataURL").mockImplementationOnce(function (
+        this: FileReader,
+        blob: Blob,
+      ) {
+        deferred.resolve(() => nativeRead.call(this, blob));
+      });
+      onTestFinished(() => read.mockRestore());
+      if (!knownEmpty) {
+        expect(add()).toBe(1);
+      }
       const lookup = holdComposerDraftLookup();
-      const view = open();
+      view.persistence.restore();
+      view.persistence.start();
       const releaseLookup = await lookup;
       try {
         if (flow === "first file after a caption before callback reload") {
           view.state.handleChatDraftChange(caption);
           view.persistence.persistNow();
         }
-        expect(
-          appendChatAttachmentFiles(
-            [new File(["added bytes"], "added.png", { type: "image/png" })],
-            view.owner.attachmentInputProps(view.state),
-          ),
-        ).toBe(1);
+        if (knownEmpty) {
+          expect(add()).toBe(1);
+        }
+        const complete = await deferred.promise;
+        complete();
         await expect
           .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
           .toEqual([added]);
@@ -338,13 +367,16 @@ it.each(pendingRecoveryCases)(
       flow === "file completed before metadata" ||
       flow === "reserved original before preview" ||
       flow === "Cancel before attachment metadata" ||
-      flow === "ordinary selection before attachment metadata"
+      flow === "ordinary selection before attachment metadata" ||
+      flow === "no-tab selection under a recovered batch budget"
     ) {
       const goal =
         flow === "reserved original before preview" || flow === "Cancel before attachment metadata";
       const deferredSelection =
         flow === "Cancel before attachment metadata" ||
-        flow === "ordinary selection before attachment metadata";
+        flow === "ordinary selection before attachment metadata" ||
+        flow === "no-tab selection under a recovered batch budget";
+      const noTabBudget = flow === "no-tab selection under a recovered batch budget";
       first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
       first.state.handleChatDraftChange("Original caption");
       if (goal) {
@@ -377,11 +409,30 @@ it.each(pendingRecoveryCases)(
           });
       }
       first.persistence.stop();
-      if (flow === "file completed before metadata") {
+      if (flow === "file completed before metadata" || noTabBudget) {
         sessionStorage.removeItem(storageTargetForComposer(first.state).key);
       }
+      const view = open(false);
+      const completing = createDeferred<() => void>();
+      if (flow === "file completed before metadata") {
+        const nativeRead = Object.getOwnPropertyDescriptor(FileReader.prototype, "readAsDataURL")
+          ?.value as FileReader["readAsDataURL"];
+        const reader = vi
+          .spyOn(FileReader.prototype, "readAsDataURL")
+          .mockImplementationOnce(function (this: FileReader, blob: Blob) {
+            completing.resolve(() => nativeRead.call(this, blob));
+          });
+        onTestFinished(() => reader.mockRestore());
+        expect(
+          appendChatAttachmentFiles(
+            [new File(["added bytes"], "added.png", { type: "image/png" })],
+            view.owner.attachmentInputProps(view.state),
+          ),
+        ).toBe(1);
+      }
       const lookup = holdComposerDraftLookup();
-      const view = open();
+      view.persistence.restore();
+      view.persistence.start();
       const releaseLookup = await lookup;
       const bytes = () => view.state.chatAttachments.map(getChatAttachmentDataUrl);
       const add = (text: string, name: string) =>
@@ -390,7 +441,8 @@ it.each(pendingRecoveryCases)(
           view.owner.attachmentInputProps(view.state),
         );
       if (flow === "file completed before metadata") {
-        expect(add("added bytes", "added.png")).toBe(1);
+        const finish = await completing.promise;
+        finish();
         await expect.poll(bytes).toEqual([added]);
         view.state.chatReplyTarget = { messageId: "new-reply", text: "Newest reply" };
         view.state.handleChatDraftChange("Newest caption");
@@ -460,6 +512,21 @@ it.each(pendingRecoveryCases)(
           original,
           added,
         ]);
+        if (noTabBudget) {
+          reopened.state.hello = view.state.hello;
+          await handleSendChat(reopened.state);
+          expect(request).toHaveBeenCalledWith(
+            "chat.send",
+            expect.objectContaining({
+              message: "Original caption",
+              attachments: [
+                expect.objectContaining({ content: btoa("original bytes") }),
+                expect.objectContaining({ content: btoa("added bytes") }),
+              ],
+            }),
+            expect.anything(),
+          );
+        }
       } finally {
         preview.release();
       }
@@ -593,6 +660,34 @@ it.each(pendingRecoveryCases)(
       ]);
       return;
     }
+    if (flow === "live attachment during a storage outage") {
+      first.persistence.stop();
+      const blocked = vi.spyOn(IDBIndex.prototype, "getAll").mockImplementation(() => {
+        throw new DOMException("Recovery unavailable", "UnknownError");
+      });
+      onTestFinished(() => blocked.mockRestore());
+      const view = open();
+      expect(
+        appendChatAttachmentFiles(
+          [new File(["added bytes"], "added.png", { type: "image/png" })],
+          view.owner.attachmentInputProps(view.state),
+        ),
+      ).toBe(1);
+      await expect
+        .poll(() => view.state.chatAttachments.map(getChatAttachmentDataUrl))
+        .toEqual([added]);
+      view.state.handleChatDraftChange("Send available file");
+      await handleSendChat(view.state);
+      expect(request).toHaveBeenCalledWith(
+        "chat.send",
+        expect.objectContaining({
+          message: "Send available file",
+          attachments: [expect.objectContaining({ content: btoa("added bytes") })],
+        }),
+        expect.anything(),
+      );
+      return;
+    }
     if (flow === "commands without draft storage") {
       first.persistence.stop();
       const saved = await draftApi.writeDurableComposerDraft(
@@ -650,9 +745,6 @@ it.each(pendingRecoveryCases)(
       ).toBe(1);
       const readyBytes = () => state.chatAttachments.map(getChatAttachmentDataUrl);
       await expect.poll(readyBytes).toEqual([added]);
-      state.handleChatDraftChange("A regular attachment-bearing send");
-      await handleSendChat(state);
-      expect(state.chatMessage).toBe("A regular attachment-bearing send");
       const openSessionCompanion = vi.fn(async () => {});
       const forkChatSession = vi.fn(async () => "completed" as const);
       state.openSessionCompanion = openSessionCompanion;
