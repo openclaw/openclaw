@@ -5,6 +5,7 @@ import { resolveGlobalSingleton } from "openclaw/plugin-sdk/global-singleton";
 import type { PluginStateKeyedStore } from "openclaw/plugin-sdk/plugin-state-runtime";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
+import { runQueuedStoreWrite, type StoreWriterQueue } from "openclaw/plugin-sdk/sqlite-runtime";
 import { resolveTelegramAccountOwnerAgentId } from "./account-owner.js";
 import { resolveDefaultTelegramAccountId } from "./accounts.js";
 import type { TelegramThreadControl } from "./action-names.js";
@@ -34,6 +35,7 @@ type TopicNameStore = Map<string, TopicEntry>;
 type TopicNameStoreState = {
   lastUpdatedAt: number;
   store: TopicNameStore;
+  writes: Map<string, StoreWriterQueue>;
   hydratePromise?: Promise<void>;
   persistentStore: PluginStateKeyedStore<TopicEntry, 2>;
 };
@@ -134,6 +136,7 @@ function getTopicStoreState(scope?: string): TopicNameStoreState {
   const next: TopicNameStoreState = {
     lastUpdatedAt: 0,
     store: new Map(),
+    writes: new Map(),
     persistentStore: getTelegramRuntime().state.openKeyedStoreV2<TopicEntry>({
       namespace,
       maxEntries: TELEGRAM_TOPIC_NAME_CACHE_MAX_ENTRIES,
@@ -162,8 +165,20 @@ function hydrateTopicStoreState(state: TopicNameStoreState): Promise<void> {
   return state.hydratePromise;
 }
 
-function nextUpdatedAt(scope?: string): number {
+function writeTopicStore<T>(scope: string | undefined, write: (state: TopicNameStoreState) => Promise<T>) {
   const state = getTopicStoreState(scope);
+  return runQueuedStoreWrite({
+    queues: state.writes,
+    storePath: scope ?? DEFAULT_TOPIC_NAME_CACHE_SCOPE,
+    label: "telegram topic metadata",
+    fn: async () => {
+      await hydrateTopicStoreState(state);
+      return write(state);
+    },
+  });
+}
+
+function nextUpdatedAt(state: TopicNameStoreState): number {
   const now = Date.now();
   state.lastUpdatedAt = now > state.lastUpdatedAt ? now : state.lastUpdatedAt + 1;
   return state.lastUpdatedAt;
@@ -177,8 +192,7 @@ export async function updateTopicMetadata(
   source: "edit" | "creation" = "edit",
   observation?: "observe",
 ): Promise<Readonly<TopicEntry> | undefined> {
-  const state = getTopicStoreState(scope);
-  await hydrateTopicStoreState(state);
+  return writeTopicStore(scope, async (state) => {
   const key = cacheKey(chatId, threadId);
   const existing = state.store.get(key);
   const applyTitle =
@@ -204,29 +218,29 @@ export async function updateTopicMetadata(
           nameSource: patch.nameSource ?? (source === "creation" ? "created" : "explicit"),
         }
       : {}),
-    updatedAt: nextUpdatedAt(scope),
+    updatedAt: nextUpdatedAt(state),
   };
   if (!isTopicEntry(merged)) {
     return undefined;
   }
-  state.store.set(key, merged);
+  const publish = () => {
+    state.store.set(key, merged);
+    return evictOldest(state.store);
+  };
   try {
     await state.persistentStore.register(key, merged);
   } catch (error) {
-    if (state.store.get(key) === merged) {
-      if (existing) {
-        state.store.set(key, existing);
-      } else {
-        state.store.delete(key);
-      }
+    if (applyTitle || patch.iconCustomEmojiId !== undefined || patch.closed !== undefined || patch.hidden !== undefined) {
+      publish();
     }
     throw error;
   }
-  const evictedKey = evictOldest(state.store);
+  const evictedKey = publish();
   if (evictedKey) {
     await state.persistentStore.delete(evictedKey);
   }
   return merged;
+  });
 }
 
 export async function readTelegramTopicSnapshot(chatId: string, scope: string) {
@@ -318,20 +332,27 @@ export async function recordTopicCreation(
   chatId: number | string,
   threadId: number | string,
   creation: Omit<TopicEntry, "updatedAt" | "closed"> & { name: string },
-  scope?: string,
-  observation?: "observe",
+  scope: string | undefined,
+  origin: "inbound" | "outbound",
 ): Promise<void> {
   const owner = telegramForumCreatorScope(chatId, scope);
   const { creatorUserId, ...metadata } = creation;
   if (owner && creatorUserId !== undefined) {
     await updateTopicMetadata(chatId, threadId, { creatorUserId }, owner, "creation");
   }
-  await updateTopicMetadata(
-    chatId,
-    threadId,
-    { ...(owner ? metadata : creation), closed: false },
-    scope,
-    "creation",
-    observation,
-  );
+  try {
+    await updateTopicMetadata(
+      chatId,
+      threadId,
+      { ...(owner ? metadata : creation), closed: false },
+      scope,
+      "creation",
+      origin === "outbound" ? "observe" : undefined,
+    );
+  } catch (error) {
+    if (!owner || origin === "outbound") {
+      throw error;
+    }
+    logVerbose(`telegram: could not cache inbound topic details: ${String(error)}`);
+  }
 }

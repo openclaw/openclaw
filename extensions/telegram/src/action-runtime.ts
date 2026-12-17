@@ -746,12 +746,7 @@ export async function handleTelegramAction(
         iconColor,
         iconCustomEmojiId,
       });
-      return jsonResult({
-        ok: true,
-        topicId: result.topicId,
-        name: result.name,
-        chatId: result.chatId,
-      });
+      return jsonResult({ok:true, ...result});
     }
     const messageThreadId = readTelegramThreadId(params);
     if (typeof messageThreadId !== "number") {

@@ -27,6 +27,12 @@ import { getOrCreateAccountThrottler } from "./account-throttler.js";
 import { apiThrottler } from "./bot.runtime.js";
 import { telegramPlugin } from "./channel.js";
 import { telegramOutbound } from "./outbound-adapter.js";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
+import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
+import { getTelegramRuntime } from "./runtime.js";
+import {clearTelegramRuntimeForTest, resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
+import { prepareTelegramThreadListing } from "./thread-directory.js";
+import { observeTelegramTopic, resolveTelegramTopicNameCacheScope, updateTopicMetadata } from "./topic-name-cache.js";
 import { sendLogger } from "./send-context.js";
 import {
   createForumTopicTelegram,
@@ -757,6 +763,38 @@ describe("Telegram physical send acceptance over HTTP", () => {
         "editForumTopic",
         "editForumTopic",
       ]);
+    });
+  });
+
+  it("keeps the accepted name discoverable after local persistence fails", async () => {
+    await withOpenClawTestState({prefix:"telegram-confirmed-rename-"},async()=>{
+      setTelegramPluginStateRuntimeForTests();
+      resetTelegramTopicNameCacheForTest();
+      try {
+        const input = {cfg,agentId:"main",accountId:"default",parent:"123",assertCurrent:()=>{}};
+        const scope=resolveTelegramTopicNameCacheScope(input);
+        const open=vi.spyOn(getTelegramRuntime().state,"openKeyedStoreV2");
+        await updateTopicMetadata(input.parent,77,{name:"Builds"},scope,"edit","observe");
+        const opened=open.mock.results[0];
+        if(opened?.type!=="return"){ throw new Error("Missing topic store"); }
+        vi.spyOn(opened.value,"register").mockRejectedValueOnce(new Error("Write unavailable"));
+        const result = await editForumTopicTelegram(input.parent,77,{cfg,api:bot.api,name:"Releases"});
+        expect(requests.map(({method})=>method)).toEqual(["editForumTopic"]);
+        expect(result).toMatchObject({ok:true, name:"Releases", warning:expect.stringContaining("Change applied")});
+        const check = async () => {
+          const page=await prepareTelegramThreadListing(input);
+          expect(page.entries).toMatchObject([{id:"123:topic:77",name:"Releases"}]);
+          expect(page.resolve({target:"123",threadId:"77"})).toMatchObject({name:"Releases",source:"observed"});
+        };
+        await check();
+        await observeTelegramTopic({...input,chatId:input.parent,threadId:77});
+        resetTelegramTopicNameCacheForTest();
+        await check();
+      } finally {
+        resetTelegramTopicNameCacheForTest();
+        clearTelegramRuntimeForTest();
+        resetPluginStateStoreForTests();
+      }
     });
   });
 

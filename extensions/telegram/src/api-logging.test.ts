@@ -1,4 +1,5 @@
 import { Api, HttpError } from "grammy";
+import { resetPluginStateStoreForTests } from "openclaw/plugin-sdk/plugin-state-test-runtime";
 import { createTypingCallbacks } from "openclaw/plugin-sdk/channel-outbound";
 import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import {
@@ -10,6 +11,8 @@ import { withTelegramApiErrorLogging } from "./api-logging.js";
 import { buildTelegramMessageContextForTest } from "./bot-message-context.test-harness.js";
 import { resolveDispatchTelegramContext } from "./bot-message-dispatch-context.js";
 import { asTelegramClientFetch } from "./client-fetch.js";
+import { setTelegramPluginStateRuntimeForTests } from "./runtime-state.test-support.js";
+import { clearTelegramRuntimeForTest, resetTelegramTopicNameCacheForTest } from "./runtime.test-support.js";
 import { sendTypingTelegram } from "./send-actions.js";
 import { createTelegramRequestWithDiag } from "./send-context.js";
 import { editForumTopicTelegram, renameForumTopicTelegram } from "./send-forum-topics.js";
@@ -113,6 +116,13 @@ it.each(["edit", "rename", "icon"] as const)(
   "accepts an unchanged forum topic through %s without logging an error",
   async (entry) => {
     const fetch = vi.fn(async () => refusal(400, "Bad Request: TOPIC_NOT_MODIFIED"));
+    setTelegramPluginStateRuntimeForTests();
+    resetTelegramTopicNameCacheForTest();
+    onTestFinished(()=>{
+      resetTelegramTopicNameCacheForTest();
+      clearTelegramRuntimeForTest();
+      resetPluginStateStoreForTests();
+    });
     const token = "123:unchanged-topic";
     const opts = {
       cfg: { channels: { telegram: { botToken: token } } },
