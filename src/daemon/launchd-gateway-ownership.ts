@@ -77,23 +77,28 @@ export async function readLaunchAgentGatewayForRemoval(
     }
     const readOptions = resolveLaunchAgentEnvironmentReadOptions(env, label);
     const rawProgram = typeof plist.Program === "string" ? plist.Program : (rawArgs[0] ?? "");
-    const layout = resolveGeneratedEnvWrapperLayout([rawProgram, ...rawArgs.slice(1)], readOptions);
+    const effectiveArgs = [rawProgram, ...rawArgs.slice(1)];
+    const layout = resolveGeneratedEnvWrapperLayout(effectiveArgs, readOptions);
     if (
       layout &&
       !isGeneratedLaunchAgentEnvironmentWrapper(
-        await fs.readFile(rawArgs[layout.commandStartIndex - 2]!, "utf8"),
+        await fs.readFile(effectiveArgs[layout.commandStartIndex - 2]!, "utf8"),
       )
     ) {
       throw new Error(failure);
     }
     let executable: string | undefined;
-    const command = await resolveLaunchAgentProgramArguments(plist, sourcePath, {
-      ...readOptions,
-      requireEffective: true,
-      onEffectiveExecutable: (value) => {
-        executable = value;
+    const command = await resolveLaunchAgentProgramArguments(
+      { ...plist, ProgramArguments: effectiveArgs },
+      sourcePath,
+      {
+        ...readOptions,
+        requireEffective: true,
+        onEffectiveExecutable: (value) => {
+          executable = value;
+        },
       },
-    });
+    );
     const args = [
       executable ?? command.programArguments[0] ?? "",
       ...command.programArguments.slice(1),

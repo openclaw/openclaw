@@ -38,6 +38,7 @@ import {
   isPidDefinitelyDead,
 } from "./launchd-ancestry.test-support.js";
 import * as currentService from "./launchd-current-service.js";
+import { LAUNCH_AGENT_ENV_FILE_HEADER } from "./launchd-env-wrapper.js";
 import * as launchdExec from "./launchd-exec.js";
 import {
   installLaunchAgent as installNativeLaunchAgent,
@@ -699,7 +700,56 @@ describe("launchd uninstall", () => {
     }
   });
 
-  it.each(["generated", "explicit", "edited"] as const)(
+  it.each(["saved", "loaded"] as const)(
+    "preserves a worker hidden by Program and wrapper-looking argv (%s)",
+    async (source) => {
+      const args = [
+        LAUNCH_AGENT_ENV_WRAPPER_SHELL,
+        WRAPPER,
+        ENV_FILE,
+        "/usr/bin/node",
+        nodePath.join(state.fsRoot, "package", "openclaw.mjs"),
+        "gateway",
+      ];
+      const plist = setRemovalLaunchAgent(ENV, "ai.openclaw.gateway", args).replace(
+        "<key>ProgramArguments</key>",
+        "<key>Program</key><string>/usr/bin/node</string><key>ProgramArguments</key>",
+      );
+      const worker = "setInterval(() => {}, 1000);\n";
+      state.files.set(WRAPPER, worker);
+      state.files.set(ENV_FILE, LAUNCH_AGENT_ENV_FILE_HEADER + "\n");
+      state.printOutput = state.printOutput.replace(
+        "program = " + LAUNCH_AGENT_ENV_WRAPPER_SHELL,
+        "program = /usr/bin/node",
+      );
+      if (source === "saved") {
+        state.files.set(PLIST, plist);
+      } else {
+        state.files.delete(PLIST);
+      }
+
+      await expect
+        .soft(uninstallLaunchAgent(control()))
+        .rejects.toThrow("LaunchAgent was left unchanged");
+      expect({
+        loaded: state.serviceLoaded,
+        running: state.serviceRunning,
+        plist: state.files.get(PLIST),
+        worker: state.files.get(WRAPPER),
+        environment: state.files.get(ENV_FILE),
+        bootout: state.launchctlCalls.some((call) => call[0] === "bootout"),
+      }).toEqual({
+        loaded: true,
+        running: true,
+        plist: source === "saved" ? plist : undefined,
+        worker,
+        environment: LAUNCH_AGENT_ENV_FILE_HEADER + "\n",
+        bootout: false,
+      });
+    },
+  );
+
+  it.each(["generated", "explicit", "edited", "program override"] as const)(
     "only removes its own Gateway through an installed %s wrapper",
     async (kind) => {
       const entry = nodePath.join(state.fsRoot, "package", "openclaw.mjs");
@@ -720,6 +770,18 @@ describe("launchd uninstall", () => {
           port: 18789,
         }),
       });
+      if (kind === "program override") {
+        const args = ["ignored-argv-zero", ENV_FILE, "/usr/bin/node", entry, "gateway"];
+        const plist = setRemovalLaunchAgent(ENV, "ai.openclaw.gateway", args).replace(
+          "<key>ProgramArguments</key>",
+          "<key>Program</key><string>" + WRAPPER + "</string><key>ProgramArguments</key>",
+        );
+        state.files.set(PLIST, plist);
+        state.printOutput = state.printOutput.replace(
+          "program = ignored-argv-zero",
+          "program = " + WRAPPER,
+        );
+      }
       const before = state.files.get(PLIST);
       if (kind === "edited") {
         state.files.set(WRAPPER, "#!/bin/sh\nexec /usr/bin/ssh -N gateway.example\n");
