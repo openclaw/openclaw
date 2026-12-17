@@ -299,6 +299,10 @@ export async function loadSetupInferencePluginGeneration(params: {
         metadataSnapshot: generation.metadataSnapshot,
         preferBuiltPluginArtifacts,
         selections: [params.selection],
+        // This generation is private and discarded after the check. Loading only the
+        // selected route's owners avoids recapturing unrelated Gateway plugins.
+        basePluginIds: [],
+        getConfiguredHarnessRuntimes: () => [],
       }),
     );
     if (!pluginRegistry) {

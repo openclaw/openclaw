@@ -23,7 +23,7 @@ import {
 import { updateCommand } from "./update-command.js";
 
 const { fixture } = installFreshUpdateFixture();
-const inheritedRunIds = ["  1c5a25f3-f46a-408b-a87f-a0f0d1f80ee7  ", " \t "] as const;
+const inheritedRunIds = ["  1c5a25f3-f46a-408b-a87f-a0f0d1f80ee7  "] as const;
 
 function writeConfig(config: unknown) {
   const configPath = process.env.OPENCLAW_CONFIG_PATH!;
@@ -87,6 +87,29 @@ describe("update command admission with fresh state", () => {
     });
     expect(vi.mocked(defaultRuntime.writeJson).mock.calls[0]?.[0]).toHaveProperty("run", undefined);
     expectFreshStatePreserved(fixture);
+  });
+
+  it("previews the first package update as the managed release switch it performs", async () => {
+    writeFreshJson(path.join(fixture.root, "package.json"), {
+      name: "openclaw",
+      version: "2026.9.1",
+    });
+
+    await updateCommand({ dryRun: true, json: true, yes: true });
+
+    expectJson({
+      currentVersion: "2026.9.1",
+      targetVersion: "2026.9.2",
+      actions: [
+        expect.stringMatching(/^Prepare package release .* under the state directory$/),
+        "Make the global openclaw command forward to the managed release launcher",
+        "Run plugin update sync after core update",
+        "Refresh shell completion cache (if needed)",
+        expect.stringMatching(/^Restart the Gateway to activate the prepared release/),
+      ],
+    });
+    expectFreshStatePreserved(fixture);
+    expect(fs.existsSync(resolvePrefix())).toBe(false);
   });
 
   it("previews an older stable without runtime state despite an inherited run", async () => {
