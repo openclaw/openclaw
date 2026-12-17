@@ -442,7 +442,11 @@ export async function assignSessionCategory(
     }
   }
   const currentSession = options.resolveSession ? options.resolveSession() : session;
-  if (!currentSession) {
+  if (
+    !currentSession ||
+    currentSession.sidebarParentKey !== session.sidebarParentKey ||
+    needsGroupPromotion(currentSession) !== needsGroupPromotion(session)
+  ) {
     showToast({
       severity: catalogChanged ? "error" : undefined,
       message: t(catalogChanged ? "sessionsView.newGroupMoveSkipped" : "common.refresh"),
