@@ -326,7 +326,8 @@ function withTranscriptNavigationSnapshot<T>(
   read: (navigationWriteRevision: ReturnType<typeof readModelContextNavigationRevision>) => T,
 ): T {
   // A nested read may already be pinned to rows older than the live cache receipts.
-  const revision = bounded && !db.isTransaction ? readModelContextNavigationRevision(db) : undefined;
+  const revision =
+    bounded && !db.isTransaction ? readModelContextNavigationRevision(db) : undefined;
   return runSqliteReadSnapshotSync(db, () => read(revision), {
     operationLabel: "session context snapshot read",
   });
