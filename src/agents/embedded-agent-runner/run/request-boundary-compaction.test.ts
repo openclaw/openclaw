@@ -703,7 +703,7 @@ describe("history guard compaction at the request boundary", () => {
           checkpointText({ Goal: "Preserve earlier history." }),
           priorCheckpoint === "summary-only"
             ? "summary-only-checkpoint"
-            : expectDefined(writer.getLeafId()),
+            : expectDefined(writer.getLeafId(), "stored session leaf"),
           100,
           undefined,
           undefined,
@@ -775,6 +775,7 @@ describe("history guard compaction at the request boundary", () => {
       const reopened = await open(scope, { maxBytes: 32_768, maxEvents: 40 });
       const checkpoint = expectDefined(
         reopened.getEntries().findLast((entry) => entry.type === "compaction"),
+        "stored compaction checkpoint",
       );
       expect(checkpoint.firstKeptEntryId).toBe(checkpoint.id);
       expect(checkpoint.details).toMatchObject({ historyDropped: true, qualityDegraded: true });
@@ -893,10 +894,13 @@ describe("history guard compaction at the request boundary", () => {
       shouldCompact: false,
       historyDropped: false,
     });
-    await rewritePreparedTranscriptMessageAtAnchor(expectDefined(appended.anchor), () => ({
-      ...appended.message,
-      content: "expanded ".repeat(1_600),
-    }));
+    await rewritePreparedTranscriptMessageAtAnchor(
+      expectDefined(appended.anchor, "appended message anchor"),
+      () => ({
+        ...appended.message,
+        content: "expanded ".repeat(1_600),
+      }),
+    );
     await manager.reloadPersistedTranscriptAsync();
     expect(manager.getLeafId()).toBe(leaf);
     expect(manager.getHistoryGuardPressure(limits).shouldCompact).toBe(true);

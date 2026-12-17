@@ -498,7 +498,7 @@ export function createSessionTranscriptActiveContextReader(
             )
             .select([
               "identity.seq",
-              sql<number>`${transcriptEventReadBytesSql("event")} + 1`.as("serialized_bytes"),
+              transcriptEventReadBytesSql("event").as("serialized_bytes"),
               transcriptEventModelNavigationSql(projection.database.db, "event").as(
                 "navigation_json",
               ),
@@ -515,7 +515,7 @@ export function createSessionTranscriptActiveContextReader(
           if (type === "model_change" && isTranscriptArtifactProvider(entry?.provider)) {
             continue;
           }
-          settings.push({ seq: row.seq, serialized_bytes: row.serialized_bytes });
+          settings.push({ seq: row.seq, serialized_bytes: row.serialized_bytes + 1 });
           break;
         }
       }
