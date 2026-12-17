@@ -68,6 +68,8 @@ const catalog = {
       toolGrantBy: "allowed by {name}",
       revokeToolGrant: "Revoke",
       revokeToolGrantLabel: "Revoke {tool} for {name}",
+      makeToolGrantsPermanent: "Make permanent…",
+      makeToolGrantsPermanentLabel: "Make {name}’s session tools permanent with a role",
     },
   },
 } satisfies TranslationMap;

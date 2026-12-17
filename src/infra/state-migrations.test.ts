@@ -52,17 +52,25 @@ function autoMigrateLegacyState(params: CoreMigrationParams<AutoMigrateLegacySta
   });
 }
 
+function doctorOptions(
+  cfg: AutoMigrateLegacyStateParams["cfg"],
+  env: NodeJS.ProcessEnv,
+  root: string,
+) {
+  return {
+    cfg,
+    env,
+    homedir: () => root,
+    doctorOnlyStateMigrations: true,
+  };
+}
+
 function runDoctorMigrations(
   cfg: AutoMigrateLegacyStateParams["cfg"],
   env: NodeJS.ProcessEnv,
   root: string,
 ) {
-  return autoMigrateLegacyState({
-    cfg,
-    env,
-    homedir: () => root,
-    doctorOnlyStateMigrations: true,
-  });
+  return autoMigrateLegacyState(doctorOptions(cfg, env, root));
 }
 
 const migrationDatabaseClosers = new Set<() => void | Promise<void>>([
@@ -131,6 +139,45 @@ async function createDefaultMigrationFixture() {
     ...native.createMigrationContext(await createTempDir()),
     cfg: native.createConfig(),
   };
+}
+
+async function seedChatappAllowFrom(stateDir: string) {
+  const credentialsDir = path.join(stateDir, "credentials");
+  await fs.mkdir(credentialsDir, { recursive: true });
+  await fs.writeFile(
+    path.join(credentialsDir, "chatapp-allowFrom.json"),
+    '["123456789"]\n',
+    "utf8",
+  );
+}
+
+async function createSharedSessionStoreFixture() {
+  const { root, stateDir, env } = native.createMigrationContext(await createTempDir());
+  const storeTemplate = path.join(
+    stateDir,
+    "agents",
+    "{agentId}",
+    "..",
+    "main",
+    "sessions",
+    "sessions.json",
+  );
+  const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
+  await fs.mkdir(path.dirname(storePath), { recursive: true });
+  return { root, stateDir, env, storeTemplate, storePath };
+}
+
+async function runDefaultIngressMigration(env: NodeJS.ProcessEnv, root: string) {
+  const detected = await detectLegacyStateMigrations({
+    cfg: native.createConfig(),
+    env,
+    homedir: () => root,
+  });
+  return runLegacyStateMigrations({
+    detected,
+    config: native.createConfig(),
+    env,
+  });
 }
 
 async function writeJsonFixture(filePath: string, value: unknown) {
@@ -387,13 +434,7 @@ describe("state migrations", () => {
       } satisfies OpenClawConfig,
       "main",
     );
-    const credentialsDir = path.join(stateDir, "credentials");
-    await fs.mkdir(credentialsDir, { recursive: true });
-    await fs.writeFile(
-      path.join(credentialsDir, "chatapp-allowFrom.json"),
-      '["123456789"]\n',
-      "utf8",
-    );
+    await seedChatappAllowFrom(stateDir);
     const plugin = native.createChannelTestPluginBase({
       id: "chatapp",
       config: {
@@ -479,13 +520,7 @@ describe("state migrations", () => {
       agents: { ownership: "explicit", entries: { main: {}, ops: {} } },
       channels: { chatapp: {} },
     };
-    const credentialsDir = path.join(stateDir, "credentials");
-    await fs.mkdir(credentialsDir, { recursive: true });
-    await fs.writeFile(
-      path.join(credentialsDir, "chatapp-allowFrom.json"),
-      '["123456789"]\n',
-      "utf8",
-    );
+    await seedChatappAllowFrom(stateDir);
     const plugin = native.createChannelTestPluginBase({
       id: "chatapp",
       config: { defaultAccountId: (config) => native.resolveDefaultAgentId(config) },
@@ -1078,16 +1113,7 @@ describe("state migrations", () => {
       },
     ];
 
-    const detected = await detectLegacyStateMigrations({
-      cfg: native.createConfig(),
-      env,
-      homedir: () => root,
-    });
-    const result = await runLegacyStateMigrations({
-      detected,
-      config: native.createConfig(),
-      env,
-    });
+    const result = await runDefaultIngressMigration(env, root);
 
     expect(mutableLanePresentDuringMigration).toBe(true);
     expect(result.changes).toContain("ingress revocation test migrated");
@@ -1153,16 +1179,7 @@ describe("state migrations", () => {
       },
     ];
 
-    const detected = await detectLegacyStateMigrations({
-      cfg: native.createConfig(),
-      env,
-      homedir: () => root,
-    });
-    const result = await runLegacyStateMigrations({
-      detected,
-      config: native.createConfig(),
-      env,
-    });
+    const result = await runDefaultIngressMigration(env, root);
 
     expect(result.changes).toContain("ingress trust test ran");
     expect(detectionLanes.length).toBeGreaterThan(0);
@@ -1179,16 +1196,7 @@ describe("state migrations", () => {
         pluginDoctorStateMigrationEntries.entries = [
           { pluginId: "line", channelIds: ["line"], migration },
         ];
-        const detected = await detectLegacyStateMigrations({
-          cfg: native.createConfig(),
-          env,
-          homedir: () => root,
-        });
-        const result = await runLegacyStateMigrations({
-          detected,
-          config: native.createConfig(),
-          env,
-        });
+        const result = await runDefaultIngressMigration(env, root);
         expect(result.changes).toContain("ingress latch test migrated");
       },
     });
@@ -1246,12 +1254,7 @@ describe("state migrations", () => {
       },
     ];
 
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     const result = await runLegacyStateMigrations({ detected, config: cfg, env });
 
     expect(result.warnings).toEqual([]);
@@ -1900,18 +1903,8 @@ describe("state migrations", () => {
   });
 
   it("preserves multi-owner rows through coalesced templated-store migration", async () => {
-    const { root, stateDir, env } = native.createMigrationContext(await createTempDir());
-    const storeTemplate = path.join(
-      stateDir,
-      "agents",
-      "{agentId}",
-      "..",
-      "main",
-      "sessions",
-      "sessions.json",
-    );
-    const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
-    await fs.mkdir(path.dirname(storePath), { recursive: true });
+    const { root, stateDir, env, storeTemplate, storePath } =
+      await createSharedSessionStoreFixture();
     await writeJsonFixture(storePath, {
       "voice:15550001111": native.createLegacyAcpSessionEntry(
         "shared-voice",
@@ -2060,18 +2053,7 @@ describe("state migrations", () => {
   });
 
   it("migrates multi-owner ACP metadata in one canonical session phase", async () => {
-    const { root, stateDir, env } = native.createMigrationContext(await createTempDir());
-    const storeTemplate = path.join(
-      stateDir,
-      "agents",
-      "{agentId}",
-      "..",
-      "main",
-      "sessions",
-      "sessions.json",
-    );
-    const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
-    await fs.mkdir(path.dirname(storePath), { recursive: true });
+    const { root, env, storeTemplate, storePath } = await createSharedSessionStoreFixture();
     await writeJsonFixture(storePath, {
       "agent:voice:main": native.createLegacyAcpSessionEntry(
         "voice-main",
@@ -2208,12 +2190,7 @@ describe("state migrations", () => {
 
     const runtime = await detectLegacyStateMigrations({ cfg, env, homedir: () => root });
     expect(runtime.commitments?.hasLegacy).toBe(false);
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     expect(detected.preview).toContain(
       "- Commitments: discard retired commitments/commitments.json rows without import, archive, or export",
     );
@@ -2254,12 +2231,7 @@ describe("state migrations", () => {
     expect(runtime.preview).not.toContain(
       "- Managed worktrees: discard rows without provisioned-file ledgers",
     );
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     expect(detected.preview).toContain(
       "- Managed worktrees: discard rows without provisioned-file ledgers",
     );
@@ -2299,12 +2271,7 @@ describe("state migrations", () => {
     for (const id of ["legacy-b", "legacy-a"]) {
       insertWorktree(id, 1);
     }
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     const result = await runLegacyStateMigrations({
       detected,
       config: cfg,
@@ -2568,12 +2535,7 @@ describe("state migrations", () => {
       },
     });
 
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     expect(detected.apns.hasLegacy).toBe(true);
     expect(detected.preview).toContain("- APNs registrations: legacy JSON → shared SQLite state");
 
@@ -2606,12 +2568,7 @@ describe("state migrations", () => {
       },
     });
 
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     expect(detected.nodeHost.hasLegacy).toBe(true);
     expect(detected.preview).toContain(
       "- Node-host config: legacy node.json → shared SQLite state",

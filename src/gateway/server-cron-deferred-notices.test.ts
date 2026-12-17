@@ -22,10 +22,12 @@ import {
   createCronServiceWithStateForTest,
   writeCronStoreSnapshot,
 } from "../cron/service.test-harness.js";
+import { markInterruptedStartupRun } from "../cron/service/startup-run-repair.js";
 import { createCronServiceState } from "../cron/service/state.js";
 import { executeJobCore } from "../cron/service/timer-execution.js";
 import { onTimer } from "../cron/service/timer.test-support.js";
 import { resolveDefaultCronStorePath } from "../cron/store/paths.js";
+import { scheduledNoticeBatches } from "../infra/scheduled-notice.js";
 import { resetSystemEventsForTest } from "../infra/system-events.js";
 import { readVisibleSessionTranscriptMessageEntries } from "../plugin-sdk/session-transcript-runtime.js";
 import { createCorePluginStateKeyedStore } from "../plugin-state/plugin-state-store.js";
@@ -769,6 +771,35 @@ it("keeps FIFO order until a run-once condition fires", async () => {
   expect(await occurrenceNotices(job, 300, true, adapter)).toEqual([a]);
 });
 
+it.each(["one-shot", "run-once watcher", "one-shot with no retry left"])(
+  "recovers unread webhooks after an interrupted %s",
+  async (kind) => {
+    const due = Date.now();
+    const job = cronTestJob({
+      ...receiver,
+      id: kind,
+      ...(kind !== "run-once watcher"
+        ? { schedule: { kind: "at" as const, at: new Date(due).toISOString() } }
+        : { trigger: { script: "return { fire: true };", once: true } }),
+      state: { runningAtMs: due, nextRunAtMs: due },
+    });
+    const adapter = gateway();
+    for (const text of ["Import finished", "Report ready"]) {
+      await adapter.deferSessionEvent(text, job, undefined, () => {}, due);
+    }
+    resetSystemEventsForTest();
+    markInterruptedStartupRun({
+      state: createCronServiceState(cronTestDeps({ storePath: "unused" })),
+      job,
+      runningAtMs: due,
+      nowMs: due + 1,
+      restartRetryAtMs: kind === "one-shot with no retry left" ? undefined : due + 2,
+    });
+    expect(await occurrenceNotices(job, due + 2)).toEqual(["Import finished", "Report ready"]);
+    expect(await noticeStore(job.id).count()).toBe(0);
+  },
+);
+
 it.each(["read error", "second restart"])(
   "recovers only later input after the restart retry fails to read the inbox (%s)",
   async (failure) => {
@@ -783,8 +814,11 @@ it.each(["read error", "second restart"])(
           resolveSessionEventTarget: adapter.resolveCronTarget,
           runSessionEvent: async ({ sessionPreparation }) => {
             const { notices } = sessionPreparation!;
+            await scheduledNoticeBatches
+              .get(notices.assertCurrent)
+              ?.markExposure(notices.assertCurrent, "transport");
             turns.push(notices.events.map(({ text }) => text));
-            notices.start();
+            notices.settleStarted();
             return turns.length === 1
               ? { status: "error", error: STARTUP_INTERRUPTED_ERROR, interruptedByRestart: true }
               : { status: "ok" };

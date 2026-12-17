@@ -4,8 +4,10 @@ import {
   chmodSync,
   constants,
   existsSync,
+  lstatSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -43,10 +45,11 @@ import { isDirectRunUrl } from "./lib/direct-run.mjs";
 import { runWithFailedTrailer } from "./lib/failed-trailer.mts";
 import { chunkFormatFilesForCommand } from "./lib/format-command-batches.mts";
 import { resolveLocalCheckEnv } from "./lib/local-check-runtime.mts";
-import { runManagedCommand } from "./lib/managed-child-process.mts";
+import { hasUnjoinedWork, runManagedCommand } from "./lib/managed-child-process.mts";
 import { readNativeTypeScriptConfig } from "./lib/native-typescript-config.mts";
+import { isRecord } from "./lib/record-shared.mjs";
 import { listGeneratedExtensionAssetSources } from "./lib/static-extension-assets.mts";
-import { TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
+import { resolveChangedCiTsgoInputs, TSGO_CORE_TEST_SHARDS } from "./lib/tsgo-core-test-shards.mts";
 import { createSparseTsgoSkipEnv } from "./lib/tsgo-sparse-guard.mts";
 import type { createChangedCoreTestCheck } from "./run-tsgo-core-test-shards.mts";
 import {
@@ -1394,7 +1397,7 @@ export async function resolveChangedOxlintFileScope(
 
 export async function createChangedCiLintPlan(
   result: ChangedLaneResult,
-  { runnerProfile }: { runnerProfile: string },
+  { runnerProfile, baseRef }: { runnerProfile: string; baseRef?: string },
 ) {
   const commands = createChangedCheckPlan(result, { lintOnly: true }).commands;
   if (
@@ -1410,10 +1413,14 @@ export async function createChangedCiLintPlan(
   if (!fileScope) {
     return null;
   }
+  const hashOnlyJson = findHashOnlyJsonChanges(result.paths, baseRef);
   const fullScripts =
     commands.some(({ args }) => args[0] === "lint:scripts") &&
     result.paths.some(
-      (file) => !changedFiles.includes(file) && !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(file),
+      (file) =>
+        !changedFiles.includes(file) &&
+        !hashOnlyJson.has(file) &&
+        !LINT_OPTIMIZATION_NEUTRAL_PATH_RE.test(file),
     );
   const shards = createOxlintShards({ splitCore: true, splitExtensions: true, platform: "linux" });
   const selected = fileScope.selectShards(shards);
@@ -1517,6 +1524,83 @@ export async function createChangedCiLintPlan(
     return null;
   }
   return { core, extensions, central };
+}
+
+function findHashOnlyJsonChanges(paths: readonly string[], baseRef: string | undefined) {
+  const inert = new Set<string>();
+  if (!baseRef || !/^[0-9a-f]{40}$/u.test(baseRef)) {
+    return inert;
+  }
+  const cwd = process.cwd();
+  const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  for (const file of paths.filter((candidate) => candidate.endsWith(".json"))) {
+    if (!resolveChangedCiTsgoInputs([file])) {
+      continue;
+    }
+    try {
+      const absolute = path.resolve(cwd, file);
+      if (!lstatSync(absolute).isFile() || realpathSync(absolute) !== absolute) {
+        continue;
+      }
+      const git = (args: string[]) =>
+        execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "ignore"] });
+      if (
+        !/^100(?:644|755) blob [0-9a-f]+\t/u.test(
+          utf8.decode(git(["ls-tree", baseRef, "--", `:(literal)${file}`])),
+        )
+      ) {
+        continue;
+      }
+      const before = utf8.decode(git(["show", `${baseRef}:${file}`]));
+      const after = utf8.decode(readFileSync(absolute));
+      if (isHashOnlyJsonChange(before, after)) {
+        inert.add(file);
+      }
+    } catch {
+      // Unavailable base or data keeps the existing full scripts lint.
+    }
+  }
+  return inert;
+}
+
+function isHashOnlyJsonChange(before: string, after: string) {
+  if (before === after) {
+    return false;
+  }
+  try {
+    const left: unknown = JSON.parse(before);
+    const right: unknown = JSON.parse(after);
+    if (
+      !isRecord(left) ||
+      !isRecord(right) ||
+      `${JSON.stringify(left, null, 2)}\n` !== before ||
+      `${JSON.stringify(right, null, 2)}\n` !== after
+    ) {
+      return false;
+    }
+    // Imported JSON widens string values. Hash refreshes preserve consumer types;
+    // keys, other values, noncanonical JSON and structural changes retain lint.
+    const sameTypes = (a: unknown, b: unknown): boolean => {
+      if (a === b) {
+        return true;
+      }
+      if (typeof a === "string" && typeof b === "string") {
+        return /^[0-9a-f]{64}$/u.test(a) && /^[0-9a-f]{64}$/u.test(b);
+      }
+      if (!isRecord(a) || !isRecord(b)) {
+        return false;
+      }
+      const keys = Object.keys(a);
+      const otherKeys = Object.keys(b);
+      return (
+        keys.length === otherKeys.length &&
+        keys.every((key, index) => key === otherKeys[index] && sameTypes(a[key], b[key]))
+      );
+    };
+    return sameTypes(left, right);
+  } catch {
+    return false;
+  }
 }
 
 export function createTargetedCoreLintCommands(
@@ -1837,6 +1921,9 @@ async function runCommand(
           env: command.env ?? resolveLocalCheckEnv(),
         });
   } catch (error) {
+    if (hasUnjoinedWork(error)) {
+      throw error;
+    }
     console.error(error);
   }
 

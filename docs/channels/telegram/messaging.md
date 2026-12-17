@@ -41,6 +41,7 @@ Telegram batches rapid text messages from the same sender into one agent turn by
 - `messages.inbound.byChannel.telegram` overrides `messages.inbound.debounceMs`, which overrides the 300ms ordinary-text default. An explicit `0` disables ordinary burst batching but keeps automatic long-paste assembly.
 - Control commands bypass batching and dispatch immediately. Stop/abort commands cancel pending text for their target conversation.
 - Forwarded messages use a separate 1-second collection window, because Telegram delivers each message of a multi-forward as its own update. A single forward therefore starts its turn about one second after it arrives. Forwards cannot overtake earlier text from the same sender; collection is bounded by the 5-second batch deadline.
+- Forwarded text reaches the agent as ordinary content: slash commands and directives inside a forward or forward burst are not run.
 
 Inbound photo albums use a 500ms quiet window, bounded to 20 seconds from the first buffered member.
 

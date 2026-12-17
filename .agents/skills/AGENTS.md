@@ -1,10 +1,39 @@
 # Skill ownership and installation
 
-| Workflow                                                                     | Canonical source                                                  |
-| ---------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| Portable review, handoff, transcripts, and remote validation                 | [openclaw/agent-skills](https://github.com/openclaw/agent-skills) |
-| Team deployment, private release operations, and organization administration | [openclaw/maintainers](https://github.com/openclaw/maintainers)   |
-| OpenClaw product and contributor workflows                                   | This directory                                                    |
+## Admission rules
+
+Keep a skill here only when **both** conditions hold.
+
+1. A contributor needs it to build, test, debug, document or submit a change
+   to OpenClaw, or a checked-in workflow requires it at this revision.
+2. It depends on a specific OpenClaw source, test, fixture or contribution
+   contract. Name that dependency and its caller in the PR.
+
+An OpenClaw example, a maintainer using the skill or an existing copy here
+doesn't qualify. Reject additions, renames and imports that fail either test.
+
+- [openclaw/agent-skills](https://github.com/openclaw/agent-skills) owns portable
+  workflows such as annotating PR evidence and preparing transcripts.
+- [openclaw/maintainers](https://github.com/openclaw/maintainers) owns maintainer
+  operations such as queue sweeps, release promotion, announcements and
+  organization administration.
+- For another project's tool or service, use that project's skill or runbook.
+
+Keep public contributor instructions and CI inputs available without private
+access. Split out privileged steps even when the public workflow links to them.
+For a shared or private skill, link to its owner at the call site. Never add
+a local copy, sync job, symlink or forwarding skill to make discovery easier.
+Keep the existing `autoreview` entry point Markdown-only for shared review setup.
+
+## Moving a skill
+
+- Check the destination for an existing implementation first. Preserve unique
+  references, helpers, tests, metadata and license notices with their owner.
+- Verify the installed entry point and its links outside this checkout.
+  Distinguish the skill directory from the project where commands run.
+- Search for the old path and skill name in instructions, prompts, scripts,
+  workflows and tests. Update callers and verify their targets. Land the
+  destination before removing the source. Never leave a second implementation.
 
 ## Maintainer setup
 
@@ -14,6 +43,11 @@ For maintainer operations, install and read the required skills. From a reviewed
 ```sh
 python3 scripts/install-skills autoreview crabbox
 ```
+
+For an explicitly requested transcript, install and read the shared
+[`agent-transcript`](https://github.com/openclaw/agent-skills/blob/main/skills/agent-transcript/SKILL.md)
+with `python3 scripts/install-skills agent-transcript`. A preview request never
+authorizes publication.
 
 Install the required private workflow from `openclaw/maintainers` using its
 [installation guide](https://github.com/openclaw/maintainers/blob/main/.agents/skills/AGENTS.md#install-before-use):
@@ -26,6 +60,20 @@ Installation grants no authority to deploy, publish, change credentials, or
 moderate repository content.
 Missing private maintainer skills do not block ordinary contributor work.
 
+## Archive lookup
+
+Read the matching skill from the tool's own reviewed checkout
+before querying a local archive. Check the source and date range before relying
+on a result. For ClawSweeper sandboxes, follow the
+[maintainer sandbox rules](https://github.com/openclaw/maintainers/blob/main/.agents/skills/clawsweeper/SKILL.md#discord-archive-in-the-clawsweeper-sandbox)
+and use only the filtered reader.
+
+- [discrawl](https://github.com/openclaw/discrawl/blob/main/.agents/skills/discrawl/SKILL.md)
+- [gitcrawl](https://github.com/openclaw/gitcrawl/blob/main/.agents/skills/gitcrawl/SKILL.md)
+- [graincrawl](https://github.com/openclaw/graincrawl/blob/main/.agents/skills/graincrawl/SKILL.md)
+- [notcrawl](https://github.com/openclaw/notcrawl/blob/main/.agents/skills/notcrawl/SKILL.md)
+- [slacrawl](https://github.com/openclaw/slacrawl/blob/main/.agents/skills/slacrawl/SKILL.md)
+
 ## Keep discovery and instructions small
 
 Follow the [source-comment rule](../../AGENTS.md#design) in skill helper scripts. Keep operator procedures in the owning `SKILL.md` or its references.
@@ -34,6 +82,4 @@ Descriptions identify the task. `SKILL.md` contains shared decisions and routes
 to task-specific references. Read each selected reference in full, without
 loading unrelated modes. Keep each procedure in one place.
 
-Edit shared implementations in their owning repository. Reuse installed skills
-instead of copying their scripts or tests here. Keep necessary product fixtures
-and assets with their owner; generated output and local caches are not skills.
+Keep product fixtures and assets with their owner. Exclude generated output and local caches.

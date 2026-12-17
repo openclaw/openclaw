@@ -62,8 +62,7 @@ const invokeSystemRun = (
   params: Record<string, unknown>,
   extra?: Parameters<typeof callGatewayTool>[3],
 ) => callGatewayTool("node.invoke", {}, { ...nodeParams, command: "system.run", params }, extra);
-const waitForApproval = (opts: Parameters<typeof callGatewayTool>[1] = {}) =>
-  callGatewayTool("exec.approval.waitDecision", opts, approvalParams);
+const waitForApproval = () => callGatewayTool("exec.approval.waitDecision", {}, approvalParams);
 function capturedGatewayCall() {
   expect(mocks.callGateway).toHaveBeenCalledTimes(1);
   return expectDefined(mocks.callGateway.mock.calls[0]?.[0], "Gateway request");

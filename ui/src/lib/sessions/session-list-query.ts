@@ -4,14 +4,20 @@ import { isConversationConfigChange } from "../../../../src/config/read-dependen
 import type { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../../../../src/shared/session-list-limits.js";
+import type { SessionAgentActivity } from "../../../../src/shared/session-types.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
 import type { createSessionEventRefreshCoordinator } from "./event-refresh-coordinator.ts";
-import { compareSessionRowsByUpdatedAt, sessionMatchesArchivedFilter } from "./navigation.ts";
+import {
+  compareSessionRowsByUpdatedAt,
+  rosterReply,
+  sessionMatchesArchivedFilter,
+} from "./navigation.ts";
 import {
   normalizeAgentId,
   areUiSessionKeysEquivalent,
   isSubagentSessionKey,
+  normalizeDefaultMainSessionAliasForUi,
   parseAgentSessionKey,
 } from "./session-key.ts";
 import {
@@ -58,6 +64,10 @@ export function isSessionListInvalidation(event: GatewayEventFrame): boolean {
   }
   const keys = asOptionalRecord(event.payload)?.keys;
   return Array.isArray(keys) && keys.includes(UI_RAIL_SHORTCUTS_PREFERENCE_KEY);
+}
+
+export function agentActivityKeys(item: SessionAgentActivity) {
+  return [item.reply?.key, ...(item.activeKeys ?? [])];
 }
 
 export function canApplySessionListSnapshot(
@@ -128,7 +138,7 @@ export function canApplySessionListSnapshot(
   const ownerExecutionChanged = countsOnly && changesOwnerExecution(change.reason, event.phase);
   let covered = false;
   for (const snapshot of snapshots) {
-    const parsedSnapshot = parseSessionChangedEvent(snapshot);
+    const parsedSnapshot = snapshot === payload ? parsed : parseSessionChangedEvent(snapshot);
     if (!parsedSnapshot) {
       return false;
     }
@@ -144,10 +154,6 @@ export function canApplySessionListSnapshot(
     if (ownerExecutionChanged) {
       return false;
     }
-    let existing =
-      result.sessions.find(
-        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
-      ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
       if (snapshot === payload) {
@@ -159,19 +165,30 @@ export function canApplySessionListSnapshot(
           !Array.isArray(source.childOwnerSessionKeys) ||
           (children !== undefined && !Array.isArray(children)) ||
           (source.isMain === true && children === undefined) ||
-          (children ?? []).length !== result.sessions.length ||
-          !result.sessions.every((row) =>
-            (children ?? []).some(
-              (key) => typeof key === "string" && areUiSessionKeysEquivalent(row.key, key),
-            ),
-          )
+          (children ?? []).length !== result.sessions.length
         ) {
           return false;
+        }
+        // Keep the raw length check above. Aliases can collapse to one lookup key.
+        const childKeys = new Set<string>();
+        for (const key of children ?? []) {
+          if (typeof key === "string" && key.trim()) {
+            childKeys.add(normalizeDefaultMainSessionAliasForUi(key));
+          }
+        }
+        for (const row of result.sessions) {
+          if (!childKeys.has(normalizeDefaultMainSessionAliasForUi(row.key))) {
+            return false;
+          }
         }
       }
       covered = true;
       continue;
     }
+    let existing =
+      result.sessions.find(
+        createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
+      ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
     const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
@@ -196,7 +213,12 @@ export function canApplySessionListSnapshot(
       covered = true;
       continue;
     }
-    if (countsOnly && !existing) {
+    const activity =
+      result.hasMore && options.includeAgentActivity ? result.agentActivity : undefined;
+    if (
+      !existing &&
+      (countsOnly || activity?.some((item) => agentActivityKeys(item).includes(info.key)))
+    ) {
       return false;
     }
     const previous = !existing && complete ? observedRow?.(info.key, info.agentId) : undefined;
@@ -245,7 +267,12 @@ export function canApplySessionListSnapshot(
     }
     const windowSize =
       result.nextOffset ?? result.limitApplied ?? options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit;
-    if (excluded && result.hasMore === true && sortBy === "updatedAt") {
+    if (
+      excluded &&
+      (!activity || excluded.archived) &&
+      result.hasMore === true &&
+      sortBy === "updatedAt"
+    ) {
       const newerRows = result.sessions.filter(
         (row) =>
           sessionMatchesArchivedFilter(row, options.archivedFilter ?? "active") &&
@@ -282,6 +309,10 @@ export function canApplySessionListSnapshot(
     if (
       !existing ||
       !next ||
+      activity?.some(
+        ({ reply }) =>
+          reply?.key === info.key && (rosterReply(next)?.timestamp ?? -Infinity) < reply.timestamp,
+      ) ||
       !sessionMatchesArchivedFilter(existing, options.archivedFilter ?? "active") ||
       hasUnconfirmedChildLinks(existing, next.childSessions, options.archivedFilter, change) ||
       existing.sessionId !== next.sessionId ||
