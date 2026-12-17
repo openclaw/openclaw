@@ -7,12 +7,16 @@ import { updateSessionLastRoute } from "../../config/sessions/session-accessor.j
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureGatewayDeviceRevocation } from "../../gateway/device-revocation.js";
 import { recoveryFixture } from "../../gateway/operator-run-recovery.test-support.js";
-import { dispatchGatewayRequestInProcess } from "../../gateway/server-in-process-dispatch.js";
+import {
+  dispatchGatewayRequestInProcess,
+  dispatchGatewayRequestInProcessRaw,
+} from "../../gateway/server-in-process-dispatch.js";
 import {
   assertValidCronUpdatePatch,
   captureCronCreatorSession,
 } from "../../gateway/server-methods/cron-input-validation.js";
 import { operatorRecoverySnapshotFixture } from "../../gateway/server/client-fixtures.test-support.js";
+import { listConfiguredMessageChannels } from "../../infra/outbound/channel-selection.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
@@ -815,6 +819,134 @@ it("seals an authenticated session-only edit after recapturing its report conver
     true,
   );
 });
+
+it.each([undefined, "announce"] as const)(
+  "moves an inherited nested alert after adding a second channel (mode: %s)",
+  async (mode) => {
+    await withCronGatewayState(
+      async (fixture) => {
+        const channels = {
+          slack: { enabled: true },
+          telegram: { enabled: false },
+          googlechat: { enabled: false },
+        };
+        fixture.cfg.channels = channels;
+        const profiles = await prepareUserProfileCatalog();
+        try {
+          const profileId = ensureProfileForEmail("nested-alert-routing@example.test").id;
+          const { client } = await recoveryFixture(
+            path.dirname(path.dirname(fixture.storePath)),
+            profileId,
+            {
+              config: fixture.cfg,
+              context: fixture.context,
+              tokenlessDevice: true,
+              sourceIngress: "internal",
+            },
+          );
+          client.internal = { ...client.internal, operatorAccessAuthority: null };
+          expect(await listConfiguredMessageChannels(fixture.context.getRuntimeConfig())).toEqual([
+            "slack",
+          ]);
+          const authority = captureGatewayDeviceRevocation(
+            fixture.context,
+            { role: "operator" },
+            () => true,
+          );
+          try {
+            const options = {
+              client,
+              context: fixture.context,
+              hasCurrentClientAuthority: authority.isCurrent,
+            };
+            const failureDestination = { ...(mode ? { mode } : {}), accountId: "slack-alerts" };
+            const created = await dispatchGatewayRequestInProcess<{ id: string }>(
+              "cron.add",
+              {
+                name: "Inherited nested alert",
+                enabled: false,
+                agentId: "main",
+                sessionTarget: "isolated",
+                schedule: { kind: "every", everyMs: 3_600_000 },
+                wakeMode: "next-heartbeat",
+                payload: { kind: "agentTurn", message: "Report the result" },
+                delivery: {
+                  mode: "announce",
+                  channel: "slack",
+                  to: "C123",
+                  failureDestination,
+                },
+              },
+              options,
+            );
+            const before = expectDefined(await readJob(fixture, created.id), "created report");
+            expect(before.ownerProfileId).toBe(profileId);
+            expect(before.delivery?.failureDestination).toEqual(failureDestination);
+            expect(before.operatorSource?.executionRevision).toBe(
+              resolveCronOperatorExecutionRevision(before),
+            );
+            channels.telegram.enabled = true;
+            expect(
+              (await listConfiguredMessageChannels(fixture.context.getRuntimeConfig())).toSorted(),
+            ).toEqual(["slack", "telegram"]);
+            const response = await dispatchGatewayRequestInProcessRaw(
+              "cron.update",
+              { id: created.id, patch: { delivery: { channel: "telegram", to: "42" } } },
+              options,
+            );
+            const saved = expectDefined(await readJob(fixture, created.id), "moved report");
+            if (!response.ok) {
+              expect(saved).toEqual(before);
+            }
+            expect(response.error).toBeUndefined();
+            expect(response.ok).toBe(true);
+            expect(saved.delivery).toEqual({
+              mode: "announce",
+              channel: "telegram",
+              to: "42",
+              failureDestination: mode ? { mode } : {},
+            });
+            expect(saved.ownerProfileId).toBe(profileId);
+            expect(saved.operatorSource?.executionRevision).toBe(
+              resolveCronOperatorExecutionRevision(saved),
+            );
+            expect(resolveFailureAlert(fixture.state, saved)).toMatchObject({
+              mode: "announce",
+              channel: "telegram",
+              to: "42",
+              accountId: undefined,
+            });
+            const malformed = await dispatchGatewayRequestInProcessRaw(
+              "cron.update",
+              {
+                id: created.id,
+                patch: {
+                  delivery: {
+                    failureDestination: {
+                      mode: "announce",
+                      channel: "slack",
+                      to: "telegram:42",
+                    },
+                  },
+                },
+              },
+              options,
+            );
+            expect(malformed.ok).toBe(false);
+            expect(malformed.error?.message).toContain("belongs to telegram, not slack");
+            expect(await readJob(fixture, created.id)).toEqual(saved);
+          } finally {
+            authority.release();
+          }
+        } finally {
+          profiles.release();
+        }
+      },
+      undefined,
+      true,
+    );
+  },
+);
 
 it("allows an explicit agent to repair a report without an ambient owner", async () => {
   await withCronGatewayState(async (fixture) => {
