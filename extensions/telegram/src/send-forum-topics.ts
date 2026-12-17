@@ -338,11 +338,7 @@ export async function deleteForumTopicTelegram(
       if (direct) {
         // Another bot can reuse the same private topic address on this account.
         const { observeTelegramTopicBindings } = await import("./thread-bindings.js");
-        pending.bindings = await observeTelegramTopicBindings(
-          accountId,
-          conversationId,
-          userId,
-        );
+        pending.bindings = await observeTelegramTopicBindings(accountId, conversationId, userId);
       }
       const request = createTelegramNonIdempotentRequestWithDiag({
         cfg: context.cfg,
@@ -374,11 +370,7 @@ export async function deleteForumTopicTelegram(
   let retainedBinding = false;
   try {
     const { unbindDeletedTelegramTopic } = await import("./thread-bindings.js");
-    retainedBinding = await unbindDeletedTelegramTopic(
-      accountId,
-      conversationId,
-      cleanup.bindings,
-    );
+    retainedBinding = await unbindDeletedTelegramTopic(accountId, conversationId, cleanup.bindings);
   } catch {
     warnings.push("The topic binding could not be removed. Check the account’s bindings.");
   }

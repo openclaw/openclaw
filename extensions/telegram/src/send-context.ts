@@ -342,7 +342,9 @@ export function prepareTelegramApiContext(opts: TelegramApiContextOptions) {
           opts.assertPlatformSendAuthorized?.();
           return prev(method, payload, signal).catch((error: unknown) => {
             const rejection =
-              error instanceof HttpError ? findTelegramRequestAuthorityError(error.error) : undefined;
+              error instanceof HttpError
+                ? findTelegramRequestAuthorityError(error.error)
+                : undefined;
             if (rejection) {
               throw rejection.originalError;
             }
