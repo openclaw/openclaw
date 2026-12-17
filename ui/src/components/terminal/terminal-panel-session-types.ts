@@ -6,6 +6,7 @@ import { parseCatalogSessionKey, type CatalogSessionKey } from "../../lib/sessio
 import type { TerminalGatewayClient } from "./terminal-connection.ts";
 import type { TerminalPanelTab } from "./terminal-panel-tabs.tsx";
 import type { TerminalPanelUpload } from "./terminal-panel-upload.ts";
+import type { TerminalRestoreInput } from "./terminal-restore-input.ts";
 import type { StartupInputBuffer } from "./terminal-startup-input.ts";
 import type { TerminalTabReadinessState } from "./terminal-tab-readiness.ts";
 
@@ -24,12 +25,9 @@ export type TerminalPanelSessionTab = TerminalPanelTab &
     controller: GhosttyTerminalController;
     shell: string;
     host: HTMLDivElement;
-    /** Unsent presentation data follows this session through a native handoff. */
     stagedInput?: TerminalStagedInput;
     pendingOpen?: TerminalPanelOpenAction;
-    /** Retires only the queued intent that booted this placeholder. */
     cancelPendingIntent?: () => void;
-    /** Why an in-flight open/attach must not adopt this disposed terminal. */
     cancelled?: "close" | "lifecycle";
   };
 
@@ -37,7 +35,6 @@ export type TerminalRouteTarget = { sessionId: string } | { catalog: CatalogSess
 
 export type TerminalInputs = {
   gatewayConnected: boolean;
-  /** Native mobile presentation supplied by the chat host, never pane width. */
   mobile: boolean;
   client: TerminalGatewayClient | null;
   agentId: string | null;
@@ -48,6 +45,7 @@ export type TerminalInputs = {
   basePath: string;
   fullscreen: boolean;
   embedded: boolean;
+  openingInput?: TerminalRestoreInput;
   onClose: (() => void) | undefined;
   tabsInHeader: boolean;
   page: boolean;
@@ -65,7 +63,7 @@ export type TerminalRestoreBatch = {
   operation: TerminalOperation;
   pending: Map<string, TerminalPanelSessionTab | undefined>;
   userClosedTab: boolean;
-  input: { interacted: boolean; stop: () => void };
+  input: TerminalRestoreInput;
   cancelIntent?: () => void;
 };
 
@@ -77,7 +75,6 @@ export function resolveTerminalPanelOwnerSessionKey(
   return !catalog && key && !parseCatalogSessionKey(key) ? key : undefined;
 }
 
-/** Explicit terminal work retained until it either runs or reports a visible failure. */
 export type TerminalPanelAction =
   | { kind: "restore"; agentId: string | null }
   | { kind: "open"; agentId: string | null }
@@ -122,7 +119,6 @@ export function shellBasename(shell: string): string {
 export function forceTerminalRender(controller: GhosttyTerminalController): void {
   const term = controller.terminal;
   if (term.renderer && term.wasmTerm) {
-    // An omitted opacity defaults to 1; repaint without inventing a visible scrollbar.
     term.renderer.render(term.wasmTerm, true, term.viewportY, term, 0);
   }
 }

@@ -196,7 +196,7 @@ remediation if permissions change after startup.
 ### Automatic node updates
 
 Packaged headless nodes check for updates hourly by default, in both foreground
-and service mode. They prepare a separate runtime, wait until all node work is
+and service mode, and again whenever they reconnect to the Gateway. They prepare a separate runtime, wait until all node work is
 idle, then restart and reconnect with the same identity, pairing, and launch
 options. A node update does not replace the global CLI package or a co-located
 Gateway. Automatic activations are at least 12 hours apart, and busy work can
@@ -293,7 +293,7 @@ Notes:
 - A `system.run` request supports `cwd`, an `env` map, `timeoutMs`, and `needsScreenRecording` — these are fields of the request payload carried on the exec path (see above), not `nodes invoke` CLI flags.
 - For shell wrappers (`bash|sh|zsh ... -c/-lc`), request-scoped `env` values are reduced to an explicit allowlist (`TERM`, `LANG`, `LC_*`, `COLORTERM`, `NO_COLOR`, `FORCE_COLOR`).
 - For allow-always decisions in allowlist mode, known dispatch wrappers (`env`, `flock`, `nice`, `nohup`, `stdbuf`, `timeout`) persist inner executable paths instead of wrapper paths. If unwrapping is not safe, no allowlist entry is persisted automatically.
-- On Windows node hosts in allowlist mode, shell-wrapper runs via `cmd.exe /c` require approval (allowlist entry alone does not auto-allow the wrapper form).
+- On Windows node hosts in allowlist mode, shell-wrapper runs via `cmd.exe /c` require approval even when the inner command matches an allowlist entry. `ask: on-miss` requests approval; `ask: off` denies the run without a prompt. Existing saved approvals still apply unless `ask: always` requires a new decision.
 - Node hosts ignore `PATH` overrides in the `env` object and strip a large, maintained set of interpreter/shell startup variables (for example `NODE_OPTIONS`, `PYTHONPATH`, `BASH_ENV`, `DYLD_*`, `LD_*`) before running a command. `tools.exec.pathPrepend` on the Gateway does not reach node hosts either; completed exec results warn when it is set. If you need extra PATH entries, configure the node host service environment (or install tools in standard locations) instead of passing `PATH` via `env` or `tools.exec.pathPrepend`.
 - On macOS node mode, `system.run` is gated by exec approvals in the macOS app (Settings → Exec approvals). Ask/allowlist/full behave the same as the headless node host; denied prompts return `SYSTEM_RUN_DENIED`.
 - On headless node host, `system.run` is gated by the local SQLite exec approvals row; on macOS specifically, see the exec-host routing env vars under [Headless node host](#headless-node-host-cross-platform) below.

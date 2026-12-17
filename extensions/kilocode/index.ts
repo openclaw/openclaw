@@ -1,3 +1,5 @@
+import { clampThinkingLevel, resolveOpenAIRequestReasoning } from "openclaw/plugin-sdk/llm";
+import type { ProviderWrapStreamFnContext } from "openclaw/plugin-sdk/plugin-entry";
 import { readConfiguredProviderCatalogEntries } from "openclaw/plugin-sdk/provider-catalog-shared";
 import { defineSingleProviderPluginEntry } from "openclaw/plugin-sdk/provider-entry";
 import { resolveProviderRequestHeaders } from "openclaw/plugin-sdk/provider-http";
@@ -5,10 +7,7 @@ import {
   buildProviderReplayFamilyHooks,
   isProxyReasoningUnsupportedModelHint,
 } from "openclaw/plugin-sdk/provider-model-shared";
-import {
-  normalizeOpenAICompatibleReasoningPayload,
-  wrapProviderPayloadHook,
-} from "openclaw/plugin-sdk/provider-stream-shared";
+import { wrapProviderPayloadHook } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
   asOptionalRecord,
   normalizeOptionalLowercaseString,
@@ -19,15 +18,103 @@ import { buildKilocodeProvider, buildKilocodeProviderWithDiscovery } from "./pro
 
 const PROVIDER_ID = "kilocode";
 
-function normalizeKilocodeStopAfterCaller(
+type InjectedEffort = { target: Record<string, unknown>; effort: unknown };
+
+function finishKilocodePayload(
   value: unknown,
   fallbackPayload: Record<string, unknown> | undefined,
+  injected: InjectedEffort | undefined,
 ): unknown {
   const payload = asOptionalRecord(value) ?? fallbackPayload;
+  if (
+    injected &&
+    payload?.reasoning_effort !== undefined &&
+    payload.reasoning === injected.target &&
+    injected.target.effort === injected.effort
+  ) {
+    delete injected.target.effort;
+    if (!Object.keys(injected.target).length) {
+      delete payload.reasoning;
+    }
+  }
   if (typeof payload?.stop === "string") {
     payload.stop = [payload.stop];
   }
   return value;
+}
+
+function wrapKilocodeStream(
+  ctx: ProviderWrapStreamFnContext,
+): ProviderWrapStreamFnContext["streamFn"] {
+  if (normalizeOptionalLowercaseString(ctx.provider) !== PROVIDER_ID || !ctx.streamFn) {
+    return undefined;
+  }
+  const underlying = ctx.streamFn;
+  const skipEffort =
+    ctx.modelId === "kilo-auto/balanced" || isProxyReasoningUnsupportedModelHint(ctx.modelId);
+  return (model, context, options) => {
+    const headers = resolveProviderRequestHeaders({
+      provider: model.provider,
+      api: model.api,
+      baseUrl: model.baseUrl,
+      capability: "llm",
+      transport: "stream",
+      callerHeaders: options?.headers,
+      defaultHeaders: {
+        "X-KILOCODE-FEATURE": process.env.KILOCODE_FEATURE?.trim() || "openclaw",
+      },
+      precedence: "defaults-win",
+    });
+    const compat = asOptionalRecord(model.compat);
+    const level = options?.reasoning ?? ctx.thinkingLevel;
+    const direct = typeof asOptionalRecord(options)?.reasoningEffort === "string";
+    let injected: InjectedEffort | undefined;
+    return underlying(model, context, {
+      ...options,
+      headers,
+      onPayload: wrapProviderPayloadHook(
+        options?.onPayload,
+        (payload, result) => finishKilocodePayload(result, asOptionalRecord(payload), injected),
+        (payload) => {
+          injected = undefined;
+          const body = asOptionalRecord(payload);
+          if (!body) {
+            return;
+          }
+          const scalar = body.reasoning_effort;
+          delete body.reasoning_effort;
+          const nested = asOptionalRecord(body.reasoning);
+          if (
+            skipEffort ||
+            !model.reasoning ||
+            compat?.supportsReasoningEffort === false ||
+            (body.reasoning !== undefined &&
+              (!nested || "max_tokens" in nested || "effort" in nested))
+          ) {
+            return;
+          }
+          // The transport also infers restrictions from the model ID. For simple
+          // calls reconcile a stale scalar with the caller's request using the
+          // transport resolver, never a generic effort or a second mapping of the scalar.
+          let effort = scalar;
+          if (!direct) {
+            if (!level || (options?.reasoning !== undefined && scalar === undefined)) {
+              return;
+            }
+            if (options?.reasoning === undefined || scalar !== level) {
+              const requested = clampThinkingLevel(model, level === "adaptive" ? "medium" : level);
+              effort = resolveOpenAIRequestReasoning(model, requested).effort;
+            }
+          }
+          if (typeof effort === "string") {
+            const target = { ...nested, effort };
+            body.reasoning = target;
+            injected = { target, effort };
+          }
+        },
+      ),
+    });
+  };
 }
 
 export default defineSingleProviderPluginEntry({
@@ -53,46 +140,8 @@ export default defineSingleProviderPluginEntry({
         providerId: PROVIDER_ID,
       }),
     ...buildProviderReplayFamilyHooks({ family: "passthrough-gemini" }),
-    wrapStreamFn(ctx) {
-      if (normalizeOptionalLowercaseString(ctx.provider) !== "kilocode" || !ctx.streamFn) {
-        return undefined;
-      }
-      const underlying = ctx.streamFn;
-      const thinkingLevel =
-        ctx.modelId === "kilo-auto/balanced" || isProxyReasoningUnsupportedModelHint(ctx.modelId)
-          ? undefined
-          : ctx.thinkingLevel;
-      return (model, context, options) => {
-        const headers = resolveProviderRequestHeaders({
-          provider: model.provider,
-          api: model.api,
-          baseUrl: model.baseUrl,
-          capability: "llm",
-          transport: "stream",
-          callerHeaders: options?.headers,
-          defaultHeaders: {
-            "X-KILOCODE-FEATURE": process.env.KILOCODE_FEATURE?.trim() || "openclaw",
-          },
-          precedence: "defaults-win",
-        });
-        return underlying(model, context, {
-          ...options,
-          headers,
-          onPayload: wrapProviderPayloadHook(
-            options?.onPayload,
-            (payload, result) =>
-              normalizeKilocodeStopAfterCaller(result, asOptionalRecord(payload)),
-            (payload) => {
-              const payloadObj = asOptionalRecord(payload);
-              if (payloadObj) {
-                // Caller hooks can override thinking defaults; stop normalization runs afterward.
-                normalizeOpenAICompatibleReasoningPayload(payloadObj, thinkingLevel);
-              }
-            },
-          ),
-        });
-      };
-    },
+    wrapStreamFn: wrapKilocodeStream,
+    wrapSimpleCompletionStreamFn: wrapKilocodeStream,
     isCacheTtlEligible: (ctx) => ctx.modelId.startsWith("anthropic/"),
   },
 });

@@ -55,7 +55,6 @@ function commitFile(repoDir: string, path: string, text: string, message = "chan
 function makeRetryRepo() {
   if (!retryTemplate) {
     const { repoDir, git } = initRepo(retryTemplates);
-    // Keep the pristine seed unchanged while each case copies its private Git state.
     git(
       "-c",
       "maintenance.auto=false",
@@ -70,7 +69,6 @@ function makeRetryRepo() {
     retryTemplate = { repoDir, headSha: git("rev-parse", "HEAD") };
   }
   const repoDir = join(tempDirs.make("openclaw-pr-gates-"), "repo");
-  // Cases mutate private refs, indexes, objects and gate receipts.
   cpSync(retryTemplate.repoDir, repoDir, {
     recursive: true,
     mode: constants.COPYFILE_FICLONE,
@@ -641,7 +639,6 @@ it.each(["github", "hosted", "github fixup"])(
       f.env.OPENCLAW_TESTBOX = "1";
     }
     const result = runPublisher(f, "prepare_gates 4242", [
-      // Only the external verifier response is synthetic; its live-head check is real.
       "run_quiet_logged() { cat >/dev/null; printf 'HOSTED_ARG:%s\\n' \"$@\"; printf '{}\\n' >.local/gates-hosted-checks.json; }",
     ]);
     expect(result.status, result.stdout + result.stderr).toBe(0);

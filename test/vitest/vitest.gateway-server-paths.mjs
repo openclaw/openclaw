@@ -1,7 +1,6 @@
 import { cliProcessTestFiles } from "./vitest.cli-process-paths.mjs";
 import { databaseWorkerCoreTestFiles } from "./vitest.database-worker-core-paths.mjs";
 
-// Plugin integration tests retain Gateway runtime setup outside core source.
 export const gatewayPluginTestFiles = [
   "test/plugins/browser-session-authority.gateway.test.ts",
   "test/plugins/chat-abort-codex.gateway.test.ts",
@@ -16,7 +15,6 @@ export const gatewayPluginTestFiles = [
   "test/plugins/team-reports-http.gateway.test.ts",
 ];
 
-// Native database consumers retain lifecycle cleanup within each forked process.
 export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/agent-runtime-identity-token.test.ts",
   "src/gateway/agent-turn/agent-run-execution-phase.owner.test.ts",
@@ -94,6 +92,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/github-publication-draft.test.ts",
   "src/gateway/github-publication-evidence.test.ts",
   "src/gateway/github-publication-existing-pr.test.ts",
+  "src/gateway/github-publication-first-branch.test.ts",
   "src/gateway/github-publication-history.test.ts",
   "src/gateway/github-publication-imported-actions.test.ts",
   "src/gateway/github-publication-inspect.test.ts",
@@ -436,6 +435,7 @@ export const gatewayDatabaseWorkerTestFiles = [
   "src/gateway/worker-environments/live-events.test.ts",
   "src/gateway/worker-environments/local-workspace-conversion.test.ts",
   "src/gateway/worker-environments/local-workspace-diagnostics.test.ts",
+  "src/gateway/worker-environments/local-workspace-projection.conflict.test.ts",
   "src/gateway/worker-environments/local-workspace-projection.test.ts",
   "src/gateway/worker-environments/local-workspace-store.test.ts",
   "src/gateway/worker-environments/local-workspace-template.test.ts",
@@ -651,8 +651,6 @@ export const gatewayClientTestExclude = [
   "src/gateway/server-methods/**/*.test.ts",
 ];
 
-// Native Vitest subprocesses cold-import the real Gateway; keep their collection
-// outside concurrent files instead of expanding their process-lifecycle deadlines.
 export const gatewayServerSerialTestFiles = [
   "src/gateway/server.sessions.fixture-lifecycle.test.ts",
   "src/gateway/server.startup-fixture-lifetime.test.ts",
@@ -660,8 +658,7 @@ export const gatewayServerSerialTestFiles = [
   "src/gateway/server.plugin-reload-send-revocation.product.test.ts",
 ];
 
-// Canonical file ownership for the non-isolated Gateway server Vitest project.
-export const gatewayServerBackedHttpTestFiles = [
+const gatewayServerBackedHttpTestFiles = [
   "src/gateway/embeddings-http.test.ts",
   "src/gateway/models-http.test.ts",
   "src/gateway/openai-http.test.ts",
@@ -670,17 +667,13 @@ export const gatewayServerBackedHttpTestFiles = [
   "src/gateway/sessions-history-http.test.ts",
 ];
 
-// Gateway methods needing native process state or a private module graph keep
-// the shared methods runner in isolated forks.
 export const gatewayMethodsIsolatedTestFiles = [
-  // Heap scans should not traverse objects from unrelated test files.
   "src/gateway/server-methods/chat-metadata-runtime.cache.test.ts",
   "src/gateway/server-methods/agent.test.ts",
   "src/gateway/server-methods/agent.visitor-access.test.ts",
   "src/gateway/server-methods/board.runtime-boundaries.test.ts",
   "src/gateway/server-methods/chat.reset-visible-yield.test.ts",
   "src/gateway/server-methods/environments.pairing-snapshot.test.ts",
-  // Status uses the host-owned shared SQLite broker.
   "src/gateway/server-methods/health.owner-routing.test.ts",
   "src/gateway/server-methods/sessions.send-yield-resume.test.ts",
   "src/gateway/server-methods/system-agent-nested-inference.integration.test.ts",
@@ -690,33 +683,27 @@ export const gatewayMethodsIsolatedTestFiles = [
   "src/gateway/server-methods/users-role.worker.test.ts",
   "src/gateway/server-methods/usage.test.ts",
   "src/gateway/server-methods/usage.sessions-usage.test.ts",
+  "src/gateway/server-methods/usage.row-attribution.test.ts",
 ];
 
 export const gatewayMethodsTestInclude = [
   "src/gateway/server-methods/**/*.test.ts",
   ...gatewayPluginTestFiles,
 ];
-// Gateway server tests that need private process state or a private module graph.
 export const gatewayServerIsolatedTestFiles = [
-  // Real Gateway startup requires the host-owned shared-state broker.
+  "src/gateway/control-ui-session-pr-prepared-read.retention.test.ts",
   "src/gateway/operator-admission.table.test.ts",
   "src/gateway/cli-context-usage.gateway.integration.test.ts",
-  // Real provider and subagent lifecycle registrations must survive the whole scenario.
   "src/gateway/gateway.prompt-cache.test.ts",
   "src/gateway/gateway-plugin-notice.prompt-cache.test.ts",
   "src/gateway/server.subagent-prompt-recent.gateway.test.ts",
-  // Native provider imports must not retain a previous file's retired shared-state owner.
   "src/gateway/setup-inference.first-signin.integration.test.ts",
   "test/plugins/deep-research-recovery.gateway.test.ts",
-  // Sibling threads can fork and retain listener sockets until exec on Linux.
   "src/gateway/server/plugin-legacy-listeners.test.ts",
-  // Native source captures must not retain this fixture's forbidden process constructors.
   "src/gateway/server-startup-post-attach.test.ts",
   "src/gateway/server.agent-artifact-apis.test.ts",
-  // Exercise real config publication without neighboring Gateway module mocks.
   "src/gateway/server.agents.config-readiness.test.ts",
   "src/gateway/server-worker-environment-startup.state.test.ts",
-  // A failed native close permanently fences this process's metadata owner.
   "src/gateway/server-close.agent-databases.test.ts",
   "src/gateway/server-close.supervisor-failure.test.ts",
   "src/gateway/server-close.placement.test.ts",
@@ -735,7 +722,6 @@ export const gatewayServerIsolatedTestFiles = [
   "src/gateway/server.chat-queued-followup-operator-authority.product.test.ts",
   "src/gateway/server-chat.retired-projection.test.ts",
   "src/gateway/server-plugin-subagent-runtime.overrides.test.ts",
-  // Loads the real plugin runtime that neighboring server tests replace with mocks.
   "src/gateway/server.feature-session-actions.test.ts",
   "src/gateway/server.chat-cli-auth.test.ts",
   "src/gateway/server.chat-recovered-output.test.ts",
@@ -783,6 +769,19 @@ export const gatewayCoreTestExclude = [
 export const gatewayServerExcludedTestFiles = [
   "src/gateway/gateway.test.ts",
   ...cliProcessTestFiles.filter((file) => file.startsWith("src/gateway/")),
+];
+
+export const gatewayServerTestInclude = [
+  "src/gateway/**/*server*.test.ts",
+  ...gatewayServerBackedHttpTestFiles,
+];
+
+export const gatewayServerTestExclude = [
+  ...databaseWorkerCoreTestFiles,
+  ...gatewayDatabaseWorkerTestFiles,
+  "src/gateway/server-methods/**/*.test.ts",
+  ...gatewayServerExcludedTestFiles,
+  ...gatewayServerIsolatedTestFiles,
 ];
 
 const gatewayServerBackedHttpTestFileSet = new Set(gatewayServerBackedHttpTestFiles);

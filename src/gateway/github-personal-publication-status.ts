@@ -49,7 +49,6 @@ export async function preparePersonalRepositoryPublicationStatus(requestId: stri
   };
 }
 
-/** Source owners supply liveness; personal status never grants execution authority. */
 export async function presentPersonalGitHubPublicationStatusAsync(
   receipt: PersonalPublicationReceipt,
   action: PersonalGitHubAction,
@@ -134,12 +133,10 @@ export async function presentPersonalGitHubPublicationStatusAsync(
         !row.repository ||
         !row.base_branch ||
         !row.source_head_commit ||
-        !row.source_index_tree ||
         !row.workspace_tree))
   ) {
     return { result, confirmation: null };
   }
-  // Worktree fields are non-null; repository fields passed the guard above.
   return {
     result,
     confirmation: {
@@ -151,7 +148,6 @@ export async function presentPersonalGitHubPublicationStatusAsync(
       branch: row.branch,
       baseBranch: row.base_branch!,
       sourceHeadCommit: row.source_head_commit!,
-      sourceIndexTree: row.source_index_tree!,
       workspaceTree: row.workspace_tree!,
     },
   };

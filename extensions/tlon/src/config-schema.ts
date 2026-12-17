@@ -2,7 +2,7 @@ import {
   ChannelImplicitMentionsSchema,
   buildChannelConfigSchema,
 } from "openclaw/plugin-sdk/channel-config-schema";
-import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-core";
+import { createChannelConfigUiHints } from "openclaw/plugin-sdk/channel-config-ui-hints";
 import { z } from "zod";
 import { TLON_CLUB_ID_RE } from "./targets.js";
 
@@ -54,9 +54,9 @@ const tlonCommonConfigFields = {
   responsePrefix: z.string().optional(),
   requireMentionInBotThreads: z.boolean().optional(),
   implicitMentions: ChannelImplicitMentionsSchema.optional(),
-  autoAcceptDmInvites: z.boolean().optional(), // Auto-accept DMs from ships in dmAllowlist
+  autoAcceptDmInvites: z.boolean().optional(),
   autoAcceptGroupInvites: z.boolean().optional(),
-  ownerShip: ShipSchema.optional(), // Ship that receives approval requests and can approve/deny
+  ownerShip: ShipSchema.optional(),
 } satisfies z.ZodRawShape;
 
 const TlonAccountSchema = z.object({

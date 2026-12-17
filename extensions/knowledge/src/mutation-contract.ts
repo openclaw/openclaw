@@ -104,7 +104,6 @@ const CreateClaim = Type.Object(
   },
   { additionalProperties: false },
 );
-// Remove Optional markers inherited from the portable (multi-kind) envelope.
 export const ClaimInput = CreateClaim;
 export type ClaimInput = Static<typeof ClaimInput>;
 export const RelationshipInput = Type.Object(
@@ -118,7 +117,6 @@ export const RelationshipInput = Type.Object(
   { additionalProperties: false },
 );
 export type RelationshipInput = Static<typeof RelationshipInput>;
-/** Lifecycle changes are explicit, revision-fenced operations, not editable fields. */
 const target = {
   requestId,
   id,
@@ -346,8 +344,22 @@ const ClaimDateChange = Type.Object(
   },
   { additionalProperties: false },
 );
-export type ClaimDateWrite = Omit<Static<typeof ClaimDateChange>, "kind"> &
-  Pick<ClaimInput, "requestId" | "expectedOntologyFingerprint" | "expectedVaultId">;
+export const ClaimUserExcerpt = Type.String({ minLength: 1, maxLength: 500, pattern: "\\S" });
+const ClaimUserStatement = Type.Object(
+  {
+    kind: Type.Literal("claim"),
+    userExcerpt: ClaimUserExcerpt,
+  },
+  { additionalProperties: false },
+);
+type ClaimWriteFences = Pick<
+  ClaimInput,
+  "requestId" | "expectedOntologyFingerprint" | "expectedVaultId"
+>;
+type ClaimDateWrite = Omit<Static<typeof ClaimDateChange>, "kind"> & ClaimWriteFences;
+export type ClaimCorrectionWrite =
+  | ClaimDateWrite
+  | (Omit<Static<typeof ClaimUserStatement>, "kind"> & ClaimWriteFences);
 const correctFields = {
   ...target,
   expectedOntologyFingerprint: common.expectedOntologyFingerprint,
@@ -355,27 +367,34 @@ const correctFields = {
 export const CorrectInput = Type.Object(
   {
     ...correctFields,
-    replacement: Type.Union([replacements.claim, replacements.relationship, ClaimDateChange]),
+    replacement: Type.Union([
+      replacements.claim,
+      replacements.relationship,
+      ClaimDateChange,
+      ClaimUserStatement,
+    ]),
   },
   { additionalProperties: false },
 );
-/** The tool schema names the replacement shape instead of repeating both write inputs; correct() validates CorrectInput. */
 export const CorrectToolInput = Type.Object(
   {
     ...correctFields,
     requestId: requiredMutationRequestId,
     replacement: Type.Object(
-      { kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]) },
+      {
+        kind: Type.Union([Type.Literal("claim"), Type.Literal("relationship")]),
+        userExcerpt: Type.Optional(ClaimUserStatement.properties.userExcerpt),
+      },
       {
         additionalProperties: true,
         description:
-          'Date only: {kind:"claim",occurred_at}. Other claim: {kind:"claim",title,body,claim_kind,assertion_origin,attribution,evidence}; preserve applicable entities. Relationship: use its create fields. No inner fences.',
+          'Current user statement: {kind:"claim",userExcerpt}. Date only: {kind:"claim",occurred_at}. Other claim: {kind:"claim",title,body,claim_kind,assertion_origin,attribution,evidence}; preserve applicable entities. Relationship: use its create fields. No inner fences.',
       },
     ),
   },
   { additionalProperties: false },
 );
-/** Validation failures for a correction, checking the replacement against its own kind. */
+export type CorrectToolInput = Static<typeof CorrectToolInput>;
 export function correctInputErrors(input: unknown): string[] {
   const replacement = isObject(input) ? input.replacement : undefined;
   const kind = isObject(replacement) ? replacement.kind : undefined;
@@ -383,13 +402,15 @@ export function correctInputErrors(input: unknown): string[] {
     ...schemaErrors(CorrectToolInput, input),
     ...(kind === "claim" || kind === "relationship"
       ? schemaErrors(
-          kind === "claim" &&
-            isObject(replacement) &&
-            "occurred_at" in replacement &&
-            !("body" in replacement) &&
-            !("title" in replacement)
-            ? ClaimDateChange
-            : replacements[kind],
+          kind === "claim" && isObject(replacement) && "userExcerpt" in replacement
+            ? ClaimUserStatement
+            : kind === "claim" &&
+                isObject(replacement) &&
+                "occurred_at" in replacement &&
+                !("body" in replacement) &&
+                !("title" in replacement)
+              ? ClaimDateChange
+              : replacements[kind],
           replacement,
           "/replacement",
         )

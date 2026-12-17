@@ -571,8 +571,6 @@ describe("candidate-owned publish consumer chain", () => {
     },
   );
 
-  // Fast-tracked betas publish from build-only or failed FRV evidence. Stable promotion
-  // must still find a passing stable-profile FRV for the beta it reuses.
   it.each(["build-only", "failed", "beta-profile"] as const)(
     "refuses beta-to-stable promotion from %s beta evidence",
     async (fault) => {
@@ -717,7 +715,6 @@ describe("candidate-owned publish consumer chain", () => {
       runUrl: root.parent.html_url,
       sourceManifest: root.manifest,
     };
-    // Use the producer boundary: its normalized reuse payload owns digest order.
     Object.assign(
       current.plan,
       buildReleaseExecutionPlanArtifact({ ...current.plan, expected: current.plan }),
@@ -726,7 +723,6 @@ describe("candidate-owned publish consumer chain", () => {
     expect(validateReleaseExecutionPlanArtifact(restored).sha256).toBe(current.plan.sha256);
     current.manifest.executionPlanSha256 = current.plan.sha256;
     if (promotion) {
-      // Exercise the real manifest producer before authenticating its output.
       Object.assign(
         current.manifest,
         buildReleaseValidationManifest({
@@ -945,7 +941,6 @@ describe("candidate-owned publish consumer chain", () => {
             authorityRefreshes += 1;
             const result = f.client.revalidateQualificationAdmissionAuthority(authority);
             if (failure === "revoked after wait" && authorityRefreshes === 1) {
-              // The import/consumer handoff yields after the initial refresh.
               queueMicrotask(() => {
                 f.admission.authority.permission = "read";
               });

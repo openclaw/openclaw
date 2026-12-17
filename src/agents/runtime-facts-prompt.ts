@@ -1,4 +1,3 @@
-/** Compact current-turn snapshots; instructions belong in the stable system prompt. */
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { PersistedUserTurnMessage } from "../sessions/user-turn-input.types.js";
@@ -23,17 +22,16 @@ import {
   buildActiveSubagentRuntimeContext,
   SUBAGENT_SNAPSHOT_HEADINGS,
 } from "./subagents/registry/subagent-active-context.js";
+import { TURN_ENVIRONMENT_HEADING } from "./system-prompt-runtime.js";
 import { NO_RUN_GRANTED_TOOLS, RUN_GRANTED_TOOLS_HEADING } from "./tool-search-directory.js";
 import { WATCHED_SESSIONS_HEADING } from "./watched-sessions-prompt.js";
 
 type Snapshot = {
   kind: RuntimeContextFragment["kind"];
   headings: readonly string[];
-  /** What a conversation that carries no copy already knows; undefined sends the snapshot. */
   absent?: string;
 };
 const data = (...headings: string[]): Snapshot => ({ kind: "conversation-data", headings });
-// One entry per snapshot; a snapshot's first line is one of its entry's headings.
 const SNAPSHOTS: readonly Snapshot[] = [
   data(APPROVED_EXECUTABLES_HEADING),
   data(EXEC_SESSIONS_HEADING),
@@ -41,12 +39,12 @@ const SNAPSHOTS: readonly Snapshot[] = [
   data(MEDIA_TASKS_HEADING),
   data(TEMPORAL_CONTEXT_HEADING),
   data(WATCHED_SESSIONS_HEADING),
-  // No copy means no grant, so only a new grant or a revocation is sent.
   {
     kind: "runtime-instruction",
     headings: [RUN_GRANTED_TOOLS_HEADING],
     absent: NO_RUN_GRANTED_TOOLS,
   },
+  { kind: "runtime-instruction", headings: [TURN_ENVIRONMENT_HEADING] },
 ];
 
 function snapshotSlot({ kind, text }: RuntimeContextFragment): number {
@@ -56,18 +54,11 @@ function snapshotSlot({ kind, text }: RuntimeContextFragment): number {
   );
 }
 
-/**
- * Returns a filter that drops each snapshot identical to the latest copy `sentHistory`, the
- * earlier carriers this request sends, already holds. A snapshot the request does not carry (new
- * session or compacted away) is sent in full, its empty form included,
- * unless its entry says what the missing copy means.
- */
 export function omitCarriedSnapshots(
   sentHistory: readonly unknown[],
 ): (fragments: readonly RuntimeContextFragment[]) => RuntimeContextFragment[] {
   const sent = new Map<number, string>();
   for (const message of sentHistory.toReversed()) {
-    // Shipped turn-scoped system updates can be cleared by later user-role input.
     if (
       getOpenClawSystemUpdateKind(message) === "runtime-context" &&
       asOptionalRecord(asOptionalRecord(message)?.details)?.turnScoped === true
@@ -88,7 +79,6 @@ export function omitCarriedSnapshots(
     });
 }
 
-/** Builds this turn's state snapshots; the caller drops copies the request already carries. */
 export async function buildRuntimeFactsContext(
   params: Omit<ExecutionHostRuntimeFactsParams, "includeEmptySnapshots"> & {
     cfg: OpenClawConfig;

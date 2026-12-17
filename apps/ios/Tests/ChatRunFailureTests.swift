@@ -1,0 +1,157 @@
+import Foundation
+import SwiftUI
+import UIKit
+import XCTest
+@testable import OpenClaw
+@testable import OpenClawChatUI
+
+@MainActor
+final class ChatRunFailureTests: XCTestCase {
+    func testConsecutiveFailuresKeepPartialReplyAndNextTurn() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"assistant","content":"Partial reply"},
+          {"role":"custom","customType":"run-failed-before-reply","content":"Timeout one",
+           "openclawRunError":{"runId":"a","summary":"Timeout one"}},
+          {"role":"custom","customType":"run-failed-before-reply","content":"Timeout two",
+           "openclawRunError":{"runId":"b","summary":"Timeout two"}},
+          {"role":"user","content":"Next question"},
+          {"role":"custom","customType":"run-failed-before-reply","content":"Sign-in failed",
+           "openclawRunError":{"runId":"c","summary":"Sign-in failed",
+                               "cause":{"provider":"anthropic","failoverReason":"auth"}}}
+        ]
+        """#.utf8))
+        let cached = try JSONDecoder().decode([OpenClawChatMessage].self, from: JSONEncoder().encode(history))
+        model.replaceMessages(cached)
+        let transcript = ChatTranscriptPresentation.Inputs(
+            model.transcriptMessages,
+            model: model,
+            displayOptions: .assistantTrace,
+            searchActive: false,
+            collapsesWork: true,
+            streamingTextRunID: nil).project()
+        XCTAssertEqual(transcript.rows.compactMap { $0.workMessage?.rawText }, ["Partial reply", "Next question"])
+        XCTAssertEqual(transcript.inspectionRows.count, history.count)
+        let signIn = try XCTUnwrap(model.replyFailure)
+        XCTAssertEqual(signIn.summaries, ["Sign-in failed"])
+        XCTAssertTrue(signIn.needsSignIn)
+        model.resolveSignInFailure(provider: "other")
+        XCTAssertNotNil(model.replyFailure)
+        model.resolveSignInFailure(provider: "anthropic")
+        XCTAssertNil(model.replyFailure)
+        model.replaceMessages(Array(cached.prefix(3)))
+        XCTAssertEqual(model.replyFailure?.summaries, ["Timeout one", "Timeout two"])
+        model.replaceMessages(Array(cached.prefix(4)))
+        XCTAssertNil(model.replyFailure)
+    }
+
+    func testReplayedReceiptIsNotAnotherTryAndTextIsNotACause() throws {
+        let rows = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [
+          {"role":"custom","customType":"run-failed-before-reply","content":"Sign in",
+           "openclawRunError":{"runId":"a","summary":"Sign in"}},
+          {"role":"custom","customType":"run-failed-before-reply","content":"Sign in",
+           "openclawRunError":{"runId":"a","summary":"Sign in"}},
+          {"role":"custom","customType":"run-failed-before-reply","content":"Legacy notice",
+           "openclawRunError":{"runId":" ","summary":"Sign in"}},
+          {"role":"assistant","content":"Answer","openclawRunError":{"runId":"b","summary":"Sign in"}}
+        ]
+        """#.utf8))
+        let failure = try XCTUnwrap(ChatRunFailure(Array(rows.prefix(2))))
+        XCTAssertEqual(failure.summaries, ["Sign in"])
+        XCTAssertFalse(failure.needsSignIn)
+        XCTAssertNil(ChatRunFailure(rows))
+        XCTAssertTrue(OpenClawChatDisplayOptions.assistantTrace.isMessageVisible(rows[2], activeRunIDs: []))
+        XCTAssertTrue(OpenClawChatDisplayOptions.assistantTrace.isMessageVisible(rows[3], activeRunIDs: []))
+    }
+
+    func testSecondModelChangeDoesNotRestoreResolvedFailure() async throws {
+        let transport = LocalFixtureChatTransport(fixture: .appScreenshots)
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        model.healthOK = true
+        await model.fetchSessions(limit: 1)
+        await model.fetchModels()
+        await model.loadComposerCapabilities()
+        let current = try XCTUnwrap(model.modelChoices.first { model.isCurrentPickerModel($0) })
+        let other = try XCTUnwrap(model.modelChoices.first { $0.selectionID != current.selectionID })
+        let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"custom","customType":"run-failed-before-reply","content":"Limit reached",
+          "openclawRunError":{"runId":"limit","summary":"Limit reached",
+                              "cause":{"provider":"openai","failoverReason":"rate_limit"}}}]
+        """#.utf8))
+        model.replaceMessages(history)
+        XCTAssertNotNil(model.replyFailure)
+        for choice in [other, current] {
+            model.selectModel(choice.selectionID)
+            await model.waitForPendingSessionSettings(for: model.currentModelPatchTarget())
+            XCTAssertEqual(model.modelSelectionID, choice.selectionID)
+            XCTAssertNil(model.replyFailure)
+        }
+    }
+
+    func testTerminalErrorPreservesRecoveryOnlyForMatchingReceipt() throws {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        let history = try JSONDecoder().decode([OpenClawChatMessage].self, from: Data(#"""
+        [{"role":"custom","customType":"run-failed-before-reply","content":"Sign-in failed",
+          "openclawRunError":{"runId":"first","summary":"Sign-in failed",
+                              "cause":{"provider":"anthropic","failoverReason":"auth"}}}]
+        """#.utf8))
+        model.adoptRun(runId: "first", bufferedText: "")
+        model.replaceMessages(history)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let window = UIWindow(windowScene: scene)
+        let host = UIHostingController(rootView: ChatStatusStripView(viewModel: model, spaceBelow: 0))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        host.view.layoutIfNeeded()
+        let recovery = try XCTUnwrap(model.statusStrip.current)
+        XCTAssertNotNil(recovery.action)
+        XCTAssertEqual(recovery.text, model.replyFailure?.title)
+        model.handleTransportEvent(.chat(.init(
+            runId: "first", sessionKey: "main", state: "error", message: nil, errorMessage: nil)))
+        XCTAssertEqual(model.statusStrip.current, recovery)
+        model.adoptRun(runId: "second", bufferedText: "")
+        model.handleTransportEvent(.chat(.init(
+            runId: "second", sessionKey: "main", state: "error", message: nil, errorMessage: nil)))
+        let fallback = try XCTUnwrap(model.statusStrip.current)
+        XCTAssertNil(fallback.action)
+        XCTAssertNil(model.replyFailure)
+        let next = OpenClawChatMessage(role: "user", content: [.init(type: "text", text: "Next")], timestamp: 2)
+        model.replaceMessages([next])
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(model.statusStrip.current, fallback)
+    }
+
+    func testFailedReplyYieldsToModelSignInAndClearsOnSend() {
+        let model = OpenClawChatViewModel(
+            sessionKey: "main",
+            transport: LocalFixtureChatTransport(fixture: .appScreenshots))
+        defer { model.detachTransport() }
+        model.adoptRun(runId: "failed", bufferedText: "")
+        model.handleTransportEvent(.chat(.init(
+            runId: "failed", sessionKey: "main", state: "error", message: nil, errorMessage: nil)))
+        XCTAssertNil(model.errorText)
+        XCTAssertEqual(model.statusStrip.current?.id, ChatRunFailure.stripID)
+        model.statusStrip.post(OpenClawChatStatus(
+            id: ChatModelSignInStrip.id,
+            priority: OpenClawChatStatusPriority.modelSignIn,
+            text: "Sign in",
+            tone: .error,
+            scope: .app))
+        XCTAssertEqual(model.statusStrip.current?.id, ChatModelSignInStrip.id)
+        model.statusStrip.didSend()
+        model.statusStrip.clear(ChatModelSignInStrip.id)
+        XCTAssertNil(model.statusStrip.current)
+    }
+}

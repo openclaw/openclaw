@@ -61,9 +61,6 @@ export function planTestboxAdmission(
     throw new Error("Testbox workflow creation time is invalid.");
   }
   assertFreshTestboxAdmission(expiresAt, now);
-  // The shared finite namespace is enforced atomically by GitHub concurrency.
-  // Do not include a workflow, branch, actor, or runner in this group name.
-  // High-memory work shares four of the global slots, never a separate pool.
   const slots = profile === "check-memory" ? HIGH_MEMORY_LEASES : CONCURRENT_LEASES;
   const slot = createHash("sha256").update(id).digest().readUInt32BE(0) % slots;
   return {
@@ -82,7 +79,6 @@ export function boundedTestboxIdleMinutes(value) {
   return Math.min(minutes, MAX_IDLE_MINUTES);
 }
 
-// Admission checks out only this script, so error handling must stay self-contained.
 /** @param {Response} response */
 async function githubAdmissionFailure(response) {
   const details = [];
@@ -119,8 +115,6 @@ async function githubAdmissionFailure(response) {
     details.push(`x-ratelimit-resource=${resource}`);
   }
 
-  // Never print response text or parser/stream errors: even an error can echo secrets.
-  // The fetch signal retains the existing 15-second deadline while reading this body.
   let message;
   let body = "empty";
   const reader = response.body?.getReader();
@@ -153,7 +147,6 @@ async function githubAdmissionFailure(response) {
         body = "unreadable";
       }
     } finally {
-      // Cancellation must not delay the diagnostic if the peer is still streaming.
       void reader.cancel().catch(() => undefined);
     }
   }
@@ -186,7 +179,6 @@ async function githubAdmissionFailure(response) {
 
 async function main() {
   if (process.argv[2] === "configure") {
-    // The workflow checks queue age before checkout; admitted work keeps its lease.
     const path = "/tmp/.testbox/idle_timeout";
     const idle = boundedTestboxIdleMinutes(fs.readFileSync(path, "utf8"));
     fs.writeFileSync(path, `${idle}\n`);

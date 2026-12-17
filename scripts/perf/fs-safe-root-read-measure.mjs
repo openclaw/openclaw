@@ -1,11 +1,3 @@
-/**
- * Root traversal/read census, CPU, allocation and injected filesystem latency.
- * node --expose-gc scripts/perf/fs-safe-root-read-measure.mjs --fixture <synthetic-dir>
- * --fixture-files 62000 populates 1.116 GB; later passes reuse it. Run five serial
- * A1/B/A2 passes with --package-root selecting each built fs-safe source.
- * --delay-ms 100 delays the first target lstat (sync or async) in each operation.
- * --allocations samples V8 allocations separately from ordinary timings.
- */
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import fsp from "node:fs/promises";

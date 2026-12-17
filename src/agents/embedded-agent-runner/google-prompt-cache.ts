@@ -38,8 +38,6 @@ import {
 } from "./prompt-cache-retention.js";
 
 const GOOGLE_PROMPT_CACHE_CUSTOM_TYPE = "openclaw.google-prompt-cache";
-// CachedContent metadata responses are tiny (name + expireTime); cap the read so
-// a buggy/hostile Google endpoint cannot stream an unbounded body into memory.
 const GOOGLE_PROMPT_CACHE_RESPONSE_MAX_BYTES = 1024 * 1024;
 const GOOGLE_PROMPT_CACHE_RETRY_BACKOFF_MS = 10 * 60_000;
 const GOOGLE_PROMPT_CACHE_SHORT_REFRESH_WINDOW_MS = 30_000;
@@ -145,7 +143,6 @@ async function appendGooglePromptCacheEntry(
     if (err instanceof SessionTranscriptWriterClaimReboundError) {
       throw err;
     }
-    // ignore persistence failures
   }
 }
 
@@ -400,7 +397,6 @@ export async function prepareGooglePromptCacheStreamFn(
           ...result,
         });
       } else if (!reusableCachedContent) {
-        // Failed refreshes keep their still-valid resource; only creation failures back off.
         await appendGooglePromptCacheEntry(sessionManager, {
           status: "failed",
           ...entryMetadata,
@@ -426,12 +422,8 @@ export async function prepareGooglePromptCacheStreamFn(
         ...context,
         systemPrompt: undefined,
       },
-      // A provider cache resource belongs to its credential scope; inference
-      // must not rotate to another project's API key while referencing it.
       { ...options, headers },
       (payload) => {
-        // Retain canonical schemas for argument decoding and replay, but the
-        // cache resource owns their wire declarations and calling config.
         delete payload.tools;
         delete payload.toolConfig;
         payload.cachedContent = cachedContent;

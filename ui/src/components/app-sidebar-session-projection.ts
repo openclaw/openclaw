@@ -3,7 +3,6 @@ import type { ControlUiNavigationItem } from "../../../src/plugin-sdk/control-ui
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
 import type { ApplicationContext } from "../app/context.ts";
 import type { PresencePayload } from "../app/user-profile.ts";
-import { rosterActivityStore } from "../lib/agents/roster-activity-store.ts";
 import type { SessionOwnerOption } from "../lib/session-owner.ts";
 import {
   groupSidebarSessionRows,
@@ -47,9 +46,6 @@ const windowKeys = [
   "ownerFilter",
   "ownerFilterId",
 ] as const;
-// Ambient subtitle sources (observer digest, narration, work path) race at
-// event rate; without a floor the line swaps A->B->A within a second. Matches
-// the narration throttle so replacement cadence stays consistent.
 const SIDEBAR_SUBTITLE_MIN_DISPLAY_MS = 2_000;
 
 type SidebarSubtitleParams = Parameters<typeof resolveSidebarSessionSubtitle>[0];
@@ -58,10 +54,8 @@ type SidebarSubtitleValue = ReturnType<typeof resolveSidebarSessionSubtitle>;
 type SidebarProjectionInput = {
   rows: SidebarRecentSession[];
   selectedSessionKey: string | null;
-  /** Catalog references share disclosure lifetime, not canonical grouping. */
   referencedRows?: readonly SidebarRecentSession[];
   sections?: SidebarSessionSection<SidebarRecentSession>[];
-  /** Personal pins render in the Pinned section above these sections, never twice. */
   pinnedKeys?: ReadonlySet<string>;
   personalPins?: readonly SidebarRecentSession[];
   pinTime?: number;
@@ -73,10 +67,8 @@ type SidebarProjectionInput = {
   sectionOrder?: readonly string[];
   collapsedSections: ReadonlySet<string>;
   emptyGroupsMode: SidebarEmptyGroupsMode;
-  /** Empty Other still renders as a target for rows that can arrive or be dropped there. */
   showEmptyOther: boolean;
   draggingPinToOther: boolean;
-  /** "owner" selects exactly one owner; "involvingMe" can span several. */
   ownerFilter: "owner" | "involvingMe" | null;
   ownerFilterId?: string | null;
   roster?: SessionsListResult | null;
@@ -86,7 +78,6 @@ type SidebarProjectionInput = {
   agentId: string;
   connectionIdentity: object | null;
   listSource: object | null;
-  /** False while rows are only route placeholders, before the session list arrives. */
   listLoaded: boolean;
   subtitle: {
     sidebarLiveActivity: boolean;
@@ -103,7 +94,6 @@ export type SidebarVisibleSections = {
     visibleLimit: number;
     collapsedVisibleRowCount: number;
     renderHeader: boolean;
-    /** Only the native, ungrouped Other section reveals held rows on scroll. */
     continuesOnScroll?: boolean;
   })[];
   visibleRows: SidebarRecentSession[];
@@ -161,7 +151,6 @@ function sameVisibleRows(a: readonly SidebarRecentSession[], b: readonly Sidebar
 
 export class SidebarSessionProjection {
   private readonly mainRowMemo = new SidebarProjectionMemo<GatewaySessionRow | null>();
-  // Record frame admission only; owner.updated can precede child DOM bindings.
   #publishedSessionPresentation: readonly unknown[] | undefined;
   readonly #helloPresentation = new SidebarProjectionMemo<unknown>();
   readonly #pluginPresentation = new SidebarProjectionMemo<string>();
@@ -184,6 +173,10 @@ export class SidebarSessionProjection {
     };
   }
 
+  mountedCatalogRows(rows: ReadonlyMap<string, SidebarRecentSession>) {
+    return Array.from(this.#mountedCatalogRows, ({ key }) => rows.get(key));
+  }
+
   shouldPublishSessionData(
     host: SidebarPresentationHost,
     readers: SidebarPresentationReaders,
@@ -191,7 +184,6 @@ export class SidebarSessionProjection {
     const data = host.sessionData;
     const context = host.sessionDataContext;
     const zone = host.reconciledSidebarZone();
-    // Rail-only descriptors still need to repaint outside list selection.
     const railRows = zone.entries.flatMap((entry) => {
       const row =
         entry.type === "session" && entry.rail ? zone.sessionRows.get(entry.key) : undefined;
@@ -206,7 +198,7 @@ export class SidebarSessionProjection {
       sessionsVisible && host.sidebarAgentsMode === "roster" ? host.rosterSessionSource : null;
     const rosterSnapshot =
       sessionsVisible && host.sidebarAgentsMode === "roster" && host.sessionDataContext
-        ? rosterActivityStore(host.sessionDataContext).snapshot
+        ? host.sessionData.rosterSnapshot
         : null;
     const catalogs = host.sessionCatalogRowsVisible ? readers.catalogs() : null;
     const tree = sessionsVisible ? readers.tree() : [];
@@ -219,7 +211,6 @@ export class SidebarSessionProjection {
     const presentation = [
       host.navigationView,
       railRows.map(({ children: _children, ...row }) => row),
-      // A collapsed Pinned header still publishes its count when no selected row changes.
       sessionsVisible &&
         host.collapsedSessionSections.has("pinned") &&
         sidebarPinnedSessionRows(zone, context?.sessions.archiveVisibility, host.gatewayPinTime)
@@ -227,7 +218,6 @@ export class SidebarSessionProjection {
       host.connected,
       this.#helloPresentation.readRevision(
         () => [context?.gateway.snapshot.hello, context?.gateway.snapshot.pluginCapabilities],
-        // Capability refreshes replace hello's fields while retaining its handshake identity.
         () => context?.gateway.snapshot.hello && { ...context.gateway.snapshot.hello },
         sameSidebarPresentation,
       ),
@@ -243,7 +233,6 @@ export class SidebarSessionProjection {
       host.sessionDataContext?.plugins.registryStatus,
       this.#pluginPresentation.readRevision(
         () => [context?.plugins, context?.plugins.revision],
-        // Plugins may mutate registered values before invalidate(); retain that public boundary.
         () => JSON.stringify(host.pluginNavigation().map(({ key, value }) => [key, value])),
       ),
       Boolean(replacement),
@@ -256,13 +245,16 @@ export class SidebarSessionProjection {
         this.#rosterPresentation.readRevision(
           () => [rosterSnapshot.cards],
           () =>
-            rosterSnapshot.cards.map(({ id, name, avatar, textAvatar, assistantPreview }) => [
-              id,
-              name,
-              avatar,
-              textAvatar,
-              assistantPreview,
-            ]),
+            rosterSnapshot.cards.map(
+              ({ id, name, avatar, textAvatar, activeNow, assistantPreview }) => [
+                id,
+                name,
+                avatar,
+                textAvatar,
+                activeNow,
+                assistantPreview,
+              ],
+            ),
           sameSidebarPresentation,
         ),
         rosterSnapshot.loading,
@@ -274,6 +266,7 @@ export class SidebarSessionProjection {
       data.sessionsLoading,
       data.sessionsStartupPending,
       data.sessionsResult?.hasMore,
+      data.rosterLoadFailed,
       data.sessionListError,
       data.sessionCatalogRefreshStatus,
       data.loadingMoreSessionCatalogIds,
@@ -281,7 +274,6 @@ export class SidebarSessionProjection {
       catalogs &&
         this.#catalogPresentation.readRevision(
           () => [
-            // Catalog and prepared-row owners already track roster and session revisions.
             catalogs,
             host.catalogSessionRows(),
             this.#mountedCatalogRevision,
@@ -302,8 +294,7 @@ export class SidebarSessionProjection {
                   projectedRowsByKey,
                 ),
               ),
-              // Explicit disclosure actions invalidate directly; compare prepared facts here.
-              Array.from(this.#mountedCatalogRows, ({ key }) => projectedRowsByKey.get(key)),
+              this.mountedCatalogRows(projectedRowsByKey),
               areSessionCatalogsSettled(data),
               data.visibleSessionLimits,
             ];
@@ -389,6 +380,12 @@ export class SidebarSessionProjection {
     const pending = [...rows];
     for (const session of pending) {
       pending.push(...session.children);
+      // A pin's own membership loads while collapsed; nested lookups wait for expansion.
+      for (const key of session.involvementParentKeys ?? []) {
+        if (key === session.key || host.isSessionChildrenExpanded(session)) {
+          revalidating.add(key);
+        }
+      }
       if (
         session.childLoadParentKeys?.length &&
         (session.visuallyActive || host.isSessionChildrenExpanded(session))
@@ -479,8 +476,6 @@ export class SidebarSessionProjection {
       this.createdOrderRevision += 1;
       this.revision += 1;
     }
-    // Paging gaps must retain their tie-break index; evict absent keys only
-    // when the sidebar-lifetime registry actually exceeds its memory bound.
     if (this.#observedOrder.size <= SIDEBAR_CREATED_ORDER_CAP) {
       return;
     }
@@ -516,7 +511,6 @@ export class SidebarSessionProjection {
   }
 
   project(input: SidebarProjectionInput): SidebarVisibleSections {
-    // Record the state published by this pass, including sticky membership and subtitles.
     this.revision += 1;
     this.subtitleDeadline = Infinity;
     const previous = this.#previousInput;
@@ -524,7 +518,6 @@ export class SidebarSessionProjection {
       previous !== null && previous[key] !== input[key];
     const scopeChanged =
       changed("agentId") || changed("connectionIdentity") || changed("listSource");
-    // The same group ID can mean a different set of rows after sorting or filtering.
     if (scopeChanged || windowKeys.some(changed)) {
       this.resetMembership();
     }
@@ -552,7 +545,6 @@ export class SidebarSessionProjection {
       pending.push(...session.children);
     }
     const pinnedKeys = input.pinnedKeys ?? new Set<string>();
-    // A filtered pin can briefly have no children while its Gateway membership arrives.
     const pinsSettled =
       input.listLoaded &&
       !input.referencedRows?.some((row) => row.loadingChildren && pinnedKeys.has(row.key));
@@ -583,26 +575,15 @@ export class SidebarSessionProjection {
       ).filter(
         (section) =>
           section.id !== "pinned" &&
-          // The one decision about which sections render: the renderer draws
-          // every returned section. Empty Coding never renders.
           (section.rows.length > 0 ||
             (section.id === "ungrouped" && input.draggingPinToOther) ||
             (section.id !== "work" &&
               (section.id !== "ungrouped" || input.showEmptyOther) &&
-              // Catalog rows have their own projection; these sections are placeholders.
               (!hideEmptyGroups || section.id.startsWith("catalog:")))),
       );
     const required = (row: SidebarRecentSession) =>
       row.active || row.containsActiveDescendant || row.pinned;
     this.#stickySections = new Map();
-    // A lone catch-all sits directly under the global Sessions toolbar. Empty
-    // custom/Groups sections remain targets.
-    // Headerless means no collapse control, so a stored ungrouped-collapsed
-    // preference is deliberately inert here; it re-applies once a peer returns.
-    // Flat mode ("none") holds every native row, so its "Other" label would
-    // lie; it stays headerless even beside catalog sections.
-    // With one owner selected, Person grouping yields that owner's section;
-    // its header repeats the owner filter, so its rows render inline.
     const soloOwnerSectionId =
       input.grouping === "person" && input.ownerFilter === "owner"
         ? sections.find((section) => section.id.startsWith("person:"))?.id
@@ -617,13 +598,13 @@ export class SidebarSessionProjection {
       const { initialLimit, key } = sidebarSessionPagination(grouping, section.id);
       const limit = input.visibleSessionLimits.get(key) ?? initialLimit;
       const visibleLimit = grouped ? Math.max(initialLimit, limit) : limit;
-      // Unlike an empty group, a collapsed one keeps its budget for reopening.
       const requiredRowCount = section.rows.filter(required).length;
       const totalRowCount = section.rows.length;
       const renderHeader =
-        !section.id.startsWith("agent:") &&
-        section.id !== soloOwnerSectionId &&
-        (section.id !== "ungrouped" || ungroupedHasPeerHeader);
+        section.id === "agent:multi" ||
+        (!section.id.startsWith("agent:") &&
+          section.id !== soloOwnerSectionId &&
+          (section.id !== "ungrouped" || ungroupedHasPeerHeader));
       const collapsed =
         (renderHeader || section.id.startsWith("agent:")) &&
         input.collapsedSections.has(section.id);
@@ -632,8 +613,6 @@ export class SidebarSessionProjection {
         const sticky = previousWindows.get(section.id);
         let optionalSlots = visibleLimit - requiredRowCount;
         let retainedSlots = visibleLimit;
-        // Keep one prior page through run-state and recency changes. An unbounded
-        // union eventually renders the entire roster without a Show more action.
         section.rows = section.rows.filter(
           (row) =>
             required(row) || optionalSlots-- > 0 || (sticky?.has(row.key) && retainedSlots-- > 0),
@@ -641,7 +620,6 @@ export class SidebarSessionProjection {
       }
       const visible = collapsed ? [] : section.rows;
       const flatOther = !input.sections && grouping === "none" && section.id === "ungrouped";
-      // Closing the flat list must not bring its older-page button into view.
       needsListButton &&= collapsed
         ? !flatOther || input.sortMode === "people"
         : visible.length === totalRowCount;
@@ -692,10 +670,6 @@ export class SidebarSessionProjection {
   }
 
   heldSubtitle(params: SidebarSubtitleParams): SidebarSubtitleValue | undefined {
-    // While a run is live the held value is the display: observeSubtitle
-    // refreshed it this update pass, applying the minimum-display floor.
-    // Tool identity and its prepared progress must advance together; the
-    // ambient narration hold must not pair a new glyph with an old tool label.
     const held =
       params.session.hasActiveRun && params.showPreview && !params.toolActivity
         ? this.#heldSubtitles.get(params.session.key)
@@ -727,15 +701,11 @@ export class SidebarSessionProjection {
       if (session.attention.kind === "question" || session.attention.kind === "error") {
         this.#heldSubtitles.delete(session.key);
       }
-      // Transient gaps between event updates keep the last shown line; the
-      // hold dies with the run (the hasActiveRun branch above).
       return;
     }
     const held = this.#heldSubtitles.get(session.key);
     const now = Date.now();
     const replacing = held !== undefined && held.value.subtitle !== value.subtitle;
-    // Attention, agent-declared status, and the queued explanation require
-    // action; they replace a held subtitle immediately.
     if (
       replacing &&
       now - held.shownAt < SIDEBAR_SUBTITLE_MIN_DISPLAY_MS &&

@@ -5,7 +5,6 @@ import { projectSessionActorContextMetadata } from "./session-actor-context-meta
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
 import { projectSessionTranscriptFacts } from "./session-transcript-projection-facts.js";
 
-/** Cold admission and changed context boundaries count once; ordinary appends carry deltas. */
 export function initializeSessionActorContextStats(
   database: OpenClawAgentDatabase,
   state: SessionActorStoredState,
@@ -29,7 +28,6 @@ export function initializeSessionActorContextStats(
     prior.rawSeq === version.rawSeq &&
     prior.updatedAt === version.updatedAt
   ) {
-    // Entry-only invalidation does not change totals for this freshly admitted transcript.
     state.transcript.contextStats = previous.transcript.contextStats;
     return;
   }
@@ -61,7 +59,5 @@ export function initializeSessionActorContextStats(
     if (result.kind === "value") {
       state.transcript.contextStats = result.value;
     }
-  } catch {
-    // Accounting is best effort; malformed context must not prevent unrelated actor operations.
-  }
+  } catch {}
 }

@@ -148,6 +148,8 @@ MCP bridge as `<server>__<tool>`, including when `tools.exec.host` is `"node"`.
 The Gateway owns the server connections, so Claude does not start duplicate
 stdio servers. Node execution does not change that mode's native Bash or user
 settings. See [CLI backend MCP overlays](/gateway/cli-backends#bundle-mcp-overlays).
+Native ACP chats, such as Antigravity, get the same tools inside the turn's
+`openclaw` server; see [OpenClaw tools in native chat](/tools/acp-agents-setup#openclaw-tools-in-native-chat).
 
 ## Interactive apps and plugin extensions
 
@@ -234,7 +236,7 @@ To sign out of a plugin-declared server, open the plugin's page and select **Acc
 
 A server that manages its own credentials, such as a local stdio server, can ask for a new sign-in through MCP URL-mode elicitation. OpenClaw declares URL mode on every connection. When a tool call, resource read, or prompt retrieval sends a URL request, or fails with a URL elicitation error (`-32042`), the owner sees a sign-in button for that address in a direct chat: **Sign in** on a card below the reply in the Control UI, with the destination domain shown on the card, or a `Connect <server>` button on the reply in other channels. OpenClaw never opens the address itself, and the address stays out of the model's text. The request is answered `cancel` at once because the button arrives with the reply. After signing in, ask again. Group chats and other senders get no button.
 
-With the [MCP Apps host](/cli/mcp/apps) enabled, a server can ask you to fill in a form while your agent calls a tool, reads a resource, or retrieves a prompt. Answer in the same chat to let the server continue. When you receive a form, the question card shows the server’s message above the fields so you can see what your answer applies to.
+With the [MCP Apps host](/cli/mcp/apps) enabled, a server can ask you to fill in a form while your agent calls a tool, reads a resource, or retrieves a prompt. Answer in the same chat to let the server continue. When you receive a form, the question card shows the server’s message above the fields so you can see what your answer applies to. When the built-in `openclaw` runtime runs the tool, a run started from a channel such as Telegram also gets the question in that chat: a form with one single-choice question shows a button for each choice where the channel supports buttons, and other forms arrive as text.
 
 ### Changes do not reach an active agent
 

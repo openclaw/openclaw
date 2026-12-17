@@ -105,8 +105,6 @@ export function createTelegramCallbackApprovalRuntime(params: {
 
   const clearTerminalApprovalButtons = async () => {
     try {
-      // First-answer-wins returns applied:false to losing surfaces. Their controls
-      // are stale too, so cleanup follows canonical terminal truth, not local authorship.
       await clearCallbackButtons();
     } catch (editErr) {
       const errStr = String(editErr);
@@ -130,7 +128,6 @@ export function createTelegramCallbackApprovalRuntime(params: {
       if (!alreadyTerminal) {
         logVerbose(`telegram: failed to render terminal approval receipt: ${errStr}`);
       }
-      // Preserve the terminal state even when Telegram no longer permits a text edit.
       await clearTerminalApprovalButtons();
       if (alreadyTerminal) {
         return;
@@ -230,7 +227,6 @@ export function createTelegramCallbackApprovalRuntime(params: {
         decision: approvalCallback.decision,
       };
       try {
-        // Legacy callbacks lack an owner. Probe only adapters this sender may use.
         await resolveApprovalOverGateway({
           cfg: runtimeCfg,
           approvalId: approvalCallback.approvalId,
@@ -354,7 +350,6 @@ export async function handleTelegramInteractiveCallback(params: {
   isGroup: boolean;
   isForum: boolean;
   storeAllowFrom: string[];
-  /** The pressing sender, admitted by the router and bound to the turn a submit starts. */
   channelIngress: TelegramChannelIngressResolver;
   actions: TelegramCallbackMessageActions;
   messageRuntime: TelegramCallbackMessageRuntime;
@@ -422,7 +417,6 @@ export async function handleTelegramInteractiveCallback(params: {
         participant?.settle(result);
         return result.kind;
       }
-      // The core session initializer owns conflict retries for this inbound path.
       throw new TelegramRetryableCallbackError(result.error);
     } catch (err) {
       participant?.settle({ kind: "failed-retryable", error: err });

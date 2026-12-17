@@ -46,8 +46,6 @@ export function resolveAnthropicMessagesMaxTokens(params: {
   if (params.modelMaxTokens !== undefined) {
     return undefined;
   }
-  // Anthropic requires max_tokens even when an optional custom-model row has no output cap.
-  // Use a conservative compatibility baseline; higher model limits require explicit metadata.
   const contextWindow = resolvePositiveAnthropicTokenLimit(params.modelContextWindow);
   return contextWindow === undefined
     ? ANTHROPIC_MESSAGES_DEFAULT_MAX_TOKENS
@@ -63,14 +61,12 @@ export function resolveAnthropicMessagesMaxTokens(params: {
 export function resolveAnthropicTransportOptions(
   model: Model<"anthropic-messages">,
   options: AnthropicTransportOptions | undefined,
-  apiKey: string,
+  apiKey?: string,
 ): AnthropicTransportOptions {
   const baseMaxTokens = resolveAnthropicMessagesMaxTokens({
     modelContextWindow: model.contextWindow,
     modelMaxTokens: model.maxTokens,
     requestedMaxTokens: options?.maxTokens,
-    // Claude 5 defaults thinking on; the clamped 32k baseline starves thinking
-    // plus response output, so these models keep their full catalog cap.
     useModelDefault: usesClaude5RequestContract(model),
   });
   if (baseMaxTokens === undefined) {
@@ -85,6 +81,9 @@ export function resolveAnthropicTransportOptions(
     signal: options?.signal,
     apiKey,
     cacheRetention: options?.cacheRetention,
+    ...(options?.cacheRetentionDefault !== undefined
+      ? { cacheRetentionDefault: options.cacheRetentionDefault }
+      : {}),
     ...(options?.cachePrewarm ? { cachePrewarm: true as const } : {}),
     sessionId: options?.sessionId,
     headers: options?.headers,
@@ -105,7 +104,6 @@ export function resolveAnthropicTransportOptions(
   return resolved;
 }
 
-/** Keep both entry points on one thinking mode while retaining their output-budget policies. */
 export function applyAnthropicThinkingOptions(
   model: Model<"anthropic-messages">,
   resolved: Pick<AnthropicOptions, "thinkingEnabled" | "thinkingBudgetTokens" | "effort"> & {
@@ -137,10 +135,7 @@ export function applyAnthropicThinkingOptions(
     managed && reasoning === "max" ? "high" : reasoning,
     options?.thinkingBudgets,
   );
-  // Sub-minimum budgets (< 1024) resolve to thinking disabled so downstream
-  // consumers (payload, replay, temperature, tool-choice) see consistent state.
   const thinkingEnabled = adjusted.thinkingBudget >= 1024;
-  // The standalone provider restores the original output cap when thinking cannot fit.
   if (managed || thinkingEnabled) {
     resolved.maxTokens = adjusted.maxTokens;
   }
@@ -149,16 +144,6 @@ export function applyAnthropicThinkingOptions(
   return reasoning;
 }
 
-/**
- * Largest completion a request may ask for once transport thinking options
- * apply, for callers that size the prompt before dispatch. Claude transports
- * (Anthropic Messages, Vertex, Bedrock, Bedrock Mantle) may add a thinking
- * budget to `maxTokens`, capped at the model's output limit; some add it even
- * for adaptive models, and their Claude detection is plugin-owned, so every
- * request on these APIs reserves the default budget for its level. Other
- * transports keep `maxTokens` as the total output limit. Over-reserving only
- * shrinks the prompt; it never overflows the window.
- */
 export function resolveCompletionTokenReservation(
   model: Model,
   maxTokens: number,
@@ -171,7 +156,6 @@ export function resolveCompletionTokenReservation(
   ) {
     return maxTokens;
   }
-  // The standalone provider keeps `max`; the managed transport narrows it to `high`.
   return adjustMaxTokensForThinking(
     maxTokens,
     resolvePositiveAnthropicTokenLimit(model.maxTokens) ?? Number.POSITIVE_INFINITY,

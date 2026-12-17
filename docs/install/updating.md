@@ -113,19 +113,26 @@ When no Gateway service is installed, the update says the release is prepared
 but not active and names `openclaw gateway run`.
 Running `openclaw --container <name> gateway run` targets the container, not the
 host Gateway, so it leaves the host release pending even if the lookup fails.
-The first conversion keeps existing PATH shims working through forwarding
-entries and stages an owned user service's launcher definition with a backup.
-System-owned service definitions keep their forwarding entries.
+The first conversion backs up the user service before switching it to the launcher.
+`openclaw update --dry-run` previews the managed release and explains when
+the global command will follow it. On Linux, a [named profile](#older-linux-user-services-for-named-profiles)
+that starts its own launcher leaves the shared package command unchanged.
+System-owned services keep their forwarding entries.
 
 Installing a newer package with `npm i -g openclaw@<version>` after conversion
 replaces the npm package, not a running Gateway. Run `openclaw update`, or use
 your next managed `openclaw gateway start` or `openclaw gateway restart`, to apply
 that installed package through the same release checks and trial. The old
-Gateway keeps serving during preparation. The npm entry then follows the
-resident launcher's selected release, including automatic rollback.
+Gateway keeps serving during preparation. A forwarding entry, when present, follows
+the selected release through automatic rollback.
 If the Gateway is already running, `gateway start` leaves it running and reports
 the old serving version and the prepared new version. Run
 `openclaw gateway restart` to apply the prepared release.
+
+After installing a newer npm package, run `openclaw update --dry-run` from
+that CLI to preview the change without restarting the Gateway. If your service
+uses the selected release, the preview shows it as current and the local
+package as the target. Use `--tag` or `--channel` to preview a different target.
 
 `openclaw update status` shows the invoking CLI, selected release, pending
 trial, and observed Gateway separately. An unavailable or remote Gateway is
@@ -134,7 +141,12 @@ not a current health check.
 
 An update requested in a chat can send one completion notice when the successor
 Gateway is ready. A run that finishes while the Gateway watches it can also send
-its completion notice. Startup does not send notices for older finished runs.
+its completion notice. Startup does not send notices for older finished runs. The
+notice gives the outcome. It includes a link only when more details are useful
+and the app has a usable address. Clean successes omit the link. In external
+channels, it reads **Open Updates**; in Control UI Chat, it points to
+**Settings → Updates**. Run `openclaw update status` on the Gateway host for
+terminal diagnostics.
 If no route is available, the result remains in `openclaw update status` and the
 Control UI; no notice retry is added.
 
@@ -156,7 +168,9 @@ another update. Run `openclaw update status` to check the result.
 
 **Update never finishes, or rolls back after 20 minutes:** on affected builds,
 `OPENCLAW_NO_RESPAWN=1` can restart the old Gateway in the same process instead of
-starting the prepared release. An inherited `NODE_COMPILE_CACHE` can also make
+starting the prepared release. Current builds refuse such an update before
+downloading it and record `restart-unavailable` in `openclaw update status`.
+An inherited `NODE_COMPILE_CACHE` can also make
 a new Gateway lose the launcher's readiness connection. A healthy Gateway alone
 does not mean that the update completed.
 The same symptom and recovery also apply when updating to an older release.
@@ -251,6 +265,10 @@ Before upgrading, follow the [preflight checklist](/install/updating/rollback-an
 Before a significant update, [create a verified backup](#before-updating-create-a-verified-backup).
 Automatic config copies and migration recovery originals are not a full-state
 backup.
+
+## Older Linux user services for named profiles
+
+See [legacy profile updates and recovery](/install/updating/legacy-linux-profiles).
 
 ## Linux system service run by another account
 
@@ -482,8 +500,21 @@ keep these invariants. Implementation details and rationale are
 - **Keep service ownership.** Revalidate the selected installation and native
   service before activation, keep a resident-launcher-owned service on that
   owner, and leave node-only package installs on their existing update route.
+  A node-only package that still holds an unstarted pending trial routes to its
+  package installer unchanged only when the trial's recorded previous
+  installation and the running package resolve to the same physical directory
+  when routing runs, including a versioned package-manager directory that has
+  not moved; a moved or missing root never qualifies. Before the swap it
+  refuses with a retry time until Doctor's run admission treats that identityless
+  run as abandoned (30 minutes without activity). The installer settles only the
+  trial selected when routing ran, never one published later, as interrupted
+  and removes it only when the package transaction completes after verified
+  activation, or when an already-current package update finishes without error;
+  dry runs, refusals, failed swaps, rollbacks and Git installs keep the receipt
+  and its run, and a newer receipt is never touched.
+  Dev switches, started trials and real release slots keep the release owner.
   Owners: `src/update/convert-service.ts`, `src/update/convert-service.test.ts`,
-  `src/update/cli.system-service.test.ts`.
+  `src/update/cli.system-service.test.ts`, `src/update/installation-identity.ts`.
 - **Preserve the launcher boundary.** The launcher's frozen fields and trial IPC
   are pinned by `src/update/frozen-contract.test.ts`; launcher format or IPC
   changes are protocol/version bumps and need explicit approval under `AGENTS.md`.
@@ -527,6 +558,8 @@ keep these invariants. Implementation details and rationale are
 - **Keep database admission honest.** Preserve exclusive custody, source-change
   checks, scoped migration integrity and foreign-key checks, full recovery-image
   verification, and each store's own schema admission.
+  A running Gateway reuses its shared-state integrity admission when recording a
+  new update run. Candidate startup checks its state or reuses a current seal.
   A quick or schema-only check is not full verification, and held or
   plugin-owned stores must not be checked as active agent databases.
   Owners: `src/state/state-upgrade.ts`,
@@ -704,6 +737,12 @@ the shell's CLI version. Check `openclaw status`, `openclaw doctor`, or
 `openclaw update` or use the CLI from the service's install root. Changing only
 the Node executable in a service definition does not update its OpenClaw package.
 
+Gateway startup warns when the `openclaw` command on the Gateway's own `PATH`
+reports a different version than the Gateway. The Gateway puts the directory of
+its own Node executable first on that `PATH`, so with Node in `/usr/bin` a
+root-installed copy there is found before the service's own npm prefix. The
+warning names the copy it found. A second copy of the same version does not warn.
+
 ```bash
 openclaw update
 ```
@@ -736,6 +775,30 @@ The Mac app's node worker releases its SQLite reader after each read. An older
 app can keep the reader open. If an in-place update names that worker during
 candidate admission, the Gateway is still serving its previous version. Quit
 OpenClaw.app, rerun `openclaw update`, and reopen the app.
+
+A node-only package install can keep a Gateway update that was prepared before
+its node service existed and never started. Earlier updaters then report the
+update as prepared but not active on every run, and the CLI version does not
+change. When the leftover update's recorded installation and the running
+package are still the same physical directory, `openclaw update` now updates the
+package through its package manager and, once the new package is committed,
+records that unstarted update as interrupted and removes it. If the package has
+since moved to another directory or that directory is gone (for example after a
+pnpm upgrade into a new versioned directory), it is not covered and keeps the
+Gateway update route. If that update was active in the last 30 minutes,
+`openclaw update` stops before changing anything and tells you when to run it
+again. A dry run or a cancelled, refused, failed or rolled-back update leaves it
+in place. If it cannot be removed after the package is committed, the update
+still succeeds and says so. If OpenClaw still runs from the same package path,
+run `openclaw update` again with a release that includes this fix; that run finds
+the package current and removes it. Otherwise, check `openclaw update status`
+before starting a Gateway. If another Gateway update owns the installation by
+then, OpenClaw says so and leaves that update alone. A Gateway service, a dev
+channel switch, a started update, or a converted release keeps the Gateway
+update route. On an affected older version, stopping the node and installing a
+release with this fix once through the same package manager (for example,
+`npm i -g openclaw@latest`) helps only if the package stays in the same physical
+directory, as an npm global install does; a reinstall cannot guarantee that.
 
 When the target Doctor contains the node-launcher repair, it also replaces a
 legacy direct `dist/index.js node run` service command with the node launcher
@@ -1117,6 +1180,11 @@ containing the managed-helper authority fix, subsequent updates started through
 `update.run` or `/update` use the corrected updater. The fix applies to updates
 **from** the fixed version; it does not repair the 2026.9.4 macOS handoff in place.
 </Note>
+
+Registry package updates read `stable`, `beta` and `--tag` metadata with
+`npm view`, so the registry, scopes and credentials in `.npmrc` (for example a
+mirror) apply exactly as they do when `npm pack` downloads the package.
+`extended-stable` selection still reads the public npm registry.
 
 Registry package updates inspect the exact target's Node requirement before
 staging or running package lifecycle scripts. An incompatible Gateway runtime
@@ -2036,7 +2104,13 @@ selection and skips their refresh. `OPENCLAW_DEV_SOURCE_ROOT` is not required.
 
 Managed npm plugins on the beta channel use the same newest-of-beta/latest
 selection, including official plugins such as `@openclaw/codex`. An older beta
-tag cannot hold a plugin behind the current stable release. Startup repair
+tag cannot hold a plugin behind the current stable release. For unversioned and
+`@latest` selectors, when the selected tag requires a newer plugin API or OpenClaw version than the installed core
+exposes, OpenClaw installs the newest older beta or stable release that the
+core supports. If no published release is compatible, the plugin step reports
+the incompatibility. Explicit tags such as `@beta`, exact versions and
+release-cohort pins (such as `openclaw plugins update` targeting the host
+version) stay strict. Startup repair
 leaves already-current packages in place so a no-op refresh does not require
 another restart.
 
@@ -2097,6 +2171,14 @@ These diagnostics also enter the warning log, subject to normal logging settings
 and rotation. After resolving the refusal cause, retry the update. Once the
 upgrade succeeds, subsequent updates check the new version before activation.
 
+### Check for updates in Settings
+
+For self-managed npm package installs on Stable or Beta, **Settings → Updates →
+Check for updates** checks the npm registry even when background checks are off.
+Stable checks the `latest` tag. Beta follows the same policy as `openclaw update
+status`, comparing `beta` and `latest`. If the check fails, retry it. Checking does
+not install an update, restart the Gateway, or change an existing update hold.
+
 ### From chat
 
 In the Control UI, expand **Update available** in **Notifications** to check the latest
@@ -2155,8 +2237,8 @@ current authorization checks; they don’t choose a host-specific procedure.
 
 The new version is checked while the old Gateway serves. An already-current
 update restarts a running Gateway when plugins change or its service points at a
-different installation. Update runs can send these notices in that chat as the
-Gateway observes the recorded milestones:
+different installation. In chats that receive update notices, the Gateway can
+send a message at each milestone:
 
 1. An acknowledgement when the update is accepted.
 2. `⏳ Preparing to restart OpenClaw… The update is not complete yet.` before the managed Gateway stops.
@@ -2182,15 +2264,14 @@ Managed systemd or launchd updates can stop the Gateway before an intermediate
 notice is delivered. The complete four-message sequence is not guaranteed for
 those installations; the durable run report remains available after reconnect.
 
-For updates requested from a Control UI or desktop conversation, the app shows
-progress and the result in a persistent top-right notification instead of
-appending update messages to the conversation. The notification reconnects to the
-existing run after a Gateway restart. Dismiss the result or open Settings → Updates
-for the full report. Native mobile and other chat clients keep their current delivery.
+If you send `/update` in chat or ask an agent there to update OpenClaw, the
+Gateway sends notices only to the requesting conversation. This also works on
+mobile clients that do not have an Updates screen.
 
-Other runs with an internal origin session receive these notices in that session’s
-transcript. Passing only `sessionKey` is enough; the caller does not need to
-supply `deliveryContext`.
+Starting an update from Settings or a terminal does not post to any chat,
+even if a conversation is open. Follow the result in Settings → Updates or in
+the terminal. A session key alone does not request chat delivery.
+
 Before stopping the managed service, the updater waits for the serving Gateway
 to finish its restart notice attempt. That wait is capped at 10 seconds so a
 stalled notice cannot block activation.

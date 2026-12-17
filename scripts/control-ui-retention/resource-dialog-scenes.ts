@@ -108,16 +108,12 @@ async function openDiscovery(page: Page) {
   await page.getByRole("heading", { name: "On this Gateway", exact: true }).waitFor();
 }
 
-// Recipes: chat-attachment-menu, chat-comment-lifecycle, session-placement.menu,
-// agent-file-lifecycle, model-providers.discovery, model-setup-replacement,
-// plugins-credentials, chat-skill-library, and chat-file-editor-recovery E2E suites.
 export const resourceDialogScenes: Scene[] = [
   {
     ...chat,
     id: "dialog-camera-resources",
     label: "Synthetic camera preview, capture, retake, and cancellation",
     prepare: async (page) => {
-      // The harness launches Chromium with --use-fake-device-for-media-stream.
       await page.context().grantPermissions(["camera"]);
       await page.getByRole("button", { name: "Add attachment", exact: true }).click();
       await page.getByRole("menuitem", { name: "Take photo", exact: true }).click();

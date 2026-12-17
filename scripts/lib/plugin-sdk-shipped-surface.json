@@ -1,5 +1,5 @@
 {
-  "commit": "1ffc7c24dd1d7def70742d88cb6137c91f8f2d39",
+  "commit": "2b74bd89eaeb454340f892c909d8c50dba9dff15",
   "entrypoints": {
     "account-core": [
       "DEFAULT_ACCOUNT_ID",
@@ -4134,6 +4134,7 @@
     ],
     "tool-results": ["AgentToolResult", "jsonResult", "textResult"],
     "tool-send": ["ChannelToolSend", "extractToolSend"],
+    "vendor-model-row-runtime": ["VendorModelRow", "resolveVendorModelRow"],
     "web-media": [
       "LocalMediaAccessError",
       "LocalMediaAccessErrorCode",
@@ -4235,6 +4236,6 @@
       "isCompleteHtmlDocument"
     ]
   },
-  "release": "v2026.12.9",
+  "release": "v2026.12.14",
   "schema": "openclaw.plugin-sdk-shipped-surface/v1"
 }

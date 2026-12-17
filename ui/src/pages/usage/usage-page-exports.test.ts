@@ -13,7 +13,7 @@ import {
 import * as downloads from "../../lib/download.ts";
 import * as toasts from "../../lib/toast.ts";
 import { selectUsageExport } from "./export-menu.test-support.ts";
-import type { UsageJsonExport } from "./types.ts";
+import type { UsageJsonExport, UsageSessionEntry, UsageTotals } from "./types.ts";
 import {
   cacheSnapshot,
   cleanupUsagePageTest,
@@ -26,7 +26,7 @@ import {
   usageCalls,
 } from "./usage-page.test-support.ts";
 import { openUsageFilter, texts } from "./view-render.test-support.ts";
-import { buildAggregatesFromSessions, usageTotals } from "./view.test-support.ts";
+import { buildAggregatesFromSessions, usageMessages, usageTotals } from "./view.test-support.ts";
 
 afterEach(cleanupUsagePageTest);
 const changedExportMessage =
@@ -34,7 +34,6 @@ const changedExportMessage =
 const sortedKeys = (labels: string[]) =>
   labels.map((label) => `agent:main:${label}`).toSorted((a, b) => a.localeCompare(b));
 
-// The export owner tests the format matrix; exercise each menu action across distinct UI scopes.
 it.each<
   [string, string[], string, string[], number, "sessions-csv" | "json" | "daily-csv", boolean?]
 >([
@@ -64,13 +63,7 @@ it.each<
     const snapshot = cacheSnapshot("fresh");
     const sessions = ["first", "second", "third"].map((label, index) => {
       const totalTokens = [100, 300, 200][index]!;
-      const totals = {
-        ...snapshot.result.totals,
-        input: totalTokens,
-        totalTokens,
-        totalCost: totalTokens / 100,
-        inputCost: totalTokens / 100,
-      };
+      const totals = usageTotals(totalTokens, totalTokens / 100);
       return {
         key: `agent:main:${label}`,
         label: menuProvider
@@ -113,7 +106,6 @@ it.each<
     const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
     const { page } = await loadUsagePage(request);
     await showRecentSessions(page);
-    // Match the fixture range so each export interaction renders only its populated day.
     page.read().callbacks.filters.onDatesChange({
       startDate: snapshot.result.startDate,
       endDate: snapshot.result.endDate,
@@ -154,7 +146,6 @@ it.each<
         .toBe(`${query} provider:openai `);
       expect.soft(texts(page.element, ".usage-metric-badge strong")).toEqual(["100", "$1.00", "1"]);
     }
-    // Selection narrows accounting and exports, not the roster available for comparison.
     expect(new Set(texts(page.element, ".session-bar-title"))).toEqual(
       new Set(
         (menuProvider ? expected : query ? ["first", "third"] : ["first", "second", "third"]).map(
@@ -219,50 +210,97 @@ it.each<
   },
 );
 
+async function loadSessionExport(
+  totals: UsageTotals,
+  readSession: (overview: boolean, date: string) => UsageSessionEntry,
+) {
+  const { result } = cacheSnapshot("fresh");
+  const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
+  const toast = vi.spyOn(toasts, "showToast").mockReturnValue(true);
+  const { page } = await loadUsagePage(async (method: string, params?: { projection?: string }) => {
+    if (method !== "sessions.usage") {
+      return { providers: [], points: [], logs: [] };
+    }
+    const sessions = [readSession(params?.projection === "overview", result.startDate)];
+    return { ...result, sessions, totals, aggregates: buildAggregatesFromSessions(sessions) };
+  });
+  const exportJson = () => selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
+  return {
+    page,
+    download,
+    expectChanged: async (previousDownloads: number) => {
+      await exportJson();
+      await settleUsagePage(page);
+      await vi.waitFor(() =>
+        expect(toast).toHaveBeenCalledWith(
+          expect.objectContaining({ message: changedExportMessage }),
+        ),
+      );
+      expect(download).toHaveBeenCalledTimes(previousDownloads);
+    },
+    downloadJson: async () => {
+      await exportJson();
+      await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
+      return JSON.parse(download.mock.calls[0]![1]) as UsageJsonExport;
+    },
+  };
+}
+
+it("projects selected days only in Sessions CSV and preserves detailed exports", async () => {
+  const dailyBreakdown = [
+    { ...usageTotals(100, 1), date: "2026-08-06", tokens: 100, cost: 1 },
+    { ...usageTotals(300, 3), date: "2026-08-07", tokens: 300, cost: 3 },
+  ];
+  const dates = dailyBreakdown.map((day) => day.date);
+  const totals = usageTotals(400, 4);
+  const { page, download, downloadJson } = await loadSessionExport(totals, () => ({
+    key: "agent:main:planning",
+    usage: { ...totals, activityDates: dates, dailyBreakdown },
+  }));
+  page.read().callbacks.filters.onSelectDay(dates[0]!, false, dates);
+  await settleUsagePage(page);
+  expect(page.read().data.sessions[0]?.usage).toMatchObject(usageTotals(100, 1));
+  const json = await downloadJson();
+  expect(json.sessions[0]?.usage).toMatchObject({ ...totals, dailyBreakdown });
+  const menu = page.querySelector(".usage-export-menu")!;
+  await selectUsageExport(menu, "daily-csv");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(2));
+  expect(download.mock.calls[1]![1].split("\n").slice(1)).toEqual([
+    "2026-08-06,100,0,0,0,100,1,0,0,0,1",
+    "2026-08-07,300,0,0,0,300,3,0,0,0,3",
+  ]);
+  await selectUsageExport(menu, "sessions-csv");
+  await vi.waitFor(() => expect(download).toHaveBeenCalledTimes(3));
+  expect(download.mock.calls[2]![1]).toMatch(/,100,0,0,0,100,1$/);
+});
+
 it.each([false, true])(
   "requires a refresh before exporting a replaced physical session (selected: %s)",
   async (selected) => {
-    const { result } = cacheSnapshot("fresh");
     const key = "agent:main:reused";
     let sessionId = "first-instance";
-    const request = async (method: string) =>
-      method === "sessions.usage"
-        ? {
-            ...result,
-            sessions: [
-              {
-                key,
-                agentId: "main",
-                sessionId,
-                label: "Notebook",
-                usage: result.totals,
-                contextWeight: contextWeight(sessionId),
-              },
-            ],
-          }
-        : { providers: [], points: [], logs: [] };
-    const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
-    const toast = vi.spyOn(toasts, "showToast").mockReturnValue(true);
-    const { page } = await loadUsagePage(request);
+    const totals = usageTotals(100, 1);
+    const { page, expectChanged, downloadJson } = await loadSessionExport(totals, () => ({
+      key,
+      agentId: "main",
+      sessionId,
+      label: "Notebook",
+      usage: totals,
+      contextWeight: contextWeight(sessionId),
+    }));
     await showRecentSessions(page);
     if (selected) {
       selectUsageSession(page);
       await settleUsagePage(page);
     }
     expect(page.read().data.sessions[0]?.sessionId).toBe("first-instance");
-    const exportJson = () => selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
     sessionId = "replacement-instance";
-    await exportJson();
-    await settleUsagePage(page);
-    expect(download).not.toHaveBeenCalled();
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message: changedExportMessage }));
+    await expectChanged(0);
 
     await page.refresh();
     await settleUsagePage(page);
     expect(page.read().data.sessions[0]?.sessionId).toBe(sessionId);
-    await exportJson();
-    await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
-    const payload = JSON.parse(download.mock.calls[0]![1]) as UsageJsonExport;
+    const payload = await downloadJson();
     expect(payload.sessions).toMatchObject([
       { key, sessionId, contextWeight: contextWeight(sessionId) },
     ]);
@@ -324,96 +362,55 @@ it.each([false, true])("exports unchanged cohorts (tied agents: %s)", async (tie
 });
 
 it("exports the detailed latency percentile after refreshing the overview", async () => {
-  const { result } = cacheSnapshot("fresh");
   const totals = usageTotals(101, 12.625);
   let count = 101;
-  const { page } = await loadUsagePage(async (method: string, params?: { projection?: string }) => {
-    if (method !== "sessions.usage") {
-      return { providers: [] };
-    }
-    // Two quarters contain 100 replies at 100 ms and one at 10,000 ms, respectively.
-    const latency = {
-      count,
-      minMs: 100,
-      maxMs: 10_000,
-      avgMs: 20_000 / 101,
-      p95Ms: params?.projection === "overview" ? 10_000 : 100,
-    };
-    const sessions = [
-      {
+  const { page, expectChanged, downloadJson } = await loadSessionExport(
+    totals,
+    (overview, date) => {
+      const latency = {
+        count,
+        minMs: 100,
+        maxMs: 10_000,
+        avgMs: 20_000 / 101,
+        p95Ms: overview ? 10_000 : 100,
+      };
+      return {
         key: "agent:main:notebook",
         sessionId: "notebook",
-        usage: { ...totals, latency, dailyLatency: [{ date: result.startDate, ...latency }] },
-      },
-    ];
-    return { ...result, sessions, totals, aggregates: buildAggregatesFromSessions(sessions) };
-  });
-  const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
-  const toast = vi.spyOn(toasts, "showToast").mockReturnValue(true);
-  const exportJson = () => selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
+        usage: { ...totals, latency, dailyLatency: [{ date, ...latency }] },
+      };
+    },
+  );
   await page.refresh();
   await settleUsagePage(page);
   expect(page.read().data.aggregates?.latency?.p95Ms).toBe(10_000);
-  await exportJson();
-  await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
-  const payload = JSON.parse(download.mock.calls[0]![1]) as UsageJsonExport;
+  const payload = await downloadJson();
   expect(payload.aggregates.latency?.p95Ms).toBe(100);
   expect(payload.sessions[0]?.usage?.latency?.p95Ms).toBe(100);
 
   count++;
-  await exportJson();
-  await vi.waitFor(() =>
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message: changedExportMessage })),
-  );
-  expect(download).toHaveBeenCalledOnce();
+  await expectChanged(1);
 });
 
 it("requires a refresh when an unbilled message changes the displayed usage", async () => {
-  const { result } = cacheSnapshot("fresh");
+  const totals = usageTotals(7, 0.75);
   let userMessages = 0;
-  const read = () => {
-    const row = {
-      key: "agent:main:notebook",
-      sessionId: "notebook",
-      usage: {
-        ...usageTotals(7, 0.75),
-        messageCounts: {
-          total: 1 + userMessages,
-          user: userMessages,
-          assistant: 1,
-          toolCalls: 0,
-          toolResults: 0,
-          errors: 0,
-        },
-      },
-    };
-    return {
-      ...result,
-      sessions: [row],
-      totals: usageTotals(7, 0.75),
-      aggregates: buildAggregatesFromSessions([row]),
-    };
-  };
-  const { page } = await loadUsagePage(async (method: string) =>
-    method === "sessions.usage" ? read() : { providers: [] },
-  );
-  const download = vi.spyOn(downloads, "downloadTextFile").mockImplementation(() => {});
-  const toast = vi.spyOn(toasts, "showToast").mockReturnValue(true);
-  const exportJson = () => selectUsageExport(page.querySelector(".usage-export-menu")!, "json");
+  const { page, expectChanged, downloadJson } = await loadSessionExport(totals, () => ({
+    key: "agent:main:notebook",
+    sessionId: "notebook",
+    usage: {
+      ...totals,
+      messageCounts: { ...usageMessages(), total: 1 + userMessages, user: userMessages },
+    },
+  }));
   expect(page.read().data.aggregates?.messages.total).toBe(1);
   userMessages++;
-  await exportJson();
-  await vi.waitFor(() =>
-    expect(toast).toHaveBeenCalledWith(expect.objectContaining({ message: changedExportMessage })),
-  );
-  expect(download).not.toHaveBeenCalled();
+  await expectChanged(0);
 
   await page.refresh();
   await settleUsagePage(page);
   expect(page.read().data.aggregates?.messages.total).toBe(2);
-  await exportJson();
-  await vi.waitFor(() => expect(download).toHaveBeenCalledOnce());
-  const payload = JSON.parse(download.mock.calls[0]![1]) as UsageJsonExport;
+  const payload = await downloadJson();
   expect(payload.totals).toMatchObject({ totalTokens: 7, totalCost: 0.75 });
   expect(payload.sessions[0]).toMatchObject({
     sessionId: "notebook",

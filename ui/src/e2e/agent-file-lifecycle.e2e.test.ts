@@ -82,7 +82,15 @@ function withFilePage(
 
 async function prepareFilePage(page: Page, content: string, options: FileOptions) {
   const gateway = await installMockGateway(page, {
-    featureMethods: ["agents.files.get", "agents.files.list", "agents.files.set", "agents.list"],
+    featureMethods: [
+      "agents.files.get",
+      "agents.files.list",
+      "agents.files.set",
+      "agents.list",
+      ...Object.keys(options.methodResponses ?? {}).filter((method) =>
+        method.startsWith("templates.scripts."),
+      ),
+    ],
     operatorScopes: options.operatorScopes ?? ["operator.admin", "operator.read", "operator.write"],
     deferredMethods: options.deferredMethods,
     methodResponses: {
@@ -97,6 +105,7 @@ async function prepareFilePage(page: Page, content: string, options: FileOptions
       },
       "agents.files.get": fileGetResponses(content),
       "agents.files.list": fileListResponses,
+      "templates.scripts.list": { paths: [] },
       ...options.methodResponses,
     },
   });
@@ -123,6 +132,98 @@ async function prepareFilePage(page: Page, content: string, options: FileOptions
 }
 
 suite.define(() => {
+  it("refreshes an empty script list when the agent setup finishes", async () => {
+    await withFilePage(
+      "# Research brief",
+      async ({ page, gateway, waitForRequests }) => {
+        await waitForRequests("templates.scripts.list", 1);
+        await gateway.setMethodResponse("templates.scripts.list", { paths: ["scripts/brief.py"] });
+        await page.locator(".agents-refresh-btn").click();
+        await page.getByRole("button", { name: "Review script", exact: true }).waitFor();
+      },
+      { methodResponses: { "templates.scripts.list": { paths: [] } } },
+    );
+  });
+
+  it("shows a missing script list method and retries independently of Core Files", async () => {
+    await withFilePage(
+      "# Research brief",
+      async ({ page, gateway, editor, waitForRequests }) => {
+        await expect.poll(() => editor.inputValue()).toBe("# Research brief");
+        await waitForRequests("templates.scripts.list", 1);
+        await waitForControlUiProofSurface(page.locator(".agents-main"), [editor]);
+        const editorTop = () =>
+          editor.evaluate(
+            (field) =>
+              field.getBoundingClientRect().top -
+              field.closest(".agents-main")!.getBoundingClientRect().top,
+          );
+        const initialTop = await editorTop();
+        await gateway.rejectDeferred("templates.scripts.list", {
+          code: "INVALID_REQUEST",
+          message: "unknown method: templates.scripts.list",
+        });
+        const alert = page
+          .getByRole("alert")
+          .filter({ hasText: "Couldn’t load optional scripts." });
+        await alert.waitFor();
+        expect.soft(await editorTop()).toBe(initialTop);
+        const retry = alert.getByRole("button", { name: "Retry loading optional scripts" });
+        expect(await retry.count()).toBe(1);
+        const after = await gateway.deferNext("templates.scripts.list");
+        await retry.click();
+        await gateway.waitForRequest("templates.scripts.list", { after });
+        await gateway.resolveDeferred("templates.scripts.list", { paths: ["scripts/brief.py"] });
+        await page.getByRole("button", { name: "Review script", exact: true }).waitFor();
+        expect(await editorTop()).toBe(initialTop);
+        expect(await gateway.getRequests("agents.files.list")).toHaveLength(1);
+      },
+      { deferredMethods: ["templates.scripts.list"] },
+    );
+  });
+
+  it("retries script reviews after conflicts and temporary failures", async () => {
+    await withFilePage(
+      "# Research brief",
+      async ({ page, gateway }) => {
+        const review = page.getByRole("button", { name: "Review script", exact: true });
+        await review.click();
+        await page.getByText(/A file or folder already has this name/).waitFor();
+        await gateway.setMethodResponse("templates.scripts.review", {
+          conflict: true,
+          blockingPath: "scripts",
+        });
+        await review.click();
+        await page.getByText(/needs a folder at “scripts”/).waitFor();
+        await gateway.setMethodResponse("templates.scripts.review", {
+          __mockError: { code: "UNAVAILABLE", message: "Try again." },
+        });
+        await review.click();
+        const alert = page.getByRole("alert").filter({ hasText: "Couldn’t open this script" });
+        await alert.waitFor();
+        expect(await alert.textContent()).toContain("Review script");
+        await gateway.setMethodResponse("templates.scripts.review", {
+          content: "print(1)",
+          enabled: false,
+          reviewToken: "sha256:" + "a".repeat(64),
+        });
+        await review.click();
+        await page.getByRole("button", { name: "Turn on script" }).waitFor();
+        await page.getByRole("button", { name: "Cancel", exact: true }).click();
+        await gateway.setMethodResponse("templates.scripts.review", { unavailable: true });
+        await review.click();
+        await page.getByText("This script can’t be displayed, so it stays off.").waitFor();
+        expect(await review.count()).toBe(0);
+      },
+      {
+        methodResponses: {
+          "templates.scripts.list": { paths: ["scripts/brief.py"] },
+          "templates.scripts.review": { conflict: true },
+        },
+      },
+    );
+  });
+
   it("wraps long file paths and keeps the actions at the trailing edge", async () => {
     const workspace = "/worktrees/" + "0123456789abcdef".repeat(4) + "/review";
     const content = "# Example file";
@@ -385,7 +486,7 @@ suite.define(() => {
     );
   });
 
-  it("keeps failed inventory recovery and a genuinely empty workspace reachable", async () => {
+  it("keeps script review open through Core Files recovery and agent refresh", async () => {
     await withFilePage(
       "",
       async ({ page, gateway, editor, refresh }) => {
@@ -398,16 +499,39 @@ suite.define(() => {
         await expect.poll(() => error.textContent()).toContain("Workspace inventory unavailable");
         expect(await refresh.isEnabled()).toBe(true);
         expect(await editor.count()).toBe(0);
+        const review = page.getByRole("button", { name: "Review script", exact: true });
+        await expect.poll(() => review.count()).toBe(1);
+        await review.click();
+        const enable = page.getByRole("button", { name: "Turn on script" });
+        await enable.waitFor();
         const after = await gateway.deferNext("agents.files.list");
         await refresh.click();
         await gateway.waitForRequest("agents.files.list", { after });
         await gateway.resolveDeferred("agents.files.list", { ...fileList("main"), files: [] });
         await page.getByText("No files yet.", { exact: true }).waitFor();
+        expect(await enable.count()).toBe(1);
+        expect(await gateway.getRequests("templates.scripts.list")).toHaveLength(1);
         expect(await error.count()).toBe(0);
         expect(await editor.count()).toBe(0);
         expect(await refresh.isEnabled()).toBe(true);
+        await gateway.setMethodResponse("templates.scripts.list", {
+          paths: ["scripts/brief.py", "scripts/summary.py"],
+        });
+        await page.locator(".agents-refresh-btn").click();
+        await page.getByText("scripts/summary.py", { exact: true }).waitFor();
+        expect(await enable.count()).toBe(1);
       },
-      { deferredMethods: ["agents.files.list"] },
+      {
+        deferredMethods: ["agents.files.list"],
+        methodResponses: {
+          "templates.scripts.list": { paths: ["scripts/brief.py"] },
+          "templates.scripts.review": {
+            content: "print(1)",
+            enabled: false,
+            reviewToken: "sha256:" + "a".repeat(64),
+          },
+        },
+      },
     );
   });
 
@@ -540,7 +664,6 @@ suite.define(() => {
       const reader = modal.locator(".md-preview-dialog__reader");
       const expand = modal.locator(".md-preview-expand-btn");
       const tooltipHost = modal.locator("openclaw-tooltip:has(.md-preview-expand-btn)");
-      // Hover-intent timing is covered by the tooltip owner's fake-clock tests.
       await tooltipHost.evaluate((element) => element.setAttribute("delay", "0"));
       const tooltip = tooltipHost.locator(".tooltip-surface[popover]");
       const hint = tooltip.locator(".tooltip-content");

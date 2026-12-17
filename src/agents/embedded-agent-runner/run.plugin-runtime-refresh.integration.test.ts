@@ -29,6 +29,8 @@ let state: OpenClawTestState;
 let OwnerNotPublishedError: typeof import("../prepared-model-runtime.errors.js").PreparedModelRuntimeOwnerNotPublishedError;
 let runAgent: Awaited<ReturnType<typeof loadSharedRunIntegrationHarness>>;
 let registerHarness: typeof import("../harness/registry.js").registerAgentHarness;
+let supersededBeforeRequest: typeof import("../prepared-model-runtime.errors.js").preparedModelRuntimeSupersededBeforeRequest;
+let InventoryRetiredError: typeof import("../../plugins/plugin-instance-error.js").PluginInventoryRetiredError;
 
 function run(overrides: Partial<Parameters<typeof runAgent>[0]> = {}) {
   return runAgent({ ...fixtureRunParams(), ...overrides });
@@ -125,8 +127,12 @@ function settledWrite(): EmbeddedRunAttemptResult["messagesSnapshot"] {
 
 beforeAll(async () => {
   runAgent = await loadSharedRunIntegrationHarness();
-  ({ PreparedModelRuntimeOwnerNotPublishedError: OwnerNotPublishedError } =
-    await import("../prepared-model-runtime.errors.js"));
+  ({
+    PreparedModelRuntimeOwnerNotPublishedError: OwnerNotPublishedError,
+    preparedModelRuntimeSupersededBeforeRequest: supersededBeforeRequest,
+  } = await import("../prepared-model-runtime.errors.js"));
+  ({ PluginInventoryRetiredError: InventoryRetiredError } =
+    await import("../../plugins/plugin-instance-error.js"));
   ({ registerAgentHarness: registerHarness } = await import("../harness/registry.js"));
 });
 
@@ -154,9 +160,11 @@ it.each([false, true])(
     }
     acquire.mockRejectedValueOnce(refusal);
     const onAttemptStart = vi.fn();
-    await expect(run({ onAttemptStart })).rejects.toBe(refusal);
+    const releaseUnstartedProbe = vi.fn();
+    await expect(run({ onAttemptStart, releaseUnstartedProbe })).rejects.toBe(refusal);
     expect(acquire).toHaveBeenCalledTimes(committed ? 2 : 1);
     expectCalls(committed ? 1 : 0, onAttemptStart, attempt);
+    expect(releaseUnstartedProbe).toHaveBeenCalledTimes(committed ? 0 : 1);
   },
 );
 
@@ -217,8 +225,11 @@ it.each([
   }
   acquire.mockRejectedValueOnce(refusal);
   const onAttemptStart = vi.fn();
+  const releaseUnstartedProbe = vi.fn();
   await expect(
-    withPreparedModelRuntimePluginGenerationScope(inherited, () => run({ onAttemptStart })),
+    withPreparedModelRuntimePluginGenerationScope(inherited, () =>
+      run({ onAttemptStart, releaseUnstartedProbe }),
+    ),
   ).rejects.toBe(refusal);
   expect(acquire.mock.calls.map(([, options]) => options?.pluginGeneration)).toEqual(
     {
@@ -230,6 +241,7 @@ it.each([
     }[shape],
   );
   expectCalls(shape === "refresh-continuation" ? 1 : 0, onAttemptStart, attempt);
+  expect(releaseUnstartedProbe).toHaveBeenCalledTimes(shape === "owner-refusal" ? 1 : 0);
 });
 
 it("publishes the persisted writer before initial model admission can fail", async () => {
@@ -413,7 +425,6 @@ it("reacquires generations while preserving run authority, committed work, and o
     await import("../../plugins/runtime/gateway-request-scope.js");
   const { withPluginRuntimeGenerationScope } =
     await import("../../plugins/runtime/generation-scope.js");
-  // Load alongside the scope after the integration harness resets its module graph.
   const { getPluginRuntimeGenerationRegistry } =
     await import("../../plugins/runtime/generation-state.js");
   const {
@@ -428,7 +439,6 @@ it("reacquires generations while preserving run authority, committed work, and o
   const onUserMessagePersisted = vi.fn();
   const onAgentEvent = vi.fn();
   const base = await acquireRuntime();
-  // Distinct registries prove that an old ambient owner cannot supply the next generation.
   // oxlint-disable-next-line no-map-spread -- Every generation needs an independent registry, not mutations of its predecessor.
   const snapshots = ["first", "next", "final"].map((policyHash) => ({
     ...base.snapshot,
@@ -469,7 +479,6 @@ it("reacquires generations while preserving run authority, committed work, and o
       return { ...base, snapshot, [Symbol.asyncDispose]: releases[index]! };
     });
     attempt.mockImplementationOnce(async (params) => {
-      // This fixture replaces attempt execution; the real embedded consumer is covered by the agent loop tests.
       params.registerPluginRuntimeRefreshConsumer?.(() => true);
       if (index === 0) {
         admittedOwner = getAgentRunContext(params.runId)?.delegatedAuthority;
@@ -909,4 +918,44 @@ it("bounds prepared model runtime supersession refreshes", async () => {
   expect(attempt).toHaveBeenCalledTimes(3);
   expect(acquire).toHaveBeenCalledTimes(3);
   expect(result.meta.stopReason).toBe("error");
+});
+
+it("continues on a refreshed runtime when a plugin reload retired the inventory before the next request", async () => {
+  const firstLease = await acquireRuntime();
+  const secondLease = await acquireRuntime();
+  acquire.mockClear();
+  acquire.mockResolvedValueOnce(firstLease).mockResolvedValueOnce(secondLease);
+  const refresh = supersededBeforeRequest(new InventoryRetiredError());
+  expect(refresh).toBeDefined();
+  attempt.mockImplementationOnce(async () => {
+    throw refresh ?? new Error("a retired inventory should continue on a refreshed runtime");
+  });
+  attempt.mockImplementationOnce(async () =>
+    makeAttemptResult({
+      assistantTexts: ["Answered on the new plugin generation."],
+      lastAssistant: assistant("Answered on the new plugin generation."),
+    }),
+  );
+  buildPayloads.mockImplementation(textPayloads);
+
+  const result = await run({ prompt: "say hello" });
+  expect(result.meta.error).toBeUndefined();
+  expect(result.payloads).toEqual([{ text: "Answered on the new plugin generation." }]);
+  expect(attempt).toHaveBeenCalledTimes(2);
+  expect(acquire).toHaveBeenCalledTimes(2);
+});
+
+it("stops the turn on a genuine cancellation before the request instead of refreshing", async () => {
+  const lease = await acquireRuntime();
+  acquire.mockClear();
+  acquire.mockResolvedValue(lease);
+  const cancellation = new DOMException("This operation was aborted", "AbortError");
+  expect(supersededBeforeRequest(cancellation)).toBeUndefined();
+  attempt.mockImplementationOnce(async () => {
+    throw cancellation;
+  });
+
+  await expect(run({ prompt: "say hello" })).rejects.toBe(cancellation);
+  expect(attempt).toHaveBeenCalledTimes(1);
+  expect(acquire).toHaveBeenCalledTimes(1);
 });

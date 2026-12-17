@@ -23,7 +23,6 @@ extension ConcurrentLocationServiceCommon {
 
     public func completeLocationRequests(with result: Result<CLLocation, Error>) {
         let continuations = self.locationRequestContinuations.values
-        // Drain before resuming so a later result cannot complete any waiter twice.
         self.locationRequestContinuations.removeAll()
         for continuation in continuations {
             continuation.resume(with: result)
@@ -31,8 +30,6 @@ extension ConcurrentLocationServiceCommon {
     }
 
     public func requestLocationOnce() async throws -> CLLocation {
-        // CLLocationManager coalesces requestLocation calls into one pending fix, so every
-        // active waiter shares the next delegate result; cancel the platform request only last.
         let requestID = UUID()
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()

@@ -3,7 +3,6 @@ import path from "node:path";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { withEnv, withEnvAsync } from "../test-utils/env.js";
-// Imported by loader.test.ts to keep its mocked suite in one Vitest module graph.
 import { refreshPersistedInstalledPluginIndex } from "./installed-plugin-index-store-write.js";
 import { warnWhenAllowlistIsOpen } from "./loader-provenance.js";
 import { loadOpenClawPluginCliRegistry, loadOpenClawPlugins } from "./loader.js";
@@ -19,6 +18,8 @@ import {
   writePlugin,
 } from "./loader.test-fixtures.js";
 import {
+  writeSimplePlugin,
+  loadAllowedPlugin,
   simplePluginBody,
   updatePluginManifest,
   memoryPluginBody,
@@ -122,7 +123,6 @@ describe("loadOpenClawPlugins", () => {
     useNoBundledPlugins();
     const plugin = writePlugin({
       id: "hook-unknown",
-      filename: "hook-unknown.cjs",
       registration: `api.on("totally_unknown_hook_name", () => ({ foo: "bar" }));
       api.on(123, () => ({ foo: "baz" }));
       api.on("before_model_resolve", () => ({ providerOverride: "demo-provider" }));`,
@@ -393,9 +393,6 @@ describe("loadOpenClawPlugins", () => {
         label:
           "loads dreaming engine alongside a different memory slot plugin when dreaming is enabled",
         loadRegistry: () => {
-          // Active Memory grants private-transcript recall by resolved plugin id,
-          // so the real bundled sidecar must not lend its recall declarations to
-          // the resolved slot owner.
           setupBundledDreamingMemoryPlugins({
             coreBody: `module.exports = {
               id: "memory-core",
@@ -655,10 +652,7 @@ describe("loadOpenClawPlugins", () => {
             contracts: { agentToolResultMiddleware: ["codex"] },
           });
 
-          const override = writePlugin({
-            id: "shadow",
-            body: simplePluginBody("shadow"),
-          });
+          const override = writeSimplePlugin("shadow");
 
           return loadOpenClawPlugins({
             cache: false,
@@ -861,10 +855,7 @@ describe("loadOpenClawPlugins", () => {
         loads: 1,
         expectedWarnings: 0,
         loadRegistry: (warnings: string[]) => {
-          const plugin = writePlugin({
-            id: "warn-open-allow-config",
-            body: simplePluginBody("warn-open-allow-config"),
-          });
+          const plugin = writeSimplePlugin("warn-open-allow-config");
           return loadOpenClawPlugins({
             cache: false,
             logger: createWarningLogger(warnings),
@@ -952,7 +943,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // User configured a channel-style id that does not match the real plugin id.
           allow: ["warn-mismatch-allow-channel"],
         },
       },
@@ -982,7 +972,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // Allow contains one real plugin id plus a stray channel-style entry.
           allow: ["warn-partial-allow-plugin", "warn-partial-allow-channel"],
         },
       },
@@ -998,11 +987,6 @@ describe("loadOpenClawPlugins", () => {
   });
 
   it("stays quiet when plugins.allow matches only bundled plugin ids, even while workspace/global plugins are present", () => {
-    // The mismatch warning should be computed
-    // against the full discovered plugin set (bundled + workspace + global), not only the
-    // workspace/global subset that the warning talks about. An allowlist that intentionally
-    // trusts bundled ids like ["telegram"] is valid and must not trip the mismatch path just
-    // because some unrelated non-bundled plugin happens to be auto-discoverable.
     useNoBundledPlugins();
     clearPluginLoaderCache();
     writeBundledPlugin({
@@ -1020,7 +1004,6 @@ describe("loadOpenClawPlugins", () => {
       config: {
         plugins: {
           enabled: true,
-          // Allowlist intentionally only trusts a bundled plugin id.
           allow: ["warn-bundled-allow-only-plugin"],
         },
       },
@@ -1618,7 +1601,6 @@ describe("loadOpenClawPlugins", () => {
     const stateDir = makePluginLoaderTempDir();
     const plugin = writePlugin({
       id: "runtime-introspection",
-      filename: "runtime-introspection.cjs",
       registration: `const runtime = api.runtime ?? {};
       const keys = Object.keys(runtime);
       for (const key of ["channel", "mediaUnderstanding", "llm"]) {
@@ -1635,14 +1617,8 @@ describe("loadOpenClawPlugins", () => {
     });
 
     const registry = withEnv({ OPENCLAW_STATE_DIR: stateDir }, () =>
-      loadRegistryFromSinglePlugin({
-        plugin,
-        pluginConfig: {
-          allow: ["runtime-introspection"],
-        },
-        options: {
-          onlyPluginIds: ["runtime-introspection"],
-        },
+      loadAllowedPlugin(plugin, {
+        onlyPluginIds: ["runtime-introspection"],
       }),
     );
 

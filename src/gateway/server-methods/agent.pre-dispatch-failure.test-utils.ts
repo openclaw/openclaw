@@ -36,6 +36,7 @@ import { withPluginSubagentTestState } from "./agent.spawned-child.test-support.
 import {
   getAgentTestMocks,
   invokeAgent,
+  mainAgentParams,
   makeContext,
   prime,
   waitForAssertion,
@@ -108,7 +109,6 @@ export function registerAgentPreDispatchFailureTests() {
           expect(resolveActiveEmbeddedRunOwnerByRunId(priorRunId)).toBeDefined();
           prior.complete();
           mocks.agentCommand.mockImplementationOnce(() => {
-            // Command startup follows withSessionTurn; its exact replacement owns admission.
             const operation = rpcSourceTesting.get(runId)?.input.claim?.operation;
             expect(operation).toBeDefined();
             expect(operation).not.toBe(prior);
@@ -146,7 +146,6 @@ export function registerAgentPreDispatchFailureTests() {
           });
           expect(mocks.agentCommand).toHaveBeenCalledOnce();
           expect(resolveActiveEmbeddedRunOwnerByRunId(priorRunId)).toBeUndefined();
-          // Direct Gateway admission has no channel message counter to clean up.
           expect(getDiagnosticSessionState({ sessionKey, sessionId })).toMatchObject({
             state: "idle",
             queueDepth: 0,
@@ -241,15 +240,7 @@ export function registerAgentPreDispatchFailureTests() {
               })
           : undefined;
         try {
-          await invokeAgent(
-            {
-              message: "hi",
-              agentId: "main",
-              sessionKey: "agent:main:main",
-              idempotencyKey: runId,
-            },
-            { context, reqId: runId, respond },
-          );
+          await invokeAgent(mainAgentParams("hi", runId), { context, reqId: runId, respond });
           source ??= rpcSourceTesting.get(runId);
           await terminal.promise;
           await source?.input.settlement.promise;

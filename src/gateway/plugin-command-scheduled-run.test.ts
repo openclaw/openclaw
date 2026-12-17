@@ -63,8 +63,6 @@ const runScheduled = (job: CronStoredJob, message = PLUGIN_COMMAND_SCHEDULE_MESS
     agentId: "main",
   });
 
-// These tests consume persisted DATA only. No operator authority is manufactured, no DB or
-// scheduler is started, and the synthetic storage snapshot is never passed to restoration.
 describe("scheduled plugin command reservation", () => {
   it("leaves ordinary cron prompts to their existing runner", async () => {
     const job = scheduledJob();
@@ -131,7 +129,6 @@ describe("scheduled plugin command reservation", () => {
       const job = boundJob();
       mutate(job);
       expect(() => readPluginCommandScheduledJob(job)).toThrow("does not match");
-      // The refusal must come from the job binding, not the missing live occurrence below.
       await expect(runScheduled(job)).resolves.toMatchObject({
         status: "error",
         executionStarted: false,
@@ -196,7 +193,6 @@ describe("scheduled plugin command loaded-owner checks", () => {
   it("rejects a replacement with identical metadata and a fresh managed owner", () => {
     const original = registeredSchedule();
     const replacement = registeredSchedule();
-    // A current registry serving another live instance ends the schedule for good.
     expect(() =>
       assertPluginCommandScheduleRegistry(replacement.registry, original.schedule),
     ).toThrow("original plugin instance was replaced");
@@ -228,7 +224,6 @@ describe("scheduled plugin command loaded-owner checks", () => {
         sourceDigest: "other-digest",
       }),
     ).toThrow("original loaded plugin");
-    // An instance without captured source can never serve a restartable binding.
     instance.sourceDigest = undefined;
     expect(() => assertPluginCommandScheduleRegistry(registry, schedule, binding)).toThrow(
       "original loaded plugin",
@@ -264,13 +259,11 @@ describe("scheduled plugin command loaded-owner checks", () => {
   ] as const)("checks an occurrence against the current %s job", async (_state, enabled, error) => {
     const { registry, schedule } = registeredSchedule();
     const job = { ...scheduledJob(), pluginCommand: schedule };
-    // Pausing the job is an executable change for a claimed occurrence: it stops before dispatch.
     const context = {
       getRuntimeConfig: () => ({}),
       cron: { getJob: () => ({ ...job, enabled }) },
       resolveGatewayContext: () => context,
     } as unknown as GatewayRequestContext;
-    // The schedule's deadline is one minute after `now`.
     const clock = vi.spyOn(Date, "now").mockReturnValue(now);
     try {
       await expect(

@@ -113,6 +113,28 @@ it("reopens enclosing formatting across a quote block", () => {
   );
 });
 
+it("renders current and legacy expandable quotations with their credits", () => {
+  const { text } = getTelegramTextParts({
+    rich_message: {
+      blocks: [
+        {
+          type: "expandable_blockquote",
+          blocks: [
+            { type: "paragraph", text: "Quote heading" },
+            { type: "paragraph", text: "Quote body" },
+          ],
+          credit: "Current author",
+        },
+        { type: "expandable_blockquote", text: "Old quote", credit: "Legacy author" },
+        { type: "pullquote", text: "Pull quote", credit: "Pull author" },
+      ],
+    },
+  });
+  expect(text).toBe(
+    "Quote heading\nQuote body\nCurrent author\nOld quote\nLegacy author\nPull quote\nPull author",
+  );
+});
+
 it("renders forwarded rich messages so debounce sees text", () => {
   const rich = (text: string) =>
     ({ rich_message: { blocks: [{ type: "paragraph", text }] } }) as Parameters<
