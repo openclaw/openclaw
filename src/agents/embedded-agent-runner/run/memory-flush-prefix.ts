@@ -1,4 +1,5 @@
 import { readRunOperatorAuthority } from "../../admitted-run-context.js";
+import { MODEL_WITHOUT_TOOLS_SURFACE, supportsModelTools } from "../../model-tool-support.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { TOOL_SEARCH_CONTROL_TOOL_NAMES } from "../../tool-search-protocol.js";
 import { resolveAgentToolSurfacePlan } from "../../tool-surface-model-plan.js";
@@ -21,6 +22,8 @@ export function prepareMemoryFlushPrefix(attempt: EmbeddedRunAttemptParams, agen
   const codeModeSurface = surface === "code-mode";
   if (
     !pin ||
+    surface === MODEL_WITHOUT_TOOLS_SURFACE ||
+    !supportsModelTools(attempt.model) ||
     typeof pin.prefix !== "string" ||
     !route ||
     route.provider !== attempt.provider ||

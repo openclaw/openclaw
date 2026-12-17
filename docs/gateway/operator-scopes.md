@@ -1093,8 +1093,8 @@ beside the page where your default agent sets up the sandbox it reports
 missing. Choose **Check again** when it is done. Backends the Gateway cannot check, such as SSH or plugin backends, do not
 block. Beside it, an advisory notice names agents whose invited guests would
 run without Code Mode; it does not block invites. Administrators can choose
-**Switch to QuickJS…**, confirm the exact config change, and the page checks
-readiness again after saving. Existing members keep their role; `openclaw doctor` reports a missing
+**Turn on for guests…**, review the config change under **Show config change**,
+confirm with **Turn on**, and the page checks readiness again after saving. Existing members keep their role; `openclaw doctor` reports a missing
 engine or image for them and offers to build the default image.
 
 The Gateway records the authenticated creator and their sandbox requirement

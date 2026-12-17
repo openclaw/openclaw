@@ -235,6 +235,9 @@ recovery for unusable views in the view itself.
 | `registerWidget`                        | Native dashboard widget views.                                                                                                          |
 | `registerReplacement`                   | `workspace`, `session-list`, `composer`, `transcript`, `tool-result`, or `run-failure-feedback`.                                        |
 
+The `memory` action placement lets Memory settings start the Knowledge import
+for all agents after a switch. It adds no chat menu item.
+
 The `run-failure-feedback` replacement occupies only the feedback action beside
 an existing terminal run failure. Its props are `{ sessionKey, agentId, runId,
 repeatCount }`; `runId` identifies the displayed failed run, not the currently
