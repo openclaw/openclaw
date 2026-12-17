@@ -619,6 +619,7 @@ export function buildInboundUserContext(
           owner: pending.owner,
           key: pending.key,
           retainQueuedRows: pending.retainQueuedRows,
+          replyTarget: pending.retainQueuedRows ? replyTarget : undefined,
           includesSender: pending.includesSender,
           capture: pending.capture,
           own: [],
@@ -718,13 +719,6 @@ export function buildInboundUserContext(
       blocks.push(historyText);
       if (pendingGroupHistory?.retainQueuedRows) {
         pendingGroupHistory.ownBlock = historyText;
-        const replyEntry = replyTarget?.entry;
-        if (
-          replyEntry &&
-          pendingGroupHistory.own.some((row) => row.editable?.entry === replyEntry)
-        ) {
-          pendingGroupHistory.replyTarget = replyTarget;
-        }
       }
       hasHistory = true;
     }

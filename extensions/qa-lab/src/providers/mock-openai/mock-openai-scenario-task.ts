@@ -9,6 +9,7 @@ import {
 import { hasToolErrorOutput } from "./mock-openai-directives.js";
 import {
   classifyScenarioContinuation,
+  parseCodeModeOutput,
   parseToolOutputJson,
   scenarioHistory,
   stringifyFunctionCallOutput,
@@ -31,7 +32,9 @@ export function missingReadError(
   }
   let record = diagnostic.startsWith("{")
     ? asOptionalRecord(parseToolOutputJson(diagnostic))
-    : undefined;
+    : native && diagnostic.startsWith("exec failed (")
+      ? parseCodeModeOutput(diagnostic)
+      : undefined;
   if (
     native &&
     (record?.status === "waiting" || diagnostic.startsWith("Script running with cell ID "))
