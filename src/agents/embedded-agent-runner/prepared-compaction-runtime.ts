@@ -281,6 +281,7 @@ export async function buildPreparedCompactionRuntime(
       runId: params.runId,
       agentDir,
       agentAccountId: params.agentAccountId,
+      scheduledToolPolicy: params.scheduledToolPolicy,
       messageProvider: resolvedMessageProvider,
       chatType: params.chatType,
       requesterOrigin: params.requesterOrigin,
@@ -313,13 +314,16 @@ export async function buildPreparedCompactionRuntime(
       ...conversationContext,
       agentId: sandboxAgentId,
       conversationToolPolicy: params.conversationToolPolicy,
+      runtimePluginToolGrant: params.runtimePluginToolGrant,
       senderIsOwner: params.senderIsOwner,
       sandboxToolPolicy: sandbox?.tools,
       inputProvenance: params.inputProvenance,
       trustedInternalHandoff: params.trustedInternalHandoff,
       pluginMetadataSnapshot: params.preparedModelRuntime.metadataSnapshot,
     });
-    const toolsEnabled = supportsModelTools(effectiveModel);
+    // Saved schemas can still form the cache prefix. Only currently callable
+    // tools may contribute recovery guidance to the next turn.
+    const toolsEnabled = !params.disableTools && supportsModelTools(effectiveModel);
     const authProfileStore = toolsEnabled
       ? (getPreparedModelRuntimeAuthStore(params.preparedModelRuntime) ??
         (await ensureAuthProfileStoreWithoutExternalProfilesAsync(agentDir)))
