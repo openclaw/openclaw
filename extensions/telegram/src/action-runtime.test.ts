@@ -607,6 +607,31 @@ describe("Telegram registered action authority and input contracts", () => {
     }
   });
 
+  it("keeps a split forum address out of the inbox when the same ID has different owners", async () => {
+    const forum = "-1001:topic:77";
+    const inbox = "-1001:direct-topic:77";
+    cfg.bindings = [
+      { agentId: "news", match: { channel: "telegram", peer: { kind: "group", id: forum } } },
+      { agentId: "support", match: { channel: "telegram", peer: { kind: "group", id: inbox } } },
+    ];
+    fixture.responseFor = (method) =>
+      method === "getChat" ? { id: -1001, type: "supergroup", is_direct_messages: true } : undefined;
+    const page = await prepareTelegramThreadListing({
+      cfg,
+      accountId: "default",
+      agentId: "support",
+      parent: "-1001",
+      assertCurrent: () => {},
+    });
+    expect(page.resolve({ target: "telegram:-1001", threadId: "77" })).toBeUndefined();
+    expect(page.resolve({ target: forum })).toBeUndefined();
+    expect(page.resolve({ target: inbox, threadId: "77" })).toMatchObject({
+      target: inbox,
+      source: "binding",
+    });
+    expect(page.entries.map((entry) => entry.id)).toEqual([inbox]);
+  });
+
   it("resolves account-qualified Telegram topics only for their owning account", async () => {
     cfg.channels!.telegram!.accounts = {
       staff: { botToken: "789013:topic-list-fixture" },
