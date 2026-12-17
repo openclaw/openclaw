@@ -177,9 +177,11 @@ Standard value: `reference_audio`.
 </ParamField>
 
 <Note>
-Role hints are forwarded to the provider as-is. Standard values come from
-the `VideoGenerationAssetRole` union but providers may accept additional
-role strings. `*Roles` arrays must not have more entries than the
+Unsupported image roles skip incompatible providers before submission; generation
+fails if none support the role. Unlabeled inputs and third-party providers without
+role declarations keep existing behavior. For declared providers, standard image
+roles are trimmed and lowercased; custom image roles and video/audio roles pass
+through unchanged. `*Roles` arrays must not have more entries than the
 corresponding reference list; off-by-one mistakes fail with a clear error.
 Use an empty string to leave a slot unset. For xAI, set every image role to
 `reference_image` to use its `reference_images` generation mode; omit the
@@ -507,6 +509,7 @@ capabilities: {
     enabled: true,
     maxVideos: 1,
     maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
     maxInputImagesByModel: { "provider/reference-to-video": 9 },
     maxDurationSeconds: 5,
   },
@@ -528,6 +531,9 @@ mode support from those declarations.
 When one model in a provider has wider reference-input support than the
 rest, use `maxInputImagesByModel`, `maxInputVideosByModel`, or
 `maxInputAudiosByModel` instead of raising the mode-wide limit.
+
+See [provider role capabilities](/plugins/sdk-provider-plugins/media-and-search)
+for declarations and adapter-owned combination checks.
 
 ## Live tests
 

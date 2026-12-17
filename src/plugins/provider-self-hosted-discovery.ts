@@ -31,7 +31,11 @@ import {
 } from "../infra/net/fetch-guard.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
-import { readLiveModelChatCapability } from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
+import {
+  readEligibleOpenAICompatibleLiveModelId,
+  readLiveModelChatCapability,
+  readLiveModelContextWindow,
+} from "../plugin-sdk/provider-catalog-live-normalize.internal.js";
 import { runTasksWithConcurrency } from "../utils/run-with-concurrency.js";
 import { readParsedField } from "../utils/string-readers.js";
 import { recordLiveModelSizes, recordLiveServingContextLimit } from "./provider-catalog-expiry.js";
@@ -57,6 +61,7 @@ type OpenAICompatibleModelDiscoveryResult =
       kind: "success";
       health: "ready" | "loading" | "unknown";
       rows: OpenAICompatibleModelDiscoveryRow[];
+      catalogRows: LocalCatalogRow[];
       fetchedAt: number;
       matchedLocalListener?: true;
     }
@@ -175,8 +180,102 @@ function readDiscoveryRows(body: unknown): Record<string, unknown>[] {
 }
 
 function shouldProbeRuntimeProps(model: Record<string, unknown>): boolean {
-  const status = asOptionalRecord(model.status)?.value;
-  return status === undefined || status === "loaded" || status === "sleeping";
+  const status = asOptionalRecord(model.status);
+  return (
+    status?.failed !== true &&
+    (status?.value === undefined || status.value === "loaded" || status.value === "sleeping")
+  );
+}
+
+type LocalCatalogCandidate = {
+  source: OpenAICompatibleModelDiscoveryRow;
+  id: string;
+  chat: boolean | undefined;
+  servingTokens: number | undefined;
+  peers?: Record<string, unknown>[];
+};
+
+type LocalCatalogRow = OpenAICompatibleModelDiscoveryRow & Omit<LocalCatalogCandidate, "source">;
+
+function catalogLimit({ source, servingTokens }: LocalCatalogCandidate) {
+  return servingTokens ?? readLiveModelContextWindow(source.model) ?? Infinity;
+}
+
+function selectCatalogRows(
+  rows: OpenAICompatibleModelDiscoveryRow[],
+  params: OpenAICompatibleLocalModelsParams,
+) {
+  const selected = new Map<string, LocalCatalogCandidate>();
+  for (const source of rows) {
+    const { model } = source;
+    const id = readEligibleOpenAICompatibleLiveModelId(model);
+    if (
+      !id ||
+      (!params.rawResult && !normalizeOptionalString(model.id)) ||
+      params.isCatalogModel?.(model) === false
+    ) {
+      continue;
+    }
+    const next: LocalCatalogCandidate = {
+      source,
+      id,
+      chat: readLiveModelChatCapability(model),
+      servingTokens: asPositiveSafeInteger(model.max_model_len),
+    };
+    const previous = selected.get(id);
+    if (!previous) {
+      selected.set(id, next);
+      continue;
+    }
+    // An endpoint can publish a chat and an embedding under one ID. A bare
+    // duplicate can't turn an explicit negative into a chat model.
+    if (previous.chat !== next.chat) {
+      if (next.chat === true || previous.chat === undefined) {
+        selected.set(id, next);
+      }
+      continue;
+    }
+    if (
+      params.routerModelProps &&
+      shouldProbeRuntimeProps(model) !== shouldProbeRuntimeProps(previous.source.model)
+    ) {
+      if (shouldProbeRuntimeProps(model)) {
+        selected.set(id, next);
+      }
+      continue;
+    }
+    // For equally eligible rows keep the tighter ceiling, and withhold
+    // conflicting parameter counts instead of guessing from listing order.
+    const peers = previous.peers ?? [previous.source.model];
+    peers.push(model);
+    const nextLimit = catalogLimit(next);
+    const previousLimit = catalogLimit(previous);
+    const chosen =
+      nextLimit < previousLimit ||
+      (nextLimit === previousLimit &&
+        next.servingTokens !== undefined &&
+        previous.servingTokens === undefined)
+        ? next
+        : previous;
+    chosen.peers = peers;
+    selected.set(id, chosen);
+  }
+  return [...selected.values()];
+}
+
+function projectCatalogRow({ source, ...entry }: LocalCatalogCandidate): LocalCatalogRow {
+  const selected = { ...source, ...entry };
+  const count = asPositiveSafeInteger(source.model.parameterCount);
+  if (
+    count !== undefined &&
+    entry.peers?.some(
+      (peer) => peer.id !== entry.id || asPositiveSafeInteger(peer.parameterCount) !== count,
+    )
+  ) {
+    const { parameterCount: _count, ...model } = source.model;
+    selected.model = model;
+  }
+  return selected;
 }
 
 function resolveRuntimePropsUrl(params: { serverBaseUrl: string; modelId?: string }): string {
@@ -282,13 +381,15 @@ async function discoverOpenAICompatibleModelRows(
     return modelList ?? { kind: "unreachable", error: new Error("missing model response") };
   }
   const rows: OpenAICompatibleModelDiscoveryRow[] = modelList.models.map((model) => ({ model }));
+  const catalogRows = selectCatalogRows(rows, params);
   if (params.discoverRuntimeContext !== false) {
     const routerMode =
       params.routerModelProps &&
       rows.some(({ model }) => asOptionalRecord(model.status) !== undefined);
     const queryByModel = routerMode || (!params.routerModelProps && rows.length > 1);
-    const probeRows = rows
-      .filter(({ model }) => shouldProbeRuntimeProps(model))
+    const probeRows = catalogRows
+      .filter(({ source, chat }) => chat !== false && shouldProbeRuntimeProps(source.model))
+      .map(({ source }) => source)
       .slice(0, SELF_HOSTED_RUNTIME_CONTEXT_MAX_MODELS);
     const deadline = performance.now() + timeoutMs;
     await runTasksWithConcurrency({
@@ -322,10 +423,13 @@ async function discoverOpenAICompatibleModelRows(
     });
   }
 
+  // Download status and missing-model diagnostics need the original rows even
+  // when only a subset can supply live catalog facts.
   return {
     kind: "success",
     health,
     rows,
+    catalogRows: catalogRows.map(projectCatalogRow),
     fetchedAt: Date.now(),
     ...(params.localListenerArgument ? { matchedLocalListener: true as const } : {}),
   };
@@ -347,6 +451,8 @@ type OpenAICompatibleLocalModelsParams = {
   healthPath?: string;
   modelsPathOrder?: "inference" | "server-first";
   routerModelProps?: boolean;
+  /** Reject provider-specific non-model rows before choosing an ID or probing its runtime. */
+  isCatalogModel?: (model: Record<string, unknown>) => boolean;
   localListenerArgument?: { flag: string; value: string };
   contextWindow?: number;
   discoverRuntimeContext?: boolean;
@@ -431,23 +537,18 @@ export function recordOpenAICompatibleModelFacts(
   target?: { missingWindowIds: ReadonlySet<string>; missingSizeIds: ReadonlySet<string> },
 ) {
   const sizes = target?.missingSizeIds.size ? new Map<string, number | undefined>() : undefined;
-  for (const { model } of result.rows) {
-    const id = normalizeOptionalString(model.id);
-    if (!id) {
+  for (const { id, model, chat, servingTokens } of result.catalogRows) {
+    if (chat === false || !normalizeOptionalString(model.id)) {
       continue;
     }
-    if (sizes && target?.missingSizeIds.has(id) && readLiveModelChatCapability(model) !== false) {
-      const count =
-        id === model.id && asOptionalRecord(model.inference)?.chat !== false
-          ? asPositiveSafeInteger(model.parameterCount)
-          : undefined;
-      sizes.set(id, sizes.has(id) && sizes.get(id) !== count ? undefined : count);
+    if (sizes && target?.missingSizeIds.has(id) && id === model.id) {
+      sizes.set(id, asPositiveSafeInteger(model.parameterCount));
     }
     if (target && !target.missingWindowIds.has(id)) {
       continue;
     }
     const tokens =
-      asPositiveSafeInteger(model.max_model_len) ??
+      servingTokens ??
       (target ? readOpenAICompatibleContextWindow(model, asPositiveSafeInteger) : undefined);
     if (tokens !== undefined) {
       recordLiveServingContextLimit({
@@ -500,26 +601,21 @@ export async function discoverOpenAICompatibleLocalModels(
     }
     return [];
   }
-  if (result.rows.length === 0) {
+  if (result.catalogRows.length === 0) {
     log.warn(`No ${params.label} models found on local instance`);
     return [];
   }
 
   const topLevelContextByModelId = new Map<string, number>();
-  for (const { model } of result.rows) {
-    const modelId = normalizeOptionalString(model.id);
+  for (const { model, id: modelId, chat } of result.catalogRows) {
     const contextWindow = readOpenAICompatibleContextWindow(model);
-    if (modelId && contextWindow !== undefined) {
+    if (chat !== false && contextWindow !== undefined) {
       topLevelContextByModelId.set(modelId, contextWindow);
     }
   }
 
-  return result.rows.flatMap(({ model, props }) => {
-    const modelId = normalizeOptionalString(model.id);
-    if (!modelId) {
-      return [];
-    }
-    const servingTokens = asPositiveSafeInteger(model.max_model_len);
+  const models: ModelDefinitionConfig[] = [];
+  for (const { id: modelId, model, props, chat, servingTokens } of result.catalogRows) {
     const meta = asOptionalRecord(model.meta);
     const parentId = normalizeOptionalString(model.parent);
     const parentContextWindow =
@@ -534,7 +630,7 @@ export async function discoverOpenAICompatibleLocalModels(
       readOpenAICompatibleContextWindow(model) ??
       parentContextWindow ??
       SELF_HOSTED_DEFAULT_CONTEXT_WINDOW;
-    const modelConfig: ModelDefinitionConfig = {
+    models.push({
       id: modelId,
       name:
         normalizeOptionalString(model.display_name) ??
@@ -543,6 +639,7 @@ export async function discoverOpenAICompatibleLocalModels(
         modelId,
       ...(parameterCount !== undefined ? { parameterCount } : {}),
       reasoning: resolveSelfHostedModelReasoning(modelId),
+      ...(chat === false ? { inference: { chat: false } } : {}),
       input: ["text"],
       cost: SELF_HOSTED_DEFAULT_COST,
       contextWindow,
@@ -556,9 +653,9 @@ export async function discoverOpenAICompatibleLocalModels(
           ),
         ),
       ...(runtimeContextTokens ? { contextTokens: runtimeContextTokens } : {}),
-    };
-    return [modelConfig];
-  });
+    });
+  }
+  return models;
 }
 
 export type SelfHostedModelListingStatus = "ready" | "failed";
