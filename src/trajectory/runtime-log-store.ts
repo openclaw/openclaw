@@ -18,6 +18,7 @@ import {
   encodeLogRecord,
   publishTrajectoryLog,
   readLogRecord,
+  readRollingSuffix,
   readTrajectoryLog,
   visitTrajectoryLog,
   MIGRATION_SESSION_BATCH,
@@ -245,17 +246,70 @@ export async function appendTrajectoryLog(
   const limit = input.maxRuntimeBytes;
   const known = input.windowFacts;
   const now = Date.now();
+  const guard = Boolean(readPolicy().trajectoryArchiveGuard);
+  const encode = (seq: number) =>
+    Promise.all(input.events.map((event, index) => encodeLogRecord(event, seq + index, now)));
+  const assertPolicy = () => {
+    assertCurrent();
+    if (Boolean(readPolicy().trajectoryArchiveGuard) !== guard) {
+      throw new Error("Trajectory archive policy changed during append");
+    }
+  };
+  const publish = async (
+    log: TrajectoryLog,
+    retainedBytes: number,
+    trimmed: boolean,
+    retained?: Awaited<ReturnType<typeof readRollingSuffix>>,
+  ) => {
+    const invalidateBudget = () => {
+      if (
+        trimmed &&
+        (currentBudgetScans.get(database)?.encoding !== "UTF-8" ||
+          retainedBytes < (known?.retainedBytes ?? Infinity))
+      ) {
+        currentBudgetScans.delete(database);
+      }
+    };
+    await publishTrajectoryLog(
+      file,
+      log,
+      () => {
+        assertPolicy();
+        invalidateBudget();
+      },
+      retained,
+    );
+    invalidateBudget();
+  };
+  let prepared: LogRecord[] | undefined;
   if (known && !input.discardPrevious) {
-    const retainedBytes =
-      known.retainedBytes +
-      input.events.reduce((sum, event) => sum + Buffer.byteLength(event.line) + 1, 0);
-    if (retainedBytes <= limit) {
-      const additions = await Promise.all(
-        input.events.map((event, index) => encodeLogRecord(event, known.nextSeq + index, now)),
-      );
+    const incoming = input.events.reduce(
+      (sum, event) => sum + Buffer.byteLength(event.line) + 1,
+      0,
+    );
+    const total = known.retainedBytes + incoming;
+    if (total <= limit) {
+      const additions = await encode(known.nextSeq);
       await appendLogBatch(file, additions, assertCurrent);
       currentBudgetScans.get(database)?.changed.add(input.sessionId);
-      return { nextSeq: known.nextSeq + additions.length, retainedBytes };
+      return { nextSeq: known.nextSeq + additions.length, retainedBytes: total };
+    }
+    if (
+      !guard &&
+      incoming <= limit &&
+      known.retainedBytes <= TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES
+    ) {
+      const [retained, records] = await Promise.all([
+        readRollingSuffix(file, total - limit),
+        encode(known.nextSeq),
+      ]);
+      if (retained) {
+        const retainedBytes = total - retained.removed;
+        await publish({ sessionId: input.sessionId, records }, retainedBytes, true, retained);
+        currentBudgetScans.get(database)?.changed.add(input.sessionId);
+        return { nextSeq: known.nextSeq + records.length, retainedBytes };
+      }
+      prepared = records;
     }
   }
   const existing = await readTrajectoryLog(file);
@@ -268,10 +322,7 @@ export async function appendTrajectoryLog(
     log = source.log;
   }
   const seq = (log.records.at(-1)?.seq ?? -1) + 1;
-  const additions = await Promise.all(
-    input.events.map((event, index) => encodeLogRecord(event, seq + index, now)),
-  );
-  const guard = Boolean(readPolicy().trajectoryArchiveGuard);
+  const additions = prepared && known?.nextSeq === seq ? prepared : await encode(seq);
   if (input.discardPrevious && !guard) {
     log.records = [];
   }
@@ -286,29 +337,12 @@ export async function appendTrajectoryLog(
   }
   const count = log.records.length;
   roll(log, limit, archive, new Set(additions.map((row) => row.runId)));
-  const trimmed = log.records.length !== count || (input.discardPrevious && !guard);
+  const trimmed = log.records.length !== count || (input.discardPrevious === true && !guard);
   const retainedBytes = log.records.reduce((sum, row) => sum + row.bytes, 0);
-  const invalidateBudget = () => {
-    if (
-      trimmed &&
-      (currentBudgetScans.get(database)?.encoding !== "UTF-8" ||
-        retainedBytes < (known?.retainedBytes ?? Infinity))
-    ) {
-      currentBudgetScans.delete(database);
-    }
-  };
-  const assertPolicy = () => {
-    assertCurrent();
-    if (Boolean(readPolicy().trajectoryArchiveGuard) !== guard) {
-      throw new Error("Trajectory archive policy changed during append");
-    }
-    invalidateBudget();
-  };
   if (archive && existing && known?.nextSeq === seq && !trimmed) {
     await appendLogBatch(file, additions, assertPolicy);
   } else {
-    await publishTrajectoryLog(file, log, assertPolicy);
-    invalidateBudget();
+    await publish(log, retainedBytes, trimmed);
   }
   currentBudgetScans.get(database)?.changed.add(input.sessionId);
   return {

@@ -485,7 +485,9 @@ it("reuses committed trajectory facts across metadata writes and clears them aft
     await flush(events[0]!);
     await flush(events[1]!);
     await patchSessionEntryCore(target, () => ({ updatedAt: 2 }));
+    const fullRead = vi.spyOn(logs, "readTrajectoryLog");
     await flush(events[2]!);
+    expect(fullRead).not.toHaveBeenCalled();
     expect(await loadSqliteTrajectoryRuntimeEvents(target)).toEqual(events.slice(1));
     const file = logs.trajectoryLogPath(target.storePath, target.sessionId);
     fs.copyFileSync(file, file + ".tmp");

@@ -14,7 +14,7 @@ import { lstat, open, readdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress } from "node:zlib";
-import { hasErrnoCode } from "../infra/errno.js";
+import { hasErrnoCode, ignoreMissingPath } from "../infra/errno.js";
 import { isPostgresSqlConnection } from "../infra/sql-connection.js";
 import { SqliteJsonlReadBudgetExceededError } from "../infra/sqlite-jsonl-budget-error.js";
 import { deferSqlitePostCommitPublication } from "../infra/sqlite-post-commit.js";
@@ -22,6 +22,7 @@ import { fileLogTransport } from "../logging/logger-file-transport.js";
 import { KeyedAsyncQueue } from "../plugin-sdk/keyed-async-queue.js";
 import type { OpenClawAgentDatabase } from "../state/openclaw-agent-db-contract.js";
 import { readOpenClawAgentDatabaseIdentity } from "../state/openclaw-agent-db-identity.js";
+import { TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES } from "./paths.js";
 import {
   readTrajectoryPayload,
   shouldStoreCompressedTrajectory,
@@ -106,19 +107,22 @@ export function decodeLogBrotli(record: LogRecord) {
   if (record.compressed === true) {
     return Buffer.from(record.payload, "base64");
   }
-  const bytes = record.payload.replace(/~.?/g, (code) => {
-    switch (code) {
-      case "~~":
-        return "~";
-      case "~n":
-        return "\n";
-      case "~r":
-        return "\x1e";
-      default:
-        throw new Error("Invalid compressed trajectory escape");
+  const bytes = Buffer.from(record.payload, "latin1");
+  const escape = 0x7e;
+  let start = 0;
+  let written = 0;
+  for (let at = bytes.indexOf(escape); at >= 0; at = bytes.indexOf(escape, start)) {
+    bytes.copyWithin(written, start, at);
+    written += at - start;
+    const code = record.payload[at + 1];
+    if (code !== "~" && code !== "n" && code !== "r") {
+      throw new Error("Invalid compressed trajectory escape");
     }
-  });
-  return Buffer.from(bytes, "latin1");
+    bytes[written++] = code === "~" ? escape : code === "n" ? 10 : 30;
+    start = at + 2;
+  }
+  bytes.copyWithin(written, start);
+  return bytes.subarray(0, written + bytes.length - start);
 }
 
 function decodeRecord(line: string): LogRecord {
@@ -269,6 +273,39 @@ function encodeRecords(records: LogRecord[], prefix: string, suffix: string) {
   return Buffer.concat(chunks);
 }
 
+export async function readRollingSuffix(file: string, excess: number) {
+  await using handle = await open(file, "r").catch(ignoreMissingPath);
+  if (!handle) {
+    return undefined;
+  }
+  const { size } = await handle.stat();
+  if (size > TRAJECTORY_RUNTIME_CAPTURE_MAX_BYTES) {
+    return undefined;
+  }
+  const bytes = Buffer.allocUnsafe(size);
+  const { bytesRead } = await handle.read(bytes, 0, size, 0);
+  if (bytesRead !== size || bytes.at(-1) !== 10) {
+    return undefined;
+  }
+  const lines = bytes.toString("latin1").replaceAll("\n", "\x1e");
+  const header = lines.indexOf("\x1e");
+  if (header < 0) {
+    throw new Error("Incomplete trajectory log");
+  }
+  decodeHeader(file, bytes.toString("utf8", 0, header));
+  let start = header + 1;
+  let removed = 0;
+  while (start < size) {
+    const end = lines.indexOf("\x1e", start);
+    removed += decodeRecord(lines.slice(start, end)).bytes;
+    start = end + 1;
+    if (removed >= excess) {
+      return { header: bytes.subarray(0, header + 1), suffix: bytes.subarray(start), removed };
+    }
+  }
+  return undefined;
+}
+
 export async function appendLogBatch(
   file: string,
   records: LogRecord[],
@@ -307,8 +344,16 @@ function* encodeLog({ records, ...header }: TrajectoryLog) {
   }
 }
 
-export function publishTrajectoryLog(file: string, log: TrajectoryLog, assertCurrent: () => void) {
-  return fileLogTransport.writeBatch({ file, replace: encodeLog(log), assertCurrent });
+export function publishTrajectoryLog(
+  file: string,
+  log: TrajectoryLog,
+  assertCurrent: () => void,
+  retained?: Awaited<ReturnType<typeof readRollingSuffix>>,
+) {
+  const replace = retained
+    ? [Buffer.concat([retained.header, retained.suffix, encodeRecords(log.records, "", "\n")])]
+    : encodeLog(log);
+  return fileLogTransport.writeBatch({ file, replace, assertCurrent });
 }
 
 export function deferTrajectoryLogRemoval(database: OpenClawAgentDatabase, sessionId: string) {
@@ -362,33 +407,33 @@ export function copyTrajectoryLogForRepair(database: string, source: TrajectoryL
 function* reverseRecords(fd: number, file: string, log?: TrajectoryLog) {
   let position = fstatSync(fd).size;
   let committed = false;
-  let carry: Buffer = Buffer.alloc(0);
+  let carry = "";
+  const buffer = Buffer.allocUnsafe(Math.min(position, 64 * 1024));
   while (position > 0) {
-    const length = Math.min(position, 64 * 1024);
+    const length = Math.min(position, buffer.length);
     position -= length;
-    const buffer = Buffer.allocUnsafe(length + carry.length);
     if (readSync(fd, buffer, 0, length, position) !== length) {
       throw new Error("Trajectory log changed while reading");
     }
-    carry.copy(buffer, length);
-    let end = buffer.length;
-    for (let i = length - 1; i >= 0; i--) {
-      if (buffer[i] !== 10 && buffer[i] !== 30) {
+    let data = buffer.toString("latin1", 0, length);
+    if (!committed) {
+      const last = data.lastIndexOf("\n");
+      if (last < 0) {
         continue;
       }
-      if (committed) {
-        yield decodeRecord(buffer.toString("latin1", i + 1, end));
-      } else if (buffer[i] === 10) {
-        committed = true;
-      }
-      end = i;
+      data = data.slice(0, last);
+      committed = true;
     }
-    carry = committed ? buffer.subarray(0, end) : Buffer.alloc(0);
+    const lines = (data + carry).replaceAll("\n", "\x1e").split("\x1e");
+    for (let i = lines.length - 1; i > 0; i--) {
+      yield decodeRecord(lines[i]!);
+    }
+    carry = lines[0]!;
   }
   if (!committed) {
     throw new Error("Incomplete trajectory log");
   }
-  const header = decodeHeader(file, carry.toString("utf8"));
+  const header = decodeHeader(file, Buffer.from(carry, "latin1").toString());
   if (log) {
     log.importedDigest = header.importedDigest;
   }

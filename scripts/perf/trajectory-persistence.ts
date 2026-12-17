@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, hash } from "node:crypto";
 import { channel } from "node:diagnostics_channel";
 import fs from "node:fs";
 import { Session } from "node:inspector/promises";
@@ -23,7 +23,7 @@ const { values } = parseArgs({
 });
 assert(global.gc, "Use --expose-gc");
 assert(values["state-dir"], "Use a new isolated --state-dir");
-assert(["timing", "allocation", "contention"].includes(values.mode));
+assert(["timing", "allocation", "contention", "rolling", "rolling-save"].includes(values.mode));
 const turns = parseStrictIntegerOption({
   raw: values.turns,
   fallback: 30,
@@ -64,6 +64,98 @@ const { closeOpenClawAgentDatabasesAsync } = await import("../../src/state/openc
 const { closeOpenClawStateDatabaseAsync } = await import("../../src/state/openclaw-state-db.js");
 const { loadSqliteTrajectoryRuntimeEventRowsSync } =
   await import("../../src/trajectory/runtime-store.sqlite.js");
+
+async function measureRolling(readEachTurn: boolean) {
+  const { getLogger, setLoggerOverride, flushLogger } = await import("../../src/logging/logger.js");
+  setLoggerOverride({ file: path.join(root, "normal.log"), level: "info", maxFileBytes: 8192 });
+  const target = {
+    agentId: "main",
+    sessionId: "long",
+    sessionKey: "agent:main:long",
+    storePath: path.join(root, "agents/main/sessions/sessions.json"),
+  };
+  const inputs = Array.from({ length: 240 }, (_, i) =>
+    Array.from({ length: 180 }, (_value, k) => hash("sha256", i + "-" + k)).join(""),
+  );
+  const read = () => loadSqliteTrajectoryRuntimeEventRowsSync(target);
+  function verify(events: ReturnType<typeof read>, lines?: string[]) {
+    let bytes = 0;
+    const digest = createHash("sha256");
+    for (const { seq, event } of events) {
+      bytes += Buffer.byteLength(JSON.stringify(event)) + 1;
+      const line = JSON.stringify([seq, { ...event, ts: "<time>" }]) + "\n";
+      digest.update(line);
+      lines?.push(line);
+    }
+    assert(bytes <= 10 * 1024 * 1024);
+    return {
+      bytes,
+      events: events.length,
+      first: events[0]?.seq,
+      last: events.at(-1)?.seq,
+      hash: digest.digest("hex"),
+    };
+  }
+  const samples = [];
+  const load = loadavg();
+  const started = performance.now();
+  for (let turn = 0; turn < turns; turn++) {
+    const start = performance.now();
+    if (turn === 0) {
+      await replaceSessionEntry(target, { sessionId: target.sessionId, updatedAt: Date.now() });
+    }
+    const recorder = await createTrajectoryRuntimeRecorder({
+      ...target,
+      sessionTarget: target,
+      runId: "long-" + turn,
+    });
+    assert(recorder);
+    const prepared = performance.now();
+    recorder.recordEvent("session.started");
+    for (let j = 0; j < 8; j++) {
+      const text = `PRIVATE_TRAJECTORY_PAYLOAD_${turn}-${j} 🦞 ${inputs[(turn * 16 + j) % inputs.length]}${"Synthetic context repeated for a tool message. ".repeat(850)}`;
+      recorder.recordEvent("tool.result", { text });
+    }
+    recorder.recordEvent("session.ended", { status: "success" });
+    getLogger().info(`operational record long-${turn}`);
+    const queued = performance.now();
+    await recorder.flush();
+    const saved = performance.now();
+    const events = readEachTurn ? read() : undefined;
+    const loaded = performance.now();
+    const retained = events && verify(events);
+    samples.push({
+      setup: prepared - start,
+      capture: queued - prepared,
+      flush: saved - queued,
+      read: loaded - saved,
+      verify: performance.now() - loaded,
+      retained,
+    });
+  }
+  const workMs = performance.now() - started;
+  const lines: string[] = [];
+  const final = verify(read(), lines);
+  assert.equal(final.last, turns * 10 - 1);
+  const goldenPath = path.join(root, "persisted-normalized.jsonl");
+  fs.writeFileSync(goldenPath, lines.join(""));
+  if (values["compare-golden"]) {
+    assert.equal(final.hash, hash("sha256", fs.readFileSync(values["compare-golden"])));
+  }
+  await flushLogger();
+  const result = {
+    variant: values.variant,
+    mode: values.mode,
+    turns,
+    load,
+    workMs,
+    final,
+    goldenPath,
+    samples,
+  };
+  fs.writeFileSync(path.join(root, "result.json"), JSON.stringify(result));
+  console.log(JSON.stringify({ workMs, final }));
+}
 
 type EventInput = { type: string; data: Record<string, unknown> };
 function fixture(index: number): EventInput[] {
@@ -206,7 +298,7 @@ const observer = new PerformanceObserver((list) => {
 });
 const inspector = new Session();
 let sampling = false;
-try {
+async function measureIndependentTurns() {
   const warm = await prepare(-1);
   for (const event of warm.events) {
     warm.recorder.recordEvent(event.type, event.data);
@@ -216,7 +308,7 @@ try {
   for (let index = 0; index < turns; index++) {
     work.push(await prepare(index));
   }
-  global.gc();
+  global.gc?.();
   await nextTurn();
   await nextTurn();
   if (values.mode === "allocation") {
@@ -381,6 +473,14 @@ try {
   };
   fs.writeFileSync(path.join(root, "result.json"), JSON.stringify(result, null, 2));
   console.log(JSON.stringify(result));
+}
+
+try {
+  if (values.mode === "rolling" || values.mode === "rolling-save") {
+    await measureRolling(values.mode === "rolling");
+  } else {
+    await measureIndependentTurns();
+  }
 } finally {
   observer.disconnect();
   if (sampling) {
