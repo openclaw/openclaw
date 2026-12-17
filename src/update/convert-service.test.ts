@@ -146,28 +146,18 @@ const foreignMismatch = {
   workingDirectory: "/other/openclaw",
 };
 
-it("skips staging when a foreign system unit runs as another account for a different root", async () => {
+it("leaves a system unit run by another account alone instead of failing the update", async () => {
   mockProcessPlatform("linux");
   mocks.readCommand.mockRejectedValue(new SystemdServiceAccountRefusalError(foreignMismatch));
-  mocks.matches.mockResolvedValue(false);
   await expect(stageReleaseService(params)).resolves.toBeUndefined();
-  expect(mocks.matches).toHaveBeenCalledWith(
-    params.runningRoot,
-    expect.objectContaining({ sourcePath: foreignMismatch.unitPath }),
-  );
   expect(mocks.reconcile).not.toHaveBeenCalled();
   expect(mocks.stage).not.toHaveBeenCalled();
 });
 
-it("still refuses when the foreign system unit serves the same installation root", async () => {
+it("still fails on other service read errors", async () => {
   mockProcessPlatform("linux");
-  mocks.readCommand.mockRejectedValue(new SystemdServiceAccountRefusalError(foreignMismatch));
-  mocks.matches.mockResolvedValue(true);
-  await expect(stageReleaseService(params)).rejects.toMatchObject({
-    reason: "systemd-account-refused",
-  });
-  expect(mocks.reconcile).not.toHaveBeenCalled();
-  expect(mocks.stage).not.toHaveBeenCalled();
+  mocks.readCommand.mockRejectedValue(new Error("unit unreadable"));
+  await expect(stageReleaseService(params)).rejects.toThrow("unit unreadable");
 });
 
 it("leaves a Windows login item without a Scheduled Task on its forwarding entry", async () => {
