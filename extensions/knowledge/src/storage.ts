@@ -123,7 +123,7 @@ export class KnowledgeStorage extends StorageConversations {
     return this.run(access, async (vault) => {
       const data = await vault.scan();
       access.assertCurrent();
-      return this.store.withDatabase((db) =>
+      const result = this.store.withDatabase((db) =>
         keywordSearch(
           db,
           data,
@@ -134,6 +134,14 @@ export class KnowledgeStorage extends StorageConversations {
           minScore,
         ),
       );
+      // Bind a later write to the same vault and ontology that produced the current hit.
+      if (data.ontology && result.hits.some(({ record }) => record.lifecycle === "active")) {
+        result.writeFences = {
+          expectedVaultId: this.config.vaultId,
+          expectedOntologyFingerprint: data.ontology.fingerprint,
+        };
+      }
+      return result;
     });
   }
   async verify(input: VerifyInput, access: VaultAccess): Promise<VerifyOutput> {

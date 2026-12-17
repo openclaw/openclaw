@@ -747,6 +747,53 @@ it("search, lookup, timeline, records, ontology, verify and passages default to 
   });
 });
 
+it("corrects an active claim with fences copied from one scoped search", async () => {
+  const s = await seeded();
+  const query = { query: "option", kind: "claim" };
+  const search = await s.tool("knowledge_grep", query);
+  expect(search.hits).toHaveLength(1);
+  const [hit] = search.hits;
+  expect(search.writeFences).toEqual({
+    expectedVaultId: s.status.vault,
+    expectedOntologyFingerprint: s.status.ontologyFingerprint,
+  });
+  expect((await s.ui("grep", query)).writeFences).toEqual(search.writeFences);
+  const correct = (overrides = {}) =>
+    s.write("knowledge_correct", {
+      ...search.writeFences,
+      ...fence(hit),
+      reason: "The meeting was a day later.",
+      replacement: { kind: "claim", occurred_at: "2026-09-24" },
+      ...overrides,
+    });
+  await expect(correct({ expectedVaultId: randomUUID() })).rejects.toThrow(/different vault/);
+  await expect(correct({ expectedOntologyFingerprint: "0".repeat(64) })).rejects.toThrow(
+    /Ontology changed/,
+  );
+  await expect(correct({ expectedRevision: hit.revision + 1 })).rejects.toThrow(
+    /Lifecycle conflict/,
+  );
+
+  const privateAudience = s.context.memoryAudience;
+  s.context.memoryAudience = {
+    kind: "conversation",
+    agentId: "main",
+    sessionKey: "agent:main:discord:channel:test",
+    sessionId: "test-session",
+  };
+  const other = await s.tool("knowledge_grep", query);
+  expect(other.hits).toEqual([]);
+  expect(other.writeFences).toBeUndefined();
+  await expect(correct()).rejects.toThrow(/Lifecycle conflict|different vault/);
+
+  s.context.memoryAudience = privateAudience;
+  await correct();
+  expect((await s.tool("knowledge_record", { id: hit.id })).record.lifecycle).toBe("superseded");
+  const historical = await s.tool("knowledge_grep", { ...query, lifecycle: "superseded" });
+  expect(historical.hits.map((row: ClaimRevision) => row.id)).toEqual([hit.id]);
+  expect(historical.writeFences).toBeUndefined();
+});
+
 it("write fences accept a 16+ character hash prefix and reject short, wrong or stale fences", async () => {
   const s = await seeded();
   const edit = (expectedHash: string, expectedRevision = 1) =>
