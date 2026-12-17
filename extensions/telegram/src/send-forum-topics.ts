@@ -262,6 +262,9 @@ async function requestTopicMutation<T>(
   }
 }
 
+const RETAINED_BINDING_WARNING =
+  "OpenClaw kept a private binding without a bot ID. Check the account, bot and topic before detaching it. Repeating the delete command will leave it in place.";
+
 export async function deleteForumTopicTelegram(
   { chatId, threadId }: { chatId: string; threadId: number },
   opts: TelegramMessageActionOpts,
@@ -285,8 +288,14 @@ export async function deleteForumTopicTelegram(
     let recorded = Boolean(alreadyDeleted);
     if (alreadyDeleted) {
       opts.assertPlatformSendAuthorized?.();
-      if (alreadyDeleted === true) {
-        return { ok: true, chatId, threadId, alreadyDeleted: true };
+      if (alreadyDeleted === true || "retainedBinding" in alreadyDeleted) {
+        return {
+          ok: true,
+          chatId,
+          threadId,
+          alreadyDeleted: true,
+          ...(alreadyDeleted !== true ? { warning: RETAINED_BINDING_WARNING } : {}),
+        };
       }
       if (!("cleanup" in alreadyDeleted) || direct !== Boolean(alreadyDeleted.cleanup.bindings)) {
         throw new Error("Check the saved Telegram deletion record before retrying local cleanup.");
@@ -353,15 +362,16 @@ export async function deleteForumTopicTelegram(
     } catch {
       warnings.push("The cached topic name could not be cleared. Check local storage.");
     }
+    let retainedBinding = false;
     try {
       const { unbindDeletedTelegramTopic } = await import("./thread-bindings.js");
-      await unbindDeletedTelegramTopic(account.accountId, conversationId, cleanup.bindings);
+      retainedBinding = await unbindDeletedTelegramTopic(account.accountId, conversationId, cleanup.bindings);
     } catch {
       warnings.push("The topic binding could not be removed. Check the account’s bindings.");
     }
     if (recorded && !warnings.length) {
       try {
-        await progress.register(key, true);
+        await progress.register(key, retainedBinding ? { retainedBinding: true } : true);
       } catch {
         warnings.push("OpenClaw could not mark local cleanup complete. Check local storage.");
       }
@@ -372,6 +382,9 @@ export async function deleteForumTopicTelegram(
           ? "Telegram deleted the topic. Repeat the same command with the same bot to retry local cleanup only. Do not retry after replacing the bot."
           : "Telegram deleted the topic. Repeat the same confirmed command to retry local cleanup only.",
       );
+    }
+    if (retainedBinding) {
+      warnings.push(RETAINED_BINDING_WARNING);
     }
     return {
       ok: true,
