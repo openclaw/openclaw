@@ -1,7 +1,29 @@
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
-import type { CronDelivery } from "../types.js";
+import type { CronDelivery, CronSchedule, CronPayload } from "../types.js";
 import type { DispatchCronDeliveryParams } from "./delivery-dispatch-types.js";
 import type { DeliveryTargetResolution } from "./delivery-target.js";
+
+const schedules: [CronSchedule, boolean][] = [
+  [{ kind: "every", everyMs: 60000 }, true],
+  [{ kind: "cron", expr: "0 9 * * *" }, true],
+  [{ kind: "at", at: "2030-01-01T09:00:00Z" }, false],
+  [{ kind: "on-exit", command: "true" }, false],
+  [{ kind: "stream", command: ["watch-source"] }, false],
+  [{ kind: "event", source: "mcp-events", options: { name: "changed" } }, false],
+];
+const payloads: CronPayload[] = [
+  { kind: "agentTurn", message: "Report" },
+  { kind: "command", argv: ["echo", "report"] },
+  { kind: "script", script: "return { notify: 'report' };" },
+  { kind: "systemEvent", text: "Report" },
+];
+export const destinationReplyCases = schedules.flatMap(([schedule, recurring]) =>
+  payloads.map((payload) => ({
+    schedule,
+    payload,
+    holds: recurring && payload.kind === "agentTurn",
+  })),
+);
 
 type SuccessfulDeliveryResolution = Extract<DeliveryTargetResolution, { ok: true }>;
 

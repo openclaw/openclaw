@@ -1,3 +1,4 @@
+import { isAgentRunRestartAbortReason } from "../../agents/run-termination.js";
 import type { AuditMessageFailureStage } from "../../audit/audit-event-types.js";
 import {
   assertSessionWriterDeliveryAuthorized,
@@ -329,6 +330,11 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
 
   try {
     throwIfProducerLeaseLost();
+    if (queueOwner && params.beforeQueuedSend) {
+      await params.beforeQueuedSend(params.abortSignal);
+      throwIfProducerLeaseLost();
+      throwIfAborted(params.abortSignal);
+    }
     writer = await prepareSessionWriterDeliveryAuthority(
       params.deliveryCompletion?.kind === "pending-final"
         ? params.deliveryCompletion.sessionWriterDeliveryAuthority
@@ -540,6 +546,12 @@ export async function deliverOutboundPayloadsWithQueueCleanup(
         if (queueOwner.custody === "released") {
           await runCommitHooksAfterAck();
           emitFailedTerminals(platformSendFailureStage);
+        } else if (
+          params.beforeQueuedSend &&
+          !hasPlatformSendEvidence &&
+          isAgentRunRestartAbortReason(params.abortSignal?.reason)
+        ) {
+          log.info(`kept unsent delivery ${queueId} for recovery after the Gateway restarts`);
         } else if (params.abortSignal?.aborted) {
           if (
             failureIsProvenNotSent &&

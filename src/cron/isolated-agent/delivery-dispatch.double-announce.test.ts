@@ -3,10 +3,15 @@ import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { hasDescendantRunAwaitingSettleFromRuns } from "../../agents/subagents/registry/subagent-registry-queries.js";
 import type { SubagentRunRecord } from "../../agents/subagents/registry/subagent-registry.types.js";
+import { trackReplyDestination } from "../../auto-reply/reply/active-reply-destinations.js";
 import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
+import type { OpenClawConfig } from "../../config/config.js";
 import * as deliveryQueueSqlite from "../../infra/delivery-queue-sqlite.js";
 import type { InternalDeliverOutboundPayloadsParams } from "../../infra/outbound/deliver-contracts.js";
+import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
+import { routeFixture, routePlugin } from "../../infra/outbound/outbound-session.test-helpers.js";
 import { summarizeOutboundPayloadForTransport } from "../../infra/outbound/payloads.js";
+import { resolveAgentRoute } from "../../routing/resolve-route.js";
 import { receiptFenceForTest } from "../store/run-receipt-store.test-support.js";
 
 const directCronCompletionRetention = {
@@ -51,9 +56,14 @@ vi.mock("./run-subagent-registry.runtime.js", () => ({
   listDescendantRunsForRequester: listDescendantRunsForRequesterMock,
 }));
 
+// mock-isolation: count platform sends without a channel transport while running the real queued-send hook.
 vi.mock("../../infra/outbound/deliver.js", () => ({
   deliverOutboundPayloads: deliverOutboundPayloadsMock,
-  deliverOutboundPayloadsInternal: deliverOutboundPayloadsMock,
+  deliverOutboundPayloadsInternal: async (delivery: InternalDeliverOutboundPayloadsParams) => {
+    await delivery.beforeQueuedSend?.(delivery.abortSignal);
+    delivery.abortSignal?.throwIfAborted();
+    return deliverOutboundPayloadsMock(delivery);
+  },
 }));
 
 vi.mock("../../infra/outbound/identity.js", () => ({
@@ -106,14 +116,18 @@ import { PlatformMessageNotDispatchedError } from "../../infra/outbound/deliver-
 import { deliverOutboundPayloads } from "../../infra/outbound/deliver.js";
 import { enqueueSystemEvent } from "../../infra/system-events.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createReplyOperation } from "../../sessions/session-controller.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { resolveCronDeliveryPlan } from "../delivery-plan.js";
 import { makeCfg, withTempCronHome } from "../isolated-agent.test-harness.js";
+import { createCronAgentWatchdog } from "../service/agent-watchdog.js";
 import type { CronDelivery } from "../types.js";
+import { waitForCronDeliveryConversation } from "./delivery-dispatch-policy.js";
 import type { DispatchCronDeliveryParams } from "./delivery-dispatch-types.js";
 import { dispatchCronDelivery } from "./delivery-dispatch.js";
 import { registerPersistentSessionDeliveryTests } from "./delivery-dispatch.persistent-session.test-support.js";
 import {
+  destinationReplyCases,
   makeBaseParams,
   makeResolvedDelivery,
   messageToolOutcome,
@@ -278,6 +292,269 @@ describe("dispatchCronDelivery", () => {
     expect(readDescendantSubagentFallbackReply).not.toHaveBeenCalled();
     expect(deliverOutboundPayloads).not.toHaveBeenCalled();
     expect(state.deliveryError).toBe("cron descendants are still active without a final reply");
+  });
+
+  describe("a turn running in the delivery chat", () => {
+    const chatTurn = (
+      sessionKey: string,
+      route: { channel: string; to: string; threadId?: number } = {
+        channel: "telegram",
+        to: "123456",
+      },
+    ) => {
+      const operation = createReplyOperation({
+        sessionKey,
+        sessionId: `turn:${sessionKey}`,
+        resetTriggered: false,
+      });
+      trackReplyDestination(operation, route);
+      return operation;
+    };
+    const settle = () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 300);
+      });
+
+    it.each([
+      {
+        channel: "whatsapp",
+        key: "agent:main:main",
+        owner: "agent:main:main",
+        from: "+15550100111",
+        to: "+15550100222",
+        waits: false,
+      },
+      {
+        channel: "telegram",
+        key: "agent:main:telegram:group:-100123",
+        owner: "agent:ops:telegram:group:-100123",
+        from: "-100123",
+        to: "-100123",
+        waits: true,
+      },
+    ])(
+      "matches the physical $channel reply independently of the sender session",
+      async ({ channel, key, owner, from, to, waits }) => {
+        const kind = channel === "telegram" ? ("group" as const) : ("direct" as const);
+        const peer = { kind, id: to };
+        const cfg: OpenClawConfig = waits
+          ? {
+              bindings: [{ agentId: "ops", match: { channel, peer } }],
+            }
+          : {};
+        const inbound = resolveAgentRoute({
+          cfg,
+          channel,
+          peer: { kind, id: from },
+          defaultAgentId: "main",
+        });
+        expect(inbound.sessionKey).toBe(owner);
+        const sessionRoute = await resolveOutboundSessionRoute({
+          cfg,
+          channel,
+          agentId: "main",
+          target: to,
+          plugin: routePlugin(
+            channel,
+            routeFixture({
+              sessionKey: key,
+              peer,
+              chatType: kind,
+              recipientSessionExact: true,
+              to,
+              from,
+            }),
+          ),
+        });
+        expect(sessionRoute).toMatchObject({ sessionKey: key, recipientSessionExact: !waits });
+        if (!sessionRoute) {
+          throw new Error("Expected an outbound route");
+        }
+        const params = makeBaseParams({ synthesizedText: "Daily report" });
+        params.resolvedDelivery = makeResolvedDelivery({ channel, to, sessionRoute });
+        const turn = chatTurn(inbound.sessionKey, { channel, to: from });
+        try {
+          const pending = dispatchCronDelivery(params);
+          await settle();
+          expect(send).toHaveBeenCalledTimes(waits ? 0 : 1);
+          turn.complete();
+          expectDelivered(await pending);
+          expect(send).toHaveBeenCalledTimes(1);
+        } finally {
+          turn.complete();
+        }
+      },
+    );
+
+    it("holds an isolated run's announce until that chat's turn ends", async () => {
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      try {
+        const pending = dispatchCronDelivery(makeBaseParams({ synthesizedText: "Daily report" }));
+        await settle();
+        expect(send).not.toHaveBeenCalled();
+        turn.complete();
+        expectDelivered(await pending);
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        turn.complete();
+      }
+    });
+
+    it("keeps holding after the turn clears until its answer is delivered", async () => {
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      let answerDelivered!: () => void;
+      try {
+        turn.completeWithAfterClearBarrier(
+          new Promise<void>((resolve) => {
+            answerDelivered = resolve;
+          }),
+        );
+        const pending = dispatchCronDelivery(makeBaseParams({ synthesizedText: "Daily report" }));
+        await settle();
+        expect(send).not.toHaveBeenCalled();
+        answerDelivered();
+        expectDelivered(await pending);
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        answerDelivered?.();
+        turn.complete();
+      }
+    });
+
+    it("does not spend the job's time budget while it waits for that chat", async () => {
+      const run = new AbortController();
+      const watchdog = createCronAgentWatchdog({
+        deferUntilRunner: false,
+        jobTimeoutMs: 150,
+        triggerTimeout: (reason) => run.abort(new Error(reason)),
+      });
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      try {
+        watchdog.start();
+        const params = makeBaseParams({ synthesizedText: "Daily report" });
+        params.abortSignal = run.signal;
+        params.onLaneWait = (info) =>
+          info?.waiting === false ? watchdog.noteLaneAdmitted() : watchdog.noteLaneWait();
+        const pending = dispatchCronDelivery(params);
+        await settle();
+        expect(run.signal.aborted).toBe(false);
+        turn.complete();
+        expectDelivered(await pending);
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        turn.complete();
+        watchdog.dispose();
+      }
+    });
+
+    it("still stops when the run is cancelled while it waits", async () => {
+      const run = new AbortController();
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      try {
+        const params = makeBaseParams({ synthesizedText: "Daily report" });
+        params.abortSignal = run.signal;
+        const pending = dispatchCronDelivery(params);
+        await settle();
+        run.abort(new Error("cancelled by operator"));
+        const state = await pending;
+        expect(state.delivered).not.toBe(true);
+        expect(send).not.toHaveBeenCalled();
+      } finally {
+        turn.complete();
+      }
+    });
+
+    it("does not wait for a turn in another chat on the same agent", async () => {
+      const turn = chatTurn("agent:main:telegram:direct:999999", {
+        channel: "telegram",
+        to: "999999",
+      });
+      try {
+        expectDelivered(
+          await dispatchCronDelivery(makeBaseParams({ synthesizedText: "Daily report" })),
+        );
+        expect(send).toHaveBeenCalledTimes(1);
+      } finally {
+        turn.complete();
+      }
+    });
+
+    it("does not resolve an alias destination to find a busy chat", async () => {
+      const turn = chatTurn("agent:ops:telegram:group:-100123", {
+        channel: "telegram",
+        to: "-100123",
+      });
+      const params = makeBaseParams({ synthesizedText: "Report" });
+      params.resolvedDelivery = makeResolvedDelivery({ to: "@pickup_reports" });
+      const onLaneWait = vi.fn<NonNullable<typeof params.onLaneWait>>();
+      params.onLaneWait = onLaneWait;
+      try {
+        expectDelivered(await dispatchCronDelivery(params));
+        expect(onLaneWait).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledOnce();
+        expect(send.mock.calls[0]?.[0].to).toBe("@pickup_reports");
+      } finally {
+        turn.complete();
+      }
+    });
+
+    it.each(destinationReplyCases)(
+      "checks the busy destination for $schedule.kind / $payload.kind (hold=$holds)",
+      async ({ schedule, payload, holds }) => {
+        const turn = chatTurn("agent:main:telegram:direct:123456");
+        const params = makeBaseParams({ synthesizedText: "Report" });
+        params.job.schedule = schedule;
+        params.job.payload = payload;
+        const onLaneWait = vi.fn(() => turn.complete());
+        params.onLaneWait = onLaneWait;
+        try {
+          expectDelivered(await dispatchCronDelivery(params));
+          expect(onLaneWait).toHaveBeenCalledTimes(holds ? 2 : 0);
+          expect(send).toHaveBeenCalledOnce();
+        } finally {
+          turn.complete();
+        }
+      },
+    );
+
+    it("sends a current-session announcement once at the five-minute bound", async () => {
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      const params = makeBaseParams({ synthesizedText: "Report", sessionTarget: "current" });
+      const waiting = Promise.withResolvers<void>();
+      params.onLaneWait = (info) => {
+        if (info?.waiting) {
+          waiting.resolve();
+        }
+      };
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const pending = dispatchCronDelivery(params);
+        await Promise.race([waiting.promise, pending]);
+        await vi.advanceTimersByTimeAsync(299_999);
+        expect(send).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expectDelivered(await pending);
+        expect(send).toHaveBeenCalledOnce();
+      } finally {
+        vi.useRealTimers();
+        turn.complete();
+      }
+    });
+
+    it("leaves a run in that chat's own session to its start-time hold", async () => {
+      const key = "agent:main:telegram:direct:123456";
+      const turn = chatTurn(key);
+      try {
+        await expect(
+          waitForCronDeliveryConversation(
+            makeBaseParams({ synthesizedText: "Report", sessionTarget: `session:${key}` }),
+            20,
+          ),
+        ).resolves.toBe("idle");
+      } finally {
+        turn.complete();
+      }
+    });
   });
 
   it("records identityless transport after an earlier suppression as unknown", async () => {

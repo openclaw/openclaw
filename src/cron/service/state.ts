@@ -238,7 +238,7 @@ export type CronServiceDeps = {
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
     onPotentialSideEffects?: () => void;
-    onLaneWait?: (info?: { waiting?: boolean }) => void;
+    onLaneWait?: import("../isolated-agent/run.types.js").CronLaneWaitCallback;
     providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
   }) => Promise<
@@ -260,7 +260,7 @@ export type CronServiceDeps = {
     onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
     onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
     onPotentialSideEffects?: () => void;
-    onLaneWait?: (info?: { waiting?: boolean }) => void;
+    onLaneWait?: import("../isolated-agent/run.types.js").CronLaneWaitCallback;
     providerRunSlot?: import("./timer-execution-timeout.js").CronProviderRunSlot;
     executionIdentity?: CronExecutionIdentityAdmission;
     job: CronStoredJob;

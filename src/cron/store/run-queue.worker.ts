@@ -566,6 +566,7 @@ export function requestAndDrainCronRunsInWorker(
     | "schedulingPaused"
     | "preparingAgentIds"
     | "busyConversationJobIds"
+    | "deliveringReceiptIds"
     | "hostProcessId"
     | "pluginCommandHosts"
   >,

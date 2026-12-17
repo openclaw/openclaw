@@ -1,4 +1,6 @@
+import { raceWithTimeout } from "../../../packages/retry/src/index.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
+import { pendingRepliesTo } from "../../auto-reply/reply/active-reply-destinations.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { TtsAutoMode } from "../../config/types.tts.js";
@@ -22,6 +24,7 @@ import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { hasExplicitCronDeliveryTarget } from "../delivery-target-validation.js";
 import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "../run-id.js";
 import { hasScheduledNextRunAtMs } from "../service/jobs-scheduling.js";
+import { waitsForCronDestinationReply } from "../session-target.js";
 import type {
   DispatchCronDeliveryParams,
   SuccessfulCronDeliveryTarget,
@@ -388,4 +391,36 @@ export async function retryTransientDirectCronDelivery<T>(params: {
       assertActive();
     },
   });
+}
+
+export async function waitForCronDeliveryConversation(
+  params: Pick<
+    DispatchCronDeliveryParams,
+    "job" | "resolvedDelivery" | "abortSignal" | "onLaneWait"
+  >,
+  timeoutMs = 5 * 60_000,
+): Promise<"idle" | "waited" | "timed-out"> {
+  if (!params.resolvedDelivery.ok || !waitsForCronDestinationReply(params.job)) {
+    return "idle";
+  }
+  const pending = pendingRepliesTo(params.resolvedDelivery);
+  if (!pending.length) {
+    return "idle";
+  }
+  params.onLaneWait?.({ waiting: true, stage: "delivery-conversation" });
+  try {
+    const settled = await raceWithTimeout(
+      Promise.all(pending).then(() => true),
+      timeoutMs,
+      () => false,
+      {
+        signal: params.abortSignal,
+        onAbort: () => false,
+        ref: false,
+      },
+    );
+    return settled ? "waited" : "timed-out";
+  } finally {
+    params.onLaneWait?.({ waiting: false, stage: "delivery-conversation" });
+  }
 }

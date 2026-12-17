@@ -3645,7 +3645,6 @@
 ["src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts","../../cli/outbound-send-deps.js","660954193a9b30b0a6b6dffe3567e253561330e66eaf648a42e80a1dd27ab44f",1]
 ["src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts","../../config/sessions/transcript.runtime.js","30dfda2a141717e8bc147382fe4f9c0dc0521632b6b7855167609a4681ea7c64",1]
 ["src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts","../../gateway/call.js","615b62847b91b194fe7aa02dfccb5a665f0f42ee6265d3806db43ea89132c9ea",1]
-["src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts","../../infra/outbound/deliver.js","df63a9ed4460415d08dfc15044e7856f78f53444c284b8d735ba7ddb270e4eef",1]
 ["src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts","../../infra/outbound/identity.js","3712597d1303a42be8a98a4cbcff3f015cdc8cffbfdcd9ca7e8055582dd08954",1]
 ["src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts","../../infra/system-events.js","166a1c26330537d92b22996c93db0f468e24ca9b755a5407477125d2c1ef64e8",1]
 ["src/cron/isolated-agent/delivery-dispatch.double-announce.test.ts","../../logger.js","b62d9f94ed09bd1a0cc07ee9e91f79ae1f38fee2152b894f5331b67ec3186f1a",1]
