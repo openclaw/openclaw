@@ -74,20 +74,17 @@ export const prepareTelegramThreadListing: PrepareListing = async ({
     buildTelegramConversationId({ chatId, thread: { id, scope: kind } });
   function match(target: string, threadId?: string) {
     const conversationId = telegramTargetForAccount(target, accountId);
-    const parsed = conversationId ? resolveTelegramConversationRef({ conversationId }) : null;
-    if (
-      parsed?.chatId !== chatId ||
-      (parsed.thread.scope !== "none" && parsed.thread.scope !== kind)
-    ) {
+    // Route ownership treats a separate ID on a group as a forum topic.
+    // Only an explicit inbox address can select the channel's direct messages.
+    const parsed = conversationId ? resolveTelegramConversationRef({ conversationId, threadId }) : null;
+    if (parsed?.chatId !== chatId || parsed.thread.scope !== kind) {
       return undefined;
     }
-    const embedded = parsed.thread.id;
-    const separate = threadId ? parseStrictPositiveInteger(threadId) : undefined;
-    if (threadId && (!separate || (embedded != null && embedded !== separate))) {
+    const id = parsed.thread.id;
+    if (!id || (threadId && id !== parseStrictPositiveInteger(threadId))) {
       return undefined;
     }
-    const id = embedded ?? separate;
-    return id && allowed(id) ? id : undefined;
+    return allowed(id) ? id : undefined;
   }
   const sources = new Map<number, "binding" | "observed" | "configured">();
   for (const id of configuredTopicIds(config, chatId)) {
