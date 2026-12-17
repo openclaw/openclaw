@@ -19,6 +19,8 @@ const enrichmentFields = [
   "activitySummary",
 ] as const;
 
+const compactFields = [...enrichmentFields, ...SESSION_ROW_DETAIL_FIELDS];
+
 type Sample = Pick<GatewaySessionRow, "snapshotAt" | "updatedAt"> & { revision: number };
 
 function newerThan(a: Sample, b: Sample) {
@@ -127,21 +129,18 @@ export function createSessionRowProvenance() {
       let observation = observations.get(newer);
       const olderValues: Record<string, unknown> = older;
       const next = { ...newer, key: current.key };
-      for (const field of [
-        ...enrichmentFields,
-        ...(newer.rowMode === "dashboard" || newer.rowMode === "sidebar"
-          ? Object.keys(older).filter(
-              (name) =>
-                !(
-                  newer.rowMode === "sidebar"
-                    ? SESSION_SIDEBAR_ROW_FIELDS
-                    : SESSION_DASHBOARD_ROW_FIELDS
-                ).has(name),
-            )
-          : newer.rowMode === "compact"
-            ? SESSION_ROW_DETAIL_FIELDS
-            : []),
-      ]) {
+      const projectedFields =
+        newer.rowMode === "dashboard"
+          ? SESSION_DASHBOARD_ROW_FIELDS
+          : newer.rowMode === "sidebar"
+            ? SESSION_SIDEBAR_ROW_FIELDS
+            : null;
+      const fields = projectedFields
+        ? [...enrichmentFields, ...Object.keys(older).filter((name) => !projectedFields.has(name))]
+        : newer.rowMode === "compact"
+          ? compactFields
+          : enrichmentFields;
+      for (const field of fields) {
         if (
           !Object.hasOwn(next, field) &&
           !observation?.cleared?.has(field) &&
