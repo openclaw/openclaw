@@ -303,6 +303,102 @@ describe("channel-auth", () => {
     expect(mocks.login).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["login", runChannelLogin, mocks.login],
+    ["logout", runChannelLogout, mocks.logoutAccount],
+  ] as const)(
+    "rejects an unmatched unrepresentable --account for %s",
+    async (_mode, run, action) => {
+      unreachableGateway();
+
+      await expect(run({ channel: "whatsapp", account: "!!!" }, runtime)).rejects.toThrow(
+        '--account "!!!" does not match a configured account and is not a valid account ID.',
+      );
+      expectNoCalls(action, mocks.callGateway);
+    },
+  );
+
+  it.each([
+    ["login", runChannelLogin, mocks.login],
+    ["logout", runChannelLogout, mocks.logoutAccount],
+  ] as const)(
+    "normalizes an unconfigured padded valid --account for %s",
+    async (_mode, run, action) => {
+      unreachableGateway();
+
+      await run({ channel: "whatsapp", account: "  Work  " }, runtime);
+
+      expectCall(action, { accountId: "work" });
+    },
+  );
+
+  it.each([
+    ["login", runChannelLogin, mocks.login],
+    ["logout", runChannelLogout, mocks.logoutAccount],
+  ] as const)(
+    "keeps an exact configured key instead of its canonical id for %s",
+    async (_mode, run, action) => {
+      mocks.loadConfig.mockReturnValue({
+        channels: { whatsapp: { accounts: { "Team Chat": {}, "team-chat": {} } } },
+      });
+      unreachableGateway();
+
+      await run({ channel: "whatsapp", account: "Team Chat" }, runtime);
+
+      expectCall(action, { accountId: "Team Chat" });
+    },
+  );
+
+  it.each([
+    ["login", runChannelLogin, mocks.login],
+    ["logout", runChannelLogout, mocks.logoutAccount],
+  ] as const)("keeps a non-Latin configured key for %s", async (_mode, run, action) => {
+    mocks.loadConfig.mockReturnValue({ channels: { whatsapp: { accounts: { 工作: {} } } } });
+    unreachableGateway();
+
+    await run({ channel: "whatsapp", account: "工作" }, runtime);
+
+    expectCall(action, { accountId: "工作" });
+  });
+
+  it("passes a Gateway-only account through to the remote logout", async () => {
+    mocks.loadConfig.mockReturnValue({
+      gateway: { mode: "remote" },
+      channels: { whatsapp: { accounts: { "Team Chat": {} } } },
+    });
+
+    await runChannelLogout({ channel: "whatsapp", account: " 工作 " }, runtime);
+
+    expectCall(mocks.callGateway, { params: { channel: "whatsapp", accountId: "工作" } });
+    expectNoCalls(mocks.logoutAccount);
+  });
+
+  it.each(["Team Chat", "  Team Chat  "] as const)(
+    "forwards remote logout selector %j before local normalization",
+    async (account) => {
+      mocks.loadConfig.mockReturnValue({
+        gateway: { mode: "remote" },
+        channels: { whatsapp: { accounts: { work: {} } } },
+      });
+
+      await runChannelLogout({ channel: "whatsapp", account }, runtime);
+
+      expectCall(mocks.callGateway, { params: { channel: "whatsapp", accountId: "Team Chat" } });
+      expectNoCalls(mocks.logoutAccount);
+    },
+  );
+
+  it("rejects an unconfigured non-Latin account for a remote-mode login", async () => {
+    mocks.loadConfig.mockReturnValue({ gateway: { mode: "remote" }, channels: { whatsapp: {} } });
+
+    await expect(
+      runChannelLogin({ channel: "whatsapp", account: "工作" }, runtime),
+    ).rejects.toThrow(
+      '--account "工作" does not match a configured account and is not a valid account ID.',
+    );
+    expectNoCalls(mocks.login);
+  });
+
   it("rejects unsupported logout", async () => {
     mocks.getLoadedChannelPlugin.mockReturnValueOnce({ ...plugin, gateway: {} });
     await expect(runChannelLogout({ channel: "whatsapp" }, runtime)).rejects.toThrow(
@@ -412,6 +508,28 @@ describe("channel-auth", () => {
           workspaceDir: "/tmp/ops-workspace",
         });
         expectCall(mode === "login" ? mocks.login : mocks.logoutAccount, { accountId: "work" });
+      },
+    );
+
+    it.each(["login", "logout"])(
+      "rejects an unrepresentable --account before %s discovery",
+      async (mode) => {
+        const program = new Command()
+          .name("openclaw")
+          .enablePositionalOptions()
+          .exitOverride()
+          .configureOutput({ writeErr: () => undefined });
+        mocks.loadConfig().agents.defaults = { systemAgent: { agentId: "research" } };
+        const args = ["channels", mode, "--channel", plugin.id, "--account", "!!!"];
+        await registerChannelsCli(program, ["node", "openclaw", ...args]);
+        await expect(program.parseAsync(args, { from: "user" })).rejects.toThrow(
+          '--account "!!!" does not match a configured account and is not a valid account ID.',
+        );
+        expectNoCalls(
+          mocks.loadChannelSetupPluginRegistrySnapshotForChannel,
+          mocks.login,
+          mocks.logoutAccount,
+        );
       },
     );
 

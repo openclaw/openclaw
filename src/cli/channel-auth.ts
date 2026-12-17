@@ -1,5 +1,5 @@
 import { expectDefined } from "@openclaw/normalization-core";
-import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { sanitizeForLog } from "../../packages/terminal-core/src/ansi.js";
 import { resolveChannelAccount } from "../channels/account-resolution.js";
 import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
@@ -20,10 +20,13 @@ import { setVerbose } from "../globals.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isBlockedObjectKey } from "../infra/prototype-keys.js";
 import { commitConfigWithPendingPluginInstalls } from "../plugins/install-record-commit.js";
+import { normalizeOptionalAccountId } from "../routing/account-id.js";
+import { resolveAccountKey } from "../routing/account-lookup.js";
 import { defaultRuntime, type RuntimeEnv } from "../runtime.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
 import { formatCliCommand } from "./command-format.js";
 import { formatUnsupportedChannelActionMessage } from "./error-format.js";
+import { throwExpectedCliError } from "./expected-cli-error.js";
 
 type ChannelAuthOptions = {
   agent?: string;
@@ -43,6 +46,44 @@ function unsupportedChannelAuth(channel: string, action: ChannelAuthMode): Error
       inspectCommand: "openclaw channels status --channel " + channel,
     }),
   );
+}
+
+// An explicit --account must resolve to the account the user sees. Configured keys win over
+// canonical ids so distinct keys such as "Team Chat" and "team-chat", or a non-Latin "工作",
+// keep their own auth directory; only an unconfigured value is trimmed and normalized.
+// A remote-mode logout is executed by the Gateway against the Gateway's own config, so its
+// explicit selector is forwarded trimmed before any local lookup or normalization: a value that
+// is locally unconfigured but normalizable ("Team Chat" -> "team-chat") must not be retargeted
+// onto a different account the Gateway configures separately. Local login/logout never guess a
+// directory and refuse unrepresentable values instead.
+function resolveAuthAccountId(params: {
+  plugin: ChannelPlugin;
+  cfg: OpenClawConfig;
+  account?: string;
+  delegateExplicitToRemoteGateway?: boolean;
+}): string {
+  const explicit = parseAccountSelector(params.account);
+  if (explicit === undefined) {
+    return resolveChannelDefaultAccountId({ plugin: params.plugin, cfg: params.cfg });
+  }
+  if (params.delegateExplicitToRemoteGateway) {
+    return explicit.trim();
+  }
+  const channelCfg = (params.cfg.channels as Record<string, unknown> | undefined)?.[
+    params.plugin.id
+  ];
+  const accounts = asOptionalRecord(asOptionalRecord(channelCfg)?.accounts);
+  const configuredKey = resolveAccountKey(accounts, explicit);
+  if (configuredKey !== undefined) {
+    return configuredKey;
+  }
+  const accountId = normalizeOptionalAccountId(explicit);
+  if (!accountId) {
+    throwExpectedCliError(
+      `--account "${explicit}" does not match a configured account and is not a valid account ID.`,
+    );
+  }
+  return accountId;
 }
 
 function supportsChannelAuthMode(plugin: ChannelPlugin, mode: ChannelAuthMode): boolean {
@@ -186,8 +227,7 @@ export async function runChannelLogin(
     throw unsupportedChannelAuth(channelInput, "login");
   }
   setVerbose(Boolean(opts.verbose));
-  const accountId =
-    normalizeOptionalString(opts.account) || resolveChannelDefaultAccountId({ plugin, cfg });
+  const accountId = resolveAuthAccountId({ plugin, cfg, account: opts.account });
   await login({
     cfg,
     accountId,
@@ -258,8 +298,12 @@ export async function runChannelLogout(
   if (!logoutAccount) {
     throw unsupportedChannelAuth(channelInput, "logout");
   }
-  const accountId =
-    normalizeOptionalString(opts.account) || resolveChannelDefaultAccountId({ plugin, cfg });
+  const accountId = resolveAuthAccountId({
+    plugin,
+    cfg,
+    account: opts.account,
+    delegateExplicitToRemoteGateway: cfg.gateway?.mode === "remote",
+  });
   let result: { cleared: boolean; loggedOut?: boolean } | null;
   const channelId = plugin.id;
   try {
