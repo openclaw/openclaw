@@ -304,7 +304,7 @@ async function expectMutationsDenied(
   }
 }
 
-it.each(["directory", "broken symlink"])(
+it.each(["directory", "broken symlink", "looping symlink"])(
   "allows README edits under a stale Git pointer when objects is a %s",
   async (layout) => {
     const root = tempDirs.make("openclaw-workspace-stale-marker-");
@@ -313,6 +313,8 @@ it.each(["directory", "broken symlink"])(
     await fs.mkdir(project);
     if (layout === "directory") {
       await fs.mkdir(objects);
+    } else if (layout === "looping symlink") {
+      await fs.symlink(objects, objects, "dir");
     } else {
       await fs.writeFile(path.join(project, "cache"), "project data\n");
       await fs.symlink(path.join(project, "cache", "objects"), objects, "dir");
@@ -347,21 +349,34 @@ it("edits the README but protects Git files when a stale commondir names the wor
   await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
 });
 
-it("edits a nested checkout README while refusing mutations through an alias to its Git storage", async () => {
-  const fixture = tempDirs.make("openclaw-workspace-enclosing-storage-");
-  const storage = path.join(fixture, "repo.git");
-  const root = path.join(storage, "checkout");
-  await git(fixture, "init", "--template=", `--separate-git-dir=${storage}`, root);
-  const readme = path.join(root, "README.md");
-  const alias = path.join(root, "storage");
-  await fs.symlink(storage, alias, "dir");
-  await fs.writeFile(path.join(storage, "description"), "created\n");
-  await fs.writeFile(readme, "draft\n");
-  const execute = fileTools(root);
-  await execute("edit", { path: readme, edits: [{ oldText: "draft", newText: "ready" }] });
-  await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
-  await expectMutationsDenied(execute, path.join(alias, "description"), /Git metadata/);
-});
+it.each(["separate directory", "symlinked worktree marker"])(
+  "edits a nested checkout README and protects Git storage with a %s",
+  async (layout) => {
+    const fixture = tempDirs.make("openclaw-workspace-enclosing-storage-");
+    const storage = path.join(fixture, "repo.git");
+    const root = path.join(storage, "checkout");
+    if (layout === "separate directory") {
+      await git(fixture, "init", "--template=", `--separate-git-dir=${storage}`, root);
+    } else {
+      const source = await repository(fixture, "source");
+      await git(source, "clone", "--quiet", "--bare", "--template=", source, storage);
+      await git(storage, "worktree", "add", "--quiet", "--detach", root);
+      const marker = path.join(root, ".git");
+      const pointer = path.join(root, "pointer");
+      await fs.rename(marker, pointer);
+      await fs.symlink(pointer, marker, "file");
+    }
+    const readme = path.join(root, "README.md");
+    const alias = path.join(root, "storage");
+    await fs.symlink(storage, alias, "dir");
+    await fs.writeFile(path.join(storage, "description"), "created\n");
+    await fs.writeFile(readme, "draft\n");
+    const execute = fileTools(root);
+    await execute("edit", { path: readme, edits: [{ oldText: "draft", newText: "ready" }] });
+    await expect(fs.readFile(readme, "utf8")).resolves.toBe("ready\n");
+    await expectMutationsDenied(execute, path.join(alias, "description"), /Git metadata/);
+  },
+);
 
 it.each(["separate directory", "directory symlink", "gitfile symlink"])(
   "keeps Git metadata read-only through a %s while ordinary workspace names stay writable",

@@ -8,7 +8,12 @@ import {
   resolvePathPrefixSync,
 } from "@openclaw/fs-safe/advanced";
 import { readGitMetadataFile } from "../infra/git-root.js";
-import { isNotFoundPathError, isPathInside, isPathStrictlyInside } from "../infra/path-guards.js";
+import {
+  hasNodeErrorCode,
+  isNotFoundPathError,
+  isPathInside,
+  isPathStrictlyInside,
+} from "../infra/path-guards.js";
 
 type WorkspaceReads<T> = Generator<() => Promise<void>, T>;
 
@@ -56,7 +61,7 @@ function* statPath(
       () => asyncFs[method](filePath),
     );
   } catch (error) {
-    if (isNotFoundPathError(error)) {
+    if (isNotFoundPathError(error) || (method === "stat" && hasNodeErrorCode(error, "ELOOP"))) {
       return undefined;
     }
     throw error;
@@ -223,17 +228,14 @@ function* isRegisteredWorktree(
 
 function isGitMetadata(repository: Repository, target: string): boolean {
   const { directory, gitFile, gitDir, commonDir, kind } = repository;
-  if (target === gitFile) {
-    return true;
+  function inStorage(root: string): boolean {
+    if (!isPathInside(root, target)) {
+      return false;
+    }
+    const nestedCheckout = kind === "metadata" && isPathStrictlyInside(root, directory);
+    return !nestedCheckout || !isPathInside(directory, target);
   }
-  if (gitDir !== commonDir) {
-    return isPathInside(gitDir, target) || isPathInside(commonDir, target);
-  }
-  if (!isPathInside(gitDir, target)) {
-    return false;
-  }
-  const nestedCheckout = kind === "metadata" && isPathStrictlyInside(gitDir, directory);
-  return !nestedCheckout || !isPathInside(directory, target);
+  return target === gitFile || inStorage(gitDir) || (gitDir !== commonDir && inStorage(commonDir));
 }
 
 function* selectHostWorkspaceRoot(
