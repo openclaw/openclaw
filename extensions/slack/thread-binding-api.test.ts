@@ -295,12 +295,16 @@ describe("Slack DM delivery placement via real WebClient loopback HTTP", () => {
     );
   });
 
-  async function startLoopbackSlack(responseChannelOverride?: string) {
+  async function startLoopbackSlack(
+    responseChannelOverride?: string,
+    options?: { conversationsOpenError?: string },
+  ) {
     const postedByChannel = new Map<
       string,
       Array<{ ts: string; text?: string; blocks?: unknown }>
     >();
     let seq = 1;
+    let openCalls = 0;
 
     const readBody = (req: IncomingMessage) =>
       new Promise<string>((resolve, reject) => {
@@ -325,6 +329,11 @@ describe("Slack DM delivery placement via real WebClient loopback HTTP", () => {
       res.setHeader("connection", "close");
 
       if (method === "conversations.open") {
+        openCalls += 1;
+        if (options?.conversationsOpenError) {
+          res.end(JSON.stringify({ ok: false, error: options.conversationsOpenError }));
+          return;
+        }
         res.end(JSON.stringify({ ok: true, channel: { id: "D0OWNERDM" } }));
         return;
       }
@@ -361,7 +370,7 @@ describe("Slack DM delivery placement via real WebClient loopback HTTP", () => {
     const client = new WebClient("xoxb-loopback-test", {
       slackApiUrl: `http://127.0.0.1:${port}/`,
     });
-    return { client, postedByChannel };
+    return { client, postedByChannel, getOpenCalls: () => openCalls };
   }
 
   it("confirms queued text, block, and multipart sends and rejects response channel conflicts over @slack/web-api", async () => {
@@ -453,6 +462,123 @@ describe("Slack DM delivery placement via real WebClient loopback HTTP", () => {
     );
     expect(
       resolveDeliveryPlacementEvidence(conflictPlacement, { channel: "slack", to: "user:U0OWNER" }),
+    ).toBeUndefined();
+  });
+
+  it("confirms tracked unqueued announces without deliveryQueueId, rejects conflicts, and falls back on missing_scope", async () => {
+    const { client, postedByChannel, getOpenCalls } = await startLoopbackSlack();
+    const cfg = { channels: { slack: { botToken: "xoxb-loopback-test", textChunkLimit: 25 } } };
+    const trackedCallbacks: unknown[] = [];
+
+    const announceTextResult = await sendMessageSlack("user:U0OWNER", "Single announce report", {
+      cfg,
+      client,
+      onPlatformSendDispatch: async () => undefined,
+      onDeliveryResult: (deliveryResult) => {
+        trackedCallbacks.push(deliveryResult);
+      },
+    });
+    expect(getOpenCalls()).toBe(1);
+    const textPlacement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: announceTextResult.messageId,
+        target: { kind: "channel", id: announceTextResult.channelId },
+        meta: announceTextResult.meta,
+        receipt: announceTextResult.receipt,
+      },
+      "slack",
+    );
+    expect(
+      resolveDeliveryPlacementEvidence(textPlacement, { channel: "slack", to: "user:U0OWNER" }),
+    ).toEqual({ canonicalTo: "channel:D0OWNERDM" });
+
+    const announceMultiResult = await sendMessageSlack(
+      "user:U0OWNER",
+      "First announce segment followed by second segment",
+      {
+        cfg,
+        client,
+        onPlatformSendDispatch: async () => undefined,
+        onDeliveryResult: (deliveryResult) => {
+          trackedCallbacks.push(deliveryResult);
+        },
+      },
+    );
+    expect(getOpenCalls()).toBe(1);
+    expect(announceMultiResult.receipt.parts.length).toBeGreaterThan(1);
+    expect(trackedCallbacks).toHaveLength(1 + announceMultiResult.receipt.parts.length);
+    const multiPlacement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: announceMultiResult.messageId,
+        target: { kind: "channel", id: announceMultiResult.channelId },
+        meta: announceMultiResult.meta,
+        receipt: announceMultiResult.receipt,
+      },
+      "slack",
+    );
+    expect(
+      resolveDeliveryPlacementEvidence(multiPlacement, { channel: "slack", to: "user:U0OWNER" }),
+    ).toEqual({ canonicalTo: "channel:D0OWNERDM" });
+    expect(postedByChannel.get("D0OWNERDM")?.length).toBe(
+      1 + announceMultiResult.receipt.parts.length,
+    );
+
+    const conflictHarness = await startLoopbackSlack("D0OTHERDM");
+    const conflictAnnounceResult = await sendMessageSlack(
+      "user:U0OWNER",
+      "Conflicting announce response",
+      {
+        cfg,
+        client: conflictHarness.client,
+        onPlatformSendDispatch: async () => undefined,
+        onDeliveryResult: () => undefined,
+      },
+    );
+    expect(conflictAnnounceResult.meta?.slackPreparedRoute?.channelId).toBe("D0OWNERDM");
+    expect(conflictAnnounceResult.channelId).toBe("D0OTHERDM");
+    const conflictPlacement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: conflictAnnounceResult.messageId,
+        target: { kind: "channel", id: conflictAnnounceResult.channelId },
+        meta: conflictAnnounceResult.meta,
+        receipt: conflictAnnounceResult.receipt,
+      },
+      "slack",
+    );
+    expect(
+      resolveDeliveryPlacementEvidence(conflictPlacement, { channel: "slack", to: "user:U0OWNER" }),
+    ).toBeUndefined();
+
+    const missingScopeHarness = await startLoopbackSlack("D0OWNERDM", {
+      conversationsOpenError: "missing_scope",
+    });
+    const missingScopeResult = await sendMessageSlack("user:U0OWNER", "Direct fallback announce", {
+      cfg,
+      client: missingScopeHarness.client,
+      onPlatformSendDispatch: async () => undefined,
+      onDeliveryResult: () => undefined,
+    });
+    expect(missingScopeHarness.getOpenCalls()).toBe(1);
+    expect(missingScopeResult.channelId).toBe("D0OWNERDM");
+    expect(missingScopeResult.meta?.slackPreparedRoute).toBeUndefined();
+    const missingScopePlacement = captureDeliveryPlacementEvidence(
+      {
+        channel: "slack",
+        messageId: missingScopeResult.messageId,
+        target: { kind: "channel", id: missingScopeResult.channelId },
+        meta: missingScopeResult.meta,
+        receipt: missingScopeResult.receipt,
+      },
+      "slack",
+    );
+    expect(
+      resolveDeliveryPlacementEvidence(missingScopePlacement, {
+        channel: "slack",
+        to: "user:U0OWNER",
+      }),
     ).toBeUndefined();
   });
 });
