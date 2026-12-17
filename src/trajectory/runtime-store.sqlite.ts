@@ -410,16 +410,21 @@ function prepareSqliteTrajectoryRuntimeWindow(
         events.select((row) => row.fn.max<number>("seq").as("seq")).as("lastSeq"),
         events
           .select((row) =>
-            row.fn
-              .sum<number>(
-                row(
-                  row.fn.coalesce(
-                    "event_utf8_bytes",
-                    row.fn<number>("octet_length", ["event_json"]),
+            // PostgreSQL types SUM(bigint) as NUMERIC, which reaches JS as text; the BIGINT cast
+            // keeps the byte total numeric so the window sums instead of concatenating strings.
+            row
+              .cast<number>(
+                row.fn.sum(
+                  row(
+                    row.fn.coalesce(
+                      "event_utf8_bytes",
+                      row.fn<number>("octet_length", ["event_json"]),
+                    ),
+                    "+",
+                    1,
                   ),
-                  "+",
-                  1,
                 ),
+                "bigint",
               )
               .as("bytes"),
           )
