@@ -495,14 +495,28 @@ it.each(["replace", "retire"] as const)(
         key(oldKey, "MEMORY.md"),
         row(oldKey, "MEMORY.md", "persisted"),
       );
+      await store(`workspace-resource-${resourceKey}`).register(
+        key(resourceKey, "USER.md"),
+        row(resourceKey, "USER.md", "persisted-resource"),
+      );
       declareAgentWorkspaceAccess(logical, {
         version: 1,
         id,
         hostRoot: mode === "replace" ? workspaceDir : null,
       });
-      expect(await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null })).toEqual([
-        { relativePath: "memory/old/MEMORY.md", provenance: observation("persisted") },
-      ]);
+      const history = await listHistoricalMemoryArtifactWrites({ workspaceDir, resourceId: null });
+      expect(history).toEqual(
+        expect.arrayContaining([
+          { relativePath: "memory/old/MEMORY.md", provenance: observation("persisted") },
+          { relativePath: "memory/old/USER.md", provenance: observation("persisted-resource") },
+        ]),
+      );
+      expect(history).toHaveLength(2);
+      if (mode === "replace") {
+        expect(await listHistoricalMemoryArtifactWrites({ workspaceDir: logical })).toEqual(
+          expect.arrayContaining(history),
+        );
+      }
       expect(await store("workspace-resource-identities").lookup(resourceKey)).toEqual({
         version: 1,
         id,

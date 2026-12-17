@@ -416,6 +416,27 @@ describe("memory forget curated writes", () => {
     arguments: args,
   });
 
+  it.each(["Reason", "Source"])(
+    "reports a session-memory capture with a %s header",
+    async (field) => {
+      await h.seedSession("target");
+      const capture = (sessionId: string) =>
+        `# Session: 2026-08-26 12:34:56 UTC\n\n- **Session Key**: agent:main:${sessionId}\n- **Session ID**: ${sessionId}\n- **${field}**: reset\n\n## Conversation Summary\n\nA captured private fact.\n`;
+      await fs.mkdir(h.path("memory"), { recursive: true });
+      await h.write("memory/target.md", capture("target"));
+      await h.write("memory/survivor.md", capture("survivor"));
+      const { mtimeMs: observedAt } = await fs.stat(h.path("memory/target.md"));
+      const preview = await forget(true);
+      expect(preview.curatedWrites).toEqual([{ relativePath: "memory/target.md", observedAt }]);
+      expect(await h.read("memory/target.md")).toBe(capture("target"));
+      const report = await forget();
+      expect(report.curatedWrites).toEqual(preview.curatedWrites);
+      expect(report.artifacts.memoryFiles).toBe(0);
+      expect(await h.read("memory/target.md")).toBe(capture("target"));
+      expect(await h.read("memory/survivor.md")).toBe(capture("survivor"));
+    },
+  );
+
   it("reports session-authored curated memory without deleting unattributable file content", async () => {
     await h.seedSession("target");
     const curatedContent = "# Long-Term Memory\nThe launch code is violet.\n";

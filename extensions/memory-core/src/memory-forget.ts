@@ -46,6 +46,7 @@ import { planMemoryIndex } from "./memory-forget-index-sources.js";
 import { summarizeParticipantMatches, type MemoryForgetReport } from "./memory-forget-report.js";
 import { withMemoryForgetWorker } from "./memory-forget-worker.js";
 import {
+  inspectWorkspaceFile,
   listWorkspaceDirectory,
   listWorkspaceMemoryFiles,
   readWorkspaceText,
@@ -187,6 +188,7 @@ async function forgetWorkspaceMemory(
   }
 
   const memoryRewrites: MemoryRewrite[] = [];
+  const curatedWrites = new Map<string, { relativePath: string; observedAt: number }>();
   const scrub = (content: string) =>
     scrubMemoryContent({ content, entryKeys, sessionIds, corpusSnippets, agentId: params.agentId });
   let removedMemoryEntries = 0;
@@ -203,6 +205,15 @@ async function forgetWorkspaceMemory(
       continue;
     }
     const content = await readWorkspaceText(workspaceDir, absolutePath);
+    const capturedSessionId =
+      /^# Session: [^\r\n]+\r?\n\r?\n- \*\*Session Key\*\*: [^\r\n]+\r?\n- \*\*Session ID\*\*: ([^\s]+)\r?\n- \*\*(?:Reason|Source)\*\*:/u.exec(
+        content,
+      )?.[1];
+    if (capturedSessionId && sessionIds.has(capturedSessionId)) {
+      const relativePath = path.relative(workspaceDir, absolutePath).replaceAll("\\", "/");
+      const { mtimeMs: observedAt } = await inspectWorkspaceFile(workspaceDir, absolutePath);
+      curatedWrites.set(relativePath, { relativePath, observedAt });
+    }
     for (const line of content.split(/\r?\n/u)) {
       const key = PROMOTION_MARKER.exec(line)?.[1]?.trim();
       if (key && !allOriginKeys.has(key)) {
@@ -246,18 +257,15 @@ async function forgetWorkspaceMemory(
     }),
   ]);
   const sessionKeys = new Set(targets.map((target) => target.sessionKey));
-  const curatedWrites = new Map(
-    artifactProvenance
-      .filter(({ provenance }) =>
-        provenance.sessionId
-          ? sessionIds.has(provenance.sessionId)
-          : Boolean(provenance.sessionKey && sessionKeys.has(provenance.sessionKey)),
-      )
-      .map(({ relativePath, provenance }) => [
-        relativePath,
-        { relativePath, observedAt: provenance.observedAt },
-      ]),
-  );
+  for (const { relativePath, provenance } of artifactProvenance) {
+    if (
+      provenance.sessionId
+        ? sessionIds.has(provenance.sessionId)
+        : Boolean(provenance.sessionKey && sessionKeys.has(provenance.sessionKey))
+    ) {
+      curatedWrites.set(relativePath, { relativePath, observedAt: provenance.observedAt });
+    }
+  }
   const retainedShortTerm = shortTermEntries.filter(
     ({ key, value }) =>
       !entryKeys.has(key) &&

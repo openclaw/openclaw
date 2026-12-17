@@ -178,8 +178,8 @@ An excluded session can still edit `MEMORY.md`, `USER.md`, or another
 workspace file if its tools permit it. Restrict the relevant file, shell, and
 external-harness capabilities when you need to prevent those writes, and
 review enabled memory-writing hooks. Admission policy is not a filesystem
-permission. Observed writes are reported for review, not given per-entry
-lineage.
+permission. Observed writes and session-memory captures are reported for manual
+review; they do not have per-entry lineage.
 
 ## Deletion: purging what a session produced
 

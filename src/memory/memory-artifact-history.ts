@@ -118,7 +118,13 @@ export async function listHistoricalMemoryArtifactWrites(params: {
     const resourceKey = resourceId ? resourceWorkspaceKey("", resourceId) : undefined;
     const current = resourceId ? resourcesById.get(resourceId) : undefined;
     const sources: Array<{ namespace: string; key: string; physicalRoot?: string }> = resourceKey
-      ? [{ namespace: `workspace-resource-${resourceKey}`, key: resourceKey }]
+      ? [
+          {
+            namespace: `workspace-resource-${resourceKey}`,
+            key: resourceKey,
+            physicalRoot: identities.get(resourceKey)?.hostRoot ?? undefined,
+          },
+        ]
       : [];
     const addLegacySource = async (
       key: string,
@@ -191,8 +197,9 @@ export async function listHistoricalMemoryArtifactWrites(params: {
         }
       }
       for (const resource of currentResources) {
-        if (resource.hostRoot !== undefined) {
-          identities.set(resourceWorkspaceKey("", resource.id), {
+        const key = resourceWorkspaceKey("", resource.id);
+        if (!identities.has(key) && resource.hostRoot !== undefined) {
+          identities.set(key, {
             id: resource.id,
             hostRoot: resource.hostRoot,
           });
