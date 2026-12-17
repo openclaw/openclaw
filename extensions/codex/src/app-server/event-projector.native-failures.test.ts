@@ -237,29 +237,42 @@ function nativeCommand(script: string, overrides: Record<string, unknown> = {}) 
   };
 }
 
-it.each([
-  ["the pinned app-server's null aggregate", null],
-  ["an empty aggregate", ""],
-])("settles a single plain no-match search with %s as a completed search", async (_label, out) => {
-  const item = nativeCommand(`/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md'`, {
-    aggregatedOutput: out,
-  });
-  const { attempt, payloads, onAgentEvent } = await observeNativeCommand(item);
+const searchScript = `rg -n "LIVE QC|silent" JOBS.md`;
+const windowsShell = `"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -Command`;
 
-  expect(attempt.lastToolError).toBeUndefined();
-  expect(attempt.toolMetas).toEqual([
-    expect.objectContaining({ toolName: "bash", isError: false }),
-  ]);
-  expect(
-    attempt.messagesSnapshot.find(
-      (message) => message.role === "toolResult" && message.toolCallId === item.id,
-    ),
-  ).toMatchObject({ isError: false });
-  expect(payloads).toEqual([]);
-  expect(
-    findAgentEvent(onAgentEvent, { stream: "item", phase: "end", itemId: item.id }).data,
-  ).toMatchObject({ name: "bash", status: "completed" });
-});
+it.each([
+  [
+    "the POSIX wrapper and the pinned app-server's null aggregate",
+    `/bin/bash -lc '${searchScript}'`,
+    null,
+  ],
+  ["the POSIX wrapper and an empty aggregate", `/bin/bash -lc '${searchScript}'`, ""],
+  [
+    "the Windows wrapper and the pinned app-server's null aggregate",
+    `${windowsShell} '${searchScript}'`,
+    null,
+  ],
+])(
+  "settles a single plain no-match search through %s as a completed search",
+  async (_label, script, out) => {
+    const item = nativeCommand(script, { aggregatedOutput: out });
+    const { attempt, payloads, onAgentEvent } = await observeNativeCommand(item);
+
+    expect(attempt.lastToolError).toBeUndefined();
+    expect(attempt.toolMetas).toEqual([
+      expect.objectContaining({ toolName: "bash", isError: false }),
+    ]);
+    expect(
+      attempt.messagesSnapshot.find(
+        (message) => message.role === "toolResult" && message.toolCallId === item.id,
+      ),
+    ).toMatchObject({ isError: false });
+    expect(payloads).toEqual([]);
+    expect(
+      findAgentEvent(onAgentEvent, { stream: "item", phase: "end", itemId: item.id }).data,
+    ).toMatchObject({ name: "bash", status: "completed" });
+  },
+);
 
 it.each([
   ["a piped search", `/bin/bash -lc 'rg -n "LIVE QC|silent" JOBS.md | head -5'`],
@@ -268,6 +281,8 @@ it.each([
   ["a substitution", `/bin/bash -lc 'echo $(rg -n silent JOBS.md)'`],
   ["a non-search program", `/bin/bash -lc 'cat JOBS.md'`],
   ["an unwrapped command list", "rg -n silent JOBS.md; rm -rf build"],
+  ["an unhonored shell override", `cmd.exe /c 'rg -n silent JOBS.md'`],
+  ["a shell pipeline", `${windowsShell} 'rg -n silent JOBS.md | Select-Object -First 5'`],
 ])("keeps %s failing", async (_label, script) => {
   const { attempt } = await observeNativeCommand(nativeCommand(script));
 
