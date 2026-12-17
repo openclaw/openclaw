@@ -26,7 +26,7 @@ func openClawIDNodeDeadline<T: Sendable>(
 
 public actor OpenClawIDNodeTunnel: Observable {
     private let endpoint: any OpenClawIDNodeEndpoint
-    private struct DialTarget: Sendable {
+    struct DialTarget: Sendable {
         let serverKey: String
         let admission: (@Sendable (any OpenClawIDNodeConnection) async throws -> Void)?
     }
@@ -124,7 +124,7 @@ public actor OpenClawIDNodeTunnel: Observable {
         }
     }
 
-    private init(
+    init(
         endpoint: any OpenClawIDNodeEndpoint,
         relayURL: URL,
         clock: OpenClawIDNodeClock,

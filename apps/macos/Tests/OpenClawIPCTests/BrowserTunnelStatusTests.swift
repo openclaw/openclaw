@@ -11,10 +11,12 @@ struct BrowserTunnelStatusTests {
         let endpoint = StatusEndpoint()
         let tunnel = try OpenClawIDNodeTunnel(
             endpoint: endpoint,
-            verifiedServerKey: { "server" },
             relayURL: #require(URL(string: "https://relay.example.test/")),
             clock: .init(),
-            admission: { _ in })
+            requiresProof: true)
+        {
+            .init(serverKey: "server", admission: { _ in })
+        }
         try await tunnel.authenticate()
         let revision = LockIsolated<UInt64>(1)
         let gateway = GatewayConnection(
