@@ -1,5 +1,6 @@
 import { createServer, type Server } from "node:http";
 import { text as readText } from "node:stream/consumers";
+import { ChannelType } from "discord-api-types/v10";
 import type { ChannelMessageActionContext } from "openclaw/plugin-sdk/channel-contract";
 import type { DiscordConfig, OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
@@ -69,6 +70,8 @@ beforeAll(async () => {
         }
         if (method === "GET" && path === `${messagePath()}/${messageId}`) {
           result = { id: messageId, reactions: [] };
+        } else if (method === "GET" && path === `/v10/channels/${threadId}`) {
+          result = { id: threadId, type: ChannelType.PublicThread, parent_id: channelId, guild_id: guildId };
         } else if (method === "POST" && path === "/v10/users/@me/channels") {
           result = {
             id: body.recipient_id === "523456789012345678" ? channelId : "723456789012345678",
@@ -369,10 +372,11 @@ describe("Discord action message bodies", () => {
     "preserves whitespace for %s",
     async (action) => {
       const content = "    console.log(1);\n";
+      const destination = action === "thread-reply" ? threadId : channelId;
       await invoke(action, {
-        to: `channel:${channelId}`,
-        channelId,
-        threadId: channelId,
+        to: `channel:${destination}`,
+        channelId: destination,
+        threadId: destination,
         threadName: "example",
         message: content,
         stickerId: ["523456789012345678"],
@@ -380,6 +384,9 @@ describe("Discord action message bodies", () => {
       const messages = writes().filter((request) => request.path.endsWith("/messages"));
       expect(messages).toHaveLength(1);
       expect(messages[0]?.body.content).toBe(content);
+      if (action === "thread-reply") {
+        expect(messages[0]?.path).toBe(`/v10/channels/${threadId}/messages`);
+      }
     },
   );
   it.each([
