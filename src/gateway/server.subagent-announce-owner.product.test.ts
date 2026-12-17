@@ -1,12 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { readRequestText } from "../../test/helpers/gateway-integration-fixtures.js";
 import { startOpenAiResponsesModelServer } from "../../test/helpers/openai-responses-model-fixture.js";
 import { writeOpenAiResponsesText } from "../../test/helpers/openai-responses-sse.js";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withTestTimeout } from "../../test/helpers/promise.js";
 import { resetSubagentRegistryForTests } from "../agents/subagents/registry/subagent-registry.test-helpers.js";
+import { readSessionEntryReadOnlyInWorker } from "../config/sessions/session-entry-read-runtime.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { hasLiveAgentRunContext } from "../infra/agent-run-registry.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { writeToolCall } from "./gateway-provider-fixture.test-support.js";
 import {
@@ -48,7 +50,7 @@ it("delivers an idle requester's child completion to that requester while a peer
   const releaseOps = createDeferred();
   const childStarted = createDeferred();
   const releaseChild = createDeferred();
-  const childAccepted = createDeferred<ChildSpawnReceipt>();
+  const childAccepted = createDeferred<ChildSpawnReceipt | undefined>();
   const requests: string[] = [];
   let opsRequests = 0;
   const reply = (response: ServerResponse, text: string, id: string) =>
@@ -85,9 +87,7 @@ it("delivers an idle requester's child completion to that requester while a peer
         return;
       }
       const childReceipt = findSubagentSpawnReceipt(JSON.parse(body) as unknown);
-      if (childReceipt) {
-        childAccepted.resolve(childReceipt);
-      }
+      childAccepted.resolve(childReceipt);
       reply(response, "Research child accepted.", "research_parent");
       return;
     }
@@ -111,34 +111,11 @@ it("delivers an idle requester's child completion to that requester while a peer
     },
   });
   const state = await createOpenClawTestState({ label: "subagent-announce-agent-owner" });
-  const childDeleted = createDeferred();
-  const parentTerminal = createDeferred();
   const parentRunId = "announce-owner-research-parent";
-  let childSessionKey: string | undefined;
   const gateway = await startGatewayWithClient({
     cfg: buildConfig(state.workspaceDir, `${server.baseUrl}/v1`),
     configPath: state.configPath,
     token: "announce-owner-token",
-    onEvent: (event) => {
-      const payload = event.payload as
-        | {
-            reason?: unknown;
-            runId?: unknown;
-            sessionKey?: unknown;
-            state?: unknown;
-          }
-        | undefined;
-      if (
-        event.event === "sessions.changed" &&
-        payload?.reason === "delete" &&
-        payload.sessionKey === childSessionKey
-      ) {
-        childDeleted.resolve();
-      }
-      if (event.event === "chat" && payload?.state === "final" && payload.runId === parentRunId) {
-        parentTerminal.resolve();
-      }
-    },
   });
   const send = (agentId: string, message: string, idempotencyKey: string) =>
     gateway.client.request<{ runId: string }>("chat.send", {
@@ -154,20 +131,36 @@ it("delivers an idle requester's child completion to that requester while a peer
     ).resolves.toMatchObject({ status: "ok" });
   try {
     await gateway.server.startupSettled;
-    await gateway.client.request("sessions.subscribe", {});
     const parentAccepted = await send("research", parentPrompt, parentRunId);
     expect(parentAccepted.runId).toBe(parentRunId);
-    await childStarted.promise;
-    const child = await childAccepted.promise;
-    childSessionKey = child.childSessionKey;
-    await parentTerminal.promise;
+    const child = await withTestTimeout(
+      childAccepted.promise,
+      30_000,
+      "Research parent never returned the spawn tool output",
+    );
+    if (!child) {
+      throw new Error("Research parent did not receive an accepted child receipt");
+    }
+    await withTestTimeout(
+      childStarted.promise,
+      30_000,
+      "Research child never reached the provider",
+    );
+    // A chat frame is not a settlement barrier. Observe this exact run, not the shared bare key.
+    await wait(parentRunId);
+    await vi.waitUntil(() => !hasLiveAgentRunContext(parentRunId), { timeout: 30_000 });
+    const readChild = () =>
+      readSessionEntryReadOnlyInWorker({ agentId: "research", sessionKey: child.childSessionKey });
+    expect(await readChild()).toBeDefined();
 
     const opsAccepted = await send("ops", opsPrompt, "announce-owner-ops");
-    await opsStarted.promise;
+    await withTestTimeout(opsStarted.promise, 30_000, "Ops peer never reached the provider");
 
     releaseChild.resolve();
     await wait(child.runId);
-    await childDeleted.promise;
+    // Prove deletion of the previously observed row, even if a change notification was missed.
+    // Gateway-wide idle would deadlock here: the ops provider is deliberately still blocked.
+    await vi.waitUntil(async () => (await readChild()) === undefined, { timeout: 30_000 });
 
     const researchRequests = requests.filter((body) => body.includes(parentPrompt));
     expect(researchRequests.some((body) => body.includes(childResult))).toBe(true);
