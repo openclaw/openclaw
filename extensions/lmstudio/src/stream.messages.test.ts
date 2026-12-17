@@ -166,6 +166,9 @@ it.each([
       },
     ];
     const [row] = mapLmstudioWireModels(catalog, "runtime");
+    if (!row) {
+      throw new Error("Missing LM Studio catalog model");
+    }
     expect(row).toMatchObject({
       id: "fixture/model",
       parameterCount: 26_000_000_000,
@@ -174,7 +177,13 @@ it.each([
     });
     await withTransport(
       async ({ call, model, requests }) => {
-        const selected = { ...model, ...row, contextTokens };
+        const selected = {
+          ...model,
+          id: row.id,
+          parameterCount: row.parameterCount,
+          contextWindow: row.contextWindow,
+          contextTokens,
+        };
         const seen: unknown[] = [];
         for (const format of [undefined, responseFormat]) {
           const stream = await call(
