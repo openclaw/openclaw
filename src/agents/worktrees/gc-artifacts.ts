@@ -3,6 +3,7 @@ import type { Dirent, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { OpenClawConfig } from "../../config/config.js";
+import { createDedupeCache, type DedupeCache } from "../../infra/dedupe.js";
 import { materializeErrorStack } from "../../infra/error-graph-internal.js";
 import { hasErrnoCode, isMissingPathError } from "../../infra/errors.js";
 import { lstatIfExists } from "../../infra/path-existence.js";
@@ -41,11 +42,12 @@ import type { ManagedWorktreeRecord, WorktreeMutationGuard } from "./types.js";
 
 const log = createSubsystemLogger("agents/worktrees");
 
-const ORPHAN_RETRY_DELAY_MS = 30 * 60_000;
+const ARTIFACT_RETRY_DELAY_MS = 30 * 60_000;
 export type WorktreeOrphanCleanup = {
   failures: Map<string, { dev: number; ino: number; error: unknown; retryAt: number }>;
   nextRetirement?: string;
   nextSnapshotId?: string;
+  failedSnapshots?: DedupeCache;
 };
 
 function customRetirementParents(
@@ -274,9 +276,13 @@ export async function collectRetiredWorktreeArtifacts({
         }
         const reportedPaths = new Set(progress.result.retiredCheckoutPaths);
         const remaining = new Map<string, Map<string, string>>();
+        const delayFailures = automatic && admitOrphanRemoval && !retryDeferred;
         const nextSnapshotId = admitOrphanRemoval && orphanCleanup.nextSnapshotId;
         const start = nextSnapshotId
-          ? Math.max(0, expired.findIndex((record) => record.id === nextSnapshotId))
+          ? Math.max(
+              0,
+              expired.findIndex((record) => record.id === nextSnapshotId),
+            )
           : 0;
         if (admitOrphanRemoval) {
           orphanCleanup.nextSnapshotId = undefined;
@@ -292,6 +298,15 @@ export async function collectRetiredWorktreeArtifacts({
               record.id,
             );
             break;
+          }
+          if (delayFailures && orphanCleanup.failedSnapshots?.peek(record.id, performance.now())) {
+            progress.record(
+              "snapshots",
+              "deferred",
+              "Waiting to retry failed snapshot expiry",
+              record.id,
+            );
+            continue;
           }
           beforeRemoval();
           try {
@@ -358,7 +373,14 @@ export async function collectRetiredWorktreeArtifacts({
               snapshotsPruned += 1;
             }
           } catch (error) {
-            progress.error("snapshots", error, record.id);
+            const outcome = progress.error("snapshots", error, record.id);
+            if (delayFailures && outcome === "failed") {
+              orphanCleanup.failedSnapshots ??= createDedupeCache({
+                ttlMs: ARTIFACT_RETRY_DELAY_MS,
+                maxSize: 4096,
+              });
+              orphanCleanup.failedSnapshots.check(record.id, performance.now());
+            }
             log.warn(`snapshot retention failed for ${record.id}: ${String(error)}`);
           }
         }
@@ -766,7 +788,7 @@ async function reconcileOrphans(
             dev: stat.dev,
             ino: stat.ino,
             error,
-            retryAt: performance.now() + ORPHAN_RETRY_DELAY_MS,
+            retryAt: performance.now() + ARTIFACT_RETRY_DELAY_MS,
           });
         }
         log.warn(
