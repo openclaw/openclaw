@@ -4,7 +4,10 @@ import {
 } from "../../../sessions/session-lifecycle-events.js";
 import { getActiveOpenClawStateDatabaseReadSnapshot } from "../../../state/openclaw-state-db-readonly.js";
 import { resolveOpenClawStateSqlitePath } from "../../../state/openclaw-state-db.paths.js";
-import { prepareOpenClawStateReadSource } from "../../../state/openclaw-state-worker-context.js";
+import {
+  captureOpenClawStateReadWorkerContext,
+  prepareOpenClawStateReadSource,
+} from "../../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.types.js";
 import {
   matchesSubagentChildSessionOwner,
@@ -261,6 +264,7 @@ export async function prepareSubagentSessionListReadCache(): Promise<void> {
   await prepareSubagentRunsCache(
     persistedSubagentSessionListRunsReadCache,
     readCompactSubagentRuns,
+    captureOpenClawStateReadWorkerContext(),
   );
 }
 

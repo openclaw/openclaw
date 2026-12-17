@@ -78,6 +78,31 @@ describe("session descriptor reads", () => {
     expect(reads).toBe(0);
   });
 
+  it("reads the primary snapshot once per descriptor update", async () => {
+    await h.sessions.describe({ key });
+    let timestampReads = 0;
+    let revision = 2;
+    const payload = {
+      reason: "activity-summary",
+      session: {
+        ...initial,
+        get updatedAt() {
+          timestampReads += 1;
+          return revision;
+        },
+      },
+      ancestorSessions: [],
+    };
+    for (const updatedAt of [2, 3]) {
+      revision = updatedAt;
+      timestampReads = 0;
+      h.event("sessions.changed", payload);
+      expect(timestampReads).toBe(1);
+      expect(await h.sessions.describe({ key })).toEqual({ session: { ...initial, updatedAt } });
+    }
+    expect(h.read).toHaveBeenCalledOnce();
+  });
+
   it("checks descriptor agents only for matching session keys", async () => {
     const globalRow = { ...initial, key: "global", kind: "global" as const, agentId: "work" };
     h.setRow(globalRow);
