@@ -1420,6 +1420,40 @@ describe("Telegram registered action authority and input contracts", () => {
     }
   });
 
+  it("lists only the authenticated inbox topic without exposing forum history or metadata", async () => {
+    cfg.channels!.telegram!.groups = { "-1001": { allowFrom: ["456"] } };
+    const scope = resolveTelegramTopicNameCacheScope({ cfg, accountId: "default" });
+    await recordTopicCreation("-1001", 77, { name: "Forum only" }, scope, "inbound");
+    const target = "-1001:direct-topic:77";
+    const current = {
+      ...trusted,
+      requesterSenderId: "456",
+      sessionKey: "agent:main:telegram:group:" + target,
+      toolContext: {
+        ...trusted.toolContext,
+        currentChannelId: "telegram:" + target,
+        currentMessagingTarget: "-1001",
+        currentChatType: "group" as const,
+        currentThreadTs: "77",
+      },
+    };
+    const page = await invoke("thread-list", { target, threadId: "77" }, current);
+    expect(page.details).toMatchObject({ parent: "-1001", scope: "current", threads: [{ target, threadId: "77" }] });
+    expect(JSON.stringify(page.details)).not.toContain("Forum only");
+    for (const args of [
+      { target: "-1001:topic:77" }, { target: "-1001:direct-topic:78" },
+      { directMessagesTopicId: "78" }, { messageThreadId: "77" },
+    ]) {
+      await expect(invoke("thread-list", args, current)).rejects.toThrow(/exact topic/);
+    }
+    await expect(invoke("thread-list", {}, {
+      ...current, toolContext: { ...current.toolContext, currentMessagingTarget: "-1001:topic:77" },
+    })).rejects.toThrow(/exact topic/);
+    await expect(invoke("thread-list", {}, { ...current, requesterSenderId: "999" })).rejects.toThrow(/group policy/);
+    await expect(invoke("read", {}, current)).rejects.toThrow(/exact topic/);
+    expect(requests).toEqual([]);
+  });
+
   it("keeps a delegated listing within the exact authenticated DM topic", async () => {
     const current = {
       ...trusted,

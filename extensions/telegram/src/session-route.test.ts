@@ -353,7 +353,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
   );
 
   const tokenConfig = { botToken: "123456:synthetic", threadBindings: unbound };
-  const binding = (agentId: string) => [
+  const accountBindings = (agentId: string) => [
     { agentId, match: { channel: "telegram", accountId: "bot-main" } },
   ];
   const mainOwner = { kind: "agent", agentId: "main" } as const;
@@ -634,7 +634,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
       "binding-created account with inherited credentials",
       config(tokenConfig, {
         agents: { ownership: "explicit", entries: { main: {}, specialist: {} } },
-        bindings: binding("specialist"),
+        bindings: accountBindings("specialist"),
       }),
       { kind: "agent", agentId: "specialist" },
       "bot-main",
@@ -642,7 +642,7 @@ describe("inspectTelegramConversationRouteOwner", () => {
     ["removed account with remaining credentials", config(tokenConfig), null, "retired", false],
     [
       "binding-only account in explicit multi-account config",
-      config({ ...tokenConfig, accounts: defaultAccounts }, { bindings: binding("main") }),
+      config({ ...tokenConfig, accounts: defaultAccounts }, { bindings: accountBindings("main") }),
       null,
       "bot-main",
     ],
