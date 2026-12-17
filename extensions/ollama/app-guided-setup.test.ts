@@ -233,8 +233,8 @@ describe("Ollama app-guided setup HTTP discovery", () => {
         setupContext(baseUrl, selected, { maxTokens: 2048, models }),
       );
       const provider = result?.configPatch?.models?.providers?.ollama;
-      expect(provider?.models.find((row) => row.id === selected)?.maxTokens).toBe(expected);
-      expect(provider?.models[0]).toEqual(alias);
+      expect(provider?.models?.find((row) => row.id === selected)?.maxTokens).toBe(expected);
+      expect(provider?.models?.[0]).toEqual(alias);
     });
   });
 
