@@ -111,10 +111,12 @@ export async function withSnapshotFrameGuard<T>(opts: {
       const area =
         ':is(main, [role="main"], article, dialog, [role="dialog"], body:not(:has(main, [role="main"]))):not(:has(article:visible))';
       const form = 'form:not(:has(input[autocomplete~="new-password"]))';
+      const authentication = `${area} ${form}:has(input:is([type="password"], [autocomplete~="current-password"], [autocomplete~="one-time-code"], [autocomplete~="username"]):visible)`;
       const login = opts.page
         .locator(
-          `${area} ${form}:has(input:is([type="password"], [autocomplete~="current-password"], [autocomplete~="one-time-code"], [autocomplete~="username"]):visible), ` +
-            `${area}:has(:is(h1,h2,[role="heading"]):visible) ${form}[method="post" i]:only-of-type:has(input:is([type="email"],[type="tel"]):visible)`,
+          observation.signInForm === "probe"
+            ? authentication
+            : `${authentication}, ${area}:has(:is(h1,h2,[role="heading"]):visible) ${form}[method="post" i]:only-of-type:has(input:is([type="email"],[type="tel"]):visible)`,
         )
         .first();
       observation.signInForm = await login.isVisible().catch(() => false);

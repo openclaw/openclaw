@@ -376,7 +376,7 @@ export function registerBrowserAgentSnapshotRoutes(
         signal.throwIfAborted();
         jsonScreenshot(await saveBrowserScreenshot(capture, type));
       },
-    }).finally(observer.release);
+    }).finally(() => observer.release());
   });
 
   app.get("/snapshot", async (req, res) => {

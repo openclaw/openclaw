@@ -8,12 +8,42 @@ import { browserLoginForm } from "./browser-login-form.js";
 import * as state from "./browser-runtime-state.js";
 import { resolveBrowserConfig } from "./browser/config.js";
 import { withChromiumPage } from "./browser/pw-chromium.test-support.js";
+import { withSnapshotFrameGuard } from "./browser/pw-snapshot-page.js";
 import { traceStartViaPlaywright } from "./browser/pw-tools-core.trace.js";
+import { type BrowserPageObservation, withBrowserRequestScope } from "./browser/request-scope.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
   vi.restoreAllMocks();
 });
+
+it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
+  "only treats an email field as sign-in on open when marked as a username",
+  async () => {
+    await withChromiumPage(
+      dirs.make("sign-in-"),
+      '<main><h1>Newsletter</h1><form method="post"><input type="email" name="email"></form></main>',
+      async ({ page }) => {
+        const probe = async () => {
+          const observed: BrowserPageObservation = {
+            read: false,
+            startedOrOpened: false,
+            signInForm: "probe",
+          };
+          await withBrowserRequestScope({ observed }, () =>
+            withSnapshotFrameGuard({ page, run: async () => "" }),
+          );
+          return observed.signInForm;
+        };
+        expect(await probe()).toBe(false);
+        await page
+          .locator("input")
+          .evaluate((input) => input.setAttribute("autocomplete", "username"));
+        expect(await probe()).toBe(true);
+      },
+    );
+  },
+);
 
 it.runIf(process.env.OPENCLAW_BROWSER_RESPONSE_E2E === "1")(
   "binds private answers to one form and never submits during a trace",
