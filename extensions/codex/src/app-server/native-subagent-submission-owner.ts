@@ -228,6 +228,26 @@ export class CodexNativeSubagentSubmissionOwner {
     }
   }
 
+  hasSubmission(childThreadId: string, turnId: string | undefined): boolean {
+    const known = this.dependencies.knownChildren.get(childThreadId);
+    if (!known || !turnId) {
+      return false;
+    }
+    if (known.pendingTurns.some((turn) => turn.turnId === turnId && turn.admittedSubmission)) {
+      return true;
+    }
+    for (const { receipt, phase } of this.pending.get(known.parent)?.values() ?? []) {
+      if (
+        phase !== "settled" &&
+        receipt.childThreadId === childThreadId &&
+        receipt.submissionId === turnId
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   hasCustody(state: ParentState): boolean {
     return (
       Boolean(this.pending.get(state)?.size || this.writes.get(state)?.size) ||
@@ -909,7 +929,12 @@ export class CodexNativeSubagentSubmissionOwner {
       pending.state = nativeState;
       pending.admittedSubmission = receipt;
       pending.completionCustody ??= completionCustody?.retain();
-      if (owner && pending.admittedOwner !== owner && [...state.owners.values()].includes(owner)) {
+      if (
+        !pending.completion &&
+        owner &&
+        pending.admittedOwner !== owner &&
+        [...state.owners.values()].includes(owner)
+      ) {
         pending.admittedOwner = owner;
         owner.onDirectChildAccepted?.();
       }
@@ -917,9 +942,10 @@ export class CodexNativeSubagentSubmissionOwner {
     }
     const child = this.dependencies.currentChild(receipt.childThreadId);
     if (child?.runId !== runId) {
-      return (
-        nativeState === "active" &&
-        known.pendingTurns.some((pending) => pending.admittedSubmission === receipt)
+      return known.pendingTurns.some(
+        (pending) =>
+          pending.admittedSubmission === receipt &&
+          (nativeState === "active" || Boolean(pending.completion)),
       );
     }
     if (nativeState === "active") {

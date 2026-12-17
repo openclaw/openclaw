@@ -29,6 +29,7 @@ export class CodexNativeSubagentHistoryRecovery {
     private readonly client: Pick<NativeSubagentMonitorClient, "request">,
     private readonly knownChildren: ReadonlyMap<string, KnownChild>,
     private readonly children: ReadonlyMap<string, ChildState>,
+    private readonly hasSubmission: (childThreadId: string, turnId: string | undefined) => boolean,
   ) {}
 
   private requestThreadRead(childThreadId: string, includeTurns: boolean) {
@@ -135,7 +136,8 @@ export class CodexNativeSubagentHistoryRecovery {
         options.resumeInterrupted &&
         index >= 0 &&
         index + 1 < turns.length &&
-        normalizeIdentifier(readString(turns[index], "status")) === "interrupted"
+        normalizeIdentifier(readString(turns[index], "status")) === "interrupted" &&
+        !this.hasSubmission(childThreadId, readString(turns[index + 1], "id"))
       ) {
         index += 1;
       }

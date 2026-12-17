@@ -205,9 +205,17 @@ export function retainNativeModelExecution(
   };
 }
 
-export function releaseNativeModelExecution(child: ChildState): void {
-  const execution = child.modelExecution;
-  child.modelExecution = undefined;
+export function releaseNativeModelExecution(
+  child: ChildState | KnownChild["pendingTurns"][number],
+): void {
+  let execution: NativeModelExecution | undefined;
+  if ("turnId" in child) {
+    execution = child.modelSource;
+    child.modelSource = undefined;
+  } else {
+    execution = child.modelExecution;
+    child.modelExecution = undefined;
+  }
   if (execution) {
     if (execution.executionOwner.modelExecutionCancelled) {
       child.cancelledModelTurnId = execution.executionOwner.turnId;
