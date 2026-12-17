@@ -216,8 +216,9 @@ it.each([
     if (scenario === "native-rejection") {
       bus.mockRejectedValue(nativeFailure);
     }
+    const isLoaded = vi.fn(async () => true);
     const service = createMockGatewayService({
-      isLoaded: async () => true,
+      isLoaded,
       readRuntime: async () => ({ status: "running", systemd: { managerUid: 2001 } }),
     });
     vi.spyOn(gatewayService, "resolveGatewayService").mockReturnValue({
@@ -376,6 +377,10 @@ it.each([
         "Unset OPENCLAW_SYSTEMD_UNIT in your shell",
       );
       await expect(resolveUpdateCommandAdmissionEnv({ opts: {}, root })).rejects.toThrow(
+        "Unset OPENCLAW_SYSTEMD_UNIT in your shell",
+      );
+      isLoaded.mockRejectedValue(new Error("user manager unavailable"));
+      await expect(prepareUpdateCommand({ dryRun: true })).rejects.toThrow(
         "Unset OPENCLAW_SYSTEMD_UNIT in your shell",
       );
       expect(snapshot()).toEqual(unchanged);

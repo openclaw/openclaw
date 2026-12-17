@@ -45,6 +45,7 @@ import { readActiveGatewayLockIdentity } from "../../infra/gateway-lock.js";
 import {
   assertGatewayServiceMutationAllowed,
   resolveGatewayServiceInspectionIdentity,
+  SystemdProfileConflictError,
 } from "../../infra/gateway-supervision.js";
 import {
   GIT_RELEASE_LAUNCHER,
@@ -454,7 +455,8 @@ export async function readManagedGatewayServiceForUpdate(
         hasCommandProcessCleanupError(error) ||
         (error instanceof GatewayServiceUpdateOwnershipError &&
           (error.cause instanceof ServiceStartRefusalError ||
-            error.cause instanceof ServiceOwnershipRefusalError))
+            error.cause instanceof ServiceOwnershipRefusalError ||
+            error.cause instanceof SystemdProfileConflictError))
       ) {
         throw error;
       }
