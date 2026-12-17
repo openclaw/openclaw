@@ -72,9 +72,9 @@ checkout. Choosing the recent source again starts the next session in the same
 selected folder.
 
 Start a local project chat with a message and leave the worktree unnamed.
-OpenClaw can load project instructions and skills, read tracked files, and list
-folders from the selected commit without creating a worktree. Temporary copies
-last for one turn. Uncommitted source edits stay private.
+OpenClaw can read tracked files and list folders from the selected commit
+without a checkout. Temporary files last one turn. [Skills](/tools/skills)
+still come from the recorded source workspace.
 
 The first write or shell command waits for checkout and the initial diff.
 OpenClaw checks the default branch again, even after a recent refresh.
