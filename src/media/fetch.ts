@@ -98,7 +98,6 @@ type SaveResponseMediaOptions = {
   filePathHint?: string;
   maxBytes?: number;
   readIdleTimeoutMs?: number;
-  bodyDeadline?: AbortSignal;
   fallbackContentType?: string;
   subdir?: string;
   originalFilename?: string;
@@ -498,6 +497,7 @@ async function saveOkMediaResponse(
     finalUrl: string;
     sourceUrl: string;
     maxBytes: number;
+    bodyDeadline?: AbortSignal;
   },
 ): Promise<SavedRemoteMedia> {
   assertMediaContentLength({
