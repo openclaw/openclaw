@@ -53,6 +53,7 @@ import {
   hasSessionWriteAuthority,
 } from "./sessions-operator-authority.js";
 import { listSessionOwnerProfiles } from "./sessions-owner-profiles.js";
+import { isPrivateSessionHiddenFromRequester } from "./sessions-private-target.js";
 import { resolveSessionReference, shouldResolveSessionIdInput } from "./sessions-resolution.js";
 import {
   callSessionToolControl,
@@ -140,7 +141,15 @@ async function resolvePatchTarget(
   if (!resolved.ok) {
     throw new ToolInputError(resolved.error);
   }
-  if (isIncognitoSessionKey(resolved.key)) {
+  if (
+    isIncognitoSessionKey(resolved.key) ||
+    (await isPrivateSessionHiddenFromRequester({
+      cfg: context.cfg,
+      targetKey: resolved.key,
+      requesterKey: context.effectiveRequesterKey,
+      fallbackAgentId: resolved.agentId ?? requesterAgentId,
+    }))
+  ) {
     throw new ToolAuthorizationError(`Session not visible from session tools: ${rawKey}`);
   }
   const agentId = resolveSessionToolTargetAgentId({
