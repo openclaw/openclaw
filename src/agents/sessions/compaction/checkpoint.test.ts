@@ -15,6 +15,7 @@ import {
   createFileOps,
   mergeSummaryFileOperations,
 } from "../../../../packages/agent-core/src/harness/compaction/file-operations.js";
+import { makeMissingToolResult } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { estimateMessageTokenPressure } from "../context-token-pressure.js";
 import type { SessionEntry } from "../session-manager-types.js";
@@ -876,5 +877,46 @@ describe("checkpoint inputs", () => {
       dropped: false,
     });
     expect(orphan).toEqual({ messages: later.map(({ message }) => message), dropped: true });
+
+    const largeCall = {
+      ...call,
+      message: {
+        ...call.message,
+        content: [
+          { type: "thinking", thinking: "x".repeat(8000) },
+          { type: "toolCall", id: "call-1", name: "read", arguments: {}, async: true },
+        ],
+      } as AgentMessage,
+    };
+    const delayed = [largeCall, later[0]!, result, later[1]!];
+    const keepTurn = later.map(({ message }) => message);
+    const budget = keepTurn.reduce(
+      (total, message) => total + estimateMessageTokenPressure(message),
+      0,
+    );
+    expect(fitColdHistory(delayed, budget)).toEqual({ messages: keepTurn, dropped: true });
+    expect(fitColdHistory(delayed, 500)).toEqual({ messages: keepTurn, dropped: true });
+
+    const placeholder = {
+      id: "placeholder",
+      message: makeMissingToolResult({ toolCallId: "call-1", toolName: "read", timestamp: 1 }),
+    };
+    expect(fitColdHistory([largeCall, later[0]!, placeholder, result, later[1]!], 500)).toEqual({
+      messages: keepTurn,
+      dropped: true,
+    });
+
+    // A later occurrence can reuse the same ID without losing its own result.
+    const repeated = { ...result, id: "t1" };
+    expect(fitColdHistory([...delayed, call, repeated], 500)).toEqual({
+      messages: [
+        ...keepTurn,
+        call.message,
+        expect.objectContaining({
+          content: [{ type: "text", text: "[tool result omitted: read, message t1]" }],
+        }),
+      ],
+      dropped: true,
+    });
   });
 });

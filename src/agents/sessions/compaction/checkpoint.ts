@@ -23,6 +23,8 @@ import {
   iterateSessionContextEntries,
   projectSessionContextMessage,
 } from "../../../../packages/agent-core/src/harness/session/session.js";
+import { classifyToolPairingFacts } from "../../../../packages/agent-core/src/harness/session/tool-pairing-facts.js";
+import { collectToolPairingMessageFact } from "../../../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runtime-deps.js";
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
@@ -404,10 +406,9 @@ export function fitColdHistory(
   maxTokens: number,
 ): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
-  let tokens = messages.reduce(
-    (total, message) => total + estimateMessageTokenPressure(message),
-    0,
-  );
+  const costs = messages.map((message) => estimateMessageTokenPressure(message));
+  const totalCost = () => costs.reduce((total, cost) => total + cost, 0);
+  let tokens = totalCost();
   for (let index = 0; index < history.length && tokens > maxTokens; index += 1) {
     const { id, message } = history[index]!;
     if (message.role !== "toolResult") {
@@ -419,7 +420,9 @@ export function fitColdHistory(
         { type: "text", text: `[tool result omitted: ${message.toolName}, message ${id}]` },
       ],
     };
-    tokens += estimateMessageTokenPressure(stub) - estimateMessageTokenPressure(message);
+    const cost = estimateMessageTokenPressure(stub);
+    tokens += cost - costs[index]!;
+    costs[index] = cost;
     messages[index] = stub;
   }
   const leadTokens = estimateMessageTokenPressure({
@@ -427,20 +430,49 @@ export function fitColdHistory(
     content: EARLIER_OMITTED,
     timestamp: 0,
   });
+  const needsCut = (index: number) =>
+    index < messages.length &&
+    (messages[index]!.role === "toolResult" ||
+      tokens + (messages[index]!.role === "assistant" ? leadTokens : 0) > maxTokens);
+  const owners = new Map<number, number>();
+  const trimResults = needsCut(0) && messages.some((message) => message.role === "toolResult");
+  if (trimResults) {
+    // Match the original messages so stubs cannot obscure synthetic replacements. A delayed
+    // result belongs to its call even if a new user turn arrived between them.
+    const facts = history.map(({ message }) => collectToolPairingMessageFact(message));
+    for (const frame of classifyToolPairingFacts(facts)) {
+      for (const { result } of frame.occurrences) {
+        if (result) {
+          owners.set(result.index, frame.startIndex);
+          costs[frame.startIndex]! += costs[result.index]!;
+        }
+      }
+    }
+    // Release the whole pair at the call. Superseded placeholders cost nothing.
+    for (const [index, message] of messages.entries()) {
+      if (message.role === "toolResult") {
+        costs[index] = 0;
+      }
+    }
+    tokens = totalCost();
+  }
   let start = 0;
-  while (
-    start < messages.length &&
-    (messages[start]!.role === "toolResult" ||
-      tokens + (messages[start]!.role === "assistant" ? leadTokens : 0) > maxTokens)
-  ) {
-    tokens -= estimateMessageTokenPressure(messages[start]!);
+  while (needsCut(start)) {
+    tokens -= costs[start]!;
     start += 1;
   }
-  const fitted = start > 0 ? messages.slice(start) : messages;
+  const fitted =
+    start > 0 || trimResults
+      ? messages.filter(
+          (message, index) =>
+            index >= start && (message.role !== "toolResult" || (owners.get(index) ?? -1) >= start),
+        )
+      : messages;
+  const dropped = fitted.length < messages.length;
   if (fitted[0]?.role === "assistant") {
     fitted.unshift({ role: "user", content: EARLIER_OMITTED, timestamp: fitted[0].timestamp });
   }
-  return { messages: fitted, dropped: start > 0 };
+  return { messages: fitted, dropped };
 }
 
 function withoutImages(message: AgentMessage, id: string): AgentMessage {
