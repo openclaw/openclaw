@@ -154,6 +154,7 @@ type ResolveAuthProfileOrderParams = {
 export type AuthProfileOrderResolution = {
   profileIds: string[];
   hasExplicitOrder: boolean;
+  unavailableReason?: "expired";
 };
 
 export function prependAuthProfilePin(
@@ -198,6 +199,7 @@ export function resolveAuthProfileOrderWithMetadata(
     return { profileIds: [], hasExplicitOrder: explicitOrder !== undefined };
   }
 
+  let allProfilesExpired = true;
   const isValidProfile = (profileId: string): boolean => {
     const eligibility = resolveAuthProfileEligibility({
       cfg,
@@ -208,6 +210,7 @@ export function resolveAuthProfileOrderWithMetadata(
       now,
       includePendingOAuthRefresh: params.includePendingOAuthRefresh,
     });
+    allProfilesExpired &&= eligibility.reasonCode === "expired";
     return (
       eligibility.eligible ||
       (params.readinessMode === "read-only" && eligibility.reasonCode === "unresolved_ref")
@@ -222,6 +225,7 @@ export function resolveAuthProfileOrderWithMetadata(
     allBaseProfilesMissing &&
     (explicitOrderFromStore || explicitProfiles.length > 0)
   ) {
+    allProfilesExpired = true;
     filtered = storeProfiles.filter(isValidProfile);
     repairedFallbackToStoreProfiles = true;
   }
@@ -252,7 +256,14 @@ export function resolveAuthProfileOrderWithMetadata(
       .map((entry) => entry.profileId),
   ];
   return prependAuthProfilePin(
-    { profileIds: ordered, hasExplicitOrder: explicitOrder !== undefined },
+    {
+      profileIds: ordered,
+      hasExplicitOrder: explicitOrder !== undefined,
+      ...(allProfilesExpired &&
+      (repairedFallbackToStoreProfiles ? storeProfiles : baseOrder).length > 0
+        ? { unavailableReason: "expired" as const }
+        : {}),
+    },
     preferredProfile && ordered.includes(preferredProfile) ? preferredProfile : undefined,
   );
 }

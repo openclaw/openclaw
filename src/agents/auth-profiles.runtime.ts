@@ -1,4 +1,8 @@
-export { resolveAuthProfileEligibility, resolveAuthProfileOrder } from "./auth-profiles/order.js";
+export {
+  resolveAuthProfileEligibility,
+  resolveAuthProfileOrder,
+  resolveAuthProfileOrderWithMetadata,
+} from "./auth-profiles/order.js";
 export {
   ensureAuthProfileStore,
   ensureAuthProfileStoreAsync,

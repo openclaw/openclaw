@@ -57,7 +57,9 @@ function formatFallbackAttemptReason(
     return PROVIDER_REFUSAL_FAILOVER_LABEL;
   }
   if (attempt.reason === "auth") {
-    return "sign-in failed";
+    return attempt.authProfileReason === "expired"
+      ? `${attempt.provider} sign-in expired`
+      : "sign-in failed";
   }
   const errorPreview = includeErrorDetails ? formatFallbackAttemptErrorPreview(attempt) : undefined;
   if (errorPreview) {
