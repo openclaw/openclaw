@@ -161,18 +161,17 @@ function checkRegistryCoverage(inventory: UpdateCompatibilityInventory, output: 
   if (missing.length === 0) {
     return;
   }
-  const releases = [...inventory.releases.map(({ version }) => version), ...missing];
   const command = ["pnpm update:compat:gen"];
   if (output !== DEFAULT_OUTPUT) {
     command.push(`--output ${shellArgument(output)}`);
   }
-  for (const release of sortedReleases(releases.map((version) => ({ version })))) {
+  for (const release of sortedReleases(missing.map((version) => ({ version })))) {
     command.push(`--registry-release ${shellArgument(release.version)}`);
   }
   throw new Error(
     [
       `Update compatibility inventory is missing current npm release versions: ${missing.join(", ")}.`,
-      "Fetch, verify, and record the complete published compatibility window with:",
+      "Fetch, verify, and append the missing releases with:",
       command.join(" "),
     ].join("\n"),
   );
@@ -186,13 +185,35 @@ async function runUpdateCompatibilityInventory(
     options: {
       release: { type: "string", multiple: true },
       "registry-release": { type: "string", multiple: true },
+      "expire-release": { type: "string", multiple: true },
       output: { type: "string", default: DEFAULT_OUTPUT },
       check: { type: "boolean", default: false },
     },
   });
   const output = path.resolve(values.output);
   let inventory: UpdateCompatibilityInventory;
-  if (values.release?.length || values["registry-release"]?.length) {
+  const expired = new Set(values["expire-release"]);
+  const appending = values.release?.length || values["registry-release"]?.length;
+  if (expired.size && (appending || values.check)) {
+    throw new Error("Use --expire-release separately from generation and --check");
+  }
+  if (appending || expired.size) {
+    const recorded = fs.existsSync(output) ? readUpdateCompatibilityInventory(output).releases : [];
+    for (const version of expired) {
+      if (!recorded.some((row) => row.version === version)) {
+        throw new Error(`Cannot expire ${version}: release not recorded`);
+      }
+    }
+    const rejectRecorded = (version: string) => {
+      if (!values.check && recorded.some((release) => release.version === version)) {
+        throw new Error(
+          `Update compatibility release ${version} already recorded; supply only missing versions`,
+        );
+      }
+    };
+    for (const version of values["registry-release"] ?? []) {
+      rejectRecorded(version);
+    }
     const localReleases = values.release?.map((release) => {
       const split = release.indexOf("=sha512-");
       if (split <= 0 || !INTEGRITY.test(release.slice(split + 1))) {
@@ -200,21 +221,38 @@ async function runUpdateCompatibilityInventory(
           `Invalid --release ${release}; expected <unpacked-dir>=<npm-dist.integrity>`,
         );
       }
-      return recordUpdateCompatibilityRelease({
+      const row = recordUpdateCompatibilityRelease({
         packageDir: release.slice(0, split),
         integrity: release.slice(split + 1),
       });
+      rejectRecorded(row.version);
+      return row;
     });
     const registryReleases = await Promise.all(
       (values["registry-release"] ?? []).map(recordRegistryRelease),
     );
+    const additions = sortedReleases([...(localReleases ?? []), ...registryReleases]);
+    // Check the requested rows against the file, but validate bridges for the whole window.
+    if (values.check) {
+      const requested = parseUpdateCompatibilityInventory({
+        schemaVersion: 1,
+        releases: additions,
+      });
+      const expected = sortedReleases(
+        recorded.filter((row) => additions.some(({ version }) => version === row.version)),
+      );
+      if (JSON.stringify(requested.releases) !== JSON.stringify(expected)) {
+        throw new Error(`Stale update compatibility inventory: ${output}`);
+      }
+    }
     inventory = parseUpdateCompatibilityInventory({
       schemaVersion: 1,
-      releases: sortedReleases([...(localReleases ?? []), ...registryReleases]),
+      releases: values.check
+        ? recorded
+        : [...recorded.filter((row) => !expired.has(row.version)), ...additions],
     });
     const contents = `${JSON.stringify(inventory, null, 2)}\n`;
     if (values.check) {
-      readUpdateCompatibilityInventory(output);
       if (fs.readFileSync(output, "utf8") !== contents) {
         throw new Error(`Stale update compatibility inventory: ${output}`);
       }
@@ -226,7 +264,7 @@ async function runUpdateCompatibilityInventory(
     inventory = readUpdateCompatibilityInventory(output);
   } else {
     throw new Error(
-      "Usage: pnpm update:compat:gen (--release <unpacked-dir>=<npm-dist.integrity> | --registry-release <version>) [...] [--output <file>] or pnpm update:compat:check",
+      "Usage: pnpm update:compat:gen (--release <unpacked-dir>=<npm-dist.integrity> | --registry-release <version>) [...] [--output <file>] or pnpm update:compat:gen --expire-release <version> [...] or pnpm update:compat:check",
     );
   }
   if (values.check) {

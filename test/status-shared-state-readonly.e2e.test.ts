@@ -1,5 +1,3 @@
-// Status shared-state E2E tests enforce the CLI/Gateway SQLite ownership boundary.
-
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -227,9 +225,7 @@ describe("status shared-state ownership", () => {
     let writer: DatabaseSync | undefined;
     try {
       await instance.startGateway();
-      // The Gateway still writes after readiness, so wait for its write lock like product writers do.
       writer = new DatabaseSync(databasePath, { timeout: OPENCLAW_SQLITE_BUSY_TIMEOUT_MS });
-      // A read-only status path can overlap this writer. Writable schema/bootstrap work cannot.
       writer.exec("BEGIN IMMEDIATE");
 
       const status = await instance.cli(["status", "--json"], { timeoutMs: 15_000 });

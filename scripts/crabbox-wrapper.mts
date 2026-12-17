@@ -63,6 +63,7 @@ import {
   finalizeManagedChild,
   hasUnjoinedWork,
   loadManagedChildSpawner,
+  signalExitCode,
 } from "./lib/managed-child-process.mts";
 import {
   claimManagedCleanup,
@@ -102,8 +103,18 @@ if (args[0] === "--") {
   args.shift();
 }
 if (args[0] === "staging") {
+  const stop = new AbortController();
+  let receivedSignal: Signal | undefined;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
+    process.on(signal, () => {
+      receivedSignal ??= signal;
+      stop.abort(new Error("Staging recovery interrupted by " + receivedSignal));
+    });
+  }
+  await claimManagedCleanup();
   const { runStagingCommand } = await import("./crabbox-staging.mts");
   const status = await runStagingCommand(args.slice(1), fullCheckoutSyncRoot(false), {
+    signal: stop.signal,
     cwd: repoRoot,
     binary:
       findCrabboxBinary({
@@ -115,7 +126,7 @@ if (args[0] === "staging") {
   await new Promise<void>((done, reject) => {
     process.stdout.write("", (error) => (error ? reject(error) : done()));
   });
-  process.exit(status);
+  process.exit(receivedSignal ? signalExitCode(receivedSignal) : status);
 }
 const CRABBOX_METADATA_PROBE_TIMEOUT_MS = 5_000;
 const MAX_TIMING_JSON_LINE_CHARS = 1024 * 1024;
@@ -714,7 +725,11 @@ function parseCommandInvocation(helpText: string, commandArgs: string[]) {
 }
 
 function commandProvider(commandArgsInput: string[]) {
-  return optionValue(commandArgsInput, "--provider");
+  return (
+    parseCommandInvocation(help.text, commandArgsInput).optionEntries.findLast(
+      ({ name }) => name === "provider",
+    )?.value ?? ""
+  );
 }
 
 function selectedProvider(commandArgs: string[], advertisedProviders: string[] = []) {
@@ -3731,9 +3746,14 @@ async function applyRunTransforms(
     provider: string;
   },
 ) {
-  const testboxWorkspace = canonicalProviderName(options.provider) === "blacksmith-testbox";
-  const boatSource =
-    canonicalProviderName(options.provider) === "ascii-box" ? options.capsule : null;
+  const provider = canonicalProviderName(options.provider);
+  const testboxWorkspace = provider === "blacksmith-testbox";
+  const inPlaceSource =
+    provider === "ascii-box" ||
+    (provider === "aws" &&
+      ["", "linux", "ubuntu"].includes(effectiveTargetContext(initialInvocation.args).target))
+      ? options.capsule
+      : null;
   const sourceBootstrap = options.capsule
     ? remoteSourceBootstrap(options.capsule, options.changedGateAlias, testboxWorkspace)
     : "";
@@ -3766,8 +3786,8 @@ async function applyRunTransforms(
         sourceScriptCleanup = () => rmSync(scriptRoot, { recursive: true, force: true });
         writeFileSync(
           scriptPath,
-          boatSource
-            ? remoteSourceBootstrap(boatSource, options.changedGateAlias, false, {
+          inPlaceSource
+            ? remoteSourceBootstrap(inPlaceSource, options.changedGateAlias, false, {
                 script,
                 delimiter: uniqueHereDocDelimiter(script),
               })
@@ -3782,8 +3802,8 @@ async function applyRunTransforms(
       ) {
         transformedArgs = replaceRunCommandWithShell(
           invocation,
-          boatSource
-            ? remoteSourceBootstrap(boatSource, options.changedGateAlias, false, {
+          inPlaceSource
+            ? remoteSourceBootstrap(inPlaceSource, options.changedGateAlias, false, {
                 command: renderRunShellCommand(invocation),
               })
             : `${sourceBootstrap} || exit $?; ${renderRunShellCommand(invocation)}`,
@@ -3894,6 +3914,28 @@ let normalizedArgs = ensureAwsMacOnDemandMarket(
   provider,
 );
 normalizedArgs = ensureAwsBuildMemoryFloor(normalizedArgs, providerSelection);
+
+if (canonicalProvider === "aws" && ["run", "warmup"].includes(normalizedArgs[0] ?? "")) {
+  const { optionEntries } = parseCommandInvocation(help.text, normalizedArgs);
+  const retentionFlag = ["keep", "keep-on-failure"].find((name) => {
+    const option = optionEntries.findLast((entry) => entry.name === name);
+    return option && !/^(?:0|f|F|false|FALSE|False)$/u.test(option.value);
+  });
+  const stopAfter = optionEntries
+    .findLast(({ name }) => name === "stop-after")
+    ?.value.trim()
+    .toLowerCase();
+  const leavesNewLease =
+    normalizedArgs[0] === "run" &&
+    !optionEntries.findLast(({ name }) => name === "id")?.value.trim() &&
+    (stopAfter === "never" || stopAfter === "success" || stopAfter === "failure");
+  if (retentionFlag || leavesNewLease) {
+    console.error(
+      `[crabbox] AWS orchestration disallows retention via --${retentionFlag ?? "stop-after"}. Use a one-shot run with automatic cleanup. Where the workload permits reuse, use a bounded warmup --ttl and then run --id.`,
+    );
+    process.exit(2);
+  }
+}
 
 console.error(
   `[crabbox] bin=${displayBinary} version=${version} provider=${provider || "unknown"} providers=${providers.join(",") || "unknown"}`,
@@ -4028,7 +4070,7 @@ let capturedLeaseId = "";
 let scriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 let wsl2ScriptBootstrap = { args: normalizedArgs, cleanup: () => {}, prepared: false };
 const preparationAbort = new AbortController();
-const childKillGraceMs = resolveChildKillGraceMs(process.env);
+const childKillGraceMs = resolveChildCleanupTimeoutMs(process.env, 5_000);
 let runningChild: ChildProcess | undefined;
 let childTreeSettled = true;
 let childTreeShutdownStarted = false;
@@ -4094,7 +4136,7 @@ try {
         repoRoot,
         syncRoot,
         reuseMirror: canonicalProvider === "blacksmith-testbox" || canonicalProvider === "aws",
-        seedFromBase: canonicalProvider === "ascii-box",
+        seedFromBase: canonicalProvider === "ascii-box" || canonicalProvider === "aws",
         syncMainFromSource:
           canonicalProvider === "blacksmith-testbox" &&
           !checkGate.hasCheckGate &&
@@ -4362,6 +4404,7 @@ if (sourceStaging?.recorded) {
         },
         captureLeaseTimingJSON,
         childKillGraceMs,
+        resolveChildCleanupTimeoutMs(process.env, 120_000),
       );
     } catch (error) {
       console.error("[crabbox] staging writer owner could not start: " + (error as Error).message);
@@ -4475,7 +4518,10 @@ async function finishChildExit(code: number | null, signal: Signal | null) {
     }
   }
   const cleaned = cleanupOnce();
-  const finalExitCode = (exitCode ?? 1) || (settled && fullCheckoutAvailable && cleaned ? 0 : 1);
+  const finalExitCode =
+    (exitCode ?? 1) ||
+    Number(process.exitCode) ||
+    (settled && fullCheckoutAvailable && cleaned ? 0 : 1);
   if (testboxLeaseFreshness) {
     console.error(
       JSON.stringify({
@@ -4588,7 +4634,9 @@ async function exitAfterChildTreeTermination(
   signal: Signal,
   exitCode: number,
 ) {
+  process.exitCode ||= exitCode;
   if (childTreeShutdownStarted) {
+    ownedStagingWriter?.cancel(signal);
     return;
   }
   childTreeShutdownStarted = true;
@@ -4597,12 +4645,12 @@ async function exitAfterChildTreeTermination(
   process.exit(exitCode);
 }
 
-function resolveChildKillGraceMs(env: ProcessEnv) {
+function resolveChildCleanupTimeoutMs(env: ProcessEnv, fallbackMs: number) {
   if (!env.VITEST || !env.OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS) {
-    return 5_000;
+    return fallbackMs;
   }
   const value = Number.parseInt(env.OPENCLAW_TEST_CRABBOX_CHILD_KILL_GRACE_MS, 10);
-  return Number.isFinite(value) && value >= 0 ? value : 5_000;
+  return Number.isFinite(value) && value >= 0 ? value : fallbackMs;
 }
 
 function resolveMetadataProbeTimeoutMs(env: ProcessEnv) {

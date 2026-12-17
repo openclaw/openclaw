@@ -30,7 +30,6 @@ describe("publication upload visibility", () => {
       const callsPath = join(directory, "calls");
       const delaysPath = join(directory, "delays");
       const preload = join(directory, "clock.mjs");
-      // Virtualize only visibility backoff, not subprocess deadlines or production logic.
       writeFileSync(
         preload,
         "import { appendFileSync } from 'node:fs';\n" +

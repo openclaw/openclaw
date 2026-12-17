@@ -300,7 +300,8 @@ The browser uses its session token or paired-device credential; passwords remain
 in memory only. This also works on loopback HTTP, which permits public readers. Chat links remain
 reloadable during Gateway updates; the temporary recovery marker is removed when
 the app starts. In-app session-key, preferred-face, and composer-focus hints also
-survive reload. The pathname still determines the conversation and its access
+survive reload. Links to individual messages keep their target when opened in another
+tab or reloaded. The pathname still determines the conversation and its access
 checks; a hint cannot select another conversation or grant access.
 With Tailscale Serve identity authentication enabled, the same-origin handoff
 verifies the viewer through Tailscale and checks access to the requested conversation.
@@ -356,6 +357,44 @@ the card shows a work receipt with change counts and recorded PR/check details.
 Cards preserve included text without secret masking and never fetch Git or GitHub
 data; missing facts are omitted. Unavailable sessions use the generic OpenClaw card.
 Preview images may remain cached by a recipient for five minutes after revocation.
+
+### Public session card appearance
+
+Public session previews show the agent’s name as text on a dark background.
+They never use the agent’s private avatar. To customize the background for one
+agent, set `agents.entries.<agentId>.publicCard`:
+
+- `backgroundColor` replaces the dark gradient with a solid `#RRGGBB` color.
+  The text switches between black and white for contrast.
+- `artwork` places a public PNG in the lower right and fits the text beside it.
+
+Both settings are optional. For example, to change only the color:
+
+```json5
+{
+  agents: {
+    entries: {
+      research: {
+        identity: { name: "Scout" },
+        publicCard: { backgroundColor: "#173452" },
+      },
+    },
+  },
+}
+```
+
+Only use artwork you want to make public. Supply a base64 PNG data URI up to
+256 KiB and 2048 pixels per side, not a path or URL. The illustration fits
+without cropping. If it cannot be displayed, the text uses the full width.
+To create the `artwork` value:
+
+```sh
+node -e 'console.log("data:image/png;base64," + require("node:fs").readFileSync("card.png", "base64"))'
+```
+
+These settings do not publish a session or change private links, generic
+preview links, or the work receipt shown for recorded code changes. Social
+platforms can cache an earlier image after you change the card.
 
 Public reads wait for current sharing facts when a session changes during the
 request. If the page changes while it is being prepared, the reader can return a

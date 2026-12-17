@@ -461,7 +461,12 @@ describe("callGateway url resolution", () => {
     expect(lastClientOptions?.edgeAuthHeaders).toBeUndefined();
   });
 
-  it("reconnects with admin only after sessions.create cwd returns structured escalation", async () => {
+  it.each([
+    { method: "sessions.create", params: { cwd: "/outside/configured/workspaces" } },
+    { method: "cron.run" },
+    { method: "cron.update" },
+    { method: "cron.remove" },
+  ])("retries $method on missing admin scope", async ({ method, params }) => {
     const scopeAttempts: Array<readonly string[] | undefined> = [];
     gatewayClientRequest = async () => {
       scopeAttempts.push(lastClientOptions?.scopes);
@@ -481,12 +486,9 @@ describe("callGateway url resolution", () => {
     };
     setLocalLoopbackGatewayConfig();
 
-    await expect(
-      callGatewayCli({
-        method: "sessions.create",
-        params: { cwd: "/outside/configured/workspaces" },
-      }),
-    ).resolves.toEqual({ key: "agent:main:dashboard:created" });
+    await expect(callGatewayCli({ method, params })).resolves.toEqual({
+      key: "agent:main:dashboard:created",
+    });
 
     expect(scopeAttempts).toEqual([["operator.write"], ["operator.admin"]]);
   });

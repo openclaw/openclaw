@@ -103,7 +103,6 @@ export function startMcpGateway(
       executablePath: process.execPath,
       argsPrefix: ["dist/index.js"],
       cwd: repoRoot,
-      // MCP transport recovery needs no packaged-install repair.
       usePackagedPlugins: false,
     },
     transportBaseUrl: "http://127.0.0.1",
@@ -175,8 +174,6 @@ function captureChild(child: ChildProcess): CapturedChild {
     }));
   };
   const exited = once(child, "exit").then(async () => {
-    // The root PID still identifies this task-owned tree at exit delivery. Reap
-    // descendants before any retained numeric process-group authority can age.
     await signalTree("SIGKILL");
   });
   return {
@@ -193,7 +190,6 @@ async function waitForChildReady<T>(
   signal: AbortSignal,
   exitMessage: string,
 ): Promise<T> {
-  // Register close up front. Exit still triggers immediate process-tree cleanup.
   const closed = new Promise<void>((resolve) => {
     captured.child.once("close", () => resolve());
   });
@@ -293,7 +289,6 @@ export async function startNodeProcess(
   signal: AbortSignal,
 ): Promise<CapturedChild> {
   signal.throwIfAborted();
-  // The packaged node opens SQLite on startup even though it has its own HOME.
   ensureSqliteLibrarySelected();
   const captured = spawnCaptured(
     [
@@ -307,11 +302,8 @@ export async function startNodeProcess(
       "--display-name",
       NODE_DISPLAY_NAME,
     ],
-    // Bun can load a checkout .env; the manifest readiness message is logged at info.
     withSelectedSqliteLibraryEnv({ ...nodeEnv, OPENCLAW_LOG_LEVEL: "info" }),
   );
-  // The node reports its manifest before it opens the Gateway connection. Start the
-  // pairing deadline at this boundary so it still covers the complete handshake.
   const ready = createDeferred();
   const onOutput = () => {
     if (captured.logs().includes("advertised commands:")) {

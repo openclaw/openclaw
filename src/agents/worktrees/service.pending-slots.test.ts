@@ -66,7 +66,7 @@ describe("managed worktree pending slots", () => {
     const release = createDeferred();
     const execute = gitExec.executeGitCommand;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
-      if (args[0] === "read-tree" && args.includes("-u")) {
+      if (args.includes("read-tree") && args.includes("-u")) {
         waiting.shift()?.resolve(cwd);
         await release.promise;
       }
@@ -228,7 +228,7 @@ describe("managed worktree pending slots", () => {
       const execute = gitExec.executeGitCommand;
       vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
         const result = await execute(cwd, args, options);
-        if (args[0] === "read-tree" && args.includes("-u")) {
+        if (args.includes("read-tree") && args.includes("-u")) {
           clock += 2 * 60_000;
         }
         return result;
@@ -769,7 +769,7 @@ describe("managed worktree pending slots", () => {
     const execute = gitExec.executeGitCommand;
     let failMaterialization = true;
     vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
-      if (failMaterialization && args[0] === "read-tree" && args.includes("-u")) {
+      if (failMaterialization && args.includes("read-tree") && args.includes("-u")) {
         failMaterialization = false;
         entered.resolve();
         await release.promise;
@@ -853,7 +853,7 @@ describe("managed worktree pending slots", () => {
       const execute = gitExec.executeGitCommand;
       let firstMaterialization = true;
       vi.spyOn(gitExec, "executeGitCommand").mockImplementation(async (cwd, args, options) => {
-        if (firstMaterialization && args[0] === "read-tree" && args.includes("-u")) {
+        if (firstMaterialization && args.includes("read-tree") && args.includes("-u")) {
           firstMaterialization = false;
           await fs.writeFile(path.join(cwd, "partial.txt"), "uncertain native output\n");
           entered.resolve();
@@ -908,26 +908,14 @@ describe("managed worktree pending slots", () => {
     "rolls back the slot and registration after %s fails",
     async (stage) => {
       config.worktreeMaxCount = 1;
-      const execute = gitExec.executeGitCommand;
       const failure = new Error(`synthetic ${stage} failure`);
       let failedPath: string | undefined;
-      const injection =
-        stage === "publication"
-          ? vi
-              .spyOn(registry, "insertRegistryWorktree")
-              .mockImplementationOnce(async (_env, record) => {
-                failedPath = record.path;
-                throw failure;
-              })
-          : vi
-              .spyOn(gitExec, "executeGitCommand")
-              .mockImplementation(async (cwd, args, options) => {
-                if (args[0] === "read-tree" && args.includes("-u")) {
-                  failedPath = cwd;
-                  throw failure;
-                }
-                return await execute(cwd, args, options);
-              });
+      const injection = vi
+        .spyOn(registry, "insertRegistryWorktree")
+        .mockImplementationOnce(async (_env, record) => {
+          failedPath = record.path;
+          throw failure;
+        });
       await expect(service.create({ repoRoot, name: "retry", baseRef: "HEAD" })).rejects.toThrow(
         failure.message,
       );
@@ -954,7 +942,7 @@ describe("managed worktree pending slots", () => {
       const materialization = vi
         .spyOn(gitExec, "executeGitCommand")
         .mockImplementation(async (cwd, args, options) => {
-          if (args[0] === "read-tree" && args.includes("-u")) {
+          if (args.includes("read-tree") && args.includes("-u")) {
             await fs.writeFile(path.join(cwd, "partial.txt"), "uncertain native output\n");
             throw failure;
           }

@@ -12,6 +12,7 @@ import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/ru
 import { installDatabaseEngineSelection } from "../infra/database-engine/context.js";
 import { installDirectoryWatchPort } from "../infra/directory-watch-host.js";
 import { closeDefaultRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
+import { drainWorkerRoutes, enableWorkerRouteDrain } from "../infra/worker-route-drain.js";
 import { serveWorkerTasks } from "../infra/worker-task-server.js";
 import type { Model } from "../llm/types.js";
 import { withRemoteModelCatalogSnapshot } from "../model-catalog/remote-overlay.js";
@@ -269,14 +270,18 @@ async function runCatalogRequest(
     );
     const { plannedPluginIds, pluginIds: registeredPluginIds } = prepared;
     const retainedProviders = prepared.pluginGeneration.preparedStaticProviderCatalog?.providers;
+    const requestedRefs = exactAgentFacts.providerIds.map(normalizeProviderId);
     const coveredRefs = prepared.staticProviderIds;
-    const uncoveredOAuthScope =
-      mayNeedOAuthOwner &&
-      exactAgentFacts.providerIds
-        .map(normalizeProviderId)
-        .some((ref) => ownedProviderIds.has(ref) && !coveredRefs.has(ref));
-    const needsPlan =
-      uncoveredOAuthScope || discoveryPluginIds.some((id) => !plannedPluginIds.has(id));
+    const uncoveredOAuthRefs = mayNeedOAuthOwner
+      ? new Set(requestedRefs.filter((ref) => !coveredRefs.has(ref)))
+      : undefined;
+    const needsPlan = discoveryPluginIds.some(
+      (id) =>
+        !plannedPluginIds.has(id) ||
+        (uncoveredOAuthRefs &&
+          !registeredPluginIds.has(id) &&
+          discoveryScope?.get(id)?.some((ref) => uncoveredOAuthRefs.has(ref))),
+    );
     const discoveryPlan = !needsPlan
       ? undefined
       : await withPluginRuntimeGenerationScope(pluginGenerationScope, () =>
@@ -355,9 +360,7 @@ async function runCatalogRequest(
     await beginDiscovery();
     const staticProviderIds = new Set([
       ...staticOwner.staticProviderIds,
-      ...exactAgentFacts.providerIds
-        .map(normalizeProviderId)
-        .filter((id) => ownedProviderIds.has(id)),
+      ...requestedRefs.filter((id) => ownedProviderIds.has(id)),
     ]);
     if (
       !catalogGeneration.preparedStaticProviderCatalog ||
@@ -543,6 +546,7 @@ async function runCatalogRequest(
 }
 
 if (parentPort) {
+  enableWorkerRouteDrain();
   const data = workerData as PreparedModelCatalogWorkerData;
   if (data.directoryWatchPort) {
     installDirectoryWatchPort(data.directoryWatchPort);
@@ -564,6 +568,7 @@ if (parentPort) {
     async (input, channel) => {
       if (input === "retire") {
         await closeDefaultRetainedNativeWorkerSource();
+        await drainWorkerRoutes();
         return "retired";
       }
       // SAFETY: The typed catalog host is the sole producer of this private task envelope.

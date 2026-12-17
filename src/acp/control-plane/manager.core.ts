@@ -21,7 +21,7 @@ import {
   registerSessionControllerProducer,
 } from "../../sessions/session-controller.producer-custody.js";
 import { createDeferredCore } from "../../shared/deferred.js";
-import { AcpRuntimeError } from "../runtime/errors.js";
+import { AcpRuntimeError, hasRuntimeDetailCode } from "../runtime/errors.js";
 import { resolveSessionStorePathForAcp } from "../runtime/session-meta-store.js";
 import {
   publishManagerCancelledTurnBeforeStart,
@@ -43,6 +43,7 @@ import {
 import { runManagerStartupIdentityReconcile } from "./manager.startup-identity-reconcile.js";
 import { runManagerGetSessionStatus } from "./manager.status.js";
 import { runManagerTurn } from "./manager.turn-runner.js";
+import { ACP_TURN_TIMEOUT_DETAIL_CODE } from "./manager.turn-timeout.js";
 import {
   DEFAULT_DEPS,
   type AcpCancelSessionInput,
@@ -123,6 +124,9 @@ export class AcpSessionManager {
           }
         }
         const cached = this.runtimeHandles.take(target);
+        if (params.skipRuntimeClose) {
+          return;
+        }
         const closeTargets = [
           ...(activeTurn ? [{ runtime: activeTurn.runtime, handle: activeTurn.handle }] : []),
           ...(cached &&
@@ -489,14 +493,11 @@ export class AcpSessionManager {
                       getCurrentSessionControllerClaim() !== inheritedClaim ||
                       (operation !== undefined && operation !== inheritedOperation),
                   });
-                await runWithTurnObjectCensus(
-                  "acp",
-                  trigger,
-                  turnInput,
-                  runTurn,
-                  () => "ok",
-                  turnSignal,
-                );
+                await runWithTurnObjectCensus("acp", trigger, turnInput, runTurn, () => "ok", {
+                  signal: turnSignal,
+                  preserveParentReply: true,
+                  isAbortedError: isAcpTurnCensusAborted,
+                });
               },
               turnSignal,
             );
@@ -742,4 +743,8 @@ export class AcpSessionManager {
     }
     throw new AcpRuntimeError("ACP_TURN_FAILED", "ACP operation aborted.");
   }
+}
+
+function isAcpTurnCensusAborted(error: unknown): boolean {
+  return isAbortError(error) || hasRuntimeDetailCode(error, ACP_TURN_TIMEOUT_DETAIL_CODE);
 }

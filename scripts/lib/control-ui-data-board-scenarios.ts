@@ -10,7 +10,11 @@ import {
   controlUiSessionPath,
   type MockGatewayControls,
 } from "../../ui/src/test-helpers/control-ui-e2e.ts";
-import { navigation, openInteractionPanel } from "./control-ui-interaction-navigation.ts";
+import {
+  frames as settle,
+  navigation,
+  openInteractionPanel,
+} from "./control-ui-interaction-navigation.ts";
 import type {
   InteractionEvidence,
   InteractionFixtureOverrides,
@@ -28,15 +32,6 @@ const workspaceHost = ".workspace-desktop";
 const mobileWorkspaceHost = ".chat-workspace-mobile";
 const workspaceRoot = "/synthetic/data-pages";
 const galleryHost = "openclaw-dashboards-page";
-
-async function settle(page: Page) {
-  await page.evaluate(
-    () =>
-      new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      }),
-  );
-}
 
 function boardSnapshot(revision = 1, widgetCount = tabCount * widgetsPerTab): BoardSnapshot {
   return {

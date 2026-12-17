@@ -1,5 +1,6 @@
 import {
   isCronExecutionInputProvenance,
+  isInternalPluginEvent,
   isProgressCardRefreshInputProvenance,
   isSubagentCoordinationInputProvenance,
   normalizeInputProvenance,
@@ -22,16 +23,16 @@ export function projectAgentHarnessTranscriptMessageForDisplay<T extends AgentMe
   const toolCall =
     params.message.role === "assistant" &&
     params.message.content.some((block) => block.type === "toolCall");
-  const scheduledAssistant =
+  const successfulAssistant =
     params.message.role === "assistant" &&
     params.message.stopReason !== "error" &&
     params.message.stopReason !== "aborted";
   const executionOnly =
-    scheduled &&
+    (scheduled || isInternalPluginEvent(inputProvenance)) &&
     (params.message.role === "user" ||
-      toolCall ||
+      (scheduled && toolCall) ||
       (params.message.role === "toolResult" && !params.message.isError) ||
-      scheduledAssistant);
+      successfulAssistant);
   if (
     !params.hidden &&
     !isSubagentCoordinationInputProvenance(inputProvenance) &&

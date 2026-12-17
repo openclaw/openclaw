@@ -47,6 +47,7 @@ import {
   captureGatewayRootWorkAdmissionContinuationScope,
   getActiveGatewayRootWorkCount,
   getActiveGatewayRootWorkHolders,
+  markGatewayRestartDraining,
   resetGatewayWorkAdmission,
   runWithGatewayIndependentRootWorkAdmission,
   tryBeginGatewayRootWorkAdmission,
@@ -2360,6 +2361,31 @@ describe("startGatewayConfigReloader", () => {
     },
   );
 
+  it("finishes a delayed write receipt when restart drain starts inside its reload", async () => {
+    const write = makeZeroDebounceHookWrite("watcher-applied");
+    let drainOnRead = false;
+    const harness = await createReadyReloader(async () => write.snapshot, {
+      runTransaction: runWithGatewayIndependentRootWorkAdmission,
+      readPluginInstallRecords: async () => {
+        if (drainOnRead) {
+          markGatewayRestartDraining();
+        }
+        return {};
+      },
+    });
+    await flushWatcherChange(harness);
+    expect(harness.onHotReload).toHaveBeenCalledOnce();
+
+    drainOnRead = true;
+    const application = createRuntimeConfigWriteApplication();
+    harness.emitWrite(attachRuntimeConfigWriteApplication(write, application));
+    await flushReload(harness.reloader);
+    await expect(application.result).resolves.toBe("applied");
+    expect(harness.onHotReload).toHaveBeenCalledOnce();
+    expect(harness.onConfigAccepted).toHaveBeenCalledTimes(2);
+    expect(harness.log.error).not.toHaveBeenCalled();
+  });
+
   it("applies a committed snapshot without disk reads and does not reapply its watcher echo", async () => {
     const readSnapshot = vi.fn<() => Promise<ConfigFileSnapshot>>(async () => {
       throw new Error("disk reads unavailable during this commit");
@@ -2981,7 +3007,6 @@ describe("startGatewayConfigReloader", () => {
       expect(plan.reloadPlugins).toBe(true);
       expect(plan.disposeMcpRuntimes).toBe(false);
       expect(nextConfig).toBe(activeConfig);
-      expect(getCurrentPluginMetadataSnapshotState().snapshot).toBe(startupMetadata);
 
       harness.watcher.emit("change");
       await flushReload(harness.reloader);

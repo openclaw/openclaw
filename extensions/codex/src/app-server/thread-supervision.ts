@@ -400,7 +400,12 @@ export async function materializePendingSupervisionBranch(
       model: nativeModel,
       modelProvider: bindingModelProvider,
       historyCoveredThrough,
+      admittedModelIdentity: {
+        model: startResponse.model,
+        modelProvider: startResponse.modelProvider ?? undefined,
+      },
       preparedOpenClawBaseInstructions: openClawBaseInstructions,
+      preparedInstructionSources: startResponse.instructionSources,
       lifecycle: { action: "forked" },
     };
   } catch (error) {

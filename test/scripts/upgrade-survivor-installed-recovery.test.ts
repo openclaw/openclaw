@@ -24,8 +24,6 @@ function runNodeRecoveryScript(source: string): void {
   expect(result.status, result.stderr).toBe(0);
 }
 
-// The installed cell is Linux; use real POSIX modes and direct renames while
-// keeping the portable comparator/diagnostic coverage below active on Windows.
 it.skipIf(process.platform === "win32")(
   "observes exact permission tightening across package renames and preserves every entry",
   () => {
@@ -106,11 +104,11 @@ it("rejects owner, special-bit, alias and partial-mode drift at the tightening b
     ["identity", `${file.identity}-changed`],
     ["kind", "directory"],
     ["content", "changed bytes"],
-    ["mode", 0o6655], // Lost owner execute permission.
-    ["mode", 0o4755], // Lost a special bit.
-    ["mode", 0o6775], // Only partly tightened: group write remains.
-    ["mode", 0o6700], // Lost the group/other read and execute access that must stay.
-    ["mode", 0o6777], // Not tightened.
+    ["mode", 0o6655],
+    ["mode", 0o4755],
+    ["mode", 0o6775],
+    ["mode", 0o6700],
+    ["mode", 0o6777],
   ] as const) {
     expect(() =>
       assertPackageTree(before, [{ ...tightened[0]!, [field]: value }], {

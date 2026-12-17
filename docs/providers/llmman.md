@@ -832,6 +832,7 @@ container, or service account.
       models: {
         providers: {
           llmman: {
+            baseUrl: "http://127.0.0.1:17434/v1",
             models: [
               {
                 id: "qwen3.8",
@@ -875,6 +876,7 @@ container, or service account.
       models: {
         providers: {
           llmman: {
+            baseUrl: "http://127.0.0.1:17434/v1",
             models: [
               {
                 id: "qwen3.8",
@@ -1004,6 +1006,7 @@ container, or service account.
       models: {
         providers: {
           llmman: {
+            baseUrl: "http://127.0.0.1:17434/v1",
             models: [
               {
                 id: "qwen3.8",

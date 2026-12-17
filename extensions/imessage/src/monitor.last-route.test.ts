@@ -386,7 +386,9 @@ describe("iMessage monitor last-route updates", () => {
 
   async function runIMessageMonitor(params: MonitorRunParams = {}): Promise<void> {
     await monitorIMessageProvider({
-      channelRuntime: createPluginRuntimeMock().channel,
+      channelRuntime: createPluginRuntimeMock({
+        channel: { inbound: { buildContext: channelInbound.buildChannelInboundEventContext } },
+      }).channel,
       scheduler: createTestPluginServiceScheduler(),
       ...(params.accountId ? { accountId: params.accountId } : {}),
       config: {
@@ -1283,6 +1285,36 @@ describe("iMessage monitor last-route updates", () => {
         ([params]) => params.ctx.SenderId,
       ),
     ).toEqual([DEFAULT_SENDER, nextSender]);
+  });
+
+  it("updates only the matching quiet group row while a question waits", async ({ signal }) => {
+    const row = createInboundMessage({ id: 11, guid: "quiet", text: "Thursday", is_group: false });
+    const queued = createDeferred<ReplyDispatchParams>();
+    dispatchReplyWithBufferedBlockDispatcherMock.mockImplementationOnce(async (params) => {
+      queued.resolve(params);
+      return EMPTY_DISPATCH_RESULT;
+    });
+    await runMessageCase({
+      monitor: {
+        imessage: { groupPolicy: "open", groups: { "123": { requireMention: true } } },
+        messages: { groupChat: { mentionPatterns: ["@openclaw"] } },
+      },
+      onClose: async (notify) => {
+        notify({ ...row, text: "Wednesday" });
+        const early = { ...row, type: "edited", text: "Thursday" };
+        notify(early);
+        notify({ ...row, id: 12, guid: "question", text: "@openclaw when?" });
+        const { ctx, replyOptions } = await withinTest(queued.promise, signal);
+        const entries = ctx.InboundHistory ?? [];
+        const read = replyOptions?.pendingGroupHistory?.retainQueuedRows?.(() => entries, signal);
+        const edit = { ...row, type: "edited", text: "Friday" };
+        notify({ ...edit, sender: "+15550002222" });
+        expect(entries.map((entry) => read?.(entry) ?? entry.body)).toEqual(["Thursday"]);
+        notify(edit);
+        expect(entries.map((entry) => read?.(entry) ?? entry.body)).toEqual(["Friday"]);
+      },
+    });
+    expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledTimes(1);
   });
 
   it("does not stage local attachments for messages dropped by inbound policy", async () => {

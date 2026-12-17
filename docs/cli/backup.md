@@ -529,7 +529,11 @@ openclaw backup git create --repository ~/Backups/openclaw-git --all --push
 The repository root must be owned by the current user and must not be group- or
 world-writable. OpenClaw checks this when initializing or adopting a repository
 and before every create. On POSIX systems, repair unsafe permissions with
-`chmod 700 <repository>` after confirming its ownership.
+`chmod 700 <repository>` after confirming its ownership. An accepted root that
+other users can read or enter is set to `0700`, because Git writes `.git`
+objects with the process umask. If the filesystem ignores chmod, the backup
+continues with a warning and the root stays accessible; move the repository to
+storage that supports owner-only permissions.
 
 Use a dedicated repository for OpenClaw backups. Within `global/` and
 `agents/<agentId>/`, OpenClaw manages only `manifest.json`, `schema.sql`, and the
@@ -1032,7 +1036,24 @@ Before editing, copy the file that failed to parse to a private location outside
 
 ## Size and performance
 
-OpenClaw does not enforce a built-in maximum backup size or per-file size limit. An archive write that produces no data for five minutes fails and removes its partial temporary file instead of hanging indefinitely. Practical limits otherwise come from:
+Run `openclaw backup create --verify` before relying on a large archive. Archive
+creation has no fixed total size limit, but verification and restore allow up to
+**64 GiB** for the combined uncompressed SQLite images of the global and agent
+databases. For example, a 34 GiB global image and a 34 GiB agent image exceed
+the limit even if the archive compresses to 10 GiB. `--no-include-workspace`
+keeps these databases in the archive.
+
+Portable PostgreSQL exports of those databases count toward both this limit
+and the 64 GiB total for PostgreSQL artifacts. For `--local-companion`
+checkpoints, the verifier checks the anchors separately against a 64 GiB limit.
+
+If verification reports insufficient temporary space, choose a temporary
+directory with room for the extracted snapshots plus a **256 MiB** reserve.
+On Linux and macOS, set `TMPDIR` to a private directory outside the backup
+sources. More free space cannot resolve a verification limit error.
+
+An archive write that produces no data for five minutes fails and removes its
+partial temporary file. Plan for these additional constraints.
 
 - Available space for the temporary archive write plus the final archive
 - Time to walk large workspace trees and compress them into a `.tar.gz`

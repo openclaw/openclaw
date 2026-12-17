@@ -122,8 +122,9 @@ Sandbox Common Smoke runs daily at 05:23 UTC and retains PR and manual runs.
 Plugin NPM Release runs its nonpublishing metadata and unpublished-package pack
 preview hourly. Schedules cannot enter its manual-only approval or publication
 jobs. Vitest Cache Warm runs at minute 17 of every hour, retaining its manual
-and repository-dispatch recovery paths. The warmer is independent. Its
-completion before CI is not guaranteed.
+and repository-dispatch recovery paths. The macOS dependency publisher checks
+for its exact pnpm store before restoring an archive. On a miss it restores
+and publishes as usual. The warmer runs independently of CI.
 
 ### Restore per-push CI
 
@@ -372,7 +373,7 @@ Live execution requires the default-branch workflow and the tested SHA to equal
 the workflow SHA. A requested live run fails if that condition or
 `OPENAI_API_KEY` is missing. Omit `live_openai_candidate` for mock-only evidence.
 This mode runs no Kova lanes, source-check jobs, or report publication, and is not
-selected by the daily schedule. See [Gateway concurrency](/reference/test/performance#benchmarks)
+selected by the daily schedule. See [Gateway concurrency](https://github.com/openclaw/openclaw/blob/main/contributing/reference/test/performance.md#benchmarks)
 for local invocation and result interpretation.
 
 ### Vitest paired benchmark

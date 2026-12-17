@@ -290,7 +290,6 @@ export function createAgentSchemaInspectionWorker(options?: { preloadStateSchema
               ...(metadata.minReader !== undefined && metadata.minReader !== metadata.schemaVersion
                 ? { minReader: metadata.minReader }
                 : {}),
-              integrityGateOutcome: "cached",
               agentSchemaMeta: metadata,
             };
           }

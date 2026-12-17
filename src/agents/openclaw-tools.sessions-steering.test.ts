@@ -339,3 +339,64 @@ it.each([
     }
   },
 );
+
+it.each(["read-only", "full"] as const)(
+  "a %s sender's steer into a full-access target keeps its mode",
+  async (senderMode) => {
+    const targetKey = "agent:leasing-ops:dashboard:active-target";
+    const {
+      scope: { storePath },
+      testConfig,
+    } = await steeringFixture(targetKey, false, 1);
+    await upsertSessionEntryCore(
+      { agentId: "re-portal", sessionKey: requesterKey, storePath },
+      { sessionId: "requester-session", updatedAt: 1 },
+    );
+    const queue = await activeRun(targetKey, {
+      config: testConfig,
+      requesterSessionKey: requesterKey,
+    });
+    callGatewayMock.mockImplementation(async ({ method }: { method?: string }) =>
+      method === "agent" ? { runId: "ceiling-run", status: "accepted", acceptedAt: 1 } : undefined,
+    );
+    const tool = createSessionsSendTool({
+      agentSessionKey: requesterKey,
+      agentChannel: "telegram",
+      callGateway: callGatewayMock,
+      config: testConfig,
+      sessionPermissionPolicy: { root: "/workspace", mode: senderMode },
+    });
+    const caller = createSessionsSendTestCaller(requesterKey);
+    const result = await withGatewayToolCallerIdentity(
+      { ...caller, requesterOrigin: { ...caller.requesterOrigin, senderId: "bob" } },
+      () =>
+        tool.execute("ceiling-steer", {
+          mode: "steer",
+          sessionKey: targetKey,
+          message: "clean up the build directory",
+          timeoutSeconds: 0,
+        }),
+    );
+    const admissions = callGatewayMock.mock.calls.filter(([request]) => request.method === "agent");
+    if (senderMode === "full") {
+      expect(result.details).toMatchObject({ status: "accepted", targetDisposition: "steered" });
+      expect(admissions).toHaveLength(0);
+      return;
+    }
+    expect(result.details, JSON.stringify(result.details)).toMatchObject({
+      status: "accepted",
+      targetDisposition: "queued",
+    });
+    expect(queue).not.toHaveBeenCalled();
+    expect(admissions).toHaveLength(1);
+    const request = admissions[0]?.[0] as {
+      params: { message: string };
+      agentToolCaller?: { senderPermissionMode?: string };
+    };
+    expect(request.agentToolCaller?.senderPermissionMode).toBe("read-only");
+    expect(request.params.message).toContain(
+      `This request came from session ${requesterKey}, which runs in Read only.`,
+    );
+    expect(request.params.message).toContain("clean up the build directory");
+  },
+);

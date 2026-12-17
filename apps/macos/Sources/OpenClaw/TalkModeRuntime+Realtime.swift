@@ -262,6 +262,16 @@ extension TalkModeRuntime {
     }
 
     func fallbackTalkConfig() -> TalkModeGatewayConfigState {
+        if let config = self.config {
+            return TalkModeGatewayConfigState(
+                snapshot: config.snapshot.withoutRealtime(),
+                voiceId: config.voiceId,
+                modelId: config.modelId,
+                outputFormat: config.outputFormat,
+                apiKey: config.apiKey,
+                referenceAudioPath: config.referenceAudioPath,
+                referenceText: config.referenceText)
+        }
         let env = ProcessInfo.processInfo.environment
         return TalkModeGatewayConfigParser.parse(
             defaultModelIdFallback: Self.defaultModelIdFallback,

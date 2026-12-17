@@ -135,6 +135,10 @@ return their process handle so the guest can resume inline.
 `exec` returns `completed` only when the guest VM has no pending work and the
 final value is JSON-compatible after OpenClaw's output adapter runs.
 
+If a completed cell called a tool but showed no result, check for effects before
+retrying. The warning does not mean the tool failed. Return or emit the receipt
+with `json()` to make the outcome visible.
+
 New `exec` and `wait` result text uses compact JSON to leave more of the context
 budget for tool data. Status, continuation, replay safety, telemetry, and
 structured `details` fields are preserved. Text inside JSON strings keeps its
@@ -161,8 +165,10 @@ and active-cell limits are unchanged. `yield_control` cannot abandon an
 unfinished required program; finish the program or cancel the owning run.
 Ordinary cells retain their existing explicit-yield behavior.
 
-Required cells collect ordinary shell commands to completion. Explicit
-`background: true` remains the opt-out for intentionally detached servers.
+Required cells wait for ordinary shell results. If a command that supports background
+continuation is still running after two minutes, the shell call returns a running
+process handle to the cell instead. Follow the guidance in that result; do not rerun
+the command. Explicit `background: true` remains the opt-out for intentionally detached servers.
 A shell `exec({awaitResults: true, ...})` or `agents_wait({awaitResults: true, ...})`
 inside an ordinary cell also makes that cell required, as does any native
 `ask_user` or `secrets({action: "request", ...})` call, so a pending question

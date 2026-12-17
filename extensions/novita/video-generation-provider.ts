@@ -72,6 +72,7 @@ const WAN_CAPABILITIES: VideoGenerationProviderCapabilities = {
     ...WAN_COMMON,
     enabled: true,
     maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
     supportsSize: false,
     supportsAspectRatio: false,
   },
@@ -92,7 +93,12 @@ const HAILUO_COMMON: VideoGenerationModeCapabilities = {
 };
 const HAILUO_CAPABILITIES: VideoGenerationProviderCapabilities = {
   generate: HAILUO_COMMON,
-  imageToVideo: { ...HAILUO_COMMON, enabled: true, maxInputImages: 1 },
+  imageToVideo: {
+    ...HAILUO_COMMON,
+    enabled: true,
+    maxInputImages: 1,
+    supportedImageRoles: ["first_frame"],
+  },
   videoToVideo: { enabled: false },
 };
 const MODEL_CATALOG: Readonly<Record<string, VideoGenerationCatalogModelEntry>> = {
@@ -248,7 +254,12 @@ export function buildNovitaVideoGenerationProvider(): VideoGenerationProvider {
     catalogByModel: MODEL_CATALOG,
     capabilities: {
       generate: { maxVideos: 1 },
-      imageToVideo: { enabled: true, maxVideos: 1, maxInputImages: 1 },
+      imageToVideo: {
+        enabled: true,
+        maxVideos: 1,
+        maxInputImages: 1,
+        supportedImageRoles: ["first_frame"],
+      },
       videoToVideo: { enabled: false },
     },
     resolveModelCapabilities: ({ model }) => MODEL_CATALOG[model]?.capabilities,

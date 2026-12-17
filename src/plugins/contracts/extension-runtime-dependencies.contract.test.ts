@@ -31,7 +31,7 @@ const INDIRECT_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
   ["extensions/tlon", new Set(["@tloncorp/tlon-skill"])],
 ]);
 const COMPUTED_RUNTIME_DEPENDENCIES = new Map<string, Set<string>>([
-  ["extensions/discord", new Set(["@discord/embedded-app-sdk"])],
+  ["extensions/browser", new Set(["chrome-devtools-mcp"])],
   ["extensions/lobster", new Set(["@clawdbot/lobster"])],
 ]);
 

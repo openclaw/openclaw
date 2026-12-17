@@ -17,6 +17,7 @@ import {
   getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
+import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
 import { resolveCronLegacyPinnedProfileId } from "../../cron/inference-binding.js";
@@ -40,6 +41,7 @@ import { captureGatewayAuthPolicy } from "../auth-policy.js";
 import { pruneStaleControlPlaneBuckets } from "../control-plane-rate-limit.js";
 import { revokeCronCreatorAuthorityRunScope } from "../cron-creator-authority-grant.js";
 import { captureGatewayDeviceRevocation } from "../device-revocation.js";
+import { recoveryFixture } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
@@ -228,6 +230,70 @@ async function withCron(run: (fixture: ReturnType<typeof createPolicyFixture>) =
 }
 
 describe("Gateway automation policy", () => {
+  it("requires write scope for authenticated owners to mutate their jobs", async () => {
+    await withOpenClawTestState(
+      { scenario: "minimal", prepareProfileCatalog: true },
+      async (state) => {
+        const cfg = rolePolicyConfig();
+        await state.writeConfig(cfg);
+        setRuntimeConfigSnapshot(cfg);
+        using _ = { [Symbol.dispose]: (await prepareUserProfileCatalog()).release };
+        const owner = roleClient("write", "automation-write-scope");
+        const profileId = expectDefined(owner.authenticatedUserProfile, "owner").profileId;
+        const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
+        const enqueue = vi.spyOn(fixture.cron, "enqueueRun");
+        try {
+          const job = await fixture.cron.add(jobInput, {
+            createdActor: { type: "human", source: "profile", id: profileId },
+          });
+          const before = await fixture.readJobs();
+          const beforeScratch = await fixture.cron.readScratch(job.id);
+          for (const scope of ["operator.read", "operator.cron"]) {
+            owner.connect.scopes = [scope];
+            for (const method of ["cron.run", "cron.update", "cron.remove", "cron.scratch.set"]) {
+              const response = await fixture.invoke(
+                method,
+                {
+                  id: job.id,
+                  ...(method === "cron.update" ? { patch: { description: "denied" } } : {}),
+                  ...(method === "cron.scratch.set" ? { content: "denied" } : {}),
+                },
+                undefined,
+                undefined,
+                owner,
+              );
+              expect(response[0]).toBe(false);
+              expect(await fixture.readJobs()).toEqual(before);
+            }
+          }
+          expect(enqueue).not.toHaveBeenCalled();
+          expect(await fixture.cron.readScratch(job.id)).toEqual(beforeScratch);
+          owner.connect.scopes = ["operator.write"];
+          const allowed = await fixture.invoke(
+            "cron.update",
+            { id: job.id, patch: { description: "allowed" } },
+            undefined,
+            undefined,
+            owner,
+          );
+          expect(allowed[0], allowed[2]?.message).toBe(true);
+          expect((await fixture.cron.readJob(job.id))?.description).toBe("allowed");
+          const scratch = await fixture.invoke(
+            "cron.scratch.set",
+            { id: job.id, content: "allowed" },
+            undefined,
+            undefined,
+            owner,
+          );
+          expect(scratch[0], scratch[2]?.message).toBe(true);
+          expect((await fixture.cron.readScratch(job.id)).scratch?.content).toBe("allowed");
+        } finally {
+          fixture.cron.stop();
+          await fixture.scheduler.stop();
+        }
+      },
+    );
+  });
   it.each(["operator", "channel-owner"] as const)(
     "keeps %s model calls scoped and preserves ordinary updates",
     async (source) => {
@@ -366,12 +432,21 @@ describe("Gateway automation policy", () => {
           expect(list[1]).toMatchObject({ jobs: [expect.objectContaining({ id: owned.id })] });
           for (const method of ["cron.get", "cron.update", "cron.run", "cron.remove"]) {
             const params = method === "cron.update" ? { patch: { description: "allowed" } } : {};
+            const runDenied = method === "cron.run" && scope === "operator.cron";
             expectDenied(
               await invoke(method, { id: foreign.id, ...params }, identity, [scope]),
-              method === "cron.get" ? "cron job not found" : "Automation not found",
+              runDenied
+                ? "missing scope: operator.admin"
+                : method === "cron.get"
+                  ? "cron job not found"
+                  : "Automation not found",
             );
             const response = await invoke(method, { id: owned.id, ...params }, identity, [scope]);
-            expect(response[0], response[2]?.message).toBe(true);
+            if (runDenied) {
+              expectDenied(response, "missing scope: operator.admin");
+            } else {
+              expect(response[0], response[2]?.message).toBe(true);
+            }
           }
         });
         expect((await readJobs()).jobs.map((job) => job.id)).toEqual([foreign.id]);
@@ -519,6 +594,92 @@ describe("Gateway automation policy", () => {
           bindCronManagementGrant(identity.operationalRunInstance.runId, config) !== undefined,
         ).toBe(managementAllowed);
       });
+    },
+  );
+});
+
+it("refuses enabled host command creation for a sandbox-required role without saving a job", async () => {
+  await withOpenClawTestState(
+    { scenario: "minimal", prepareProfileCatalog: true },
+    async (state) => {
+      const cfg = rolePolicyConfig();
+      const commandScopes: GatewayOperatorRoleDefinition["scopes"] = [
+        "operator.read",
+        "operator.write",
+        "operator.admin",
+      ];
+      for (const role of ["write", "view"] as const) {
+        expectDefined(cfg.gateway?.roles?.definitions?.[role], "command role").scopes =
+          commandScopes;
+      }
+      expectDefined(cfg.gateway?.roles?.definitions?.write, "writer role").sandbox = "required";
+      setRuntimeConfigSnapshot(cfg);
+      const fixture = createPolicyFixture(state.path("cron", "jobs.json"));
+      const { cron, context, readJobs } = fixture;
+      try {
+        for (const role of ["write", "view"] as const) {
+          const profileId = expectDefined(
+            roleClient(role, `command-create-${role}`).authenticatedUserProfile,
+            "command creator",
+          ).profileId;
+          const { client } = await recoveryFixture(state.stateDir, profileId, {
+            config: cfg,
+            context,
+            tokenlessDevice: true,
+            scopes: commandScopes,
+          });
+          client.internal = { ...client.internal, operatorAccessAuthority: null };
+          using device = {
+            ...captureGatewayDeviceRevocation(context, { role: "operator" }, () => true),
+            [Symbol.dispose]() {
+              this.release();
+            },
+          };
+          for (const enabled of [true, undefined, false]) {
+            const before = await readJobs();
+            const input: Record<string, unknown> = {
+              ...commandJob,
+              enabled,
+              ...(enabled === false ? { declarationKey: `paused-command-${role}` } : {}),
+            };
+            if (enabled === undefined) {
+              delete input.enabled;
+            }
+            const creation = dispatchGatewayRequestInProcess("cron.add", input, {
+              client,
+              context,
+              hasCurrentClientAuthority: device.isCurrent,
+            });
+            if (role === "write" && enabled !== false) {
+              await expect(creation).rejects.toMatchObject({
+                code: "INVALID_REQUEST",
+                message: expect.stringContaining("your role requires a sandbox"),
+                details: { mutationAccepted: false },
+              });
+              expect(await readJobs()).toEqual(before);
+            } else {
+              await expect(creation).resolves.toMatchObject(
+                enabled === false ? { created: true, job: { enabled: false } } : { enabled: true },
+              );
+              if (enabled === false) {
+                delete input.enabled;
+                await expect(
+                  dispatchGatewayRequestInProcess("cron.add", input, {
+                    client,
+                    context,
+                    hasCurrentClientAuthority: device.isCurrent,
+                  }),
+                ).resolves.toMatchObject({ created: false, job: { enabled: false } });
+              }
+              expect((await readJobs()).jobs).toHaveLength(before.jobs.length + 1);
+            }
+          }
+        }
+        expect(fixture.commandRunner).not.toHaveBeenCalled();
+      } finally {
+        cron.stop();
+        await fixture.scheduler.stop();
+      }
     },
   );
 });

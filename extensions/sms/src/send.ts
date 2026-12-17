@@ -49,7 +49,8 @@ function createSmsMessageReceipt(params: { results: SmsSendResult[]; kind: SmsMe
         ...(result.status ? { status: result.status } : {}),
       },
     })),
-    threadId: params.results[0]?.to,
+    // No threadId: SMS has no threads, and core reads a receipt threadId as the reply's
+    // thread placement, so the recipient number would mark it as sent to another thread.
     kind: params.kind,
   });
   if (params.kind === "media") {

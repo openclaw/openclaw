@@ -176,6 +176,7 @@ describe("model profile parity at attempt preparation", () => {
     expect(dynamic).toContain("fixture-node-1");
     expect(nextDynamic).toContain("fixture-node-2");
     expect(nextStable).toBe(stable);
+    expect(stable).toContain("Before finishing, check each deliverable against the request");
     expect(readRenderedProviderBlocks(stable, style, behavior)).toStrictEqual({
       style: row.style !== undefined,
       behavior: row.behavior !== undefined,

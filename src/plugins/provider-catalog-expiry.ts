@@ -3,14 +3,15 @@ import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
 import {
   recordModelServingContextLimit,
   type ModelServingContextLimit,
+  type ProviderModelObservations,
 } from "../agents/model-serving-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 
 type CatalogExpiryCapture = {
   providers: Map<string, number>;
-  servingLimits: Map<string, ModelServingContextLimit[]>;
-  observedServingLimits?: ModelServingContextLimit[];
-  refresh?: { seen: Set<string>; retained: Set<string> };
+  modelObservations: Map<string, ProviderModelObservations>;
+  observed?: ProviderModelObservations;
+  refresh?: { seen: Set<string>; retained: Set<string>; providerIds?: readonly string[] };
   expiresAt?: number;
   discoveryBudget?: {
     timeoutMs: number | null;
@@ -33,7 +34,7 @@ export async function withProviderCatalogDiscoveryBudget<T>(
   const current: CatalogExpiryCapture = {
     ...(parent ?? {
       providers: new Map(),
-      servingLimits: new Map(),
+      modelObservations: new Map(),
     }),
     discoveryBudget: {
       providerTimeouts: providerTimeouts ?? parent?.discoveryBudget?.providerTimeouts,
@@ -73,18 +74,31 @@ export function resolveProviderCatalogDiscoveryTimeoutMs(providerId: string, tim
 
 export async function captureProviderCatalogExpiries<T>(
   load: () => Promise<T>,
-  options: { refresh?: boolean } = {},
+  options: {
+    refresh?: boolean;
+    providerIds?: readonly string[];
+    normalizeProvider?: (provider: string) => string;
+  } = {},
 ) {
   const providers = new Map<string, number>();
   const refresh = options.refresh
-    ? { seen: new Set<string>(), retained: new Set<string>() }
-    : undefined;
-  const servingLimits = new Map<string, ModelServingContextLimit[]>();
+    ? {
+        seen: new Set<string>(),
+        retained: new Set<string>(),
+        providerIds: options.providerIds,
+      }
+    : options.refresh === false
+      ? undefined
+      : capture.getStore()?.refresh;
+  const modelObservations = new Map<string, ProviderModelObservations>();
   const value = await capture.run(
     {
       providers,
-      refresh,
-      servingLimits,
+      refresh:
+        refresh?.providerIds && options.normalizeProvider
+          ? { ...refresh, providerIds: refresh.providerIds.map(options.normalizeProvider) }
+          : refresh,
+      modelObservations,
       discoveryBudget: capture.getStore()?.discoveryBudget,
     },
     load,
@@ -92,7 +106,7 @@ export async function captureProviderCatalogExpiries<T>(
   return {
     value,
     providerExpiries: providers,
-    servingLimits,
+    modelObservations,
     refreshedResponseKeys: refresh?.retained,
   };
 }
@@ -107,8 +121,8 @@ export async function withProviderCatalogExpiry<T>(
   }
   const current: CatalogExpiryCapture = {
     providers: parent.providers,
-    servingLimits: parent.servingLimits,
-    observedServingLimits: [],
+    modelObservations: parent.modelObservations,
+    observed: { servingLimits: [] },
     refresh: parent.refresh,
     discoveryBudget: parent.discoveryBudget,
   };
@@ -118,11 +132,27 @@ export async function withProviderCatalogExpiry<T>(
       const previous = parent.providers.get(provider);
       parent.providers.set(provider, Math.min(previous ?? Infinity, current.expiresAt));
     }
-    if (current.observedServingLimits?.length) {
-      parent.servingLimits.set(provider, current.observedServingLimits);
+    const { observed } = current;
+    if (observed && (observed.servingLimits.length || observed.sizes)) {
+      parent.modelObservations.set(provider, observed);
     }
   }
   return value;
+}
+
+export function capturedServingLimits(provider: string) {
+  return capture.getStore()?.modelObservations.get(provider)?.servingLimits;
+}
+
+export function recordLiveModelSizes(sizes: NonNullable<ProviderModelObservations["sizes"]>) {
+  const observed = capture.getStore()?.observed;
+  if (observed) {
+    observed.sizes = sizes;
+  }
+}
+
+export function getProviderCatalogRefresh(): { providerIds?: readonly string[] } | undefined {
+  return capture.getStore()?.refresh;
 }
 
 export function consumeLiveCatalogRefresh(key: string): boolean {
@@ -139,7 +169,7 @@ export function recordLiveServingContextLimit(
   provider?: string,
 ): void {
   if (provider === undefined) {
-    capture.getStore()?.observedServingLimits?.push(limit);
+    capture.getStore()?.observed?.servingLimits.push(limit);
     return;
   }
   recordModelServingContextLimit(limit, provider);
