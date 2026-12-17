@@ -417,8 +417,9 @@ function readUsageFileChanges(
     ),
   ];
   const retained = new Map<string, string>();
+  const olderRefresh = new Set<string>();
   if (!files.length && !covered.length && !older.length) {
-    return { changedFiles: [], excludedFiles: [], retained };
+    return { changedFiles: [], excludedFiles: [], retained, olderRefresh };
   }
   const checkpoints = readSessionUsageSourceCheckpointsInDatabase(
     db,
@@ -446,6 +447,7 @@ function readUsageFileChanges(
   for (const key of candidates) {
     if (changed.has(key) || !counted.has(key)) {
       excluded.add(key);
+      olderRefresh.add(key);
     }
   }
   const archiveIndex = createUsageArchiveIndex([
@@ -489,7 +491,7 @@ function readUsageFileChanges(
       }
     }
   }
-  return { changedFiles: [...changed], excludedFiles: [...excluded], retained };
+  return { changedFiles: [...changed], excludedFiles: [...excluded], retained, olderRefresh };
 }
 
 function readUsageOverviewSqlInDatabase(
@@ -745,7 +747,7 @@ function readUsageOverviewSqlInDatabase(
       }
     }
   }
-  const { changedFiles, excludedFiles, retained } = readUsageFileChanges(
+  const { changedFiles, excludedFiles, retained, olderRefresh } = readUsageFileChanges(
     db,
     observedFiles,
     coveredFiles,
@@ -1223,7 +1225,12 @@ UNION ALL SELECT ${columns({
   }`;
   const groupedRows = new Map<string, ReportRow[]>();
   const refresh: string[] = [];
-  const refreshFiles: string[] = [];
+  const refreshFiles: string[] =
+    restricted || params.page.creatorsOnly
+      ? []
+      : olderFiles
+          .filter((file) => olderRefresh.has(file.rollupKey))
+          .map((file) => file.sessionFile);
   const missing = new Map<string, Record<string, number>>();
   for (const row of iterateStatement(db, statement)) {
     if (row.kind.endsWith("-missing")) {

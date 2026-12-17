@@ -1012,8 +1012,14 @@ export async function executeUsageCostWorker(
         );
         checkedLegacy = true;
       }
+      const selectedUpdatedAt =
+        checkpoint?.kind === "jsonl" &&
+        checkpoint.device === file.device &&
+        checkpoint.inode === file.inode
+          ? (sqliteCheckpoint?.updatedAt ?? row?.updatedAt)
+          : undefined;
       let carriedEntry: UsageCostRollupEntry | undefined;
-      for (const key of archiveIndex?.recoveryKeys(filePath) ?? [filePath]) {
+      for (const key of archiveIndex?.recoveryKeys(filePath, selectedUpdatedAt) ?? [filePath]) {
         checkProgress();
         let carried: UsageCostRollupEntry | undefined;
         if (sqliteCheckpoints !== undefined && (key !== filePath || sqliteCheckpoint)) {

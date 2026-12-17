@@ -103,14 +103,15 @@ export function createUsageArchiveIndex(
       entries.push({ key, updatedAt, preferred: owner.preferred });
       previous.set(owner.primary, entries);
     },
-    recoveryKeys(primary: string) {
-      const entries = (previous.get(primary) ?? []).toSorted((a, b) => b.updatedAt - a.updatedAt);
-      // Recover the selected archive before a different file that shared its primary key.
+    recoveryKeys(primary: string, selectedUpdatedAt?: number) {
+      const entries = previous.get(primary) ?? [];
+      // Rank the primary with this archive only when it came from the selected file.
       return [
-        ...entries.filter((entry) => entry.preferred).map((entry) => entry.key),
-        primary,
-        ...entries.filter((entry) => !entry.preferred).map((entry) => entry.key),
-      ];
+        { key: primary, preferred: true, updatedAt: selectedUpdatedAt ?? -Infinity },
+        ...entries,
+      ]
+        .sort((a, b) => Number(b.preferred) - Number(a.preferred) || b.updatedAt - a.updatedAt)
+        .map((entry) => entry.key);
     },
     get size() {
       return previous.size;
