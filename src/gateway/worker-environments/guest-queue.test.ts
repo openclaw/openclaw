@@ -272,6 +272,34 @@ describe("guest worker queue", () => {
     }
     expect(await queue.submit(first)).toMatchObject({ heldSeconds: 1800, outcome: null });
   });
+  it("interrupts a pending lookup when the next sweep sees its lease expire", async () => {
+    const pending = createDeferred<undefined>();
+    const entered = createDeferred();
+    const { queue } = setup({
+      reconcile: async (ticket) => {
+        if (ticket.stopRequested) {
+          return receipt(ticket, 1800);
+        }
+        entered.resolve();
+        return pending.promise;
+      },
+    });
+    const request = job(1);
+    await queue.submit(request);
+    await queue.reconcile();
+    const first = queue.reconcile();
+    await entered.promise;
+    testState.nowMs += 1800_000;
+    const second = queue.reconcile();
+    try {
+      await vi.waitFor(async () =>
+        expect(await queue.submit(request)).toMatchObject({ outcome: "destroyed" }),
+      );
+    } finally {
+      pending.resolve(undefined);
+      await Promise.all([first, second]);
+    }
+  });
   it("rejects stale retries without forgetting unconfirmed resources", async () => {
     const { queue, launch } = setup();
     const kept = job(1),

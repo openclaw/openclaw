@@ -186,12 +186,12 @@ export function applyGuestTicketCommand(
       db,
       query
         .selectFrom(table)
-        .select((eb) => eb.fn.sum<number>("charged_seconds").as("seconds"))
+        .select((eb) => eb.fn.sum<number | string>("charged_seconds").as("seconds"))
         .where("principal_id", "=", first.principal_id)
         .where("granted_at_ms", ">=", start)
         .where("granted_at_ms", "<", start + dayMs),
     );
-    if ((used?.seconds ?? 0) + limits.leaseSeconds > limits.dailySeconds) {
+    if (Number(used?.seconds ?? 0) + limits.leaseSeconds > limits.dailySeconds) {
       return update(operationId, { outcome: "denied", settled_at_ms: now });
     }
     return update(operationId, { granted_at_ms: now, held_seconds: limits.leaseSeconds });

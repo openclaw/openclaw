@@ -55,6 +55,7 @@ export function createGuestWorkerQueue({
     }
   };
   const launching = new Map<string, AbortController>();
+  const lookups = new Map<string, { stopping: boolean; controller: AbortController }>();
   const cancel = async (job: GuestWorkerJob) => {
     const [ticket] = await store.guestTicket({ kind: "cancel", job }, active);
     if (ticket?.stopRequested) {
@@ -96,22 +97,41 @@ export function createGuestWorkerQueue({
     if (launching.has(operationId)) {
       return false;
     }
+    const previous = lookups.get(operationId);
+    if (previous && (previous.stopping || !observed.stopRequested)) {
+      return false;
+    }
+    previous?.controller.abort();
+    const controller = new AbortController();
+    lookups.set(operationId, { stopping: observed.stopRequested, controller });
     const lookupSignal = AbortSignal.any([
       signal,
+      controller.signal,
       AbortSignal.timeout(Math.min(providerCallTimeoutMs ?? 10_000, 10_000)),
     ]);
-    const receipt = await racePromiseWithAbortSignal(
-      route.reconcile(observed, lookupSignal),
-      lookupSignal,
-    );
-    if (receipt) {
+    try {
+      const receipt = await racePromiseWithAbortSignal(
+        () => route.reconcile(observed, lookupSignal),
+        lookupSignal,
+      );
+      if (!receipt || controller.signal.aborted) {
+        return false;
+      }
       if (receipt.operationId !== operationId) {
         throw new Error("Guest worker receipt does not match the operation");
       }
       await store.guestTicket({ kind: "settle", receipt }, active);
       return true;
+    } catch (error) {
+      if (controller.signal.aborted) {
+        return false;
+      }
+      throw error;
+    } finally {
+      if (lookups.get(operationId)?.controller === controller) {
+        lookups.delete(operationId);
+      }
     }
-    return false;
   }
   let pass: Promise<void> | undefined;
   async function drain() {
@@ -121,7 +141,9 @@ export function createGuestWorkerQueue({
       errors.push(error);
     };
     try {
-      const tickets = await store.guestTicket({ kind: "sweep" }, active);
+      const tickets = await store.guestTicket({ kind: "sweep" }, active).finally(() => {
+        pass = undefined;
+      });
       const waiting = tickets.filter((ticket) => ticket.grantedAtMs === null);
       const fillSlots = async () => {
         while (waiting.length > 0) {
@@ -152,7 +174,6 @@ export function createGuestWorkerQueue({
       await Promise.all(tickets.map((ticket) => check(ticket).catch(collect)));
       await admissions;
     } finally {
-      pass = undefined;
       await Promise.all(launches);
     }
     throwCollectedErrors(errors, "Guest worker reconciliation failed");
