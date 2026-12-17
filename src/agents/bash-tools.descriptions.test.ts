@@ -13,18 +13,28 @@ const processTool = createProcessTool();
 afterEach(() => vi.restoreAllMocks());
 
 describe("tool descriptions", () => {
-  it("shows only eligible SSH names in the model's exec description", () => {
-    const machines = { Cedar: { host: "lab.example", user: "operator", port: 22 } };
-    const config = { tools: { exec: { machines } } };
-    const [exec] = finalizeAgentTools({
-      tools: [createLazyExecTool({ config })],
-      hookContext: {},
-      wrapBeforeToolCallHook: false,
+  it("keeps the exec prefix identical as SSH machines change", () => {
+    const lab = { host: "lab.example", user: "operator", port: 22 };
+    const inventories: Array<Record<string, typeof lab> | undefined> = [
+      undefined,
+      {},
+      { Cedar: lab },
+      { Pine: lab, Cedar: { ...lab, port: 2222 } },
+      { Pine: lab },
+      {},
+    ];
+    const definitions = inventories.map((machines) => {
+      const [exec] = finalizeAgentTools({
+        tools: [createLazyExecTool({ config: { tools: { exec: { machines } } } })],
+        hookContext: {},
+        wrapBeforeToolCallHook: false,
+      });
+      const { description, parameters } = expectDefined(exec, "finalized exec");
+      return JSON.stringify({ description, parameters });
     });
-    const description = expectDefined(exec, "finalized exec").description;
-    expect(description).toContain("Cedar");
-    expect(description).not.toContain("lab.example");
-    expect(createExecTool({ config, node: "desk" }).description).not.toContain("Cedar");
+    expect(new Set(definitions).size).toBe(1);
+    expect(definitions[0]).toContain("list_machines");
+    expect(definitions[0]).not.toMatch(/Cedar|Pine|lab\.example|operator/);
   });
 
   it("describes workdir as the command's working directory", () => {

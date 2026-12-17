@@ -160,6 +160,7 @@ it.each([
   ["lookup_record", { query: "release notes" }, "start", "Lookup Record release notes"],
   ["exec", { title: "Inspect source", code: "return null" }, "result", "Inspect source"],
   ["exec", {}, "result", "Script execution"],
+  ["exec", { action: "list_machines" }, "result", "Saved SSH machines"],
   ["session_status", {}, "result", "Checked chat status"],
 ] as const)("renders accessible %s activity", async (name, args, phase, expected) => {
   const activity = projectAgentToolActivity({

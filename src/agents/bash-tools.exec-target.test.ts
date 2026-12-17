@@ -172,25 +172,45 @@ describe("removed exec timeout field", () => {
 });
 
 describe("SSH machine selection", () => {
-  it("offers only saved names and rejects other destinations before dispatch", async () => {
-    const machines = { lab: { host: "lab.example", user: "operator", port: 22 } };
+  it("lists only names at call time and rejects stale destinations without running a command", async () => {
+    const lab = { host: "lab.example", user: "operator", port: 22 };
+    const machines: Record<string, typeof lab> = {};
     const config = { tools: { exec: { machines } } };
     const tool = createLazyExecTool({ config });
-    expect(tool.parameters).toMatchObject({ properties: { machine: { enum: ["lab"] } } });
-    expect(createLazyExecTool().parameters).not.toHaveProperty("properties.machine");
-    for (const machine of ["", "operator@lab.example", "constructor"]) {
+    const lookup = { action: "list_machines" };
+    await expect(tool.execute("missing", {})).rejects.toThrow("command");
+    const list = async () => (await tool.execute("lookup", lookup)).content;
+    expect(await list()).toEqual([{ type: "text", text: "Saved SSH machines: []" }]);
+    machines.Cedar = lab;
+    expect(await list()).toEqual([{ type: "text", text: 'Saved SSH machines: ["Cedar"]' }]);
+    delete machines.Cedar;
+    machines.Pine = lab;
+    for (const machine of ["Cedar", "?", "", "operator@lab.example", "constructor"]) {
       await expect(tool.execute("unknown", { command: "exit 99", machine })).rejects.toThrow(
-        /machine unavailable/,
+        'No command ran. Saved SSH machines: ["Pine"]',
       );
     }
-    const bound = createLazyExecTool({ config, node: "desk" });
-    await expect(bound.execute("bound", { command: "exit 99", machine: "lab" })).rejects.toThrow(
-      /machine unavailable/,
+    await expect(tool.execute("mixed", { ...lookup, command: "exit 99" })).rejects.toThrow(
+      "without a command",
     );
+    const guest = createLazyExecTool({ config, participationRoot: "/shared" });
+    expect(guest.parameters).toBe(tool.parameters);
+    await expect(guest.execute("guest", lookup)).rejects.toThrow(
+      "SSH machine unavailable in this session.",
+    );
+    const bound = createLazyExecTool({ config, node: "desk" });
+    expect(bound.parameters).not.toHaveProperty("properties.machine");
+    await expect(bound.execute("bound", lookup)).rejects.toThrow(
+      "SSH machine unavailable in this session.",
+    );
+    expect(tool.parameters).toHaveProperty("properties.machine");
   });
 
   it.each(["node", "gateway"] as const)("rejects an SSH machine on a pinned %s tool", (host) => {
     const tool = pinExecToolTarget(createLazyExecTool(), { host });
+    expect(tool.parameters).not.toHaveProperty("properties.action");
+    expect(tool.parameters).toMatchObject({ required: ["command"] });
+    expect(() => tool.execute("pinned", { action: "list_machines" })).toThrow(/pinned to host=/);
     expect(() => tool.execute("pinned", { command: "exit 99", machine: "lab" })).toThrow(
       /pinned to host=/,
     );

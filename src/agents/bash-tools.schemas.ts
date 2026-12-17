@@ -1,11 +1,10 @@
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
-import { Type, type TObject, type TProperties } from "typebox";
+import { Type } from "typebox";
 import {
-  availableExecMachines,
+  canOfferExecMachines,
   type ExecTargetDefaults,
   isRequestedExecTargetAllowed,
 } from "./bash-tools.exec-target.js";
-import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { createCachedToolSchema } from "./schema/cached-schema.js";
 import { executionTitleSchema, optionalStringEnum } from "./schema/typebox.js";
 
@@ -28,25 +27,23 @@ const baseExecSchema = Type.Object({
   command: Type.String({ description: "Shell command." }),
   workdir: Type.Optional(
     Type.String({
-      description:
-        "Working directory for the command. Omit/empty string: default; whitespace-only invalid.",
+      description: "Working directory. Empty = default. Whitespace-only invalid.",
     }),
   ),
   env: Type.Optional(
     Type.Record(Type.String(), Type.String(), {
-      description: "Literal overrides; no expansion. Omit to inherit.",
+      description: "Literal overrides. Omit to inherit.",
     }),
   ),
   yieldMs: Type.Optional(
     Type.Number({
-      description:
-        "Milliseconds before returning an ordinary-command handle; default 10000, max 120000.",
+      description: "Delay in ms before returning a handle. Default 10000, max 120000.",
     }),
   ),
   awaitResults: Type.Optional(
     Type.Boolean({
       description:
-        "Wait for a bounded command to finish. If it is still running after two minutes and process continuation is available, use the returned process handle. Not for detached servers.",
+        "Wait up to two minutes for a bounded command. If still running, use the returned process handle when available. Not for servers.",
     }),
   ),
   background: Type.Optional(
@@ -76,57 +73,38 @@ const baseExecSchema = Type.Object({
   }),
   ask: Type.Optional(
     Type.String({
-      description:
-        "Requests stricter approvals under tools.exec.mode and host policy; channel-origin calls cannot override host ask=off.",
+      description: "Request stricter approval. Channel calls cannot override host ask=off.",
     }),
   ),
   node: Type.Optional(
     Type.String({
-      description: "Node id/name; implies host=node if host is omitted. Other hosts conflict.",
+      description: "Paired node ID/name. Implies host=node.",
     }),
   ),
 });
 
 export const execSchema = Type.Object({
-  ...baseExecSchema.properties,
+  action: optionalStringEnum(["run", "list_machines"] as const),
   machine: Type.Optional(Type.String()),
+  ...baseExecSchema.properties,
+  command: Type.Optional(baseExecSchema.properties.command),
 });
 
-function withExecMachines<T extends TProperties>(
-  schema: TObject<T>,
-  defaults?: ExecTargetDefaults,
-) {
-  const machines = availableExecMachines(defaults);
-  const names = machines && Object.keys(machines);
-  if (!names?.length) {
-    return schema;
-  }
-  return Type.Object({
-    ...schema.properties,
-    machine: optionalStringEnum(names, {
-      description:
-        "Run one foreground command on this saved SSH machine. Omit host, node, env, and pty.",
-    }),
-  });
-}
-
 export function createExecSchema(defaults?: ExecTargetDefaults) {
-  return withExecMachines(execSchemas(defaults).standard, defaults);
+  return execSchemas(defaults).standard;
 }
 
 export function createExecCompletionSchema(defaults?: ExecTargetDefaults) {
-  return withExecMachines(execSchemas(defaults).completion, defaults);
+  return execSchemas(defaults).completion;
 }
 
 const execSchemas = createCachedToolSchema({
-  key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">) =>
-    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}`,
+  key: (defaults?: ExecTargetDefaults) =>
+    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${canOfferExecMachines(defaults)}`,
   build: buildExecSchemas,
 });
 
-function buildExecSchemas(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
-) {
+function buildExecSchemas(defaults?: ExecTargetDefaults) {
   const sandboxAvailable = Boolean(defaults?.sandbox);
   const configuredTarget = defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto");
   const hosts = EXEC_TOOL_HOST_VALUES.filter(
@@ -136,9 +114,9 @@ function buildExecSchemas(
         isRequestedExecTargetAllowed({ configuredTarget, requestedTarget, sandboxAvailable })),
   );
   const standard = Type.Object({
-    ...baseExecSchema.properties,
+    ...(canOfferExecMachines(defaults) ? execSchema : baseExecSchema).properties,
     host: optionalStringEnum(hosts, {
-      description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,
+      description: `Default/auto: ${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}.`,
     }),
   });
   return { standard, completion: Type.Omit(standard, ["yieldMs", "background"]) };
@@ -146,7 +124,7 @@ function buildExecSchemas(
 
 export const nodeExecSchema = Type.Object({
   title: execSchema.properties.title,
-  command: execSchema.properties.command,
+  command: baseExecSchema.properties.command,
   workdir: execSchema.properties.workdir,
   env: execSchema.properties.env,
   timeoutSeconds: execSchema.properties.timeoutSeconds,

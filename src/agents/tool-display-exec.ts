@@ -565,6 +565,9 @@ export function resolveExecDetail(
   }
 
   const title = options?.detailMode === "raw" ? undefined : resolveExecTitle(record);
+  if (record.action === "list_machines") {
+    return "List saved SSH machines";
+  }
   const machine = execMachineLabel(record);
   if (machine && typeof record.command === "string") {
     return `${machine} · ${title ?? compactRawCommand(record.command)}`;

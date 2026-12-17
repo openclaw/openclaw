@@ -66,8 +66,12 @@ to a collector; those collectors retain their own capture policy.
 
 ## Parameters
 
-<ParamField path="command" type="string" required>
-Shell command to run.
+<ParamField path="action" type="'run' | 'list_machines'" default="run">
+When SSH targeting is available, use `{"action":"list_machines"}` to list saved names without a shell command or SSH connection.
+</ParamField>
+
+<ParamField path="command" type="string">
+Shell command to run. Required for `run`. Omit it for `list_machines`.
 Gateway-hosted commands containing a literal NUL (U+0000) return an error before process launch; correct the command and retry.
 Empty arguments, newlines, and literal backslash-zero text remain valid and are not rewritten.
 </ParamField>
@@ -136,6 +140,7 @@ The baseline ask mode is derived from `tools.exec.mode` and host approvals. For 
 
 <ParamField path="machine" type="string">
 Run one foreground command on a [saved SSH machine](/nodes/node-exec#ssh-machines). Use the exact name, such as `Lab`. Omit `host` and `node`.
+An unknown name returns the available names without running the command.
 </ParamField>
 
 <ParamField path="node" type="string">

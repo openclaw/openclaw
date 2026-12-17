@@ -104,6 +104,7 @@ const enChatToolLabels = {
       waitedForNamedAgents: "Waited for {names}",
       waitForNamedAgents: "Wait for {names}",
       localExecution: "Local",
+      sshMachines: "Saved SSH machines",
       runningCommand: "Running {command}",
       ranCommand: "Ran {command}",
       runCommand: "Run {command}",

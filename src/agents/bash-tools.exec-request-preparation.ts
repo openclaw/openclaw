@@ -307,6 +307,9 @@ export function createExecRequestPreparation(params: {
     context: { hookContext?: unknown },
   ): Promise<ExecToolArgs> => {
     assertSupportedExecParams(args);
+    if (isRecord(args) && args.action === "list_machines") {
+      return normalizeParams(args);
+    }
     const execParams = await prepareParamsWithResolvedExecWorkdir(args);
     if (!isExecToolArgsObject(execParams)) {
       return execParams;

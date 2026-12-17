@@ -487,8 +487,24 @@ function compactObjectHint(
         return prefixes[offset] + (full.length <= shallow.length ? full : shallow);
       });
       const expanded = [body, ...optionalParts].filter(Boolean).join("; ");
-      if (expanded.length + 4 + 5 <= limits.maxChars) {
-        body = expanded;
+      let remaining = limits.maxChars - 9 - expanded.length;
+      if (remaining >= 0) {
+        const enums = optionalKeys.flatMap((key, index) => {
+          const field = properties[key];
+          return isRecord(field) && Array.isArray(field.enum)
+            ? [{ index, choices: field.enum.length }]
+            : [];
+        });
+        for (const { index } of enums.toSorted((a, b) => b.choices - a.choices)) {
+          const offset = requiredKeys.length + index;
+          const detailed = prefixes[offset] + hints[offset]!.text;
+          const extra = detailed.length - optionalParts[index]!.length;
+          if (extra <= remaining) {
+            optionalParts[index] = detailed;
+            remaining -= extra;
+          }
+        }
+        body = [body, ...optionalParts].filter(Boolean).join("; ");
       }
     }
   }

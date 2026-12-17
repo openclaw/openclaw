@@ -1775,6 +1775,18 @@ describe("session tool surface", () => {
     ).toEqual(built);
   });
 
+  it("keeps the session tool pin across SSH inventory changes but refreshes it on policy changes", () => {
+    const lab = { host: "lab.example", user: "operator", port: 22 };
+    const digest = (config: OpenClawConfig) => resolveSessionToolPolicyDigest(config, "main");
+    const initial = digest({});
+    expect(digest({ tools: { exec: { machines: { Cedar: lab } } } })).toBe(initial);
+    expect(digest({ tools: { exec: { machines: {} } } })).toBe(initial);
+    const policy = { mode: "ask" as const };
+    const pinned = digest({ tools: { exec: policy } });
+    expect(pinned).not.toBe(initial);
+    expect(digest({ tools: { exec: { ...policy, machines: { Pine: lab } } } })).toBe(pinned);
+  });
+
   it.each([false, true])(
     "retains pinned definitions across an allowlist reorder (restored=%s)",
     async (restored) => {

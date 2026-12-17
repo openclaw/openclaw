@@ -62,7 +62,7 @@ import {
   resolveExecReviewerDefaults,
 } from "./bash-tools.exec-support.js";
 import {
-  availableExecMachines,
+  canOfferExecMachines,
   canInterruptExec,
   resolveExecElevatedMode,
   resolveExecHost,
@@ -83,7 +83,9 @@ import { resolveStoredSubagentCapabilities } from "./subagents/spawn/subagent-ca
 import { withPreparedSessionCapabilityRead } from "./subagents/spawn/subagent-session-store.js";
 import { EXEC_TOOL_DISPLAY_SUMMARY } from "./tool-description-presets.js";
 import { resolveExecTitle } from "./tool-display-exec.js";
-import type { AgentToolWithMeta } from "./tools/common.js";
+import { markToolExecutionNotStarted } from "./tool-effect-receipt.js";
+import { ToolInputError, type AgentToolWithMeta } from "./tools/common.js";
+import { textResult } from "./tools/tool-results.js";
 
 type GatewayApprovalResult = Awaited<ReturnType<typeof processGatewayAllowlist>>;
 
@@ -180,8 +182,32 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
     finalizeBeforeToolCallParams: requestPreparation.finalizeBeforeToolCallParams,
     execute: async (toolCallId, args, signal, onUpdate) => {
       signal?.throwIfAborted();
-      const approvalTransport = defaults?.createApprovalTransport?.(toolCallId, signal);
       assertSupportedExecParams(args);
+      let params = requestPreparation.normalizeParams(args ?? {});
+      const lookup = params.action === "list_machines";
+      if (!lookup && params.action !== undefined && params.action !== "run") {
+        throw new ToolInputError("Use exec with a command or action=list_machines.");
+      }
+      const eligible = canOfferExecMachines(defaults) && !defaults?.participationRoot;
+      const machines = eligible ? defaults?.config?.tools?.exec?.machines : undefined;
+      if ((lookup || params.machine !== undefined) && !eligible) {
+        throw execDeniedError("SSH machine unavailable in this session.");
+      }
+      const listMachines = () =>
+        `Saved SSH machines: ${JSON.stringify(Object.keys(machines ?? {}))}`;
+      if (lookup) {
+        if (params.command || params.machine !== undefined) {
+          throw new ToolInputError("Use list_machines without a command or machine.");
+        }
+        const list = listMachines();
+        return textResult<ExecToolDetails>(list, {
+          status: "completed",
+          exitCode: null,
+          durationMs: 0,
+          aggregated: list,
+        });
+      }
+      const approvalTransport = defaults?.createApprovalTransport?.(toolCallId, signal);
       const { safeBins, safeBinProfiles, trustedSafeBinDirs } = await (safeBinPolicy ??=
         resolveExecSafeBinRuntimePolicy({
           local: {
@@ -218,9 +244,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           return createModelExecAutoReviewer(reviewerParams)(input);
         };
       }
-      let params = requestPreparation.normalizeParams(args);
       const host = resolveExecHost(params, defaults);
-      const machines = availableExecMachines(defaults);
       let machine;
       if (params.machine !== undefined) {
         const name = params.machine;
@@ -229,8 +253,8 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
             ? machines[name]
             : undefined;
         if (!settings) {
-          throw execDeniedError(
-            "SSH machine unavailable. Choose a saved machine listed for this session.",
+          throw markToolExecutionNotStarted(
+            new ToolInputError(`Unknown SSH machine. No command ran. ${listMachines()}`),
           );
         }
         if (
@@ -373,7 +397,7 @@ export function createExecTool(defaults?: RunnerExecToolDefaults) {
           ].join("\n"),
         );
       }
-      if (!params.command) {
+      if (typeof params.command !== "string" || !params.command) {
         throw new Error("Provide a command to start.");
       }
       await rejectUnsafeExecControlShellCommand(params.command, host);
