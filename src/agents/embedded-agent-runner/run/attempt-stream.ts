@@ -149,6 +149,7 @@ export function installEmbeddedAttemptStreamGuards(
       cacheRetention: effectivePromptCacheRetention,
       streamStrategy,
       transport: effectiveAgentTransport,
+      prepareHistoryPressure: attempt.sessionForkRequest !== undefined,
       getSystemPromptSeries: () => input.prepared.sessionRuntime.state.systemPromptSeries,
     },
     (observation, snapshot) => {

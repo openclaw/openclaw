@@ -410,13 +410,24 @@ describe("upgrade recovery result assertions", () => {
       expect(verify().stderr).toContain("without a launcher trial");
       writeJson(receipt, { status: "ok", run: lifecycle });
       expect(verify().stderr).toContain("without a launcher trial");
-      writeJson(receipt, {
+      const swap = {
         status: "ok",
         mode: "npm",
         steps: [{ name: "global install swap", exitCode: 0 }],
         run: lifecycle,
-      });
+      };
+      writeJson(receipt, swap);
       expect(verify().status).toBe(0);
+      swap.steps = [{ name: "package-swap", exitCode: 0 }];
+      writeJson(receipt, swap);
+      expect(verify().status).toBe(0);
+      writeJson(receipt, {
+        ...swap,
+        run: { ...lifecycle, phase: "activating", status: "running" },
+      });
+      expect(verify().stderr).toContain("without a launcher trial");
+      writeJson(receipt, { ...swap, steps: [{ name: "package-swap", exitCode: 1 }] });
+      expect(verify().stderr).toContain("without a launcher trial");
     } finally {
       rmSync(root, { force: true, recursive: true });
     }

@@ -500,6 +500,7 @@ export function registerBrowserAgentSnapshotRoutes(
             const finalizedBase = finalizeRoleSnapshot({
               ...builtWithUrls,
               maxChars: plan.resolvedMaxChars,
+              limit: plan.limit,
             });
             const finalized =
               built.truncated && !finalizedBase.truncated
@@ -615,6 +616,7 @@ export function registerBrowserAgentSnapshotRoutes(
               timeoutMs: plan.timeoutMs,
               signal,
               delta,
+              limit: plan.limit,
               ...(plan.wantsRoleSnapshot
                 ? {
                     selector: plan.selectorValue,
@@ -655,6 +657,7 @@ export function registerBrowserAgentSnapshotRoutes(
                   : {}),
                 timeoutMs: plan.timeoutMs,
                 maxChars: plan.resolvedMaxChars,
+                limit: plan.limit,
                 options: snapshotOptions,
                 delta,
               });

@@ -175,10 +175,9 @@ export async function createMediaGenerateProviderListActionResult<
             kind: params.kind,
             provider,
             modes,
-            modesFromCapabilities:
-              params.kind === "video_generation"
-                ? (capabilities) => params.listModes({ ...provider, capabilities })
-                : undefined,
+            // Provider modes can include edits supported only by a sibling model.
+            modesFromCapabilities: (capabilities) =>
+              params.listModes({ ...provider, capabilities, capabilitiesByModel: undefined }),
           }),
       };
     }),
@@ -200,7 +199,7 @@ export async function createMediaGenerateProviderListActionResult<
         provider.capabilitiesByModel && Object.hasOwn(provider.capabilitiesByModel, entry.model),
       );
       if (!hasCatalogOverride && !hasCapabilitiesOverride) {
-        if (entry.source !== "live" || (entry.modes === undefined && !entry.capabilities)) {
+        if (entry.modes === undefined && !entry.capabilities) {
           return [];
         }
         const modes =

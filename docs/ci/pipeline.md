@@ -920,34 +920,46 @@ The **Dependency Guard** publishes `openclaw/dependency-review` and retains its
 dependency classification and lockfile autoscrub behavior. Dependency removals
 that already qualify as informational remain informational.
 Maintain authors need no additional dependency approval when every dependency-sensitive
-edit qualifies as one of:
+edit qualifies:
 
-- Version updates or removals of existing entries in `dependencies`,
+- Version updates, removals, or reuse of existing direct entries in `dependencies`,
   `devDependencies`, `optionalDependencies`, or `peerDependencies` in existing
-  package manifests. Updated values must remain npm semver versions or ranges.
-  Existing npm aliases may change versions while keeping the same target package.
-- Companion lockfile changes when a dependency declaration is updated or removed.
-  Version updates may introduce new transitive packages. The exemption checks
-  direct declarations; it does not verify each lockfile edit against a regenerated
-  dependency graph.
+  manifests. Reuse may cross manifests and sections, including development to runtime,
+  when the same declared package and source exist at the PR merge base.
+  Transitive entries alone do not qualify. Changed values must remain npm semver
+  versions or ranges; npm aliases must retain their target package.
+- Version-only updates to existing `overrides` in `pnpm-workspace.yaml`. Selectors
+  must remain unchanged, values must remain npm semver versions or ranges, and npm
+  aliases must retain their target package. Override additions/removals and package
+  source changes still require approval.
+- Removing `patchedDependencies` registrations from `pnpm-workspace.yaml`, with
+  retained registrations unchanged. Other workspace settings may change only through
+  qualifying override version updates. Corresponding patch
+  files may be deleted only when no retained registration references them.
+  The informational notice lists removed patches; maintainers judge their necessity.
+- Companion lockfile changes with declaration updates/removals, override version
+  updates, or patch removals.
+  New transitive packages are permitted; individual lockfile edits are not verified
+  against a regenerated graph.
 - Top-level release `version` changes in existing `package.json`,
   `packages/{ai,gateway-client,gateway-protocol}/package.json`, or
-  `extensions/*/package.json` files. The extension glob matches exactly one directory.
+  `extensions/*/package.json` files (exactly one extension directory).
 
-Old and new top-level release versions must satisfy the shared OpenClaw release-version parser,
-including its alpha, beta, and correction forms. Versions may decrease or differ
-from the root version. Unrelated source and unprotected metadata edits may coexist.
-New direct declarations require approval, including an existing package added to
-another workspace or dependency section. Changing a registry dependency to a Git
-URL, local path, or different npm alias target also requires approval. Tags and
-other unclassified specifiers do not qualify as version updates.
-Added, removed, or renamed manifests, renamed or standalone lockfile changes,
-patches, workspace policy (including overrides, build permissions, and release-age
-exceptions), and other dependency edits do not qualify for this exemption.
-A PR containing any such edit needs approval even if it also makes routine updates.
-Existing removal-only behavior remains unchanged. Admin and active SecOps authors
-retain their broader exemptions. The workflow and native merge admission share
-this classification against the PR merge base.
+Old and new release versions must satisfy the OpenClaw release-version parser,
+including alpha, beta, and correction forms; decreases and divergence are allowed.
+Unrelated source and unprotected metadata edits may coexist.
+
+Approval remains required for new packages, unverified reuse, source changes, tags,
+manifest additions/removals/renames, renamed or standalone lockfiles,
+patch additions/edits/renames, and other workspace
+policy edits. Mixed PRs retain these requirements. Unsupported patch configuration
+also requires approval. Existing removal-only behavior and broader Admin/SecOps
+author exemptions remain. Workflow and native merge admission share this classification
+against the PR merge base.
+
+All versions of controlled `@openclaw/*` packages bypass the release-age cooldown,
+regardless of PR author. New packages still require approval. Third-party
+dependencies, including transitive dependencies, retain their cooldown.
 
 Automatic lockfile cleanup is best effort. If neither cleanup App can provide a
 write token, or GitHub explicitly denies the cleanup mutation's permissions, the
@@ -1285,8 +1297,11 @@ Both the absolute check and `ui:check-performance:base` normalize generated
 asset hashes before measuring gzip and Brotli budgets. Asset stems, extensions,
 and code stay intact, so a rename alone cannot consume the budget. The report's
 compressed budget numbers are normalized; its separate **served** gzip, Brotli,
-and raw sizes describe the bytes on the wire, including identity fallback when
-a compression sidecar is absent. JSON metrics use `gzipBytes`/`brotliBytes` for
+and raw sizes describe the bytes on the wire. npm installations omit gzip
+sidecars. For assets listed in `assets/gzip.list`, the Gateway file worker and
+the budget check use the same level-12 libdeflate encoder as the build. Other
+assets fall back to identity when the requested encoding is unavailable.
+JSON metrics use `gzipBytes`/`brotliBytes` for
 budgets and `servedGzipBytes`/`servedBrotliBytes` for transfer sizes (schema 2).
 
 Source installation and production builds prepare protocol validators before

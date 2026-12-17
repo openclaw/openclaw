@@ -82,6 +82,8 @@ openclaw models list --refresh --provider mistral
 
 | Model ref                      | Input       | Context   | OpenClaw output cap | Notes                                 |
 | ------------------------------ | ----------- | --------- | ------------------- | ------------------------------------- |
+| `mistral/mistral-5-flash`      | text, image | 1,048,576 | 16,384              | Also `mistral-5-0-flash`              |
+| `mistral/mistral-5-nano`       | text, image | 1,048,576 | 16,384              | Also `mistral-5-0-nano`               |
 | `mistral/mistral-large-latest` | text, image | 1,048,576 | 16,384              | Default; Mistral Large 4              |
 | `mistral/mistral-large-4`      | text, image | 1,048,576 | 16,384              | Mistral Large 4                       |
 | `mistral/mistral-large-4-0`    | text, image | 1,048,576 | 16,384              | Mistral Large 4.0                     |
@@ -143,6 +145,21 @@ Use Voxtral for batch audio transcription through the media understanding pipeli
 The media transcription path uses `/v1/audio/transcriptions`. The default audio model for Mistral is `voxtral-mini-latest`.
 </Tip>
 
+## Control UI dictation
+
+To use Voxtral Realtime 3 for live text in the composer, configure a Mistral API key
+through a saved auth profile or `MISTRAL_API_KEY`, then set:
+
+```json5
+{
+  talk: { transcription: { provider: "mistral" } },
+  agents: { defaults: { voiceModel: "mistral/voxtral-mini-transcribe-realtime-3-0" } },
+}
+```
+
+Without a model preference or override, Mistral streaming still uses
+`voxtral-mini-transcribe-realtime-2602`. Dictation does not require Voice Call.
+
 ## Voice Call streaming STT
 
 The `mistral` plugin registers Voxtral Realtime as a Voice Call streaming STT provider.
@@ -190,6 +207,10 @@ OpenClaw defaults Mistral realtime STT to `pcm_mulaw` at 8 kHz so Voice Call can
 
 <AccordionGroup>
   <Accordion title="Adjustable reasoning">
+    Mistral 5 Flash and Nano always reason. Choose **low**, **high** (default), or
+    **max**. OpenClaw omits `temperature` because Mistral controls it through
+    `reasoning_effort`, including for automatic session titles.
+
     [Mistral Large 4](https://docs.mistral.ai/inference/conversations/reasoning#mistral-large-4-reasoning-effort)
     always reasons. Choose **low**, **medium**, or **high** (default). OpenClaw sends
     the selected value as `reasoning_effort`. Use **low** to minimize reasoning;

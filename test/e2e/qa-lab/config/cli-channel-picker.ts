@@ -253,7 +253,7 @@ function createEvidenceWriter(options: ProducerOptions) {
       id: SCENARIO_ID,
       title: "CLI channel picker",
       sourcePath: SOURCE_PATH,
-      docsRefs: ["docs/channels/telegram.md", "docs/help/testing.md"],
+      docsRefs: ["docs/channels/telegram.md", "contributing/help/testing.md"],
       codeRefs: [SOURCE_PATH, "scripts/e2e/lib/run-with-pty.mjs", "src/flows/channel-setup.ts"],
     },
   });
