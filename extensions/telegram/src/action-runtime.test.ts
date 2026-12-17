@@ -2496,7 +2496,9 @@ describe("Telegram registered action authority and input contracts", () => {
     await expect(
       invoke("thread-list", {}, { ...current, requesterSenderId: "999" }),
     ).rejects.toThrow(/group policy/);
-    await expect(invoke("read", {}, current)).rejects.toThrow(/exact topic/);
+    await expect(invoke("read", {}, current)).rejects.toThrow(
+      /authenticated current group session.*exact topic/,
+    );
     expect(requests).toEqual([]);
   });
 
@@ -2580,6 +2582,10 @@ describe("Telegram registered action authority and input contracts", () => {
     expect(observed.resolve({ ...topic, peerId: "456:topic:78" })).toBeUndefined();
     expect(observed.resolve({ ...topic, peerId: "tg:other:456:77" })).toBeUndefined();
     expect(observed.resolve({ ...topic, peerId: "654:topic:77" })).toBeUndefined();
+    const addressed = { target: "telegram:456:topic:77", threadId: "77" };
+    expect(observed.resolve({ ...addressed, peerId: "456" })?.target).toBe("456:topic:77");
+    expect.soft(observed.resolve({ ...addressed, peerId: "654" })).toBeUndefined();
+    expect.soft(observed.resolve({ ...addressed, peerId: "456:direct-topic:77" })).toBeUndefined();
     expect(observed.resolve(topic)).toMatchObject({ target: "456:topic:77", name: "Confirmed" });
     expect(observed.resolve({ ...bare, threadId: "78" })).toBeUndefined();
     expect(requests).toEqual([]);
@@ -2656,7 +2662,9 @@ describe("Telegram registered action authority and input contracts", () => {
       threads: [expect.objectContaining({ target: "456:topic:77", threadId: "77" })],
     });
     for (const args of [{ threadId: "78" }, { target: "457" }, { to: "456:topic:78" }]) {
-      await expect(invoke("thread-list", args, current)).rejects.toThrow(/exact topic/);
+      await expect(invoke("thread-list", args, current)).rejects.toThrow(
+        /exact topic.*Omit the target to list the current topic/,
+      );
     }
     await expect(invoke("thread-list", {}, { ...current, accountId: "other" })).rejects.toThrow(
       /exact topic/,
