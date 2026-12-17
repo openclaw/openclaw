@@ -182,6 +182,18 @@ export function createFileSessionAttachment(props: FileSessionAttachmentProps) {
     );
     const completion = (async () => {
       try {
+        if (!Number.isFinite(stagedAttachmentBytes(chat))) {
+          const waiting = chat.waitForAttachmentMetadata?.();
+          if (waiting && !(await Promise.race([waiting, admitted.retired.promise]))) {
+            return;
+          }
+          if (!current()) {
+            return;
+          }
+          if (!Number.isFinite(stagedAttachmentBytes(chat))) {
+            throw new Error(t("chat.outboxRecoveryAttachmentMissing"));
+          }
+        }
         const file = currentScope.content;
         const draft = file?.kind === "file" ? readFileDraft(file) : undefined;
         const result =

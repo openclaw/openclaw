@@ -242,18 +242,42 @@ export class ChatComposerPersistence {
     if (!pending) {
       return 0;
     }
-    const editing = this.#getState()?.chatGoalDraftMode?.action === "edit";
     if (!pending.manifest) {
-      return editing ? Infinity : 0;
+      return pending.version !== undefined || this.#getState()?.chatGoalDraftMode?.action === "edit"
+        ? Infinity
+        : 0;
     }
     const live = new Set(ready.map(chatAttachmentDraftId));
     let bytes = 0;
     for (const id of composerAttachmentIds(pending.manifest)) {
       if (!live.has(id)) {
-        bytes += pending.sizes?.get(id) ?? (editing ? Infinity : 0);
+        bytes += pending.sizes?.get(id) ?? Infinity;
       }
     }
     return bytes;
+  }
+
+  waitForAttachmentMetadata(): Promise<boolean> | undefined {
+    const state = this.#getState();
+    const scope = this.durableScope;
+    if (!state || !scope || !this.#ready) {
+      return undefined;
+    }
+    const identity = durableComposerScopeIdentity(scope);
+    const { client, connectionEpoch } = state;
+    this.#synchronizeDurablePersistence();
+    return this.#durablePersistence.waitForMetadata(scope)?.then((settled) => {
+      const active = this.durableScope;
+      return (
+        settled &&
+        this.#ready &&
+        this.#getState() === state &&
+        state.client === client &&
+        state.connectionEpoch === connectionEpoch &&
+        active !== null &&
+        durableComposerScopeIdentity(active) === identity
+      );
+    });
   }
 
   retireUnresolvedAttachments(retire: (attachment: ChatAttachment) => boolean) {

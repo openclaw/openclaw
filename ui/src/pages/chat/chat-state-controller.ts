@@ -266,6 +266,7 @@ export function createChatState<TState extends ChatPageHost>(
         ...attachmentDestination.callbacks,
         pendingAttachmentReads: reads.pendingReads,
         readSignal,
+        waitForAttachmentMetadata: () => composerPersistence.waitForAttachmentMetadata(),
       };
     },
 

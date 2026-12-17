@@ -169,6 +169,7 @@ export class DurableChatComposerPersistence {
   private restoreScope?: {
     identity: string;
     pending: boolean;
+    metadata: ReturnType<typeof Promise.withResolvers<boolean>>;
     fence?: { expectedRevision: number; expectedWriteId: string };
   };
   restoring: Promise<"unavailable" | void> = Promise.resolve();
@@ -183,7 +184,12 @@ export class DurableChatComposerPersistence {
   }
 
   resetRestoreScope() {
+    this.restoreScope?.metadata.resolve(false);
     this.restoreScope = undefined;
+  }
+
+  waitForMetadata(scope: DurableComposerDraftScope): Promise<boolean> | undefined {
+    return this.isRestoring(scope) ? this.restoreScope?.metadata.promise : undefined;
   }
 
   isRestoring(scope: DurableComposerDraftScope): boolean {
@@ -261,7 +267,9 @@ export class DurableChatComposerPersistence {
     const admission: NonNullable<DurableChatComposerPersistence["restoreScope"]> = {
       identity: scopeIdentity,
       pending: true,
+      metadata: Promise.withResolvers<boolean>(),
     };
+    this.resetRestoreScope();
     this.restoreScope = admission;
     const ownsRestore = (active: ReturnType<typeof current>) =>
       this.restoreScope === admission &&
@@ -363,11 +371,15 @@ export class DurableChatComposerPersistence {
       ) {
         if (isCurrent(active)) {
           onCurrentWins(revision ?? 0, writeId);
+          admission.metadata.resolve(true);
         }
         return undefined;
       }
       if (!isCurrent(active)) {
         return undefined;
+      }
+      if (hasAttachments) {
+        admission.metadata.resolve(true);
       }
       let attachments: ChatAttachment[] = [];
       const requested = baseline.attachmentManifest;
@@ -407,9 +419,11 @@ export class DurableChatComposerPersistence {
         ...(draft?.goalMode ? { goalMode: draft.goalMode } : {}),
         attachments,
       });
+      admission.metadata.resolve(true);
       return undefined;
     })().finally(() => {
       admission.pending = false;
+      admission.metadata.resolve(false);
     });
   }
 }

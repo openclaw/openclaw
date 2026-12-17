@@ -205,6 +205,8 @@ const pendingRecoveryCases = [
   "ordinary creation with an unread Goal original",
   "file completed before metadata",
   "reserved original before preview",
+  "Cancel before attachment metadata",
+  "ordinary selection before attachment metadata",
 ] as const;
 
 it.each(pendingRecoveryCases)(
@@ -239,10 +241,20 @@ it.each(pendingRecoveryCases)(
     const first = open();
     await first.persistence.restoring;
     const scope = first.persistence.durableScope!;
-    if (flow === "file completed before metadata" || flow === "reserved original before preview") {
+    if (
+      flow === "file completed before metadata" ||
+      flow === "reserved original before preview" ||
+      flow === "Cancel before attachment metadata" ||
+      flow === "ordinary selection before attachment metadata"
+    ) {
+      const goal =
+        flow === "reserved original before preview" || flow === "Cancel before attachment metadata";
+      const deferredSelection =
+        flow === "Cancel before attachment metadata" ||
+        flow === "ordinary selection before attachment metadata";
       first.state.chatAttachments = [{ id: "original", mimeType: "image/png", dataUrl: original }];
       first.state.handleChatDraftChange("Original caption");
-      if (flow === "reserved original before preview") {
+      if (goal) {
         enterGoal(first);
         first.owner.attachmentInputProps(first.state).onAttachmentsChange([]);
       }
@@ -259,7 +271,7 @@ it.each(pendingRecoveryCases)(
             : result.status;
         })
         .toEqual(["original bytes"]);
-      if (flow === "reserved original before preview") {
+      if (goal) {
         await expect
           .poll(() => draftApi.readDurableComposerDraft(scope))
           .toMatchObject({
@@ -272,6 +284,9 @@ it.each(pendingRecoveryCases)(
           });
       }
       first.persistence.stop();
+      if (flow === "file completed before metadata") {
+        sessionStorage.removeItem(storageTargetForComposer(first.state).key);
+      }
       const lookup = holdComposerDraftLookup();
       const view = open();
       const releaseLookup = await lookup;
@@ -293,6 +308,21 @@ it.each(pendingRecoveryCases)(
           policy: { maxPayload: 256 * 1024 + 34, attachments: { maxBytes: 25, maxImageBytes: 25 } },
         };
       }
+      if (deferredSelection) {
+        if (goal) {
+          expect(view.state.chatGoalDraftMode?.action).toBe("edit");
+          view.owner.setGoalDraftMode(null);
+          expect(view.state.chatMessage).toBe("Original caption");
+        }
+        const reader = vi.spyOn(FileReader.prototype, "readAsDataURL");
+        try {
+          add("individually fits", "too-big.png");
+          add("added bytes", "added.png");
+          expect(reader).not.toHaveBeenCalled();
+        } finally {
+          reader.mockRestore();
+        }
+      }
       const preview = holdNextAttachmentPreview();
       releaseLookup();
       const releasePreview = await preview;
@@ -300,7 +330,10 @@ it.each(pendingRecoveryCases)(
         if (flow === "reserved original before preview") {
           expect(add("individually fits", "too-big.png")).toBe(0);
           expect(add("added bytes", "added.png")).toBe(1);
+        }
+        if (flow !== "file completed before metadata") {
           await expect.poll(bytes).toEqual([added]);
+          expect(add("x", "overflow.png")).toBe(0);
           view.persistence.persistNow();
         }
         view.persistence.stop();
@@ -319,12 +352,15 @@ it.each(pendingRecoveryCases)(
         if (flow === "reserved original before preview") {
           expect(reopened.state.chatGoalDraftMode?.action).toBe("edit");
           reopened.owner.setGoalDraftMode(null);
-        } else {
+        } else if (flow === "file completed before metadata") {
           expect(reopened.state.chatMessage).toBe("Newest caption");
           expect(reopened.state.chatReplyTarget).toEqual({
             messageId: "new-reply",
             text: "Newest reply",
           });
+        } else {
+          expect(reopened.state.chatGoalDraftMode).toBeNull();
+          expect(reopened.state.chatMessage).toBe("Original caption");
         }
         expect(reopened.state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
           original,
