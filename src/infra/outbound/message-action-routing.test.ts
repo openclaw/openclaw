@@ -254,7 +254,7 @@ describe("runMessageAction plugin dispatch", () => {
           | "sticker"
           | "topic-create"
           | "topic-edit",
-        target: string,
+        target: string | undefined,
         ids?: number | Record<string, string | number | boolean | null | undefined>,
         accountId?: string,
         currentThreadTs?: string,
@@ -307,9 +307,14 @@ describe("runMessageAction plugin dispatch", () => {
       expect.soft(await select("send", "-1001:direct-topic:77")).toBe("parent");
       expect(await select("send", "-1001:topic:77", 88)).toBe("releases");
       expect(await select("thread-close", "-1001", 88)).toBe("releases");
-      expect.soft(await select("thread-close", "", { to: -1001, threadId: 88 })).toBe("releases");
+      // An absent canonical target lets the native field supply the destination.
+      // A second, explicitly blank target is an inconsistent control request.
+      await expect(select("thread-close", "", { to: -1001, threadId: 88 })).rejects.toThrow(
+        /conflicting values for target, to/,
+      );
+      expect.soft(await select("thread-close", undefined, { to: -1001, threadId: 88 })).toBe("releases");
       expect
-        .soft(await select("thread-reopen", "", { chat_id: -1001, threadId: 77 }))
+        .soft(await select("thread-reopen", undefined, { chat_id: -1001, threadId: 77 }))
         .toBe("builds");
       expect(await select("sticker", "-1001:topic:88", 77)).toBe("builds");
       expect(await select("send", "-1001", 99)).toBe("parent");
