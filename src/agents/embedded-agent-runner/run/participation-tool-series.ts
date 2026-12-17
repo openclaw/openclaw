@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { resolvePluginCodeModeExecutor } from "../../../plugins/code-mode-executor.js";
 import type { CodeModeConfig, CodeModeExecBudget } from "../../code-mode-config.types.js";
 import {
   hasCodeModeExecBudgetOverrides,
@@ -7,23 +8,71 @@ import {
   resolveCodeModeConfig,
 } from "../../code-mode-runtime.js";
 import type { ParticipationCeiling } from "../../participation-ceiling.js";
+import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { AgentToolSurfacePlanParams } from "../../tool-surface-plan.js";
 import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
 
+type ParticipationCodeModeAttempt = {
+  config?: OpenClawConfig;
+  provider: string;
+  modelId: string;
+  model?: { compat?: unknown };
+  runtimePlan?: AgentToolSurfacePlanParams["runtimePlan"];
+  codeModeOverride?: boolean | "auto";
+  toolBindings?: Readonly<Record<string, unknown>>;
+};
+
+type ParticipantCodeModeBlocker =
+  | { reason: "node_executor" }
+  | { reason: "quickjs_unavailable"; detail: string };
+
+export function participantCodeModeBlocker(
+  config: OpenClawConfig | undefined,
+  agentId: string,
+  model?: { provider: string; modelId: string },
+): ParticipantCodeModeBlocker | undefined {
+  const { executor } = resolveCodeModeConfig(config, agentId, model);
+  if (executor !== "quickjs") {
+    return { reason: "node_executor" };
+  }
+  try {
+    resolvePluginCodeModeExecutor(executor, config);
+    return undefined;
+  } catch (error) {
+    return {
+      reason: "quickjs_unavailable",
+      detail: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+export function participationDisablesCodeMode(
+  attempt: ParticipationCodeModeAttempt & { participationCeiling?: ParticipationCeiling },
+  agentId: string,
+): boolean {
+  if (!attempt.participationCeiling) {
+    return false;
+  }
+  return (
+    participantCodeModeBlocker(attempt.config, agentId, {
+      provider: attempt.provider,
+      modelId: attempt.modelId,
+    }) !== undefined
+  );
+}
+
 export function selectSessionToolPolicyDigest(
-  attempt: {
-    config?: OpenClawConfig;
-    provider: string;
-    modelId: string;
-    model?: { compat?: unknown };
-    runtimePlan?: AgentToolSurfacePlanParams["runtimePlan"];
-    codeModeOverride?: boolean | "auto";
-    toolBindings?: Readonly<Record<string, unknown>>;
-  },
+  attempt: ParticipationCodeModeAttempt,
   agentId: string,
   participationCeiling: ParticipationCeiling | undefined,
   hasPin: (toolPolicy: string) => boolean,
-  prepared?: { codeModeControlsEnabled: boolean; codeModeConfig?: Readonly<CodeModeConfig> },
+  prepared?: {
+    codeModeControlsEnabled: boolean;
+    codeModeConfig?: Readonly<CodeModeConfig>;
+  } & (
+    | { toolSearchControlsEnabled?: false }
+    | { toolSearchControlsEnabled: boolean; toolSearchConfig: ToolSearchConfig }
+  ),
 ): string {
   const { config, toolBindings } = attempt;
   const defaults = attempt.runtimePlan?.modelProfile?.codeMode?.defaults;
@@ -50,9 +99,24 @@ export function selectSessionToolPolicyDigest(
       }
     }
   }
-  const shared = resolveSessionToolPolicyDigest(config, agentId, toolBindings, undefined, budget);
-  if (!participationCeiling || (!activeOwnerConfig() && hasPin(shared))) {
+  const limits = prepared?.toolSearchControlsEnabled
+    ? { toolSearchDefaultLimit: prepared.toolSearchConfig.searchDefaultLimit }
+    : budget && { codeModeExecBudget: budget };
+  const shared = resolveSessionToolPolicyDigest(config, agentId, toolBindings, undefined, limits);
+  if (!participationCeiling) {
     return shared;
   }
-  return resolveSessionToolPolicyDigest(config, agentId, toolBindings, participationCeiling);
+  const ownerOnlyCodeMode =
+    activeOwnerConfig() !== undefined &&
+    participationDisablesCodeMode({ ...attempt, participationCeiling }, agentId);
+  if (!ownerOnlyCodeMode && hasPin(shared)) {
+    return shared;
+  }
+  return resolveSessionToolPolicyDigest(
+    config,
+    agentId,
+    toolBindings,
+    participationCeiling,
+    limits,
+  );
 }

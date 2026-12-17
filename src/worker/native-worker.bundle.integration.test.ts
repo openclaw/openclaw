@@ -23,8 +23,10 @@ import {
   readWorkerBundleDirectoryManifest,
 } from "../shared/worker-bundle-archive.js";
 import {
+  compareWorkerBundlePaths,
   hashWorkerBundleManifest,
   WORKER_BUNDLE_ARTIFACT_PATHS,
+  WORKER_BUNDLE_CHUNK_PATH_PATTERN,
   workerBundleArchiveRelativePath,
 } from "../shared/worker-bundle-hash.js";
 import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
@@ -136,7 +138,12 @@ it.skipIf(process.env.TEST_NATIVE_WORKER_BUNDLE !== "1" || process.platform === 
       ignoreTopLevel: new Set(["bootstrap-receipt.json"]),
     });
     expect(hashWorkerBundleManifest(manifest)).toBe(artifact.bundleHash);
-    expect(manifest.map((entry) => entry.path)).toEqual([...WORKER_BUNDLE_ARTIFACT_PATHS]);
+    const chunks = (await readdir(path.join(repoRoot, "dist/worker"))).filter((name) =>
+      WORKER_BUNDLE_CHUNK_PATH_PATTERN.test(name),
+    );
+    expect(manifest.map((entry) => entry.path)).toEqual(
+      [...WORKER_BUNDLE_ARTIFACT_PATHS, ...chunks].toSorted(compareWorkerBundlePaths),
+    );
 
     gateway = await ComposedGatewayHarness.create(tempDirs.make("oc-bundle-gw-"), artifact);
     await gateway.start();
@@ -165,7 +172,7 @@ it.skipIf(process.env.TEST_NATIVE_WORKER_BUNDLE !== "1" || process.platform === 
         completionModelDefinition({ id: MODEL.model, contextWindow: 32768, maxTokens: 173 }),
       ],
     });
-    const nativeInferenceSnapshot = snapshotNodeWorkerNativeInference(config, env)!;
+    const nativeInferenceSnapshot = (await snapshotNodeWorkerNativeInference(config, env))!;
     supervisor = createNodeWorkerSupervisor({
       bundleRoot,
       env,

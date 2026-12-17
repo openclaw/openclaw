@@ -43,22 +43,27 @@ type TimingJob = z.infer<typeof jobPageSchema>["jobs"][number] & {
   kind: CiTimingRun["logs"][number]["kind"];
 };
 
-type JobPageResponse = { body: string; observedAt: number };
+type JobPageResponse = { payload: z.infer<typeof jobPageSchema>; observedAt: number };
 
-async function readGh(args: string[]): Promise<string> {
+async function readGh(args: string[]): Promise<string>;
+async function readGh(args: string[], json: true): Promise<unknown>;
+async function readGh(args: string[], json = false): Promise<unknown> {
   const retryDelays = [1000, 3000, 6000];
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await execPlainGhAsync(args, {
+      const text = await execPlainGhAsync(args, {
         timeout: 120_000,
         stdio: ["ignore", "pipe", "pipe"],
       });
+      return json ? JSON.parse(text) : text;
     } catch (error) {
       const detail =
         error instanceof Error
           ? `${(error as NodeJS.ErrnoException).code ?? ""} ${error.message}`
           : String(error);
-      if (attempt === retryDelays.length || !isRetryableGhJsonErrorMessage(detail)) {
+      const retryable =
+        (json && error instanceof SyntaxError) || isRetryableGhJsonErrorMessage(detail);
+      if (attempt === retryDelays.length || !retryable) {
         throw new Error(`GitHub read failed (${args.join(" ")}): ${detail.trim()}`, {
           cause: error,
         });
@@ -143,11 +148,16 @@ async function main() {
     attempt: number,
     page: number,
   ): Promise<JobPageResponse> {
-    const body = await readGh([
-      "api",
-      `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
-    ]);
-    return { body, observedAt: Date.now() };
+    const payload = jobPageSchema.parse(
+      await readGh(
+        [
+          "api",
+          `repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100&page=${page}`,
+        ],
+        true,
+      ),
+    );
+    return { payload, observedAt: Date.now() };
   }
   function prefetchJobPage(runId: number, attempt: number, page: number) {
     return readJobPage(runId, attempt, page).then(
@@ -203,8 +213,7 @@ async function main() {
             }
             throw error;
           }
-          const payload = jobPageSchema.parse(JSON.parse(response.body));
-          const { observedAt } = response;
+          const { payload, observedAt } = response;
           if (total !== undefined && total !== payload.total_count) {
             throw new Error(`Job pagination changed for run ${run.id} attempt ${attempt}`);
           }
@@ -454,11 +463,9 @@ async function main() {
     const maxPages = Math.min(25, Math.ceil(1000 / pageSize));
     for (let page = 1; page <= maxPages; page += 1) {
       const payload = pageSchema.parse(
-        JSON.parse(
-          await readGh([
-            "api",
-            `repos/${repo}/actions/workflows/${workflow}/runs?${query}&page=${page}`,
-          ]),
+        await readGh(
+          ["api", `repos/${repo}/actions/workflows/${workflow}/runs?${query}&page=${page}`],
+          true,
         ),
       );
       expectedTotal ??= payload.total_count;
@@ -558,7 +565,7 @@ async function main() {
     });
     for (const id of toolingRunIds) {
       const run = toolingRunSchema.parse(
-        JSON.parse(await readGh(["api", `repos/${repo}/actions/runs/${id}`])),
+        await readGh(["api", `repos/${repo}/actions/runs/${id}`], true),
       );
       if (run.id !== id) {
         throw new Error(`Requested tooling run ${id} returned run ${run.id}`);

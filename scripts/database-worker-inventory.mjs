@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { getHeapStatistics } from "node:v8";
 import { format } from "oxfmt";
 import * as ts from "typescript/ast";
 import { normalizeChangedPath } from "./lib/changed-path-facts.mjs";
@@ -14,7 +15,7 @@ import {
 import { loadRatchetSources } from "./lib/shrink-ratchet.mts";
 
 const defaultRoot = path.resolve(import.meta.dirname, "..");
-const outputPath = "docs/reference/database-schemas/worker-access-inventory.md";
+const outputPath = "contributing/reference/database-schemas/worker-access-inventory.md";
 const primitives = new Map([
   ["executeSqliteQuerySync", "Q"],
   ["executeSqliteQueryTakeFirstSync", "F"],
@@ -724,7 +725,13 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["readRawDeltaInTransaction"],
         evidence:
-          "The database wrapper is called by session-history-read-operation.worker.ts and the execution-worker rawDelta operation. The projection wrapper is called only by history-query within the transcript worker reader lifetime. The unused native facade has only internal reexports; SDK delta readers use the async reader owner.",
+          "The database wrapper is called by session-history-read-operation.worker.ts and the execution-worker rawDelta operation. The projection wrapper is called by readTranscriptDisplayDeltaFromProjection in this module within the transcript worker reader lifetime. The unused native facade has only internal reexports; SDK delta readers use the async reader owner.",
+      },
+      {
+        tier: "T3",
+        operations: ["readTranscriptDisplayDeltaFromProjection"],
+        evidence:
+          "Projection callers are the readonly history reader and transcript-read-kernel selection reader. The latter is constructed only by the former, whose sole production constructor is gateway/session-history-worker-reader.ts inside session-transcript.worker.ts.",
       },
     ],
   ],
@@ -774,7 +781,7 @@ const reviewedOperations = new Map([
         tier: "T3",
         operations: ["readTranscriptDisplayDeltaFromProjection"],
         evidence:
-          "Projection callers are the readonly history reader and transcript-read-kernel selection reader. The latter is constructed only by the former, whose sole production constructor is gateway/session-history-worker-reader.ts inside session-transcript.worker.ts.",
+          "Historical snapshots before the raw-delta owner move keep this helper in history-query. Both snapshots use the current analyzer: preserve its worker-only classification here as well as at the current path. Its readonly history reader and transcript-read-kernel callers run inside the session-transcript worker reader lifetime.",
       },
     ],
   ],
@@ -1218,6 +1225,17 @@ const reviewedOperations = new Map([
         operations: ["persistAgentSchemaMetadata"],
         evidence:
           "Only openclaw-agent-db-schema-helpers.ts and openclaw-agent-db-schema.ts call this schema admission/migration writer.",
+      },
+    ],
+  ],
+  [
+    "src/state/openclaw-agent-session-window-repair.ts",
+    [
+      {
+        tier: "T2",
+        operations: ["hasSessionWindowOrphans", "repairSessionWindowOrphans"],
+        evidence:
+          "Version migration and Doctor repair only: openclaw-agent-db-schema.ts ensureAgentSchema calls both only when a pending migration crosses the session_windows validation version; doctor-migration-backup.ts probes before its pre-migration backup; state-migrations.session-window-repair.ts and state-migrations.media-persistence.ts repair under Doctor maintenance.",
       },
     ],
   ],
@@ -4122,7 +4140,8 @@ function findCalls(source) {
   return calls;
 }
 
-export function loadInventorySources(root = defaultRoot, ref = "", staged = false) {
+/** @param {{ captured?: ReadonlyMap<string, string> }} options */
+export function loadInventorySources(root = defaultRoot, ref = "", staged = false, options = {}) {
   const roots = ["src", "extensions", "packages", "scripts"];
   const snapshot = ref !== "" || staged;
   const result = spawnSync(
@@ -4156,7 +4175,7 @@ export function loadInventorySources(root = defaultRoot, ref = "", staged = fals
         !testSuites.has(file),
     );
   return snapshot
-    ? loadRatchetSources(root, sourceFiles, ref)
+    ? loadRatchetSources(root, sourceFiles, ref, options.captured)
     : new Map(sourceFiles.map((file) => [file, fs.readFileSync(path.join(root, file), "utf8")]));
 }
 
@@ -4399,8 +4418,25 @@ if (isDirectRunUrl(process.argv[1], import.meta.url)) {
     const rows = request
       ? inventory(request.root, request.ref, request.staged, new Map(request.sources), {
           observer: request.trace
-            ? (phase, facts) =>
-                console.error("[inventory-phase] " + JSON.stringify({ phase, facts }))
+            ? (phase, facts) => {
+                // These samples describe the scanner, not its native compiler subprocess.
+                const memory = process.memoryUsage();
+                console.error(
+                  "[inventory-phase] " +
+                    JSON.stringify({
+                      phase,
+                      facts: {
+                        ...facts,
+                        scannerPid: process.pid,
+                        scannerRssBytes: memory.rss,
+                        scannerHeapUsedBytes: memory.heapUsed,
+                        scannerHeapTotalBytes: memory.heapTotal,
+                        scannerExternalBytes: memory.external,
+                        scannerHeapLimitBytes: getHeapStatistics().heap_size_limit,
+                      },
+                    }),
+                );
+              }
             : undefined,
         })
       : inventory();

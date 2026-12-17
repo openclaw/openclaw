@@ -40,6 +40,7 @@ import {
   OLLAMA_CLOUD_BASE_URL,
   OLLAMA_CLOUD_DEFAULT_MODELS,
   OLLAMA_CLOUD_PROVIDER_ID,
+  OLLAMA_CLOUD_RETIRED_MODELS,
   OLLAMA_DEFAULT_BASE_URL,
   OLLAMA_GLM52_CLOUD_MODEL_ID,
   resolveOllamaSetupDefaultBaseUrl,
@@ -346,6 +347,19 @@ function buildStaticOllamaCloudProvider(): ModelProviderConfig {
   };
 }
 
+function resolveBundledOllamaCloudModel(provider: string, modelId: string) {
+  const bundled = [...OLLAMA_CLOUD_DEFAULT_MODELS, ...OLLAMA_CLOUD_RETIRED_MODELS].find(
+    (entry) => entry.id === modelId,
+  );
+  return bundled
+    ? toDynamicOllamaModel({
+        provider,
+        providerConfig: buildStaticOllamaCloudProvider(),
+        model: buildDefaultOllamaCloudModelDefinition(bundled),
+      })
+    : undefined;
+}
+
 async function buildOllamaCloudProvider(apiKey?: string): Promise<ModelProviderConfig> {
   const discovered = await buildOllamaProvider(OLLAMA_CLOUD_BASE_URL, {
     ...(apiKey ? { apiKey } : {}),
@@ -434,69 +448,66 @@ async function augmentConfiguredOllamaCatalogModels(params: {
   capContextTokens?: boolean;
 }): Promise<ProviderAugmentModelCatalogContext["entries"]> {
   const providerPrefix = `${params.provider.toLowerCase()}/`;
-  const modelsById = new Map<
-    string,
-    {
-      id: string;
-      api?: ProviderAugmentModelCatalogContext["entries"][number]["api"];
-      name?: string;
-    }
-  >();
-  const addModelId = (
-    modelId: string,
-    api?: ProviderAugmentModelCatalogContext["entries"][number]["api"],
-    name?: string,
-  ) => {
-    const trimmed = modelId.trim();
-    if (!trimmed || trimmed === "*") {
-      return;
-    }
-    const trimmedName = name?.trim();
-    const existing = modelsById.get(trimmed);
-    if (existing) {
-      if (!existing.api && api) {
-        existing.api = api;
-      }
-      if (!existing.name && trimmedName) {
-        existing.name = trimmedName;
-      }
-      return;
-    }
-    modelsById.set(trimmed, {
-      id: trimmed,
-      ...(api ? { api } : {}),
-      ...(trimmedName ? { name: trimmedName } : {}),
-    });
-  };
-  for (const ref of collectConfiguredModelRefValues(params.config)) {
-    if (typeof ref !== "string") {
-      continue;
-    }
-    const trimmed = splitTrailingAuthProfile(ref).model;
-    if (!trimmed.toLowerCase().startsWith(providerPrefix)) {
-      continue;
-    }
-    const modelId = trimmed.slice(providerPrefix.length).trim();
-    addModelId(modelId);
-  }
-  for (const entry of params.entries ?? []) {
-    if (
-      entry.provider.toLowerCase() === params.provider.toLowerCase() &&
-      entry.id.trim() &&
-      needsOllamaCatalogMetadata(entry)
-    ) {
-      addModelId(entry.id.trim(), entry.api, entry.name);
-    }
-  }
-  const models = [...modelsById.values()];
-  if (models.length === 0) {
-    return [];
-  }
   const configuredProvider = resolveConfiguredOllamaProviderConfig({
     config: params.config,
     providerId: params.provider,
   });
   const baseUrl = readProviderBaseUrl(configuredProvider) ?? params.defaultBaseUrl;
+  const apiBase = resolveOllamaApiBase(baseUrl);
+  const matchesServer = (url?: string) => !url || resolveOllamaApiBase(url) === apiBase;
+  const configuredModels = new Map(configuredProvider?.models?.map((model) => [model.id, model]));
+  const ids = new Set<string>();
+  for (const ref of collectConfiguredModelRefValues(params.config)) {
+    if (typeof ref !== "string") {
+      continue;
+    }
+    const trimmed = splitTrailingAuthProfile(ref).model;
+    if (trimmed.toLowerCase().startsWith(providerPrefix)) {
+      ids.add(trimmed.slice(providerPrefix.length).trim());
+    }
+  }
+  type Entry = ProviderAugmentModelCatalogContext["entries"][number];
+  // Refs come first but lack a route. Null marks a foreign-only ID. The first
+  // incomplete row on this server wins the single probe, even after a complete variant.
+  const catalog = new Map<string, Entry | null>();
+  for (const entry of params.entries ?? []) {
+    if (entry.provider.toLowerCase() !== params.provider.toLowerCase()) {
+      continue;
+    }
+    const id = entry.id.trim();
+    const previous = catalog.get(id);
+    if (!matchesServer(entry.baseUrl)) {
+      if (previous === undefined) {
+        catalog.set(id, null);
+      }
+      continue;
+    }
+    const incomplete = needsOllamaCatalogMetadata(entry);
+    if (!previous || (incomplete && !needsOllamaCatalogMetadata(previous))) {
+      catalog.set(id, entry);
+    }
+    if (incomplete) {
+      ids.add(id);
+    }
+  }
+  const models = [...ids].flatMap((id) => {
+    const configured = configuredModels.get(id);
+    const entry = catalog.get(id);
+    if (!id || id === "*" || entry === null || !matchesServer(configured?.baseUrl)) {
+      return [];
+    }
+    return [
+      {
+        id,
+        name: entry?.name?.trim() || undefined,
+        api: entry?.api ?? configured?.api,
+        baseUrl: entry?.baseUrl || configured?.baseUrl || baseUrl,
+      },
+    ];
+  });
+  if (models.length === 0) {
+    return [];
+  }
   const isLocalBaseUrl = isLocalOllamaBaseUrl(baseUrl);
   const env = params.env;
   const allowAmbientEnvFallback = !isLocalBaseUrl;
@@ -556,6 +567,7 @@ async function augmentConfiguredOllamaCatalogModels(params: {
               name: model.name ?? requested.name,
               provider: requested.provider,
               api: model.api ?? providerConfig.api,
+              baseUrl: model.baseUrl,
               reasoning: requested.reasoning,
               input: requested.input,
               contextWindow: requested.contextWindow,
@@ -704,13 +716,24 @@ export default definePluginEntry({
         }),
       },
       ...providerHooks,
-      resolveDynamicModel: ({ provider, modelId }) => {
-        const cloudProvider = buildStaticOllamaCloudProvider();
-        const model = cloudProvider.models?.find((entry) => entry.id === modelId);
-        return model
-          ? toDynamicOllamaModel({ provider, providerConfig: cloudProvider, model })
-          : undefined;
+      // Models Ollama Cloud serves beyond the bundled ones resolve before discovery has run.
+      prepareDynamicModel: async ({ config, provider, modelId }) => {
+        if (resolveBundledOllamaCloudModel(provider, modelId)) {
+          return undefined;
+        }
+        const configured = resolveConfiguredOllamaProviderConfig({ config, providerId: provider });
+        return await resolveRequestedDynamicOllamaModel({
+          provider,
+          modelId,
+          providerConfig: {
+            ...buildStaticOllamaCloudProvider(),
+            baseUrl: readProviderBaseUrl(configured) ?? OLLAMA_CLOUD_BASE_URL,
+            ...(configured?.headers ? { headers: configured.headers } : {}),
+          },
+        });
       },
+      resolveDynamicModel: ({ provider, modelId }) =>
+        resolveBundledOllamaCloudModel(provider, modelId),
       augmentModelCatalog: async (ctx) =>
         await augmentConfiguredOllamaCatalogModels({
           config: ctx.config,

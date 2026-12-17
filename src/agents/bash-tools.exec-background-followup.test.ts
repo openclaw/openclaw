@@ -31,6 +31,7 @@ import * as gateway from "../gateway/call.js";
 import { registerPluginSubagentRunFromGateway } from "../gateway/server-methods/agent-subagent-registration.js";
 import { emitAgentEvent } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
+import { withExecRequestTurn } from "../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import { peekSystemEventEntries, resetSystemEventsForTest } from "../infra/system-events.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
@@ -49,6 +50,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
+import { captureExecRequestCancellation } from "./bash-process-control.js";
 import { getFinishedSession, getSession, waitForExecScope } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import {
@@ -716,6 +718,54 @@ test.for([
     await resetSubagentRegistryForTests({ persist: false });
   }
 });
+
+test.for(["launch", "later wait"])(
+  "Stop leaves a background service running without waking its %s request",
+  async (phase, { signal }) => {
+    const sessionKey = "agent:main:dashboard:stopped-waiter";
+    await seedOrigin(sessionKey);
+    const origin = {
+      agentId: "main",
+      sessionKey,
+      sessionId: sessionKey.replaceAll(":", "-"),
+      runId: "launch",
+    };
+    const release = path.join(state.workspaceDir, `release-stopped-${phase}`);
+    const notifyOnExitEmptySuccess = phase === "later wait";
+    const started = await withExecRequestTurn({ identity: origin }, async () => {
+      const exec = backgroundExec(sessionKey, { ...origin, notifyOnExitEmptySuccess });
+      return runningSession((await exec("service", waitForRelease(release))).details);
+    });
+    const identity = { ...origin, runId: phase };
+    if (phase === "later wait") {
+      identity.sessionId = "rotated-waiter";
+      await upsertSessionEntryCore(origin, { sessionId: identity.sessionId });
+      const claim = await withExecRequestTurn({ identity }, async () =>
+        createRequesterYieldCallback({
+          requesterSessionKey: sessionKey,
+          requesterAgentId: identity.agentId,
+          requesterTurnRunId: identity.runId,
+          sessionId: identity.sessionId,
+        }),
+      );
+      expect(await claim?.()).toEqual({ execWakeArmed: true });
+      expect(captureExecRequestCancellation(origin).cancel()).toBe(false);
+    }
+    const stop = captureExecRequestCancellation(identity);
+    stop.cancel();
+    await stop.settle();
+    const awaitable = listYieldAwaitableExecs(origin).map((session) => session.id);
+    await fs.writeFile(release, "release");
+    await withinTest(waitForExecScope(sessionKey), signal);
+    expect(getFinishedSession(started.sessionId)).toMatchObject({
+      exitCode: 0,
+      tail: "WAITER_DONE",
+    });
+    expect(peekSystemEventEntries(sessionKey)).toEqual([]);
+    expect(receipts).toHaveLength(0);
+    expect(awaitable).toEqual(notifyOnExitEmptySuccess ? [started.sessionId] : []);
+  },
+);
 
 test("tells a woken conversation to end its wait and names its other running commands", async ({
   signal,

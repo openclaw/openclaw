@@ -1,12 +1,15 @@
 import type { ExecutionIdentityAdmissionFacts } from "../audit/execution-identity-admission.js";
 import { executionIdentitySpawnAdmission } from "../audit/execution-identity-spawn-admission.js";
 import { withPostAdmissionExecutionOwnerBinding } from "../audit/execution-owner-binding.js";
+import { intersectSessionEventToolsAllow } from "../auto-reply/reply/session-event-target.js";
 import type { InternalSessionEntry } from "../config/sessions.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { drainAgentRunTerminalWrites } from "../infra/agent-run-terminal-writes.js";
 import {
   createOperationalRunInstanceRef,
+  decideSessionExecutionGrant,
   prepareAgentRunAdmission,
+  type ExecutionGrant,
   type OperationalRunInstanceRef,
 } from "./admitted-run-context.js";
 import {
@@ -24,6 +27,7 @@ import {
   type AgentCommandIngressOpts,
   type AgentCommandOpts,
 } from "./command/types.js";
+import { SENDER_CEILING_TOOLS } from "./session-permission-mode.js";
 
 export type AgentCommandAdmissionIngress = ExecutionIdentityAdmissionFacts["ingress"];
 
@@ -47,6 +51,7 @@ function prepareAgentCommandRunAdmission(
     onAdmitted?: Parameters<typeof prepareAgentRunAdmission>[0]["onAdmitted"];
     assertSourceCurrent?: () => void;
     operatorAuthority?: AgentCommandOpts["operatorAuthority"];
+    executionGrant?: ExecutionGrant;
   },
   spawnFacts?: AgentCommandExecutionIdentitySpawnFacts,
 ) {
@@ -77,6 +82,7 @@ function prepareAgentCommandRunAdmission(
     ...(params.onAdmitted ? { onAdmitted: params.onAdmitted } : {}),
     assertSourceCurrent: params.assertSourceCurrent,
     operatorAuthority: params.operatorAuthority,
+    executionGrant: params.executionGrant,
   });
 }
 
@@ -109,6 +115,12 @@ export function prepareAgentCommandExecutionIdentity(params: {
     runId: prepared.runId,
     assertSourceCurrent: opts.assertSourceCurrent,
     operatorAuthority: opts.operatorAuthority,
+    executionGrant: decideSessionExecutionGrant({
+      permissionMode: prepared.sessionEntry?.permissionMode,
+      sessionRoot: prepared.sessionEntry?.sessionRoot,
+      operatorAuthority: opts.operatorAuthority,
+      senderPermissionMode: opts.senderPermissionMode,
+    }),
     onAdmitted: opts.onAdmittedRunContext,
   };
   const spawnFacts = readAgentCommandExecutionIdentitySpawnFacts(opts);
@@ -131,6 +143,17 @@ export function prepareAgentCommandExecutionIdentity(params: {
       await drainAgentRunTerminalWrites(admission.operationalRunInstance).finally(admission.close);
     },
   });
+}
+
+/**
+ * A run allowlist held to the fixed read-only tools: a Read only ceiling, or any ceiling on a
+ * runtime whose native tools do not follow the call-time permission policy. Tools stay listed
+ * and refuse their calls, so the provider request keeps the session's tool definitions.
+ */
+export function narrowToolsAllowToSenderCeiling(
+  toolsAllow: string[] | undefined,
+): string[] | undefined {
+  return intersectSessionEventToolsAllow(toolsAllow, SENDER_CEILING_TOOLS);
 }
 
 export function sanitizePublicAgentCommandIngressOpts(
