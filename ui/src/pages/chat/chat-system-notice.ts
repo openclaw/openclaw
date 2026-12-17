@@ -3,7 +3,10 @@ import type { ChatPendingInputsPage } from "../../../../packages/gateway-protoco
 import { readPluginNoticeView } from "../../../../src/shared/plugin-notice.js";
 import { readRunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
 import { readSkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
-import { isOpenClawDeliveryMirrorAssistantMessage } from "../../../../src/shared/transcript-only-openclaw-assistant.js";
+import {
+  isOpenClawAutomationResultMessage,
+  isOpenClawDeliveryMirrorAssistantMessage,
+} from "../../../../src/shared/transcript-only-openclaw-assistant.js";
 import { t } from "../../i18n/index.ts";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
 import { registerChatSystemNoticeEnglish } from "../../i18n/locales/en-chat-system-notice.ts";
@@ -252,6 +255,14 @@ export function projectChatSystemNotice(
     return notice(readMessage()?.timestamp ?? 0, { text: runError.summary, runError });
   }
   const noticeKey = raw?.idempotencyKey ?? asRecord(raw?.["__openclaw"])?.idempotencyKey;
+  if (
+    raw?.stopReason === "aborted" &&
+    typeof noticeKey === "string" &&
+    noticeKey.startsWith("workflow-result:") &&
+    isOpenClawAutomationResultMessage(raw)
+  ) {
+    return notice(readMessage()?.timestamp ?? 0, { text: t("chat.toolCards.stoppedNotice") });
+  }
   const legacySkillNotice =
     isOpenClawDeliveryMirrorAssistantMessage(item.message) &&
     typeof noticeKey === "string" &&

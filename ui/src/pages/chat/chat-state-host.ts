@@ -117,15 +117,14 @@ export type ChatPageHost = ChatHost &
     compactionStatus: CompactionStatus | null;
     fallbackStatus: FallbackStatus | null;
     observerDigest: SessionObserverDigest | null;
-    backgroundWorkflow?: {
+    backgroundWorkflows?: {
       sessionKey: string;
+      sessionId: string;
       agentId: string;
-      runId: string;
-      startedAt: number;
-      tools: Record<string, unknown>[];
-      outputTokens?: number | null;
+      request?: string;
+      status?: import("../../api/types.ts").GatewaySessionRow["status"];
       stop?: () => void;
-    };
+    }[];
     knownAgentRunIds: Set<string>;
     waitingApprovalStatuses: Map<string, WaitingApprovalStatus>;
     waitingApprovalResolvedIds: Set<string>;

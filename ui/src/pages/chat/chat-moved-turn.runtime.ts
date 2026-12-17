@@ -2,211 +2,169 @@ import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
-import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
+import type { SessionRowObservation } from "../../lib/sessions/session-capability.ts";
 import { requestChatAbort } from "./chat-abort-request.ts";
 import { retryChatHistoryRead } from "./chat-history-retry.ts";
 import type { ChatHistoryResult } from "./chat-history-snapshot.ts";
-import { chatRunPresentation } from "./chat-run-presentation.ts";
+import { createSessionObservationRefresh } from "./chat-pane-state.ts";
 import { readChatSessionActionAccess } from "./chat-session-action-access.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
-import type { ToolStreamHost } from "./tool-stream-contract.ts";
-import { resetToolStream } from "./tool-stream-state.ts";
-import { handleAgentEvent, readLiveAgentEvent } from "./tool-stream.ts";
+import { userInput } from "./input-history.ts";
 
-export function observeMovedTurn(
+type WatchedSource = {
+  observation?: SessionRowObservation;
+  request?: string;
+  retry?: () => void;
+};
+
+type Source = NonNullable<GatewaySessionRow["forkSource"]>;
+
+export function observeMovedTurns(
   context: ApplicationContext,
   state: ChatPageHost,
-  source: NonNullable<GatewaySessionRow["forkSource"]>,
-  runId: string,
+  source: Source,
   agentId: string,
   current: () => boolean,
+  copy: () => GatewaySessionRow | null,
   parent: () => GatewaySessionRow | null,
 ) {
-  const { sessionKey, sessionId } = source;
-  const client = state.client;
-  let dispose: (() => void) | undefined;
-  let retryHistory: (() => void) | undefined;
-  let retrySubscription: (() => void) | undefined;
-  let clearSubscriptionError: (() => void) | undefined;
-  const active = () => {
-    const row = current() && parent();
-    return row &&
-      row.sessionId === sessionId &&
-      areUiSessionKeysEquivalent(row.key, sessionKey) &&
-      isSessionRunStateActive(row) &&
-      (!row.activeRunIds || row.activeRunIds.includes(runId))
-      ? row
-      : undefined;
-  };
-  const canStop = (session: GatewaySessionRow) =>
-    readChatSessionActionAccess(context.gateway.snapshot, true, {
-      session,
-      runId,
-      sessionAbortable: true,
-    }).abort.allowed;
-  const abort = async () => {
-    const row = active();
-    if (!client || !row || !canStop(row)) {
-      return;
+  const client = state.client!;
+  const controller = new AbortController();
+  const sessions = context.sessions;
+  const sources = new Map<string, WatchedSource>();
+  const active = () => !controller.signal.aborted && current();
+
+  const watch = ({ sessionKey, sessionId }: Source) => {
+    const entry: WatchedSource = {};
+    sources.set(sessionId, entry);
+    const owns = () => active() && sources.get(sessionId) === entry;
+    if (sessionId !== source.sessionId) {
+      const target = { key: sessionKey, agentId };
+      const read = createSessionObservationRefresh(
+        sessions,
+        target,
+        client,
+        owns,
+        () => entry.observation ?? null,
+        true,
+      );
+      entry.observation = sessions.observeRow(
+        target,
+        () => {
+          if (entry.observation && owns()) {
+            refresh();
+          }
+        },
+        { onInvalidate: read.refresh },
+      );
+      entry.retry = read.retryFailedRead;
+      read.refresh();
     }
-    const result = await requestChatAbort(client, {
-      sessionKey,
-      agentId,
-      runId,
-      sessionAbortable: true,
-    });
-    if (!result.ok && active()) {
-      state.setRecoverableChatError(formatUiError(result.error), result.error);
-    }
+    void retryChatHistoryRead({
+      method: "chat.history",
+      controller: new AbortController(),
+      signal: controller.signal,
+      isCurrent: owns,
+      request: (signal) =>
+        client.request<ChatHistoryResult>(
+          "chat.history",
+          { sessionKey, agentId, limit: 32, maxChars: 512, toolResultMaxChars: 1 },
+          { signal },
+        ),
+    })
+      .then((history) => {
+        if (!owns() || history.sessionId !== sessionId) {
+          return;
+        }
+        const request = history.messages?.map(userInput).findLast((item) => item !== undefined);
+        if (typeof request === "string") {
+          entry.request = request;
+          refresh();
+        }
+      })
+      .catch(() => undefined);
+    return entry;
   };
-  const stopAction = () => void abort();
-  const stop = () => {
-    dispose?.();
-    dispose = undefined;
-    retryHistory = undefined;
-    retrySubscription = undefined;
-    clearSubscriptionError?.();
-    clearSubscriptionError = undefined;
-    if (state.backgroundWorkflow?.runId === runId) {
-      state.backgroundWorkflow = undefined;
-    }
-  };
+
   const refresh = () => {
-    const row = active();
-    if (!client || !row) {
-      stop();
+    if (!active()) {
       return;
     }
-    if (dispose) {
-      (retrySubscription ?? retryHistory)?.();
-      const workflow = state.backgroundWorkflow;
-      const action = canStop(row) ? stopAction : undefined;
-      if (workflow?.runId === runId && workflow.stop !== action) {
-        state.backgroundWorkflow = { ...workflow, stop: action };
+    const seen = new Set<string>();
+    const workflows: NonNullable<ChatPageHost["backgroundWorkflows"]> = [];
+    let child = copy();
+    while (child?.workflowContinuation && child.forkSource) {
+      const link = child.forkSource;
+      const { sessionId, sessionKey } = link;
+      if (seen.has(sessionId)) {
+        break;
       }
-      return;
-    }
-    const controller = new AbortController();
-    const host: ToolStreamHost = {
-      sessionKey,
-      sessions: state.sessions,
-      agentsList: state.agentsList,
-      hello: state.hello,
-      chatRunId: runId,
-      chatStream: null,
-      chatStreamStartedAt: row.startedAt ?? Date.now(),
-      chatStreamSegments: [],
-      toolStreamById: new Map(),
-      toolStreamOrder: [],
-      chatToolMessages: [],
-    };
-    const publish = () => {
-      const session = active();
-      if (session && !controller.signal.aborted) {
-        state.backgroundWorkflow = {
+      seen.add(sessionId);
+      const entry = sources.get(sessionId) ?? watch(link);
+      entry.retry?.();
+      const read = () =>
+        sessionId === source.sessionId
+          ? parent()
+          : entry.observation?.isCurrent()
+            ? entry.observation.row
+            : null;
+      const row = read();
+      if (!row || row.sessionId !== sessionId || row.key !== sessionKey) {
+        break;
+      }
+      const runId = child.movedRunId;
+      const canStop = (session: GatewaySessionRow | null) =>
+        session?.sessionId === sessionId &&
+        session.key === sessionKey &&
+        isSessionRunStateActive(session) &&
+        runId !== undefined &&
+        (!session.activeRunIds || session.activeRunIds.includes(runId)) &&
+        readChatSessionActionAccess(context.gateway.snapshot, true, {
+          session,
+          runId,
+          sessionAbortable: true,
+        }).abort.allowed;
+      const stop = async () => {
+        if (!active() || sources.get(sessionId) !== entry || !runId || !canStop(read())) {
+          return;
+        }
+        const result = await requestChatAbort(client, {
           sessionKey,
           agentId,
           runId,
-          startedAt: host.chatStreamStartedAt ?? session.startedAt ?? Date.now(),
-          tools: host.chatToolMessages,
-          outputTokens: host.chatRunUsageById?.get(runId)?.outputTokens,
-          stop: canStop(session) ? stopAction : undefined,
-        };
-      }
-    };
-    const unsubscribe = chatRunPresentation(host).subscribe(publish);
-    let pendingHistory: AbortController | undefined;
-    const loadHistory = () => {
-      pendingHistory?.abort();
-      const request = new AbortController();
-      pendingHistory = request;
-      retryHistory = undefined;
-      void retryChatHistoryRead({
-        method: "chat.history",
-        controller: request,
-        signal: controller.signal,
-        isCurrent: () => Boolean(active()),
-        request: (signal) =>
-          client.request<ChatHistoryResult>(
-            "chat.history",
-            { sessionKey, agentId, limit: 1 },
-            { signal },
-          ),
-      })
-        .then((history) => {
-          const run = history.inFlightRun;
-          if (
-            !active() ||
-            request.signal.aborted ||
-            controller.signal.aborted ||
-            history.sessionId !== sessionId ||
-            run?.runId !== runId
-          ) {
-            return;
-          }
-          host.chatStreamStartedAt = run.startedAt ?? host.chatStreamStartedAt;
-          for (const event of run.events ?? []) {
-            if (event.runId === runId) {
-              handleAgentEvent(host, event, "history");
-            }
-          }
-          publish();
-        })
-        .catch(() => {
-          if (request === pendingHistory && !controller.signal.aborted && active()) {
-            retryHistory = loadHistory;
-          }
+          sessionAbortable: true,
         });
-    };
-    const subscribe = async () => {
-      retrySubscription = undefined;
-      try {
-        const handle = await context.sessions.subscribeMessages(sessionKey, {
-          agentId,
-          signal: controller.signal,
-        });
-        if (!controller.signal.aborted) {
-          clearSubscriptionError?.();
-          clearSubscriptionError = undefined;
+        if (!result.ok && active() && canStop(read())) {
+          state.setRecoverableChatError(formatUiError(result.error), result.error);
         }
-        return handle;
-      } catch (error) {
-        if (!controller.signal.aborted && active()) {
-          clearSubscriptionError ??= state.setRecoverableChatError(formatUiError(error), error);
-          retrySubscription = () => {
-            subscription = subscribe();
-          };
-        }
-        return undefined;
-      } finally {
-        if (!controller.signal.aborted && active()) {
-          loadHistory();
-        }
+      };
+      workflows.push({
+        sessionKey,
+        sessionId,
+        agentId,
+        request: entry.request,
+        status: row.status,
+        stop: canStop(row) ? stop : undefined,
+      });
+      child = row;
+    }
+    for (const [id, entry] of sources) {
+      if (!seen.has(id)) {
+        sources.delete(id);
+        entry.observation?.dispose();
       }
-    };
-    let subscription = subscribe();
-    const off = context.gateway.subscribeEvents((event) => {
-      const payload = readLiveAgentEvent(event);
-      if (
-        payload?.runId === runId &&
-        payload.sessionKey &&
-        areUiSessionKeysEquivalent(payload.sessionKey, sessionKey) &&
-        active()
-      ) {
-        handleAgentEvent(host, payload);
-      }
-    });
-    dispose = () => {
-      controller.abort();
-      off();
-      unsubscribe();
-      resetToolStream(host);
-      void subscription
-        .then((key) => key && context.sessions.unsubscribeMessages(key))
-        .catch(() => undefined);
-    };
-    publish();
+    }
+    state.backgroundWorkflows = workflows;
   };
   refresh();
-  return { refresh, stop };
+  return {
+    refresh,
+    stop() {
+      controller.abort();
+      for (const entry of sources.values()) {
+        entry.observation?.dispose();
+      }
+      state.backgroundWorkflows = undefined;
+    },
+  };
 }

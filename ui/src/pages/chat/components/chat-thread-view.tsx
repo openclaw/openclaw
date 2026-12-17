@@ -15,7 +15,6 @@ import {
   markdownSessionLinkFromKeyboardEvent,
 } from "../../../components/markdown-session-links.ts";
 import { handleMarkdownTableInteraction } from "../../../components/markdown-tables.ts";
-import { Icon } from "../../../components/solid/icon.tsx";
 import { LoadingState } from "../../../components/solid/loading-state.tsx";
 import { PanelLoadingSkeleton } from "../../../components/solid/panel-loading-skeleton.tsx";
 import type { TemplateReference } from "../../../components/template-reference-surface.tsx";
@@ -37,10 +36,7 @@ import {
   loadAutomationProjection,
   type AutomationProjection,
 } from "../chat-automation-projection-loader.ts";
-import { PaneSubagentStop } from "../chat-pane-header-view.tsx";
 import { usePanePresentation } from "../chat-pane-presentation.ts";
-import { groupMessages } from "../chat-thread-grouping.ts";
-import { buildMessageItems } from "../chat-thread-items.ts";
 import {
   getExpandedToolCards,
   getExpandedUserMessages,
@@ -53,7 +49,6 @@ import { ChatConversationLoading } from "./chat-conversation-loading.tsx";
 import { ChatConversationMobile } from "./chat-conversation-presentation.ts";
 import { CHAT_HISTORY_BOUNDARY_HEIGHT_PX, ChatHistoryBoundary } from "./chat-history-boundary.tsx";
 import { handoffRetiringChatHistoryAction } from "./chat-history-focus.ts";
-import { ActivityGroup } from "./chat-message-group-view.tsx";
 import { ChatPositionRail } from "./chat-position-rail-solid.tsx";
 import { watchChatSearchHighlight } from "./chat-search-highlight.ts";
 import {
@@ -70,7 +65,6 @@ import { resolveTranscriptAvatarPlacement } from "./chat-transcript-identity.ts"
 import { projectChatTranscript } from "./chat-transcript-projection.ts";
 import type { TranscriptHeader } from "./chat-transcript-session.ts";
 import { resolveAssistantDisplayAvatar } from "./chat-welcome.ts";
-import { ChatWorkingIndicator } from "./chat-working-indicator.tsx";
 import { WIDGET_COMMENT_INTENT, type WidgetCommentIntent } from "./widget-comment-intent.ts";
 import "../../../styles/chat/selection-annotations.css";
 
@@ -397,7 +391,7 @@ function ChatThreadContent(
             )
           ) : undefined}
           {isEmpty() &&
-          !input.props.backgroundWorkflow &&
+          !input.props.selectedSession?.workflowContinuation &&
           !showLoadingSkeleton() &&
           !noSearchMatches() ? (
             <div class="agent-chat__empty">{t("chat.thread.noMessages")}</div>
@@ -586,62 +580,6 @@ function ChatThreadContent(
             </div>
           </Show>
           {contents()}
-          <Show when={input.props.backgroundWorkflow}>
-            {(workflow) => (
-              <details class="chat-thread-inner" data-workflow-run={workflow().runId}>
-                <summary class="chat-inline-disclosure chat-turn-recap">
-                  <Icon name="workingClaw" />
-                  {t("chat.workflowRunning")}
-                  <Icon name="chevronRight" />
-                </summary>
-                <Show when={input.props.showToolCalls}>
-                  <ActivityGroup
-                    presentation="standalone"
-                    groups={groupMessages(buildMessageItems(workflow().tools)).filter(
-                      (item) => item.kind === "group",
-                    )}
-                    options={{
-                      showReasoning: false,
-                      runActive: true,
-                      activityRunId: workflow().runId,
-                      ...current().projection.toolDisclosures,
-                      inlineCommands: input.props.inlineCommands,
-                    }}
-                  />
-                </Show>
-                <div class="chat-group assistant chat-group--working">
-                  <div class="chat-group-messages">
-                    <div class="row">
-                      <ChatWorkingIndicator
-                        part={{
-                          kind: "reading-indicator",
-                          key: workflow().runId,
-                          runId: workflow().runId,
-                          startedAt: workflow().startedAt,
-                        }}
-                        options={{ outputTokens: workflow().outputTokens }}
-                      />
-                      <button
-                        type="button"
-                        class="chat-inline-disclosure"
-                        onClick={() =>
-                          input.props.onOpenSessionLink?.({
-                            sessionKey: workflow().sessionKey,
-                            agentId: workflow().agentId,
-                          })
-                        }
-                      >
-                        {t("chat.openWorkflow")}
-                      </button>
-                      <Show when={workflow().stop}>
-                        {(stop) => <PaneSubagentStop onAbort={() => stop()()} />}
-                      </Show>
-                    </div>
-                  </div>
-                </div>
-              </details>
-            )}
-          </Show>
           {input.children}
           <Show when={input.props.applicationContext}>
             {(context) => (

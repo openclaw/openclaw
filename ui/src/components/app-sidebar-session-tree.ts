@@ -1,5 +1,4 @@
 import type { GatewaySessionRow } from "../api/types.ts";
-import { t } from "../i18n/index.ts";
 import type { SidebarSessionsGrouping } from "../lib/sessions/grouping.ts";
 import {
   isSubagentSessionKey,
@@ -132,7 +131,10 @@ export function projectSessionTree(params: {
     const descendants: SidebarRecentSession[] = [];
     if (background) {
       descendants.push(background);
-      navigationChildKeys.push(background.key);
+      navigationChildKeys.push(...background.childSessionKeys);
+      for (const key of background.childLoadParentKeys ?? []) {
+        childLoadParentKeys.add(key);
+      }
     }
     for (const key of childSessionKeys) {
       const child = rowsByKey.get(key);
@@ -161,7 +163,7 @@ export function projectSessionTree(params: {
       }
     }
     const foldedChildren = descendants.flatMap((child) =>
-      isSubagentSessionKey(child.key) ? child.children : [child],
+      child === background || isSubagentSessionKey(child.key) ? child.children : [child],
     );
     const children = compareSessions
       ? foldedChildren.toSorted((a, b) => compareSessions(sourceRows.get(a)!, sourceRows.get(b)!))
@@ -200,8 +202,9 @@ export function projectSessionTree(params: {
     );
     const session: SidebarRecentSession = {
       ...projected,
-      ...(continuation ? { label: t("chat.backgroundWorkflow") } : {}),
       ...summary,
+      active: projected.active || Boolean(background?.active),
+      visuallyActive: projected.visuallyActive || Boolean(background?.visuallyActive),
       ownAttention: projected.attention,
       ownWorkspaceConflictCount: projected.workspaceConflictCount,
       subagentSummary,

@@ -200,6 +200,16 @@ export function sessionMatchesVisibleSessionScope(
   );
 }
 
+export function workflowContinuations(rows: readonly GatewaySessionRow[]) {
+  const copies = new Map<string, GatewaySessionRow>();
+  for (const row of rows) {
+    if (row.workflowContinuation && row.forkSource) {
+      copies.set(row.forkSource.sessionId, row);
+    }
+  }
+  return copies;
+}
+
 export function filterVisibleSessionRows(
   rows: readonly GatewaySessionRow[],
   options: VisibleSessionRowOptions,

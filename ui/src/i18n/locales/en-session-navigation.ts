@@ -4,9 +4,6 @@ import { en } from "./en.ts";
 
 const enSessionNavigation = {
   chat: {
-    backgroundWorkflow: "Background workflow",
-    workflowRunning: "Workflow running",
-    openWorkflow: "Open workflow",
     catalog: {
       remoteViewOnly: "This session is on a paired device and is view-only.",
       unsupportedViewOnly: "This external session source is view-only.",

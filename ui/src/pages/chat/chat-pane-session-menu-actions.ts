@@ -37,6 +37,7 @@ import type {
 } from "./chat-pane-session-menu-contract.ts";
 import { carryChatDraft } from "./chat-pane-session-operations.runtime.ts";
 import { runHeaderSessionOperation } from "./chat-pane-session-operations.ts";
+import { clearSessionDraft } from "./chat-session-archive.ts";
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { showMoveToProjectDialog } from "./components/move-to-project-dialog.tsx";
@@ -426,6 +427,7 @@ export async function runHeaderSessionMutation(
           }
           if (owner.onPaneSessionChange?.(owner.paneId, key, { replace: true }) !== false) {
             carryChatDraft(owner.context, owner.paneId, key, fork.state);
+            clearSessionDraft(fork.state);
           }
         },
         sidebarSessionStatusFilter: () => "active",

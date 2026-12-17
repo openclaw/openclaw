@@ -314,7 +314,7 @@ export function buildSidebarSessionNavigationState(input: {
           agentStatusNote,
           observerDigest: row.observerDigest,
           spawnedBy: row.spawnedBy,
-          forkSource: row.forkSource,
+          forkSource: row.workflowContinuation ? undefined : row.forkSource,
           status: row.status,
           lastRunError: row.lastRunError,
           createdAt: row.createdAt,

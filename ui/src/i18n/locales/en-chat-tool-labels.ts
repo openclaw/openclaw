@@ -5,6 +5,22 @@ const enChatToolLabels = {
   chat: {
     toolCards: {
       runInBackground: "Run in background",
+      backgroundHint: "Keep chatting here while this runs. You’ll see the result here.",
+      backgroundTasks: "Background tasks",
+      backToChat: "Back to chat",
+      stoppedNotice: "A background task was stopped.",
+      backgroundTask: "Task {number}",
+      stopTask: "Stop {task}",
+      taskProgress: "View progress",
+      taskResult: "View result",
+      taskDetails: "View details",
+      taskRunning: "Running",
+      taskStopped: "Stopped",
+      taskFailed: "Failed",
+      taskDone: "Completed",
+      taskTimedOut: "Timed out",
+      taskInterrupted: "Interrupted",
+      taskUnknown: "Status unavailable",
       workflowResultUnavailable:
         "Couldn’t confirm the workflow result here. Check the original chat.",
 

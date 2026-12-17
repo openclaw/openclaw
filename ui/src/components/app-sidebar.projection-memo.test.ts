@@ -136,6 +136,23 @@ async function update(sidebar: Sidebar, change: (() => void) | Partial<Sidebar>)
   await settleLitElement(sidebar);
 }
 
+it("keeps one sidebar row when opening the first result after two background moves", async () => {
+  const original = session("south");
+  const moved = (name: string, from: GatewaySessionRow) =>
+    session(name, {
+      parentSessionKey: from.key,
+      forkSource: { sessionKey: from.key, sessionId: from.sessionId! },
+      workflowContinuation: true,
+    });
+  const second = moved("harbor", original);
+  const current = moved("chat", second);
+  const { sidebar, row } = await mount([original, second, current]);
+  await update(sidebar, { activeRouteId: "chat", sessionKey: original.key });
+  expect(row(current.key)).not.toBeNull();
+  expect(row(original.key)).toBeNull();
+  expect(row(second.key)).toBeNull();
+});
+
 it("does not prepare unreachable worker keys for single-agent root promotion", async () => {
   const visible = session("visible");
   const worker = session("subagent:unreachable", {

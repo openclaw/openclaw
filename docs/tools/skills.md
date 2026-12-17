@@ -580,21 +580,19 @@ metadata:
 
 <ParamField path="kind" type='"workflow"'>
   Set `metadata.openclaw.kind` to `workflow` for a skill that carries out a task
-  with a result. **Run in background** keeps the chat title and opens a
-  writable copy through the last completed reply in the same pane. The
-  original keeps its tools and approvals.
+  with a result. When the agent uses the skill, select **Run in background**
+  above the message box to keep chatting. The chat keeps its title and
+  draft. Each task shows its request and status. Choose **View progress**
+  for tools and approvals, or **Stop** beside the task you want to cancel.
 
-Select **Workflow running** to see progress and **Stop**. Choose **Open
-workflow** to visit the original chat. Its permissions apply to viewing
-progress and stopping work.
+Choose **View result** to read a finished task’s answer or **View details**
+if it stopped or failed. The original chat’s permissions apply. A Gateway
+restart can interrupt delivery.
 
-A completed text result appears in both chats. Anyone who can
-read the copy can read its result, including people with a public link if
-you publish the copy. Check who can read the copy before sharing it.
-
-If you stop the workflow, the copy shows the skill name and **Interrupted**.
-A Gateway restart can interrupt delivery. Check the original chat for its
-saved state.
+OpenClaw continues the conversation in a copy through the last completed
+reply. A finished text reply also goes to that copy. Anyone who can read
+the copy can read the reply, including people with a public link if you
+publish it. Check who can read the copy before sharing it.
 
 The action requires permission to fork the chat. It is unavailable in
 Incognito, the main chat, channel conversations and chats with a locked model.

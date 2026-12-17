@@ -14,7 +14,7 @@ const RUN_FIELDS = [
   "chatRunStartup",
   "chatRunError",
   "chatToolMessages",
-  "backgroundWorkflow",
+  "backgroundWorkflows",
   "guardianNotices",
   "providerPolicyNotice",
   "compactionStatus",

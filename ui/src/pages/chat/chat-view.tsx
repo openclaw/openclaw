@@ -1,12 +1,14 @@
 import { dynamic } from "@solidjs/web";
 import type { Component } from "solid-js";
-import { createMemo, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
+import { For, createMemo, createUniqueId, lazy, merge, Show, useContext } from "solid-js";
 import type { ControlUiSurfaceProps } from "../../../../src/plugin-sdk/control-ui.js";
 import type { ApplicationContext } from "../../app/context-types.ts";
 import { createSkillFileHovercard } from "../../components/skill-file-hovercard.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { PanelLoadingSkeleton } from "../../components/solid/panel-loading-skeleton.tsx";
 import { registerChatSessionEnglish } from "../../i18n/locales/en-chat-session.ts";
+import { registerChatToolLabelsEnglish } from "../../i18n/locales/en-chat-tool-labels.ts";
+import { readComposerSkillReferences } from "../../lib/chat/skill-references.ts";
 import { composerInputFocusElement, focusComposerInput } from "../../lib/composer-input.ts";
 import {
   KEYBOARD_SHORTCUT_COMBOS,
@@ -59,6 +61,7 @@ import { TranscriptSearch } from "./components/chat-transcript-search.tsx";
 import { TemplateSetupComposer } from "./template-setup-composer.tsx";
 
 registerEnglishCatalog(registerChatSessionEnglish);
+registerEnglishCatalog(registerChatToolLabelsEnglish);
 
 export type { ChatProps } from "./chat-view-frame.ts";
 
@@ -84,6 +87,17 @@ type ChatViewInput = ChatTranscriptInput & {
   getScrollToLatestElement: () => HTMLButtonElement | null;
 };
 
+const taskStatus = {
+  running: "chat.toolCards.taskRunning",
+  queued: "chat.toolCards.taskRunning",
+  killed: "chat.toolCards.taskStopped",
+  interrupted: "chat.toolCards.taskInterrupted",
+  done: "chat.toolCards.taskDone",
+  failed: "chat.toolCards.taskFailed",
+  timeout: "chat.toolCards.taskTimedOut",
+  unknown: "chat.toolCards.taskUnknown",
+} as const;
+
 function ChatFooterContent(
   input: ChatViewInput & {
     mobileComposition?: boolean;
@@ -103,6 +117,98 @@ function ChatFooterContent(
   });
   return (
     <>
+      <Show when={input.props.returnToChat}>
+        {(key) => (
+          <div class="chat-background-offer">
+            <button
+              type="button"
+              class="btn btn--sm"
+              onClick={() => input.props.onSessionSelect?.(key())}
+            >
+              <Icon name="arrowLeft" />
+              {t("chat.toolCards.backToChat")}
+            </button>
+          </div>
+        )}
+      </Show>
+      <Show when={input.props.onMoveToBackground}>
+        {(move) => (
+          <div class="chat-background-offer">
+            <button type="button" class="btn btn--sm" onClick={() => move()()}>
+              <Icon name="workingClaw" />
+              {t("chat.toolCards.runInBackground")}
+            </button>
+            <span>{t("chat.toolCards.backgroundHint")}</span>
+          </div>
+        )}
+      </Show>
+      <Show when={input.props.backgroundWorkflows?.length}>
+        <section class="chat-background-tasks" aria-label={t("chat.toolCards.backgroundTasks")}>
+          <For each={input.props.backgroundWorkflows} keyed={(item) => item.sessionId}>
+            {(task, index) => {
+              const name = createMemo(() => {
+                let text = task().request;
+                if (!text) {
+                  return t("chat.toolCards.backgroundTask", { number: String(index() + 1) });
+                }
+                for (const ref of readComposerSkillReferences(
+                  text,
+                  undefined,
+                  input.props.skillCommands,
+                ).toReversed()) {
+                  text = text.slice(0, ref.start) + ref.label + text.slice(ref.end);
+                }
+                return text;
+              });
+              const running = () => task().status === "running" || task().status === "queued";
+              return (
+                <div class="chat-background-task" data-status={task().status}>
+                  <div class="chat-background-task__description">
+                    <span class="chat-background-task__state" role="status">
+                      {t(taskStatus[task().status ?? "unknown"])}
+                    </span>
+                    <span class="chat-background-task__request" title={name()}>
+                      {name()}
+                    </span>
+                  </div>
+                  <div class="chat-background-task__actions">
+                    <button
+                      type="button"
+                      class="btn btn--sm"
+                      onClick={() =>
+                        input.props.onOpenSessionLink?.({
+                          sessionKey: task().sessionKey,
+                          agentId: task().agentId,
+                        })
+                      }
+                    >
+                      {t(
+                        running()
+                          ? "chat.toolCards.taskProgress"
+                          : task().status === "done"
+                            ? "chat.toolCards.taskResult"
+                            : "chat.toolCards.taskDetails",
+                      )}
+                    </button>
+                    <Show when={task().stop}>
+                      {(stop) => (
+                        <button
+                          type="button"
+                          class="btn btn--sm"
+                          aria-label={t("chat.toolCards.stopTask", { task: name() })}
+                          onClick={() => void stop()()}
+                        >
+                          {t("chat.runControls.stop")}
+                        </button>
+                      )}
+                    </Show>
+                  </div>
+                </div>
+              );
+            }}
+          </For>
+        </section>
+      </Show>
       <Show when={pendingInputs()?.error}>
         <div class="chat-pending-inputs" role="status">
           <span>{pendingInputs()?.error}</span>

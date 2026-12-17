@@ -75,7 +75,9 @@ it("keeps a workflow continuation in the same place without changing ordinary fo
       key: conversationKey,
       active: true,
       label: "Inventory",
-      children: [{ key: source.key, hasActiveRun: true }],
+      children: [],
+      childSessionKeys: [],
+      runningChildCount: 1,
     },
   ]);
   expect(

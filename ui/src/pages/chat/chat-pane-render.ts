@@ -23,6 +23,7 @@ import { hasSessionPresenceViewers } from "../../lib/presence-users.ts";
 import { resolveChannelSessionInfo } from "../../lib/session-display.ts";
 import { readSessionMethodAccess } from "../../lib/session-method-access.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
+import { workflowContinuations } from "../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
   canArchiveSessionRow,
@@ -418,6 +419,20 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       this.detailsProgressCardPresentation
         ? this.captureProgressCardRefreshAction()
         : undefined;
+    let returnToChat: string | undefined;
+    if (selectedSession?.childSessions?.length || selectedSession?.backgroundRunId) {
+      const copies = workflowContinuations(state.sessionsResult?.sessions ?? []);
+      let row = selectedSession;
+      while (row.sessionId) {
+        const next = copies.get(row.sessionId);
+        if (!next || next.forkSource?.sessionKey !== row.key) {
+          break;
+        }
+        copies.delete(row.sessionId);
+        row = next;
+        returnToChat = next.key;
+      }
+    }
     const props: ChatProps = {
       ...createChatPanePendingInputControls(mutationAccess, selectedSession, {
         nativeConversation,
@@ -457,10 +472,9 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       canAbort: !sessionParticipationBlocked && canAbortRun,
       onCancelScheduledRetry: !canAbortRun && retryTimer?.runId ? retryTimer.cancel : undefined,
       runActive,
-      backgroundWorkflow:
-        !catalog && state.backgroundWorkflow?.runId === selectedSession?.movedRunId
-          ? state.backgroundWorkflow
-          : undefined,
+      backgroundWorkflows:
+        !catalog && selectedSession?.workflowContinuation ? state.backgroundWorkflows : undefined,
+      returnToChat,
       onMoveToBackground,
       runStatus: state.chatRunStatus,
       startupStatus: activeChatRunStartupStatus(state.chatRunStartup),

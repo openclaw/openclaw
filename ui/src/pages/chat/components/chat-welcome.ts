@@ -12,7 +12,10 @@ import {
   resolveSessionDisplayName,
   resolveSessionWorkSubtitle,
 } from "../../../lib/session-display.ts";
-import { filterVisibleSessionRows } from "../../../lib/sessions/navigation.ts";
+import {
+  filterVisibleSessionRows,
+  workflowContinuations,
+} from "../../../lib/sessions/navigation.ts";
 import {
   areUiSessionKeysEquivalent,
   parseAgentSessionKey,
@@ -87,13 +90,16 @@ export function prepareWelcomeRecentSessions(
     return [];
   }
   const agentId = parseAgentSessionKey(sessionKey)?.agentId ?? defaultAgentId;
-  return filterVisibleSessionRows(sessions.sessions, {
+  const visible = filterVisibleSessionRows(sessions.sessions, {
     agentId,
     defaultAgentId,
     filterByAgent: true,
-  })
+  });
+  const sources = workflowContinuations(visible);
+  return visible
     .filter(
       (row) =>
+        (!row.sessionId || sources.get(row.sessionId)?.forkSource?.sessionKey !== row.key) &&
         !areUiSessionKeysEquivalent(row.key, sessionKey) &&
         !resolveChannelSessionInfo(row.key, row.channel).channelSession,
     )

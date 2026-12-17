@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 /* @vitest-environment-options {"url":"http://chat-pane-stop.test/"} */
 
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { SESSION_ABORT_KEEPS_QUEUE } from "../../../../packages/gateway-protocol/src/server-capabilities.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -12,13 +13,6 @@ import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.
 import { createChatPaneSessionActionCallbacks } from "./chat-pane-session-controls.ts";
 import { createTestChatPane } from "./chat-pane.test-support.ts";
 import { createSessionCapabilityFixture } from "./chat-session-capability.test-support.ts";
-import { createTestTranscript } from "./chat-view.test-helpers.ts";
-import { mountChatThread } from "./components/chat-thread.test-support.ts";
-import {
-  installTranscriptDomMocks,
-  resetTranscriptTestDom,
-  threadProps,
-} from "./components/chat-transcript.test-support.ts";
 import { handleAbortChat, replayPendingChatAbort } from "./run-lifecycle.ts";
 
 function sessionsWith(...sessions: GatewaySessionRow[]) {
@@ -94,127 +88,100 @@ function createStopFixture(scopes = ["operator.write"], useSessionOwner = false)
   return { pane, state, session, client, request, callbacks, disconnect, reconnect, onDenied };
 }
 
-it("keeps background progress and Stop scoped to the moved run while the copy is busy", async () => {
-  const { observeMovedTurn } = await import("./chat-moved-turn.runtime.ts");
-  const source = { sessionKey: "agent:main:dashboard:original", sessionId: "original" };
-  const row: GatewaySessionRow = {
-    key: source.sessionKey,
-    sessionId: source.sessionId,
+it("keeps both requests and targets only the chosen background run after a second move", async () => {
+  const { observeMovedTurns } = await import("./chat-moved-turn.runtime.ts");
+  const south: GatewaySessionRow = {
+    key: "agent:main:dashboard:south",
+    sessionId: "south",
     kind: "direct",
     status: "running",
     hasActiveRun: true,
+    activeRunIds: ["south-run"],
   };
-  const events: Record<string, unknown>[] = [];
-  const request = vi.fn(async (method: string, _params?: unknown) =>
-    method === "chat.history"
-      ? {
-          sessionId: source.sessionId,
-          inFlightRun: { runId: "moved", startedAt: 123, events: [...events] },
-        }
-      : { aborted: true },
-  );
-  const subscribeMessages = vi.fn(async () => ({ key: source.sessionKey, agentId: "main" }));
-  subscribeMessages.mockRejectedValueOnce(new Error("Subscription unavailable"));
-  const { pane, state, emitGatewayEvent } = createTestChatPane({
-    client: createTestGatewayClient(request),
-    sessions: createSessionCapabilityFixture({
-      subscribeMessages,
-      unsubscribeMessages: vi.fn(),
+  const harbor: GatewaySessionRow = {
+    ...south,
+    key: "agent:main:dashboard:harbor",
+    sessionId: "harbor",
+    activeRunIds: ["harbor-run"],
+    workflowContinuation: true,
+    movedRunId: "south-run",
+    forkSource: { sessionKey: south.key, sessionId: "south" },
+  };
+  const source = { sessionKey: harbor.key, sessionId: "harbor" };
+  const request = vi.fn(async (method: string, params?: unknown) => {
+    if (method !== "chat.history") {
+      return { aborted: true };
+    }
+    const site = asOptionalRecord(params)?.sessionKey === harbor.key ? "harbor" : "south";
+    return { sessionId: site, messages: [{ role: "user", content: "Check " + site }] };
+  });
+  const sessions = createSessionCapabilityFixture({
+    describe: async () => ({ session: south }),
+    observeRow: () => ({
+      row: south,
+      sessionId: "south",
+      isCurrent: () => true,
+      hasObserved: true,
+      captureReconcile: () => () => ({ status: "current", row: south }),
+      dispose: () => {},
     }),
   });
+  const { pane, state } = createTestChatPane({
+    client: createTestGatewayClient(request),
+    sessions,
+  });
   state.chatRunId = "foreground";
-  const observer = observeMovedTurn(
+  const observer = observeMovedTurns(
     pane.context,
     state,
     source,
-    "moved",
     "main",
     () => true,
-    () => row,
+    () => ({
+      key: state.sessionKey,
+      kind: "direct",
+      workflowContinuation: true,
+      forkSource: source,
+      movedRunId: "harbor-run",
+    }),
+    () => harbor,
   );
   onTestFinished(observer.stop);
-  await vi.waitFor(() => expect(state.chatError).toContain("Subscription unavailable"));
-  await vi.waitFor(() => expect(state.backgroundWorkflow?.startedAt).toBe(123));
-  expect(state.backgroundWorkflow?.stop).toBeTypeOf("function");
-  events.push({
-    runId: "moved",
-    sessionKey: source.sessionKey,
-    seq: 1,
-    ts: 124,
-    stream: "tool",
-    data: { phase: "start", toolCallId: "missed", name: "read" },
-  });
-  row.activeRunIds = ["moved"];
-  observer.refresh();
-  await vi.waitFor(() => expect(state.chatError).toBeNull());
   await vi.waitFor(() =>
-    expect(state.backgroundWorkflow?.tools).toMatchObject([
-      { runId: "moved", toolCallId: "missed" },
+    expect(state.backgroundWorkflows?.map((task) => task.request)).toEqual([
+      "Check harbor",
+      "Check south",
     ]),
   );
-  const usage = (runId: string, outputTokens: number) =>
-    emitGatewayEvent("agent", {
-      runId,
-      sessionKey: source.sessionKey,
-      seq: 2,
-      stream: "usage",
-      data: { outputTokens },
-    });
-  usage("moved", 24);
-  usage("another", 71);
-  expect(state.backgroundWorkflow?.outputTokens).toBe(24);
-  installTranscriptDomMocks();
-  const transcript = createTestTranscript("workflow-copy");
-  const props = threadProps("workflow-copy", state.sessionKey, [], {
-    backgroundWorkflow: state.backgroundWorkflow,
-    showToolCalls: true,
-  });
-  const view = mountChatThread(props, transcript);
-  onTestFinished(() => {
-    view.unmount();
-    transcript.dispose();
-    resetTranscriptTestDom();
-  });
-  const details = view.container.querySelector<HTMLDetailsElement>("details[data-workflow-run]");
-  expect(details?.open).toBe(false);
-  details?.querySelector("summary")?.click();
-  expect(details?.open).toBe(true);
-  const activity = "[data-workflow-run] .chat-group--activity";
-  await vi.waitFor(() => expect(view.container.querySelector(activity)).not.toBeNull());
-  view.update({ ...props, showToolCalls: false });
-  expect(view.container.querySelector(activity), "hidden tool rows").toBeNull();
-  expect(
-    view.container.querySelector("[data-workflow-run] .chat-subagent-detail__stop"),
-  ).not.toBeNull();
-  expect(
-    view.container.querySelector("[data-workflow-run] .chat-working-indicator__tokens")
-      ?.textContent,
-  ).toContain("24");
   const snapshot = pane.context.gateway.snapshot;
   const access = vi.spyOn(pane.context.gateway, "snapshot", "get").mockReturnValue({
     ...snapshot,
     hello: sessionMutationGatewayHello(["operator.read"]),
   });
   observer.refresh();
-  expect(state.backgroundWorkflow?.stop).toBeUndefined();
+  expect(state.backgroundWorkflows?.some((task) => task.stop)).toBe(false);
   access.mockRestore();
   observer.refresh();
-  expect(subscribeMessages).toHaveBeenCalledTimes(2);
-  const stop = state.backgroundWorkflow?.stop;
-  expect(stop).toBeTypeOf("function");
-  stop?.();
+  const stop = state.backgroundWorkflows?.[0]?.stop;
+  await stop?.();
   expect(request).toHaveBeenCalledWith("sessions.abort", {
-    key: source.sessionKey,
+    key: harbor.key,
     agentId: "main",
-    runId: "moved",
+    runId: "harbor-run",
   });
   expect(state.chatRunId).toBe("foreground");
   request.mockClear();
-  row.activeRunIds = ["replacement"];
+  harbor.status = "killed";
   observer.refresh();
-  stop?.();
-  expect(state.backgroundWorkflow).toBeUndefined();
+  await stop?.();
   expect(request).not.toHaveBeenCalled();
+  expect(state.backgroundWorkflows).toMatchObject([
+    { status: "killed", stop: undefined },
+    { status: "running", stop: expect.any(Function) },
+  ]);
+  south.status = "done";
+  observer.refresh();
+  expect(state.backgroundWorkflows?.[1]?.status).toBe("done");
 });
 
 describe("chat pane compact intent", () => {

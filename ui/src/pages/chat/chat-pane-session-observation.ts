@@ -396,6 +396,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     const previous = this.parentSessionObservation;
     if (previous?.matchesPane() && previous.observation?.isCurrent()) {
       previous.retryFailedRead();
+      previous.workflow?.refresh();
       return;
     }
     this.retireParentSessionObservation();
@@ -405,7 +406,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
       return;
     }
     const agentId = parseAgentSessionKey(key)?.agentId ?? resolveChatAgentId(state);
-    const { movedRunId, forkSource, sessionId: copyId } = selected.row ?? {};
+    const { workflowContinuation, forkSource, sessionId: copyId } = selected.row ?? {};
     const binding: NonNullable<ChatPaneSessionObservation["parentSessionObservation"]> = {
       retryFailedRead: () => refresh.retryFailedRead(),
       matchesPane: () =>
@@ -414,7 +415,7 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
         state.client === client &&
         this.resourceSessionObservation() === selected &&
         selected.row?.sessionId === copyId &&
-        selected.row?.movedRunId === movedRunId &&
+        selected.row?.workflowContinuation === workflowContinuation &&
         resolveUiSessionNavigationParentKey(selected.row) === key,
       observation: null,
     };
@@ -459,17 +460,21 @@ export abstract class ChatPaneSessionObservation extends ChatPaneSessionCreation
     } else {
       this.cacheSessionState();
       this.publishParentRow?.();
-      if (movedRunId && forkSource && areUiSessionKeysEquivalent(forkSource.sessionKey, key)) {
+      if (
+        workflowContinuation &&
+        forkSource &&
+        areUiSessionKeysEquivalent(forkSource.sessionKey, key)
+      ) {
         void retryControlUiImport(() => import("./chat-moved-turn.runtime.ts")).then(
-          ({ observeMovedTurn }) => {
+          ({ observeMovedTurns }) => {
             if (current()) {
-              binding.workflow = observeMovedTurn(
+              binding.workflow = observeMovedTurns(
                 this.context,
                 state,
                 forkSource,
-                movedRunId,
                 agentId,
                 current,
+                () => selected.row,
                 () => this.observedParentSessionRow(),
               );
             }
