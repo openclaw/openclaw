@@ -1,6 +1,6 @@
 import * as fs from "node:fs";
 import os from "node:os";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { buildPreparedCliRunContext } from "../agents/cli-runner.test-helpers.js";
 import { ensureCliLiveSessionMemory } from "../agents/cli-runner/cli-live-session-registry.js";
 import {
@@ -74,11 +74,15 @@ const bunVersion = Object.getOwnPropertyDescriptor(process.versions, "bun");
 
 let isMemoryPressureHigh: typeof import("./host-memory.js").isMemoryPressureHigh;
 let readProcessMemory: typeof import("./host-memory.js").readProcessMemory;
+let readProcessMemoryLimitBytes: typeof import("./host-memory.js").readProcessMemoryLimitBytes;
+let processAvailableMemorySpy: MockInstance<() => number>;
+let osFreeMemorySpy: MockInstance<() => number>;
 
 async function loadMemoryPressureCheck() {
   vi.resetModules();
   const hostMemory = await import("./host-memory.js");
   readProcessMemory = hostMemory.readProcessMemory;
+  readProcessMemoryLimitBytes = hostMemory.readProcessMemoryLimitBytes;
   return hostMemory.isMemoryPressureHigh;
 }
 
@@ -86,8 +90,8 @@ beforeEach(async () => {
   isMemoryPressureHigh = await loadMemoryPressureCheck();
   vi.spyOn(process, "platform", "get").mockReturnValue("darwin");
   Object.defineProperty(process.versions, "bun", { configurable: true, value: "1.4.4" });
-  vi.spyOn(process, "availableMemory").mockReturnValue(512 * MiB);
-  vi.spyOn(os, "freemem").mockReturnValue(512 * MiB);
+  processAvailableMemorySpy = vi.spyOn(process, "availableMemory").mockReturnValue(512 * MiB);
+  osFreeMemorySpy = vi.spyOn(os, "freemem").mockReturnValue(512 * MiB);
   vi.spyOn(process, "constrainedMemory").mockReturnValue(48 * GiB);
 });
 
@@ -228,6 +232,33 @@ it.each([0, 1000])("tracks sibling pressure with native leaf limit %i", (leafLim
   files.set(`${parent}/memory.current`, "1800");
   files.set("/proc/self/cgroup", "0::/");
   expect(isMemoryPressureHigh()).toBe(false);
+});
+
+it.each(["/", "/pod"])("reads inherited limits without sampling working sets under %s", (root) => {
+  vi.spyOn(process, "platform", "get").mockReturnValue("linux");
+  delete (process.versions as { bun?: string }).bun;
+  vi.spyOn(process, "constrainedMemory").mockReturnValue(8192);
+  const parent = "/sys/fs/cgroup/slice";
+  const leaf = `${parent}/service`;
+  const files = new Map([
+    ["/proc/self/cgroup", `0::${root === "/" ? "" : root}/slice/service`],
+    ["/proc/self/mountinfo", `30 1 0:27 ${root} /sys/fs/cgroup rw - cgroup2 cgroup rw`],
+    [`${leaf}/memory.max`, "4096"],
+    [`${parent}/memory.max`, "2048"],
+    [`${parent}/memory.high`, "max"],
+  ]);
+  const reads = mockCgroupFiles(files);
+
+  expect(readProcessMemoryLimitBytes()).toBe(2048);
+  files.set(`${parent}/memory.high`, "1024");
+  expect(readProcessMemoryLimitBytes()).toBe(1024);
+  files.set(`${leaf}/memory.max`, "512");
+  expect(readProcessMemoryLimitBytes()).toBe(512);
+  expect(processAvailableMemorySpy).not.toHaveBeenCalled();
+  expect(osFreeMemorySpy).not.toHaveBeenCalled();
+  expect(reads.mock.calls.some(([file]) => /\/memory\.(?:current|stat)$/u.test(String(file)))).toBe(
+    false,
+  );
 });
 
 it.each(["/", "/pod"])(
