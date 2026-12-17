@@ -211,7 +211,10 @@ export function mutateCronJobsInWorker(
     return runOpenClawStateWriteTransaction(
       ({ db }) => {
         try {
-          if (input.jobMutation.kind === "suspend-openclaw-id") {
+          const requiresAdmission =
+            input.jobMutation.kind === "suspend-openclaw-id" ||
+            input.jobMutation.kind === "reauthorize-openclaw-id";
+          if (requiresAdmission) {
             requestSqliteWorkerOperationAdmission({ stage: "transaction", facts: undefined });
           }
           const receiptSchema = prepareCronRunReceiptWriteSchema(db);
@@ -372,7 +375,7 @@ export function mutateCronJobsInWorker(
               facts: streamFacts,
             });
           }
-          if (input.jobMutation.kind === "suspend-openclaw-id") {
+          if (requiresAdmission) {
             requestSqliteWorkerOperationAdmission({ stage: "commit", facts: undefined });
           }
           return {
@@ -386,6 +389,7 @@ export function mutateCronJobsInWorker(
               ...(approval?.result ? { consumedStreamApproval: approval.result } : {}),
               names: inventory.names,
               changed: changes.changedIds.size > 0 || recoveredEnd,
+              ...(plan.reauthorization ? { reauthorization: plan.reauthorization } : {}),
               notifications: plan.notifications,
               logs: plan.logs,
             },

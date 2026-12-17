@@ -22,6 +22,22 @@ export function cronStreamRequester(job: CronStoredJob) {
   return source.kind === "gateway" ? source.snapshot : source;
 }
 
+export function suspendedCronProfile(job: CronStoredJob) {
+  if (!job.openClawIdSuspension) {
+    return undefined;
+  }
+  const stream = cronStreamRequester(job);
+  const streamProfile = stream && !("kind" in stream) ? stream.profileId : undefined;
+  const profile = job.operatorSource?.source.snapshot.profileId ?? streamProfile;
+  if (
+    (streamProfile && streamProfile !== profile) ||
+    (job.ownerProfileId && job.ownerProfileId !== profile)
+  ) {
+    return undefined;
+  }
+  return profile;
+}
+
 export function matchesOpenClawIdJob(job: CronStoredJob, lineage: OpenClawIdScheduleLineage) {
   function matches(snapshot: OperatorRunRecoverySnapshot) {
     const authority = snapshot.openclawIdPrincipal?.authority;

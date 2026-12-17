@@ -16,6 +16,7 @@ import * as mutationOps from "./service/ops-mutations.js";
 import * as readOps from "./service/ops-read.js";
 import * as runOps from "./service/ops-run.js";
 import * as streamOps from "./service/ops-stream.js";
+import { reauthorizeOpenClawIdJobs } from "./service/reauthorize-openclaw-id.js";
 import type { OnExitRunOptions } from "./service/run-options.js";
 import {
   type CronAddOptions,
@@ -28,6 +29,7 @@ import {
   prepareCronServiceStore,
 } from "./service/state.js";
 import { hasCurrentCronStore } from "./service/store.js";
+import type { CronReauthorization } from "./store/job-mutations.types.js";
 import type { CronJob, CronJobCreate, CronJobPatch, CronStoredJob } from "./types.js";
 import type { DeferredHookWake } from "./wake-contract.js";
 
@@ -165,6 +167,10 @@ export class CronService implements CronServiceContract {
 
   async removeAgentJobsTransactional<T>(agentId: string, commit: () => Promise<T>): Promise<T> {
     return await mutationOps.removeAgentJobsTransactional(this.state, agentId, commit);
+  }
+
+  async reauthorizeOpenClawIdJobs(jobs: CronReauthorization[], assertCurrent: () => void) {
+    return reauthorizeOpenClawIdJobs(this.state, jobs, assertCurrent);
   }
 
   async quiesceJobs(

@@ -30,7 +30,7 @@ import {
   reconcileRuntimeAuthority,
 } from "../service/jobs-tool-policy.js";
 import { applyDeclarativeJobSpec, applyJobPatch, createJob } from "../service/jobs.js";
-import { cronStreamRequester, matchesOpenClawIdJob } from "../service/openclaw-id-impact.js";
+import { matchesOpenClawIdJob, suspendedCronProfile } from "../service/openclaw-id-impact.js";
 import { cronUpdateRequiresStreamExecAuthority } from "../stream-exec-authority.js";
 import { decodeCronStreamOperatorSource } from "../stream-operator-source.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
@@ -84,6 +84,60 @@ export function planCronJobMutation(
   const next: CronStoreFile = { version: 1, jobs: [...previous.jobs] };
   const plan: CronJobMutationPlan = { previous, next, notifications: [], logs: [] };
   const { nowMs: now, defaultAgentId, cronConfig, configuredChannels, userTimezone } = snapshot;
+  if (mutation.kind === "reauthorize-openclaw-id") {
+    const result: NonNullable<CronJobMutationPlan["reauthorization"]> = {
+      restored: [],
+      skipped: [],
+    };
+    plan.reauthorization = result;
+    const indexes = new Map(previous.jobs.map((job, index) => [job.id, index]));
+    for (const { id, revision, ...source } of mutation.jobs) {
+      const index = indexes.get(id);
+      const job = index === undefined ? undefined : next.jobs[index];
+      if (
+        index === undefined ||
+        !job?.openClawIdSuspension ||
+        suspendedCronProfile(job) !== source.operatorSource.snapshot.profileId
+      ) {
+        result.skipped.push({ id, reason: "unavailable" });
+      } else if (resolveCronJobConfigRevision(job) !== revision) {
+        result.skipped.push({ id, reason: "changed" });
+      } else if (job.state.runningAtMs !== undefined) {
+        result.skipped.push({ id, reason: "running" });
+      } else if (job.streamSandbox) {
+        result.skipped.push({ id, reason: "approval-required" });
+      } else {
+        try {
+          const updated = planCronJobMutation(
+            { version: 1, jobs: [job] },
+            {
+              kind: "update",
+              id,
+              patch: { enabled: true },
+              options: {
+                ...source,
+                captured: false,
+                operatorSourceCaptured: true,
+                reauthorizeOpenClawId: true,
+              },
+            },
+            snapshot,
+          ).job;
+          if (!updated || updated.enabled !== job.openClawIdSuspension.wasEnabled) {
+            throw new TypeError("This automation requires separate approval.");
+          }
+          next.jobs[index] = updated;
+          result.restored.push({ id, enabled: updated.enabled });
+        } catch (error) {
+          if (!(error instanceof TypeError || error instanceof RangeError)) {
+            throw error;
+          }
+          result.skipped.push({ id, reason: "approval-required" });
+        }
+      }
+    }
+    return plan;
+  }
   if (mutation.kind === "suspend-openclaw-id") {
     next.jobs = previous.jobs.map((job) => {
       if (job.openClawIdSuspension) {
@@ -311,10 +365,7 @@ export function planCronJobMutation(
       nextJob = cloneCronJobForMutation(previousJob);
       if (previousJob.openClawIdSuspension) {
         const captured = options.operatorSource;
-        const stream = cronStreamRequester(previousJob);
-        const profileId =
-          previousJob.operatorSource?.source.snapshot.profileId ??
-          (stream && !("kind" in stream) ? stream.profileId : undefined);
+        const profileId = suspendedCronProfile(previousJob);
         if (
           !options.reauthorizeOpenClawId ||
           !options.operatorSourceCaptured ||
@@ -322,6 +373,7 @@ export function planCronJobMutation(
           mutation.patch.enabled !== true ||
           Object.keys(mutation.patch).length !== 1 ||
           previousJob.state.runningAtMs !== undefined ||
+          !profileId ||
           profileId !== captured.snapshot.profileId ||
           (previousJob.schedule.kind === "stream" &&
             !(previousJob.streamSandbox ? options.streamSandbox : options.streamOperatorSource))
@@ -344,7 +396,9 @@ export function planCronJobMutation(
       }
       const destination = mutation.patch.ownerProfileId;
       const changingOwner = destination !== undefined && destination !== previousJob.ownerProfileId;
-      let patch = mutation.patch;
+      let patch = previousJob.openClawIdSuspension
+        ? { enabled: previousJob.openClawIdSuspension.wasEnabled }
+        : mutation.patch;
       if (
         changingOwner &&
         previousJob.enabled &&
@@ -398,7 +452,7 @@ export function planCronJobMutation(
           "trigger" in mutation.patch ||
           "pacing" in mutation.patch,
         scheduleChanged: mutation.patch.schedule !== undefined,
-        disableRequested: mutation.patch.enabled === false,
+        disableRequested: patch.enabled === false,
         explicitTriggerState: mutation.patch.state,
         streamRestartExhaustedRequested: mutation.patch.state?.streamRestartExhausted === true,
         isJobActive: () => previousJob?.state.runningAtMs !== undefined,

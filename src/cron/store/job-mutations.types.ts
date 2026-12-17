@@ -37,7 +37,22 @@ type CronJobMutationOptions = Pick<
   runtimeAuthority?: CronRuntimeAuthority;
 };
 
+export type CronReauthorization = {
+  id: string;
+  revision: string;
+  operatorSource: NonNullable<CronStoredJob["operatorSource"]>["source"];
+  operatorSourceExecutionRevision: string;
+  streamOperatorSource?: CronStoredJob["streamOperatorSource"];
+  sourceConversation?: CronStoredJob["sourceConversation"];
+};
+
+export type CronReauthorizationResult = {
+  restored: { id: string; enabled: boolean }[];
+  skipped: { id: string; reason: "unavailable" | "running" | "changed" | "approval-required" }[];
+};
+
 export type CronJobMutation =
+  | { kind: "reauthorize-openclaw-id"; jobs: CronReauthorization[] }
   | {
       kind: "suspend-openclaw-id";
       lineage: import("../service/openclaw-id-impact.js").OpenClawIdScheduleLineage;
@@ -61,6 +76,7 @@ export type CronJobMutationPlan = {
   previous: CronStoreFile;
   next: CronStoreFile;
   job?: CronStoredJob;
+  reauthorization?: CronReauthorizationResult;
   created?: boolean;
   updated?: boolean;
   notifications: CronNotificationIntent[];

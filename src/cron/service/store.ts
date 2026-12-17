@@ -1,5 +1,6 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { formatErrorMessage } from "../../infra/errors.js";
+import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { resolveOpenClawStateSqlitePath } from "../../state/openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
@@ -440,7 +441,7 @@ export async function persistCronJobMutation(params: {
   expectedJob?: { id: string; configRevision: string };
   receiptMutation?: CronRuntimeMutationInputs["cron.mutateJobs"]["receiptMutation"];
   afterCommit?: () => void;
-  afterPublish?: () => void;
+  afterPublish?: (reauthorization?: CronJobMutationPlan["reauthorization"]) => void;
   suppressScheduledJobId?: string;
   jobMutation: CronJobMutation;
   jobMutationSnapshot: CronJobMutationSnapshot;
@@ -488,7 +489,11 @@ export async function persistCronJobMutation(params: {
       createAdmission:
         jobMutation.kind === "suspend-openclaw-id"
           ? createCronStandingGrantAdmission(source.context, assertCurrent)
-          : streamAdmission?.createAdmission,
+          : jobMutation.kind === "reauthorize-openclaw-id"
+            ? createSqliteWorkerWriteAdmission(assertCurrent, [
+                source.context.admission.databasePath,
+              ])
+            : streamAdmission?.createAdmission,
       input: structuredClone({
         storeKey: source.storeKey,
         includeConfigRevisions: Boolean(state.deps.onDefinitionChange),
@@ -520,6 +525,7 @@ export async function persistCronJobMutation(params: {
         configRevisions,
         names,
         changed,
+        reauthorization,
         notifications: committedNotifications,
         logs,
       }) {
@@ -556,7 +562,7 @@ export async function persistCronJobMutation(params: {
               suppressScheduledJobId: params.suppressScheduledJobId,
             });
           } finally {
-            params.afterPublish?.();
+            params.afterPublish?.(reauthorization);
           }
         }
       },
