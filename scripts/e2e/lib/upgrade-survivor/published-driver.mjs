@@ -2,9 +2,11 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
+import { createServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import {
   evaluateInstalledPackageBudget,
@@ -104,8 +106,8 @@ const env = {
   OPENCLAW_CONFIG_PATH: path.join(state, "openclaw.json"),
   OPENCLAW_NO_ONBOARD: "1",
   OPENCLAW_NO_PROMPT: "1",
-  OPENCLAW_SKIP_PROVIDERS: "1",
-  OPENCLAW_SKIP_CHANNELS: "1",
+  OPENCLAW_SKIP_PROVIDERS: savedFailureAlert ? "0" : "1",
+  OPENCLAW_SKIP_CHANNELS: savedFailureAlert ? "0" : "1",
   OPENCLAW_DISABLE_BONJOUR: "1",
   npm_config_prefix: prefix,
   NPM_CONFIG_PREFIX: prefix,
@@ -297,6 +299,8 @@ process.exitCode = await runCancelableCommand(async (signal) => {
   let reportSavedAlertSuccess;
   let mockController;
   let mockCompletion;
+  let providerApi;
+  const providerRequests = [];
   const failures = [];
   const followUps = [];
   let fingerprint;
@@ -555,6 +559,50 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         "scripts/lib/openclaw-e2e-instance.sh",
         String(mockPort),
       ]);
+      providerApi = createServer(async (req, res) => {
+        req.resume();
+        const method = req.url.split("?")[0].split("/").at(-1);
+        providerRequests.push({ method, at: new Date().toISOString() });
+        let response;
+        if (method === "auth.test") {
+          response = {
+            ok: true,
+            url: "https://proof.slack.com/",
+            team: "Proof",
+            team_id: "T123456789",
+            user: "proof",
+            user_id: "U123456789",
+            bot_id: "B123456789",
+          };
+        } else if (method === "getMe") {
+          response = {
+            ok: true,
+            result: {
+              id: 123456789,
+              is_bot: true,
+              first_name: "Proof",
+              username: "saved_alert_fixture_bot",
+            },
+          };
+        } else if (method === "getUpdates") {
+          await delay(250);
+          response = { ok: true, result: [] };
+        } else if (["deleteWebhook", "deleteMyCommands", "setMyCommands"].includes(method)) {
+          response = { ok: true, result: true };
+        }
+        if (!res.destroyed) {
+          res.writeHead(response ? 200 : 404, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify(response ?? { ok: false, error: "Unexpected fixture API method" }),
+          );
+        }
+      });
+      await new Promise((resolve, reject) => {
+        providerApi.once("error", reject);
+        providerApi.listen(0, "127.0.0.1", resolve);
+      });
+      const apiRoot = `http://127.0.0.1:${providerApi.address().port}`;
+      env.SLACK_API_URL = apiRoot + "/api/";
       const configured = readJson(env.OPENCLAW_CONFIG_PATH);
       applyMockOpenAiModelConfig(configured, { mockPort });
       configured.plugins.allow = [
@@ -576,7 +624,7 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         telegram: {
           enabled: true,
           defaultAccount: "reports",
-          accounts: { reports: { botToken: "123456789:synthetic-saved-alert" } },
+          accounts: { reports: { botToken: "123456789:synthetic-saved-alert", apiRoot } },
         },
       };
       fs.writeFileSync(env.OPENCLAW_CONFIG_PATH, `${JSON.stringify(configured)}\n`);
@@ -1168,6 +1216,17 @@ process.exitCode = await runCancelableCommand(async (signal) => {
         assert(stores.length > 0, "No committed SQLite store available after the update");
         fingerprint.stores = stores;
       }
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (providerApi) {
+    try {
+      providerApi.closeAllConnections();
+      await new Promise((resolve, reject) => {
+        providerApi.close((error) => (error ? reject(error) : resolve()));
+      });
+      writeJson("saved-alert-provider-requests", providerRequests);
     } catch (error) {
       failures.push(error);
     }
