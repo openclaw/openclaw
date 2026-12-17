@@ -4,6 +4,7 @@ import {
   findTranscriptEvent,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import { readSessionEntryReadOnlyInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { latestRunCacheHitRate } from "../../shared/prompt-cache-hit-rate.js";
 import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.js";
 import { SessionManager } from "../sessions/session-manager.js";
@@ -166,4 +167,65 @@ it("keeps an empty usage record when the backend reported none", async () => {
   });
   const message = SessionManager.open(common).buildSessionContext().messages.at(-1);
   expect(message).toMatchObject({ usage: { input: 0, output: 0, totalTokens: 0 } });
+});
+
+async function readSnapshot(common: Awaited<ReturnType<typeof createSession>>) {
+  return await readSessionEntryReadOnlyInWorker({
+    agentId: common.agentId,
+    sessionKey: common.sessionKey,
+    storePath: common.storePath,
+  });
+}
+
+it("publishes the ACP turn's tokens to the session entry that session lists read", async () => {
+  const common = await createSession("Refactor the parser");
+  const before = await readSnapshot(common);
+  await persistAcpTurnTranscript({
+    ...common,
+    runId: "run-acp-snapshot",
+    assistantIdempotencyKey: "run-acp-snapshot",
+    finalText: "Done",
+    terminalOutcome: { reason: "completed", status: "ok" },
+    turnUsage: { inputTokens: 120, outputTokens: 30, cachedReadTokens: 400, cachedWriteTokens: 8 },
+  });
+  const after = await readSnapshot(common);
+  expect(after).toMatchObject({
+    inputTokens: 120,
+    outputTokens: 30,
+    cacheRead: 400,
+    cacheWrite: 8,
+  });
+  // Only usage moves: the child's model, context size and run state stay as they were.
+  expect(after?.model).toBe(before?.model);
+  expect(after?.contextTokens).toBe(before?.contextTokens);
+  expect(after?.totalTokens).toBe(before?.totalTokens);
+  expect(after?.abortedLastRun).toBe(before?.abortedLastRun);
+});
+
+it("leaves the session entry's usage alone when the backend reported none", async () => {
+  const common = await createSession("Check the lockfile");
+  await persistAcpTurnTranscript({
+    ...common,
+    runId: "run-acp-snapshot-none",
+    assistantIdempotencyKey: "run-acp-snapshot-none",
+    finalText: "Checked",
+    terminalOutcome: { reason: "completed", status: "ok" },
+  });
+  const after = await readSnapshot(common);
+  expect(after?.inputTokens).toBeUndefined();
+  expect(after?.outputTokens).toBeUndefined();
+});
+
+it("does not let a retried turn overwrite the session entry's usage", async () => {
+  const common = await createSession("Plan the migration");
+  const turn = {
+    ...common,
+    runId: "run-acp-snapshot-retry",
+    assistantIdempotencyKey: "run-acp-snapshot-retry",
+    finalText: "Planned",
+    terminalOutcome: { reason: "completed", status: "ok" } as const,
+  };
+  await persistAcpTurnTranscript({ ...turn, turnUsage: { inputTokens: 10, outputTokens: 5 } });
+  await persistAcpTurnTranscript({ ...turn, turnUsage: { inputTokens: 999, outputTokens: 999 } });
+  expect(await readSnapshot(common)).toMatchObject({ inputTokens: 10, outputTokens: 5 });
 });
