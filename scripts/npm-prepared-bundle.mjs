@@ -17,6 +17,7 @@ import {
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual, parseArgs } from "node:util";
+import { gunzipSync, gzipSync } from "node:zlib";
 import {
   downloadExactActionsArtifactArchive,
   inspectActionsArtifactZipWithPolicy,
@@ -807,6 +808,36 @@ function normalizePackModes(directory) {
   }
 }
 
+// pnpm packs files in name order with its default gzip. Placing identical files next to each
+// other lets gzip store the repeats almost for free. Entries move whole, so contents never change.
+function compressCoreTarball(path, tarballName) {
+  const packed = readBoundedRegularFile(path, { label: tarballName, maxBytes: MAX_TARBALL_BYTES });
+  const tar = gunzipSync(packed, { maxOutputLength: 512 * 1024 * 1024 });
+  const groups = new Map();
+  let start = 0;
+  let offset = 0;
+  while (offset + 512 <= tar.length && tar[offset] !== 0) {
+    const size = Number.parseInt(tar.toString("latin1", offset + 124, offset + 136), 8);
+    const type = String.fromCharCode(tar[offset + 156]);
+    const body = offset + 512;
+    offset = body + Math.ceil(size / 512) * 512;
+    if (!(offset <= tar.length)) {
+      throw new Error(`Unreadable tar entry in ${tarballName}`);
+    }
+    if ("xLK".includes(type)) {
+      // Extended headers describe the entry after them and must stay in front of it.
+      continue;
+    }
+    const key = type === "0" ? hash(tar.subarray(body, body + size)) : `entry ${offset}`;
+    const group = groups.get(key) ?? [];
+    group.push(tar.subarray(start, offset));
+    groups.set(key, group);
+    start = offset;
+  }
+  const ordered = Buffer.concat([...[...groups.values()].flat(), tar.subarray(start)]);
+  writeFileSync(path, gzipSync(ordered, { level: 9 }));
+}
+
 function runPackagePack(directory, destination, releaseRef, prepareRoot) {
   const options = {
     cwd: directory,
@@ -920,6 +951,9 @@ export function prepareNpmPackageBundle({
     }
     const tarballName = fileName(added[0]);
     const path = join(outputDir, tarballName);
+    if (packageName === "openclaw") {
+      compressCoreTarball(path, tarballName);
+    }
     const manifest = JSON.parse(
       execFileSync("tar", ["-xOf", path, "package/package.json"], {
         encoding: "utf8",

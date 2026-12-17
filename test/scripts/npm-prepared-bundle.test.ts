@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import JSZip from "jszip";
@@ -596,6 +596,43 @@ it.each([false, true])(
     expect(existsSync(join(fixture.outputDir, "package-bundle.json"))).toBe(complete);
   },
 );
+
+it("packs repeated core files together without changing any file", () => {
+  const fixture = packageSourceFixture("2026.8.33");
+  const icon = randomBytes(20_000);
+  const files = { "a.png": icon, "b.bin": randomBytes(40_000), "c.png": icon };
+  let originalBytes = 0;
+  const prepared = npm.prepareNpmPackageBundle({
+    ...fixture,
+    runRootPack(directory: string, destination: string) {
+      const staging = tempDirs.make("npm-package-staging-");
+      mkdirSync(join(staging, "package"));
+      copyFileSync(join(directory, "package.json"), join(staging, "package/package.json"));
+      for (const [name, contents] of Object.entries(files)) {
+        writeFileSync(join(staging, "package", name), contents);
+      }
+      const path = join(destination, "openclaw-2026.8.33.tgz");
+      const names = ["package.json", ...Object.keys(files)].map((name) => `package/${name}`);
+      execFileSync("tar", ["-czf", path, "-C", staging, ...names], {
+        env: { ...process.env, COPYFILE_DISABLE: "1" },
+      });
+      originalBytes = readFileSync(path).length;
+    },
+  });
+  const path = join(fixture.outputDir, prepared.tarballName);
+  const names = execFileSync("tar", ["-tzf", path], { encoding: "utf8" }).trim().split("\n");
+  expect(names).toEqual([
+    "package/package.json",
+    "package/a.png",
+    "package/c.png",
+    "package/b.bin",
+  ]);
+  for (const [name, contents] of Object.entries(files)) {
+    expect(execFileSync("tar", ["-xzOf", path, `package/${name}`]).equals(contents)).toBe(true);
+  }
+  expect(readFileSync(path).length).toBeLessThan(originalBytes - 15_000);
+  expect(prepared.tarballSha256).toBe(hash(readFileSync(path)));
+});
 
 it("sanitizes with trusted tooling before inventory and hoisted packing", () => {
   const { runRootPack: _runRootPack, runPack, ...fixture } = packageSourceFixture("2026.8.33");
