@@ -163,8 +163,11 @@ export function startGatewayEventSubscriptions(params: GatewayEventSubscriptionP
     broadcastToConnIds: params.broadcastToConnIds,
   });
   const unsubscribeObserverEvents = onAgentRuntimeEvent(
-    createSessionObserverEventSink(sessionObserver, (error) =>
-      params.log.warn("Session observer event failed", { error }),
+    createSessionObserverEventSink(
+      sessionObserver,
+      (error) => params.log.warn("Session observer event failed", { error }),
+      (skipped) =>
+        params.log.warn("Session observer skipped progress events while backlogged", { skipped }),
     ),
   );
   const sessionCompanion = createSessionCompanion({

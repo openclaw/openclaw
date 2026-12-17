@@ -44,3 +44,40 @@ it("bounds runtime progress before capture and drains completed preambles before
   expect.soft(captures).toBeLessThanOrEqual(259);
   expect(contexts).not.toContain("producer");
 });
+
+it("releases saturated progress slots on rejection without dropping lifecycle boundaries", async () => {
+  const failure = new Error("read source changed");
+  const gate = Promise.withResolvers<void>();
+  const errors = vi.fn();
+  const overflow = vi.fn();
+  const delivered: unknown[] = [];
+  const send = createSessionObserverEventSink(
+    {
+      async handleEventAsync(evt) {
+        delivered.push(evt.data.phase);
+        if (evt.stream === "assistant") {
+          await gate.promise;
+          if (evt.data.phase === 0) {
+            throw failure;
+          }
+        }
+      },
+    },
+    errors,
+    overflow,
+  );
+  for (let phase = 0; phase < 300; phase++) {
+    send(event({ stream: "assistant", data: { phase } }));
+  }
+  for (const phase of ["error", "start", "end"]) {
+    send(event({ stream: "lifecycle", data: { phase } }));
+  }
+  expect(delivered).toHaveLength(259);
+  expect(delivered.slice(-3)).toEqual(["error", "start", "end"]);
+  gate.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(errors).toHaveBeenCalledExactlyOnceWith(failure);
+  expect(overflow).toHaveBeenCalledExactlyOnceWith(44);
+  send(event({ stream: "assistant", data: { phase: 300 } }));
+  expect(delivered.at(-1)).toBe(300);
+});
