@@ -1,11 +1,5 @@
 import type { MemoryEntryOrigin } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 
-export type MemoryOriginRecord = {
-  agentId: string;
-  origins: readonly MemoryEntryOrigin[];
-  entryKey?: string;
-};
-
 export type MemoryOriginDeletion = {
   agentId: string;
   entryKeys: readonly string[];
@@ -13,7 +7,6 @@ export type MemoryOriginDeletion = {
 };
 
 export type MemoryEntryOriginBinding =
-  | { kind: "origin" }
   | { kind: "origin-existing" }
   | { kind: "forget"; prepareTombstones: boolean; extensionPath?: string };
 
@@ -49,11 +42,6 @@ export type MemoryEntryOriginOperations = {
       hasVectorTable: boolean;
     };
     output: MemoryForgetLineageResult;
-  };
-  record: { input: MemoryOriginRecord; output: MemoryEntryOrigin[] };
-  reserve: {
-    input: { agentId: string; operations: Array<{ entryKey: string; parentKeys: string[] }> };
-    output: MemoryOriginDeletion[];
   };
   prune: { input: { agentId: string; entryKeys: string[] }; output: number };
   delete: { input: MemoryOriginDeletion; output: number };
