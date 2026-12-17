@@ -859,7 +859,10 @@ it.each([undefined, "announce"] as const)(
               context: fixture.context,
               hasCurrentClientAuthority: authority.isCurrent,
             };
-            const failureDestination = { ...(mode ? { mode } : {}), accountId: "slack-alerts" };
+            const nestedFailureDestination = {
+              ...(mode ? { mode } : {}),
+              accountId: "slack-alerts",
+            };
             const created = await dispatchGatewayRequestInProcess<{ id: string }>(
               "cron.add",
               {
@@ -874,14 +877,14 @@ it.each([undefined, "announce"] as const)(
                   mode: "announce",
                   channel: "slack",
                   to: "C123",
-                  failureDestination,
+                  failureDestination: nestedFailureDestination,
                 },
               },
               options,
             );
             const before = expectDefined(await readJob(fixture, created.id), "created report");
             expect(before.ownerProfileId).toBe(profileId);
-            expect(before.delivery?.failureDestination).toEqual(failureDestination);
+            expect(before.delivery?.failureDestination).toEqual(nestedFailureDestination);
             expect(before.operatorSource?.executionRevision).toBe(
               resolveCronOperatorExecutionRevision(before),
             );
