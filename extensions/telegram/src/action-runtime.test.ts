@@ -949,6 +949,47 @@ describe("Telegram registered action authority and input contracts", () => {
   });
 
   it.each([false, true])(
+    "scopes new private activity without claiming a legacy name (deleted %s)",
+    async (deleted) => {
+      const telegram = cfg.channels!.telegram!;
+      const accountId = "default";
+      const scopeFor = (token: string) => {
+        telegram.botToken = token;
+        return resolveTelegramTopicNameCacheScope({ cfg, accountId });
+      };
+      const scope = scopeFor("123456:original");
+      const cache = getTelegramRuntime().state.openKeyedStoreV2({
+        namespace: `telegram.topic-name-cache.${scope.cacheId}`,
+        maxEntries: 2048,
+      });
+      await cache.register("456:77", { name: "Earlier", updatedAt: 17 });
+      const read = async (token: string) =>
+        (await readTelegramTopicSnapshot("456", scopeFor(token), "dm")).get(77);
+
+      await getTopicMetadata("456", 77, scope, "observe");
+      resetTelegramTopicNameCacheForTest();
+      const current = await read("123456:rotated");
+      expect(current).toMatchObject({ name: "Earlier", observedAt: expect.any(Number) });
+      expect(current?.botUserId).toBeUndefined();
+      expect.soft(await read("654321:new")).toBeUndefined();
+      const other = scopeFor("654321:new");
+      await forgetTelegramTopic("456", 77, await observeTelegramTopicForDeletion("456", 77, other));
+      resetTelegramTopicNameCacheForTest();
+      expect.soft(await read("123456:again")).toEqual(current);
+      if (deleted) {
+        await forgetTelegramTopic("456", 77, await observeTelegramTopicForDeletion("456", 77, scope));
+        resetTelegramTopicNameCacheForTest();
+        expect(await read("123456:again")).toBeUndefined();
+        expect(await cache.lookup("456:77")).toMatchObject({ name: "Earlier", retired: true });
+      }
+      const fresh = await getTopicMetadata("456", 77, other, "observe");
+      expect(fresh).toMatchObject({ botUserId: 654321, observedAt: expect.any(Number) });
+      expect(fresh?.name).toBeUndefined();
+      expect(requests).toEqual([]);
+    },
+  );
+
+  it.each([false, true])(
     "keeps deleted unowned labels out of replacement bot discovery (observed %s)",
     async (observed) => {
       const telegram = cfg.channels!.telegram!;
