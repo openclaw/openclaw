@@ -155,6 +155,7 @@ function sameCatalogDescriptor(a: ToolSearchCatalogEntry, b: ToolSearchCatalogEn
       (a.label ?? "") === (b.label ?? "") &&
       a.description === b.description &&
       (a.directVisible === true) === (b.directVisible === true) &&
+      a.deferredByPin === b.deferredByPin &&
       (a.requiresExactId === true) === (b.requiresExactId === true) &&
       (a.mcp === b.mcp || stableStringify(a.mcp) === stableStringify(b.mcp)) &&
       sameCatalogSchema(a.source, a.listedMcpInputSchema, b.listedMcpInputSchema) &&
@@ -731,8 +732,9 @@ export function applyToolCatalogCompaction(
       continue;
     }
     if (catalogsTool(tool)) {
+      const defaultDirect = isDirectVisible(tool);
       const directVisible =
-        isDirectVisible(tool) ||
+        (defaultDirect && !catalogRef.hasSessionToolListing) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
           !controlToolNames.has(tool.name) &&
           (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
@@ -740,7 +742,12 @@ export function applyToolCatalogCompaction(
       if (entry.source !== "client" && toolHookContext) {
         entry.tool = bindHook(tool, Boolean(getAgentToolAvailabilityBinding(tool)));
       }
+      // A complete saved listing cannot grow mid-session. Keep newly
+      // available direct tools discoverable in the turn's deferred list.
       entry.directVisible = directVisible;
+      if (defaultDirect && !directVisible) {
+        entry.deferredByPin = true;
+      }
       catalog.push(entry);
       if (!directVisible) {
         continue;

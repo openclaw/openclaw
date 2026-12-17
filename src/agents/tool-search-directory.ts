@@ -124,7 +124,10 @@ export function buildToolSchemaDirectoryPrompt(
 }
 
 function isRunGrantedDirectoryEntry(entry: ToolSearchCatalogEntry): boolean {
-  return entry.source === "openclaw" && isRunGrantedCoreToolId(entry.name);
+  return (
+    entry.source === "openclaw" &&
+    (entry.deferredByPin === true || isRunGrantedCoreToolId(entry.name))
+  );
 }
 
 export const RUN_GRANTED_TOOLS_HEADING =
