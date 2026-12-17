@@ -296,19 +296,31 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
               .digest("base64url")
               .slice(0, 8);
             const groups: Array<Array<readonly [string, string]>> = [];
+            // Pack deferred page dictionaries separately so they never enlarge a small
+            // dictionary request or change the Chat preload and error catalog contracts.
+            const pages: Array<{ bytes: number; members: Array<readonly [string, string]> }> = [];
             let small: Array<readonly [string, string]> = [];
             let smallBytes = 0;
             for (const [namespace, source] of sources) {
               if (
                 CONTROL_UI_CHAT_LOCALE_PRELOAD_NAMESPACES.includes(namespace) ||
-                controlUiLocaleErrorNamespaces.includes(namespace) ||
-                Buffer.byteLength(source) > 3 * 1024
+                controlUiLocaleErrorNamespaces.includes(namespace)
               ) {
                 groups.push([[namespace, source]]);
                 continue;
               }
               const namedSource = namespaceSource(partition, namespace, true);
               const bytes = Buffer.byteLength(namedSource);
+              if (Buffer.byteLength(source) > 3 * 1024) {
+                const page = pages.find((group) => group.bytes + bytes <= 32 * 1024);
+                if (page) {
+                  page.members.push([namespace, namedSource]);
+                  page.bytes += bytes;
+                } else {
+                  pages.push({ bytes, members: [[namespace, namedSource]] });
+                }
+                continue;
+              }
               if (smallBytes + bytes > 8 * 1024) {
                 groups.push(small);
                 small = [];
@@ -320,6 +332,7 @@ export function controlUiLocaleModulesPlugin(buildInputs?: Set<string>): Plugin 
             if (small.length > 0) {
               groups.push(small);
             }
+            groups.push(...pages.map((page) => page.members));
             for (const group of groups) {
               const namespace = group[0]![0];
               const grouped = group.length > 1;

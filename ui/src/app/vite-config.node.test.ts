@@ -709,6 +709,61 @@ it("keeps namespace URLs in one immutable locale generation across rebuilds", as
   expect(changed.every((file) => !first.includes(file))).toBe(true);
 });
 
+async function buildLazyLocaleFixture() {
+  const { load } = await localeHooks([], true);
+  const assets = new Map<string, { fileName: string; source: string }>();
+  const result = await load.call(
+    {
+      addWatchFile: vi.fn(),
+      emitFile(asset: { fileName: string; source: string }) {
+        const ref = `asset${assets.size}`;
+        assets.set(ref, asset);
+        return ref;
+      },
+    } as never,
+    baseLocaleId,
+    {} as never,
+  );
+  if (typeof result !== "string") {
+    throw new Error("Expected generated locale source");
+  }
+  let executable = result;
+  for (const [ref, asset] of assets) {
+    executable = executable.replaceAll(
+      `import.meta.ROLLUP_FILE_URL_${ref}`,
+      JSON.stringify(dataModuleUrl(asset.source)),
+    );
+  }
+  return { assets, ...(await executeLocale(load, executable, true)) };
+}
+
+it("shares deferred page assets without eagerly registering sibling translations", async () => {
+  const source = {
+    common: { health: "Ready" },
+    chat: { title: "Chat".repeat(1000) },
+    activity: { title: "Activity".repeat(1000) },
+    devices: { title: "Devices".repeat(1000) },
+    channels: { title: "Channels".repeat(3500) },
+  };
+  await withSourceImport(
+    async () => catalogImport(source),
+    async () => {
+      const { assets, catalog, loadNamespace, loadAll } = await buildLazyLocaleFixture();
+      expect(assets.size).toBe(3);
+      const groups = [...assets.values()].filter((asset) => asset.fileName.includes("-group-"));
+      expect(groups).toHaveLength(1);
+      expect(Buffer.byteLength(groups[0]!.source)).toBeLessThanOrEqual(32 * 1024);
+      expect(catalog).toEqual({ common: source.common });
+      await loadNamespace("activity");
+      expect(catalog).toEqual({ common: source.common, activity: source.activity });
+      await loadNamespace("devices");
+      expect(catalog.devices).toEqual(source.devices);
+      await loadAll();
+      expect(catalog).toEqual(source);
+    },
+  );
+});
+
 it("packs small optional dictionaries without installing their siblings", async () => {
   const source = {
     common: { health: "Ready" },
@@ -722,35 +777,13 @@ it("packs small optional dictionaries without installing their siblings", async 
   await withSourceImport(
     async () => catalogImport(source),
     async () => {
-      const { load } = await localeHooks([], true);
-      const assets = new Map<string, { fileName: string; source: string }>();
-      const result = await load.call(
-        {
-          addWatchFile: vi.fn(),
-          emitFile(asset: { fileName: string; source: string }) {
-            const ref = `asset${assets.size}`;
-            assets.set(ref, asset);
-            return ref;
-          },
-        } as never,
-        baseLocaleId,
-        {} as never,
-      );
-      if (typeof result !== "string") {
-        throw new Error("Expected generated locale source");
-      }
+      const { assets, catalog, loadNamespace, loadAll } = await buildLazyLocaleFixture();
       expect(assets.size).toBe(4);
-      let executable = result;
-      for (const [ref, asset] of assets) {
+      for (const asset of assets.values()) {
         if (asset.fileName.includes("-group-")) {
           expect(Buffer.byteLength(asset.source)).toBeLessThanOrEqual(8 * 1024);
         }
-        executable = executable.replaceAll(
-          `import.meta.ROLLUP_FILE_URL_${ref}`,
-          JSON.stringify(dataModuleUrl(asset.source)),
-        );
       }
-      const { catalog, loadNamespace, loadAll } = await executeLocale(load, executable, true);
       expect(catalog).toEqual({ common: source.common });
       await loadNamespace("skillGroups");
       expect(catalog.skillGroups).toEqual(source.skillGroups);
