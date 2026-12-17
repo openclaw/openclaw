@@ -304,6 +304,17 @@ async function expectMutationsDenied(
   }
 }
 
+it("keeps ordinary project files editable when a stale Git pointer names their directory", async () => {
+  const root = tempDirs.make("openclaw-workspace-stale-marker-");
+  const project = path.join(root, "project");
+  await fs.mkdir(project);
+  await fs.writeFile(path.join(root, ".git"), "gitdir: project\n");
+  const target = path.join(project, "README.md");
+  await fs.writeFile(target, "draft\n");
+  await fileTools(root)("edit", { path: target, edits: [{ oldText: "draft", newText: "ready" }] });
+  await expect(fs.readFile(target, "utf8")).resolves.toBe("ready\n");
+});
+
 it.each(["separate directory", "directory symlink", "gitfile symlink"])(
   "keeps Git metadata read-only through a %s while ordinary workspace names stay writable",
   async (layout) => {

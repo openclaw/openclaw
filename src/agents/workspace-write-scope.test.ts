@@ -22,7 +22,8 @@ it("protects the physical Git directory from a nested workspace through parent a
   const storage = path.join(cwd, "storage");
   await fs.mkdir(path.join(storage, "objects"), { recursive: true });
   await fs.symlink(path.join(storage, "objects"), path.join(cwd, "alias"), "dir");
-  await fs.writeFile(path.join(root, ".git"), "gitdir: project/alias/..\n");
+  const pointer = process.platform === "win32" ? "project/storage" : "project/alias/..";
+  await fs.writeFile(path.join(root, ".git"), `gitdir: ${pointer}\n`);
   await expectProtected(cwd, path.join(storage, "HEAD"));
   await expectProtected(cwd, path.join(cwd, "alias", "new", "file"));
   await expectRoot(cwd, path.join(cwd, "objects"), cwd);
@@ -40,7 +41,7 @@ it("keeps separate and symlinked markers out of sibling worktree admission", asy
   await fs.mkdir(linked);
   await fs.writeFile(marker, `gitdir: ${admin}\n`);
   await fs.writeFile(path.join(admin, "commondir"), "../..\n");
-  await fs.writeFile(path.join(admin, "gitdir"), `${marker}\n`);
+  await fs.writeFile(path.join(admin, "gitdir"), `${marker} \t\n`);
   const workspace = path.join(root, "workspace");
   const gitFile = path.join(workspace, ".git");
   const target = path.join(linked, "note.txt");
@@ -67,12 +68,27 @@ it("keeps separate and symlinked markers out of sibling worktree admission", asy
   await expectRoot(workspace, target, workspace, true);
 });
 
+it("ignores oversized symlinked gitfiles and preserves spaces in directory names", async () => {
+  const root = tempDirs.make("openclaw-workspace-pointer-");
+  const directory = process.platform === "win32" ? "git storage" : "storage ";
+  const target = path.join(root, directory, "HEAD");
+  await fs.mkdir(path.dirname(target));
+  await fs.writeFile(target, "ref: refs/heads/main\n");
+  const pointer = path.join(root, "pointer");
+  const contents = `gitdir: ${directory}\n`;
+  await fs.writeFile(pointer, contents);
+  await fs.symlink(pointer, path.join(root, ".git"), "file");
+  await expectProtected(root, target);
+  await fs.appendFile(pointer, "\n".repeat(1024 * 1024));
+  await expectRoot(root, target, root);
+});
+
 it("leaves ordinary files writable with missing or malformed Git markers", async () => {
   const root = tempDirs.make("openclaw-workspace-marker-");
   const target = path.join(root, "config");
   await expectRoot(root, target, root);
   await fs.writeFile(target, "created\n");
-  for (const contents of ["invalid\n", "gitdir: missing\n", "gitdir: config\n"]) {
+  for (const contents of ["invalid\n", "gitdir: missing\n", "gitdir: config\n", "gitdir: .\n"]) {
     await fs.writeFile(path.join(root, ".git"), contents);
     await expectRoot(root, target, root, true);
     await expectProtected(root, path.join(root, ".git"));
