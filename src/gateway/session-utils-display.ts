@@ -13,7 +13,10 @@ import {
 import { projectSessionGoal } from "../config/sessions/goals-transitions.js";
 import { buildGroupDisplayName, buildGroupDisplayTitle } from "../config/sessions/group-display.js";
 import { isRouteIdentityOriginLabel } from "../config/sessions/metadata-projection.js";
-import { deliveryThreadTitleRoute, supportsPrivateThreadTitles } from "../config/sessions/thread-title.js";
+import {
+  deliveryThreadTitleRoute,
+  supportsPrivateThreadTitles,
+} from "../config/sessions/thread-title.js";
 import {
   type prepareProjectedAgentRunProgressState,
   resolveProjectedAgentRunProgressState,
@@ -54,7 +57,8 @@ export function resolveGatewaySessionDisplayName(key: string, entry?: SessionEnt
     // the title has an owner, only that exact destination may display it.
     (entry?.topicNameRoute === undefined
       ? origin?.provider === channel && origin?.chatType === "direct" && origin.threadId != null
-      : entry.topicNameRoute !== null && entry.topicNameRoute === deliveryThreadTitleRoute(entry.delivery))
+      : entry.topicNameRoute !== null &&
+        entry.topicNameRoute === deliveryThreadTitleRoute(entry.delivery))
       ? buildGroupDisplayTitle({ topicName: entry?.topicName })
       : undefined;
   if (privateTelegramTopicTitle !== undefined) {

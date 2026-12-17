@@ -492,14 +492,20 @@ describe("session-store-runtime", () => {
     async (chatType) => {
       const direct = chatType === "direct";
       const scope = {
-        sessionKey: direct ? "agent:main:main:thread:456:77" : "agent:main:telegram:group:-1001:topic:77",
+        sessionKey: direct
+          ? "agent:main:main:thread:456:77"
+          : "agent:main:telegram:group:-1001:topic:77",
         storePath,
       };
       if (direct) {
         await seedMirroredTopic(scope.sessionKey);
       } else {
         await seedSessionEntry(scope.sessionKey, {
-          sessionId: "group-title", updatedAt: 123, chatType, topicName: "Budget", displayName: "Budget",
+          sessionId: "group-title",
+          updatedAt: 123,
+          chatType,
+          topicName: "Budget",
+          displayName: "Budget",
         });
       }
       const read = () => getSessionEntryAsync({ ...scope, readConsistency: "latest" });
@@ -509,7 +515,10 @@ describe("session-store-runtime", () => {
       }
       const { sessionId, updatedAt, delivery } = original;
       const write = (topicName: string | undefined) =>
-        upsertSessionEntry({ ...scope, entry: { sessionId, updatedAt, chatType, delivery, topicName } });
+        upsertSessionEntry({
+          ...scope,
+          entry: { sessionId, updatedAt, chatType, delivery, topicName },
+        });
       await write("Forecast");
       const renamed = await read();
       expect.soft(renamed?.topicName).toBe("Forecast");
