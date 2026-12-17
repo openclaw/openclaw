@@ -1,10 +1,8 @@
 import { tryResolveAmbientOwnerAgentId } from "../../../agents/agent-scope-config.js";
 import type { OpenClawConfig } from "../../../config/types.js";
 import { createSubsystemLogger } from "../../../logging/subsystem.js";
-import {
-  listAvailableManifestContractValues,
-  loadManifestContractSnapshot,
-} from "../../../plugins/manifest-contract-eligibility.js";
+import { listAvailableManifestContractValues } from "../../../plugins/manifest-contract-eligibility.js";
+import type { PluginMetadataSnapshot } from "../../../plugins/plugin-metadata-snapshot.types.js";
 import {
   canonicalizeRealtimeTranscriptionProviderId,
   getRealtimeTranscriptionProvider,
@@ -49,10 +47,13 @@ export async function resolveCatalogProviderSelection<T extends { provider: { id
   }
 }
 
+export type TalkTranscriptionMetadata = Pick<PluginMetadataSnapshot, "index" | "plugins">;
+
 export async function buildTalkTranscriptionCatalog(
   config: OpenClawConfig,
   agentId: string,
   onReadinessError: (error: unknown) => false,
+  metadata?: Promise<TalkTranscriptionMetadata | undefined>,
 ) {
   const fileTranscription = resolveTalkFileTranscriptionConfig(config, agentId);
   const [transcriptionConfig, mediaConfig] = await settleTalkCatalogTasks([
@@ -94,11 +95,16 @@ export async function buildTalkTranscriptionCatalog(
     streamingConfig.provider,
     ...Object.keys(streamingConfig.providers),
   ]);
-  const ids = listAvailableManifestContractValues({
-    snapshot: loadManifestContractSnapshot({ config }),
-    contract: "realtimeTranscriptionProviders",
-    config,
-  });
+  // Reuse the catalog's async metadata read; a synchronous manifest load here would
+  // replace the current metadata snapshot and force an extra catalog refresh.
+  const snapshot = await metadata?.catch(() => undefined);
+  const ids = snapshot
+    ? listAvailableManifestContractValues({
+        snapshot,
+        contract: "realtimeTranscriptionProviders",
+        config,
+      })
+    : [];
   for (const id of ids) {
     if (choices.some((provider) => provider.id === id)) {
       continue;
