@@ -133,6 +133,7 @@ export function getStandaloneRuntimeProcessBundledDependencies(names: readonly s
         name === "state/openclaw-state-lease-heartbeat.worker",
     );
   return [
+    ...(names.includes("gateway/control-ui-file.worker") ? ["libdeflate"] : []),
     ...(bundleFsSafe ? ["@openclaw/fs-safe"] : []),
     ...(bundleWorkerHelpers ? ["semver", "tslog"] : []),
   ];
