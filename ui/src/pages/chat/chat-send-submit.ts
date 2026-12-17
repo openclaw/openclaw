@@ -59,6 +59,7 @@ import {
   reconnectSafeQueuedSendState,
   waitForPendingChatSettings,
 } from "./chat-send-eligibility.ts";
+import { waitForQueuedChatHistory } from "./chat-send-queue-state.ts";
 import { resolveChatSendRouting, resolveDisplayedLeafEntryId } from "./chat-send-request.ts";
 import {
   acceptsChatAmbientContext,
@@ -153,6 +154,7 @@ export async function handleSendChat(
   const createdAt = performance.timeOrigin + submittedAtMs;
   const submittedSessionKey = host.sessionKey;
   const submittedSessionId = host.currentSessionId;
+  const recordingLeaf = opts.dictationAudio ? host.chatDisplayedLeafEntryId : undefined;
   const inlineFailures = readChatFailureEvidence(host, submittedSessionKey)?.pending;
   const supersededFailureRunId = recoveryRunId ?? chatFailureRunId(host.chatRunError, review);
   const submittedConnectionIsCurrent = captureChatConnectionOwner(host, false);
@@ -732,30 +734,58 @@ export async function handleSendChat(
       if (!inlineEdit) {
         scheduleChatScroll(host, true, true, { source: "manual" });
       }
-      const canSendRecording = () =>
-        canSendVolatileQueueItem(host, queued) &&
-        !resolveChatSendRouting(host, queued).controlUiReconnectResume;
       let dictationAudio: DictationSubmission | undefined;
-      if (recording && hold && canSendRecording()) {
-        const supported = await recording.prepare(
-          host,
-          submittedSessionKey,
-          submittedAgentId,
-          queued.text,
-          hold.signal,
-        );
-        const current = pendingRecordingRow();
-        if (!current) {
+      if (recording && hold) {
+        const waitForRefresh = async () => {
+          const ready = await waitForQueuedChatHistory(host, queued, submittedSessionKey, {
+            routingSessionKey: submittedSessionKey,
+            storageMode: "memory",
+            dictationAudio: recording,
+          });
+          if (!pendingRecordingRow() || editing()) {
+            return false;
+          }
+          if (!ready || recording.interrupted) {
+            return rejectRecording(recording.keptDraft);
+          }
+          queued = ready.item;
+          expectedLeafEntryId = ready.expectedLeafEntryId;
+          if (recordingLeaf !== undefined && recordingLeaf !== expectedLeafEntryId) {
+            return rejectRecording(false, t("chat.sendErrors.activeLeafChanged"));
+          }
+          return true;
+        };
+        const canSendRecording = () =>
+          canSendVolatileQueueItem(host, queued) &&
+          !hasDirectSessionRun(host) &&
+          !resolveChatSendRouting(host, queued).controlUiReconnectResume;
+        if (host.chatLoading && !(await waitForRefresh())) {
           return false;
         }
-        queued = current;
-        if (recording.interrupted || current.sendState === "waiting-reconnect") {
-          return rejectRecording(recording.keptDraft);
-        }
-        if (supported && canSendRecording() && !hasDirectSessionRun(host)) {
-          dictationAudio = recording;
-        } else if (editing()) {
-          return false;
+        if (canSendRecording()) {
+          const supported = await recording.prepare(
+            host,
+            submittedSessionKey,
+            submittedAgentId,
+            queued.text,
+            hold.signal,
+          );
+          const current = pendingRecordingRow();
+          if (!current) {
+            return false;
+          }
+          queued = current;
+          if (recording.interrupted || current.sendState === "waiting-reconnect") {
+            return rejectRecording(recording.keptDraft);
+          }
+          if (host.chatLoading && !(await waitForRefresh())) {
+            return false;
+          }
+          if (supported && canSendRecording()) {
+            dictationAudio = recording;
+          } else if (editing()) {
+            return false;
+          }
         }
       }
       const admissionResult = dictationAudio

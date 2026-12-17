@@ -84,7 +84,11 @@ export function waitForQueuedChatHistory(
           startup: isInitialChatHistoryUnavailable(host),
           deferBranches: true,
         });
-  return loading.then((loaded) => {
+  const recording = options?.dictationAudio;
+  const handoff = recording
+    ? loading.then((loaded) => loaded && recording.awaitHandoff())
+    : loading;
+  return handoff.then((loaded) => {
     const current = readQueuedMessageById(host, item.id);
     if (
       !loaded ||
