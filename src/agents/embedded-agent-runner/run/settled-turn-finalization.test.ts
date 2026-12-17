@@ -6,6 +6,7 @@ import { resolveSourceReplyExpectation } from "../../../auto-reply/reply/source-
 import { SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import * as modelsConfig from "../../models-config-state.js";
 import { makeEmbeddedRunnerAttempt } from "../../test-helpers/embedded-agent-runner-e2e-fixtures.js";
+import { createUncheckedFileChanges } from "../../unchecked-file-changes.js";
 import type { NormalizedUsage } from "../../usage.js";
 import {
   mergeAttemptToolSummaryIntoAccumulator,
@@ -293,6 +294,49 @@ describe("prepareTerminalWithSettledTurnFinalization", () => {
       );
     },
   );
+
+  it("asks the tools-off finalizer to name edits made after the last check", async () => {
+    const finalizeReasoningOnlyStop = async (edited: boolean) => {
+      const uncheckedFileChanges = createUncheckedFileChanges();
+      uncheckedFileChanges.observe({ toolName: "exec", command: { exited: true } });
+      if (edited) {
+        uncheckedFileChanges.observe({ toolName: "apply_patch", changedPaths: ["src/parse.py"] });
+      }
+      const input = finalizationInput(cutOffAttempt("stop"));
+      Object.assign(input.finalization.preparedAttempt, {
+        oneShotCliRun: true,
+        completionCheck: { unfinishedPlan: false, uncheckedFileChanges },
+      });
+      const answer = edited
+        ? "Fixed the parser. The src/parse.py edit after the last test run is untested."
+        : "Fixed the parser and the tests pass.";
+      backendMocks.finalize.mockClear();
+      backendMocks.finalize.mockResolvedValueOnce(finalizationReply("answered", answer));
+      const result = await finalize(input);
+      return {
+        requests: backendMocks.finalize.mock.calls.length,
+        prompt: String(backendMocks.finalize.mock.calls[0]?.[0]?.prompt),
+        tools: backendMocks.finalize.mock.calls[0]?.[0]?.disableTools,
+        payloads: result.prepared.payloadsWithToolMedia?.map((payload) => payload.text),
+        laterNotice: uncheckedFileChanges.takeNotice(),
+      };
+    };
+
+    const checked = await finalizeReasoningOnlyStop(false);
+    const edited = await finalizeReasoningOnlyStop(true);
+
+    expect(checked.prompt).not.toContain("Runtime notice");
+    expect(edited.prompt).toBe(
+      `${checked.prompt}\n\nRuntime notice: 1 file changed after your last command ran (src/parse.py). Say which of these changes are untested in your final answer.`,
+    );
+    expect(edited.requests).toBe(checked.requests);
+    expect(edited.requests).toBe(1);
+    expect(edited.tools).toBe(true);
+    expect(edited.payloads).toEqual([
+      "Fixed the parser. The src/parse.py edit after the last test run is untested.",
+    ]);
+    expect(edited.laterNotice).toBeUndefined();
+  });
 
   it("holds the cut-off notice back with a summary whose source reply was already delivered", async () => {
     const input = finalizationInput(cutOffAttempt("length"));

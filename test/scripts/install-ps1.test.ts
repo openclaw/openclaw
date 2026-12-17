@@ -7,7 +7,6 @@ import { createScriptTestHarness } from "./test-helpers.js";
 const SCRIPT_PATH = "scripts/install.ps1";
 const source = readFileSync(SCRIPT_PATH, "utf8");
 const body = (name: string) => extractFunctionBody(source, name);
-// Runtime, cwd and archive identity are exercised by install-ps1.release.test.ts.
 it("pipes the SQLite probe through stdin instead of Windows command-line quoting", () => {
   expect(body("Check-Node")).toMatch(
     /Get-Command node -CommandType Application[^]*\$sqliteProbe \| & \$nodePath -/,

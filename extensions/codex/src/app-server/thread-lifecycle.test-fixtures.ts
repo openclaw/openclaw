@@ -464,7 +464,6 @@ export function twoStartsThenResumeMethods(preflightMethods: readonly string[]):
     ...preflightMethods,
     "thread/read",
     "thread/resume",
-    "thread/inject_items",
   ];
 }
 

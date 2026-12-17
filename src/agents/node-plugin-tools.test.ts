@@ -2,6 +2,7 @@ import { CallToolResultSchema } from "@modelcontextprotocol/core";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runWithAgentToolExecutionContext } from "../../packages/agent-core/src/tool-execution-context.js";
+import { GatewayClientRequestError } from "../../packages/gateway-client/src/request-error.js";
 import type { NodePluginToolDescriptor } from "../../packages/gateway-protocol/src/index.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { NodeMcpElicitationRegistry } from "../gateway/node-mcp-elicitation.js";
@@ -24,8 +25,17 @@ import {
 } from "./code-mode.js";
 import { testing } from "./code-mode.test-support.js";
 import { resolveConversationCapabilityProfile } from "./conversation-capability-profile.js";
+import { listSessionForkTools } from "./embedded-agent-runner/session-fork-request.js";
+import {
+  createToolResultPromptProjectionState,
+  prepareSessionSystemPrompt,
+  persistSessionSystemPrompt,
+  prepareSessionToolSurface,
+  readSessionToolReservations,
+} from "./embedded-agent-runner/session-prompt-state.js";
 import { consumeMcpCodeModeGuestResult } from "./mcp-content.js";
 import { resolveOpenClawPluginToolsForOptions } from "./openclaw-plugin-tools.js";
+import { SessionManager } from "./sessions/session-manager.js";
 import { makeAssistantMessageFixture } from "./test-helpers/assistant-message-fixtures.js";
 import { applyToolPolicyPipeline } from "./tool-policy-pipeline.js";
 import { attachToolAllowlistIntersection, collectExplicitAllowlist } from "./tool-policy.js";
@@ -558,6 +568,41 @@ describe("materializeNodeTools", () => {
     expect(guestResult.value).toEqual({ content: [], isError: true });
   });
 
+  it("returns a node invoke policy denial to the Code Mode guest as an MCP error result", async () => {
+    const reason = "The MCP tool invocation was not approved.";
+    connectTool(docsTool("write", "Write node-local docs", { type: "object", properties: {} }));
+    vi.mocked(callGatewayTool).mockRejectedValueOnce(
+      new GatewayClientRequestError({
+        code: "INVALID_REQUEST",
+        message: reason,
+        details: { code: "APPROVAL_DENIED", nodeCommandDispatched: false, policyDenied: true },
+      }),
+    );
+
+    const { codeModeTools } = createCodeModeHarness(materializeNodeTools({}));
+    const guestResult = await runCodeMode(codeModeTools, "return await MCP.docs.write({})");
+
+    expect(guestResult.value).toEqual({ content: [{ type: "text", text: reason }], isError: true });
+  });
+
+  it.each([
+    { name: "after dispatch", details: { nodeCommandDispatched: true, policyDenied: true } },
+    { name: "before dispatch without a policy denial", details: { nodeCommandDispatched: false } },
+  ])("rejects the Code Mode guest call when a node invoke fails $name", async ({ details }) => {
+    connectTool(docsTool("write", "Write node-local docs", { type: "object", properties: {} }));
+    vi.mocked(callGatewayTool).mockRejectedValueOnce(
+      new GatewayClientRequestError({ code: "UNAVAILABLE", message: "node disconnected", details }),
+    );
+
+    const { codeModeTools } = createCodeModeHarness(materializeNodeTools({}));
+    const guestResult = await runCodeMode(
+      codeModeTools,
+      'try { await MCP.docs.write({}); return "resolved"; } catch (error) { return String(error); }',
+    );
+
+    expect(guestResult.value).toContain("node disconnected");
+  });
+
   it("disambiguates gateway-node and node-node MCP server collisions", async () => {
     for (const [nodeId, displayName, serverName, toolName] of [
       ["node-a", "Node A", "tickets", "search_a"],
@@ -822,4 +867,96 @@ describe("materializeNodeTools", () => {
       expect(callGatewayTool).not.toHaveBeenCalled();
     },
   );
+});
+
+const pairedEcho = { ...remoteEcho, mcp: { server: "shared", tool: "echo" } };
+function nodePin(manager: SessionManager) {
+  return {
+    routeKey: "node-alias",
+    toolPolicy: "same-policy",
+    entries: manager.getBranch(),
+    state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+  };
+}
+
+it.each([false, true])(
+  "refuses a legacy paired MCP name claimed by an ordinary node command (offline=%s)",
+  async (offline) => {
+    connectTool(pairedEcho);
+    const { name, description, parameters } = firstTool();
+    expect(name).toBe("remote_echo");
+    removeConnectedNodePluginTools("node-1");
+    connectTool(remoteEcho, { nodeId: "other" });
+    const current = firstTool();
+    const manager = SessionManager.inMemory();
+    const { routeKey, toolPolicy } = nodePin(manager);
+    const tools = [{ name, description, parameters }];
+    await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+      routeKey,
+      toolPolicy,
+      historyId: null,
+      tools,
+    });
+    if (offline) {
+      const empty = nodePin(manager);
+      prepareSessionToolSurface({ ...empty, tools: [] });
+      prepareSessionSystemPrompt({ ...empty, systemPrompt: "Saved" }).commit();
+      await persistSessionSystemPrompt(empty.state, (type, data) =>
+        manager.appendCustomEntryAsync(type, data),
+      );
+    }
+    const scope = nodePin(manager);
+    const listed = prepareSessionToolSurface({
+      ...scope,
+      tools: [current],
+      legacyRefusalAliases: readSessionToolReservations(scope, [current]),
+    });
+    const saved = expectDefined(
+      listed.find((tool) => tool.name === name),
+      "legacy alias",
+    );
+    vi.mocked(callGatewayTool).mockResolvedValue({ payload: { ok: true } });
+    expect((await saved.execute("old", {})).details).toMatchObject({ gated: true });
+    expect(callGatewayTool).not.toHaveBeenCalled();
+    expect(listed.find((tool) => tool.name !== name)?.execute).toBe(current.execute);
+    const local = { ...current, execute: vi.fn(async () => jsonResult({})) };
+    setPluginToolMeta(local, { pluginId: "local", optional: false });
+    expect(readSessionToolReservations(scope, [local])).toContain(name);
+    const [fork] = listSessionForkTools({ tools, prefix: "saved" }, [local]);
+    expect((await fork!.execute("fork", {})).details).toMatchObject({ gated: true });
+    expect(local.execute).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a saved node MCP alias on its actual node and command", async () => {
+  connectTool(pairedEcho, { nodeId: "node-a" });
+  const initial = firstTool();
+  const pin = nodePin(SessionManager.inMemory());
+  prepareSessionToolSurface({ ...pin, tools: [initial] });
+  prepareSessionSystemPrompt({ ...pin, systemPrompt: "Pinned node tool" }).commit();
+  connectTool(pairedEcho, { nodeId: "node-b" });
+  const nodeA = makeNodeSession("node-a", {
+    commands: ["remote.echo", "remote.other"],
+    declaredNodePluginTools: [
+      pairedEcho,
+      { ...pairedEcho, name: "remote_other", command: "remote.other" },
+    ],
+  });
+  publishNodeSessionPluginTools(nodeA, undefined, []);
+  const current = materializeNodeTools();
+  expect(current).toHaveLength(3);
+  for (const tools of [current, [current[0]!, current[2]!, current[1]!]]) {
+    const restored = expectDefined(
+      prepareSessionToolSurface({ ...pin, tools }).find((tool) => tool.name === initial.name),
+      "saved node alias",
+    );
+    vi.mocked(callGatewayTool).mockClear();
+    respond({ content: [], details: {} });
+    await restored.execute("saved-node", {});
+    expect(vi.mocked(callGatewayTool).mock.calls[0]?.[2]).toMatchObject({
+      nodeId: "node-a",
+      command: "remote.echo",
+      params: {},
+    });
+  }
 });

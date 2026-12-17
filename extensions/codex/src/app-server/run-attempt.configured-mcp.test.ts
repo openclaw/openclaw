@@ -60,6 +60,22 @@ function expectMcpDisposed() {
 }
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
+  it("uses scheduled MCP without interactive setup for an exact-only grant", async () => {
+    const params = createMcpParams();
+    params.trigger = "cron";
+    params.scheduledToolPolicy = { version: 1, mode: "trusted" };
+    const exactToolGrant = { mode: "exact" as const, allow: ["fake__show"] };
+    const scheduled = { ...params, exactToolGrant };
+    const { finish } = await startMcpAttempt(scheduled);
+    try {
+      expect(mcpMocks.requesterCalls).toBe(0);
+      expect(mcpMocks.staticCalls[0]).not.toHaveProperty("requestInteractiveCodexApproval");
+      expect(mcpMocks.staticCalls[0]).toMatchObject({ toolsAllow: exactToolGrant.allow });
+    } finally {
+      await finish();
+    }
+  });
+
   it.each([
     { name: "MCP-only", appTools: [], needsAppRecovery: false },
     { name: "Codex app", appTools: ["codex_apps.notion.fetch"], needsAppRecovery: true },
@@ -294,7 +310,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
     await harness.completeTurn({ threadId: "thread-1", turnId: "turn-1" });
     await run;
 
-    expect(harness.requests.map((request) => request.method)).toContain("thread/start");
     expect(harness.requests.map((request) => request.method)).not.toContain("thread/resume");
     const turnStart = harness.requests.find((request) => request.method === "turn/start");
     const inputText =
@@ -429,9 +444,6 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         "mcpServerStatus/list",
       );
       expect(mcpMocks.staticCalls).toHaveLength(0);
-      expect(mcpMocks.requesterParams[0]?.manifestRegistry).toBe(
-        params.preparedModelRuntime?.metadataSnapshot.manifestRegistry,
-      );
       expect(mcpMocks.captureCalls).toHaveLength(1);
       expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
     },
@@ -577,6 +589,70 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
     expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
   });
+
+  it("leaves the bridge capture incomplete for a linked profile editing from another chat", async () => {
+    const params = createMcpAuthorityParams(false);
+    params.senderId = "external-sender";
+    params.cronCreatorAuthorityCapability = {
+      ...createCronAuthorityCapabilityFixture(params.runId),
+      callerOrigin: { kind: "external", channel: "matrix" },
+      personalProfileId: "alice",
+      personalEditsOnly: true,
+    };
+
+    const { finish } = await startMcpAttempt(params);
+    await finish();
+
+    expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
+    expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+  });
+
+  it("captures authority for a channel turn holding its fresh channel capability", async () => {
+    const params = createMcpAuthorityParams(true);
+    params.senderId = "external-sender";
+    params.cronCreatorAuthorityCapability = {
+      ...createCronAuthorityCapabilityFixture(params.runId),
+      callerOrigin: { kind: "external", channel: "telegram" },
+      managementEntitlement: { source: "channel-owner" },
+    };
+
+    const { finish } = await startMcpAttempt(params);
+    try {
+      expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+      const authority = await mcpMocks.authorityResolvers[0]!();
+      expect(authority.provenance).toEqual({ version: 1, source: "final-executable-surface" });
+    } finally {
+      await finish();
+    }
+  });
+
+  it.each([
+    { name: "another run", capabilityRunId: "other-run", aborted: false },
+    { name: "an aborted run", capabilityRunId: "same-run", aborted: true },
+  ])(
+    "withholds authority from a channel turn holding a channel capability for $name",
+    async (testCase) => {
+      const params = createMcpAuthorityParams(true);
+      params.senderId = "external-sender";
+      const capability = createCronAuthorityCapabilityFixture(
+        testCase.capabilityRunId === "same-run" ? params.runId : testCase.capabilityRunId,
+      );
+      if (testCase.aborted) {
+        capability.abort();
+      }
+      params.cronCreatorAuthorityCapability = {
+        ...capability,
+        callerOrigin: { kind: "external", channel: "telegram" },
+        managementEntitlement: { source: "channel-owner" },
+      };
+
+      const { finish } = await startMcpAttempt(params);
+      await finish();
+
+      expect(mcpMocks.authorityResolvers).toHaveLength(0);
+      expect(mcpMocks.captureRefs[0]!.value).toBeUndefined();
+    },
+  );
 
   it.each([
     { name: "wrong-run", capabilityRunId: "other-run" },

@@ -454,10 +454,12 @@ export function migrateSqliteSchemaToStrictInTransaction(
       db.exec(object.sql);
     }
   }
-  assertSqliteIntegrity(db, options.databaseLabel ?? "SQLite STRICT schema migration", {
-    check: options.integrityCheck ?? "quick",
-    tables: tablesToMigrate.map((table) => table.name),
-  });
+  if (options.integrityCheck) {
+    assertSqliteIntegrity(db, options.databaseLabel ?? "SQLite STRICT schema migration", {
+      check: options.integrityCheck,
+      tables: tablesToMigrate.map((table) => table.name),
+    });
+  }
   return { migratedTables: tablesToMigrate.map((table) => table.name) };
 }
 

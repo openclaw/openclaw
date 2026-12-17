@@ -33,6 +33,7 @@ import {
 import {
   classifyReleaseGhTransportError,
   evidenceReadRetryDelay,
+  releaseEvidenceRead,
   compareReleaseJobsByName,
   composeReleaseChildAttemptEvidence,
   matchesReleaseChildAttemptEvidence,
@@ -190,26 +191,26 @@ export function runReleaseCiGh(args, params = {}) {
   const execFileSyncImpl = params.execFileSyncImpl ?? execFileSync;
   const timeoutMs = params.timeoutMs ?? GH_COMMAND_TIMEOUT_MS;
   const stdio = params.stdio ?? ["ignore", "pipe", "pipe"];
+  const read = releaseEvidenceRead(args);
   for (let attempt = 0; ; attempt += 1) {
+    const timeout = Math.min(timeoutMs, read.remainingMs());
     try {
-      return execGhRead(
-        args,
+      const output = execGhRead(
+        read.args,
         {
           encoding: "utf8",
           killSignal: "SIGKILL",
           maxBuffer: 64 * 1024 * 1024,
           stdio,
-          timeout: timeoutMs,
+          timeout,
         },
         { execFileSyncImpl },
       );
+      return read.body(output);
     } catch (error) {
-      Atomics.wait(
-        new Int32Array(new SharedArrayBuffer(4)),
-        0,
-        0,
-        evidenceReadRetryDelay(args, error, attempt),
-      );
+      const delay = read.quotaDelay(error, attempt) ?? evidenceReadRetryDelay(args, error, attempt);
+      read.remainingMs(delay);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
     }
   }
 }
@@ -354,13 +355,14 @@ function downloadReleaseJsonArtifact(
   }
 }
 
-function tryDownloadExecutionPlan(runId, repository = DEFAULT_REPO) {
-  return downloadReleaseJsonArtifact(runId, repository, {
+function tryDownloadExecutionPlan(runId, repository = DEFAULT_REPO, runGh = runReleaseCiGh) {
+  const artifact = {
     artifactName: `full-release-execution-plan-${runId}`,
     entryName: "full-release-execution-plan.json",
     directoryPrefix: "openclaw-release-execution-plan-",
     label: "release execution plan",
-  });
+  };
+  return downloadReleaseJsonArtifact(runId, repository, artifact, runGh);
 }
 
 function readEvidenceJson(route, repository, immutableReads) {
@@ -2449,8 +2451,8 @@ export function createReleaseEvidenceClient(repository = DEFAULT_REPO, { immutab
         immutableReads,
       );
     },
-    loadExecutionPlan(runId) {
-      return tryDownloadExecutionPlan(runId, normalizedRepository);
+    loadExecutionPlan(runId, runGh = runReleaseCiGh) {
+      return tryDownloadExecutionPlan(runId, normalizedRepository, runGh);
     },
     loadExecutionPlanEvidence(runId) {
       return readExecutionPlanEvidence(

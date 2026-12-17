@@ -35,6 +35,7 @@ import type { ConditionFiredRunSlot, ConditionFiredWait } from "./timer-executio
 import { authorCronRunCompletion, executeJobCoreWithTimeout } from "./timer-job-runner.js";
 import { maybeNotifyIsolatedAgentSetupTimeout } from "./timer-notifications.js";
 import { finalizeCompletedCronRunOutcomes } from "./timer-outcome-finalization.js";
+import { noticeExposureThroughMs, preparesCronSessionEvents } from "./timer-session-route.js";
 
 export type CronLaunchContext = {
   job: CronQueuedRun["job"];
@@ -94,6 +95,9 @@ async function takeRunSlot(
     while (!ended()) {
       next = awaitCronRunQueueTurn(state, signal);
       const answer = await settle().catch((error: unknown) => {
+        if (pending.options.streamBatch !== undefined) {
+          throw error;
+        }
         state.deps.log.warn(
           { jobId: run.job.id, err: String(error) },
           "cron: run slot request failed; still waiting",
@@ -209,7 +213,8 @@ export async function launchCronRun(
     executionJob.state.nextRunAtMs = options.scheduleOwnershipAtMs;
   } else if (
     executionJob.schedule.kind === "at" &&
-    executionJob.state.startupCatchupAtMs !== undefined
+    executionJob.state.startupCatchupAtMs !== undefined &&
+    !executionJob.state.restartRetryConsumed
   ) {
     const scheduledAtMs = parseAbsoluteTimeMs(executionJob.schedule.at) ?? undefined;
     const { lastRunAtMs, scheduleActivatedAtMs } = executionJob.state;
@@ -221,6 +226,16 @@ export async function launchCronRun(
   const activeJobMarker = manual
     ? markManualCronJobActive(state, entry.job, entry.runReceipt)
     : markServiceCronJobActive(entry.job, entry.runReceipt);
+  if (
+    activeJobMarker &&
+    executionJob.schedule.kind === "at" &&
+    preparesCronSessionEvents(executionJob)
+  ) {
+    activeJobMarker.exposedNoticeThroughMs = noticeExposureThroughMs(executionJob);
+    activeJobMarker.unreadNoticeThroughMs = isJobEnabled(executionJob)
+      ? entry.runReceipt.startedAtMs
+      : executionJob.state.unreadNoticeThroughMs;
+  }
   const taskRunId = createCronRunHandle({
     state,
     job: entry.job,
@@ -332,11 +347,12 @@ export async function launchCronRun(
     [
       {
         ...result,
+        unreadNoticeThroughMs: activeJobMarker?.unreadNoticeThroughMs,
+        exposedNoticeThroughMs: activeJobMarker?.exposedNoticeThroughMs,
         jobId: entry.job.id,
         job: admittedJob,
         taskRunId,
         activeJobMarker,
-        onceIntervalChangeId: activeJobMarker?.onceIntervalChangeId,
         runReceipt: entry.runReceipt,
         runReceiptContext: pending.context,
         startedAt: entry.runReceipt.startedAtMs,

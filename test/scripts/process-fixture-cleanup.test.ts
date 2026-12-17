@@ -75,7 +75,6 @@ async function runFixture(owner: (typeof fixtures)[number]["owner"]) {
     expect,
     vi,
   }));
-  // Keep Bun's real Node prerequisite outside the synthetic filesystem and process faults.
   vi.doMock("../../src/test-utils/node-process.js", async (importOriginal) => ({
     ...(await importOriginal<typeof nodeProcess>()),
     resolveTestNodeExecPath: () => testNodeExecPath,
@@ -98,7 +97,6 @@ async function runFixture(owner: (typeof fixtures)[number]["owner"]) {
       });
     },
     ...hooks.afterEach.toReversed(),
-    // The body registers these hooks, so enumerate them only after it settles.
     () => runQaGatewayFixture(async () => {}, ...finished.toReversed()),
     ...hooks.afterAll.toReversed(),
   );

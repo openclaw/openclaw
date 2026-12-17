@@ -85,6 +85,7 @@ export function registerMediaUnderstandingCommand(parent: Command, kind: "audio"
               `tools.media.${kind}.request.headers.*`,
               `tools.media.${kind}.request.auth.token`,
               "tools.media.models[].request.headers.*",
+              "tools.media.models[].request.auth.token",
             ]),
             allowedPaths,
           });

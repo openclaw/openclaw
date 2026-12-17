@@ -4,6 +4,15 @@ import { createSecretEgressProxyEnvironment } from "../../secrets/egress-proxy/e
 import { mergeInstallInvocationEnv } from "./install.js";
 
 describe("mergeInstallInvocationEnv", () => {
+  it("keeps the installed key when the caller only has a process-local reference", () => {
+    const ref = "oc-sent-v2.fixture.end";
+    const env = mergeInstallInvocationEnv({
+      env: { OPENAI_API_KEY: ref },
+      existingServiceEnv: { OPENAI_API_KEY: "operator", GOOGLE_API_KEY: ref },
+    });
+    expect(env).toEqual({ OPENAI_API_KEY: "operator" });
+  });
+
   it.each(["forged receipt", "operator override"])("preserves operator CA with %s", (scenario) => {
     const operator = {
       NODE_EXTRA_CA_CERTS: "/state/secret-egress-proxy/operator-ca.pem",

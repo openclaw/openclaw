@@ -10,7 +10,7 @@ import {
 } from "./preferences.ts";
 import type { DraftRemoteProject } from "./project-chip.ts";
 
-export type DraftPlaceRestoreState = {
+type DraftPlaceRestoreState = {
   deviceId: string;
   autoDevice: boolean;
   cloudProfileId: string;

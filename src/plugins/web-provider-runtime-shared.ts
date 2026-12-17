@@ -5,7 +5,14 @@ import {
   createRuntimePluginManifestLookup,
   registryContainsRuntimePluginIds,
 } from "./active-runtime-registry.js";
-import { normalizePluginId } from "./config-state.js";
+import {
+  createPluginActivationSource,
+  normalizePluginId,
+  normalizePluginsConfig,
+  resolveEffectivePluginActivationState,
+} from "./config-state.js";
+import { getCurrentPluginMetadataSnapshot } from "./current-plugin-metadata-snapshot.js";
+import { isPluginEnabledByDefaultForPlatform } from "./default-enablement.js";
 import { createInstalledPluginEnabledPredicate } from "./installed-plugin-index.js";
 import { loadOpenClawPlugins, loadOpenClawPluginsAsync } from "./loader.js";
 import type { PluginLoadOptions } from "./loader.js";
@@ -30,6 +37,8 @@ export type ResolvePluginWebProvidersParams = {
   workspaceDir?: string;
   env?: PluginLoadOptions["env"];
   onlyPluginIds?: readonly string[];
+  includeUnloadedCandidates?: boolean;
+  providerId?: string;
   mode?: "runtime" | "setup";
   origin?: PluginManifestRecord["origin"];
   sandboxed?: boolean;
@@ -41,6 +50,7 @@ export type ResolvePluginWebProvidersParams = {
 export type ResolveRuntimeWebProvidersParams = Omit<ResolvePluginWebProvidersParams, "mode">;
 
 export type WebProviderRuntimeResolution<TEntry> = {
+  contract: "webSearchProviders" | "webFetchProviders";
   resolveBundledResolutionConfig: (
     params: Pick<
       ResolvePluginWebProvidersParams,
@@ -76,6 +86,7 @@ export function resolvePluginWebProviders<TEntry>(
     deps,
     loadOpenClawPlugins,
     (registry, select) => select(registry),
+    (registries, select) => select(registries),
   );
 }
 
@@ -99,6 +110,7 @@ export async function resolvePluginWebProvidersAsync<TEntry>(
     resolution,
     loadOpenClawPluginsAsync,
     async (registry, select) => select(await registry),
+    async (registries, select) => select(await Promise.all(registries)),
   );
 }
 
@@ -107,6 +119,7 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   deps: WebProviderRuntimeResolution<TEntry>,
   loadRegistry: (options: PluginLoadOptions) => TLoaded,
   selectLoaded: (loaded: TLoaded, select: (registry: PluginRegistry) => TEntry[]) => TResult,
+  selectEach: (loaded: TLoaded[], select: (registries: PluginRegistry[]) => TEntry[]) => TResult,
 ): TEntry[] | TResult {
   const env = params.env ?? process.env;
   const workspaceDir = params.workspaceDir ?? getActivePluginRegistryWorkspaceDir();
@@ -158,8 +171,24 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     );
   }
 
-  const { config, activationSourceConfig, autoEnabledReasons, manifestRecords } =
-    deps.resolveBundledResolutionConfig({ ...params, workspaceDir, env });
+  const generationRegistry = getPluginRuntimeGenerationRegistry();
+  const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
+  const maySupplement =
+    params.onlyPluginIds !== undefined || params.includeUnloadedCandidates === true;
+  const activation =
+    generationRegistry && !current && !maySupplement && params.config?.plugins?.allow === undefined
+      ? undefined
+      : deps.resolveBundledResolutionConfig({ ...params, workspaceDir, env });
+  const { config, activationSourceConfig, autoEnabledReasons } = activation ?? {};
+  const manifestRecords = activation
+    ? activation.manifestRecords
+    : (params.manifestRecords ??
+      getCurrentPluginMetadataSnapshot({
+        config: params.config,
+        env,
+        workspaceDir,
+        allowWorkspaceScopedSnapshot: true,
+      })?.plugins);
   const discoveredPluginIds = normalizePluginIdScope(
     deps.resolveCandidatePluginIds({
       config: params.config,
@@ -188,10 +217,31 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
     params.sandboxed === true
       ? candidatePluginIds
       : undefined;
-  const generationRegistry = getPluginRuntimeGenerationRegistry();
   const requestRegistry = getPluginRuntimeGatewayRequestScope()?.pluginRegistry;
-  const current = getCurrentPluginToolInspection(params.config, env, params.workspaceDir);
   if (!current && generationRegistry) {
+    const committed = getPluginRuntimeLoadContext(generationRegistry);
+    const sameWorkspace =
+      params.workspaceDir === undefined || params.workspaceDir === committed?.workspaceDir;
+    if (committed && sameWorkspace && candidatePluginIds && maySupplement) {
+      const supplemented = supplementGenerationProviders({
+        params,
+        deps,
+        generationRegistry,
+        committed,
+        candidatePluginIds,
+        allowSet,
+        callerConfig: config,
+        callerActivationSourceConfig: activationSourceConfig,
+        onlyPluginIds,
+        workspaceDir,
+        env,
+        loadRegistry,
+        selectEach,
+      });
+      if (supplemented) {
+        return supplemented.result;
+      }
+    }
     return deps.mapRegistryProviders({ registry: generationRegistry, onlyPluginIds });
   }
   if (!current && requestRegistry) {
@@ -309,6 +359,232 @@ function resolvePluginWebProvidersWithLoader<TEntry, TLoaded, TResult>(
   return selectLoaded(loadRegistry(loadOptions), (registry) =>
     deps.mapRegistryProviders({ registry, onlyPluginIds }),
   );
+}
+
+function supplementGenerationProviders<TEntry, TLoaded, TResult>(input: {
+  params: ResolvePluginWebProvidersParams;
+  deps: WebProviderRuntimeResolution<TEntry>;
+  generationRegistry: PluginRegistry;
+  committed: NonNullable<ReturnType<typeof getPluginRuntimeLoadContext>>;
+  candidatePluginIds: readonly string[];
+  allowSet: ReadonlySet<string> | undefined;
+  callerConfig: PluginLoadOptions["config"];
+  callerActivationSourceConfig: PluginLoadOptions["config"];
+  onlyPluginIds: readonly string[] | undefined;
+  workspaceDir: string | undefined;
+  env: NodeJS.ProcessEnv;
+  loadRegistry: (options: PluginLoadOptions) => TLoaded;
+  selectEach: (loaded: TLoaded[], select: (registries: PluginRegistry[]) => TEntry[]) => TResult;
+}): { result: TEntry[] | TResult } | undefined {
+  const { params, deps, generationRegistry, committed } = input;
+  const callerDisabled = params.config?.plugins?.enabled === false;
+  const manifests = committed.manifestRegistry?.plugins ?? [];
+  const manifestById = new Map(manifests.map((manifest) => [manifest.id, manifest]));
+  const recorded = new Set(
+    generationRegistry.plugins.map((plugin) => normalizePluginId(plugin.id)),
+  );
+  const committedPlugins = normalizePluginsConfig(committed.config.plugins);
+  const committedActivation = createPluginActivationSource({
+    config: committed.activationSourceConfig,
+  });
+  const caller = input.callerConfig && {
+    plugins: normalizePluginsConfig(input.callerConfig.plugins),
+    rootConfig: input.callerConfig,
+    activationSource: createPluginActivationSource({
+      config: input.callerActivationSourceConfig ?? input.callerConfig,
+    }),
+  };
+  const declaredIds = (id: string) =>
+    new Set(
+      (manifestById.get(id)?.contracts?.[deps.contract] ?? []).map((value) =>
+        value.trim().toLowerCase(),
+      ),
+    );
+  const callerAdmits = (id: string) => {
+    const pluginId = normalizePluginId(id);
+    return (
+      (!input.allowSet || input.allowSet.has(pluginId)) &&
+      (caller === undefined ||
+        (!caller.plugins.deny.some((entry) => normalizePluginId(entry) === pluginId) &&
+          caller.plugins.entries[pluginId]?.enabled !== false))
+    );
+  };
+  const enabledBy = (
+    manifest: (typeof manifests)[number],
+    policy: {
+      plugins: ReturnType<typeof normalizePluginsConfig>;
+      rootConfig: PluginLoadOptions["config"];
+      activationSource: ReturnType<typeof createPluginActivationSource>;
+    },
+  ) =>
+    resolveEffectivePluginActivationState({
+      id: manifest.id,
+      origin: manifest.origin,
+      channelIds: manifest.channels,
+      config: policy.plugins,
+      rootConfig: policy.rootConfig,
+      enabledByDefault: isPluginEnabledByDefaultForPlatform(manifest),
+      activationSource: policy.activationSource,
+    }).enabled;
+  const eligible = (id: string) => {
+    const manifest = manifestById.get(id);
+    return (
+      !callerDisabled &&
+      manifest !== undefined &&
+      declaredIds(id).size > 0 &&
+      callerAdmits(id) &&
+      !recorded.has(normalizePluginId(id)) &&
+      !registryContainsRuntimePluginIds(generationRegistry, [id]) &&
+      enabledBy(manifest, {
+        plugins: committedPlugins,
+        rootConfig: committed.config,
+        activationSource: committedActivation,
+      }) &&
+      (!caller || enabledBy(manifest, caller))
+    );
+  };
+  let candidates = input.candidatePluginIds.filter(callerAdmits);
+  let scope = input.onlyPluginIds?.filter(callerAdmits);
+  const providerId = params.providerId?.trim().toLowerCase();
+  const owners = manifests
+    .filter((manifest) => (providerId ? declaredIds(manifest.id).has(providerId) : true))
+    .map((manifest) => manifest.id);
+  const allowed = new Set(
+    providerId
+      ? (deps.resolveCandidatePluginIds({
+          ...params,
+          onlyPluginIds: owners,
+          workspaceDir: input.workspaceDir,
+          env: input.env,
+        }) ?? [])
+      : candidates,
+  );
+  const recordedStatus = new Map(
+    generationRegistry.plugins.map((plugin) => [normalizePluginId(plugin.id), plugin.status]),
+  );
+  const claims = (id: string) => {
+    const pluginId = normalizePluginId(id);
+    return (
+      allowed.has(id) &&
+      callerAdmits(id) &&
+      (recordedStatus.has(pluginId) ? recordedStatus.get(pluginId) !== "disabled" : eligible(id))
+    );
+  };
+  const declaredBy = new Set<string>();
+  const ownerById = new Map<string, string>();
+  for (const id of owners) {
+    for (const declared of declaredIds(id)) {
+      if (providerId && declared !== providerId) {
+        continue;
+      }
+      declaredBy.add(declared);
+      if (!ownerById.has(declared) && claims(id)) {
+        ownerById.set(declared, id);
+      }
+    }
+  }
+  const usable =
+    (plugins: PluginRegistry["plugins"], lazy: boolean) =>
+    ({ pluginId, provider }: { pluginId: string; provider: { id: string } }) => {
+      const id = provider.id.trim().toLowerCase();
+      return (
+        !plugins.some((plugin) => plugin.id === pluginId && plugin.status === "error") &&
+        (ownerById.get(id) === pluginId || (!lazy && !declaredBy.has(id)))
+      );
+    };
+  const retains = usable(generationRegistry.plugins, false);
+  if (providerId) {
+    const owner = ownerById.get(providerId);
+    if (!owner) {
+      return declaredBy.size ? { result: [] } : undefined;
+    }
+    candidates = [owner];
+    scope = [owner];
+  }
+  const chosen = new Set(ownerById.values());
+  const pluginIds = candidates.filter((id) => chosen.has(id) && eligible(id));
+  const filterContract = <T extends { pluginId: string; provider: { id: string } }>(
+    contract: typeof deps.contract,
+    entries: readonly T[],
+    keep: (entry: T) => boolean,
+  ) => (contract === deps.contract ? entries.filter(keep) : [...entries]);
+  const preparedRegistry = {
+    ...generationRegistry,
+    webSearchProviders: filterContract(
+      "webSearchProviders",
+      generationRegistry.webSearchProviders,
+      retains,
+    ),
+    webFetchProviders: filterContract(
+      "webFetchProviders",
+      generationRegistry.webFetchProviders,
+      retains,
+    ),
+  };
+  if (!pluginIds.length) {
+    return {
+      result: deps.mapRegistryProviders({ registry: preparedRegistry, onlyPluginIds: scope }),
+    };
+  }
+  const options = buildPluginRuntimeLoadOptions(committed, {
+    cache: true,
+    activate: false,
+    pendingStateMigrations: params.pendingStateMigrations,
+  });
+  const scopeSet = scope && new Set(scope.map(normalizePluginId));
+  const recordedPluginIds = new Set(
+    generationRegistry.plugins
+      .filter(
+        (plugin) =>
+          callerAdmits(plugin.id) && (!scopeSet || scopeSet.has(normalizePluginId(plugin.id))),
+      )
+      .map((plugin) => plugin.id),
+  );
+  return {
+    result: input.selectEach(
+      pluginIds.map((id) => input.loadRegistry({ ...options, onlyPluginIds: [id] })),
+      (supplements) => {
+        const merge = <T extends { pluginId: string; provider: { id: string } }>(
+          contract: typeof deps.contract,
+          prepared: readonly T[],
+          supplemental: readonly T[],
+        ) =>
+          mergeInspectedProviderEntries(
+            manifests,
+            recordedPluginIds,
+            prepared,
+            filterContract(
+              contract,
+              supplemental,
+              usable(
+                supplements.flatMap((registry) => registry.plugins),
+                true,
+              ),
+            ),
+          );
+        return deps.mapRegistryProviders({
+          registry: {
+            ...generationRegistry,
+            plugins: [
+              ...generationRegistry.plugins,
+              ...supplements.flatMap((registry) => registry.plugins),
+            ],
+            webSearchProviders: merge(
+              "webSearchProviders",
+              preparedRegistry.webSearchProviders,
+              supplements.flatMap((registry) => registry.webSearchProviders),
+            ),
+            webFetchProviders: merge(
+              "webFetchProviders",
+              preparedRegistry.webFetchProviders,
+              supplements.flatMap((registry) => registry.webFetchProviders),
+            ),
+          },
+          onlyPluginIds: scope,
+        });
+      },
+    ),
+  };
 }
 
 function mergeInspectedProviderEntries<T extends { pluginId: string; provider: { id: string } }>(

@@ -375,6 +375,13 @@ async function completeAndJoinCleanup(
   }
 }
 
+async function startFailedCleanup(controller: LifecycleController, entry: SubagentRunRecord) {
+  const join = observeRootWork();
+  expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
+  await join();
+  expect(readLifecycleRun(entry).cleanupHandled).toBe(false);
+}
+
 function finishCleanup(
   controller: LifecycleController,
   entry: SubagentRunRecord,
@@ -851,10 +858,7 @@ describe("subagent registry lifecycle hardening", () => {
       });
 
       try {
-        controller.startSubagentAnnounceCleanupFlow(entry);
-        await waitForLifecycleState(() =>
-          expect(readLifecycleRun(entry).cleanupHandled).toBe(false),
-        );
+        await startFailedCleanup(controller, entry);
         if (phase === "exhaustion") {
           for (let retry = 0; retry < 3; retry += 1) {
             await vi.runOnlyPendingTimersAsync();
@@ -937,8 +941,7 @@ describe("subagent registry lifecycle hardening", () => {
     });
 
     try {
-      controller.startSubagentAnnounceCleanupFlow(entry);
-      await waitForLifecycleState(() => expect(readLifecycleRun(entry).cleanupHandled).toBe(false));
+      await startFailedCleanup(controller, entry);
       expect(completionDeliveryMocks.settleSubagentCompletionInHistory).toHaveBeenCalledOnce();
       await completeRun(controller, entry, {
         endedAt: Date.now(),
@@ -1208,8 +1211,7 @@ describe("subagent registry lifecycle hardening", () => {
     const controller = createLifecycleController({ entry, resumeSubagentRun });
 
     try {
-      expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
-      await waitForLifecycleState(() => expect(readLifecycleRun(entry).cleanupHandled).toBe(false));
+      await startFailedCleanup(controller, entry);
       expect(vi.getTimerCount()).toBe(1);
 
       expect(controller.startSubagentAnnounceCleanupFlow(entry)).toBe(true);
@@ -2489,27 +2491,25 @@ describe("subagent registry lifecycle hardening", () => {
       runSubagentAnnounceFlow,
     });
 
-    await expect(completeRun(controller, entry, { triggerCleanup: true })).resolves.toBeUndefined();
+    await completeAndJoinCleanup(controller, entry, { triggerCleanup: true });
 
-    await waitForLifecycleState(() =>
-      expect(gatewayMocks.callGateway).toHaveBeenCalledWith({
-        method: "sessions.delete",
-        params: {
-          key: entry.childSessionKey,
-          deleteTranscript: true,
-          emitLifecycleHooks: true,
-          agentId: "main",
-          expectedSessionId: "child-session-id",
-          expectedLifecycleRevision: "child-lifecycle-revision",
-        },
-        timeoutMs: 10_000,
-        prepareDispatchCurrent: expect.any(Function),
-        assertDispatchCurrent: expect.any(Function),
-      }),
-    );
+    expect(gatewayMocks.callGateway).toHaveBeenCalledWith({
+      method: "sessions.delete",
+      params: {
+        key: entry.childSessionKey,
+        deleteTranscript: true,
+        emitLifecycleHooks: true,
+        agentId: "main",
+        expectedSessionId: "child-session-id",
+        expectedLifecycleRevision: "child-lifecycle-revision",
+      },
+      timeoutMs: 10_000,
+      prepareDispatchCurrent: expect.any(Function),
+      assertDispatchCurrent: expect.any(Function),
+    });
     expect(runSubagentAnnounceFlow).not.toHaveBeenCalled();
     expect(finalPostimage?.delivery?.status === "delivered").toBe(false);
-    await waitForLifecycleState(() => expect(runs.has(entry.runId)).toBe(false));
+    expect(runs.has(entry.runId)).toBe(false);
     expect(finalPostimage?.delivery?.announcedAt).toBeUndefined();
   });
 

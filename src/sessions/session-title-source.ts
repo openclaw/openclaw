@@ -14,6 +14,14 @@ export function resolveSessionTitleSource(
   const source = text.startsWith("/")
     ? resolveSkillCommandInvocation({ commandBodyNormalized: text, skillCommands })?.args?.trim()
     : text;
+  return boundedTitleSource(source);
+}
+
+export function resolveTaskTitleSource(task: string): string | null {
+  return boundedTitleSource(stripInboundMetadata(task).trim());
+}
+
+function boundedTitleSource(source: string | undefined): string | null {
   if (
     !source ||
     Object.values(INTERNAL_WAKE_TRANSCRIPT_PROMPTS).some((prompt) => source === prompt)

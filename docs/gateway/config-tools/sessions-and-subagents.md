@@ -102,6 +102,43 @@ request. Keep target tools and instructions appropriate for incoming requests;
 use separate Gateways for strong isolation. See [Security trust model](/gateway/security/trust-model).
 </Warning>
 
+### Requests from a narrower session
+
+When a session in **Read only**, **Guarded**, or **Workspace** sends to a session
+with broader permissions, the target answers that request as its own turn under
+the sender's mode:
+
+- The send still succeeds. The target sees a short note that says which session
+  asked and that tools are limited to what the sender's mode allows.
+- On the built-in runtime the target keeps its tool list and system prompt; each
+  call is checked against the sender's mode. A **Guarded** sender's request runs with Guarded rules: it can
+  edit files in the workspace root and asks for approval before commands run. A
+  **Workspace** sender's request runs with the same Guarded rules, because a
+  Workspace turn without a sandbox would drop the command tool from the list.
+- A **Read only** sender's request may call only `read`, `ls`, web search and
+  fetch, memory reads, session list and history, skill reads, and tool search,
+  and its file reads stay inside the workspace root. Other calls return the usual
+  "not allowed" result.
+- When the target runs through an agent runtime plugin, every narrower sender's
+  request uses that same tool set. A CLI backend target runs the request with
+  that exact tool set and no native tools, so its tool list differs for that
+  turn; a CLI backend that cannot limit its tools to an exact set refuses the
+  request and the turn reports the error.
+- An ACP target's OpenClaw tools are held to that same set. The ACP agent's own
+  native tools follow that agent's settings, as they do for any ACP session; see
+  [Permission modes](/gateway/permission-modes).
+- `mode: "steer"` arrives as a separate queued turn instead of joining the
+  target's running turn, and reports `targetDisposition: "queued"` (see
+  [Session tools](/concepts/session-tool)). While that turn runs, messages from the user or from
+  broader sessions wait and run next with their own permissions.
+- `mode: "notify"` stays passive: the notice reaches the target's next turn as
+  context labeled with the session it came from. It does not limit that turn's
+  tools.
+- A run interrupted by a Gateway restart resumes under the same mode.
+- The user's own messages to the target, sends from Full access sessions or
+  sessions with no mode, sends to the sender's own child sessions, and a child's
+  reports to the session that receives its completion are unchanged.
+
 ## `tools.sessions`
 
 Controls which sessions can be targeted by the session tools (`sessions_list`, `sessions_history`, `sessions_search`, `sessions_send`, `session_status`).
@@ -208,7 +245,7 @@ Controls inline attachment support for `sessions_spawn`.
 - `maxChildrenPerAgent` limits active children per parent session (default `5`, range `1–100`). ACP spawns subject to sub-agent policy also check this limit. Raising `maxConcurrent` does not raise this admission limit.
 - `runTimeoutSeconds`: timeout (seconds) for `sessions_spawn` when the caller does not pass its own override. Default: `0` (no timeout); the `900` shown above is a common opt-in value, not the built-in default.
 - `announceTimeoutMs`: per-call timeout (milliseconds) for gateway `agent` announce delivery attempts. Default: `120000`. Transient retries can make the total announce wait longer than one configured timeout.
-- `archiveAfterMinutes`: minutes after a sub-agent session completes before it is auto-archived. Default: `60`; `0` disables auto-archive.
+- `archiveAfterMinutes`: retention in minutes for completed swarm collector results and fallback cleanup for one-shot runs with `cleanup: "delete"`. Default: `60`; `0` disables the deadline. See [Sub-agent auto-archive](/tools/subagents/thread-bound-sessions#auto-archive).
 - Per-subagent tool policy: `tools.subagents.tools.allow` / `tools.subagents.tools.deny`.
 
 ## `tools.swarm`

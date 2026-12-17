@@ -51,6 +51,7 @@ export default defineConfig({
     });
     expect(result.code, result.stdout + result.stderr).toBe(1);
     const output = result.stdout + result.stderr;
+    expect(output).toMatch(/entered=before-test-close-join pendingResourceCloses=[1-9]/u);
     expect(output).toContain("Synthetic independent singleton cleanup refused");
     expect(output.match(/retained-lease-independent-reset: \d+/gu)).toEqual([
       "retained-lease-independent-reset: 1",
@@ -77,7 +78,6 @@ export default defineConfig({
         .filter((name) => name.endsWith(".test.ts"))
         .toSorted(),
     );
-    // The fixture tests assert close/skip ordering; this layer checks teardown attribution.
     const failed = report.testResults.filter((file) => file.status === "failed");
     expect(failed.map((file) => path.basename(file.name))).toEqual(["13-a-retained-lease.test.ts"]);
     for (const detail of [
